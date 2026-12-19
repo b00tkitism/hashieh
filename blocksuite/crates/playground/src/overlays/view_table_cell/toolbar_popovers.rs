@@ -10,8 +10,8 @@ use crate::{
     block_flow::FlowRect,
     overlays::{
         TOOLBAR_CHROME_BORDER, TOOLBAR_CHROME_RADIUS, TOOLBAR_MENU_ICON, TOOLBAR_MENU_PADDING,
-        TOOLBAR_MENU_ROW_H, TableAxisMenu, chrome_border_color, chrome_error_bg, chrome_error_fg,
-        chrome_panel_bg, menu_horizontal_separator,
+        TOOLBAR_MENU_ROW_H, TableAxisMenu, chrome_error_bg, chrome_error_fg, chrome_menu_surface,
+        menu_horizontal_separator,
     },
     theme::{Palette, TYPOGRAPHY},
 };
@@ -142,52 +142,51 @@ impl PlaygroundView {
         let is_row = axis == TableAxisMenu::Row;
         let locale = self.locale;
         let docked = scroll_height.is_none();
-        let menu = div()
-            .id("table-axis-menu")
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(menu_w))
-            .p(px(TOOLBAR_MENU_PADDING))
-            .rounded(px(TOOLBAR_CHROME_RADIUS))
-            .bg(chrome_panel_bg(palette))
-            .border(px(TOOLBAR_CHROME_BORDER))
-            .border_color(chrome_border_color(palette))
-            .shadow(palette.theme.shadows("--affine-overlay-shadow").into())
-            .flex()
-            .flex_col()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(
-                cx.listener(move |this, event: &ui::MouseDownEvent, win, cx| {
-                    // The docked toolbar handles its own presses.
-                    if docked
-                        && event.button == MouseButton::Left
-                        && this
-                            .touch_table_axis_scroll
-                            .toolbar
-                            .get()
-                            .contains(&event.position)
-                    {
-                        return;
-                    }
-                    if docked
-                        && event.button == MouseButton::Left
-                        && this.capture_table_axis_touch_click(win, cx)
-                    {
-                        cx.stop_propagation();
-                    }
-                    if let Some(cell) = this.table_cell.as_mut()
-                        && cell.axis_menu.take().is_some()
-                    {
-                        cx.notify();
-                    }
-                }),
-            )
-            .snapshot(
-                ui::snap_id!("overlay.table_toolbar.axis_menu"),
-                Some(ui::snap_id!("root.canvas")),
-            );
+        let menu = chrome_menu_surface(
+            div()
+                .id("table-axis-menu")
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(menu_w))
+                .p(px(TOOLBAR_MENU_PADDING))
+                .rounded(px(TOOLBAR_CHROME_RADIUS)),
+            palette,
+        )
+        .flex()
+        .flex_col()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out(
+            cx.listener(move |this, event: &ui::MouseDownEvent, win, cx| {
+                // The docked toolbar handles its own presses.
+                if docked
+                    && event.button == MouseButton::Left
+                    && this
+                        .touch_table_axis_scroll
+                        .toolbar
+                        .get()
+                        .contains(&event.position)
+                {
+                    return;
+                }
+                if docked
+                    && event.button == MouseButton::Left
+                    && this.capture_table_axis_touch_click(win, cx)
+                {
+                    cx.stop_propagation();
+                }
+                if let Some(cell) = this.table_cell.as_mut()
+                    && cell.axis_menu.take().is_some()
+                {
+                    cx.notify();
+                }
+            }),
+        )
+        .snapshot(
+            ui::snap_id!("overlay.table_toolbar.axis_menu"),
+            Some(ui::snap_id!("root.canvas")),
+        );
         let mut contents = div()
             .relative()
             .flex()

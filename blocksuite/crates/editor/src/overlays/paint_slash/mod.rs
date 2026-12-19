@@ -355,26 +355,20 @@ impl Overlays {
             None
         };
 
-        let mut root = place(placed.rect)
-            .id("slash-menu")
-            .flex()
-            .flex_col()
-            .p(px(SLASH_MENU_PADDING))
-            .rounded(px(SLASH_MENU_RADIUS))
-            .bg(palette.panel)
-            .shadow(
-                palette
-                    .theme
-                    .shadows("--affine-overlay-panel-shadow")
-                    .into(),
-            )
-            .opacity(progress)
-            .snapshot(
-                ui::snap_id!("overlay.slash_menu"),
-                Some(ui::snap_id!("root.canvas")),
-            )
-            .snapshot_focused(interactive)
-            .snapshot_text(menu.query.as_str());
+        let mut root = placed_overlay_panel(
+            "slash-menu",
+            placed.rect,
+            SLASH_MENU_RADIUS,
+            SLASH_MENU_PADDING,
+            palette,
+        )
+        .opacity(progress)
+        .snapshot(
+            ui::snap_id!("overlay.slash_menu"),
+            Some(ui::snap_id!("root.canvas")),
+        )
+        .snapshot_focused(interactive)
+        .snapshot_text(menu.query.as_str());
         if interactive {
             let submenu_in_window =
                 submenu_rect.map(|rect| OverlayScene::rect_to_window(rect, scene.pane_origin));
@@ -428,25 +422,19 @@ impl Overlays {
         if let Some(sub_rect) = submenu_rect {
             let sub_items = slash_submenu_items(OTHER_HEADINGS_SUBMENU_ID);
             let sub_inner_w = sub_rect.w - 2.0 * SLASH_MENU_PADDING;
-            let mut sub_panel = place(sub_rect)
-                .id("slash-submenu")
-                .flex()
-                .flex_col()
-                .p(px(SLASH_MENU_PADDING))
-                .rounded(px(SLASH_MENU_RADIUS))
-                .bg(palette.panel)
-                .shadow(
-                    palette
-                        .theme
-                        .shadows("--affine-overlay-panel-shadow")
-                        .into(),
-                )
-                .opacity(progress)
-                .snapshot(
-                    ui::snap_id!("overlay.slash_menu.submenu"),
-                    Some(ui::snap_id!("overlay.slash_menu")),
-                )
-                .snapshot_focused(interactive);
+            let mut sub_panel = placed_overlay_panel(
+                "slash-submenu",
+                sub_rect,
+                SLASH_MENU_RADIUS,
+                SLASH_MENU_PADDING,
+                palette,
+            )
+            .opacity(progress)
+            .snapshot(
+                ui::snap_id!("overlay.slash_menu.submenu"),
+                Some(ui::snap_id!("overlay.slash_menu")),
+            )
+            .snapshot_focused(interactive);
             if interactive {
                 sub_panel = sub_panel
                     .occlude()

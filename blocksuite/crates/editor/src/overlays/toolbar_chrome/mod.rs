@@ -8,10 +8,13 @@ use std::{cell::Cell, rc::Rc};
 
 mod hover;
 mod icons;
+mod surfaces;
 mod trigger_bounds;
 
 pub use hover::{HoverController, HoverPhase, TableScreenBox, safe_bridge_contains};
 pub use icons::{ChromeIcon, chrome_icon, duotone_text_badge};
+pub use surfaces::chrome_menu_surface;
+pub(crate) use surfaces::{overlay_panel_surface, placed_overlay_panel};
 pub(in crate::overlays) use trigger_bounds::ToolbarBounds;
 pub use trigger_bounds::TriggerKey;
 pub(crate) use trigger_bounds::{
@@ -427,17 +430,12 @@ pub(crate) fn measured_toolbar_dropdown_body(
     let max_w = (viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(0.0);
     let max_h = (viewport.h - 2.0 * POPOVER_EDGE_MARGIN).max(0.0);
     let eff_min_w = effective_min_width(min_width, max_w);
-    let mut panel = div()
-        .id(id.into())
+    let mut panel = chrome_menu_surface(div().id(id.into()), palette)
         .min_w(px(eff_min_w))
         .flex()
         .flex_col()
         .p(px(TOOLBAR_MENU_PADDING))
         .rounded(px(TOOLBAR_CHROME_RADIUS))
-        .bg(chrome_panel_bg(palette))
-        .border(px(TOOLBAR_CHROME_BORDER))
-        .border_color(chrome_border_color(palette))
-        .shadow(palette.theme.shadows("--affine-overlay-shadow").into())
         .opacity(progress)
         .snapshot(snap_id, Some(snap_parent))
         .snapshot_focused(interactive);
@@ -533,16 +531,11 @@ fn toolbar_dropdown_panel_inner(
     interactive: bool,
     palette: &Palette,
 ) -> Stateful<Div> {
-    let mut panel = place(rect)
-        .id(id)
+    let mut panel = chrome_menu_surface(place(rect).id(id), palette)
         .flex()
         .flex_col()
         .p(px(TOOLBAR_MENU_PADDING))
         .rounded(px(TOOLBAR_CHROME_RADIUS))
-        .bg(chrome_panel_bg(palette))
-        .border(px(TOOLBAR_CHROME_BORDER))
-        .border_color(chrome_border_color(palette))
-        .shadow(palette.theme.shadows("--affine-overlay-shadow").into())
         .overflow_hidden()
         .opacity(progress);
     if interactive {

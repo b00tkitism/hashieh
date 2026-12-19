@@ -21,7 +21,7 @@ pub use date_picker::{LinkedDocDatePickerAction, LinkedDocDatePickerState};
 use super::{
     OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement,
     Presence, SLASH_MENU_RADIUS, SLASH_SCROLL_GUTTER, caret_world_rect, emit, icon, place,
-    place_popover,
+    place_popover, placed_overlay_panel,
 };
 
 /// Maximum number of documents shown in the first group before folding into `N more docs`.

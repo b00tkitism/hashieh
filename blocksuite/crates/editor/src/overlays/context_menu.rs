@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     OverlayEvent, OverlayHost, POPOVER_BORDER, POPOVER_EDGE_MARGIN, Presence, emit_val, icon,
-    measured_popover, place,
+    measured_popover, placed_overlay_panel,
 };
 
 /// Width of the desktop editor context menu in logical pixels.
@@ -292,28 +292,22 @@ pub(super) fn render_context_menu<V: OverlayHost>(
         row
     };
 
-    let mut root = place(rect)
-        .id("editor-context-menu")
-        .when_some(focus_handle, |el, fh| el.track_focus(fh))
-        .flex()
-        .flex_col()
-        .p(px(CONTEXT_MENU_PADDING))
-        .rounded(px(CONTEXT_MENU_RADIUS))
-        .bg(palette.panel)
-        .border_1()
-        .border_color(palette.border)
-        .shadow(
-            palette
-                .theme
-                .shadows("--affine-overlay-panel-shadow")
-                .into(),
-        )
-        .opacity(progress)
-        .snapshot(
-            ui::snap_id!("overlay.context_menu"),
-            Some(ui::snap_id!("root.canvas")),
-        )
-        .snapshot_focused(interactive);
+    let mut root = placed_overlay_panel(
+        "editor-context-menu",
+        rect,
+        CONTEXT_MENU_RADIUS,
+        CONTEXT_MENU_PADDING,
+        palette,
+    )
+    .when_some(focus_handle, |el, fh| el.track_focus(fh))
+    .border_1()
+    .border_color(palette.border)
+    .opacity(progress)
+    .snapshot(
+        ui::snap_id!("overlay.context_menu"),
+        Some(ui::snap_id!("root.canvas")),
+    )
+    .snapshot_focused(interactive);
     if interactive {
         root = root
             .occlude()

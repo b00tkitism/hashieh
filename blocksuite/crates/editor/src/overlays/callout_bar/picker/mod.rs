@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     CalloutAction, OverlayEvent, OverlayHost, OverlayScene, POPOVER_BORDER, POPOVER_EDGE_MARGIN,
-    Placement, TOOLBAR_RADIUS, icon, place, place_popover,
+    Placement, TOOLBAR_RADIUS, icon, overlay_panel_surface, place, place_popover,
 };
 use super::{
     LinkBar, SingleLineInputSpec, data::matching_emoji, paint_single_line_input_inner_sized,
@@ -466,7 +466,7 @@ impl<V: OverlayHost> PickerPanel<V> {
         let toolbar = self.toolbar;
         let trigger = self.trigger;
         let panel = self.rect;
-        place(panel)
+        let root = place(panel)
             .id(format!("{picker_id}:{generation}:{open_seq}"))
             .track_focus(&focus)
             .block_mouse_except_scroll()
@@ -505,20 +505,10 @@ impl<V: OverlayHost> PickerPanel<V> {
                 }
                 window.prevent_default();
                 cx.stop_propagation();
-            })
-            .p(px(self.pad))
-            .rounded(px(TOOLBAR_RADIUS))
-            .bg(palette.panel)
+            });
+        overlay_panel_surface(root, TOOLBAR_RADIUS, self.pad, &palette)
             .border_1()
             .border_color(palette.border)
-            .shadow(
-                palette
-                    .theme
-                    .shadows("--affine-overlay-panel-shadow")
-                    .into(),
-            )
-            .flex()
-            .flex_col()
             .gap(px(GAP))
             .snapshot(
                 ui::snap_id!("{PICKER_ID}"),

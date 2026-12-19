@@ -30,8 +30,8 @@ use super::{
     TOOLBAR_PADDING, TOOLBAR_RADIUS, TOOLBAR_SEP_SLOT, TriggerKey, append_toolbar_groups,
     chrome_border_color, chrome_icon, dismiss_submenu_outside, duotone_text_badge, emit, emit_val,
     icon, intersect_flow_rect, measured_toolbar_dropdown_body, mount_measured_dropdown,
-    paint_single_line_input_inner_sized, place, place_popover, toolbar_chrome_container,
-    toolbar_icon_button, toolbar_menu_row,
+    overlay_panel_surface, paint_single_line_input_inner_sized, place, place_popover,
+    toolbar_chrome_container, toolbar_icon_button, toolbar_menu_row,
 };
 
 /// 9 semantic Callout background color options matching JS `0.27.5` `callout/configs/toolbar.ts:26-36`.

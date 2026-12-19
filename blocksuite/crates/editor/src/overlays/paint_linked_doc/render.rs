@@ -16,7 +16,8 @@ use super::{
     LINKED_DOC_MENU_PADDING, LINKED_DOC_MENU_WIDTH, LINKED_DOC_TOUCH_ITEM_HEIGHT,
     LinkedDocMenuState, LinkedDocRowKind, OverlayEvent, OverlayHost, OverlayScene, Overlays,
     POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, SLASH_MENU_RADIUS, SLASH_SCROLL_GUTTER, VisualRow,
-    build_visual_rows, emit, icon, linked_doc_anchor, place, place_popover, truncate_with_ellipsis,
+    build_visual_rows, emit, icon, linked_doc_anchor, place, place_popover, placed_overlay_panel,
+    truncate_with_ellipsis,
 };
 
 fn linked_doc_input_mask_elements(
@@ -198,26 +199,20 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
         list_width
     };
 
-    let mut panel = place(placed.rect)
-        .id("linked-doc-menu")
-        .flex()
-        .flex_col()
-        .p(px(LINKED_DOC_MENU_PADDING))
-        .rounded(px(SLASH_MENU_RADIUS))
-        .bg(palette.panel)
-        .shadow(
-            palette
-                .theme
-                .shadows("--affine-overlay-panel-shadow")
-                .into(),
-        )
-        .opacity(progress)
-        .snapshot(
-            ui::snap_id!("overlay.linked_doc_menu"),
-            Some(ui::snap_id!("root.canvas")),
-        )
-        .snapshot_focused(interactive)
-        .snapshot_text(menu.query.as_str());
+    let mut panel = placed_overlay_panel(
+        "linked-doc-menu",
+        placed.rect,
+        SLASH_MENU_RADIUS,
+        LINKED_DOC_MENU_PADDING,
+        palette,
+    )
+    .opacity(progress)
+    .snapshot(
+        ui::snap_id!("overlay.linked_doc_menu"),
+        Some(ui::snap_id!("root.canvas")),
+    )
+    .snapshot_focused(interactive)
+    .snapshot_text(menu.query.as_str());
     if interactive {
         panel = panel
             .occlude()

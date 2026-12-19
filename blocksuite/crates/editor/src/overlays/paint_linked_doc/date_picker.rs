@@ -12,7 +12,7 @@ use crate::{
     i18n::Key,
     overlays::{
         OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, POPOVER_GAP,
-        Placement, Presence, emit, icon, place, place_popover,
+        Placement, Presence, emit, icon, place_popover, placed_overlay_panel,
     },
     theme::{Palette, TYPOGRAPHY},
 };
@@ -192,19 +192,7 @@ pub(in crate::overlays) fn render_linked_doc_date_picker<V: OverlayHost>(
         }
     };
 
-    let mut card = place(rect)
-        .id("linked-doc-date-picker")
-        .flex()
-        .flex_col()
-        .p(px(PAD))
-        .rounded(px(12.0))
-        .bg(palette.panel)
-        .shadow(
-            palette
-                .theme
-                .shadows("--affine-overlay-panel-shadow")
-                .into(),
-        )
+    let mut card = placed_overlay_panel("linked-doc-date-picker", rect, 12.0, PAD, palette)
         .opacity(progress)
         .snapshot(ui::snap_id!("overlay.linked_doc_date_picker"), None);
 
