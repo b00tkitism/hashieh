@@ -2,7 +2,10 @@
 //! single-worker serialized playback, generation/sequence guards, zero idle threads, and panic isolation.
 
 mod playback_worker;
+mod probe_cache;
 mod probe_worker;
+#[cfg(test)]
+mod tests;
 
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -25,6 +28,7 @@ pub use playback_worker::ActiveListener;
 use playback_worker::{
     PlaybackActivity, PlaybackWorkerContext, run_playback_worker_loop, transition_active_to_failed,
 };
+use probe_cache::{AudioContentDigest, ProbeHintKey, ScopeProbeCache, SharedProbeEntry};
 use probe_worker::{ProbeJob, spawn_probe_worker_if_needed};
 
 /// Maximum settled probe entries (`Ready` / `Failed`) retained in cache.
@@ -40,14 +44,6 @@ pub(super) const SINK_FEED_CHUNK_FRAMES: usize = 2048;
 pub(super) const ERR_UNSUPPORTED_OR_CORRUPT: &str = "Unsupported or corrupted audio";
 pub(super) const ERR_PLAYBACK_UNAVAILABLE: &str = "Audio playback unavailable";
 pub(super) const ERR_PLAYBACK_FAILED: &str = "Failed to play audio";
-
-fn resource_key_from_playback(key: &AudioPlaybackKey) -> AudioResourceKey {
-    AudioResourceKey {
-        scope_id: key.scope_id,
-        source_id: key.source_id.clone(),
-        content_hash: key.content_hash,
-    }
-}
 
 pub(super) fn playback_matches_resource(play: &AudioPlaybackKey, res: &AudioResourceKey) -> bool {
     play.scope_id == res.scope_id
@@ -171,7 +167,11 @@ pub(super) struct SnapshotEntry {
 }
 
 struct EngineInner {
-    settled_probes: HashMap<AudioResourceKey, (u64, AudioProbeResult)>,
+    scope_settled: ScopeProbeCache,
+    settled_by_digest: HashMap<AudioContentDigest, SharedProbeEntry>,
+    digest_hints: HashMap<ProbeHintKey, AudioContentDigest>,
+    #[cfg(test)]
+    probe_decode_count: usize,
     probe_access_seq: u64,
     inflight_probes: HashMap<AudioResourceKey, Arc<AtomicBool>>,
     probe_queue: VecDeque<ProbeJob>,
@@ -191,7 +191,11 @@ struct EngineInner {
 impl EngineInner {
     fn new() -> Self {
         Self {
-            settled_probes: HashMap::new(),
+            scope_settled: ScopeProbeCache::default(),
+            settled_by_digest: HashMap::new(),
+            digest_hints: HashMap::new(),
+            #[cfg(test)]
+            probe_decode_count: 0,
             probe_access_seq: 0,
             inflight_probes: HashMap::new(),
             probe_queue: VecDeque::new(),
@@ -204,35 +208,6 @@ impl EngineInner {
             playback_worker_running: false,
             force_session_reset: false,
             rejected_stale_calls: 0,
-        }
-    }
-
-    fn next_access_seq(&mut self) -> u64 {
-        self.probe_access_seq = self.probe_access_seq.saturating_add(1);
-        self.probe_access_seq
-    }
-
-    pub(super) fn insert_settled_probe(&mut self, key: AudioResourceKey, result: AudioProbeResult) {
-        let seq = self.next_access_seq();
-        self.settled_probes.insert(key.clone(), (seq, result));
-        while self.settled_probes.len() > MAX_AUDIO_PROBES {
-            let oldest = self
-                .settled_probes
-                .iter()
-                .filter(|(k, _)| *k != &key)
-                .min_by_key(|(_, (entry_seq, _))| *entry_seq)
-                .map(|(k, _)| k.clone());
-            let Some(evict_key) = oldest else {
-                break;
-            };
-            self.settled_probes.remove(&evict_key);
-        }
-    }
-
-    fn known_duration(&self, key: &AudioResourceKey) -> f64 {
-        match self.settled_probes.get(key) {
-            Some((_, AudioProbeResult::Ready(meta))) => meta.duration_secs,
-            _ => 0.0,
         }
     }
 
@@ -326,7 +301,17 @@ impl NativeAudioHost {
 
     #[cfg(test)]
     pub(crate) fn probe_cache_len(&self) -> usize {
-        self.state.lock().settled_probes.len()
+        self.state.lock().settled_by_digest.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_decode_count(&self) -> usize {
+        self.state.lock().probe_decode_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scope_probe_cache_len(&self) -> usize {
+        self.state.lock().scope_settled.len()
     }
 
     #[cfg(test)]
@@ -393,12 +378,8 @@ impl AudioPlaybackHost for NativeAudioHost {
     ) -> AudioProbeResult {
         let need_spawn = {
             let mut inner = self.state.lock();
-            if let Some(existing) = inner.settled_probes.get(key).map(|(_, res)| res.clone()) {
-                let seq = inner.next_access_seq();
-                if let Some((entry_seq, _)) = inner.settled_probes.get_mut(key) {
-                    *entry_seq = seq;
-                }
-                return existing;
+            if let Some(result) = inner.cached_probe(key, mime_type, bytes) {
+                return result;
             }
             if inner.inflight_probes.contains_key(key) {
                 return AudioProbeResult::Pending;
@@ -468,8 +449,7 @@ impl AudioPlaybackHost for NativeAudioHost {
                 None
             };
 
-            let res_key = resource_key_from_playback(key);
-            let duration_secs = inner.known_duration(&res_key);
+            let duration_secs = inner.known_duration(key);
             let clamped_pos = clamp_position(position_secs, duration_secs);
 
             inner.snapshots.insert(
@@ -578,8 +558,7 @@ impl AudioPlaybackHost for NativeAudioHost {
     fn seek(&self, key: &AudioPlaybackKey, position_secs: f64) {
         let mut inner = self.state.lock();
         let slot_key = (key.scope_id, key.block_id.clone());
-        let res_key = resource_key_from_playback(key);
-        let duration_secs = inner.known_duration(&res_key);
+        let duration_secs = inner.known_duration(key);
         if !inner.snapshots.contains_key(&slot_key) {
             let latest = inner
                 .latest_play_seq
@@ -667,7 +646,7 @@ impl AudioPlaybackHost for NativeAudioHost {
     fn invalidate(&self, key: &AudioResourceKey) {
         let (wake_scopes, notify_self) = {
             let mut inner = self.state.lock();
-            inner.settled_probes.remove(key);
+            inner.invalidate_settled(key);
             let freed_slot = if let Some(cancel) = inner.inflight_probes.remove(key) {
                 cancel.store(true, Ordering::Release);
                 inner.probe_queue.retain(|j| j.key != *key);
@@ -724,7 +703,7 @@ impl AudioPlaybackHost for NativeAudioHost {
             inner.snapshots.retain(|(sid, _), _| *sid != scope_id);
             inner.latest_play_seq.remove(&scope_id);
             inner.retry_scopes.remove(&scope_id);
-            inner.settled_probes.retain(|k, _| k.scope_id != scope_id);
+            inner.scope_settled.release_scope(scope_id);
 
             let mut freed_slot = false;
             let mut to_cancel = Vec::new();
@@ -787,272 +766,5 @@ fn clamp_position(pos: f64, duration_secs: f64) -> f64 {
         pos.clamp(0.0, duration_secs)
     } else {
         pos
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        },
-        thread::{self, ThreadId},
-        time::Duration,
-    };
-
-    use blocksuite_editor::block_flow::{
-        AudioPlayState, AudioPlaybackHost, AudioPlaybackKey, subscribe_audio_wakeup,
-    };
-    use parking_lot::{Condvar, Mutex};
-
-    use super::NativeAudioHost;
-    use crate::{
-        PcmSink, PcmSinkFactory, RenderedFrameCounter, SinkEvent, SinkFormat,
-        test_fixtures::synth_wav_i16, tests::FakeSinkFactory,
-    };
-
-    fn key(scope_id: u64, play_seq: u64) -> AudioPlaybackKey {
-        AudioPlaybackKey {
-            scope_id,
-            block_id: format!("blk-{scope_id}"),
-            source_id: "src-lifecycle".to_string(),
-            content_hash: 0x5EED,
-            play_seq,
-        }
-    }
-
-    fn sine_wav() -> Arc<Vec<u8>> {
-        Arc::new(synth_wav_i16(48_000, 2, 48_000, |frame, _| {
-            (frame as f32 * 0.05).sin() * 0.3
-        }))
-    }
-
-    #[derive(Default)]
-    struct ActivityLog {
-        events: Mutex<Vec<(bool, ThreadId)>>,
-        changed: Condvar,
-    }
-
-    impl ActivityLog {
-        fn wait_for(&self, expected: &[bool]) -> Vec<ThreadId> {
-            let mut events = self.events.lock();
-            for _ in 0..200 {
-                if events.iter().map(|(a, _)| *a).eq(expected.iter().copied()) {
-                    break;
-                }
-                self.changed
-                    .wait_for(&mut events, Duration::from_millis(25));
-            }
-            let seen: Vec<bool> = events.iter().map(|(a, _)| *a).collect();
-            assert_eq!(seen, expected);
-            events.iter().map(|(_, t)| *t).collect()
-        }
-    }
-
-    #[test]
-    fn lifecycle_pause_and_active_listener_run_on_the_playback_worker() {
-        let wav = sine_wav();
-        let factory = FakeSinkFactory::new(false);
-        let host = NativeAudioHost::new(factory.clone());
-        let log = Arc::new(ActivityLog::default());
-        let recorder = Arc::clone(&log);
-        host.set_active_listener(Some(Arc::new(move |active| {
-            recorder
-                .events
-                .lock()
-                .push((active, thread::current().id()));
-            recorder.changed.notify_all();
-        })));
-        let wakeups = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&wakeups);
-        let _sub = subscribe_audio_wakeup(
-            9_102,
-            Arc::new(move || {
-                counter.fetch_add(1, Ordering::AcqRel);
-            }),
-        );
-        assert!(
-            !host.pause_active_for_lifecycle(),
-            "an idle engine pauses nothing"
-        );
-
-        let (first, second) = (key(9_101, 1), key(9_102, 1));
-        host.play(&first, "audio/wav", &wav, 0.0, 1.0);
-        factory.wait_until(|st| st.created_count == 1);
-        // A block that takes over the device keeps the session active.
-        host.play(&second, "audio/wav", &wav, 0.0, 1.0);
-        factory.wait_until(|st| st.created_count == 2);
-        log.wait_for(&[true]);
-
-        let before = wakeups.load(Ordering::Acquire);
-        assert!(host.pause_active_for_lifecycle());
-        assert_eq!(wakeups.load(Ordering::Acquire), before + 1);
-        host.wait_idle();
-        assert_eq!(
-            host.playback_snapshot(&second).state,
-            AudioPlayState::Paused
-        );
-        // The normal worker exit reports `false` once, as often as it reported `true`.
-        let threads = log.wait_for(&[true, false]);
-        let ui_thread = thread::current().id();
-        assert!(
-            threads.iter().all(|t| *t != ui_thread),
-            "the listener runs only on the playback worker"
-        );
-        assert!(!host.pause_active_for_lifecycle());
-
-        host.play(&key(9_102, 2), "audio/wav", &wav, 0.0, 1.0);
-        factory.wait_until(|st| st.created_count == 3);
-        log.wait_for(&[true, false, true]);
-        host.set_active_listener(None);
-        host.pause_active_for_lifecycle();
-        host.wait_idle();
-        log.wait_for(&[true, false, true]);
-    }
-
-    #[test]
-    fn panicking_listener_keeps_the_playback_queued_in_its_callback() {
-        let wav = sine_wav();
-        let factory = FakeSinkFactory::new(false);
-        let host = NativeAudioHost::new(factory.clone());
-        let (first, second) = (key(9_201, 1), key(9_202, 1));
-        let weak = Arc::downgrade(&host);
-        let (queued, queued_wav, queued_key) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::clone(&wav),
-            second.clone(),
-        );
-        let queued_flag = Arc::clone(&queued);
-        host.set_active_listener(Some(Arc::new(move |active| {
-            if !active && !queued_flag.swap(true, Ordering::AcqRel) {
-                if let Some(host) = weak.upgrade() {
-                    host.play(&queued_key, "audio/wav", &queued_wav, 0.0, 1.0);
-                }
-                panic!("listener panic after it queued a playback");
-            }
-        })));
-
-        host.play(&first, "audio/wav", &wav, 0.0, 1.0);
-        factory.wait_until(|st| st.created_count == 1);
-        assert!(host.pause_active_for_lifecycle());
-        factory.wait_until(|st| st.created_count == 2);
-        assert!(queued.load(Ordering::Acquire));
-        assert_eq!(host.active_playback_threads(), 1);
-        assert_eq!(
-            host.playback_snapshot(&second).state,
-            AudioPlayState::Playing
-        );
-        host.set_active_listener(None);
-        host.pause_active_for_lifecycle();
-        host.wait_idle();
-    }
-
-    /// Holds each sink in `stop_and_release` until the test opens the gate.
-    #[derive(Default)]
-    struct ReleaseGate {
-        /// Created sinks, whether a release waits, and whether the gate is open.
-        state: Mutex<(usize, bool, bool)>,
-        changed: Condvar,
-    }
-
-    impl ReleaseGate {
-        fn wait(&self, mut pred: impl FnMut(&(usize, bool, bool)) -> bool) {
-            let mut st = self.state.lock();
-            for _ in 0..200 {
-                if pred(&st) {
-                    return;
-                }
-                self.changed.wait_for(&mut st, Duration::from_millis(25));
-            }
-            assert!(pred(&st), "timed out waiting for the release gate");
-        }
-
-        fn set(&self, update: impl FnOnce(&mut (usize, bool, bool))) {
-            update(&mut self.state.lock());
-            self.changed.notify_all();
-        }
-    }
-
-    struct GatedSink {
-        format: SinkFormat,
-        gate: Arc<ReleaseGate>,
-    }
-
-    impl PcmSink for GatedSink {
-        fn format(&self) -> SinkFormat {
-            self.format
-        }
-        fn set_rate(&self, _rate: f32) {}
-        fn write_interleaved(&mut self, _samples: &[f32]) -> Result<usize, String> {
-            Ok(0)
-        }
-        fn rendered_source_frames(&self) -> u64 {
-            0
-        }
-        fn flush_and_reset_frames(&mut self, _base_frame: u64) {}
-        fn finish_input(&mut self) {}
-        fn is_drained(&self) -> bool {
-            false
-        }
-        fn stop_and_release(&mut self) {
-            self.gate.set(|st| st.1 = true);
-            self.gate.wait(|st| st.2);
-        }
-    }
-
-    struct GatedSinkFactory(Arc<ReleaseGate>);
-
-    impl PcmSinkFactory for GatedSinkFactory {
-        fn create_sink(
-            &self,
-            format: SinkFormat,
-            _initial_rate: f32,
-            _rendered_frames: Arc<RenderedFrameCounter>,
-            _on_event: Arc<dyn Fn(SinkEvent) + Send + Sync>,
-            _on_wake_producer: Arc<dyn Fn() + Send + Sync>,
-        ) -> Result<Box<dyn PcmSink>, String> {
-            self.0.set(|st| st.0 += 1);
-            Ok(Box::new(GatedSink {
-                format,
-                gate: Arc::clone(&self.0),
-            }))
-        }
-    }
-
-    #[test]
-    fn playback_queued_during_a_lifecycle_release_reactivates_the_session() {
-        let wav = sine_wav();
-        let gate = Arc::new(ReleaseGate::default());
-        let host = NativeAudioHost::new(Arc::new(GatedSinkFactory(Arc::clone(&gate))));
-        let log = Arc::new(ActivityLog::default());
-        let recorder = Arc::clone(&log);
-        host.set_active_listener(Some(Arc::new(move |active| {
-            recorder
-                .events
-                .lock()
-                .push((active, thread::current().id()));
-            recorder.changed.notify_all();
-        })));
-        let (first, second) = (key(9_301, 1), key(9_302, 1));
-
-        host.play(&first, "audio/wav", &wav, 0.0, 1.0);
-        gate.wait(|st| st.0 == 1);
-        log.wait_for(&[true]);
-        // The worker still releases the first sink when the next playback arrives.
-        assert!(host.pause_active_for_lifecycle());
-        gate.wait(|st| st.1);
-        host.play(&second, "audio/wav", &wav, 0.0, 1.0);
-        gate.set(|st| st.2 = true);
-
-        gate.wait(|st| st.0 == 2);
-        log.wait_for(&[true, false, true]);
-        assert_eq!(
-            host.playback_snapshot(&second).state,
-            AudioPlayState::Playing
-        );
-        host.stop(&second);
-        host.wait_idle();
-        log.wait_for(&[true, false, true, false]);
     }
 }

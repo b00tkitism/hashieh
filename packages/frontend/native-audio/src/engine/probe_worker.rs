@@ -16,7 +16,7 @@ use crate::decode_stream::probe_audio_bytes;
 
 use super::{
     ERR_PLAYBACK_UNAVAILABLE, ERR_UNSUPPORTED_OR_CORRUPT, EngineInner, IdleNotifier,
-    playback_matches_resource,
+    playback_matches_resource, probe_cache::AudioContentDigest,
 };
 
 pub(super) struct ProbeJob {
@@ -84,59 +84,13 @@ pub(super) fn spawn_probe_worker_if_needed(
                     }
                 };
 
-                if job.cancel.load(Ordering::Relaxed) {
+                if job.cancel.load(Ordering::Acquire) {
                     continue;
                 }
-
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    probe_audio_bytes(Arc::clone(&job.bytes), &job.mime_type, &job.cancel)
-                }));
-
-                if job.cancel.load(Ordering::Relaxed) {
-                    continue;
-                }
-
-                let result = match outcome {
-                    Ok(Ok(probed)) => AudioProbeResult::Ready(probed.metadata),
-                    Ok(Err(err)) => {
-                        log::warn!("audio probe failed for {}: {err}", job.key.source_id);
-                        AudioProbeResult::Failed(ERR_UNSUPPORTED_OR_CORRUPT.to_string())
+                if let Some(wake_scopes) = probe_job(&state_arc, &job) {
+                    for scope_id in wake_scopes {
+                        notify_audio_wakeup(Some(scope_id));
                     }
-                    Err(_) => {
-                        log::warn!("audio probe worker panicked for {}", job.key.source_id);
-                        AudioProbeResult::Failed(ERR_UNSUPPORTED_OR_CORRUPT.to_string())
-                    }
-                };
-
-                let wake_scopes = {
-                    let mut inner = state_arc.lock();
-                    let still_current = inner
-                        .inflight_probes
-                        .get(&job.key)
-                        .is_some_and(|c| Arc::ptr_eq(c, &job.cancel));
-                    if !still_current {
-                        continue;
-                    }
-                    inner.inflight_probes.remove(&job.key);
-                    if let AudioProbeResult::Ready(ref meta) = result {
-                        for entry in inner.snapshots.values_mut() {
-                            if playback_matches_resource(&entry.key, &job.key)
-                                && entry.snapshot.duration_secs <= 0.0
-                            {
-                                entry.snapshot.duration_secs = meta.duration_secs;
-                            }
-                        }
-                    }
-                    inner.insert_settled_probe(job.key.clone(), result);
-                    let mut scopes = inner.drain_retry_scopes();
-                    if !scopes.contains(&job.key.scope_id) {
-                        scopes.push(job.key.scope_id);
-                    }
-                    scopes
-                };
-
-                for scope_id in wake_scopes {
-                    notify_audio_wakeup(Some(scope_id));
                 }
             }
         });
@@ -150,8 +104,10 @@ pub(super) fn spawn_probe_worker_if_needed(
             let mut scopes = inner.drain_retry_scopes();
             while let Some(job) = inner.probe_queue.pop_front() {
                 inner.inflight_probes.remove(&job.key);
-                inner.insert_settled_probe(
-                    job.key.clone(),
+                inner.remember_scope_probe(
+                    &job.key,
+                    &job.mime_type,
+                    None,
                     AudioProbeResult::Failed(ERR_PLAYBACK_UNAVAILABLE.to_string()),
                 );
                 if !scopes.contains(&job.key.scope_id) {
@@ -164,5 +120,71 @@ pub(super) fn spawn_probe_worker_if_needed(
         for scope_id in wake_scopes {
             notify_audio_wakeup(Some(scope_id));
         }
+    }
+}
+
+fn probe_job(state: &Mutex<EngineInner>, job: &ProbeJob) -> Option<Vec<u64>> {
+    let digest = AudioContentDigest::compute(&job.mime_type, &job.bytes);
+    let mut inner = state.lock();
+    if !job.is_current(&inner) {
+        return None;
+    }
+    let result = if let Some(entry) = inner.settled_by_digest.get(&digest) {
+        entry.result.clone()
+    } else {
+        #[cfg(test)]
+        {
+            inner.probe_decode_count += 1;
+        }
+        drop(inner);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            probe_audio_bytes(Arc::clone(&job.bytes), &job.mime_type, &job.cancel)
+        }));
+        let decoded = match outcome {
+            Ok(Ok(probed)) => AudioProbeResult::Ready(probed.metadata),
+            Ok(Err(err)) => {
+                log::warn!("audio probe failed for {}: {err}", job.key.source_id);
+                AudioProbeResult::Failed(ERR_UNSUPPORTED_OR_CORRUPT.to_string())
+            }
+            Err(_) => {
+                log::warn!("audio probe worker panicked for {}", job.key.source_id);
+                AudioProbeResult::Failed(ERR_UNSUPPORTED_OR_CORRUPT.to_string())
+            }
+        };
+        inner = state.lock();
+        if !job.is_current(&inner) {
+            return None;
+        }
+        decoded
+    };
+
+    inner.inflight_probes.remove(&job.key);
+    let digest = if let AudioProbeResult::Ready(ref meta) = result {
+        for entry in inner.snapshots.values_mut() {
+            if playback_matches_resource(&entry.key, &job.key)
+                && entry.snapshot.duration_secs <= 0.0
+            {
+                entry.snapshot.duration_secs = meta.duration_secs;
+            }
+        }
+        inner.remember_shared_probe(&job.key, digest.clone(), &job.bytes, result.clone());
+        Some(digest)
+    } else {
+        None
+    };
+    inner.remember_scope_probe(&job.key, &job.mime_type, digest, result);
+    let mut scopes = inner.drain_retry_scopes();
+    if !scopes.contains(&job.key.scope_id) {
+        scopes.push(job.key.scope_id);
+    }
+    Some(scopes)
+}
+
+impl ProbeJob {
+    fn is_current(&self, inner: &EngineInner) -> bool {
+        inner
+            .inflight_probes
+            .get(&self.key)
+            .is_some_and(|cancel| Arc::ptr_eq(cancel, &self.cancel))
     }
 }

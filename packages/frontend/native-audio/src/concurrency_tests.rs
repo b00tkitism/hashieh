@@ -5,6 +5,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc,
     },
     time::Duration,
 };
@@ -211,7 +212,7 @@ impl PcmSinkFactory for BarrierSinkFactory {
 }
 
 #[test]
-fn cross_window_invalidate_isolates_probes_and_clears_matching_playing_snapshots() {
+fn cross_window_invalidate_isolates_probes_and_queued_windows_decode_once() {
     let factory = BarrierSinkFactory::new();
     let host = NativeAudioHost::new(factory.clone());
     let wav = short_wav(0.25, 8_000);
@@ -223,24 +224,57 @@ fn cross_window_invalidate_isolates_probes_and_clears_matching_playing_snapshots
     };
     let res_b = AudioResourceKey {
         scope_id: 202,
-        source_id: "shared-src".to_string(),
+        ..res_a.clone()
+    };
+    let res_c = AudioResourceKey {
+        scope_id: 104,
+        ..res_a.clone()
+    };
+    let copy = Arc::new((*wav).clone());
+    // Hold the worker at a wakeup while the three windows queue probes.
+    let blocker = AudioResourceKey {
+        scope_id: 103,
+        source_id: "probe-blocker".to_string(),
         content_hash: 42,
     };
-
-    let _ = host.probe_audio(&res_a, "audio/wav", &wav);
-    let _ = host.probe_audio(&res_b, "audio/wav", &wav);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let resume_rx = Mutex::new(resume_rx);
+    let _subscription = subscribe_audio_wakeup(
+        blocker.scope_id,
+        Arc::new(move || {
+            let _ = entered_tx.send(());
+            let _ = resume_rx.lock().recv();
+        }),
+    );
+    assert_eq!(
+        host.probe_audio(&blocker, "audio/wav", &short_wav(0.1, 8_000)),
+        AudioProbeResult::Pending
+    );
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("probe worker wakeup");
+    let before = host.probe_decode_count();
+    for (key, bytes) in [(&res_a, &wav), (&res_b, &wav), (&res_c, &copy)] {
+        assert_eq!(
+            host.probe_audio(key, "audio/wav", bytes),
+            AudioProbeResult::Pending
+        );
+    }
+    assert_eq!(host.inflight_probe_len(), 3);
     host.invalidate(&res_a);
+    assert_eq!(host.inflight_probe_len(), 2);
+    resume_tx.send(()).expect("resume probe worker");
     host.wait_idle();
 
-    assert!(
-        matches!(
-            host.probe_audio(&res_b, "audio/wav", &wav),
+    for (key, bytes) in [(&res_b, &wav), (&res_c, &copy), (&res_a, &copy)] {
+        assert!(matches!(
+            host.probe_audio(key, "audio/wav", bytes),
             AudioProbeResult::Ready(_)
-        ),
-        "invalidating scope A must not cancel or evict scope B's probe"
-    );
+        ));
+    }
+    assert_eq!(host.probe_decode_count(), before + 1);
 
-    // Same-source dual blocks in scope A: invalidate must stop playback and clear both snapshots.
     let block1 = AudioPlaybackKey {
         scope_id: 101,
         block_id: "blk-1".to_string(),
@@ -265,6 +299,7 @@ fn cross_window_invalidate_isolates_probes_and_clears_matching_playing_snapshots
     );
 
     host.invalidate(&res_a);
+    assert_eq!(host.probe_cache_len(), 1); // Only the blocker stays cached.
     assert_eq!(host.playback_snapshot(&block1).state, AudioPlayState::Idle);
     assert_eq!(host.playback_snapshot(&block2).state, AudioPlayState::Idle);
     {
@@ -273,13 +308,25 @@ fn cross_window_invalidate_isolates_probes_and_clears_matching_playing_snapshots
         factory.cv.notify_all();
     }
     host.wait_idle();
+    assert!(matches!(
+        host.probe_audio(&res_b, "audio/wav", &wav),
+        AudioProbeResult::Ready(_)
+    ));
+    assert_eq!(
+        host.probe_audio(&res_a, "audio/wav", &copy),
+        AudioProbeResult::Pending
+    );
+    host.wait_idle();
+    assert_eq!(host.probe_decode_count(), before + 2);
 }
 
 #[test]
 fn three_hundred_concurrent_probes_respect_inflight_cap_and_all_converge_to_ready() {
     let factory = BarrierSinkFactory::new();
     let host = NativeAudioHost::new(factory);
-    let wav = short_wav(0.05, 8_000);
+    let wavs: Vec<_> = (0..300)
+        .map(|i| Arc::new(synth_wav_i16(8_000, 1, 400, |_, _| i as f32 / 400.0)))
+        .collect();
 
     let wake_count = Arc::new(AtomicUsize::new(0));
     let wake_count_cb = Arc::clone(&wake_count);
@@ -293,23 +340,21 @@ fn three_hundred_concurrent_probes_respect_inflight_cap_and_all_converge_to_read
     let keys: Vec<AudioResourceKey> = (0..300u64)
         .map(|i| AudioResourceKey {
             scope_id: 77,
-            source_id: format!("batch-{i}"),
-            content_hash: i + 1,
+            source_id: format!("batch-{}", i / 2),
+            content_hash: i % 2,
         })
         .collect();
 
     let mut ready = vec![false; keys.len()];
     for _round in 0..50 {
-        for (idx, key) in keys.iter().enumerate() {
-            if ready[idx] {
+        for ((key, wav), ready) in keys.iter().zip(&wavs).zip(&mut ready) {
+            if *ready {
                 continue;
             }
-            if matches!(
-                host.probe_audio(key, "audio/wav", &wav),
+            *ready = matches!(
+                host.probe_audio(key, "audio/wav", wav),
                 AudioProbeResult::Ready(_)
-            ) {
-                ready[idx] = true;
-            }
+            );
             assert!(host.inflight_probe_len() <= MAX_INFLIGHT_PROBES);
             assert!(host.probe_cache_len() <= MAX_AUDIO_PROBES);
         }
@@ -325,8 +370,11 @@ fn three_hundred_concurrent_probes_respect_inflight_cap_and_all_converge_to_read
         ready.iter().filter(|&&r| r).count(),
         keys.len()
     );
-    assert!(host.probe_cache_len() <= MAX_AUDIO_PROBES);
+    host.wait_idle();
+    assert_eq!(host.probe_cache_len(), MAX_AUDIO_PROBES);
+    assert_eq!(host.scope_probe_cache_len(), MAX_AUDIO_PROBES);
     assert_eq!(host.inflight_probe_len(), 0);
+    assert_eq!(host.active_probe_threads(), 0);
     assert!(wake_count.load(Ordering::Acquire) > 0);
 }
 
@@ -734,7 +782,7 @@ fn same_play_seq_replay_after_stop_and_seek_watermark_are_enforced() {
     assert_eq!(host.rejected_stale_calls(), rej + 2);
     assert_eq!(host.playback_snapshot(&key_d6).state, AudioPlayState::Idle);
 
-    // Pre-positioned seek(8) may start play(8) at most once; replaying play(8) after pause fails.
+    // Pre-positioned seek(8) may start play(8) at most once. Replay after pause fails.
     host.play(&key_c8, "audio/wav", &wav, 0.4, 1.0);
     assert_eq!(
         host.playback_snapshot(&key_c8).state,

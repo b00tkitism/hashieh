@@ -8,7 +8,7 @@ use opus_pure::{Application, OpusEncoder};
 use crate::{
     WAVEFORM_POINTS,
     decode_stream::{OpenedAudioStream, probe_audio_bytes},
-    test_fixtures::{LIBOPUS_FIXTURES, WEBM_OPUS_FIXTURE, wrap_ogg_opus},
+    test_fixtures::{LIBOPUS_FIXTURES, WEBM_OPUS_FIXTURE, webm_opus_two_tone_bytes, wrap_ogg_opus},
 };
 
 fn decode_all_interleaved(bytes: Arc<Vec<u8>>, mime_type: &str) -> (u16, Vec<f32>) {
@@ -121,6 +121,50 @@ fn webm_opus_probe_full_duration_and_midstream_seek() {
         best_rmse < 0.08 && best_lag.abs() <= 64,
         "WebM/Opus mid-stream seek diverged beyond 1 ms container precision (best_rmse={best_rmse:.4}, best_lag={best_lag})"
     );
+}
+
+#[test]
+fn webm_opus_seek_decodes_the_tone_at_the_requested_position() {
+    let bytes = Arc::new(webm_opus_two_tone_bytes());
+    let mut stream = OpenedAudioStream::open(bytes, "audio/webm").expect("open WebM");
+    let format = stream.format();
+    assert_eq!(format.channels, 1);
+    assert_eq!(format.sample_rate, 48_000);
+    let window = format.sample_rate as usize / 10;
+
+    for (target_frame, expected_hz) in [(12_000, 300.0), (64_800, 1_200.0)] {
+        assert_eq!(
+            stream.seek_to_frame(target_frame).expect("seek"),
+            target_frame
+        );
+        let mut pcm = Vec::new();
+        let mut packet = Vec::new();
+        while pcm.len() < window {
+            assert!(stream.decode_next_clamped(&mut packet).expect("decode"));
+            pcm.extend_from_slice(&packet);
+        }
+        let (cos_sum, sin_sum, energy) = pcm[..window].iter().enumerate().fold(
+            (0.0, 0.0, 0.0),
+            |(cos_sum, sin_sum, energy), (index, &sample)| {
+                let angle = std::f64::consts::TAU * expected_hz * index as f64
+                    / f64::from(format.sample_rate);
+                let (sin, cos) = angle.sin_cos();
+                let sample = f64::from(sample);
+                (
+                    cos_sum + cos * sample,
+                    sin_sum + sin * sample,
+                    energy + sample * sample,
+                )
+            },
+        );
+        // The expected tone must account for more than half the signal energy.
+        let tone_fraction =
+            2.0 * (cos_sum * cos_sum + sin_sum * sin_sum) / (window as f64 * energy);
+        assert!(
+            tone_fraction > 0.5,
+            "seek to frame {target_frame}: {expected_hz} Hz accounts for {tone_fraction:.3} of the signal"
+        );
+    }
 }
 
 /// Seeking early (`2400` < 80 ms pre-roll) on a single-page Ogg Opus stream re-reads the page
