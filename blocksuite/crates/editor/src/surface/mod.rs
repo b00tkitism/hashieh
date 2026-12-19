@@ -1,4 +1,5 @@
 //! World-space geometry and paint layout for BlockSuite surface elements.
+mod commit_patch;
 mod connector;
 mod incremental;
 mod labels;
@@ -12,6 +13,8 @@ mod rough;
 pub mod rtl;
 mod shapes;
 mod strokes;
+
+pub(crate) use commit_patch::SurfaceShapeCommitPatch;
 
 pub(crate) use connector::drag_indicator_path;
 pub use connector::{preview_connector_polyline, preview_curve_cubic, snap_connector_endpoint};

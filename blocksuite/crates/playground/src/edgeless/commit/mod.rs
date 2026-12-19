@@ -49,6 +49,35 @@ fn mindmap_drag_exclusions<'a>(
     Ok(excluded)
 }
 
+fn is_single_surface_xywh_commit(
+    commit: &y_octo::SessionCommit<blocksuite_playground_doc::session::SelectionSnapshot>,
+    surface_id: &str,
+    element_id: &str,
+) -> bool {
+    if commit.changed.len() != 1 {
+        return false;
+    }
+    let change = &commit.changed[0];
+    if change.keys.len() != 1 || change.keys[0] != "xywh" {
+        return false;
+    }
+    let Some(path) = change.path.as_ref() else {
+        return false;
+    };
+    if path.root != "blocks" {
+        return false;
+    }
+    matches!(
+        path.segments.as_slice(),
+        [
+            y_octo::PathSegment::Key(sid),
+            y_octo::PathSegment::Key(pe),
+            y_octo::PathSegment::Key(val),
+            y_octo::PathSegment::Key(eid),
+        ] if sid == surface_id && pe == "prop:elements" && val == "value" && eid == element_id
+    )
+}
+
 impl PlaygroundView {
     pub(crate) fn on_edgeless_left_up(
         &mut self,
@@ -170,6 +199,30 @@ impl PlaygroundView {
                 } else {
                     None
                 };
+                let patch_target = fast_single_item.as_ref().and_then(|item| {
+                    if item.kind.is_block()
+                        || item.kind != SpatialItemKind::Shape
+                        || self.edgeless.authoring.selection.len() != 1
+                        || !self.edgeless.authoring.selection.contains(&item.id)
+                    {
+                        return None;
+                    }
+                    let sid = item.surface_id.as_ref()?;
+                    let painted = self
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|p| p.id == item.id)?;
+                    if painted.in_mindmap
+                        || painted.parent_group_id.is_some()
+                        || painted.rotate_deg != 0.0
+                        || item.rotate_deg != 0.0
+                    {
+                        return None;
+                    }
+                    Some((sid.clone(), item.id.clone()))
+                });
                 let commit = if let Some(item) = fast_single_item {
                     let r = item.rect;
                     let xywh = [
@@ -235,7 +288,27 @@ impl PlaygroundView {
                     })
                 };
                 if let Some(commit) = commit {
+                    let old_rev = self.doc_rev;
+                    let can_emit_patch = self.edgeless.pending_surface_geom_patch.is_none()
+                        && self.edgeless.has_rendered_doc_rev(old_rev)
+                        && !commit.update.is_empty()
+                        && patch_target.as_ref().is_some_and(|(sid, eid)| {
+                            is_single_surface_xywh_commit(&commit, sid, eid)
+                        });
                     self.did_edgeless_doc_commit(commit, cx);
+                    if can_emit_patch
+                        && self.snapshot.is_some()
+                        && self.doc_rev == old_rev + 1
+                        && let Some((surface_id, element_id)) = patch_target
+                    {
+                        self.edgeless.pending_surface_geom_patch =
+                            Some(blocksuite_editor::edgeless::PendingSurfaceGeomPatch {
+                                from_doc_rev: old_rev,
+                                to_doc_rev: self.doc_rev,
+                                surface_id,
+                                element_id,
+                            });
+                    }
                 }
             }
             EdgelessGesture::ResizeSelection {
@@ -1205,6 +1278,216 @@ mod tests {
                 assert_eq!(
                     undone_conn["target"]["position"],
                     serde_json::json!([360, 260])
+                );
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn on_edgeless_left_up_surface_geom_patch_token_guards() {
+        let (_, app, win, hw) = start_edgeless_toolbar_view();
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                let root_id = v.page_snapshot().unwrap().root.as_ref().unwrap().id.clone();
+                let commit = v
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(300, |page| {
+                        let sid = page.ensure_surface_block(300)?;
+                        page.add_block(
+                            "patch-frame",
+                            BlockSpec::Frame {
+                                title: "F".into(),
+                                xywh: Some("[1200,1200,300,240]".into()),
+                                presentation_index: Some("z0".into()),
+                            },
+                            Some(&root_id),
+                            None,
+                            300,
+                        )?;
+                        page.add_surface_element(
+                            &sid,
+                            "patch-shape".to_string(),
+                            "z1",
+                            SurfaceElementSpec::Shape {
+                                shape_type: "rect".into(),
+                                xywh: "[900,1260,100,60]".into(),
+                                seed: 31,
+                                filled: true,
+                                text: None,
+                            },
+                            300,
+                        )?;
+                        page.add_surface_element(
+                            &sid,
+                            "patch-locked".to_string(),
+                            "z2",
+                            SurfaceElementSpec::Shape {
+                                shape_type: "rect".into(),
+                                xywh: "[900,1400,100,60]".into(),
+                                seed: 32,
+                                filled: true,
+                                text: None,
+                            },
+                            300,
+                        )?;
+                        page.set_surface_element_field_undo_step(
+                            &sid,
+                            "patch-locked",
+                            "lockedBySelf",
+                            SessionValue::Any(Any::True),
+                            300,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                v.did_edgeless_doc_commit(commit, cx);
+                v.edgeless_set_selection(["patch-shape".into()], cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        // 1. Single-selected unlocked unrotated Shape outside Frame emits token & hits 0-CoW.
+        let mut ptr_before = 0usize;
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                ptr_before =
+                    std::rc::Rc::as_ptr(&v.edgeless.authoring.painted_items) as *const () as usize;
+                let item = v
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|i| i.id == "patch-shape")
+                    .unwrap()
+                    .clone();
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::DragSelection {
+                    start_world: (950.0, 1290.0),
+                    current_world: (990.0, 1310.0),
+                    initial: vec![crate::edgeless::DragItemInitial {
+                        id: item.id,
+                        kind: item.kind,
+                        surface_id: item.surface_id,
+                        rect: item.rect,
+                        rotate_deg: 0.0,
+                        connector_source: None,
+                        connector_target: None,
+                        connector_label_xywh: None,
+                    }],
+                    shift: false,
+                    alt_clone: false,
+                    pending_dblclick: None,
+                });
+                v.on_edgeless_left_up(&release(pointer(v, w, (990.0, 1310.0))), w, cx);
+                assert!(
+                    v.edgeless.pending_surface_geom_patch.is_some(),
+                    "single unlocked shape move must emit PendingSurfaceGeomPatch"
+                );
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |v, _, _| {
+                assert_eq!(
+                    std::rc::Rc::as_ptr(&v.edgeless.authoring.painted_items) as *const () as usize,
+                    ptr_before,
+                    "committed single shape frame must reuse painted_items with 0 CoW"
+                );
+                let moved = v
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|i| i.id == "patch-shape")
+                    .unwrap();
+                assert_eq!(moved.rect, WorldRect::new(940.0, 1280.0, 100.0, 60.0));
+            })
+        })
+        .unwrap();
+
+        // 2. Multi-selection (unlocked shape + locked element, initial.len() == 1) must NOT emit token.
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.edgeless_set_selection(["patch-shape".into(), "patch-locked".into()], cx);
+                let item = v
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|i| i.id == "patch-shape")
+                    .unwrap()
+                    .clone();
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::DragSelection {
+                    start_world: (990.0, 1310.0),
+                    current_world: (1020.0, 1320.0),
+                    initial: vec![crate::edgeless::DragItemInitial {
+                        id: item.id,
+                        kind: item.kind,
+                        surface_id: item.surface_id,
+                        rect: item.rect,
+                        rotate_deg: 0.0,
+                        connector_source: None,
+                        connector_target: None,
+                        connector_label_xywh: None,
+                    }],
+                    shift: false,
+                    alt_clone: false,
+                    pending_dblclick: None,
+                });
+                v.on_edgeless_left_up(&release(pointer(v, w, (1020.0, 1320.0))), w, cx);
+                assert!(
+                    v.edgeless.pending_surface_geom_patch.is_none(),
+                    "multi-selection with locked item must not emit PendingSurfaceGeomPatch"
+                );
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        // 3. Dragging across Frame boundary must NOT emit token and must update frame membership.
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.edgeless_set_selection(["patch-shape".into()], cx);
+                let item = v
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|i| i.id == "patch-shape")
+                    .unwrap()
+                    .clone();
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::DragSelection {
+                    start_world: (1020.0, 1320.0),
+                    current_world: (1320.0, 1320.0),
+                    initial: vec![crate::edgeless::DragItemInitial {
+                        id: item.id,
+                        kind: item.kind,
+                        surface_id: item.surface_id,
+                        rect: item.rect,
+                        rotate_deg: 0.0,
+                        connector_source: None,
+                        connector_target: None,
+                        connector_label_xywh: None,
+                    }],
+                    shift: false,
+                    alt_clone: false,
+                    pending_dblclick: None,
+                });
+                v.on_edgeless_left_up(&release(pointer(v, w, (1320.0, 1320.0))), w, cx);
+                assert!(
+                    v.edgeless.pending_surface_geom_patch.is_none(),
+                    "frame membership change must not emit PendingSurfaceGeomPatch"
+                );
+                let frame_children = crate::edgeless::collect_frame_children(
+                    v.page_snapshot().unwrap().block("patch-frame").unwrap(),
+                );
+                assert!(
+                    frame_children.iter().any(|id| id == "patch-shape"),
+                    "shape moved into frame must join frame childElementIds"
                 );
             })
         })

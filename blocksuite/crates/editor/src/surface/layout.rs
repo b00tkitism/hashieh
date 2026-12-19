@@ -30,15 +30,15 @@ pub(super) fn empty_polyline() -> Rc<[(f32, f32)]> {
 
 /// Laid-out geometry, text and hit-test bounds in document coordinates.
 pub struct SurfaceLayout {
-    items: Rc<Vec<Rc<Item>>>,
-    delta_cache: HashMap<Rc<str>, CacheEntry>,
-    clean_base: Option<Rc<CleanBase>>,
-    structure: Rc<SurfaceStructure>,
+    pub(super) items: Rc<Vec<Rc<Item>>>,
+    pub(super) delta_cache: HashMap<Rc<str>, CacheEntry>,
+    pub(super) clean_base: Option<Rc<CleanBase>>,
+    pub(super) structure: Rc<SurfaceStructure>,
     identity: Option<(Rc<str>, Rc<str>)>,
-    doc_rev: Option<u64>,
-    theme: PlaygroundTheme,
-    element_count: usize,
-    has_doc_root: bool,
+    pub(super) doc_rev: Option<u64>,
+    pub(super) theme: PlaygroundTheme,
+    pub(super) element_count: usize,
+    pub(super) has_doc_root: bool,
     pub show_group_frames: bool,
 }
 
@@ -82,7 +82,7 @@ impl SurfaceLayout {
     pub(crate) fn item_bounds(&self, index: usize) -> Bounds<Pixels> {
         self.items[index].bounds
     }
-    fn belongs_to(&self, doc_id: &str, surface_id: &str) -> bool {
+    pub(super) fn belongs_to(&self, doc_id: &str, surface_id: &str) -> bool {
         self.identity
             .as_ref()
             .is_some_and(|(doc, surface)| doc.as_ref() == doc_id && surface.as_ref() == surface_id)
@@ -275,7 +275,7 @@ fn build_shapes_map(
         .collect()
 }
 
-fn layout_non_connector_item(
+pub(super) fn layout_non_connector_item(
     env: &ItemEnv<'_>,
     e: &SurfaceElement,
     b: WorldBounds,

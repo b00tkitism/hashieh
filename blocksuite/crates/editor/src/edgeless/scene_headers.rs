@@ -108,6 +108,14 @@ pub(super) struct CachedFrameHeader {
     frame_children: Rc<[String]>,
 }
 
+impl CachedFrameHeader {
+    pub(super) fn advance_doc_rev(&mut self, from_rev: u64, to_rev: u64) {
+        if self.base_key.0 == from_rev {
+            self.base_key.0 = to_rev;
+        }
+    }
+}
+
 fn shape_frame_title(
     title_plain: &str,
     title_color: Hsla,

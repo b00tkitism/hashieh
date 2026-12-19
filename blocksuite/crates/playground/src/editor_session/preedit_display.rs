@@ -72,7 +72,7 @@ impl PlaygroundView {
         self.snapshot = None;
         self.preedit_snapshot_cache.borrow_mut().take();
         self.external_drop_gaps.clear();
-        self.edgeless.note_headers.clear();
+        self.edgeless.note_headers.drop_snapshot_weak();
         self.table_empty_tail_cache.clear();
     }
     /// The text of the block where the composition starts: the stored text before the start,

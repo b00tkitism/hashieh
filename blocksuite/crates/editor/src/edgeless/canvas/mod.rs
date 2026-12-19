@@ -200,6 +200,8 @@ pub struct EdgelessCanvasState {
     /// Mirrors JS `0.27.5` `enable_advanced_block_visibility` (default `false`), gating the
     /// Page reading-order badge on selected Page-visible Notes.
     pub enable_advanced_block_visibility: bool,
+    /// One-shot proof token for an in-place committed single-Shape geometry patch.
+    pub pending_surface_geom_patch: Option<super::PendingSurfaceGeomPatch>,
 }
 
 /// A root Note that can carry a header: its position in `root.children` and its id hash.
@@ -221,7 +223,7 @@ pub struct EmbedHeaderEntry {
 /// allocation alive, so a later snapshot can never reuse the address of the indexed one.
 #[derive(Default)]
 pub struct NoteHeaderIndexCache {
-    source: Option<(u64, String, u64, Weak<PageSnapshot>)>,
+    source: Option<(u64, String, u64, Option<Weak<PageSnapshot>>)>,
     first_page_note: Option<usize>,
     notes: HashMap<String, NoteHeaderEntry>,
     surface_embeds: HashMap<String, EmbedHeaderEntry>,
@@ -235,11 +237,28 @@ impl NoteHeaderIndexCache {
         self.surface_embeds.clear();
     }
 
-    pub fn sync(&mut self, doc_epoch: u64, page_id: &str, doc_rev: u64, snap: &Arc<PageSnapshot>) {
-        if let Some((epoch, page, rev, weak)) = &self.source
-            && (*epoch, page.as_str(), *rev) == (doc_epoch, page_id, doc_rev)
-            && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(snap))
+    pub fn drop_snapshot_weak(&mut self) {
+        if let Some((_, _, _, weak)) = &mut self.source {
+            *weak = None;
+        }
+    }
+    pub(super) fn advance_doc_rev_if_detached(&mut self, from_doc_rev: u64, to_doc_rev: u64) {
+        if let Some((_, _, rev, None)) = &mut self.source
+            && *rev == from_doc_rev
         {
+            *rev = to_doc_rev;
+        }
+    }
+    pub fn sync(&mut self, doc_epoch: u64, page_id: &str, doc_rev: u64, snap: &Arc<PageSnapshot>) {
+        if let Some((epoch, page, rev, weak)) = &mut self.source
+            && (*epoch, page.as_str(), *rev) == (doc_epoch, page_id, doc_rev)
+            && weak
+                .as_ref()
+                .is_none_or(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(snap)))
+        {
+            if weak.is_none() {
+                *weak = Some(Arc::downgrade(snap));
+            }
             return;
         }
         self.first_page_note = None;
@@ -272,7 +291,12 @@ impl NoteHeaderIndexCache {
                 _ => {}
             }
         }
-        self.source = Some((doc_epoch, page_id.to_owned(), doc_rev, Arc::downgrade(snap)));
+        self.source = Some((
+            doc_epoch,
+            page_id.to_owned(),
+            doc_rev,
+            Some(Arc::downgrade(snap)),
+        ));
     }
 
     pub fn is_empty(&self) -> bool {

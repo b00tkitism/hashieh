@@ -32,19 +32,19 @@ pub(super) fn empty_painted_items() -> Rc<[SpatialItemInfo]> {
 }
 
 pub(super) struct CachedSurfaces {
-    key: (u64, PlaygroundTheme, u64),
-    doc_id: String,
-    external: BTreeMap<String, WorldBounds>,
+    pub(super) key: (u64, PlaygroundTheme, u64),
+    pub(super) doc_id: String,
+    pub(super) external: BTreeMap<String, WorldBounds>,
     pub(super) layouts: Rc<[SurfaceLayout]>,
-    order: Rc<[PaintItem]>,
-    painted_items: Rc<[SpatialItemInfo]>,
-    painted_index_by_id: Rc<HashMap<String, usize>>,
-    slot_sources: Box<[PaintItem]>,
+    pub(super) order: Rc<[PaintItem]>,
+    pub(super) painted_items: Rc<[SpatialItemInfo]>,
+    pub(super) painted_index_by_id: Rc<HashMap<String, usize>>,
+    pub(super) slot_sources: Box<[PaintItem]>,
     frame_item_slots: Box<[(usize, usize)]>,
     spatial_counts: [usize; 4],
-    has_groups: bool,
-    live_painted_items: Option<Rc<[SpatialItemInfo]>>,
-    live_dirty_slots: Vec<usize>,
+    pub(super) has_groups: bool,
+    pub(super) live_painted_items: Option<Rc<[SpatialItemInfo]>>,
+    pub(super) live_dirty_slots: Vec<usize>,
 }
 
 pub(super) struct CachedGroupOrder {

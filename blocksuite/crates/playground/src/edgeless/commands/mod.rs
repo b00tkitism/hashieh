@@ -226,6 +226,7 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) {
         if !commit.update.is_empty() {
+            self.edgeless.pending_surface_geom_patch = None;
             if let Some(id) = self.page_id.clone() {
                 self.send_page_update(&id, commit.update);
             }

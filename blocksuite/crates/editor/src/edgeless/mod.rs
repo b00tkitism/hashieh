@@ -32,6 +32,7 @@ mod remote_presence;
 mod scene;
 mod scene_headers;
 mod scene_surfaces;
+mod scene_surfaces_patch;
 mod snap_guides;
 mod toolbar;
 
@@ -121,6 +122,7 @@ pub use quick_connect_preview::{
 pub use remote_presence::{EdgelessRemotePeer, build_remote_presence_overlay};
 pub use scene::{PreparedEdgelessScene, prepare_edgeless_scene};
 pub use scene_headers::collect_frame_children;
+pub use scene_surfaces_patch::PendingSurfaceGeomPatch;
 pub use snap_guides::{
     EDGELESS_SNAP_THRESHOLD_PX, EdgelessSnapResult, SnapGuideLine,
     compute_drag_selection_snap_delta, compute_edgeless_drag_snap, format_rotation_hud,

@@ -21,6 +21,7 @@ use super::scene_surfaces::{
     SpatialSceneSlices, empty_painted_items, resolve_group_order, resolve_surfaces_and_items,
     surfaces_key_matches, update_cached_frame_pills_for_zoom,
 };
+use super::scene_surfaces_patch::{subtree_has_surface_ref, try_patch_cached_scene_surface_geom};
 use super::{
     CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, LiveGeomOverride, NOTE_CARD_PADDING,
     PaintEdgelessText, PaintFrame, PaintItem, PaintNote, PaintSurfaceBlock, SpatialItemInfo,
@@ -35,19 +36,20 @@ thread_local! {
 }
 
 pub(super) struct CachedSpatialScene {
-    key: CachedSpatialSceneKey,
-    frames: SharedSlice<PaintFrame>,
-    notes: SharedSlice<PaintNote>,
-    texts: SharedSlice<PaintEdgelessText>,
-    surface_blocks: SharedSlice<PaintSurfaceBlock>,
+    pub(super) key: CachedSpatialSceneKey,
+    pub(super) frames: SharedSlice<PaintFrame>,
+    pub(super) notes: SharedSlice<PaintNote>,
+    pub(super) texts: SharedSlice<PaintEdgelessText>,
+    pub(super) surface_blocks: SharedSlice<PaintSurfaceBlock>,
     note_meta: Box<[(bool, u32)]>,
     text_meta: Box<[(bool, u32)]>,
-    was_live: bool,
-    surfaces: Rc<[SurfaceLayout]>,
-    base_order: Rc<[PaintItem]>,
-    painted_items: Rc<[SpatialItemInfo]>,
-    painted_index_by_id: Rc<HashMap<String, usize>>,
-    has_groups: bool,
+    pub(super) was_live: bool,
+    pub(super) surfaces: Rc<[SurfaceLayout]>,
+    pub(super) base_order: Rc<[PaintItem]>,
+    pub(super) painted_items: Rc<[SpatialItemInfo]>,
+    pub(super) painted_index_by_id: Rc<HashMap<String, usize>>,
+    pub(super) has_groups: bool,
+    pub(super) has_surface_ref: bool,
 }
 
 pub struct PreparedEdgelessScene {
@@ -480,7 +482,17 @@ pub fn prepare_edgeless_scene(
     let special = state.caption_draft.is_some() || state.image_resize_preview.is_some();
     let zoom = state.camera.zoom.max(0.1);
     let selection_sig = hash_id_set(&state.authoring.selection);
+    let pending_patch = state.pending_surface_geom_patch.take();
     let scene_key = (!special).then(|| build_scene_key(state, input, window, zoom, selection_sig));
+    if let Some(patch) = pending_patch.as_ref()
+        && !has_live
+        && let Some(key) = scene_key
+        && let Some(scene) =
+            try_patch_cached_scene_surface_geom(state, input, window, key, selection_sig, patch)
+    {
+        LIVE_OVERRIDES_SCRATCH.with(|cell| *cell.borrow_mut() = live_overrides);
+        return scene;
+    }
     if let Some(key) = scene_key
         && let Some(scene) = try_reuse_cached_scene(
             state,
@@ -524,6 +536,7 @@ pub fn prepare_edgeless_scene(
     );
     let mut spatial_order: Option<Vec<PaintItem>> =
         (!surfaces_key_matches(state, input, has_live)).then(Vec::new);
+    let mut has_surface_ref = false;
     if let Some(root) = &input.snapshot.root {
         let mut next_page_order = 1usize;
         let page_note = EdgelessCanvasState::page_note(root).map(|note| note.id.as_str());
@@ -554,6 +567,7 @@ pub fn prepare_edgeless_scene(
                     background,
                     hidden,
                 } if !hidden && *display_mode != NoteDisplayMode::DocOnly => {
+                    has_surface_ref |= subtree_has_surface_ref(child);
                     let mut rect = live_overrides.get(&child.id).map_or_else(
                         || parse_xywh(xywh).unwrap_or(WorldRect::new(0.0, 0.0, 800.0, 95.0)),
                         |ov| ov.rect,
@@ -632,6 +646,7 @@ pub fn prepare_edgeless_scene(
                     let _ = spatial_order.as_mut().map(|o| o.push(PaintItem::Note(idx)));
                 }
                 BlockContent::EdgelessText { xywh } => {
+                    has_surface_ref |= subtree_has_surface_ref(child);
                     if let Some(mut rect) = parse_xywh(xywh) {
                         let raw_w = rect.w.to_bits();
                         let scale = prop_f32(child, "prop:scale", 1.0).clamp(0.1, 10.0);
@@ -683,6 +698,7 @@ pub fn prepare_edgeless_scene(
                     }
                 }
                 _ if is_spatial_surface_block(child) => {
+                    has_surface_ref |= subtree_has_surface_ref(child);
                     let ov = live_overrides
                         .get(&child.id)
                         .map(|o| (o.rect, o.rotate_deg));
@@ -747,6 +763,7 @@ pub fn prepare_edgeless_scene(
             painted_items: Rc::clone(&resolved.painted_items),
             painted_index_by_id: Rc::clone(&resolved.painted_index_by_id),
             has_groups: resolved.has_groups,
+            has_surface_ref,
         });
     }
     state
