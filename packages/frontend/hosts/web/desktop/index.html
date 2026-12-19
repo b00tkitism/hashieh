@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-Wj52by3APtAVrFx15WjOaf+NMvWUDCTxnHjS5M1qQdk=' 'sha256-mTOQbdjf2oyD1jYEbRRjEw5PsiwsNyAYO1fGDPqsN84='; worker-src 'self' blob:; frame-src blob: about:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; object-src 'none'"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-Wj52by3APtAVrFx15WjOaf+NMvWUDCTxnHjS5M1qQdk=' 'sha256-mTOQbdjf2oyD1jYEbRRjEw5PsiwsNyAYO1fGDPqsN84='; worker-src 'self' blob:; frame-src blob: about:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; object-src 'none'"
     />
     <title>AFFiNE Desktop</title>
     <link rel="icon" href="data:," />
@@ -31,6 +31,7 @@
       } catch {}
     </script>
     <link rel="modulepreload" href="/desktop/start.js" />
+    <link rel="modulepreload" href="/src/audio-client.js" />
     <link rel="modulepreload" href="/src/auth-host.js" />
     <link rel="modulepreload" href="/src/boot-progress.js" />
     <link rel="modulepreload" href="/preview-workers.js" />

@@ -24,7 +24,10 @@ import {
   startDesktop,
   watchSessionChecks,
 } from '../desktop/start.js';
-import { stageCanaryDualShell } from '../scripts/stage-canary-dual-shell.mjs';
+import {
+  configureCaptchaOrigin,
+  stageCanaryDualShell,
+} from '../scripts/stage-canary-dual-shell.mjs';
 import {
   DESKTOP_THEME_INIT_HASH,
   DESKTOP_THEME_INIT_SCRIPT,
@@ -42,7 +45,7 @@ globalThis.BroadcastChannel = createBroadcastBus();
 const desktopHtml = new URL('../desktop/index.html', import.meta.url);
 const desktopBoot = new URL('../desktop/boot.js', import.meta.url);
 
-void test('the desktop CSP permits the boot module, Wasm, the preview wheel bridge, the inline theme init script, and blob workers', async () => {
+void test('the desktop CSP permits the boot module, Wasm, the preview wheel bridge, the inline theme init script, blob workers, and blob media', async () => {
   const html = await readFile(desktopHtml, 'utf8');
   assert.match(
     html,
@@ -50,6 +53,12 @@ void test('the desktop CSP permits the boot module, Wasm, the preview wheel brid
   );
   assert.ok(html.includes(DESKTOP_THEME_INIT_HASH));
   assert.match(html, /worker-src 'self' blob:;/);
+  // The audio client plays attachments from Blob URLs.
+  assert.match(html, /media-src 'self' blob:;/);
+  assert.match(
+    configureCaptchaOrigin(html, 'https://captcha.example.org'),
+    /media-src 'self' blob:;/
+  );
   assert.deepEqual(
     [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].map(
       ([, attributes, body]) => [attributes.trim(), body.trim()]
@@ -3713,6 +3722,7 @@ void test('staged desktop HTML manifest resolves hashed light/dark illustrations
     join(outDir, 'desktop/index.html'),
     'utf8'
   );
+  assert.match(stagedDesktopHtml, /media-src 'self' blob:;/);
   const manifestMatch = stagedDesktopHtml.match(
     /<script id="affine-desktop-manifest" type="application\/json">([\s\S]*?)<\/script>/
   );

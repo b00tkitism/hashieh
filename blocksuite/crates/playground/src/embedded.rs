@@ -491,7 +491,7 @@ impl PlaygroundView {
             return;
         }
         if managed {
-            if self.images.clear_auto_missing() {
+            if self.images.clear_auto_missing() | self.audio.clear_auto_missing() {
                 cx.notify();
             }
         } else {
@@ -517,6 +517,7 @@ impl PlaygroundView {
             let changed = match update {
                 Poll::Pending => {
                     self.state.blobs.remove(&source_id);
+                    self.audio.set_host_confirmed_missing(&source_id, false);
                     let audio_changed = kinds.by_audio
                         && self.audio.on_blob_changed(
                             &source_id,
@@ -528,6 +529,8 @@ impl PlaygroundView {
                 }
                 Poll::Ready(None) => {
                     self.state.blobs.remove(&source_id);
+                    self.audio
+                        .set_host_confirmed_missing(&source_id, kinds.by_audio);
                     let audio_changed = kinds.by_audio
                         && self.audio.on_blob_changed(
                             &source_id,
@@ -537,6 +540,7 @@ impl PlaygroundView {
                     audio_changed || img_changed
                 }
                 Poll::Ready(Some(bytes)) => {
+                    self.audio.set_host_confirmed_missing(&source_id, false);
                     let same_bytes = self
                         .state
                         .blobs
@@ -583,38 +587,58 @@ impl PlaygroundView {
         }
     }
 
-    /// Reconcile the host's cloud failed-blob set against the active page's referenced images.
+    /// Reconcile the cloud failed-blob set of the host against the referenced images and audio
+    /// attachments of the active page.
     ///
-    /// Referenced images present in `failed` (and absent from `doc.blobs`) are marked host-missing;
-    /// previously host-confirmed failures that left `failed` (for example after a session swap)
-    /// are removed back to the default Loading state while leaving corrupt-byte, offline, and
-    /// SQLite terminal states intact.
+    /// A referenced source in `failed` without bytes in `doc.blobs` becomes host-missing. Its
+    /// images become unavailable and its audio players fail. A host-confirmed failure that left
+    /// `failed` (for example after a session swap) goes back to the default Loading state.
+    /// Corrupt-byte, offline, and SQLite terminal states stay. A source that only audio uses
+    /// never takes an image slot.
     pub fn reconcile_host_failed_image_blobs(
         &mut self,
         failed: &std::collections::BTreeSet<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if failed.is_empty() && !self.images.has_host_confirmed_missing() {
+        use blocksuite_playground_doc::read::{BlockContent, is_audio_attachment};
+
+        if failed.is_empty()
+            && !self.images.has_host_confirmed_missing()
+            && !self.audio.has_host_confirmed_missing()
+        {
             return false;
         }
-        let mut active_failed = std::collections::BTreeSet::new();
+        let mut failed_images = std::collections::BTreeSet::new();
+        let mut failed_audio = std::collections::BTreeSet::new();
         if !failed.is_empty()
             && let Some(root) = self.page_snapshot().and_then(|page| page.root.as_ref())
         {
             for node in root.walk() {
-                if let blocksuite_playground_doc::read::BlockContent::Image { source_id, .. } =
-                    &node.content
-                    && !source_id.is_empty()
+                let (source_id, target) = match &node.content {
+                    BlockContent::Image { source_id, .. } => (source_id, &mut failed_images),
+                    BlockContent::Attachment {
+                        name,
+                        mime_type,
+                        source_id,
+                        ..
+                    } if is_audio_attachment(name, mime_type) => (source_id, &mut failed_audio),
+                    _ => continue,
+                };
+                if !source_id.is_empty()
                     && failed.contains(source_id)
                     && self.state.blobs.get(source_id).is_none()
                 {
-                    active_failed.insert(source_id.clone());
+                    target.insert(source_id.clone());
                 }
             }
         }
-        let changed = self
+        let images_changed = self
             .images
-            .reconcile_host_missing(&active_failed, &self.state.blobs);
+            .reconcile_host_missing(&failed_images, &self.state.blobs);
+        let audio_changed = self
+            .audio
+            .reconcile_host_missing(&failed_audio, &self.state.blobs);
+        let changed = images_changed || audio_changed;
         if changed {
             self.capture_reading_anchor();
             cx.notify();

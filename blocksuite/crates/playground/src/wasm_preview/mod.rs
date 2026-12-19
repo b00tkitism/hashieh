@@ -1,9 +1,12 @@
 //! WebAssembly (`wasm32`) worker-backed preview providers (`WasmMathPreviewProvider` +
 //! `WasmPdfPageProvider`) bridging Dedicated Web Workers (`math-worker.js`, `pdf-worker.js`)
-//! to `blocksuite-editor`'s preview cache and automatic GPUI window repaint.
+//! to `blocksuite-editor`'s preview cache and automatic GPUI window repaint, and the browser
+//! audio client to `AudioPlaybackHost` (`audio.rs`).
 
+mod audio;
 mod media_picker;
 
+pub(crate) use audio::install_audio_playback_host;
 #[cfg(feature = "standalone-web")]
 #[allow(unused_imports)]
 pub use media_picker::deliver_picked_pdf;
@@ -34,7 +37,7 @@ use crate::{
     },
     doc_panel::{WAKEUP_DIAGRAM_OR_MATH, WAKEUP_PDF, notify_preview_wakeup_kind},
     theme::PlaygroundTheme,
-    wasm_pdf_state::{CountStep, PageStep, WasmPdfState, WorkerPlan},
+    wasm_state::pdf::{CountStep, PageStep, WasmPdfState, WorkerPlan},
 };
 
 const MAX_MATH_CACHE_ENTRIES: usize = 1024;

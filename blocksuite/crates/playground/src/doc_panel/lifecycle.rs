@@ -196,6 +196,8 @@ pub(crate) fn install_preview_wakeup(
     #[cfg(not(target_arch = "wasm32"))]
     crate::block_flow::ensure_native_preview_providers_installed();
     #[cfg(target_arch = "wasm32")]
+    crate::wasm_preview::install_audio_playback_host();
+    #[cfg(target_arch = "wasm32")]
     if !crate::wasm_preview::install_worker_previews() {
         return;
     }

@@ -36,6 +36,8 @@ mod tests_audio_block;
 #[cfg(test)]
 mod tests_audio_block_r2;
 #[cfg(test)]
+mod tests_audio_block_r3;
+#[cfg(test)]
 mod tests_b6;
 #[cfg(test)]
 mod tests_b6_r2;

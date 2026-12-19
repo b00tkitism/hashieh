@@ -60,10 +60,10 @@ mod view_room;
 #[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 pub mod wasm_crdt;
 mod wasm_crdt_core;
-#[cfg(any(target_family = "wasm", test))]
-mod wasm_pdf_state;
 #[cfg(target_family = "wasm")]
 mod wasm_preview;
+#[cfg(any(target_family = "wasm", test))]
+mod wasm_state;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use block_flow::ensure_native_preview_providers_installed;

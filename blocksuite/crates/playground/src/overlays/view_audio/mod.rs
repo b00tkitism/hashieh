@@ -2,7 +2,7 @@
 
 mod actions;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::{
         Arc,
@@ -63,6 +63,8 @@ pub(crate) struct AudioPlayerRuntime {
     pub(super) rates: HashMap<String, f32>,
     pub(super) probe_cache: HashMap<(String, u64), AudioProbeResult>,
     host_blob_status: HashMap<String, AudioHostBlobStatus>,
+    /// Sources the host confirmed missing, apart from the offline `Missing` marks.
+    host_confirmed_missing: BTreeSet<String>,
     blob_gens: HashMap<String, u64>,
     hash_cache: HashMap<(String, usize, usize, u64), u64>,
     visible_blocks: HashSet<String>,
@@ -94,6 +96,7 @@ impl Default for AudioPlayerRuntime {
             rates: HashMap::new(),
             probe_cache: HashMap::new(),
             host_blob_status: HashMap::new(),
+            host_confirmed_missing: BTreeSet::new(),
             blob_gens: HashMap::new(),
             hash_cache: HashMap::new(),
             visible_blocks: HashSet::new(),
@@ -325,6 +328,7 @@ impl AudioPlayerRuntime {
         self.rates.clear();
         self.probe_cache.clear();
         self.host_blob_status.clear();
+        self.host_confirmed_missing.clear();
         self.blob_gens.clear();
         self.hash_cache.clear();
         self.visible_blocks.clear();
@@ -410,6 +414,7 @@ impl PlaygroundView {
         }
         self.stop_audio_block(block_id);
         self.audio.host_blob_status.remove(&source_id);
+        self.audio.host_confirmed_missing.remove(&source_id);
         let stale_keys: Vec<(String, u64)> = self
             .audio
             .probe_cache

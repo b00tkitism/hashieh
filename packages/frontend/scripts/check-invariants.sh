@@ -661,10 +661,11 @@ def tester_branches(src: str, *, playground_lib: bool):
             if mod and mod.group(1) == "{":
                 pos = matching_delimiter(code, mod.end() - 1, "{", "}") + 1
             continue
-        # The same PDF module serves Wasm and native unit tests. Scan its source as usual.
+        # The same bridge state modules serve Wasm and native unit tests. Scan their sources
+        # as usual.
         if (playground_lib and mod and attr_end and mod.start() == attr_end.end()
                 and src[pos:end] == 'any(target_family = "wasm", test)'
-                and code[mod.start():mod.end()].strip() == "mod wasm_pdf_state;"):
+                and code[mod.start():mod.end()].strip() == "mod wasm_state;"):
             continue
         if is_macro or re.match(r"any\s*\(", pred) or (mod and mod.group(1) == ";"):
             yield match.start(), end + 1

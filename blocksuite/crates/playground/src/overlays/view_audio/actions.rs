@@ -1,6 +1,6 @@
 //! Overlay actions, waveform scrubbing, and touch hit-testing for embedded audio blocks.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use blocksuite_editor::{
     block_flow::{
@@ -15,7 +15,76 @@ use ui::{Context, Window, px, size};
 
 use crate::{PlaygroundMode, PlaygroundView};
 
-use super::{AUDIO_END_RESTART_EPSILON_SECS, AudioWaveformScrub};
+use super::{
+    AUDIO_END_RESTART_EPSILON_SECS, AudioHostBlobStatus, AudioPlayerRuntime, AudioWaveformScrub,
+};
+
+impl AudioPlayerRuntime {
+    #[cfg(test)]
+    pub(crate) fn page_probe(
+        &self,
+        block_id: &str,
+    ) -> Option<blocksuite_editor::block_flow::AudioProbeViewState> {
+        self.page_paints
+            .get(block_id)
+            .map(|paint| paint.probe.clone())
+    }
+
+    pub(crate) fn has_host_confirmed_missing(&self) -> bool {
+        !self.host_confirmed_missing.is_empty()
+    }
+
+    /// Records whether the host confirmed `source_id` missing.
+    pub(crate) fn set_host_confirmed_missing(&mut self, source_id: &str, missing: bool) {
+        if missing {
+            self.host_confirmed_missing.insert(source_id.to_string());
+        } else {
+            self.host_confirmed_missing.remove(source_id);
+        }
+    }
+
+    /// Drops the offline `Missing` marks when a host takes over the blobs, and keeps the
+    /// sources that the host confirmed missing.
+    pub(crate) fn clear_auto_missing(&mut self) -> bool {
+        let confirmed = &self.host_confirmed_missing;
+        let before = self.host_blob_status.len();
+        self.host_blob_status.retain(|source_id, status| {
+            *status != AudioHostBlobStatus::Missing || confirmed.contains(source_id)
+        });
+        self.host_blob_status.len() != before
+    }
+
+    /// Reconciles the failed cloud blobs of the active page. A source that left `active_failed`
+    /// goes back to its default state, and a new failed source fails its players once. The
+    /// same set again changes nothing.
+    pub(crate) fn reconcile_host_missing(
+        &mut self,
+        active_failed: &BTreeSet<String>,
+        blobs: &crate::room_client::BlobMap,
+    ) -> bool {
+        let revoked: Vec<String> = self
+            .host_confirmed_missing
+            .difference(active_failed)
+            .cloned()
+            .collect();
+        let mut changed = false;
+        for key in revoked {
+            self.host_confirmed_missing.remove(&key);
+            if self.host_blob_status.get(&key) == Some(&AudioHostBlobStatus::Missing) {
+                self.host_blob_status.remove(&key);
+                changed |= blobs.get(key.as_str()).is_none();
+            }
+        }
+        for key in active_failed {
+            self.host_confirmed_missing.insert(key.clone());
+            if self.host_blob_status.get(key) != Some(&AudioHostBlobStatus::Missing) {
+                self.on_blob_changed(key, AudioHostBlobStatus::Missing);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
 
 impl PlaygroundView {
     /// Handle an interactive action from an embedded audio attachment block.

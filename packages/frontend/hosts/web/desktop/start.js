@@ -1,3 +1,4 @@
+import { installAudioHostBridge } from '../src/audio-client.js';
 import {
   fetchTrackedFont,
   fetchTrackedWasm,
@@ -1005,6 +1006,8 @@ export async function startDesktop(
       wasm.refresh_web_desktop_language?.()
     );
   };
+  // The editor plays and decodes audio attachments through this client.
+  installAudioHostBridge(env, wasm);
   env.__affineIllustrationUrl = key =>
     resolveIllustrationAssetUrl(key, env.__AFFINE_ILLUSTRATION_ASSETS__, {
       assetBaseUrl: env.__AFFINE_ASSET_BASE_URL__ ?? null,

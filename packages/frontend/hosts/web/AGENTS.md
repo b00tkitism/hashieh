@@ -26,6 +26,26 @@ Quick Search of the Workbench asks `searchBlocks(workspaceId, query)` of the des
 - A cloud workspace has the shell workspace ID `cloud-<hash>` (`cloud_shell_workspace_id`) and searches the replica store that `desktop/cloud.js` opened for that ID, with the remote workspace ID as its root document. Without an open replica it has no store to search.
 - `searchBlocks` never rejects: without Web Workers, when the worker cannot load its module, or when a search fails, it resolves `null` and Quick Search shows title results only.
 
+## Audio playback
+
+`desktop/start.js` installs `src/audio-client.js` as `globalThis.__affineAudioHost` before the mount (`installAudioHostBridge`), and the editor plays and decodes audio attachments through it. Without the client, audio attachments stay file cards. The Desktop CSP allows `media-src 'self' blob:` for the Blob URLs.
+
+- Before it awaits anything, the client copies the bytes out of Wasm memory. A decode gets a copy of its own, because `decodeAudioData` detaches its buffer.
+
+- Each open resource has one Blob URL. A close of the resource (`invalidate`, `releaseScope`, or `dispose`) stops its element and its metadata load. It also revokes the URL.
+
+- One `HTMLAudioElement` plays at a time, with `preservesPitch`. `play()` runs in the turn of the press. A start position waits for the element metadata.
+
+- An explicit `pause` returns the position at once. Other ends of a playback report the position once. These are a new playback, a closed resource, a refused `play()`, and a pause that the browser makes.
+
+- All decodes share one `AudioContext`, which `dispose` closes.
+
+- The duration comes from the element metadata, else from the decoded buffer.
+
+- When only the waveform does not decode, the probe gives a flat waveform of 1000 points. The element still plays. This is an intended difference from `0.27.5` `audio-block.tsx:191-202`, which also shows the load error and a `Reload` button.
+
+- The Web Mobile host does not mount the editor preview bridges, so it installs no audio client.
+
 ## Cloud transport
 
 `createWebHttpTransport` gives `request` for complete responses and `openStream` for streamed ones. Both send same-origin requests only and follow no redirect. A transport with a credentials mode strips the credential headers of the caller. `openStream` returns `{ head, read, cancel }` at once. `head` resolves with the status and the headers, `read()` resolves each body chunk as it arrives and `null` at the end, and `cancel()` aborts the fetch, also before `head` resolves. A stream has no time limit.
