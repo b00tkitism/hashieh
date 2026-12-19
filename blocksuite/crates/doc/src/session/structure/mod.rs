@@ -1,3 +1,6 @@
+mod direct;
+#[cfg(test)]
+mod direct_tests;
 mod transaction;
 
 use std::collections::BTreeSet;
@@ -7,8 +10,8 @@ use y_octo::{Any, SessionReadValue, SessionValue, TextDeltaOp};
 use crate::{DocError, DocResult, schema::BlockSpec};
 
 use super::{
-    ChildGraph, PageCommit, PageDocSession, SelectionSnapshot, any_to_normalized_json,
-    block_target, child_values, children_target, descendants, split_delta,
+    ChildGraph, PageCommit, PageDocSession, SelectionSnapshot, TxChildGraph,
+    any_to_normalized_json, block_target, child_values, children_target, descendants, split_delta,
 };
 
 impl PageDocSession {
@@ -343,6 +346,17 @@ impl PageDocSession {
         locally_collapsed: bool,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        let new_spec = match self.try_split_text_block_direct(
+            block_id,
+            new_block_id,
+            split_utf16,
+            new_spec,
+            locally_collapsed,
+            now_ms,
+        )? {
+            direct::DirectOutcome::Committed(commit) => return Ok(commit),
+            direct::DirectOutcome::Fallback(spec) => spec,
+        };
         let (graph, dup_parents) = self.child_graph_with_dups()?;
         if graph.contains_key(new_block_id) {
             return Err(DocError::InvalidState("duplicate block id".into()));
@@ -455,6 +469,14 @@ impl PageDocSession {
         source_parent_id: &str,
         now_ms: u64,
     ) -> DocResult<(u64, PageCommit)> {
+        if let Some(result) = self.try_merge_with_previous_text_block_direct(
+            target_id,
+            source_id,
+            source_parent_id,
+            now_ms,
+        )? {
+            return Ok(result);
+        }
         let graph = self.child_graph()?;
         Self::child_slot(&graph, source_parent_id, source_id)?;
         let join = self

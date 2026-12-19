@@ -50,6 +50,7 @@ impl PageDocSession {
         self.bump_revision();
         self.table_extra_axis_ids.get_mut().clear();
         self.snapshot_cache.get_mut().clear();
+        self.clear_clean_topology();
     }
 
     pub(super) fn record_revision(
@@ -62,6 +63,7 @@ impl PageDocSession {
         self.bump_revision();
         self.record_registration(commits);
         self.snapshot_cache.borrow_mut().invalidate_commits(commits);
+        self.invalidate_clean_topology_for_commits(commits);
         let mut cache = self.table_extra_axis_ids.borrow_mut();
         if cache.is_empty() {
             return;

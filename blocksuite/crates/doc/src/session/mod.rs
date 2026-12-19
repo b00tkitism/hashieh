@@ -275,6 +275,7 @@ pub struct PageDocSession {
     in_untracked_tx: Cell<bool>,
     in_compound_graph_scope: Cell<bool>,
     tx_child_graph: RefCell<Option<TxChildGraph>>,
+    clean_topology: RefCell<Option<TxChildGraph>>,
     last_text_deletion: Option<(String, u64)>,
     validation_shadow: RefCell<Option<Box<ValidationShadow>>>,
     unclaimed_commits: Vec<SessionCommit<SelectionSnapshot>>,
@@ -361,6 +362,7 @@ impl PageDocSession {
             in_untracked_tx: Cell::new(false),
             in_compound_graph_scope: Cell::new(false),
             tx_child_graph: RefCell::new(None),
+            clean_topology: RefCell::new(None),
             last_text_deletion: None,
             validation_shadow: RefCell::new(None),
             open_history_group: None,
@@ -484,6 +486,7 @@ impl PageDocSession {
         *self.validation_shadow.get_mut() = None;
         self.last_text_deletion = None;
         self.clear_tx_child_graph();
+        self.clear_clean_topology();
         if self.session.tx_depth() == 0 {
             let _ = self.close_history_group();
             self.sync_raw_registration();
@@ -502,6 +505,7 @@ impl PageDocSession {
         *self.validation_shadow.get_mut() = None;
         self.last_text_deletion = None;
         self.clear_tx_child_graph();
+        self.clear_clean_topology();
         Ok(&mut self.session)
     }
 
@@ -618,6 +622,7 @@ impl PageDocSession {
         let _ = self.session.drain_unclaimed_commits();
         let mut shadow = self.validation_shadow.get_mut().take();
         self.clear_tx_child_graph();
+        self.clear_clean_topology();
         let raw_was_dirty = self.registration_order.borrow().raw_mutation;
         self.sync_raw_registration();
         self.ensure_surface_order_baselines(raw_was_dirty);

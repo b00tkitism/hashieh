@@ -44,6 +44,10 @@ impl TxChildGraph {
         self.indexed && !self.has_multi_parent
     }
 
+    pub(super) fn is_clean_single_parent(&self) -> bool {
+        self.single_parent_index() && !self.irregular && self.dup_parents.is_empty()
+    }
+
     /// The first parent in id order that lists `id`, and the slot of `id` in it.
     pub(super) fn parent_slot(&self, id: &str) -> DocResult<(&str, u64)> {
         let slot_in = |p: &str| self.graph.get(p)?.iter().position(|c| c == id);
@@ -247,7 +251,7 @@ impl TxChildGraph {
     }
 
     /// Add the new childless block `id`, listed by `parent` at `index` or at the end.
-    fn add_block(&mut self, id: &str, parent: Option<&str>, index: Option<u64>) -> bool {
+    pub(super) fn add_block(&mut self, id: &str, parent: Option<&str>, index: Option<u64>) -> bool {
         if self.parent_of.contains_key(id) || self.graph.contains_key(id) {
             return false;
         }
@@ -670,7 +674,7 @@ impl PageDocSession {
         Ok(self.child_graph_with_dups()?.0)
     }
 
-    fn build_child_graph(&self, indexed: bool) -> DocResult<TxChildGraph> {
+    pub(super) fn build_child_graph(&self, indexed: bool) -> DocResult<TxChildGraph> {
         let mut g = TxChildGraph {
             graph: ChildGraph::new(),
             dup_parents: BTreeSet::new(),
