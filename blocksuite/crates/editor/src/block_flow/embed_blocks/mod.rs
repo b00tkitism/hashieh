@@ -487,10 +487,10 @@ impl FlowPass<'_> {
                 );
                 // Drop the nested cache first so each body has one owner and moves out uncloned.
                 drop(nested_flow);
-                prims.reserve(nested.blocks.iter().map(|b| b.body.prims.len()).sum());
+                prims.reserve(nested.blocks.iter().map(|b| b.body.prim_count()).sum());
                 for block in nested.blocks {
                     let (dx, dy) = (block.x, content_y + block.y);
-                    for mut prim in Rc::unwrap_or_clone(block.body).prims {
+                    for mut prim in Rc::unwrap_or_clone(block.body).into_prims() {
                         translate_prim_in_place(&mut prim, dx, dy);
                         prims.push(prim);
                     }

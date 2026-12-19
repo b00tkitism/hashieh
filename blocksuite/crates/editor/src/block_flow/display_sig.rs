@@ -559,6 +559,38 @@ pub fn block_drawn_link_snapshot(
 ) -> (Vec<crate::directory::DocLinkIcon>, Vec<String>) {
     let mut icons = Vec::new();
     let mut texts = Vec::new();
+    let collect_rich = |layout: &crate::rich_text::LaidOutRichParagraph,
+                        icons: &mut Vec<crate::directory::DocLinkIcon>,
+                        texts: &mut Vec<String>| {
+        for decoration in layout.inline_decorations() {
+            if let crate::rich_text::DecorationKind::DocGlyph(kind) = decoration.kind {
+                icons.push(kind);
+            }
+        }
+        let mut rich_text = String::new();
+        layout.append_accessibility_text(&mut rich_text);
+        if !rich_text.is_empty() {
+            texts.push(rich_text);
+        }
+    };
+    let collect_plain = |layout: &super::InlineLayout, texts: &mut Vec<String>| {
+        texts.push(
+            layout
+                .pieces
+                .iter()
+                .map(|p| p.shaped.text.as_ref())
+                .collect::<String>(),
+        );
+    };
+    if body.prims.is_empty() {
+        if let Some(text) = &body.text {
+            match &text.layout {
+                super::FlowTextLayout::Rich(layout) => collect_rich(layout, &mut icons, &mut texts),
+                super::FlowTextLayout::Plain(layout) => collect_plain(layout, &mut texts),
+            }
+        }
+        return (icons, texts);
+    }
     for prim in &body.prims {
         match prim {
             super::Prim::Icon { icon, .. } => {
@@ -569,27 +601,8 @@ pub fn block_drawn_link_snapshot(
                     icons.push(kind);
                 }
             }
-            super::Prim::Rich { layout, .. } => {
-                for decoration in layout.inline_decorations() {
-                    if let crate::rich_text::DecorationKind::DocGlyph(kind) = decoration.kind {
-                        icons.push(kind);
-                    }
-                }
-                let mut rich_text = String::new();
-                layout.append_accessibility_text(&mut rich_text);
-                if !rich_text.is_empty() {
-                    texts.push(rich_text);
-                }
-            }
-            super::Prim::Text { layout, .. } => {
-                texts.push(
-                    layout
-                        .pieces
-                        .iter()
-                        .map(|p| p.shaped.text.as_ref())
-                        .collect::<String>(),
-                );
-            }
+            super::Prim::Rich { layout, .. } => collect_rich(layout, &mut icons, &mut texts),
+            super::Prim::Text { layout, .. } => collect_plain(layout, &mut texts),
             _ => {}
         }
     }

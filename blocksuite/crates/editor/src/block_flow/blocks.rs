@@ -105,32 +105,42 @@ impl FlowPass<'_> {
             )
         };
         let height = pad_top + layout.height() + pad_bottom;
-        let mut prims = Vec::new();
-        if kind == ParagraphType::Quote {
-            let bar_x = mirror_x_in_width(0.0, QUOTE_BAR_WIDTH, width, self.direction);
-            prims.push(Prim::Quad {
-                rect: FlowRect::new(
-                    bar_x,
-                    pad_top,
-                    QUOTE_BAR_WIDTH,
-                    height - pad_top - pad_bottom,
-                ),
-                fill: Some(self.palette.quote),
-                border: None,
-                radius: QUOTE_BAR_WIDTH / 2.0,
-                dashed: false,
-            });
-        }
-        if collapsed {
-            // A collapsed heading or paragraph with children hides its subtree; a marker in
-            // the logical inline-start gutter, on its first line, makes the fold reachable.
-            prims.push(Prim::Chevron {
-                rect: heading_marker_rect_for_direction(spec.line_height, width, self.direction),
-                collapsed: true,
-                color: self.palette.icon,
-            });
-        }
-        prims.push(layout.prim(text_x, pad_top));
+        let is_quote = kind == ParagraphType::Quote;
+        let prims = if !is_quote && !collapsed {
+            Vec::new()
+        } else {
+            let mut prims = Vec::with_capacity(usize::from(is_quote) + usize::from(collapsed) + 1);
+            if is_quote {
+                let bar_x = mirror_x_in_width(0.0, QUOTE_BAR_WIDTH, width, self.direction);
+                prims.push(Prim::Quad {
+                    rect: FlowRect::new(
+                        bar_x,
+                        pad_top,
+                        QUOTE_BAR_WIDTH,
+                        height - pad_top - pad_bottom,
+                    ),
+                    fill: Some(self.palette.quote),
+                    border: None,
+                    radius: QUOTE_BAR_WIDTH / 2.0,
+                    dashed: false,
+                });
+            }
+            if collapsed {
+                // A collapsed heading or paragraph with children hides its subtree; a marker in
+                // the logical inline-start gutter, on its first line, makes the fold reachable.
+                prims.push(Prim::Chevron {
+                    rect: heading_marker_rect_for_direction(
+                        spec.line_height,
+                        width,
+                        self.direction,
+                    ),
+                    collapsed: true,
+                    color: self.palette.icon,
+                });
+            }
+            prims.push(layout.prim(text_x, pad_top));
+            prims
+        };
         BlockBody {
             kind: FlowKind::Paragraph(kind),
             width,
@@ -178,7 +188,7 @@ impl FlowPass<'_> {
         };
         let line_height = spec.line_height;
         let marker = self.palette.list_marker;
-        let mut prims = Vec::new();
+        let mut prims = Vec::with_capacity(2 + usize::from(collapsed && kind != ListType::Toggle));
         let mut prefix_span = LIST_PREFIX_WIDTH;
         let prefix;
         // Every prefix is placed against the first line of text, never the whole block.
@@ -1117,6 +1127,124 @@ mod tests {
                         }
                         assert_eq!(piece_idx, plain_layout.pieces.len());
                     }
+                    cx.new(|_| ui::Empty)
+                },
+            );
+        });
+        drop(app);
+    }
+
+    #[test]
+    fn plain_paragraph_omits_prims_allocation_while_quote_and_collapsed_keep_exact_prims() {
+        use blocksuite_playground_doc::schema::ParagraphType;
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).expect("fonts");
+            let _ = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let para =
+                        |id: &str, kind: ParagraphType, collapsed: bool, text: &str| BlockNode {
+                            id: id.into(),
+                            flavour: "affine:paragraph".into(),
+                            version: None,
+                            content: BlockContent::Paragraph {
+                                kind,
+                                text: RichText {
+                                    plain: text.into(),
+                                    delta: vec![y_octo::TextDeltaOp::Insert {
+                                        insert: y_octo::TextInsert::Text(text.into()),
+                                        format: None,
+                                    }],
+                                },
+                                collapsed,
+                                text_align: None,
+                            },
+                            props: BTreeMap::new(),
+                            children: Vec::new(),
+                        };
+                    let note = BlockNode {
+                        id: "note".into(),
+                        flavour: "affine:note".into(),
+                        version: None,
+                        content: BlockContent::Note {
+                            display_mode: blocksuite_playground_doc::read::NoteDisplayMode::Both,
+                            xywh: String::new(),
+                            background: serde_json::Value::Null,
+                            hidden: false,
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![
+                            para("plain", ParagraphType::Text, false, "Plain paragraph"),
+                            para("quote", ParagraphType::Quote, false, "Quoted text"),
+                            para("folded", ParagraphType::H2, true, "Folded heading"),
+                        ],
+                    };
+                    let root = BlockNode {
+                        id: "root".into(),
+                        flavour: "affine:page".into(),
+                        version: None,
+                        content: BlockContent::Page {
+                            title: RichText::default(),
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![note],
+                    };
+                    let snapshot = PageSnapshot {
+                        doc_id: "page".into(),
+                        surface_ref_registration: Default::default(),
+                        root: Some(root),
+                        detached: Vec::new(),
+                        lookup: Default::default(),
+                    };
+                    let pages = BTreeMap::new();
+                    let images = HashMap::new();
+                    let mut flow = BlockFlow::new();
+                    let layout = flow.layout(
+                        &FlowInput {
+                            typography: None,
+                            snapshot: &snapshot,
+                            width: 752.0,
+                            theme: PlaygroundTheme::Light,
+                            page_titles: &pages,
+                            images: &images,
+                            pdf_previews: None,
+                            doc_directory: None,
+                            equation_draft: None,
+                            env_rev: 0,
+                            direction: Direction::Ltr,
+                            locale: ui_i18n::Locale::En,
+                            form_factor: FormFactor::Desktop,
+                            default_code_line_numbers: None,
+                            utc_offset_minutes: 0,
+                            utc_offset_at: None,
+                        },
+                        window,
+                    );
+                    let plain = layout.block("plain").expect("plain block");
+                    assert!(plain.body.prims.is_empty());
+                    assert_eq!(plain.body.prims.capacity(), 0);
+                    assert_eq!(plain.body.prim_count(), 1);
+                    assert_eq!((*plain.body).clone().into_prims().len(), 1);
+                    assert_eq!(
+                        crate::block_flow::display_sig::block_drawn_link_snapshot(&plain.body).1,
+                        vec!["Plain paragraph".to_string()]
+                    );
+
+                    let quote = layout.block("quote").expect("quote block");
+                    assert_eq!(quote.body.prims.len(), 2);
+                    assert_eq!(quote.body.prims.capacity(), 2);
+
+                    let folded = layout.block("folded").expect("folded block");
+                    assert_eq!(folded.body.prims.len(), 2);
+                    assert_eq!(folded.body.prims.capacity(), 2);
                     cx.new(|_| ui::Empty)
                 },
             );

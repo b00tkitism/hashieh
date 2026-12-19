@@ -12,8 +12,8 @@ use super::shaping::{
     is_wide_cjk, visual_ranges,
 };
 use super::{
-    CaretPosition, InlineDecoration, PreparedRichParagraph, RichParagraph, RichParagraphStyle,
-    RichSpan, TextBiIndex, WrapAffinity,
+    CaretPosition, InlineDecoration, ParagraphPaintStyle, PreparedRichParagraph, RichParagraph,
+    RichParagraphStyle, RichSpan, TextBiIndex, WrapAffinity,
 };
 
 #[derive(Debug)]
@@ -39,17 +39,16 @@ pub struct LaidOutRichLine {
     pub baseline_y: Pixels,
     pub top: Pixels,
     cells: OnceLock<Vec<GraphemeCell>>,
-    index: Arc<TextBiIndex>,
-    pub(super) fragments: Vec<Fragment>,
+    pub(super) fragments: Box<[Fragment]>,
 }
 
 impl LaidOutRichLine {
-    pub(super) fn cells(&self) -> &[GraphemeCell] {
+    pub(super) fn cells(&self, index: &TextBiIndex) -> &[GraphemeCell] {
         self.cells.get_or_init(|| {
             let mut cells = Vec::new();
             for fragment in &self.fragments {
                 append_fragment_cells(
-                    &self.index,
+                    index,
                     &fragment.shaped,
                     &fragment.bytes,
                     fragment.inset_start,
@@ -70,8 +69,8 @@ impl LaidOutRichLine {
         })
     }
 
-    fn x_for_offset(&self, offset: u64) -> Pixels {
-        let cells = self.cells();
+    fn x_for_offset(&self, index: &TextBiIndex, offset: u64) -> Pixels {
+        let cells = self.cells(index);
         cells
             .get(cells.partition_point(|c| c.source.end <= offset))
             .map(|c| c.leading)
@@ -79,8 +78,8 @@ impl LaidOutRichLine {
             .unwrap_or(self.x)
     }
 
-    fn nearest_offset(&self, x: Pixels) -> u64 {
-        let cells = self.cells();
+    fn nearest_offset(&self, index: &TextBiIndex, x: Pixels) -> u64 {
+        let cells = self.cells(index);
         cells
             .iter()
             .map(|c| (c.source.start, c.leading))
@@ -95,9 +94,10 @@ impl LaidOutRichLine {
 
 #[derive(Debug)]
 pub struct LaidOutRichParagraph {
-    pub(super) lines: Vec<LaidOutRichLine>,
-    pub(super) decorations: Vec<InlineDecoration>,
-    pub(super) style: RichParagraphStyle,
+    pub(super) lines: Box<[LaidOutRichLine]>,
+    pub(super) decorations: Box<[InlineDecoration]>,
+    index: Arc<TextBiIndex>,
+    pub(super) style: ParagraphPaintStyle,
     size: Size<Pixels>,
     line_height: Pixels,
     pub(crate) wrap_key: Option<(u64, u32, TextAlign)>,
@@ -474,8 +474,7 @@ impl<'a> ParagraphLayout<'a> {
             baseline_y,
             top,
             cells: OnceLock::new(),
-            index: Arc::clone(index),
-            fragments,
+            fragments: fragments.into_boxed_slice(),
         }
     }
 }
@@ -576,7 +575,10 @@ impl RichParagraph {
             stable_window: prior_valid,
             ..WrapState::default()
         };
-        let (mut lines, mut decorations) = (Vec::new(), Vec::new());
+        let (mut lines, mut decorations) = (
+            Vec::with_capacity(prior.as_ref().map_or(1, |(old, _, _)| old.len().max(1))),
+            Vec::new(),
+        );
         let (mut width, mut top, mut start) = (Pixels::ZERO, Pixels::ZERO, 0usize);
         let mut layout_hard_segment = |end: usize| {
             let mut push = |a, b, frags| {
@@ -678,17 +680,16 @@ impl RichParagraph {
         let wrap_key = history
             .filter(|(_, plain, _)| lines.len() > 1 && (prior_valid || eligible(*plain)))
             .map(|(env, _, _)| key(env));
-        (
-            LaidOutRichParagraph {
-                lines,
-                decorations,
-                style: style.clone(),
-                size: size(width, top),
-                line_height,
-                wrap_key,
-            },
-            layout.shaper.shape_calls(),
-        )
+        let laid = LaidOutRichParagraph {
+            lines: lines.into_boxed_slice(),
+            decorations: decorations.into_boxed_slice(),
+            index: Arc::clone(&self.index),
+            style: ParagraphPaintStyle::from_style(style),
+            size: size(width, top),
+            line_height,
+            wrap_key,
+        };
+        (laid, layout.shaper.shape_calls())
     }
 }
 
@@ -698,6 +699,12 @@ impl LaidOutRichParagraph {
     }
     pub fn lines(&self) -> &[LaidOutRichLine] {
         &self.lines
+    }
+    pub fn inline_decorations(&self) -> &[InlineDecoration] {
+        &self.decorations
+    }
+    pub fn line_height(&self) -> Pixels {
+        self.line_height
     }
 
     /// Append the shaped text, including the displayed labels of inline references.
@@ -712,13 +719,6 @@ impl LaidOutRichParagraph {
             }
             prev_end = Some(line.source_utf16.end);
         }
-    }
-    pub fn inline_decorations(&self) -> &[InlineDecoration] {
-        &self.decorations
-    }
-
-    pub fn line_height(&self) -> Pixels {
-        self.line_height
     }
 
     pub fn block_align(&self) -> blocksuite_playground_doc::read::TextAlign {
@@ -741,7 +741,7 @@ impl LaidOutRichParagraph {
                 .saturating_sub(1),
         };
         let i = i.min(self.lines.len().saturating_sub(1));
-        (i, self.lines[i].x_for_offset(offset))
+        (i, self.lines[i].x_for_offset(&self.index, offset))
     }
 
     pub fn caret_rect(&self, position: CaretPosition) -> Bounds<Pixels> {
@@ -758,7 +758,7 @@ impl LaidOutRichParagraph {
             .partition_point(|l| l.top + self.line_height <= local_point.y)
             .min(self.lines.len().saturating_sub(1));
         let line = &self.lines[i];
-        let offset = line.nearest_offset(local_point.x);
+        let offset = line.nearest_offset(&self.index, local_point.x);
         let at_wrap_end = offset == line.source_utf16.end
             && self
                 .lines
@@ -775,8 +775,7 @@ impl LaidOutRichParagraph {
     }
 
     pub fn selection_rects(&self, a: u64, b: u64) -> Vec<Bounds<Pixels>> {
-        let start = a.min(b);
-        let end = a.max(b);
+        let (start, end) = (a.min(b), a.max(b));
         if start == end {
             return Vec::new();
         }
@@ -785,7 +784,7 @@ impl LaidOutRichParagraph {
             .iter()
             .take_while(|line| line.source_utf16.start < end)
             .flat_map(|line| {
-                visual_ranges(line.cells(), start..end)
+                visual_ranges(line.cells(&self.index), start..end)
                     .into_iter()
                     .map(|r| {
                         Bounds::new(
@@ -1243,7 +1242,7 @@ mod tests {
                 assert!(
                     edge(i) > edge(i + 1) && edge(i + 1) > edge(i + 2),
                     "{text}: {:?}",
-                    layout.lines()[0].cells()
+                    layout.lines()[0].cells(&layout.index)
                 );
                 for n in 0..p.index().utf16_len() {
                     assert!(layout.selection_rects(n, n + 1)[0].size.width > px(0.));
@@ -1621,9 +1620,10 @@ mod tests {
         let shape_calls = layout.shaper.shape_calls();
         (
             LaidOutRichParagraph {
-                lines,
-                decorations,
-                style: style.clone(),
+                lines: lines.into_boxed_slice(),
+                decorations: decorations.into_boxed_slice(),
+                index: Arc::clone(&paragraph.index),
+                style: ParagraphPaintStyle::from_style(style),
                 size: size(width, top),
                 line_height,
                 wrap_key: None,
@@ -2053,13 +2053,13 @@ mod tests {
                             line.cells.get().is_some(),
                             "{label}: cells must be populated after interaction"
                         );
-                        let actual_cells = line.cells();
+                        let actual_cells = line.cells(&actual.index);
                         let expected_cells = expected.lines()[actual
                             .lines()
                             .iter()
                             .position(|l| std::ptr::eq(l, line))
                             .unwrap()]
-                        .cells();
+                        .cells(&expected.index);
                         assert_eq!(actual_cells.len(), expected_cells.len(), "{label}: cell len");
                         for (a, e) in actual_cells.iter().zip(expected_cells) {
                             assert_eq!(a.source, e.source, "{label}: cell source");
@@ -2137,9 +2137,10 @@ mod tests {
                     start = next;
                 }
                 LaidOutRichParagraph {
-                    lines,
-                    decorations,
-                    style: base_style.clone(),
+                    lines: lines.into_boxed_slice(),
+                    decorations: decorations.into_boxed_slice(),
+                    index: Arc::clone(&para.index),
+                    style: ParagraphPaintStyle::from_style(&base_style),
                     size: size(width, top),
                     line_height,
                     wrap_key: None,
@@ -2685,6 +2686,48 @@ mod tests {
                 laid.append_accessibility_text(&mut out);
                 assert_eq!(out, expected, "{text:?}");
             }
+        });
+    }
+
+    #[test]
+    fn laid_out_rich_paragraph_compact_sizes_and_single_line_layout() {
+        assert!(
+            std::mem::size_of::<ParagraphPaintStyle>() <= 32,
+            "ParagraphPaintStyle grew to {} B",
+            std::mem::size_of::<ParagraphPaintStyle>()
+        );
+        assert!(
+            std::mem::size_of::<LaidOutRichLine>() <= 88,
+            "LaidOutRichLine grew to {} B",
+            std::mem::size_of::<LaidOutRichLine>()
+        );
+        assert!(
+            std::mem::size_of::<LaidOutRichParagraph>() <= 120,
+            "LaidOutRichParagraph grew to {} B",
+            std::mem::size_of::<LaidOutRichParagraph>()
+        );
+        let platform = HeadlessPlatform::new(400, 120, 1.);
+        let app = Application::with_platform(platform.clone())
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|_| {
+            let ts = WindowTextSystem::new(std::sync::Arc::new(ui::TextSystem::new(
+                platform.text_system(),
+            )));
+            let style = RichParagraphStyle::default();
+            let single = RichParagraph::from_delta(vec![insert("Short single line", None)])
+                .unwrap()
+                .layout(&ts, &style, 400.0);
+            assert_eq!(single.lines.len(), 1);
+            assert!(single.decorations.is_empty());
+            assert_eq!(single.lines[0].fragments.len(), 1);
+            let wrapped = RichParagraph::from_delta(vec![insert(
+                "One two three four five six seven eight nine ten",
+                None,
+            )])
+            .unwrap()
+            .layout(&ts, &style, 80.0);
+            assert!(wrapped.lines.len() > 2);
+            assert!(wrapped.lines.iter().all(|l| !l.fragments.is_empty()));
         });
     }
 }

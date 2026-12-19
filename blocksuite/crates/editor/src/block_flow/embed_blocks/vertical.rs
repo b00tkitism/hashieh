@@ -287,7 +287,7 @@ impl FlowPass<'_> {
             } else {
                 PREVIEW_TEXT_INSET
             };
-            for mut prim in Rc::unwrap_or_clone(block.body).prims {
+            for mut prim in Rc::unwrap_or_clone(block.body).into_prims() {
                 translate_prim_in_place(&mut prim, area.x + block.x + inset, top);
                 if let Some(prim) = clip_prim(prim, area) {
                     prims.push(prim);

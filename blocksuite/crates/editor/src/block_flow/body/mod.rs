@@ -467,6 +467,27 @@ pub struct BlockBody {
 }
 
 impl BlockBody {
+    /// Number of paint primitives, including the implicit primary text when `prims` is empty.
+    pub(super) fn prim_count(&self) -> usize {
+        if self.prims.is_empty() {
+            usize::from(self.text.is_some())
+        } else {
+            self.prims.len()
+        }
+    }
+
+    /// Consume the body into its paint primitives, materializing the implicit primary text
+    /// when a plain paragraph omitted `prims` to avoid a heap allocation.
+    pub(super) fn into_prims(self) -> Vec<Prim> {
+        if self.prims.is_empty() {
+            self.text
+                .map(|text| vec![text.layout.prim(text.x, text.y)])
+                .unwrap_or_default()
+        } else {
+            self.prims
+        }
+    }
+
     /// Embedded PDF pagination controls, if this block rendered an embedded PDF.
     pub fn pdf_controls(&self) -> Option<&AttachmentPdfControls> {
         match self.attachment_controls.as_deref() {

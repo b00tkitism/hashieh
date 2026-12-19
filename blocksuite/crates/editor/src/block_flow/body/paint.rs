@@ -9,7 +9,8 @@ use crate::{
 };
 
 use super::{
-    BlockBody, BlockPaint, CAPTION_GAP, FlowKind, FlowRect, FlowTextLayout, Prim, paint_quad,
+    BlockBody, BlockPaint, CAPTION_GAP, FlowKind, FlowRect, FlowText, FlowTextLayout, Prim,
+    paint_quad,
 };
 
 /// Paint a disclosure chevron: `progress` runs from `0.0` (collapsed, pointing right) to
@@ -174,6 +175,12 @@ impl BlockBody {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.prims.is_empty() {
+            if let Some(text) = &self.text {
+                self.paint_flow_text(text, origin, &state, window, cx);
+            }
+            return;
+        }
         let content = self
             .prims
             .len()
@@ -212,8 +219,36 @@ impl BlockBody {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.prims.is_empty() {
+            if let Some(text) = &self.text {
+                self.paint_flow_text(text, origin, state, window, cx);
+            }
+            return;
+        }
         for prim in &self.prims {
             self.paint_single_prim(prim, origin, state, window, cx);
+        }
+    }
+
+    fn paint_flow_text(
+        &self,
+        text: &FlowText,
+        origin: Point<Pixels>,
+        state: &BlockPaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let text_origin = point(origin.x + px(text.x), origin.y + px(text.y));
+        match &text.layout {
+            FlowTextLayout::Rich(layout) => layout.paint_block_at(
+                text_origin,
+                None,
+                state.hovered_link.as_ref(),
+                state.focused_comment.as_deref(),
+                window,
+                cx,
+            ),
+            FlowTextLayout::Plain(layout) => layout.paint(text_origin, window, cx),
         }
     }
 

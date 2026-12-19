@@ -453,6 +453,28 @@ pub(super) fn span_color(style: &RichParagraphStyle, span: &RichSpan) -> Hsla {
     }
 }
 
+/// Compact paint-time subset of [`RichParagraphStyle`] retained on [`LaidOutRichParagraph`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ParagraphPaintStyle {
+    pub(super) align: TextAlign,
+    pub(super) theme: PlaygroundTheme,
+    pub(super) code_radius: f32,
+    pub(super) code_border_width: f32,
+    pub(super) code_border: Hsla,
+}
+
+impl ParagraphPaintStyle {
+    pub(super) fn from_style(style: &RichParagraphStyle) -> Self {
+        Self {
+            align: style.align,
+            theme: style.theme,
+            code_radius: style.code_radius,
+            code_border_width: style.code_border_width,
+            code_border: style.code_border,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RichParagraphStyle {
     /// Theme that resolves `color` and `background` marks.

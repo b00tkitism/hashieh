@@ -300,7 +300,7 @@ mod tests {
                 b.body.margin_bottom,
                 b.body.code_scroll,
                 b.body.plain.clone(),
-                b.body.prims.len(),
+                b.body.prim_count(),
             )
         };
         for (g, w) in got.blocks.iter().zip(&want.blocks) {
