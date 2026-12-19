@@ -485,7 +485,7 @@ mod tests {
             let tab = named(&tree, "Table View");
             let first = named(&tree, "GApple");
             let second = named(&tree, "SQL");
-            let add = named(&tree, "New record");
+            let add = named(&tree, "New Record");
             let database = named(&tree, "Database");
             assert_eq!(tab.role, AccessibilityRole::Tab);
             assert!(tab.state.selected);
@@ -510,7 +510,7 @@ mod tests {
             host.pump();
             let scrolled = host.tree();
             assert_eq!(named(&scrolled, "Table View").id, tab.id);
-            assert_eq!(named(&scrolled, "New record").id, add.id);
+            assert_eq!(named(&scrolled, "New Record").id, add.id);
             assert!(named(&scrolled, "Detail").bounds.width > 0.0);
             assert!(!scrolled.nodes.contains_key(&first.id));
         }
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn live_database_page_accessibility_adds_once_undoes_and_rejects_stale_controls() {
         let host = Host::from_state(database_state(false, 2));
-        let add = named(&host.tree(), "New record").id.clone();
+        let add = named(&host.tree(), "New Record").id.clone();
         host.update_window(|view, window, cx| {
             view.published_a11y_tree
                 .nodes
@@ -580,7 +580,7 @@ mod tests {
             cx.notify();
         });
         host.pump();
-        let reopened_add = named(&host.tree(), "New record").id.clone();
+        let reopened_add = named(&host.tree(), "New Record").id.clone();
         host.update_window(|view, window, cx| {
             view.state.switch_tab(crate::MobileTab::Home, 0.0);
             assert_eq!(
@@ -632,7 +632,7 @@ mod tests {
         });
         host.pump();
         let tree = host.tree();
-        let add = named(&tree, "New record").id.clone();
+        let add = named(&tree, "New Record").id.clone();
         let board = named(&tree, "Board").id.clone();
         let revisions = || {
             host.update(|view, cx| {
@@ -670,7 +670,7 @@ mod tests {
         const DAY_MS: i64 = 86_400_000;
         const FIRST_DAY: i64 = 20_802;
         let host = Host::from_state(database_state(false, 2));
-        let table_add = named(&host.tree(), "New record").id.clone();
+        let table_add = named(&host.tree(), "New Record").id.clone();
         host.update(|view, cx| {
             view.page_editor()
                 .unwrap()
@@ -837,7 +837,7 @@ mod tests {
             );
         });
         host.pump();
-        assert_eq!(named(&host.tree(), "New record").id, table_add);
+        assert_eq!(named(&host.tree(), "New Record").id, table_add);
         host.update_window(|view, window, cx| {
             assert_eq!(
                 view.activate_editor_a11y_control(&calendar, window, cx),
@@ -912,7 +912,7 @@ mod tests {
         workspace.set_doc_crdt_update("database-page", page.encode_update_v1().unwrap());
         let host = Host::from_state(state);
         let calendar = named(&host.tree(), "Calendar").id.clone();
-        for (name, tab) in [("New record", None), ("New row", Some(&calendar))] {
+        for (name, tab) in [("New Record", None), ("New row", Some(&calendar))] {
             if let Some(tab) = tab {
                 host.update_window(|view, window, cx| {
                     assert_eq!(
@@ -1024,7 +1024,7 @@ mod tests {
         }
 
         for cover in [Cover::Record, Cover::Filter, Cover::Pdf, Cover::Lightbox] {
-            let add = named(&host.tree(), "New record").id.clone();
+            let add = named(&host.tree(), "New Record").id.clone();
             host.update_window(|view, window, cx| {
                 let editor = view.page_editor().unwrap().clone();
                 editor.update(cx, |view, cx| match cover {
@@ -1090,7 +1090,7 @@ mod tests {
             host.pump();
             assert!(host.tree().nodes.contains_key(&add), "{cover:?} is closed");
         }
-        let add = named(&host.tree(), "New record").id.clone();
+        let add = named(&host.tree(), "New Record").id.clone();
         host.update_window(|view, window, cx| {
             assert_eq!(
                 view.activate_editor_a11y_control(&add, window, cx),
@@ -1145,7 +1145,7 @@ mod tests {
         });
         host.pump();
         assert_eq!(notes(), None, "the scalar draft has not been committed yet");
-        let add = named(&host.tree(), "New record").id.clone();
+        let add = named(&host.tree(), "New Record").id.clone();
         host.update_window(|view, window, cx| {
             assert_eq!(
                 view.activate_editor_a11y_control(&add, window, cx),
@@ -1171,7 +1171,7 @@ mod tests {
         let tree = host.tree();
         let first = named(&tree, "GApple").id.clone();
         assert!(tree.nodes.len() < 100);
-        assert!(tree.nodes.values().all(|node| node.name != "New record"));
+        assert!(tree.nodes.values().all(|node| node.name != "New Record"));
         host.update(|view, cx| {
             let editor = view.page_editor().unwrap().clone();
             editor.update(cx, |view, cx| {
@@ -1236,7 +1236,7 @@ mod tests {
                 .values()
                 .all(|node| !node.id.starts_with(crate::a11y::DATABASE_PREFIX) || !node.focused)
         );
-        let add = named(&bottom, "New record").id.clone();
+        let add = named(&bottom, "New Record").id.clone();
         host.update_window(|view, window, cx| {
             assert_eq!(
                 view.activate_editor_a11y_control(&add, window, cx),

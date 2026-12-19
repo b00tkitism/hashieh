@@ -12,7 +12,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use blocksuite_playground_doc::{
     read::{DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseView},
-    schema::DatabaseColumnSpec,
+    schema::{DatabaseColumnSpec, default_database_column_width},
     session::PageDocSession,
 };
 use serde_json::json;
@@ -31,19 +31,7 @@ use super::{
     resolve_tag_color,
 };
 
-/// Default widths for resolved Table view columns.
-pub(super) const DEFAULT_COLUMN_WIDTH: f32 = 180.0;
-pub(super) const TITLE_DEFAULT_WIDTH: f32 = 220.0;
-pub(super) const CHECKBOX_DEFAULT_WIDTH: f32 = 100.0;
 pub(super) const MIN_COLUMN_WIDTH: f32 = 65.0;
-
-fn default_width_for_type(col_type: &str) -> f32 {
-    match col_type {
-        "title" => TITLE_DEFAULT_WIDTH,
-        "checkbox" => CHECKBOX_DEFAULT_WIDTH,
-        _ => DEFAULT_COLUMN_WIDTH,
-    }
-}
 
 /// One visible Table column resolved from `view.columns` and schema fallback.
 pub(super) struct ResolvedTableCol<'a> {
@@ -114,11 +102,7 @@ pub(super) fn resolve_visible_columns<'a>(
         if include {
             let col_type =
                 title_schema.map_or_else(|| "title".to_string(), |c| c.column_type.clone());
-            let default_w = if col_type == "title" {
-                TITLE_DEFAULT_WIDTH
-            } else {
-                DEFAULT_COLUMN_WIDTH
-            };
+            let default_w = f32::from(default_database_column_width(&col_type));
             let title_w = title_view_col
                 .and_then(|c| c.width)
                 .map_or(default_w, |w| (w as f32).max(MIN_COLUMN_WIDTH));
@@ -155,7 +139,7 @@ pub(super) fn resolve_visible_columns<'a>(
             continue;
         };
         let w = vc.width.map_or_else(
-            || default_width_for_type(&schema.column_type),
+            || f32::from(default_database_column_width(&schema.column_type)),
             |w| (w as f32).max(MIN_COLUMN_WIDTH),
         );
         result.push(ResolvedTableCol {
@@ -175,7 +159,7 @@ pub(super) fn resolve_visible_columns<'a>(
             id: schema.id.clone(),
             name: Some(schema.name.clone()),
             col_type: schema.column_type.clone(),
-            width: default_width_for_type(&schema.column_type),
+            width: f32::from(default_database_column_width(&schema.column_type)),
             schema: Some(schema),
         });
     }

@@ -7,7 +7,7 @@ use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
 use crate::{
     DocError, DocResult,
     read::{DatabaseGroupBy, DatabaseViewColumn},
-    schema::json_to_session_value,
+    schema::{DEFAULT_DATABASE_COLUMN_WIDTH, default_database_column_width, json_to_session_value},
 };
 
 use super::{
@@ -225,7 +225,7 @@ impl PageDocSession {
         let clamped_w = if width.is_finite() {
             width.max(MIN_VIEW_COLUMN_WIDTH).round()
         } else {
-            180.0
+            f64::from(DEFAULT_DATABASE_COLUMN_WIDTH)
         };
         self.set_view_column_field(
             (block_id, view_id, column_id),
@@ -301,7 +301,7 @@ impl PageDocSession {
             ordered.insert(0, tid.clone());
             title_missing = Some(view_column_to_session_value(&DatabaseViewColumn {
                 id: tid,
-                width: Some(220.0),
+                width: Some(f64::from(default_database_column_width("title"))),
                 hide: None,
                 stat_calc_type: None,
             }));
@@ -312,11 +312,9 @@ impl PageDocSession {
                 ordered.push(schema_col.id.clone());
                 missing.push(view_column_to_session_value(&DatabaseViewColumn {
                     id: schema_col.id.clone(),
-                    width: Some(match schema_col.column_type.as_str() {
-                        "title" => 220.0,
-                        "checkbox" => 100.0,
-                        _ => 180.0,
-                    }),
+                    width: Some(f64::from(default_database_column_width(
+                        &schema_col.column_type,
+                    ))),
                     hide: None,
                     stat_calc_type: None,
                 }));
@@ -593,7 +591,7 @@ impl PageDocSession {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value as JsonValue, json};
     use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
 
     use crate::{
@@ -603,6 +601,31 @@ mod tests {
     };
 
     fn seed_table(client_id: u64) -> PageDocSession {
+        seed_table_with_layout(
+            client_id,
+            vec![
+                DatabaseColumnSpec {
+                    id: "c-progress".into(),
+                    column_type: "number".into(),
+                    name: "Progress".into(),
+                    data: json!({}),
+                },
+                DatabaseColumnSpec {
+                    id: "c-other".into(),
+                    column_type: "number".into(),
+                    name: "Other".into(),
+                    data: json!({}),
+                },
+            ],
+            json!({ "columns": [] }),
+        )
+    }
+
+    fn seed_table_with_layout(
+        client_id: u64,
+        columns: Vec<DatabaseColumnSpec>,
+        view: JsonValue,
+    ) -> PageDocSession {
         let mut page = PageDocSession::new("page-cols", client_id).unwrap();
         page.add_block(
             "p1",
@@ -620,25 +643,12 @@ mod tests {
             "db",
             BlockSpec::Database(DatabaseSpec {
                 title: "Table".into(),
-                columns: vec![
-                    DatabaseColumnSpec {
-                        id: "c-progress".into(),
-                        column_type: "number".into(),
-                        name: "Progress".into(),
-                        data: json!({}),
-                    },
-                    DatabaseColumnSpec {
-                        id: "c-other".into(),
-                        column_type: "number".into(),
-                        name: "Other".into(),
-                        data: json!({}),
-                    },
-                ],
+                columns,
                 views: vec![DatabaseViewSpec {
                     id: "v-table".into(),
                     name: "Table".into(),
                     mode: "table".into(),
-                    raw: json!({ "columns": [] }),
+                    raw: view,
                 }],
                 cells: Default::default(),
             }),
@@ -728,6 +738,60 @@ mod tests {
             .apply_remote_update_v1(&page.encode_update_v1().unwrap())
             .unwrap();
         replica
+    }
+
+    #[test]
+    fn add_and_reorder_preserve_view_column_widths_on_a_replica() {
+        let title = ("title", Some(260.0));
+        let checkbox = ("done", Some(180.0));
+        let note = ("notes", Some(180.0));
+        let custom_title = ("title", Some(316.0));
+        let custom_checkbox = ("done", Some(122.0));
+        let custom = json!({
+            "columns": [{"id": "title", "width": 316}, {"id": "done", "width": 122}],
+        });
+        for (raw, add, expected) in [
+            (json!({ "columns": [] }), true, vec![title, note, checkbox]),
+            (json!({}), true, vec![title, note, checkbox]),
+            (json!({ "columns": [] }), false, vec![checkbox, title]),
+            (
+                custom.clone(),
+                true,
+                vec![custom_title, note, custom_checkbox],
+            ),
+            (custom, false, vec![custom_checkbox, custom_title]),
+        ] {
+            let spec = |id: &str, column_type: &str| DatabaseColumnSpec {
+                id: id.into(),
+                column_type: column_type.into(),
+                name: id.into(),
+                data: json!({}),
+            };
+            let mut page = seed_table_with_layout(
+                1,
+                vec![spec("title", "title"), spec("done", "checkbox")],
+                raw,
+            );
+            let mut other = replica(&page, 2);
+            let commit = if add {
+                page.add_database_column(
+                    "db",
+                    Some("v-table"),
+                    spec("notes", "rich-text"),
+                    Some(1),
+                    10,
+                )
+            } else {
+                page.reorder_database_view_column("db", "v-table", "done", 0, 10)
+            };
+            assert!(commit.unwrap().is_some());
+            sync(&mut page, &mut other);
+            for session in [&page, &other] {
+                let columns = view_columns(session);
+                let actual: Vec<_> = columns.iter().map(|c| (c.id.as_str(), c.width)).collect();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]
@@ -1115,62 +1179,31 @@ mod tests {
 
     #[test]
     fn reorder_materializes_implicit_title_at_index_zero_even_when_target_matches() {
-        let mut page = PageDocSession::new("reorder-implicit-title", 1).unwrap();
-        page.add_block(
-            "p-root",
-            BlockSpec::Page {
-                title: "Page".into(),
-            },
-            None,
-            None,
+        let mut page = seed_table_with_layout(
             1,
-        )
-        .unwrap();
-        page.add_block(
-            "db",
-            BlockSpec::Database(DatabaseSpec {
-                title: "DB".into(),
-                columns: vec![DatabaseColumnSpec {
-                    id: "c-tag".into(),
-                    column_type: "multi-select".into(),
-                    name: "Column".into(),
-                    data: serde_json::json!({ "options": [] }),
-                }],
-                views: vec![DatabaseViewSpec {
-                    id: "v-table".into(),
-                    name: "Table".into(),
-                    mode: "table".into(),
-                    raw: serde_json::json!({
-                        "columns": [{ "id": "c-tag", "width": 180 }],
-                        "header": { "titleColumn": "title", "iconColumn": "type" }
-                    }),
-                }],
-                cells: std::collections::BTreeMap::new(),
+            vec![DatabaseColumnSpec {
+                id: "c-tag".into(),
+                column_type: "multi-select".into(),
+                name: "Column".into(),
+                data: json!({ "options": [] }),
+            }],
+            json!({
+                "columns": [{ "id": "c-tag", "width": 196 }],
+                "header": { "titleColumn": "title", "iconColumn": "type" }
             }),
-            Some("p-root"),
-            None,
-            2,
-        )
-        .unwrap();
-        page.stop_capturing().unwrap();
+        );
+        let mut other = replica(&page, 2);
 
         assert!(
             page.reorder_database_view_column("db", "v-table", "title", 0, 10)
                 .unwrap()
                 .is_some()
         );
-        let snap = page.read_page_snapshot().unwrap();
-        let Some(BlockContent::Database(db)) = snap.block("db").map(|b| &b.content) else {
-            panic!("missing db");
-        };
-        assert_eq!(
-            db.views[0]
-                .columns
-                .iter()
-                .map(|c| c.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["title", "c-tag"]
-        );
-        assert_eq!(db.views[0].columns[0].width, Some(220.0));
+        sync(&mut page, &mut other);
+        for session in [&page, &other] {
+            let columns = view_columns(session);
+            let actual: Vec<_> = columns.iter().map(|c| (c.id.as_str(), c.width)).collect();
+            assert_eq!(actual, [("title", Some(260.0)), ("c-tag", Some(196.0))]);
+        }
     }
 }

@@ -166,7 +166,7 @@ fn calculate_footer_and_new_record_sit_on_distinct_non_overlapping_rows() {
             for calc in &calc_rects {
                 assert!(
                     calc.y >= add.bottom() - 0.5,
-                    "{tag}: Calculate hit {calc:?} overlaps or sits above + New record hit {add:?}"
+                    "{tag}: Calculate hit {calc:?} overlaps or sits above + New Record hit {add:?}"
                 );
             }
         }

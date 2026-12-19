@@ -23,7 +23,7 @@ use super::{
 };
 
 pub(super) const LANE_WIDTH: f32 = 260.0;
-pub(super) const LANE_GAP: f32 = 12.0;
+pub(super) const LANE_GAP: f32 = 20.0;
 const LANE_PAD: f32 = 4.0;
 const CARD_GAP: f32 = 12.0;
 pub(super) const LANE_HEADER_HEIGHT: f32 = 36.0;

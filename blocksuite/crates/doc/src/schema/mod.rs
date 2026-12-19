@@ -11,7 +11,8 @@ pub use blocks::{
     is_valid_pasted_child_flavour,
 };
 pub use database::{
-    DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec, json_to_session_value,
+    DEFAULT_DATABASE_COLUMN_WIDTH, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec,
+    DatabaseViewSpec, default_database_column_width, json_to_session_value,
 };
 pub use surface::{ConnectorEndpointSpec, MindmapNodeSpec, SurfaceElementSpec};
 

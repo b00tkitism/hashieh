@@ -585,7 +585,7 @@ impl PlaygroundView {
     }
 
     /// Focus the first visible editable non-checkbox column of `row_id` into the database inline
-    /// editor (used after `+ New record` on both title and title-less tables).
+    /// editor (used after `+ New Record` on both title and title-less tables).
     pub(crate) fn focus_database_first_editable_cell(
         &mut self,
         block_id: &str,

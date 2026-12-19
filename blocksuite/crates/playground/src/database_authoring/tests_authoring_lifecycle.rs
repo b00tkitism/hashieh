@@ -1,4 +1,4 @@
-//! Regression suite for Table `+ New record` 1-step Undo/Redo, deleted `@reference`
+//! Regression suite for Table `+ New Record` 1-step Undo/Redo, deleted `@reference`
 //! resolution and reference-title filtering, `set_mode` / outside-click `ColumnRename` /
 //! `set_document` lifecycle closures, and Kanban `multi-select` cross-lane card drag.
 
@@ -189,7 +189,7 @@ fn table_undo_deleted_ref_filter_and_lifecycle_closures() {
     });
     assert_eq!(
         rows_after_undo, 1,
-        "Table + New record + immediate typing must undo BOTH text and empty row in 1 step"
+        "Table + New Record + immediate typing must undo BOTH text and empty row in 1 step"
     );
 
     app.update(|cx| {

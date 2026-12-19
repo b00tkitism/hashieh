@@ -349,7 +349,7 @@ fn simulate_click_database_hit(
 #[test]
 fn database_pointer_mouse_down_drives_tabs_calendar_readonly_and_desktop_edits() {
     // 1. Desktop pointer test: Table -> Kanban -> Calendar -> Next/Prev/Today (0 writeback),
-    // then Table -> Checkbox toggle & delete-middle-row + `+ New record` with two-replica sync.
+    // then Table -> Checkbox toggle & delete-middle-row + `+ New Record` with two-replica sync.
     let s = MobileSession::open(1280, 2400, PlaygroundTheme::Light);
     s.app.update(|cx| {
         s.window
@@ -418,7 +418,7 @@ fn database_pointer_mouse_down_drives_tabs_calendar_readonly_and_desktop_edits()
         matches!(k, DatabaseHitKind::ToggleCheckbox { current: false, .. })
     });
 
-    // Delete middle row `showcase-db-row-2`, then click `+ New record` via real MouseDownEvent.
+    // Delete middle row `showcase-db-row-2`, then click `+ New Record` via real MouseDownEvent.
     s.app.update(|cx| {
         s.window
             .update(cx, |v, _, cx| {

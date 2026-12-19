@@ -2,7 +2,7 @@
 //! shared harness the Active Note media tests reuse:
 //! - Page controls (to-do, code language picker, inline link popup)
 //! - Simple Table pointer mapping, drag selection, controls, and focus release
-//! - Database `Status` popover and `+ New record` writes, V1 reopen, and one-step undo
+//! - Database `Status` popover and `+ New Record` writes, V1 reopen, and one-step undo
 
 use std::time::Duration;
 
@@ -774,7 +774,7 @@ fn active_note_database_status_and_new_record_persist_and_undo_in_one_step() {
             let s = transform?.rect_to_screen(&hit.rect.translated(db_block.x, db_block.y));
             Some((s.x + s.w * 0.5, s.y + s.h * 0.5))
         })
-        .expect("+ New record hit");
+        .expect("+ New Record hit");
     click_pt(&platform, &hw, ax, ay, 1, Modifiers::default());
     let _ = frame(&app, win, &hw);
     assert_eq!(db(&app).rows.len(), rows_before + 1);

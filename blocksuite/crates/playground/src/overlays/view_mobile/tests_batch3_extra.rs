@@ -425,7 +425,7 @@ fn database_click_clears_title_selection_and_readonly_selects_block() {
             assert_eq!(
                 v.document_selection(),
                 None,
-                "clicking database + New record must move selection off page title"
+                "clicking database + New Record must move selection off page title"
             );
             let new_row_id = v
                 .flow
@@ -434,19 +434,19 @@ fn database_click_clears_title_selection_and_readonly_selects_block() {
                 .authoring
                 .active_cell
                 .as_ref()
-                .expect("clicking database + New record focuses the new row")
+                .expect("clicking database + New Record focuses the new row")
                 .row_id
                 .clone();
             v.replace_text_in_range(None, "New Record Title", w, cx);
             assert_eq!(
                 v.block_text("root"),
                 Some("Original Title"),
-                "typing after clicking database + New record must not overwrite page title"
+                "typing after clicking database + New Record must not overwrite page title"
             );
             assert_eq!(
                 v.block_text(&new_row_id),
                 Some("New Record Title"),
-                "typing after clicking database + New record must write into the newly created row"
+                "typing after clicking database + New Record must write into the newly created row"
             );
         })
         .unwrap();

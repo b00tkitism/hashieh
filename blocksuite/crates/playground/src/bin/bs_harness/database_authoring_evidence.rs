@@ -512,7 +512,7 @@ pub(super) fn render_db_authoring_evidence(out_dir: &Path) -> Result<()> {
             )?;
         }
 
-        // 4. Kanban view + in-place Multi-select tag picker + lane "+ New record".
+        // 4. Kanban view + in-place Multi-select tag picker + lane "+ New Record".
         {
             let (state, db_id) = build_database_evidence_doc(false)?;
             let session = start_headless_session(

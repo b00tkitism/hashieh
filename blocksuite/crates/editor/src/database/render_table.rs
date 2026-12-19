@@ -74,8 +74,10 @@ pub(super) fn render_table_view<'a>(
     }
     let add_col_w = if ctx.mobile_readonly {
         0.0_f32
+    } else if ctx.form_factor.is_touch_form_factor() {
+        34.0
     } else {
-        34.0_f32
+        40.0
     };
     let columns_w = cols.iter().map(|c| c.width).sum::<f32>();
     let total_table_w = columns_w.max(180.0) + add_col_w + 2.0 * PAD_X;
@@ -204,7 +206,12 @@ pub(super) fn render_table_view<'a>(
     if !ctx.mobile_readonly {
         let add_col_rect = FlowRect::new(col_x, y, add_col_w, HEADER_HEIGHT);
         prims.push(DatabasePrim::Icon {
-            rect: FlowRect::new(add_col_rect.x + 10.0, add_col_rect.y + 10.0, 14.0, 14.0),
+            rect: FlowRect::new(
+                add_col_rect.x + (add_col_w - 14.0) * 0.5,
+                add_col_rect.y + 10.0,
+                14.0,
+                14.0,
+            ),
             icon: IconPaint::from_def(&ui_tokens::icons::PLUS),
             color: ctx.palette.icon,
         });
@@ -343,7 +350,7 @@ pub(super) fn render_table_view<'a>(
         }
     }
 
-    // 3. Desktop "+ New record" footer row (`table/pc/group.ts`: borderless sides, 1px bottom line).
+    // 3. Desktop "+ New Record" footer row (`table/pc/group.ts`: borderless sides, 1px bottom line).
     if !ctx.mobile_readonly {
         let add_rect = FlowRect::new(0.0, y, rule_w, 30.0);
         prims.push(DbRenderCtx::hairline(
@@ -1210,7 +1217,7 @@ mod visual_tests {
             .unwrap();
         app.update(|cx| {
             win.update(cx, |_, window, _| {
-                for (column_w, expected_w) in [(260.0, 516.0), (466.0, 516.0), (600.0, 650.0)] {
+                for (column_w, expected_w) in [(260.0, 516.0), (460.0, 516.0), (600.0, 656.0)] {
                     let mut view = default_table_view(Locale::En);
                     view.columns = vec![DatabaseViewColumn {
                         id: "title".into(),

@@ -406,7 +406,7 @@ fn kanban_nonselect_seed_and_cross_lane_drag_work_in_single_undo_step() {
                         }
                     )
                 })
-                .expect("Alex lane + New record hit")
+                .expect("Alex lane + New Record hit")
                 .clone();
             let pt = point(
                 px(gx + b.x + add_hit.rect.x + 20.0),
@@ -457,7 +457,7 @@ fn kanban_nonselect_seed_and_cross_lane_drag_work_in_single_undo_step() {
     assert_eq!(row_count_after_add, 2);
     assert_eq!(
         new_owner_val, "Alex",
-        "Kanban non-select + New record must write group value 'Alex', never MurmurHash2 key"
+        "Kanban non-select + New Record must write group value 'Alex', never MurmurHash2 key"
     );
     assert_eq!(new_title, "Sprint Card");
 
@@ -481,7 +481,7 @@ fn kanban_nonselect_seed_and_cross_lane_drag_work_in_single_undo_step() {
     });
     assert_eq!(
         rows_after_undo, 1,
-        "Kanban + New record + immediate title typing must undo in 1 step"
+        "Kanban + New Record + immediate title typing must undo in 1 step"
     );
 
     // Group Kanban by `col-status` (`opt-todo` / `opt-done`) and drag `row-1` across lanes.

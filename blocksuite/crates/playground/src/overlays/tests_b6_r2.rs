@@ -1,5 +1,5 @@
 //! Batch 6 R2 regression tests: mode-scoped selection invariant, collapsed heading
-//! section drag + Escape cancel, Database `+ New record` live layout refresh,
+//! section drag + Escape cancel, Database `+ New Record` live layout refresh,
 //! `@ Edgeless notes` linked page + `< Back`, and Edgeless multi-kind copy/paste + Linux word-delete.
 
 use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
@@ -164,7 +164,7 @@ fn collapsed_heading_drag_packs_section_escape_cancels_drag_and_db_new_record_re
     hw.request_frame();
 
     // Also verify showcase `@ Edgeless notes` target page is populated + `< Back` restores `HOME_PAGE_ID`
-    // + Database `+ New record` typing invalidates `Database` layout cache immediately!
+    // + Database `+ New Record` typing invalidates `Database` layout cache immediately!
     let showcase = seed_showcase_doc().unwrap();
     let (_p2, app2, win2, hw2) = open_doc(showcase);
     let (db_id, body_before, row_id) = app2.update(|cx| {
@@ -200,7 +200,7 @@ fn collapsed_heading_drag_packs_section_escape_cancels_drag_and_db_new_record_re
                 .clone();
             assert!(
                 !std::rc::Rc::ptr_eq(&body_before, &body_after_add),
-                "Database FlowBlock must rebuild after + New record"
+                "Database FlowBlock must rebuild after + New Record"
             );
             view.select_document_range(
                 DocumentSelection::caret(DocPoint::new(&row_id, 0)),

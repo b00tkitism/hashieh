@@ -276,30 +276,47 @@ impl AudioPlayerRuntime {
                 self.scrub = None;
             }
         }
+        let invalidated_any = self.invalidate_source_probes(source_id, host.as_deref());
+        status_changed || stopped_any || invalidated_any
+    }
+
+    fn invalidate_source_probes(
+        &mut self,
+        source_id: &str,
+        host: Option<&dyn AudioPlaybackHost>,
+    ) -> bool {
+        let mut invalidated = false;
+        self.probe_cache.retain(|(source, hash), _| {
+            if source != source_id {
+                return true;
+            }
+            invalidated = true;
+            if let Some(host) = host {
+                host.invalidate(&AudioResourceKey {
+                    scope_id: self.scope_id,
+                    source_id: source.clone(),
+                    content_hash: *hash,
+                });
+                // A host can drop playback for every block that uses this resource.
+                self.active_keys.retain(|_, key| {
+                    key.source_id != source_id
+                        || key.content_hash != *hash
+                        || host.playback_snapshot(key).state != AudioPlayState::Idle
+                });
+            }
+            false
+        });
+        if self
+            .scrub
+            .as_ref()
+            .is_some_and(|scrub| !self.active_keys.contains_key(&scrub.block_id))
+        {
+            self.scrub = None;
+        }
         if self.active_keys.is_empty() {
             self.tick_task = None;
         }
-
-        let stale_probes: Vec<(String, u64)> = self
-            .probe_cache
-            .keys()
-            .filter(|(src, _)| src == source_id)
-            .cloned()
-            .collect();
-        let invalidated_any = !stale_probes.is_empty();
-        if let Some(host) = host.as_ref() {
-            for (src, hash) in &stale_probes {
-                host.invalidate(&AudioResourceKey {
-                    scope_id: self.scope_id,
-                    source_id: src.clone(),
-                    content_hash: *hash,
-                });
-            }
-        }
-        for key in stale_probes {
-            self.probe_cache.remove(&key);
-        }
-        status_changed || stopped_any || invalidated_any
+        invalidated
     }
 
     /// Return a cached content hash mixed with the per-source replacement generation.
@@ -415,25 +432,9 @@ impl PlaygroundView {
         self.stop_audio_block(block_id);
         self.audio.host_blob_status.remove(&source_id);
         self.audio.host_confirmed_missing.remove(&source_id);
-        let stale_keys: Vec<(String, u64)> = self
-            .audio
-            .probe_cache
-            .keys()
-            .filter(|(src, _)| src == &source_id)
-            .cloned()
-            .collect();
-        if let Some(host) = self.audio.owning_host.clone().or_else(audio_playback_host) {
-            for (src, hash) in &stale_keys {
-                host.invalidate(&AudioResourceKey {
-                    scope_id: self.audio.scope_id,
-                    source_id: src.clone(),
-                    content_hash: *hash,
-                });
-            }
-        }
-        for key in stale_keys {
-            self.audio.probe_cache.remove(&key);
-        }
+        let host = self.audio.owning_host.clone().or_else(audio_playback_host);
+        self.audio
+            .invalidate_source_probes(&source_id, host.as_deref());
         if !has_local && let Some(room) = self.room.as_ref() {
             let now = self.now_ms(cx) as u64;
             let fetch = self.blob_fetches.entry(source_id.clone()).or_default();
@@ -767,5 +768,85 @@ impl PlaygroundView {
             self.audio.tick_task = None;
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::schema::BlockSpec;
+
+    use super::*;
+    use crate::{
+        HOME_PAGE_ID, PlaygroundTheme,
+        overlays::{
+            AudioOverlayAction, MockAudioPlaybackHost, OverlayEvent,
+            tests_audio_block::{AudioHostGuard, AudioSession, audio_doc},
+        },
+    };
+
+    #[test]
+    fn reload_shared_audio_allows_a_sibling_to_scrub() {
+        let host = MockAudioPlaybackHost::new();
+        let _guard = AudioHostGuard::with(host.clone());
+        for slot_removed in [true, false] {
+            let mut doc = audio_doc(true, false);
+            doc.workspace
+                .ensure_page(HOME_PAGE_ID)
+                .unwrap()
+                .add_block(
+                    "b-sibling",
+                    BlockSpec::Attachment {
+                        name: "Audio.wav".into(),
+                        size: 93_286,
+                        mime_type: "audio/wav".into(),
+                        source_id: "blob-audio-1".into(),
+                        caption: String::new(),
+                        embed: true,
+                    },
+                    Some("p-note"),
+                    None,
+                    4,
+                )
+                .unwrap();
+            let session = AudioSession::open(doc, PlaygroundTheme::Light);
+            let audio = |block_id: &str, action| {
+                session.overlay(OverlayEvent::Audio {
+                    block_id: block_id.into(),
+                    action,
+                });
+            };
+            audio("b-sibling", AudioOverlayAction::TogglePlay);
+            let before = session
+                .view(|view, _| view.audio.active_key("b-sibling"))
+                .unwrap();
+            let snapshot = host.playback_snapshot(&before);
+            assert_eq!(snapshot.state, AudioPlayState::Playing);
+            assert!(snapshot.duration_secs > 0.0);
+            // Model the two host outcomes of resource invalidation.
+            if slot_removed {
+                host.stop(&before);
+            } else {
+                host.pause(&before);
+            }
+            audio("b-audio", AudioOverlayAction::Reload);
+            assert!(host.invalidate_calls().iter().any(|key| {
+                key.scope_id == before.scope_id
+                    && key.source_id == before.source_id
+                    && key.content_hash == before.content_hash
+            }));
+
+            audio("b-sibling", AudioOverlayAction::SeekStart(0.5));
+            let after = session
+                .view(|view, _| view.audio.active_key("b-sibling"))
+                .unwrap();
+            if slot_removed {
+                assert!(after.play_seq > before.play_seq);
+            } else {
+                assert_eq!(after, before);
+            }
+            let seek = host.playback_snapshot(&after);
+            assert_eq!(seek.state, AudioPlayState::Paused);
+            assert_eq!(seek.position_secs, snapshot.duration_secs * 0.5);
+        }
     }
 }

@@ -756,7 +756,7 @@ fn click_below_last_block_appends_paragraph_and_code_mode_toggles_cleanly() {
         );
     });
 
-    // 6. Database `+ New record` (`AddRow`) + Undo clears selection without leaving a stale row caret.
+    // 6. Database `+ New Record` (`AddRow`) + Undo clears selection without leaving a stale row caret.
     h.view(|v, w, cx| {
         v.clear_body_selection(w, cx);
         let add_hit = v

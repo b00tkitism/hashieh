@@ -437,7 +437,7 @@ mod tests {
                     ("cell.r1.title", "Alpha"),
                     ("cell.r1.c-status", "Todo"),
                     ("cell.r2.c-link", ""),
-                    ("new_record", "New record"),
+                    ("new_record", "New Record"),
                 ],
             ),
             (

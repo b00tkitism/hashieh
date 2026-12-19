@@ -303,7 +303,7 @@
   "editor.database.sort.descending": "Descending",
   "editor.database.sort.new_sort": "New sort",
   "editor.database.sort_by_column": "Sort by column",
-  "editor.database.table.new_record": "+ New record",
+  "editor.database.table.new_record": "+ New Record",
   "editor.database.table.selected_count": "{count} selected",
   "editor.database.title_placeholder": "Database title",
   "editor.database.toolbar.new_record": "New Record",

@@ -12,7 +12,10 @@ use std::collections::BTreeMap;
 
 use blocksuite_editor::{
     block_flow::FlowRect,
-    database::{ActiveToolbarPanel, DatabaseAuthoringHitKind, DatabaseHitKind, DatabasePrim},
+    database::{
+        ActiveToolbarPanel, DatabaseAuthoringHitKind, DatabaseHitKind, DatabasePrim,
+        DatabaseViewAction,
+    },
 };
 use blocksuite_playground_doc::schema::{
     BlockSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec, ParagraphType,
@@ -176,6 +179,93 @@ pub(super) fn build_roadmap_doc() -> (DocState, String) {
     .unwrap();
     page.stop_capturing().unwrap();
     (doc, db_id)
+}
+
+#[test]
+fn database_right_edge_is_reachable_at_752_px() {
+    use DatabaseAuthoringHitKind as Hit;
+
+    let (state, db_id) = build_roadmap_doc();
+    let (platform, app, win, headless) =
+        open_authoring_window(1280, 800, PlaygroundOptions::default(), state);
+    let tick = || {
+        headless.request_frame();
+        platform.run_until_parked();
+    };
+    for (view_id, end_control, expected_scroll, expected_right) in [
+        ("v-table", Hit::AddColumn, 284.0, 1028.0),
+        (
+            "v-unnamed-kanban",
+            Hit::View(DatabaseViewAction::OpenAddGroup),
+            236.0,
+            980.0,
+        ),
+    ] {
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                view.set_database_active_view(&db_id, view_id, cx)
+            })
+            .unwrap()
+        });
+        tick();
+        let (scroll, origin, targets) = app.update(|cx| {
+            win.update(cx, |view, window, _| {
+                let layout = view.flow_layout().unwrap();
+                let block = layout.block(&db_id).unwrap();
+                assert_eq!(block.body.width, 752.0);
+                let scroll = block.body.code_scroll.expect("horizontal overflow");
+                assert_eq!(scroll.max_x, expected_scroll);
+                let hits = view.database_authoring_hits(&db_id);
+                let control = hits.iter().find(|hit| hit.kind == end_control).unwrap();
+                assert!(control.scrolls_x);
+                assert_eq!(control.rect.right(), expected_right);
+                let mut targets = vec![control.rect];
+                let lanes: Vec<_> = hits
+                    .iter()
+                    .filter(|hit| matches!(hit.kind, Hit::KanbanLaneDropTarget { .. }))
+                    .map(|hit| hit.rect)
+                    .collect();
+                if view_id == "v-unnamed-kanban" {
+                    assert_eq!(
+                        lanes.iter().map(|r| r.x).collect::<Vec<_>>(),
+                        [8.0, 288.0, 568.0]
+                    );
+                    assert_eq!(lanes[2].w, 260.0);
+                    assert!(lanes[2].right() > scroll.area.right());
+                    targets.push(lanes[2]);
+                } else {
+                    assert_eq!(control.rect.w, 40.0);
+                }
+                assert!(control.rect.x > scroll.area.right());
+                let origin = view
+                    .database_local_rect_to_screen(&db_id, scroll.area, false, window)
+                    .unwrap();
+                (scroll, origin, targets)
+            })
+            .unwrap()
+        });
+        headless.dispatch_input(PlatformInput::Scroll(ScrollEvent {
+            position: point(px(origin.x + origin.w * 0.5), px(origin.y + 20.0)),
+            delta: ScrollDelta::Pixels(point(px(-10_000.0), px(0.0))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        }));
+        tick();
+        app.update(|cx| {
+            win.update(cx, |view, window, _| {
+                assert_eq!(view.database_block_scroll_x(&db_id, Some(scroll)), expected_scroll);
+                for local in targets {
+                    let screen = view.database_local_rect_to_screen(&db_id, local, true, window)
+                        .unwrap();
+                    assert_eq!(screen.w, local.w);
+                    assert!(screen.x >= origin.x && screen.right() <= origin.right());
+                }
+                eprintln!("{view_id}: viewport=752 max_scroll={expected_scroll} control_right={expected_right} visible_right={}", expected_right - expected_scroll);
+            })
+            .unwrap()
+        });
+    }
 }
 
 /// The database primitives the view paints for `db_id` this frame: the block is laid out again

@@ -578,7 +578,7 @@ pub enum Key {
     EditorDatabaseSortNewSort = 302,
     /// `editor.database.sort_by_column`: Sort by column
     EditorDatabaseSortByColumn = 303,
-    /// `editor.database.table.new_record`: + New record
+    /// `editor.database.table.new_record`: + New Record
     EditorDatabaseTableNewRecord = 304,
     /// `editor.database.title_placeholder`: Database title
     EditorDatabaseTitlePlaceholder = 306,
@@ -2289,7 +2289,7 @@ const TEXT_EN: &str = concat!(
     "Descending\0",
     "New sort\0",
     "Sort by column\0",
-    "+ New record\0",
+    "+ New Record\0",
     "{count} selected\0",
     "Database title\0",
     "New Record\0",

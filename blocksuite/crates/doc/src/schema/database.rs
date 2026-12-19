@@ -5,6 +5,16 @@ use y_octo::{Any, SessionValue};
 
 use super::text_value;
 
+pub const DEFAULT_DATABASE_COLUMN_WIDTH: u16 = 180;
+
+/// Default width in pixels for a database column without a stored width.
+pub fn default_database_column_width(column_type: &str) -> u16 {
+    match column_type {
+        "title" => 260,
+        _ => DEFAULT_DATABASE_COLUMN_WIDTH,
+    }
+}
+
 /// Specification for one column in `prop:columns` of an `affine:database` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DatabaseColumnSpec {

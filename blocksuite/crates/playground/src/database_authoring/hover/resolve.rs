@@ -216,7 +216,7 @@ impl PlaygroundView {
         let base_hits = self.flow.database_hits(block_id);
 
         // 3. Top-bar / chrome controls: view tabs, N More, + AddView, Filter/Sort/Group,
-        //    Calendar nav buttons, Table + AddColumn / + New record / Group header.
+        //    Calendar nav buttons, Table + AddColumn / + New Record / Group header.
         if let Some(hit) = base_hits.iter().rev().find(|h| {
             let tx = if h.scrolls_x { sx } else { lx };
             (!h.scrolls_x || in_scroll_area)

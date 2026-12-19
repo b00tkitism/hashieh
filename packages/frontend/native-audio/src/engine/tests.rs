@@ -37,6 +37,60 @@ fn sine_wav() -> Arc<Vec<u8>> {
 }
 
 #[test]
+fn invalidate_shared_audio_refuses_old_seek_and_play_sequences() {
+    let wav = sine_wav();
+    for (reload_seq, sibling_seq) in [(1, 2), (2, 1)] {
+        let host = NativeAudioHost::new(FakeSinkFactory::new(true));
+        let reload = key(9_404, reload_seq);
+        let sibling = AudioPlaybackKey {
+            block_id: "sibling".into(),
+            play_seq: sibling_seq,
+            ..reload.clone()
+        };
+        let resource = AudioResourceKey {
+            scope_id: reload.scope_id,
+            source_id: reload.source_id.clone(),
+            content_hash: reload.content_hash,
+        };
+        let (first, last) = if reload_seq < sibling_seq {
+            (&reload, &sibling)
+        } else {
+            (&sibling, &reload)
+        };
+        for playback in [first, last] {
+            host.play(playback, "audio/wav", &wav, 0.0, 1.0);
+            host.pause(playback);
+            assert_eq!(
+                host.playback_snapshot(playback).state,
+                AudioPlayState::Paused
+            );
+        }
+        host.stop(&reload);
+        host.invalidate(&resource);
+        assert_eq!(host.playback_snapshot(&sibling).state, AudioPlayState::Idle);
+
+        host.seek(&sibling, 0.25);
+        host.play(&sibling, "audio/wav", &wav, 0.25, 1.0);
+        assert_eq!(host.rejected_stale_calls(), 2);
+        assert_eq!(host.playback_snapshot(&sibling).state, AudioPlayState::Idle);
+
+        let renewed = AudioPlaybackKey {
+            play_seq: 3,
+            ..sibling.clone()
+        };
+        host.seek(&renewed, 0.75);
+        host.seek(&sibling, 0.5);
+        host.play(last, "audio/wav", &wav, 0.0, 1.0);
+        assert_eq!(host.rejected_stale_calls(), 4);
+        let snapshot = host.playback_snapshot(&renewed);
+        assert_eq!(snapshot.state, AudioPlayState::Paused);
+        assert_eq!(snapshot.position_secs, 0.75);
+        host.release_scope(reload.scope_id);
+        host.wait_idle();
+    }
+}
+
+#[test]
 fn same_arc_reuses_settled_probe_and_duration_after_scope_release() {
     let host = NativeAudioHost::new(FakeSinkFactory::new(true));
     let playback = key(9_402, 1);

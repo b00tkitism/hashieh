@@ -2,7 +2,7 @@
 //! - zero CRDT writes on no-op rich-text focus+Enter, incremental Shift+Enter splice
 //! - unified `AnchoredInlineInput` (`has_blinking_collapsed_caret`, `finish_inline_targets`)
 //! - screen-space `Overlays` popovers (`total_h` invariant + `scroll_x > 0` alignment)
-//! - `+ New record` focuses first visible editable column (including title-less tables)
+//! - `+ New Record` focuses first visible editable column (including title-less tables)
 //! - mobile `390x844` `RecordSheet` with zero `parent-clip-fault`
 
 use std::collections::BTreeMap;
@@ -485,7 +485,7 @@ fn new_record_focuses_first_editable_cell_on_titleless_table() {
                 .iter()
                 .find(|h| matches!(h.kind, DatabaseHitKind::AddRow))
                 .cloned()
-                .expect("+ New record hit");
+                .expect("+ New Record hit");
             assert!(v.click_database_point(
                 &db_id,
                 add_hit.rect.x + 12.0,
@@ -514,7 +514,7 @@ fn new_record_focuses_first_editable_cell_on_titleless_table() {
     assert_eq!(focused_col.as_deref(), Some("col-note"));
     assert!(
         has_input,
-        "+ New record must open unified database inline editor"
+        "+ New Record must open unified database inline editor"
     );
 }
 

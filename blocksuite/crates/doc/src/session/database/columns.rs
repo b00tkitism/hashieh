@@ -10,7 +10,9 @@ use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
 use crate::{
     DocError, DocResult,
     read::BlockContent,
-    schema::{DatabaseCellSpec, DatabaseColumnSpec, json_to_session_value},
+    schema::{
+        DatabaseCellSpec, DatabaseColumnSpec, default_database_column_width, json_to_session_value,
+    },
 };
 
 use super::{
@@ -118,13 +120,18 @@ fn prune_sort_json(sort: &JsonValue, column_id: &str) -> Option<JsonValue> {
     Some(JsonValue::Object(next))
 }
 
-fn view_col_entry(col_id: &str, width: i32) -> SessionValue {
+fn view_col_entry(col_id: &str, column_type: &str) -> SessionValue {
     SessionValue::Map(vec![
         (
             "id".to_string(),
             SessionValue::Any(Any::String(col_id.to_string())),
         ),
-        ("width".to_string(), SessionValue::Any(Any::Integer(width))),
+        (
+            "width".to_string(),
+            SessionValue::Any(Any::Integer(i32::from(default_database_column_width(
+                column_type,
+            )))),
+        ),
     ])
 }
 
@@ -147,14 +154,7 @@ impl PageDocSession {
             Some(_) if spec.column_type == "multi-select" => live_database_row_ids(self, block_id)?,
             _ => Vec::new(),
         };
-        let existing_col_ids: Vec<(String, i32)> = columns
-            .unwrap_or_default()
-            .into_iter()
-            .map(|c| {
-                let width = if c.column_type == "title" { 220 } else { 180 };
-                (c.id, width)
-            })
-            .collect();
+        let columns = columns.unwrap_or_default();
 
         let block_id = block_id.to_string();
         let view_id = view_id.map(str::to_string);
@@ -194,15 +194,15 @@ impl PageDocSession {
                     if !matches_target {
                         continue;
                     }
-                    let new_entry = view_col_entry(&spec.id, 180);
+                    let new_entry = view_col_entry(&spec.id, &spec.column_type);
                     match page.inner().get_map_value(&view_target, "columns")? {
                         Some(SessionReadValue::Array(arr_id)) => {
                             let arr_target = TypeTarget::Identity(arr_id);
                             let cur = page.inner().read_array(&arr_target).unwrap_or_default();
-                            if cur.is_empty() && !existing_col_ids.is_empty() {
-                                let mut entries: Vec<SessionValue> = existing_col_ids
+                            if cur.is_empty() && !columns.is_empty() {
+                                let mut entries: Vec<SessionValue> = columns
                                     .iter()
-                                    .map(|(cid, w)| view_col_entry(cid, *w))
+                                    .map(|col| view_col_entry(&col.id, &col.column_type))
                                     .collect();
                                 if let Some(idx) = insert_index {
                                     let pos = idx.min(entries.len());
@@ -224,9 +224,9 @@ impl PageDocSession {
                             }
                         }
                         None => {
-                            let mut entries: Vec<SessionValue> = existing_col_ids
+                            let mut entries: Vec<SessionValue> = columns
                                 .iter()
-                                .map(|(cid, w)| view_col_entry(cid, *w))
+                                .map(|col| view_col_entry(&col.id, &col.column_type))
                                 .collect();
                             if let Some(idx) = insert_index {
                                 let pos = idx.min(entries.len());
