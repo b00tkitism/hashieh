@@ -334,7 +334,8 @@ if (updateBaseline) {
 // 4. Workflows --------------------------------------------------------------
 
 const WORKFLOWS = join(ROOT, '.github/workflows');
-const PRIVATE_REPO = /\baffine-native\b|\baffine[-_]ee\b/;
+const PRIVATE_REPO =
+  /(?<![A-Za-z0-9_-])affine-native(?![A-Za-z0-9_-])|\baffine[-_]ee\b/;
 const PRIVATE_REPO_ALLOWED = new Set(['release-submit.yml']);
 const PINNED_RUNNERS = new Set(['ubuntu-24.04', 'macos-15']);
 // Fully qualified and pinned to multi-arch index digests, so Docker and
@@ -669,6 +670,7 @@ const DOMAIN_CLASSIFICATION = {
       'hosts',
       'legacy-import',
       'mobile',
+      'native-audio',
       'perf',
       'scripts',
     ]),

@@ -5,8 +5,8 @@ It builds the `affine-desktop` binary: AppKit windows, each with an `affine-desk
 
 ## Hard boundaries
 
-- Depend on `affine-desktop`, `affine-client`, `affine-store`, `affine-compat-v027`, `ui`, and `ui-tokens` only through their public APIs. Only `src/cloud/` uses `affine-compat-v027`. Never depend on `packages/frontend/mobile` or `hosts/mobile-cloud` (`scripts/check-invariants.sh` rejects both edges).
-- Keep every dependency under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`. The library is empty on `wasm32` (`#![cfg(not(target_arch = "wasm32"))]`), so the Wasm workspace graph never reaches `tokio` or `sqlx` through this crate.
+- Depend on `affine-desktop`, `affine-client`, `affine-store`, `affine-compat-v027`, `affine-native-audio`, `ui`, and `ui-tokens` only through their public APIs. Only `src/cloud/` uses `affine-compat-v027`. On macOS, `platform::macos::launch` registers `affine_native_audio::desktop_audio_host()` as the process `AudioPlaybackHost`. Non-macOS desktop leaves `AudioPlaybackHost` unregistered so audio attachments stay honest 64 px file cards. Never depend on `packages/frontend/mobile` or `hosts/mobile-cloud` (`scripts/check-invariants.sh` rejects both edges).
+- Keep every dependency under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` (and `affine-native-audio` specifically under `[target.'cfg(target_os = "macos")'.dependencies]`). The library is empty on `wasm32` (`#![cfg(not(target_arch = "wasm32"))]`), so the Wasm workspace graph never reaches `tokio`, `sqlx`, or audio crates through this crate.
 - The `affine-desktop` binary needs the default `entry` feature. `platform::run` takes an optional `ShellConfigure` hook, which runs on the shell of each new window after `Boot::mount`. The binary passes none.
 - Keep `#![deny(unsafe_code)]`. Only the macOS system bindings of `src/cloud/` (`macos_objc.rs`, `macos_http.rs`, `macos_ws.rs`, `macos_keychain.rs`) allow `unsafe`, each block with a `SAFETY` comment. AppKit calls belong in `packages/ui/ui/src/platform/macos/`.
 - Read host time only through `ui::system_now()` (`platform::unix_ms`). Never call `SystemTime::now` or `Instant::now`.

@@ -142,6 +142,9 @@ fn launch(
 ) -> Result<()> {
     affine_desktop::register_desktop_fonts(cx)?;
     affine_desktop::set_desktop_motion_policy(cx, affine_desktop::MotionPolicy::LIVE);
+    affine_native_audio::register_audio_playback_host(Some(
+        affine_native_audio::desktop_audio_host(),
+    ));
     let app = cx.to_async();
     pool.set_cloud(NativeCloud::new(NativeCloudConfig::system(
         pool.store.data_dir().to_owned(),

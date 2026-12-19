@@ -1579,14 +1579,15 @@ jobs:
           # use loopback servers and fixed keys, never the Keychain.
           if [ "${DESKTOP_HOST_ONLY:-false}" = "true" ]; then
             cargo test --locked -p affine-desktop-host --lib -- cloud:: platform::
+            cargo test --locked -p affine-native-audio --lib
             exit 0
           fi
-          # Build affine-desktop-host and affine-desktop lib tests in one unified
+          # Build affine-desktop-host, affine-desktop, and affine-native-audio lib tests in one unified
           # feature graph so shared crates compile once instead of per package.
           # Lint, Invariants & Wasm Check covers standalone feature isolation.
           test_artifacts="${RUNNER_TEMP:-/tmp}/macos-desktop-tests.jsonl"
           cargo test --locked --no-run --message-format=json-render-diagnostics \
-            -p affine-desktop-host -p affine-desktop --lib \
+            -p affine-desktop-host -p affine-desktop -p affine-native-audio --lib \
             --features affine-desktop/harness > "$test_artifacts"
           python3 - "$test_artifacts" <<'PY'
           import json, os, subprocess, sys
@@ -1613,6 +1614,7 @@ jobs:
           for key, args in (
               ("affine_desktop_host", ["cloud::", "platform::"]),
               ("affine_desktop", []),
+              ("affine_native_audio", []),
           ):
               entry = bins.get(key)
               if not entry or not entry[0] or not entry[1]:

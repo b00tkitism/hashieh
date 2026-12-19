@@ -256,11 +256,13 @@ ALLOWED_DEPS = {
         "packages/frontend/legacy-import",
         "packages/frontend/client",
     },
+    "packages/frontend/native-audio": {"blocksuite/crates/editor"},
 }
 
 MOBILE_CLOUD = "packages/frontend/hosts/mobile-cloud"
 WEB_DESKTOP = "packages/frontend/hosts/web-desktop"
 NATIVE_DESKTOP = "packages/frontend/hosts/desktop"
+NATIVE_AUDIO = "packages/frontend/native-audio"
 COMPAT = "packages/frontend/compat-v027"
 SEARCH_WORKER = "packages/frontend/hosts/web-search-worker"
 ALLOWED_DEPS[MOBILE_CLOUD] = {"packages/common/store"}
@@ -287,12 +289,17 @@ def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
     if src_rel == WEB_DESKTOP:
         return dep_rel in HOST_ALLOWED - {"packages/frontend/mobile"} or dep_rel == COMPAT
     if src_rel == NATIVE_DESKTOP:
-        return dep_rel in HOST_ALLOWED - {"packages/frontend/mobile", MOBILE_CLOUD} or dep_rel == COMPAT
+        return dep_rel in HOST_ALLOWED - {"packages/frontend/mobile", MOBILE_CLOUD} or dep_rel in {COMPAT, NATIVE_AUDIO}
     if src_rel.startswith("packages/frontend/hosts/"):
         parts = src_rel.split("/")
         if len(parts) == 4 and parts[3]:
-            return dep_rel in HOST_ALLOWED or (
-                parts[3] in {"ios", "android"} and dep_rel in {MOBILE_CLOUD, "packages/frontend/compat-v027"}
+            return (
+                dep_rel in HOST_ALLOWED
+                or (
+                    parts[3] in {"ios", "android"}
+                    and dep_rel in {MOBILE_CLOUD, "packages/frontend/compat-v027"}
+                )
+                or (parts[3] == "ios" and dep_rel == NATIVE_AUDIO)
             )
         return False
     allowed = ALLOWED_DEPS.get(src_rel)
@@ -308,6 +315,8 @@ POSITIVE_FIXTURES = [
     (NATIVE_DESKTOP, "packages/frontend/desktop"),
     (NATIVE_DESKTOP, "packages/common/store"),
     (NATIVE_DESKTOP, "packages/ui/ui"),
+    (NATIVE_DESKTOP, NATIVE_AUDIO),
+    (NATIVE_AUDIO, "blocksuite/crates/editor"),
     ("packages/frontend/hosts/android", MOBILE_CLOUD),
     ("packages/frontend/hosts/ios", MOBILE_CLOUD),
     (MOBILE_CLOUD, "packages/common/store"),
@@ -348,6 +357,11 @@ NEGATIVE_FIXTURES = [
     (WEB_DESKTOP, MOBILE_CLOUD),
     (WEB_DESKTOP, "packages/frontend/hosts/ios"),
     (WEB_DESKTOP, "packages/frontend/hosts/android"),
+    (WEB_DESKTOP, NATIVE_AUDIO),
+    ("packages/frontend/hosts/android", NATIVE_AUDIO),
+    ("packages/frontend/desktop", NATIVE_AUDIO),
+    ("blocksuite/crates/playground", NATIVE_AUDIO),
+    (NATIVE_AUDIO, "packages/frontend/desktop"),
     (NATIVE_DESKTOP, "packages/frontend/mobile"),
     (NATIVE_DESKTOP, MOBILE_CLOUD),
     (NATIVE_DESKTOP, WEB_DESKTOP),
@@ -860,8 +874,10 @@ echo "==> Checking block search dependency isolation"
 tree_matches() {
   local pattern=$1
   shift
-  CARGO_ENCODED_RUSTFLAGS="" cargo tree --locked -e normal --prefix none "$@" \
-    | awk '{ print $1 }' | sort -u | grep -Ex "$pattern" || true
+  local tree_out
+  tree_out=$(CARGO_ENCODED_RUSTFLAGS="" cargo tree --locked -e normal --prefix none "$@") \
+    || fail "cargo tree ${*} failed"
+  awk '{ print $1 }' <<<"$tree_out" | sort -u | grep -Ex "$pattern" || true
 }
 # Fail when the dependency tree has a package that matches the pattern.
 reject_in_tree() {
@@ -902,6 +918,20 @@ reject_in_tree "ui|ui-kit|ui-i18n|affine-i18n|playground|affine-desktop|affine-c
   || fail "affine-web-search-worker must have memory-indexer for block search"
 [[ -n "$(tree_matches 'pinyin' "${WASM_TREE[@]}" -p affine-web-search-worker)" ]] \
   || fail "affine-web-search-worker must have pinyin for block search"
+
+echo "==> Checking native-audio dependency isolation"
+AUDIO_PACKAGES='affine-native-audio|symphonia|symphonia-core|opus-pure'
+reject_in_tree "$AUDIO_PACKAGES" "${WASM_TREE[@]}" -p affine-web-desktop-host
+reject_in_tree "$AUDIO_PACKAGES" "${WASM_TREE[@]}" -p playground
+reject_in_tree "$AUDIO_PACKAGES" -p playground
+reject_in_tree "$AUDIO_PACKAGES" "${WASM_TREE[@]}" -p affine-desktop
+reject_in_tree "$AUDIO_PACKAGES" -p affine-desktop
+reject_in_tree "$AUDIO_PACKAGES" -p affine-mobile
+reject_in_tree "$AUDIO_PACKAGES" "${WASM_TREE[@]}" -p affine-mobile
+reject_in_tree "$AUDIO_PACKAGES" -p affine-android-host
+reject_in_tree "$AUDIO_PACKAGES" --target aarch64-linux-android -p affine-android-host
+reject_in_tree "$AUDIO_PACKAGES" --target x86_64-unknown-linux-gnu -p affine-desktop-host
+reject_in_tree "$AUDIO_PACKAGES" "${WASM_TREE[@]}" -p affine-web-search-worker
 
 echo "==> Checking that telemetry has no dependencies"
 TELEMETRY_TREE=$(CARGO_ENCODED_RUSTFLAGS="" cargo tree --locked -p telemetry -e normal,build --prefix none \

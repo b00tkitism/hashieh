@@ -65,6 +65,7 @@ const zeroAiRoots = [
   'packages/frontend/legacy-import',
   'packages/frontend/desktop',
   'packages/frontend/mobile',
+  'packages/frontend/native-audio',
   'packages/frontend/hosts',
   'packages/ui',
   'blocksuite/crates',

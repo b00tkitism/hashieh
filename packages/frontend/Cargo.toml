@@ -15,6 +15,7 @@ members = [
     "compat-v027",
     "mobile",
     "desktop",
+    "native-audio",
     "../../blocksuite/crates/doc",
     "../../blocksuite/crates/editor",
     "../../blocksuite/crates/playground",
@@ -181,6 +182,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalDisplayLink", "CAMetalLayer", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
+opus-pure = "=0.2.6"
 parking = "2.0.0"
 parking_lot = "0.12.1"
 pathfinder_geometry = "0.5"
@@ -201,6 +203,18 @@ smol_str = { version = "0.3.6", default-features = false, features = ["serde"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "migrate", "runtime-tokio", "chrono"] }
 strum = { version = "0.28", features = ["derive"] }
 swash = "0.2.6"
+symphonia = { version = "0.5.5", default-features = false, features = [
+    "mp3",
+    "aac",
+    "isomp4",
+    "flac",
+    "wav",
+    "pcm",
+    "ogg",
+    "vorbis",
+    "mkv",
+    "opt-simd",
+] }
 taffy = { version = "=0.15.0", default-features = false, features = ["std", "taffy_tree", "flexbox", "block_layout", "float_layout", "content_size"] }
 telemetry = { path = "../common/telemetry" }
 thiserror = "2.0.12"
@@ -273,6 +287,8 @@ opt-level = 0
 [profile.dev.package.affine-mobile]
 opt-level = 0
 [profile.dev.package.affine-mobile-cloud]
+opt-level = 0
+[profile.dev.package.affine-native-audio]
 opt-level = 0
 [profile.dev.package.affine-store]
 opt-level = 0
