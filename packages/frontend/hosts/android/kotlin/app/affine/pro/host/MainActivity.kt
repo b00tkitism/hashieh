@@ -116,6 +116,25 @@ object NativeBridge {
     density: Float,
   )
   external fun nativeOnFrameTick(handle: Long, frameTimeNanos: Long): Int
+
+  external fun nativeAudioHasPendingCommands(handle: Long, probesAllowed: Boolean): Boolean
+  external fun nativeAudioNextCommand(handle: Long, probesAllowed: Boolean, output: LongArray): Boolean
+  external fun nativeAudioResourceSize(handle: Long, scope: Long, resource: Long, play: Long): Long
+  external fun nativeAudioReadAt(
+    handle: Long, scope: Long, resource: Long, play: Long,
+    position: Long, buffer: ByteArray, offset: Int, size: Int,
+  ): Int
+  external fun nativeAudioDeliverProbeReady(
+    handle: Long, scope: Long, resource: Long, durationSecs: Double, waveform: FloatArray,
+  ): Boolean
+  external fun nativeAudioDeliverProbeFailed(handle: Long, scope: Long, resource: Long): Boolean
+  external fun nativeAudioPlaybackState(
+    handle: Long, scope: Long, resource: Long, play: Long, event: Int,
+    positionMs: Long, durationMs: Long, rate: Float,
+  ): Boolean
+  external fun nativeAudioPauseForLifecycle(
+    handle: Long, scope: Long, resource: Long, play: Long, positionMs: Long,
+  ): Boolean
   external fun nativeOnBackGesturePhase(
     handle: Long,
     phaseCode: Int,
@@ -3471,6 +3490,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       java.util.TimeZone.getDefault().getOffset(nowMs) / 60_000,
       isSystemDark(resources.configuration),
     )
+    if (nativeHandle != 0L) {
+      audioPlaybackBridge = AudioPlaybackBridge(this, nativeHandle, ::scheduleFrameIfNeeded)
+    }
     NativeBridge.registerWakeupListener(nativeHandle) {
       mainHandler.post {
         if (!frameLoopActive || !surfaceReady || nativeHandle == 0L) return@post
@@ -3863,6 +3885,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     scheduleFrameIfNeeded()
   }
 
+  private var audioPlaybackBridge: AudioPlaybackBridge? = null
+
   private val nativeExport by lazy {
     NativeDocumentExport(this, { generation ->
       nativeHandle != 0L && NativeBridge.nativeExportIsCurrent(nativeHandle, generation)
@@ -3890,6 +3914,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
 
   override fun onStop() {
     frameLoopActive = false
+    audioPlaybackBridge?.pauseActiveForLifecycle()
     mainHandler.removeCallbacks(timerWakeRunnable)
     dismissFloatingActionMode()
     if (::documentHandleView.isInitialized) documentHandleView.clear()
@@ -3960,6 +3985,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
   override fun onDestroy() {
+    audioPlaybackBridge?.close()
+    audioPlaybackBridge = null
     bootstrap.onDestroy()
     if (::surfaceView.isInitialized) surfaceView.cancelAccessibilitySync()
     if (::documentHandleView.isInitialized) documentHandleView.clear()
@@ -3983,6 +4010,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     frameCallbackPosted = false
     if (!frameLoopActive || !surfaceReady || nativeHandle == 0L) return
     NativeBridge.nativeOnFrameTick(nativeHandle, frameTimeNanos)
+    audioPlaybackBridge?.drainPendingCommands()
     surfaceView.syncShellAccessibility()
     syncBackCallback()
     when (NativeBridge.nativeTakeShellHaptic(nativeHandle)) {
@@ -4228,6 +4256,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
 
   private fun requestFrameAndSchedule() {
     if (nativeHandle == 0L) return
+    audioPlaybackBridge?.drainPendingCommands()
     NativeBridge.nativeRequestFrame(nativeHandle)
     scheduleFrameIfNeeded()
   }

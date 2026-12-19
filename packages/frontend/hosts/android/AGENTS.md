@@ -7,7 +7,7 @@ It combines a hand-written JNI Rust crate with a minimal Kotlin `SurfaceView` ac
 
 - Use `../mobile-cloud` for sign-in callbacks, peer keys, shell event JSON, and the shared streaming HTTP chunk queue / flow-control table (`stream`).
 - Keep zero JNA and zero UniFFI bindings.
-  Export hand-written `extern "C"` JNI symbols under `#[cfg(any(target_os = "android", test, feature = "host-jni"))]` across `src/jni_bridge.rs`, `src/jni_cloud/`, `src/jni_editor.rs`, `src/jni_interaction.rs`, `src/jni_islands.rs`, `src/jni_shell.rs`, and `src/jni_storage.rs`.
+  Export hand-written `extern "C"` JNI symbols under `#[cfg(any(target_os = "android", test, feature = "host-jni"))]` across `src/jni_audio.rs`, `src/jni_bridge.rs`, `src/jni_cloud/`, `src/jni_editor.rs`, `src/jni_interaction.rs`, `src/jni_islands.rs`, `src/jni_shell.rs`, and `src/jni_storage.rs`.
 - `nativeCreateShellHost` also needs the default `entry` feature. It calls `jni_shell::create_shell_host` with no `ShellConfigure` hook. The hook runs on the new shell after the host attaches its platform services.
 - `MainActivity` creates its host with `nativeCreateShellHost`, which mounts the `affine-mobile` `MobileShellView`; `nativeCreateHost` keeps one bare `PlaygroundView` for editor-only parity sequences. `src/runtime_root.rs` resolves the editor that owns the `InputConnection` and selection handles: the root editor, or the shell's embedded `page_editor()` while the `Page` route shows without a sheet that captures input. A non-capturing bottom dock leaves the page editor available. The shell's focused `EntityInputHandler` takes `InputConnection` text on the Search route with no sheet above it, in a built-in sheet with a field (sign-in, server, and `Members`) once the field holds `search_focus`, and in a text-taking contributed overlay while `MobileShellView::sheet_text_field_focused` is true and the focused field registers an input handler. The runtime drops text and composition edits while a sheet captures input without a focused field. `nativeHandleBack` lets the page editor close its overlay first, then runs `MobileBackCoordinator`, and returns `false` at the root route. Every bootstrap result (first start, retried start, and `retryFailedWorkspaces`) goes through `MainActivity.applyBootstrapOutcome`, which closes the bootstrap store handles and lists the checked workspaces with `nativeShellMountWorkspaces`. The `affine-mobile` `HostSyncBridge` owns the SQLite store of the one workspace that the shell shows, on the runtime of `src/shell_workspace.rs`: it mounts the workspace of the last session, else the first, through `MobileShellView::connect_workspace`, whose one-second tick commits edits (zero SQLite access without pending changes). A switch commits the shown workspace, checkpoints and closes its store, drops its cached pages, and then mounts the next one. A mount loads only the root document and `db$*` tables, each page loads when the shell opens it (a failed load retries the next time the page shows), and `nativeShellFlushWorkspace` commits edits in `onStop`. `onTrimMemory` at `TRIM_MEMORY_UI_HIDDEN` and above calls `nativeShellReleaseMemory`, which frees the block search index of the mount. `nativeIngestSharedItems` writes shares for the shown local workspace while its store is detached and then mounts it again, so the shell lists them. Cloud workspaces mount through `src/cloud/runtime/peers.rs`: the worker and the workspace session share each `LegacyDocumentPeer`, the worker keeps its socket, credentials, and timers, and the session pushes and reads events through `RuntimePeer`. Without a running `CloudRuntime` a cloud workspace mounts offline and its peer attaches at its next call once a runtime runs. `MainActivity` passes `affine://workspace/`, `share/`, and `invite/` links from `onCreate` and `onNewIntent` to `nativeShellOpenUrl`, which reads IDs only. The shell's official server is the Android server of the release channel (`PlatformKind::Android`). `onConfigurationChanged` and `onResume` pass the system dark mode to `nativeShellSetSystemDark`. `AffineSurfaceView` publishes the shell's `AccessibilityTree` (`nativeShellAccessibilityJson`, parsed by `ShellAccessibilityNode`) as virtual views through `AccessibilityNodeProvider` with stable virtual view IDs per node ID and accessibility focus (`ShellAccessibilityViews`). The shell handles Focus and Activate by node ID for Settings rows, and Activate by node ID for database controls. The provider returns false when the shell refuses an action. Only a click that the host owns, including Settings Back, can send a tap at the node center. The host sends accessibility focus events and clears focus. `ShellAccessibilityViews` sends accessibility events only while `AccessibilityManager.isEnabled` is true, so the system can clear the focus after the last service stops. A retried bootstrap reads the allowlist again while no shell workspace is mounted (`AndroidBootstrapCoordinator.retryPlan`). `ShellBootstrapState` keeps the bootstrap state of the activity: `onResume` and `onNewIntent` retry as `retryPlan` plans while no shell workspace is mounted (an incomplete outcome, an allowlist without a workspace yet, or a failed mount), at most three times in a row, and drain shares otherwise.
 - Keep the main app shell free of any persistent `WebView` and free of `SurfaceHolder.lockCanvas` calls.
@@ -41,6 +41,19 @@ It combines a hand-written JNI Rust crate with a minimal Kotlin `SurfaceView` ac
 - Parse legacy `https://localhost` `localStorage` probe and rollback write-back payloads through `parse_legacy_local_storage_probe` using an explicit key allowlist only.
   Block `window.indexedDB.open` and `window.indexedDB.deleteDatabase` in every probe script.
 - Keep every `.rs` file at or below 800 non-test lines, and free of non-test `super::super::`. Use the host clock for cloud refresh times.
+
+## Audio attachments
+
+- Keep playback state in Rust. The host admits at most 32 sources and 256 MiB of source bytes.
+- Keep at most 256 probe results. Evict the oldest complete result first.
+- Match each callback to its scope, resource, and play IDs before it can change state.
+
+- Read source slices through `MediaDataSource`. Decode PCM with `MediaExtractor` and `MediaCodec` on one worker.
+- Admit explicit playback before it replaces the current player. Cancel probes if playback needs their cache space.
+
+- Keep only one `MediaPlayer` active. Release audio focus as soon as playback ends or pauses.
+- Update cached progress without a frame request. Wake the scope when playback state changes.
+- Pause on activity stop, audio focus loss, and a noisy output change. Keep the current position for the next play.
 
 ## Shell accessibility
 
@@ -79,6 +92,10 @@ kotlinc -classpath "$ANDROID_JAR" -d /tmp/affine-android-kotlin \
   hosts/android/kotlin/app/affine/pro/host/ShareIntentBridge.kt \
   hosts/android/kotlin/app/affine/pro/host/ShareReceiverActivity.kt \
   hosts/android/kotlin/app/affine/pro/host/ShellAccessibilityContentThrottle.kt \
+  hosts/android/kotlin/app/affine/pro/host/AudioPlaybackBridge.kt \
+  hosts/android/kotlin/app/affine/pro/host/AudioWaveform.kt \
+  hosts/android/tests/AudioWaveformCheck.kt \
   hosts/android/tests/ImeHostParityCheck.kt
+kotlin -cp "/tmp/affine-android-kotlin:$ANDROID_JAR" app.affine.pro.host.AudioWaveformCheckKt
 kotlin -J-Djava.library.path="$PWD/target/debug" -cp "/tmp/affine-android-kotlin:$ANDROID_JAR" ImeHostParityCheckKt
 ```

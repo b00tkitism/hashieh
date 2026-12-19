@@ -958,6 +958,9 @@ jobs:
             packages/frontend/hosts/android/kotlin/app/affine/pro/host/ShareIntentBridge.kt \
             packages/frontend/hosts/android/kotlin/app/affine/pro/host/ShareReceiverActivity.kt \
             packages/frontend/hosts/android/kotlin/app/affine/pro/host/ShellAccessibilityContentThrottle.kt \
+            packages/frontend/hosts/android/kotlin/app/affine/pro/host/AudioPlaybackBridge.kt \
+            packages/frontend/hosts/android/kotlin/app/affine/pro/host/AudioWaveform.kt \
+            packages/frontend/hosts/android/tests/AudioWaveformCheck.kt \
             packages/frontend/hosts/android/tests/ImeHostParityCheck.kt
           test -s /tmp/affine-android-kotlin/app/affine/pro/host/MainActivity.class
           test -s /tmp/affine-android-kotlin/app/affine/pro/host/ShareReceiverActivity.class
@@ -967,6 +970,7 @@ jobs:
           test -s /tmp/affine-android-kotlin/app/affine/pro/host/AndroidBootstrapCoordinator.class
           test -s /tmp/affine-android-kotlin/app/affine/pro/host/AuthSessionStore.class
           test -s /tmp/affine-android-kotlin/app/affine/pro/host/AuthTokenCipher.class
+          kotlin -cp "/tmp/affine-android-kotlin:$ANDROID_JAR" app.affine.pro.host.AudioWaveformCheckKt
           kotlin -J-Djava.library.path="$PWD/packages/frontend/target/debug" \
             -cp "/tmp/affine-android-kotlin:$ANDROID_JAR" \
             ImeHostParityCheckKt

@@ -27,6 +27,7 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCreateHost(
     env: JniEnvPtr,
     class: JClass,
 ) -> JLong {
+    crate::audio::install();
     let runtime = AndroidEditorRuntime::new(412.0, 915.0, 2.625, FormFactor::Phone, false);
     create_host(env, class, runtime)
 }
@@ -72,6 +73,7 @@ pub unsafe fn create_shell_host(
     dark: JBoolean,
     configure: Option<affine_mobile::ShellConfigure>,
 ) -> JLong {
+    crate::audio::install();
     let tag = unsafe { read_jstring_utf8(env, language_tag) }.unwrap_or_else(|| "en".into());
     let mut launch = ShellLaunch::new(&tag, now_ms, utc_offset_minutes, dark != 0);
     launch.configure = configure;

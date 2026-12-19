@@ -71,6 +71,8 @@ KOTLIN_SOURCES=(
   "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/ShareIntentBridge.kt"
   "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/ShareReceiverActivity.kt"
   "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/ShellAccessibilityContentThrottle.kt"
+  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/AudioPlaybackBridge.kt"
+  "$ANDROID_HOST_DIR/kotlin/app/affine/pro/host/AudioWaveform.kt"
 )
 if [ -n "${EXTRA_KOTLIN_SOURCES:-}" ]; then
   read -r -a EXTRA_KOTLIN <<< "$EXTRA_KOTLIN_SOURCES"

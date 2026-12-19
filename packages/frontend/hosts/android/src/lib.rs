@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "android")]
 mod android_window;
+#[cfg(any(target_os = "android", test, feature = "host-jni"))]
+mod audio;
+#[cfg(any(target_os = "android", test, feature = "host-jni"))]
+mod audio_cache;
+#[cfg(test)]
+mod audio_tests;
 pub mod autofill;
 pub mod cloud;
 pub mod datastore;
@@ -31,6 +37,10 @@ pub mod storage;
 pub mod surface;
 pub mod text_layout;
 
+#[cfg(any(target_os = "android", test, feature = "host-jni"))]
+pub mod jni_audio;
+#[cfg(test)]
+mod jni_audio_tests;
 #[cfg(any(target_os = "android", test, feature = "host-jni"))]
 pub mod jni_bridge;
 #[cfg(any(target_os = "android", test, feature = "host-jni"))]
