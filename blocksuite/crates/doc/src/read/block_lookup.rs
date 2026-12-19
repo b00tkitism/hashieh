@@ -157,6 +157,20 @@ impl BlockLookup {
         }
     }
 
+    pub(super) fn reset_index(&mut self) {
+        *self.looked_up.get_mut() = false;
+        self.index = OnceLock::new();
+    }
+
+    pub(super) fn remove_trimmed_flag(&mut self, id: &str) {
+        let Some(arc) = self.trimmed.as_mut() else {
+            return;
+        };
+        if arc.non_standard_flags.contains_key(id) {
+            Arc::make_mut(arc).non_standard_flags.remove(id);
+        }
+    }
+
     pub(super) fn update_trimmed_flag(&mut self, id: &str, flavour: &str, flags: u8) {
         let Some(arc) = self.trimmed.as_mut() else {
             return;

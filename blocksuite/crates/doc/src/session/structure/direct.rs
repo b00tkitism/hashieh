@@ -7,6 +7,7 @@ use y_octo::{
 
 use crate::{
     DocError, DocResult,
+    read::DirectTopologyPatch,
     schema::{BlockSpec, ListType},
 };
 
@@ -97,6 +98,7 @@ impl PageDocSession {
     fn run_direct_undo_step(
         &mut self,
         now_ms: u64,
+        topology_hint: Option<DirectTopologyPatch>,
         write: impl FnOnce(&mut DocSession<SelectionSnapshot>, &TypeTarget) -> DocResult,
     ) -> DocResult<PageCommit> {
         self.stop_capturing()?;
@@ -115,7 +117,16 @@ impl PageDocSession {
         stop_result?;
         result?;
         let commit = commit?;
-        Ok(self.record_commit(commit))
+        if commit.is_some()
+            && let Some(patch) = topology_hint
+        {
+            self.snapshot_cache
+                .get_mut()
+                .arm_direct_topology_hint(patch);
+        }
+        let recorded = self.record_commit(commit);
+        self.snapshot_cache.get_mut().clear_direct_topology_hint();
+        Ok(recorded)
     }
 
     pub(super) fn try_split_text_block_direct(
@@ -213,7 +224,13 @@ impl PageDocSession {
                 return Err(err);
             }
         };
-        let commit = self.run_direct_undo_step(now_ms, |session, blocks_target| {
+        let hint = (!graph.is_referenced(new_block_id)).then(|| DirectTopologyPatch::Split {
+            parent_id: parent.clone(),
+            slot: slot as usize,
+            edited_id: block_id.to_owned(),
+            new_id: new_block_id.to_owned(),
+        });
+        let commit = self.run_direct_undo_step(now_ms, hint, |session, blocks_target| {
             if length > split_utf16 {
                 session.text_remove(&target, split_utf16, length - split_utf16)?;
             }
@@ -326,7 +343,13 @@ impl PageDocSession {
             ops.extend(delta);
             ops
         };
-        let commit = self.run_direct_undo_step(now_ms, |session, blocks_target| {
+        let hint = DirectTopologyPatch::Merge {
+            target_id: target_id.to_owned(),
+            source_parent_id: source_parent_id.to_owned(),
+            source_slot: slot as usize,
+            source_id: source_id.to_owned(),
+        };
+        let commit = self.run_direct_undo_step(now_ms, Some(hint), |session, blocks_target| {
             if !append.is_empty() {
                 session.text_apply_delta(&target, &append)?;
             }

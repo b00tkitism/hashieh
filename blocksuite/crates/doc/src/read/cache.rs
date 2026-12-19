@@ -29,9 +29,10 @@ use super::{
         CachedLeafBlock, CachedSurfaceElements, LeafPayload, NodePath, OwnedLeafPayload,
         SurfaceElementDirtyPatch, assemble_snapshot, assign_numbered_indices,
         decode_surface_element, leaf_content, patch_surface_leaf_parts, reclaim_from_prev,
-        resolve_node_mut, resolve_node_ref, surface_has_mindmap, try_patch_assembled,
+        resolve_node_mut, resolve_node_ref, surface_has_mindmap,
     },
     cache_searchable::assemble_searchable_snapshot,
+    cache_splice::{AssembledUpdate, DirectTopologyPatch},
 };
 
 type SearchableProjector =
@@ -42,17 +43,19 @@ type SearchableProjector =
 /// Contains only owned `Send` data (never `Rc`) so [`PageDocSession`] remains `Send`.
 #[derive(Default)]
 pub(crate) struct SnapshotReadCache {
-    initialized: bool,
-    leaves: BTreeMap<String, CachedLeafBlock>,
-    dirty_blocks: BTreeSet<String>,
-    dirty_surface_elements: BTreeMap<String, SurfaceElementDirtyPatch>,
-    surface_ids: BTreeSet<String>,
-    evicted_topology: HashMap<String, (String, Vec<String>)>,
-    assembled: Option<Arc<PageSnapshot>>,
-    assembled_paths: HashMap<String, NodePath>,
-    assembled_dirty_blocks: BTreeSet<String>,
-    assembled_full_rebuild: bool,
-    searchable_projector: Option<SearchableProjector>,
+    pub(super) initialized: bool,
+    pub(super) leaves: BTreeMap<String, CachedLeafBlock>,
+    pub(super) dirty_blocks: BTreeSet<String>,
+    pub(super) dirty_surface_elements: BTreeMap<String, SurfaceElementDirtyPatch>,
+    pub(super) surface_ids: BTreeSet<String>,
+    pub(super) evicted_topology: HashMap<String, (String, Vec<String>)>,
+    pub(super) assembled: Option<Arc<PageSnapshot>>,
+    pub(super) assembled_paths: HashMap<String, NodePath>,
+    pub(super) assembled_dirty_blocks: BTreeSet<String>,
+    pub(super) assembled_full_rebuild: bool,
+    pub(super) searchable_projector: Option<SearchableProjector>,
+    pub(super) incoming_topology_hint: Option<DirectTopologyPatch>,
+    pub(super) pending_topology_patch: Option<DirectTopologyPatch>,
 }
 
 impl SnapshotReadCache {
@@ -76,12 +79,15 @@ impl SnapshotReadCache {
         self.assembled_dirty_blocks.clear();
         self.assembled_full_rebuild = false;
         self.searchable_projector = None;
+        self.incoming_topology_hint = None;
+        self.pending_topology_patch = None;
     }
 
     pub(crate) fn mark_dirty(&mut self, block_id: &str) {
         if !self.initialized {
             return;
         }
+        self.discard_pending_topology_patch();
         if let Some(old_leaf) = self.leaves.remove(block_id) {
             self.evicted_topology
                 .entry(block_id.to_owned())
@@ -100,6 +106,7 @@ impl SnapshotReadCache {
     }
 
     fn mark_surface_dirty(&mut self, sid: &str, el_ids: &[String], membership_changed: bool) {
+        self.discard_pending_topology_patch();
         if self.dirty_blocks.contains(sid)
             || !self.leaves.get(sid).is_some_and(|l| l.surface.is_some())
         {
@@ -119,7 +126,15 @@ impl SnapshotReadCache {
     /// Evict blocks or surface elements touched by `commits`. Fails closed (full clear) on
     /// any non-`blocks` root, missing path, indexed root segment, or empty change summary.
     pub(crate) fn invalidate_commits(&mut self, commits: &[SessionCommit<SelectionSnapshot>]) {
+        let hint = self.incoming_topology_hint.take();
         if !self.initialized {
+            return;
+        }
+        if self.pending_topology_patch.is_some() {
+            self.discard_pending_topology_patch();
+        } else if let Some(patch) = hint
+            && self.try_apply_direct_topology_invalidation(commits, patch)
+        {
             return;
         }
         for commit in commits {
@@ -255,27 +270,17 @@ impl PageDocSession {
         }
         cache.searchable_projector = Some(refresh_and_assemble_searchable);
         let registration = self.surface_ref_registration();
-        let needs_rebuild = if let Some(prev) = cache.assembled.as_mut()
-            && Arc::ptr_eq(&prev.surface_ref_registration, &registration)
-        {
-            if !cache.assembled_full_rebuild && cache.assembled_dirty_blocks.is_empty() {
-                false
-            } else if !cache.assembled_full_rebuild
-                && let Some(snap) = Arc::get_mut(prev)
-                && try_patch_assembled(
-                    snap,
-                    &mut cache.leaves,
-                    &cache.assembled_paths,
-                    &cache.assembled_dirty_blocks,
-                )
-            {
-                cache.assembled_dirty_blocks.clear();
-                false
-            } else {
+        let needs_rebuild = match cache.try_update_assembled_in_place(&registration) {
+            AssembledUpdate::Kept => false,
+            AssembledUpdate::Rebuild => true,
+            AssembledUpdate::RebuildRefreshingParent(parent_id) => {
+                cache.mark_dirty(&parent_id);
+                if let Err(err) = self.refresh_block_leaves(cache) {
+                    cache.clear();
+                    return Err(err);
+                }
                 true
             }
-        } else {
-            true
         };
         if needs_rebuild {
             let had_assembled = cache.assembled.is_some();
@@ -328,9 +333,17 @@ impl PageDocSession {
                 self.inner().get_map_value(self.blocks_target(), &id)?
             {
                 let leaf = decode_leaf_block(self, &id, ident)?;
-                let topology_unchanged = old_topology.as_ref().is_some_and(|(old_f, old_c)| {
-                    *old_f == leaf.flavour && *old_c == leaf.children
-                });
+                let expected_new_split = matches!(
+                    &cache.pending_topology_patch,
+                    Some(DirectTopologyPatch::Split { new_id, .. }) if *new_id == id
+                );
+                let topology_unchanged = if expected_new_split {
+                    leaf.children.is_empty()
+                } else {
+                    old_topology.as_ref().is_some_and(|(old_f, old_c)| {
+                        *old_f == leaf.flavour && *old_c == leaf.children
+                    })
+                };
                 if !topology_unchanged {
                     cache.assembled_full_rebuild = true;
                 }

@@ -81,11 +81,7 @@ impl PlaygroundView {
         page.stop_capturing()?;
         let commit = if redo { page.redo()? } else { page.undo()? };
         let Some(commit) = commit else { return Ok(()) };
-        let restored_title = page
-            .read_page_snapshot()
-            .ok()
-            .and_then(|s| s.root)
-            .and_then(|r| text_content(&r).map(str::to_owned));
+        let restored_title = page.read_page_title().ok().flatten();
         if let Some(page_id) = self.page_id.clone()
             && let Some(prev) = previous_title.as_deref()
             && let Some(next) = restored_title.as_deref()
@@ -251,7 +247,8 @@ impl PlaygroundView {
         let Some(snapshot) = self.snapshot.clone() else {
             return Ok(());
         };
-        let Some(node) = snapshot.block(&id) else {
+        let mut snapshot = Some(snapshot);
+        let Some(node) = snapshot.as_deref().and_then(|s| s.block(&id)) else {
             return Ok(());
         };
         if key == "enter" && self.split_page_title(&sel, node, w, cx)? {
@@ -264,15 +261,18 @@ impl PlaygroundView {
         let now = self.now_ms(cx) as u64;
         // A range across blocks skips the quote and code rules, so both directions match.
         if key == "enter" && !shift && sel.anchor.block_id != sel.focus.block_id {
+            snapshot.take();
             return self.split_selection_across_blocks(w, cx);
         }
         if key == "enter" && !shift && self.handle_quote_enter(&sel, w, cx)? {
             return Ok(());
         }
         if key == "enter" && !sel.empty() && !shift && !code {
+            snapshot.take();
             return self.paste_slice(crate::clipboard::Slice::from_plain("\n"), false, w, cx);
         }
         if key == "tab" && code && sel.anchor.block_id == sel.focus.block_id {
+            snapshot.take();
             return self.indent_code_block(sel, shift, w, cx);
         }
         if key == "tab" {
@@ -292,6 +292,7 @@ impl PlaygroundView {
             } else {
                 vec![id.clone()]
             };
+            snapshot.take();
             self.indent_or_outdent_blocks(&block_ids, shift, Some(sel), w, cx)?;
             return Ok(());
         }
@@ -299,6 +300,7 @@ impl PlaygroundView {
             return Ok(());
         }
         if key == "enter" && (shift || code) {
+            snapshot.take();
             return self.replace_selection(sel, "\n", w, cx);
         }
         if matches!(key, "backspace" | "delete")
@@ -318,6 +320,7 @@ impl PlaygroundView {
                     focus: DocPoint::new(&id, next),
                 }
             };
+            snapshot.take();
             let before = sel.snapshot(self.page_mut()?)?;
             let rev_before = self.doc_rev;
             self.editor.last_typing = None;
@@ -329,9 +332,13 @@ impl PlaygroundView {
             return Ok(());
         }
         if backwards && code && offset == 0 {
+            snapshot.take();
             self.set_block_selection(vec![id], false, w, cx);
             return Ok(());
         }
+        let Some(snap_ref) = snapshot.as_deref() else {
+            return Ok(());
+        };
         let before = sel.snapshot(self.page_mut()?)?;
         let mut focus = sel.focus.clone();
         let old_epoch = self.doc_epoch;
@@ -342,7 +349,7 @@ impl PlaygroundView {
         let nested_empty_list_enter = key == "enter"
             && text.is_empty()
             && matches!(node.content, BlockContent::List { .. })
-            && parent_of(&snapshot, &id).is_some_and(|(parent, _)| super::page_ops::nests(parent));
+            && parent_of(snap_ref, &id).is_some_and(|(parent, _)| super::page_ops::nests(parent));
         let demote = !nested_empty_list_enter
             && ((matches!(node.content, BlockContent::List { .. })
                 && ((text.is_empty() && key == "enter") || (backwards && offset == 0)))
@@ -354,7 +361,7 @@ impl PlaygroundView {
         let last_nested = backwards
             && offset == 0
             && !demote_list_in_place
-            && parent_of(&snapshot, &id).is_some_and(|(parent, pos)| {
+            && parent_of(snap_ref, &id).is_some_and(|(parent, pos)| {
                 matches!(
                     parent.content,
                     BlockContent::List { .. } | BlockContent::Paragraph { .. }
@@ -369,7 +376,7 @@ impl PlaygroundView {
             }
             let reset_following = (key == "enter"
                 && matches!(node.content, BlockContent::List { .. }))
-            .then(|| parent_of(&snapshot, &id).map(|(p, slot)| (p.id.clone(), slot + 1)))
+            .then(|| parent_of(snap_ref, &id).map(|(p, slot)| (p.id.clone(), slot + 1)))
             .flatten();
             let page = self.page_mut()?;
             page.structural_edit(now, |page| {
@@ -435,7 +442,7 @@ impl PlaygroundView {
                     && !locally_collapsed
                     && crate::layout_splice::is_unfolded_leaf_node(node, &self.flow.local_collapsed)
                     && let Some((parent_id, slot)) =
-                        crate::layout_splice::top_level_note_slot(&snapshot, &id)
+                        crate::layout_splice::top_level_note_slot(snap_ref, &id)
                 {
                     candidate_splice = Some((
                         parent_id,
@@ -463,7 +470,7 @@ impl PlaygroundView {
             let Some(adjacent) = adjacent else {
                 return Ok(());
             };
-            let nesting = parent_of(&snapshot, &id).filter(|(p, _)| {
+            let nesting = parent_of(snap_ref, &id).filter(|(p, _)| {
                 matches!(
                     p.content,
                     BlockContent::Paragraph { .. } | BlockContent::List { .. }
@@ -475,17 +482,15 @@ impl PlaygroundView {
             if backwards && !mergeable && nesting.is_some() {
                 self.page_mut()?.dedent_block(&id, now)?
             } else if !mergeable {
-                let remove_empty = (backwards
+                let can_remove_empty = backwards
                     && text.is_empty()
-                    && parent_of(&snapshot, &id).is_some_and(|(p, _)| p.children.len() > 1))
-                .then_some(id.as_str());
+                    && parent_of(snap_ref, &id).is_some_and(|(p, _)| p.children.len() > 1);
+                snapshot.take();
+                let remove_empty = can_remove_empty.then_some(id.as_str());
                 if !code && self.try_select_adjacent_block(adjacent, remove_empty, w, cx) {
                     return Ok(());
                 }
-                if !backwards
-                    || !text.is_empty()
-                    || !parent_of(&snapshot, &id).is_some_and(|(p, _)| p.children.len() > 1)
-                {
+                if !can_remove_empty {
                     return Ok(());
                 }
                 let Some(next) = layout.blocks[..i]
@@ -511,9 +516,9 @@ impl PlaygroundView {
                 } else {
                     (&id, &adjacent.block_id)
                 };
-                if snapshot.root.as_ref().is_some_and(|r| r.id == *target) {
-                    let target_text = snapshot.block(target).and_then(text_content).unwrap_or("");
-                    let raw_source = snapshot.block(source).and_then(text_content).unwrap_or("");
+                if snap_ref.root.as_ref().is_some_and(|r| r.id == *target) {
+                    let target_text = snap_ref.block(target).and_then(text_content).unwrap_or("");
+                    let raw_source = snap_ref.block(source).and_then(text_content).unwrap_or("");
                     let normalized_source;
                     let source_text = if raw_source.contains(['\n', '\r']) {
                         normalized_source =
@@ -529,7 +534,7 @@ impl PlaygroundView {
                         return Ok(());
                     }
                 }
-                let Some((parent, source_slot)) = parent_of(&snapshot, source) else {
+                let Some((parent, source_slot)) = parent_of(snap_ref, source) else {
                     return Ok(());
                 };
                 let merge_splice =
@@ -565,6 +570,7 @@ impl PlaygroundView {
                 commit
             }
         };
+        snapshot.take();
         if commit.is_some() {
             self.page_mut()?.set_undo_selection_snapshot(before)?;
         }
@@ -760,5 +766,110 @@ impl PlaygroundView {
         }
         w.prevent_default();
         cx.stop_propagation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ui::AppContext;
+
+    use super::*;
+    use crate::room_client::DocState;
+
+    fn seed_view_state(count: usize) -> DocState {
+        let mut state = DocState::new("cmd-splice", 7).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Title", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Title".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        for i in 0..count {
+            page.add_block(
+                &format!("p{i}"),
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!("hello world {i}"),
+                },
+                Some("note"),
+                None,
+                3,
+            )
+            .unwrap();
+        }
+        state
+    }
+
+    #[test]
+    fn edit_key_and_text_history_reuse_exclusive_snapshot_arc_and_respect_external_holder() {
+        let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                view.set_document(seed_view_state(32), cx);
+                let _ = view.flow_layout();
+                let ptr0 = Arc::as_ptr(view.snapshot.as_ref().unwrap());
+
+                // 1. Single-char Backspace inside p10 reuses Arc in place.
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p10", 5)));
+                view.edit_key("backspace", false, w, cx).unwrap();
+                assert_eq!(Arc::as_ptr(view.snapshot.as_ref().unwrap()), ptr0);
+
+                // 2. Plain-text Undo and Redo reuse Arc in place (no full snapshot clone in history()).
+                view.history(false, w, cx).unwrap();
+                assert_eq!(Arc::as_ptr(view.snapshot.as_ref().unwrap()), ptr0);
+                view.history(true, w, cx).unwrap();
+                assert_eq!(Arc::as_ptr(view.snapshot.as_ref().unwrap()), ptr0);
+
+                // 3. Hot Enter split reuses Arc in place via DirectTopologyPatch + cache_splice.
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p10", 4)));
+                view.edit_key("enter", false, w, cx).unwrap();
+                assert_eq!(Arc::as_ptr(view.snapshot.as_ref().unwrap()), ptr0);
+
+                // 4. Hot Backspace merge reuses Arc in place via DirectTopologyPatch + cache_splice.
+                let _ = view.flow_layout();
+                view.edit_key("backspace", false, w, cx).unwrap();
+                assert_eq!(Arc::as_ptr(view.snapshot.as_ref().unwrap()), ptr0);
+
+                // 5. External shared_page_snapshot() holder forces safe fallback without mutating held Arc.
+                let held = view.shared_page_snapshot().unwrap();
+                let held_clone = (*held).clone();
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p12", 5)));
+                view.edit_key("enter", false, w, cx).unwrap();
+                let next = view.snapshot.as_ref().unwrap();
+                assert_ne!(Arc::as_ptr(&held), Arc::as_ptr(next));
+                assert_eq!(*held, held_clone);
+                assert_eq!(**next, view.page().unwrap().read_page_snapshot().unwrap());
+            })
+            .unwrap();
+        });
     }
 }

@@ -56,7 +56,7 @@ pub(super) enum PathSteps {
 }
 
 impl PathSteps {
-    fn from_slice(steps: &[usize]) -> Self {
+    pub(super) fn from_slice(steps: &[usize]) -> Self {
         if steps.len() <= 4 {
             let mut buf = [0usize; 4];
             buf[..steps.len()].copy_from_slice(steps);
@@ -66,10 +66,17 @@ impl PathSteps {
         }
     }
 
-    fn as_slice(&self) -> &[usize] {
+    pub(super) fn as_slice(&self) -> &[usize] {
         match self {
             Self::Inline(buf, len) => &buf[..usize::from(*len)],
             Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    pub(super) fn as_mut_slice(&mut self) -> &mut [usize] {
+        match self {
+            Self::Inline(buf, len) => &mut buf[..usize::from(*len)],
+            Self::Heap(vec) => vec.as_mut_slice(),
         }
     }
 }
@@ -552,7 +559,7 @@ fn resolve_target<'a>(snap: &'a mut PageSnapshot, path: &NodePath) -> Option<Res
     })
 }
 
-fn can_patch_node_from_leaf(node: &BlockNode, id: &str, leaf: &CachedLeafBlock) -> bool {
+pub(super) fn can_patch_node_from_leaf(node: &BlockNode, id: &str, leaf: &CachedLeafBlock) -> bool {
     let LeafPayload::Owned(owned) = &leaf.payload else {
         return false;
     };
@@ -594,7 +601,7 @@ fn can_patch_node_from_leaf(node: &BlockNode, id: &str, leaf: &CachedLeafBlock) 
     }
 }
 
-fn apply_patch_node_from_leaf(node: &mut BlockNode, leaf: &mut CachedLeafBlock) {
+pub(super) fn apply_patch_node_from_leaf(node: &mut BlockNode, leaf: &mut CachedLeafBlock) {
     let (next_props, mut next_content) = match &mut leaf.payload {
         LeafPayload::Owned(owned) if surface_has_mindmap(&owned.content) => {
             let mut projected = owned.content.clone();

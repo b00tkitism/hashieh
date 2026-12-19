@@ -48,6 +48,10 @@ impl TxChildGraph {
         self.single_parent_index() && !self.irregular && self.dup_parents.is_empty()
     }
 
+    pub(super) fn is_referenced(&self, id: &str) -> bool {
+        self.parent_of.contains_key(id)
+    }
+
     /// The first parent in id order that lists `id`, and the slot of `id` in it.
     pub(super) fn parent_slot(&self, id: &str) -> DocResult<(&str, u64)> {
         let slot_in = |p: &str| self.graph.get(p)?.iter().position(|c| c == id);

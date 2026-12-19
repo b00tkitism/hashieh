@@ -175,6 +175,7 @@ impl PlaygroundView {
             Ok(())
         })?;
         page.stop_capturing()?;
+        drop(snapshot);
         self.editor.last_typing = None;
         self.did_edit(commit, None, w, cx);
         Ok(())
