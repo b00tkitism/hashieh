@@ -271,7 +271,12 @@ pub(crate) struct InputLine {
 }
 
 impl InputLine {
-    fn index_at_x(&self, x: Pixels) -> usize {
+    #[cfg(test)]
+    pub(crate) fn shaped_text(&self) -> &str {
+        self.line.text.as_ref()
+    }
+
+    pub(crate) fn index_at_x(&self, x: Pixels) -> usize {
         if self.empty {
             return 0;
         }

@@ -8,11 +8,13 @@ use ui::{
 };
 
 use super::{DesktopPalette, DesktopShellView, SPLIT_BREAKPOINT, TabStripScroll};
-use crate::{motion::anchored_overlay::AnchoredOverlay, widgets::menu_item::menu_label};
+use crate::{
+    motion::anchored_overlay::AnchoredOverlay,
+    widgets::menu_item::{menu_label, menu_surface},
+};
 
 const MENU_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 28.0;
-const PADDING: f32 = 4.0;
 /// The space that the menu keeps from the edges of the window.
 const MARGIN: f32 = 8.0;
 
@@ -172,8 +174,7 @@ pub(super) fn render_tab_menu(
     }
     let groups = groups(shell, tab, f32::from(viewport.width) >= SPLIT_BREAKPOINT)?;
     let locale = shell.state.locale();
-    let mut panel = div()
-        .id("desktop.app_tabs.menu")
+    let mut panel = menu_surface("desktop.app_tabs.menu", shell.state.theme, palette)
         .snapshot(
             ui::snap_id!("desktop.app_tabs.menu"),
             Some(ui::snap_id!("desktop.shell.root")),
@@ -181,18 +182,6 @@ pub(super) fn render_tab_menu(
         .track_focus(&focus)
         .min_w(px(MENU_WIDTH))
         .overflow_hidden()
-        .flex()
-        .flex_col()
-        .p(px(PADDING))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
-        .shadow(crate::theme_shadow(
-            shell.state.theme,
-            "--affine-menu-shadow",
-        ))
-        .occlude()
         .on_key_down({
             let (state, shell) = (state.clone(), shell_entity.clone());
             move |event, window, app| {

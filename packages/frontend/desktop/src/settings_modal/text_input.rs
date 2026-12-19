@@ -2,21 +2,24 @@
 
 use std::{
     cell::{Cell, RefCell},
-    ops::Range,
     rc::Rc,
 };
 
-use blocksuite_editor::inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte};
 use ui::{
-    App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, ShapedLine, Styled, TextAlign, TextRun, WeakEntity, Window, canvas, div, fill, point,
-    prelude::FluentBuilder as _, px, size,
+    App, Bounds, ClipboardItem, Context, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Styled, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px,
 };
-use ui_kit::SingleLineImeHost;
+use ui_kit::inline_input::Utf16ImeBuffer;
 
 use super::controls::{FocusStop, FocusStops, push_focus_stop};
-use crate::{DesktopFlexExt, DesktopPalette};
+use crate::{
+    DesktopFlexExt, DesktopPalette,
+    widgets::{
+        LinePaint, input_canvas, single_line_ime,
+        single_line_input::{LineStyle, SingleLineCore, SingleLineHost},
+    },
+};
 
 pub(crate) type InputCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub(crate) type CancelCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -42,7 +45,7 @@ impl SettingsTabInputs {
         self.0.borrow().iter().any(|entry| {
             entry.input.upgrade().is_some_and(|input| {
                 let input = input.read(app);
-                input.buffer.composing()
+                input.core.composing()
                     || entry.saved.as_deref().is_some_and(|saved| {
                         let text = input.text();
                         if saved.is_empty() {
@@ -59,17 +62,14 @@ impl SettingsTabInputs {
 pub(crate) struct SettingsTextInput {
     id: ElementId,
     snapshot: ui::SnapshotId,
-    buffer: Utf16ImeBuffer,
+    core: SingleLineCore,
     source: String,
     focus: FocusHandle,
     placeholder: &'static str,
     palette: DesktopPalette,
-    bounds: Option<Bounds<Pixels>>,
     stop_bounds: Rc<Cell<Bounds<Pixels>>>,
     disabled: bool,
     search: bool,
-    /// Shows `•` for each UTF-16 unit, gives the input method only the mask, and copies nothing.
-    secret: bool,
     on_change: Option<InputCallback>,
     on_submit: Option<InputCallback>,
     on_cancel: Option<CancelCallback>,
@@ -87,16 +87,14 @@ impl SettingsTextInput {
         Self {
             id,
             snapshot,
-            buffer: Utf16ImeBuffer::new(text.clone(), false),
+            core: SingleLineCore::new(text.clone()),
             source: text,
             focus: cx.focus_handle(),
             placeholder,
             palette,
-            bounds: None,
             stop_bounds: Rc::new(Cell::new(Bounds::default())),
             disabled: false,
             search: false,
-            secret: false,
             on_change: None,
             on_submit: None,
             on_cancel: None,
@@ -126,7 +124,7 @@ impl SettingsTextInput {
         self.on_change = on_change;
         self.on_submit = on_submit;
         self.on_cancel = on_cancel;
-        if self.buffer.text().trim() == text {
+        if self.core.buffer.text().trim() == text {
             self.source = text.to_owned();
         } else if !self.focus.is_focused(window) && self.source != text {
             self.source = text.to_owned();
@@ -140,28 +138,29 @@ impl SettingsTextInput {
     }
 
     pub(super) fn limit_utf16(&mut self, limit: usize) {
-        self.buffer.max_utf16_len = Some(limit);
+        self.core.buffer.max_utf16_len = Some(limit);
     }
 
     fn reset_buffer(&mut self) {
-        let (limit, multiline) = (self.buffer.max_utf16_len, self.buffer.multiline);
-        self.buffer = Utf16ImeBuffer::new(self.source.clone(), multiline);
-        self.buffer.max_utf16_len = limit;
+        let (limit, multiline) = (self.core.buffer.max_utf16_len, self.core.buffer.multiline);
+        self.core.buffer = Utf16ImeBuffer::new(self.source.clone(), multiline);
+        self.core.buffer.max_utf16_len = limit;
     }
 
     pub(crate) fn text(&self) -> &str {
-        self.buffer.text()
+        self.core.buffer.text()
     }
 
     /// Mask the input as a password field.
     pub(crate) fn set_secret(&mut self, secret: bool) {
-        self.secret = secret;
+        self.core.secret = secret;
+        self.core.hide_glyphs = secret;
     }
 
     /// Keep the line breaks of pasted text, as a PEM key needs. The input still shows one line,
     /// and `Enter` still submits.
     pub(crate) fn set_multiline(&mut self, multiline: bool) {
-        self.buffer.multiline = multiline;
+        self.core.buffer.multiline = multiline;
     }
 
     pub(super) fn register_stop(&self, stops: &mut FocusStops) -> Option<FocusStop> {
@@ -177,7 +176,7 @@ impl SettingsTextInput {
 
     fn emit_change(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(cb) = &self.on_change {
-            let value = self.buffer.text().to_owned();
+            let value = self.core.buffer.text().to_owned();
             cb(value, window, cx);
         }
     }
@@ -189,10 +188,10 @@ impl SettingsTextInput {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
         let command = stroke.modifiers.platform || stroke.modifiers.control;
-        if self.buffer.composing() {
+        if self.core.composing() {
             match key {
                 "escape" => {
-                    self.buffer.cancel_preedit();
+                    self.core.buffer.cancel_preedit();
                     self.notify_changed(window, cx);
                     window.prevent_default();
                     cx.stop_propagation();
@@ -210,7 +209,7 @@ impl SettingsTextInput {
                     cancel(window, cx);
                     window.prevent_default();
                     cx.stop_propagation();
-                } else if self.buffer.text() != self.source {
+                } else if self.core.buffer.text() != self.source {
                     self.reset_buffer();
                     self.emit_change(window, cx);
                     self.notify_changed(window, cx);
@@ -221,7 +220,7 @@ impl SettingsTextInput {
             }
             "enter" if !stroke.modifiers.modified() => {
                 if let Some(submit) = &self.on_submit {
-                    let value = self.buffer.text().to_owned();
+                    let value = self.core.buffer.text().to_owned();
                     let trimmed = value.trim();
                     if !trimmed.is_empty() {
                         self.source = trimmed.to_owned();
@@ -232,13 +231,13 @@ impl SettingsTextInput {
                 cx.stop_propagation();
                 return;
             }
-            "c" | "x" if command && self.secret => {}
+            "c" | "x" if command && self.core.secret => {}
             "c" | "x" if command => {
-                let selection = self.buffer.selected_text();
+                let selection = self.core.buffer.selected_text();
                 if !selection.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(selection.to_owned()));
                     if key == "x" {
-                        self.buffer.replace(None, "");
+                        self.core.buffer.replace(None, "");
                         self.emit_change(window, cx);
                     }
                 }
@@ -247,10 +246,11 @@ impl SettingsTextInput {
                 let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
                     return;
                 };
-                self.buffer.replace(None, &text);
+                self.core.buffer.replace(None, &text);
                 self.emit_change(window, cx);
             }
             _ if self
+                .core
                 .buffer
                 .key_with_word(
                     key,
@@ -274,105 +274,22 @@ impl SettingsTextInput {
         window.prevent_default();
         cx.stop_propagation();
     }
-
-    fn line(&self, bounds: Bounds<Pixels>, window: &Window) -> InputLine {
-        let shown = self.buffer.display_text();
-        let shown = if self.secret { mask(&shown) } else { shown };
-        let (selection, reversed) = self.buffer.shown_selection();
-        let caret = if reversed {
-            selection.start
-        } else {
-            selection.end
-        };
-        let mut font = ui::font(ui_tokens::FONT_SANS);
-        font.fallbacks = Some(blocksuite_editor::default_font_fallbacks());
-        let empty = shown.is_empty();
-        let text = if empty {
-            self.placeholder.to_owned()
-        } else {
-            shown
-        };
-        let run = TextRun {
-            len: text.len(),
-            font,
-            color: if empty {
-                self.palette.text_muted
-            } else if self.disabled {
-                self.palette.text_secondary
-            } else {
-                self.palette.text_primary
-            },
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window
-            .text_system()
-            .shape_line(text.into(), px(13.0), &[run], None);
-        let x = line.x_for_index(utf16_to_byte(&line.text, caret));
-        let scroll = (x - (bounds.size.width - px(1.0)).max(px(0.0))).max(px(0.0));
-        let origin = point(bounds.origin.x - scroll, bounds.origin.y);
-        InputLine {
-            line,
-            origin,
-            bounds,
-            empty,
-        }
-    }
-}
-
-/// The mask character of a secret input. It is one UTF-16 unit, so offsets stay aligned.
-const MASK: char = '•';
-
-/// One mask character for each UTF-16 unit of `text`.
-fn mask(text: &str) -> String {
-    MASK.to_string().repeat(utf16_len(text))
-}
-
-struct InputLine {
-    line: ShapedLine,
-    origin: Point<Pixels>,
-    bounds: Bounds<Pixels>,
-    empty: bool,
-}
-
-impl InputLine {
-    fn index_at_x(&self, x: Pixels) -> usize {
-        if self.empty {
-            return 0;
-        }
-        let index = self.line.closest_index_for_x(x - self.origin.x);
-        utf16_len(&self.line.text[..index])
-    }
-
-    fn range_bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
-        let x_at =
-            |index| self.origin.x + self.line.x_for_index(utf16_to_byte(&self.line.text, index));
-        let (start, end) = (x_at(range.start), x_at(range.end));
-        let right = self.bounds.right();
-        let left = start.min(end).clamp(
-            self.bounds.origin.x,
-            (right - px(1.0)).max(self.bounds.origin.x),
-        );
-        let width = end.max(start).max(left + px(1.0)).min(right) - left;
-        Bounds::new(
-            point(left, self.bounds.origin.y),
-            size(width, self.bounds.size.height),
-        )
-    }
 }
 
 impl Render for SettingsTextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (selection, _) = self.buffer.shown_selection();
-        let marked = self.buffer.marked_range();
         let focused = !self.disabled && self.focus.is_focused(window);
-        let entity = cx.entity();
-        let layout_entity = entity.clone();
-        let stop_bounds = self.stop_bounds.clone();
-        let focus = self.focus.clone();
         let palette = self.palette;
         let disabled = self.disabled;
+        let paint = LinePaint {
+            selection_inset: px(5.0),
+            caret_inset: px(6.0),
+            caret_width: px(1.5),
+            mark_inset: px(4.0),
+            centered: true,
+            solid_selection: false,
+            ..palette.into()
+        };
         // `ui::SnapshotId` is `Copy` in plain lib builds, but `!Copy` when `dev-dependencies` enables `ui/harness`.
         #[allow(clippy::clone_on_copy)]
         let snapshot = self.snapshot.clone();
@@ -398,71 +315,13 @@ impl Render for SettingsTextInput {
             .flex()
             .items_center()
             .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        stop_bounds.set(bounds);
-                        layout_entity.read(cx).line(bounds, window)
-                    },
-                    move |bounds, layout, window, cx| {
-                        entity.update(cx, |field, _| field.bounds = Some(bounds));
-                        if !disabled {
-                            window.handle_input(
-                                &focus,
-                                ElementInputHandler::new(bounds, entity),
-                                cx,
-                            );
-                        }
-                        if focused && !selection.is_empty() {
-                            let bytes = utf16_to_byte(&layout.line.text, selection.start)
-                                ..utf16_to_byte(&layout.line.text, selection.end);
-                            for rect in layout.line.selection_rects_for_range(bytes) {
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(
-                                            layout.origin.x + rect.origin.x,
-                                            bounds.origin.y + px(5.0),
-                                        ),
-                                        size(
-                                            rect.size.width,
-                                            (bounds.size.height - px(10.0)).max(px(1.0)),
-                                        ),
-                                    ),
-                                    palette.accent_soft,
-                                ));
-                            }
-                        }
-                        let y = layout.origin.y
-                            + (bounds.size.height - layout.line.font_size) / 2.0
-                            - px(1.0);
-                        let _ = layout.line.paint(
-                            point(layout.origin.x, y),
-                            layout.line.font_size,
-                            TextAlign::Left,
-                            Some(bounds.size.width),
-                            window,
-                            cx,
-                        );
-                        if let Some(marked) = marked.filter(|range| !range.is_empty()) {
-                            let mark = layout.range_bounds(marked);
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(mark.origin.x, bounds.bottom() - px(4.0)),
-                                    size(mark.size.width, px(1.0)),
-                                ),
-                                palette.accent,
-                            ));
-                        }
-                        if focused && selection.is_empty() {
-                            let caret = layout.range_bounds(selection.start..selection.start);
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(caret.origin.x, bounds.origin.y + px(6.0)),
-                                    size(px(1.5), (bounds.size.height - px(12.0)).max(px(1.0))),
-                                ),
-                                palette.accent,
-                            ));
-                        }
-                    },
+                input_canvas(
+                    cx.entity(),
+                    self.focus.clone(),
+                    self.line_style(),
+                    paint,
+                    false,
+                    false,
                 )
                 .w_full()
                 .h_full(),
@@ -477,10 +336,10 @@ impl Render for SettingsTextInput {
                     MouseButton::Left,
                     cx.listener(|this, event: &ui::MouseDownEvent, window, cx| {
                         window.focus(&this.focus, cx);
-                        if let Some(bounds) = this.bounds {
-                            let line = this.line(bounds, window);
+                        if let Some(bounds) = this.core.bounds {
+                            let line = this.core.shape(this.line_style(), bounds, window);
                             let index = line.index_at_x(event.position.x);
-                            this.buffer.move_caret(index, event.modifiers.shift);
+                            this.core.buffer.move_caret(index, event.modifiers.shift);
                             this.notify_changed(window, cx);
                         }
                         cx.stop_propagation();
@@ -492,64 +351,57 @@ impl Render for SettingsTextInput {
     }
 }
 
-impl SingleLineImeHost for SettingsTextInput {
+impl SingleLineHost for SettingsTextInput {
     const REPLACE_EMPTY_PREEDIT: bool = true;
 
-    fn ime_buffer(&self) -> &Utf16ImeBuffer {
-        &self.buffer
+    fn input(&self) -> &SingleLineCore {
+        &self.core
+    }
+
+    fn input_mut(&mut self) -> &mut SingleLineCore {
+        &mut self.core
+    }
+
+    fn line_style(&self) -> LineStyle {
+        LineStyle {
+            placeholder: self.placeholder,
+            text: if self.disabled {
+                self.palette.text_secondary
+            } else {
+                self.palette.text_primary
+            },
+            muted: self.palette.text_muted,
+            ..LineStyle::new(px(13.0))
+        }
+    }
+
+    fn set_input_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.core.bounds = Some(bounds);
+        self.stop_bounds.set(bounds);
+    }
+
+    fn ime_active(&self) -> bool {
+        !self.disabled
+    }
+
+    fn ime_cancel_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.core.buffer.cancel_preedit();
+        self.notify_changed(window, cx);
     }
 
     fn ime_edit(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Utf16ImeBuffer),
+        edit: impl FnOnce(&mut SingleLineCore),
     ) {
-        edit(&mut self.buffer);
+        edit(&mut self.core);
         self.emit_change(window, cx);
         self.notify_changed(window, cx);
     }
-
-    fn ime_bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        Some(self.line(bounds, window).range_bounds(range_utf16))
-    }
-
-    fn ime_enabled(&self) -> bool {
-        !self.disabled
-    }
-
-    fn ime_cancel_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.cancel_preedit();
-        self.notify_changed(window, cx);
-    }
-
-    fn ime_text(&self, range: Range<usize>, adjusted: &mut Option<Range<usize>>) -> String {
-        let (text, covered) = if self.secret {
-            self.buffer.masked_text_for_range(range, MASK)
-        } else {
-            self.buffer.text_for_range(range)
-        };
-        *adjusted = Some(covered);
-        text
-    }
-
-    fn ime_character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        Some(self.line(self.bounds?, window).index_at_x(point.x))
-    }
 }
 
-ui_kit::impl_single_line_ime!(SettingsTextInput);
+single_line_ime!(SettingsTextInput);
 
 pub(crate) fn keyed_input(
     key: impl Into<ElementId>,
@@ -598,10 +450,12 @@ pub(crate) fn keyed_input(
 mod tests {
     use ui::{
         AppContext as _, Application, Bounds, EntityInputHandler, HeadlessPlatform, Keystroke,
-        WindowBounds, WindowOptions,
+        WindowBounds, WindowOptions, point, size,
     };
+    use ui_kit::inline_input::utf16_len;
 
     use super::*;
+    use crate::settings_modal::controls::{ScrollRegion, scroll_area};
 
     #[test]
     fn a_secret_input_masks_painting_and_input_method_and_copies_nothing() {
@@ -643,7 +497,10 @@ mod tests {
                     assert_eq!(ime, Some("•".repeat(units)));
                     let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(32.0)));
                     assert_eq!(
-                        input.line(bounds, window).line.text.as_ref(),
+                        input
+                            .core
+                            .shape(input.line_style(), bounds, window)
+                            .shaped_text(),
                         "•".repeat(units)
                     );
                     assert_eq!(input.text(), password);
@@ -713,7 +570,7 @@ mod tests {
                         window,
                     );
                     input.replace_and_mark_text_in_range(None, "ni", None, window, cx);
-                    assert!(input.buffer.composing());
+                    assert!(input.core.composing());
                     assert_eq!(input.marked_text_range(window, cx), Some(5..7));
                     let changes_before_disable = changes.get();
 
@@ -728,11 +585,128 @@ mod tests {
                     );
                     input.unmark_text(window, cx);
                     assert_eq!(input.text(), "hello");
-                    assert!(!input.buffer.composing());
+                    assert!(!input.core.composing());
                     assert_eq!(input.marked_text_range(window, cx), None);
                     assert_eq!(changes.get(), changes_before_disable);
                 })
                 .expect("input");
+        });
+    }
+
+    #[test]
+    fn tab_and_shift_tab_reveal_offscreen_inputs_after_first_frame() {
+        struct ScrollHost {
+            top: Entity<SettingsTextInput>,
+            bottom: Entity<SettingsTextInput>,
+            stops: Rc<RefCell<FocusStops>>,
+            region: Rc<RefCell<Option<ScrollRegion>>>,
+        }
+
+        impl Render for ScrollHost {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let region = ScrollRegion::use_state("test.settings.input.scroll", window, cx);
+                *self.region.borrow_mut() = Some(region.clone());
+                let mut stops = FocusStops::default();
+                stops.set_scroll(Some(region.clone()));
+                self.top.read(cx).register_stop(&mut stops);
+                self.bottom.read(cx).register_stop(&mut stops);
+                *self.stops.borrow_mut() = stops;
+                div().w(px(320.0)).h(px(100.0)).child(
+                    scroll_area(
+                        "test-settings-scroll",
+                        &region,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(self.top.clone())
+                            .child(div().h(px(240.0)))
+                            .child(self.bottom.clone()),
+                    )
+                    .h(px(100.0)),
+                )
+            }
+        }
+
+        let platform = HeadlessPlatform::new(360, 140, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let palette = crate::palette_for(ui_tokens::ThemeMode::Light);
+        let stops = Rc::new(RefCell::new(FocusStops::default()));
+        let region = Rc::new(RefCell::new(None::<ScrollRegion>));
+        let handle = app
+            .update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    let top = cx.new(|cx| {
+                        SettingsTextInput::new(
+                            "top-input".into(),
+                            ui::snap_id!("top-input"),
+                            String::new(),
+                            "Top",
+                            palette,
+                            cx,
+                        )
+                    });
+                    let bottom = cx.new(|cx| {
+                        SettingsTextInput::new(
+                            "bottom-input".into(),
+                            ui::snap_id!("bottom-input"),
+                            String::new(),
+                            "Bottom",
+                            palette,
+                            cx,
+                        )
+                    });
+                    let stops = stops.clone();
+                    let region = region.clone();
+                    cx.new(|_| ScrollHost {
+                        top,
+                        bottom,
+                        stops,
+                        region,
+                    })
+                })
+            })
+            .expect("window");
+
+        let window = platform.windows().pop().expect("headless window");
+        window.request_frame();
+        platform.run_until_parked();
+
+        // First Tab focuses top (visible); second Tab focuses bottom (initially off-screen) and scrolls down.
+        app.update(|cx| {
+            handle
+                .update(cx, |host, window, cx| {
+                    let scroll = region.borrow().clone().expect("scroll region");
+                    assert_eq!(scroll.offset(), 0.0);
+                    assert!(stops.borrow().step(false, window, cx));
+                    assert!(host.top.read(cx).focus_handle().is_focused(window));
+                    assert!(stops.borrow().step(false, window, cx));
+                    assert!(host.bottom.read(cx).focus_handle().is_focused(window));
+                    assert!(
+                        scroll.offset() > 0.0,
+                        "stepping forward to off-screen input should scroll it into view"
+                    );
+                })
+                .expect("step forward");
+        });
+
+        window.request_frame();
+        platform.run_until_parked();
+
+        // Shift+Tab steps back to top (now off-screen above) and scrolls back up.
+        app.update(|cx| {
+            handle
+                .update(cx, |host, window, cx| {
+                    let scroll = region.borrow().clone().expect("scroll region");
+                    assert!(stops.borrow().step(true, window, cx));
+                    assert!(host.top.read(cx).focus_handle().is_focused(window));
+                    assert_eq!(
+                        scroll.offset(),
+                        0.0,
+                        "stepping backward to top input should scroll back to top"
+                    );
+                })
+                .expect("step backward");
         });
     }
 }

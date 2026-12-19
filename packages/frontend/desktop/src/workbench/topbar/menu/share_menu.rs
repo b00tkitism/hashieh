@@ -57,45 +57,37 @@ pub(super) fn render(
     let max_card_h = (height - top - 8.0).clamp(0.0, SHARE_MENU_MAX_HEIGHT);
     let menu_bounds = share_bounds.clone();
 
-    let mut card = div()
-        .id("desktop.header.share")
-        .snapshot(
-            ui::snap_id!("desktop.header.share"),
-            Some(ui::snap_id!("desktop.shell.root")),
-        )
-        .track_focus(&shell.header_focus)
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .w(px(menu_width))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .p(px(12.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
-        .shadow(crate::theme_shadow(
-            shell.state.theme,
-            "--affine-menu-shadow",
-        ))
-        .text_color(palette.text_primary)
-        .occlude()
-        .on_mouse_down_out(
-            cx.listener(move |shell, event: &ui::MouseDownEvent, window, cx| {
-                if menu_bounds.as_ref().is_some_and(|bounds| {
-                    [bounds.dropdown.get(), bounds.access_panel.get()]
-                        .into_iter()
-                        .flatten()
-                        .any(|area| area.contains(&event.position))
-                }) {
-                    return;
-                }
-                shell.close_header_overlay(window, cx);
-            }),
-        )
-        .child(export_menu::share_tabs(is_export_tab, palette, cx));
+    let mut card = crate::widgets::menu_item::menu_surface_base(
+        "desktop.header.share",
+        shell.state.theme,
+        palette,
+    )
+    .snapshot(
+        ui::snap_id!("desktop.header.share"),
+        Some(ui::snap_id!("desktop.shell.root")),
+    )
+    .track_focus(&shell.header_focus)
+    .absolute()
+    .left(px(left))
+    .top(px(top))
+    .w(px(menu_width))
+    .gap(px(8.0))
+    .p(px(12.0))
+    .text_color(palette.text_primary)
+    .on_mouse_down_out(
+        cx.listener(move |shell, event: &ui::MouseDownEvent, window, cx| {
+            if menu_bounds.as_ref().is_some_and(|bounds| {
+                [bounds.dropdown.get(), bounds.access_panel.get()]
+                    .into_iter()
+                    .flatten()
+                    .any(|area| area.contains(&event.position))
+            }) {
+                return;
+            }
+            shell.close_header_overlay(window, cx);
+        }),
+    )
+    .child(export_menu::share_tabs(is_export_tab, palette, cx));
     if let Some(bounds) = &share_bounds {
         card = card.child(share_copy_link::bounds_probe(bounds.card.clone()));
     }

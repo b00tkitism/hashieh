@@ -182,19 +182,10 @@ pub(super) fn build_menu_panel(
     let m_keys = menu_entity.clone();
     let state_close = controls.state.clone();
     let return_focus = controls.focus.clone();
-    div()
-        .id(panel_id)
+    crate::widgets::menu_item::menu_surface_base(panel_id, theme, palette)
         .snapshot(snapshot, Some(ui::snap_id!("desktop.workbench")))
-        .occlude()
-        .flex()
-        .flex_col()
         .w(px(width))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
         .text_color(palette.text_primary)
-        .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
         .on_key_down(move |event, window, app| {
             let key = event.keystroke.key.as_str();
             if key == "escape" {

@@ -162,23 +162,13 @@ pub(super) fn submenu(
     theme: ThemeMode,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement {
-    let panel = div()
-        .id("export-submenu")
+    let panel = crate::widgets::menu_item::menu_surface("export-submenu", theme, palette)
         .snapshot(
             ui::snap_id!("desktop.header.export"),
             Some(ui::snap_id!("desktop.shell.root")),
         )
         .min_w(px(218.0))
-        .flex()
-        .flex_col()
         .overflow_hidden()
-        .p(px(4.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
-        .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
-        .occlude()
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(scroll_rows(
             "desktop.header.export.scroll",

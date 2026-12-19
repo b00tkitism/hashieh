@@ -245,8 +245,7 @@ pub(super) fn render_dropdown(
     let card_bounds = bounds.card.clone();
     let dropdown_bounds = bounds.dropdown.clone();
 
-    div()
-        .id("desktop.header.share.menu")
+    crate::widgets::menu_item::menu_surface("desktop.header.share.menu", shell.state.theme, palette)
         .snapshot(
             ui::snap_id!("desktop.header.share.menu"),
             Some(ui::snap_id!("desktop.shell.root")),
@@ -255,19 +254,7 @@ pub(super) fn render_dropdown(
         .left(px(left))
         .top(px(top))
         .w(px(width))
-        .p(px(4.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
-        .shadow(crate::theme_shadow(
-            shell.state.theme,
-            "--affine-menu-shadow",
-        ))
-        .flex()
-        .flex_col()
         .gap(px(2.0))
-        .occlude()
         .on_mouse_down_out(
             cx.listener(move |shell, event: &ui::MouseDownEvent, _, cx| {
                 let inside_modes = modes_bounds

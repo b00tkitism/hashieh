@@ -175,8 +175,8 @@ pub(crate) fn menu_label(label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 
-/// Renders the shared floating menu container with border, background, and menu shadow.
-pub(crate) fn menu_surface(
+/// Renders the shared floating menu container without inner padding.
+pub(crate) fn menu_surface_base(
     id: impl Into<ElementId>,
     theme: ThemeMode,
     palette: DesktopPalette,
@@ -186,12 +186,20 @@ pub(crate) fn menu_surface(
         .occlude()
         .flex()
         .flex_col()
-        .p(px(4.0))
         .rounded(px(8.0))
         .border_1()
         .border_color(palette.border)
         .bg(palette.bg_elevated)
         .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
+}
+
+/// Renders the shared floating menu container with border, background, and menu shadow.
+pub(crate) fn menu_surface(
+    id: impl Into<ElementId>,
+    theme: ThemeMode,
+    palette: DesktopPalette,
+) -> Stateful<Div> {
+    menu_surface_base(id, theme, palette).p(px(4.0))
 }
 
 /// Renders a 1px horizontal divider inside a vertical menu.

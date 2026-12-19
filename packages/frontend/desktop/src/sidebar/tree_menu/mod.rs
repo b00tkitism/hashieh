@@ -413,21 +413,15 @@ impl RenderOnce for TreePopup {
         }
         let submenu = (self.tree.add_others_open && !readonly).then(|| {
             let theme = self.shell.read(app).state.theme;
-            let mut sub_panel = div()
-                .id("sidebar-tree-add-others-menu")
-                .snapshot(
-                    ui::snap_id!("desktop.sidebar.tree_menu.add_others_menu"),
-                    Some(ui::snap_id!("desktop.sidebar.tree_menu")),
-                )
-                .flex()
-                .flex_col()
-                .p(px(4.0))
-                .rounded(px(8.0))
-                .bg(self.palette.bg_elevated)
-                .border_1()
-                .border_color(self.palette.border)
-                .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
-                .occlude();
+            let mut sub_panel = crate::widgets::menu_item::menu_surface(
+                "sidebar-tree-add-others-menu",
+                theme,
+                self.palette,
+            )
+            .snapshot(
+                ui::snap_id!("desktop.sidebar.tree_menu.add_others_menu"),
+                Some(ui::snap_id!("desktop.sidebar.tree_menu")),
+            );
             for command in [Command::AddTags, Command::AddCollections] {
                 let (text, icon) = command.presentation(false);
                 let (key, label) = (command.id(), text.t(self.locale));

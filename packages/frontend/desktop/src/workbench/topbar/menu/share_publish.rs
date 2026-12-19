@@ -151,18 +151,8 @@ pub(super) fn render_publish_to_web_section(
                 row.child(glyph(icons::DONE.svg.as_bytes(), palette.text_secondary))
             })
         });
-        let menu = div()
-            .id("share-access-menu")
-            .flex()
-            .flex_col()
+        let menu = crate::widgets::menu_item::menu_surface("share-access-menu", theme, palette)
             .min_w(px(148.0))
-            .p(px(4.0))
-            .border_1()
-            .border_color(palette.border)
-            .rounded(px(8.0))
-            .bg(palette.bg_elevated)
-            .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
-            .occlude()
             .children(rows);
         panel = panel.child(
             AnchoredOverlay::for_trigger(

@@ -620,19 +620,9 @@ fn surface(
     } else {
         ThemeMode::Light
     };
-    let mut panel = div()
-        .id(id)
+    let mut panel = crate::widgets::menu_item::menu_surface(id, mode, palette)
         .snapshot(snapshot, Some(ui::snap_id!("desktop.sidebar")))
-        .occlude()
-        .on_click(|_, _, app| app.stop_propagation())
-        .flex()
-        .flex_col()
-        .p(px(4.0))
-        .rounded(px(8.0))
-        .bg(palette.bg_elevated)
-        .border_1()
-        .border_color(palette.border)
-        .shadow(crate::theme_shadow(mode, "--affine-menu-shadow"));
+        .on_click(|_, _, app| app.stop_propagation());
     panel.style().max_size.width = Some(ui::relative(1.0).into());
     panel
 }

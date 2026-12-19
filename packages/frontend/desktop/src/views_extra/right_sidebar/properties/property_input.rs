@@ -105,6 +105,42 @@ impl TextAreaLayout {
             ui::size(px(1.0), LINE_HEIGHT),
         ))
     }
+
+    fn range_bounds(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
+        let (start_utf16, end_utf16) = if range.start <= range.end {
+            (range.start, range.end)
+        } else {
+            (range.end, range.start)
+        };
+        if start_utf16 == end_utf16 {
+            return self.caret_bounds(start_utf16);
+        }
+        let start_byte = utf16_to_byte(&self.text, start_utf16);
+        let end_byte = utf16_to_byte(&self.text, end_utf16);
+        if start_byte == end_byte {
+            return self.caret_bounds(start_utf16);
+        }
+        let start = self.layout.position_for_index(start_byte)?;
+        let end = self.layout.position_for_index(end_byte)?;
+        let line_height = self.layout.line_height();
+        if (end.y - start.y).abs() <= px(0.5) {
+            let left = start.x.min(end.x);
+            let width = (end.x - start.x).abs().max(px(1.0));
+            return Some(Bounds::new(
+                ui::point(left, start.y.min(end.y)),
+                ui::size(width, line_height),
+            ));
+        }
+        let layout_bounds = self.layout.bounds();
+        let line_left = layout_bounds.left();
+        let line_right = layout_bounds.right();
+        let left = line_left.min(start.x).min(end.x);
+        let right = line_right.max(start.x).max(end.x);
+        Some(Bounds::new(
+            ui::point(left, start.y),
+            ui::size((right - left).max(px(1.0)), end.y - start.y + line_height),
+        ))
+    }
 }
 
 impl PropertyInput {
@@ -581,7 +617,7 @@ impl SingleLineImeHost for PropertyInput {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         if let Some(area) = &self.area {
-            return area.caret_bounds(range.start);
+            return area.range_bounds(range);
         }
         Some(self.line(bounds, window).range_bounds(range))
     }
@@ -611,11 +647,14 @@ mod tests {
 
     use super::PropertyInput;
 
-    struct Host(Entity<PropertyInput>);
+    struct Host {
+        input: Entity<PropertyInput>,
+        width: ui::Pixels,
+    }
 
     impl ui::Render for Host {
         fn render(&mut self, _: &mut ui::Window, _: &mut ui::Context<Self>) -> impl IntoElement {
-            div().w(px(320.0)).child(self.0.clone())
+            div().w(self.width).child(self.input.clone())
         }
     }
 
@@ -642,7 +681,10 @@ mod tests {
                                 )
                             });
                             field = Some(input.clone());
-                            cx.new(|_| Host(input))
+                            cx.new(|_| Host {
+                                input,
+                                width: px(320.0),
+                            })
                         })
                         .expect("probe window");
                     (handle, field.expect("field"))
@@ -671,6 +713,172 @@ mod tests {
                 let text = app.update(|cx| field.read(cx).text());
                 let want = if enabled { "ab" } else { "" };
                 assert_eq!(text, want, "multiline={multiline} enabled={enabled}");
+            }
+        }
+    }
+
+    #[test]
+    fn multiline_ime_bounds_for_range_covers_single_line_preedit_and_wrapped_spans() {
+        #[derive(Clone, Copy)]
+        enum Case {
+            SingleLine,
+            EmojiPair,
+            Preedit,
+            TrailingNewline,
+            SoftWrapEndBeforeStart,
+            SoftWrapEqualX,
+        }
+
+        for case in [
+            Case::SingleLine,
+            Case::EmojiPair,
+            Case::Preedit,
+            Case::TrailingNewline,
+            Case::SoftWrapEndBeforeStart,
+            Case::SoftWrapEqualX,
+        ] {
+            let (initial, width) = match case {
+                Case::SingleLine => ("hello world", px(320.0)),
+                Case::EmojiPair => ("a😀b", px(320.0)),
+                Case::Preedit => ("ab", px(320.0)),
+                Case::TrailingNewline => ("abc\n", px(320.0)),
+                Case::SoftWrapEndBeforeStart | Case::SoftWrapEqualX => {
+                    ("mmmm mmmm mmmm mmmm", px(100.0))
+                }
+            };
+            let platform = HeadlessPlatform::new(480, 240, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let (handle, field) = app.update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                let mut field = None;
+                let handle = cx
+                    .open_window(ui::WindowOptions::default(), |_, cx| {
+                        let input = cx.new(|cx| {
+                            PropertyInput::new(
+                                initial.into(),
+                                "Empty",
+                                ui::snap_id!("probe.multiline"),
+                                crate::palette_for(ThemeMode::Light),
+                                None,
+                                true,
+                                cx,
+                            )
+                        });
+                        field = Some(input.clone());
+                        cx.new(|_| Host { input, width })
+                    })
+                    .expect("probe window");
+                (handle, field.expect("field"))
+            });
+            let mut window = platform.windows().pop().expect("headless window");
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        let focus = field.read(cx).focus.handle.clone();
+                        window.focus(&focus, cx);
+                    })
+                    .expect("focus");
+            });
+            window.request_frame();
+            platform.run_until_parked();
+
+            let mut handler = window.take_input_handler().expect("input handler");
+            if matches!(case, Case::Preedit) {
+                handler.replace_and_mark_text_in_range(None, "中文", Some(2..2));
+                window.set_input_handler(handler);
+                window.request_frame();
+                platform.run_until_parked();
+                handler = window.take_input_handler().expect("input handler");
+            }
+
+            let (start_pos, end_pos, layout_bounds, range) = app.update(|cx| {
+                let field = field.read(cx);
+                let area = field.area.as_ref().expect("multiline area");
+                let range = match case {
+                    Case::SingleLine => 0..5,
+                    Case::EmojiPair => 1..3,
+                    Case::Preedit => 2..4,
+                    Case::TrailingNewline => 0..4,
+                    Case::SoftWrapEndBeforeStart => {
+                        let row0_y = area.caret(0).expect("row0").y;
+                        let total = super::utf16_len(&area.text);
+                        let wrap = (1..total)
+                            .find(|&i| area.caret(i).expect("caret").y > row0_y + px(0.5))
+                            .expect("soft wrap");
+                        let start = wrap - 1;
+                        let end = (wrap + 1).min(total);
+                        start..end
+                    }
+                    Case::SoftWrapEqualX => {
+                        let row0_y = area.caret(0).expect("row0").y;
+                        let total = super::utf16_len(&area.text);
+                        let wrap = (1..total)
+                            .find(|&i| area.caret(i).expect("caret").y > row0_y + px(0.5))
+                            .expect("soft wrap");
+                        let start = 1;
+                        let end = (wrap + 1).min(total);
+                        start..end
+                    }
+                };
+                (
+                    area.caret(range.start).expect("start caret"),
+                    area.caret(range.end).expect("end caret"),
+                    area.layout.bounds(),
+                    range,
+                )
+            });
+
+            let rect = handler
+                .bounds_for_range(range.clone())
+                .expect("bounds for range");
+            window.set_input_handler(handler);
+
+            match case {
+                Case::SingleLine | Case::EmojiPair | Case::Preedit => {
+                    assert!(
+                        rect.size.width > px(1.0),
+                        "single-line range {range:?} should span text width"
+                    );
+                    assert_eq!(rect.size.height, super::LINE_HEIGHT);
+                    assert!((rect.left() - start_pos.x).abs() <= px(0.5));
+                    assert!((rect.right() - end_pos.x).abs() <= px(0.5));
+                }
+                Case::TrailingNewline => {
+                    assert!(end_pos.y > start_pos.y + px(0.5));
+                    assert!(rect.size.height >= super::LINE_HEIGHT * 2.0 - px(0.5));
+                    assert!(rect.size.width > px(1.0));
+                    assert!(rect.left() <= layout_bounds.left() + px(0.5));
+                    assert!(rect.right() >= layout_bounds.right() - px(0.5));
+                }
+                Case::SoftWrapEndBeforeStart => {
+                    assert!(end_pos.y > start_pos.y + px(0.5));
+                    assert!(
+                        end_pos.x < start_pos.x,
+                        "test precondition: end_pos.x ({:?}) < start_pos.x ({:?})",
+                        end_pos.x,
+                        start_pos.x
+                    );
+                    assert!(rect.size.height >= super::LINE_HEIGHT * 2.0 - px(0.5));
+                    assert!(rect.left() <= layout_bounds.left() + px(0.5));
+                    assert!(rect.right() >= layout_bounds.right() - px(0.5));
+                    assert!(
+                        rect.size.width > (start_pos.x - end_pos.x).abs(),
+                        "wrapped envelope must not collapse to endpoints"
+                    );
+                }
+                Case::SoftWrapEqualX => {
+                    assert!(end_pos.y > start_pos.y + px(0.5));
+                    assert!(
+                        (end_pos.x - start_pos.x).abs() <= px(0.5),
+                        "test precondition: end_pos.x ({:?}) == start_pos.x ({:?})",
+                        end_pos.x,
+                        start_pos.x
+                    );
+                    assert!(rect.size.height >= super::LINE_HEIGHT * 2.0 - px(0.5));
+                    assert!(rect.left() <= layout_bounds.left() + px(0.5));
+                    assert!(rect.right() >= layout_bounds.right() - px(0.5));
+                    assert!(rect.size.width > px(1.0));
+                }
             }
         }
     }

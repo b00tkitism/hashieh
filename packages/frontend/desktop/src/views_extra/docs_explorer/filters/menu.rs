@@ -457,25 +457,15 @@ pub(crate) fn render(
         None => state.highlight,
     };
     let close = fcx.clone();
-    let mut panel = div()
-        .id("filters.menu")
+    let mut panel = crate::widgets::menu_item::menu_surface("filters.menu", fcx.theme, palette)
         .snapshot(ui::snap_id!("{root}.menu"), Some(ui::snap_id!("{root}")))
-        .occlude()
-        .flex()
-        .flex_col()
         .w(px(if people {
             400.0_f32.min((f32::from(viewport.width) - 16.0).max(0.0))
         } else {
             230.0
         }))
         .overflow_hidden()
-        .p(px(4.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
         .text_color(palette.text_primary)
-        .shadow(crate::theme_shadow(fcx.theme, "--affine-menu-shadow"))
         .on_click(|_, _, app| app.stop_propagation());
     if let Some(title) = title {
         panel = panel

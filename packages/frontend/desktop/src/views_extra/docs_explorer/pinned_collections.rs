@@ -414,35 +414,27 @@ pub(super) fn render_add_pinned_menu(
     let state = controls.state.clone();
     let state_escape = state.clone();
     let return_focus = controls.pinned_add_focus.clone();
-    let mut menu = div()
-        .id("desktop.explorer.menu")
-        .snapshot(
-            ui::snap_id!("desktop.explorer.menu"),
-            Some(ui::snap_id!("desktop.workbench")),
-        )
-        .track_focus(&controls.pinned_menu_focus)
-        .on_key_down(move |event, window, app| {
-            if event.keystroke.key == "escape" {
-                state_escape.update(app, |state, cx| {
-                    state.popup = None;
-                    cx.notify();
-                });
-                window.focus(&return_focus, app);
-                window.prevent_default();
-                app.stop_propagation();
-            }
-        })
-        .occlude()
-        .flex()
-        .flex_col()
-        .w(px(224.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
-        .text_color(palette.text_primary)
-        .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
-        .child(scroll);
+    let mut menu =
+        crate::widgets::menu_item::menu_surface_base("desktop.explorer.menu", theme, palette)
+            .snapshot(
+                ui::snap_id!("desktop.explorer.menu"),
+                Some(ui::snap_id!("desktop.workbench")),
+            )
+            .track_focus(&controls.pinned_menu_focus)
+            .on_key_down(move |event, window, app| {
+                if event.keystroke.key == "escape" {
+                    state_escape.update(app, |state, cx| {
+                        state.popup = None;
+                        cx.notify();
+                    });
+                    window.focus(&return_focus, app);
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
+            .w(px(224.0))
+            .text_color(palette.text_primary)
+            .child(scroll);
     menu.interactivity().on_mouse_down_out(move |_, _, app| {
         state.update(app, |state, cx| {
             state.popup = None;
