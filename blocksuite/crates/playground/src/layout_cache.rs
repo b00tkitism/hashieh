@@ -47,17 +47,17 @@ use crate::{
 #[derive(Clone, PartialEq)]
 pub(crate) struct LayoutKey {
     pub(crate) doc_rev: u64,
-    draft_hash: u64,
+    pub(crate) draft_hash: u64,
     pub(crate) db_revision: u64,
-    table_focus_hash: u64,
-    images_rev: u64,
-    slots: crate::page_slots::PageSlotHeights,
-    environment: LayoutEnvironment,
+    pub(crate) table_focus_hash: u64,
+    pub(crate) images_rev: u64,
+    pub(crate) slots: crate::page_slots::PageSlotHeights,
+    pub(crate) environment: LayoutEnvironment,
 }
 
 /// The inputs that every block reads. A pass reuses unchanged blocks only while these are equal.
 #[derive(Clone, PartialEq)]
-struct LayoutEnvironment {
+pub(crate) struct LayoutEnvironment {
     width_bits: u32,
     theme: PlaygroundTheme,
     typography: crate::block_flow::EditorTypography,
@@ -65,7 +65,7 @@ struct LayoutEnvironment {
     preview_rev: u64,
     is_rtl: bool,
     form_factor: FormFactor,
-    phone_calendar_can_add: bool,
+    pub(crate) phone_calendar_can_add: bool,
     default_code_line_numbers: Option<bool>,
     utc_offset_minutes: i32,
     local_day: i64,
@@ -99,6 +99,7 @@ impl PlaygroundView {
         self.table_axis_ids.clear();
         self.drop_snapshot_holders_before_refresh();
         self.dirty_text = None;
+        self.pending_flow_splice = None;
         let pages = self.state.workspace.list_pages_shared().ok();
         if let Some(ref pages) = pages {
             if !self
@@ -614,6 +615,7 @@ impl PlaygroundView {
         if let Some((cached, layout)) = &self.layout
             && *cached == key
         {
+            self.pending_flow_splice = None;
             let _ = self.images.take_dirty_sources();
             return Some(layout.clone());
         }
@@ -741,35 +743,35 @@ impl PlaygroundView {
             self.flow.focused_table_block = focused_table.map(str::to_string);
             db_dirty.extend(self.flow.focused_table_block.clone());
         }
+        let extra_dirty = images_untracked || !db_dirty.is_empty() || !img_dirty.is_empty();
         if let Some(set) = &mut dirty {
             set.append(&mut db_dirty);
             let mut img_dirty = img_dirty;
             set.append(&mut img_dirty);
         }
         self.active_note_flow.invalidate();
-        // One changed block that keeps its placement replaces its body in the previous layout.
-        // A layout that another holder shares (page find, a drop gap index) is not changed:
-        // the full pass runs.
+        let splice_hint = self.pending_flow_splice.take();
         let previous = self.layout.take().filter(|(old, _)| old.slots == key.slots);
-        if let (Some(set), Some((_, previous))) = (&dirty, previous)
-            && let Ok(mut layout) = Rc::try_unwrap(previous)
-        {
-            match self.flow.relayout_in_place(
-                &mut layout,
-                &flow_input,
-                window,
-                set,
-                key.environment.phone_calendar_can_add,
-                text_preedit.as_ref(),
-            ) {
-                Ok(()) => {
-                    let layout = Rc::new(layout);
-                    self.dirty_text = Some(BTreeSet::new());
-                    self.layout = Some((key, layout.clone()));
-                    return Some(layout);
-                }
-                Err(laid_out) => refused += laid_out,
-            }
+        if let Some(layout) = crate::layout_splice::try_reuse_or_splice_layout(
+            &mut self.flow,
+            self.doc_epoch,
+            dirty.as_ref(),
+            splice_hint,
+            previous,
+            &key,
+            &flow_input,
+            window,
+            text_preedit.as_ref(),
+            !matches!(
+                self.shown_preedit,
+                crate::editor_session::ShownPreedit::None
+            ),
+            extra_dirty,
+            &mut refused,
+        ) {
+            self.dirty_text = Some(BTreeSet::new());
+            self.layout = Some((key, layout.clone()));
+            return Some(layout);
         }
         let mut layout = self.flow.layout_with_title_slot(
             &flow_input,

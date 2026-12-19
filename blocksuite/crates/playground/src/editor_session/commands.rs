@@ -334,6 +334,11 @@ impl PlaygroundView {
         }
         let before = sel.snapshot(self.page_mut()?)?;
         let mut focus = sel.focus.clone();
+        let old_epoch = self.doc_epoch;
+        let old_doc_rev = self.doc_rev;
+        let had_dirty_text = self.dirty_text.as_ref().is_some_and(|s| !s.is_empty());
+        let mut candidate_splice: Option<(String, usize, crate::layout_splice::FlowSpliceOp)> =
+            None;
         let nested_empty_list_enter = key == "enter"
             && text.is_empty()
             && matches!(node.content, BlockContent::List { .. })
@@ -425,7 +430,23 @@ impl PlaygroundView {
                     Ok(())
                 })?
             } else {
-                split(page)?
+                let commit = split(page)?;
+                if commit.is_some()
+                    && !locally_collapsed
+                    && crate::layout_splice::is_unfolded_leaf_node(node, &self.flow.local_collapsed)
+                    && let Some((parent_id, slot)) =
+                        crate::layout_splice::top_level_note_slot(&snapshot, &id)
+                {
+                    candidate_splice = Some((
+                        parent_id,
+                        slot,
+                        crate::layout_splice::FlowSpliceOp::Split {
+                            edited_id: id.clone(),
+                            new_id,
+                        },
+                    ));
+                }
+                commit
             }
         } else {
             let Some(layout) = self.flow_layout() else {
@@ -508,12 +529,38 @@ impl PlaygroundView {
                         return Ok(());
                     }
                 }
-                let Some((parent, _)) = parent_of(&snapshot, source) else {
+                let Some((parent, source_slot)) = parent_of(&snapshot, source) else {
                     return Ok(());
                 };
+                let merge_splice =
+                    (matches!(parent.content, BlockContent::Note { hidden: false, .. })
+                        && !parent.is_edgeless_only()
+                        && source_slot > 0
+                        && parent.children[source_slot - 1].id == *target
+                        && crate::layout_splice::is_unfolded_leaf_node(
+                            &parent.children[source_slot],
+                            &self.flow.local_collapsed,
+                        )
+                        && crate::layout_splice::is_unfolded_leaf_node(
+                            &parent.children[source_slot - 1],
+                            &self.flow.local_collapsed,
+                        ))
+                    .then(|| {
+                        (
+                            parent.id.clone(),
+                            source_slot - 1,
+                            crate::layout_splice::FlowSpliceOp::Merge {
+                                target_id: target.clone(),
+                                removed_id: source.clone(),
+                            },
+                        )
+                    });
                 let (join, commit) = self
                     .page_mut()?
                     .merge_with_previous_text_block(target, source, &parent.id, now)?;
+                if commit.is_some() {
+                    candidate_splice = merge_splice;
+                }
                 focus = DocPoint::new(target, join);
                 commit
             }
@@ -526,6 +573,7 @@ impl PlaygroundView {
         self.editor.selection = Some(DocumentSelection::caret(focus));
         self.editor.last_typing = None;
         self.did_edit(commit, None, w, cx);
+        self.arm_flow_splice_hint(old_epoch, old_doc_rev, had_dirty_text, candidate_splice);
         Ok(())
     }
 

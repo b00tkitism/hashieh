@@ -283,6 +283,49 @@ impl crate::PlaygroundOptions {
 }
 
 impl crate::PageDirectorySyncCache {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.sync_gen = 0;
+        self.last_mode = None;
+        self.dirty = false;
+    }
+
+    pub(crate) fn finish_sync(&mut self, next_gen: u64, mode: crate::PlaygroundMode) {
+        self.last_mode = Some(mode);
+        self.dirty = false;
+        self.entries.retain(|_, e| e.sync_gen == next_gen);
+    }
+
+    pub(crate) fn upsert(
+        &mut self,
+        id: &str,
+        page_rev: Option<u64>,
+        title: &str,
+        updated_at_ms: i64,
+        has_snapshot: bool,
+        sync_gen: u64,
+    ) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.page_rev = page_rev;
+            entry.title.clear();
+            entry.title.push_str(title);
+            entry.updated_at_ms = updated_at_ms;
+            entry.has_snapshot = has_snapshot;
+            entry.sync_gen = sync_gen;
+        } else {
+            self.entries.insert(
+                id.to_owned(),
+                crate::CachedPageSync {
+                    page_rev,
+                    title: title.to_owned(),
+                    updated_at_ms,
+                    has_snapshot,
+                    sync_gen,
+                },
+            );
+        }
+    }
+
     pub(crate) fn titles_unchanged(
         &mut self,
         pages: &[blocksuite_playground_doc::session::PageMeta],

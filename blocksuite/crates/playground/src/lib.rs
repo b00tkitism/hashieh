@@ -42,6 +42,7 @@ mod embed_preview_tests;
 mod embedded;
 mod image_cache;
 mod layout_cache;
+mod layout_splice;
 mod media_picker;
 mod options;
 pub mod overlays;
@@ -248,6 +249,7 @@ pub struct PlaygroundView {
     pub(crate) blob_fetches: BTreeMap<String, BlobFetchState>,
     pub(crate) blob_uploads: BTreeMap<String, view_room::BlobUploadState>,
     pub(crate) dirty_text: Option<BTreeSet<String>>,
+    pub(crate) pending_flow_splice: Option<layout_splice::FlowSpliceHint>,
     /// What the last Page layout pass showed of the composition.
     pub(crate) shown_preedit: editor_session::ShownPreedit,
     pub(crate) doc_rev: u64,
@@ -438,6 +440,7 @@ impl PlaygroundView {
             blob_fetches: BTreeMap::new(),
             blob_uploads: BTreeMap::new(),
             dirty_text: None,
+            pending_flow_splice: None,
             shown_preedit: Default::default(),
             doc_rev: 0,
             page_find: None,
@@ -760,51 +763,6 @@ pub(crate) struct CachedPageSync {
     pub(crate) updated_at_ms: i64,
     pub(crate) has_snapshot: bool,
     pub(crate) sync_gen: u64,
-}
-
-impl PageDirectorySyncCache {
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-        self.sync_gen = 0;
-        self.last_mode = None;
-        self.dirty = false;
-    }
-
-    pub(crate) fn finish_sync(&mut self, next_gen: u64, mode: PlaygroundMode) {
-        self.last_mode = Some(mode);
-        self.dirty = false;
-        self.entries.retain(|_, e| e.sync_gen == next_gen);
-    }
-
-    pub(crate) fn upsert(
-        &mut self,
-        id: &str,
-        page_rev: Option<u64>,
-        title: &str,
-        updated_at_ms: i64,
-        has_snapshot: bool,
-        sync_gen: u64,
-    ) {
-        if let Some(entry) = self.entries.get_mut(id) {
-            entry.page_rev = page_rev;
-            entry.title.clear();
-            entry.title.push_str(title);
-            entry.updated_at_ms = updated_at_ms;
-            entry.has_snapshot = has_snapshot;
-            entry.sync_gen = sync_gen;
-        } else {
-            self.entries.insert(
-                id.to_owned(),
-                CachedPageSync {
-                    page_rev,
-                    title: title.to_owned(),
-                    updated_at_ms,
-                    has_snapshot,
-                    sync_gen,
-                },
-            );
-        }
-    }
 }
 
 #[cfg(test)]

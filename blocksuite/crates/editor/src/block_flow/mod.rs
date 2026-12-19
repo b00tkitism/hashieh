@@ -74,6 +74,25 @@ pub use inline::{
     probe_image_header_status,
 };
 pub use layout::BlockFlow;
+
+/// One top-level page note structural edit eligible for incremental layout splicing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowStructuralSplice<'a> {
+    /// `edited_id` at `slot` was split, inserting `new_id` at `slot + 1` under `parent_id`.
+    Split {
+        parent_id: &'a str,
+        slot: usize,
+        edited_id: &'a str,
+        new_id: &'a str,
+    },
+    /// `removed_id` was merged into `target_id` at `slot` under `parent_id`.
+    Merge {
+        parent_id: &'a str,
+        slot: usize,
+        target_id: &'a str,
+        removed_id: &'a str,
+    },
+}
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_pdf_provider::{
     clear_native_pdf_scope, clear_staged_native_pdf_previews_for_source, flush_native_pdf_previews,

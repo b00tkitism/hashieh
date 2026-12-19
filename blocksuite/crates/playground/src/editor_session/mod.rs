@@ -572,10 +572,12 @@ impl PlaygroundView {
         };
         let Some(new_node) = next.block(id) else {
             self.snapshot = Some(next);
+            self.pending_flow_splice = None;
             return false;
         };
         let new_has_math = node_has_math(new_node);
         self.snapshot = Some(next);
+        self.pending_flow_splice = None;
         if let Some(changed) = &mut self.dirty_text {
             changed.insert(if key == "prop:title" {
                 "\0title".to_owned()
