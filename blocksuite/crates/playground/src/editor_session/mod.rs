@@ -9,6 +9,7 @@ mod composition;
 mod composition_reveal;
 mod edit_ops;
 mod escape;
+mod history_fast;
 mod input_geometry;
 mod input_handler;
 mod markdown;
@@ -444,11 +445,13 @@ impl PlaygroundView {
 
     pub(crate) fn did_history_edit(
         &mut self,
-        commit: Option<Commit>,
+        mut commit: Option<Commit>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.did_edit_inner(commit, None, Some(w), true, cx);
+        let update = commit.as_mut().map(|c| std::mem::take(&mut c.update));
+        let dirty = self.single_body_text_history_block(commit.as_ref());
+        self.did_edit_inner(update, dirty, Some(w), true, cx);
     }
 
     pub(crate) fn did_edit_in(
@@ -458,19 +461,19 @@ impl PlaygroundView {
         w: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        self.did_edit_inner(commit, dirty, w, false, cx);
+        self.did_edit_inner(commit.map(|c| c.update), dirty, w, false, cx);
     }
 
     fn did_edit_inner(
         &mut self,
-        commit: Option<Commit>,
+        update: Option<Vec<u8>>,
         dirty: Option<&str>,
         w: Option<&mut Window>,
         label_history: bool,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(commit), Some(id)) = (commit, self.page_id.clone()) {
-            self.send_page_update(&id, commit.update);
+        if let (Some(update), Some(id)) = (update, self.page_id.clone()) {
+            self.send_page_update(&id, update);
         }
         let previous_title = self
             .snapshot
@@ -481,7 +484,12 @@ impl PlaygroundView {
                     .then(|| text_content(r).map(str::to_owned))
                     .flatten()
             });
-        if !dirty.is_some_and(|id| self.refresh_text_block(id)) {
+        if dirty.is_some_and(|id| self.refresh_text_block(id)) {
+            if label_history {
+                self.clear_database_hover_fields();
+                self.sync_active_page_directory_preview();
+            }
+        } else {
             let label_history_window = label_history.then(|| w.as_deref()).flatten();
             self.refresh_document_with_label_history(label_history_window);
             self.prune_local_collapsed();
@@ -956,6 +964,849 @@ mod tests {
                 assert!(!std::sync::Arc::ptr_eq(&held, &updated));
                 assert_eq!(text_content(held.block("p1").unwrap()), Some("hello!?"));
                 assert_eq!(text_content(updated.block("p1").unwrap()), Some("hello!?X"));
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn history_text_fast_path_reuses_snapshot_and_layout_and_updates_directory_snippet() {
+        use blocksuite_editor::WorkspaceDocDirectory as _;
+        use std::rc::Rc;
+
+        let mut state = DocState::new("undo-fast-path", 79).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Undo Fast Path", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Undo Fast Path".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        for i in 0..500 {
+            page.add_block(
+                &format!("p{i}"),
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!("paragraph {i} body"),
+                },
+                Some("note"),
+                None,
+                (i + 3) as u64,
+            )
+            .unwrap();
+        }
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                view.set_document(state, cx);
+                let width = view.current_page_geometry(f32::from(w.viewport_size().width));
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+                let doc_id = crate::directory::EditorDocId::new(HOME_PAGE_ID);
+
+                // 1. Plain text edits on p0, p250, p499: undo & redo reuse Arc and lay out 1 block.
+                for target_id in ["p0", "p250", "p499"] {
+                    let orig =
+                        text_content(view.snapshot.as_ref().unwrap().block(target_id).unwrap())
+                            .unwrap()
+                            .to_owned();
+                    view.page_mut().unwrap().stop_capturing().unwrap();
+                    view.editor.selection = Some(DocumentSelection::caret(DocPoint::new(
+                        target_id,
+                        orig.encode_utf16().count() as u64,
+                    )));
+                    view.replace_text_in_range(None, "!", w, cx);
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    let ptr_before_undo = std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap());
+                    let rev_before = view
+                        .default_doc_directory
+                        .doc_preview(&doc_id)
+                        .unwrap()
+                        .revision;
+                    view.history(false, w, cx).unwrap();
+                    assert!(
+                        view.dirty_text
+                            .as_ref()
+                            .is_some_and(|s| s.contains(target_id)),
+                        "undo on {target_id} must mark dirty_text for in-place relayout"
+                    );
+                    assert_eq!(
+                        std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap()),
+                        ptr_before_undo,
+                        "undo on {target_id} must reuse PageSnapshot Arc in place"
+                    );
+                    let layout = view.ensure_layout(width.column_width, w).unwrap();
+                    assert_eq!(
+                        layout.stats.laid_out, 1,
+                        "undo on {target_id} must lay out only 1 block"
+                    );
+                    drop(layout);
+                    assert_eq!(
+                        text_content(view.snapshot.as_ref().unwrap().block(target_id).unwrap()),
+                        Some(orig.as_str())
+                    );
+                    let preview_after_undo =
+                        view.default_doc_directory.doc_preview(&doc_id).unwrap();
+                    assert_eq!(preview_after_undo.revision, rev_before.wrapping_add(1));
+                    if target_id == "p0" {
+                        assert!(preview_after_undo.snippet.starts_with("paragraph 0 body "));
+                    }
+
+                    let ptr_before_redo = std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap());
+                    view.history(true, w, cx).unwrap();
+                    assert!(
+                        view.dirty_text
+                            .as_ref()
+                            .is_some_and(|s| s.contains(target_id)),
+                        "redo on {target_id} must mark dirty_text for in-place relayout"
+                    );
+                    assert_eq!(
+                        std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap()),
+                        ptr_before_redo,
+                        "redo on {target_id} must reuse PageSnapshot Arc in place"
+                    );
+                    let layout = view.ensure_layout(width.column_width, w).unwrap();
+                    assert_eq!(
+                        layout.stats.laid_out, 1,
+                        "redo on {target_id} must lay out only 1 block"
+                    );
+                    drop(layout);
+                    let edited = format!("{orig}!");
+                    assert_eq!(
+                        text_content(view.snapshot.as_ref().unwrap().block(target_id).unwrap()),
+                        Some(edited.as_str())
+                    );
+                    if target_id == "p0" {
+                        let preview_after_redo =
+                            view.default_doc_directory.doc_preview(&doc_id).unwrap();
+                        assert!(preview_after_redo.snippet.starts_with("paragraph 0 body! "));
+                    }
+                }
+
+                // 2. Marks and inline equation edits keep the single-block history fast path.
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                let bold_attrs: y_octo::TextAttributes = [("bold".to_string(), y_octo::Any::True)]
+                    .into_iter()
+                    .collect();
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .format_text("p1", "prop:text", 0, 9, bold_attrs, 2000)
+                    .unwrap();
+                view.did_edit(commit, Some("p1"), w, cx);
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+                let ptr = std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap());
+                view.history(false, w, cx).unwrap();
+                assert_eq!(std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap()), ptr);
+                assert_eq!(
+                    view.ensure_layout(width.column_width, w)
+                        .unwrap()
+                        .stats
+                        .laid_out,
+                    1
+                );
+
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                let latex_attrs: y_octo::TextAttributes =
+                    [("latex".to_string(), y_octo::Any::String("x^2".into()))]
+                        .into_iter()
+                        .collect();
+                let eq_commit = view
+                    .page_mut()
+                    .unwrap()
+                    .apply_text_delta(
+                        "p2",
+                        "prop:text",
+                        &[y_octo::TextDeltaOp::Insert {
+                            insert: y_octo::TextInsert::Text(" ".into()),
+                            format: Some(latex_attrs),
+                        }],
+                        2100,
+                    )
+                    .unwrap();
+                view.did_edit(eq_commit, Some("p2"), w, cx);
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+                let ptr = std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap());
+                view.history(false, w, cx).unwrap();
+                assert_eq!(std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap()), ptr);
+                assert_eq!(
+                    view.ensure_layout(width.column_width, w)
+                        .unwrap()
+                        .stats
+                        .laid_out,
+                    1
+                );
+
+                // 3. Two consecutive unrendered text undos on distinct paragraphs lay out 2 blocks.
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p10", 0)));
+                view.replace_text_in_range(None, "A", w, cx);
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p11", 0)));
+                view.replace_text_in_range(None, "B", w, cx);
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                view.history(false, w, cx).unwrap();
+                view.history(false, w, cx).unwrap();
+                let layout = view.ensure_layout(width.column_width, w).unwrap();
+                assert_eq!(layout.stats.laid_out, 2);
+
+                // 4. External Rc<FlowLayout> holder causes clean fallback without panics or stale text.
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p12", 0)));
+                view.replace_text_in_range(None, "Z", w, cx);
+                let held_layout = view.ensure_layout(width.column_width, w).unwrap();
+                assert!(Rc::strong_count(&held_layout) >= 2);
+                view.history(false, w, cx).unwrap();
+                let next_layout = view.ensure_layout(width.column_width, w).unwrap();
+                assert!(!Rc::ptr_eq(&held_layout, &next_layout));
+                assert_eq!(
+                    text_content(view.snapshot.as_ref().unwrap().block("p12").unwrap()),
+                    Some("paragraph 12 body")
+                );
+
+                // 5. Snapshot and directory snippet match a full refresh_document().
+                let fast_snap = view.snapshot.clone().unwrap();
+                let fast_snippet = view
+                    .default_doc_directory
+                    .doc_preview(&doc_id)
+                    .unwrap()
+                    .snippet;
+                view.refresh_document();
+                assert_eq!(*fast_snap, **view.snapshot.as_ref().unwrap());
+                assert_eq!(
+                    fast_snippet,
+                    view.default_doc_directory
+                        .doc_preview(&doc_id)
+                        .unwrap()
+                        .snippet
+                );
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn history_fast_path_excludes_database_row_title_page_title_edgeless_map_replace_and_splits() {
+        use blocksuite_playground_doc::schema::DatabaseSpec;
+
+        let mut state = DocState::new("undo-exclusions", 80).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Orig Title", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Orig Title".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "alpha beta".into(),
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .unwrap();
+        page.add_block(
+            "db1",
+            BlockSpec::Database(DatabaseSpec::default()),
+            Some("note"),
+            None,
+            4,
+        )
+        .unwrap();
+        let _ = page
+            .add_database_row_with_cells("db1", "row1", "Row One", Vec::new(), 5)
+            .unwrap();
+        page.add_block("surf", BlockSpec::Surface, Some("root"), None, 6)
+            .unwrap();
+        page.add_block(
+            "frame1",
+            BlockSpec::Frame {
+                title: "Frame A".into(),
+                xywh: Some("[0,0,400,300]".into()),
+                presentation_index: Some("a0".into()),
+            },
+            Some("surf"),
+            None,
+            7,
+        )
+        .unwrap();
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+        let hw = platform.windows().into_iter().next().unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                view.set_document(state, cx);
+                let width = view.current_page_geometry(f32::from(w.viewport_size().width));
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                // 1. Database row title Paragraph.prop:text undo must fall back and refresh db1 row title and layout.
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .insert_text("row1", "prop:text", 7, " Edited", 100)
+                    .unwrap();
+                view.did_edit(commit, None, w, cx);
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+                view.history(false, w, cx).unwrap();
+                assert!(view.dirty_text.is_none());
+                let db_layout = view.ensure_layout(width.column_width, w).unwrap();
+                assert!(db_layout.block("db1").is_some());
+                assert!(db_layout.stats.laid_out >= 1);
+                drop(db_layout);
+                let db_row_title = match &view.snapshot.as_ref().unwrap().block("db1").unwrap().content
+                {
+                    BlockContent::Database(db) => db.rows[0].title.plain.clone(),
+                    _ => panic!("expected database"),
+                };
+                assert_eq!(db_row_title, "Row One");
+
+                // 2. Page title undo (accepted and rejected rollback) stays on the full path.
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("root", 10)));
+                view.replace_text_in_range(None, "!", w, cx);
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+                view.history(false, w, cx).unwrap();
+                assert_eq!(
+                    text_content(view.snapshot.as_ref().unwrap().block("root").unwrap()),
+                    Some("Orig Title")
+                );
+
+                // Rejected title undo rolls back to the edited title.
+                struct RejectOrigTitle(crate::directory::InMemoryDocDirectory);
+                impl crate::directory::WorkspaceDocDirectory for RejectOrigTitle {
+                    fn query_linked_docs(
+                        &self,
+                        req: &crate::directory::DocQueryRequest,
+                    ) -> Result<
+                        crate::directory::DocQueryPage,
+                        crate::directory::DirectoryError,
+                    > {
+                        self.0.query_linked_docs(req)
+                    }
+
+                    fn rename_doc_title(
+                        &mut self,
+                        id: &crate::directory::EditorDocId,
+                        title: &str,
+                    ) -> Result<
+                        crate::directory::EditorDocSummary,
+                        crate::directory::DirectoryError,
+                    > {
+                        if title == "Orig Title" {
+                            return Err(crate::directory::DirectoryError::Other(
+                                "rejected".into(),
+                            ));
+                        }
+                        self.0.rename_doc_title(id, title)
+                    }
+
+                    fn create_linked_doc(
+                        &mut self,
+                        title: &str,
+                        mode: crate::directory::EditorDocMode,
+                        intent_id: Option<&str>,
+                    ) -> Result<
+                        crate::directory::EditorDocSummary,
+                        crate::directory::DirectoryError,
+                    > {
+                        self.0.create_linked_doc(title, mode, intent_id)
+                    }
+
+                    fn has_create_intent(&self, intent_id: &str) -> bool {
+                        self.0.has_create_intent(intent_id)
+                    }
+
+                    fn is_create_intent_linked(&self, intent_id: &str) -> bool {
+                        self.0.is_create_intent_linked(intent_id)
+                    }
+
+                    fn mark_create_intent_linked(&mut self, intent_id: &str) {
+                        self.0.mark_create_intent_linked(intent_id);
+                    }
+
+                    fn mark_doc_root_registered(&mut self, id: &crate::directory::EditorDocId) {
+                        self.0.mark_doc_root_registered(id);
+                    }
+                }
+                view.history(true, w, cx).unwrap();
+                assert_eq!(
+                    text_content(view.snapshot.as_ref().unwrap().block("root").unwrap()),
+                    Some("Orig Title!")
+                );
+                let inner_dir = crate::directory::InMemoryDocDirectory::with_docs([
+                    crate::directory::EditorDocSummary {
+                        id: crate::directory::EditorDocId::new(HOME_PAGE_ID),
+                        title: "Orig Title!".into(),
+                        mode: crate::directory::EditorDocMode::Page,
+                        updated_at_ms: 1,
+                    },
+                ]);
+                view.set_doc_directory(Box::new(RejectOrigTitle(inner_dir)));
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+                view.history(false, w, cx).unwrap();
+                assert_eq!(
+                    text_content(view.snapshot.as_ref().unwrap().block("root").unwrap()),
+                    Some("Orig Title!")
+                );
+                view.custom_doc_directory = None;
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                // 3. Map replacement of prop:text (change at [Key(id)] with keys=["prop:text"]) is rejected.
+                let map_replace_commit = y_octo::SessionCommit {
+                    revision: 1,
+                    is_local: true,
+                    can_undo: true,
+                    can_redo: false,
+                    origin_kind: y_octo::SessionOriginKind::Undo { stack_id: 0 },
+                    update: Vec::new(),
+                    selection_meta: None,
+                    changed: vec![y_octo::SessionChangedType {
+                        identity: y_octo::TypeIdentity::Root("blocks".into()),
+                        path: Some(y_octo::TypePath::root("blocks").key("p1")),
+                        keys: vec!["prop:text".into()],
+                    }],
+                    subdocs_added: Vec::new(),
+                    subdocs_removed: Vec::new(),
+                };
+                assert!(
+                    view.single_body_text_history_block(Some(&map_replace_commit))
+                        .is_none()
+                );
+
+                // 4. Multi-block edit and split paragraph undo/redo fall back cleanly.
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                let multi_commit = view
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(200, |p| {
+                        p.insert_text("p1", "prop:text", 0, "X", 200)?;
+                        p.insert_text("row1", "prop:text", 0, "Y", 200)?;
+                        Ok(())
+                    })
+                    .unwrap();
+                view.did_edit(multi_commit, None, w, cx);
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+                view.history(false, w, cx).unwrap();
+                assert_eq!(
+                    text_content(view.snapshot.as_ref().unwrap().block("p1").unwrap()),
+                    Some("alpha beta")
+                );
+                let db_row_after_multi =
+                    match &view.snapshot.as_ref().unwrap().block("db1").unwrap().content {
+                        BlockContent::Database(db) => db.rows[0].title.plain.clone(),
+                        _ => panic!("expected database"),
+                    };
+                assert_eq!(db_row_after_multi, "Row One");
+
+                view.page_mut().unwrap().stop_capturing().unwrap();
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p1", 5)));
+                view.edit_key("enter", false, w, cx).unwrap();
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+                let count_after_split = view
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .block("note")
+                    .unwrap()
+                    .children
+                    .len();
+                view.history(false, w, cx).unwrap();
+                let count_after_undo = view
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .block("note")
+                    .unwrap()
+                    .children
+                    .len();
+                assert_eq!(count_after_undo + 1, count_after_split);
+                assert_eq!(
+                    text_content(view.snapshot.as_ref().unwrap().block("p1").unwrap()),
+                    Some("alpha beta")
+                );
+
+                // 5. Edit body -> edit title A->B -> undo title -> undo body: authoritative preview matches full refresh.
+                {
+                    use blocksuite_editor::WorkspaceDocDirectory as _;
+                    let doc_id = crate::directory::EditorDocId::new(HOME_PAGE_ID);
+                    view.page_mut().unwrap().stop_capturing().unwrap();
+                    view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p1", 10)));
+                    view.replace_text_in_range(None, " gamma", w, cx);
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    view.page_mut().unwrap().stop_capturing().unwrap();
+                    view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("root", 11)));
+                    view.replace_text_in_range(None, " B", w, cx);
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    // Undo title change, then layout, then undo body change.
+                    view.history(false, w, cx).unwrap();
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+                    view.history(false, w, cx).unwrap();
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+                    // Before refresh_document(), directory get/query/preview must already hold "Orig Title!".
+                    assert_eq!(
+                        view.default_doc_directory.get(&doc_id).unwrap().title,
+                        "Orig Title!"
+                    );
+                    let queried = view
+                        .default_doc_directory
+                        .query_linked_docs(&crate::directory::DocQueryRequest::new("", 10))
+                        .unwrap();
+                    assert_eq!(
+                        queried
+                            .items
+                            .iter()
+                            .find(|item| item.doc.id == doc_id)
+                            .unwrap()
+                            .doc
+                            .title,
+                        "Orig Title!"
+                    );
+                    let fast_preview = view.default_doc_directory.doc_preview(&doc_id).unwrap();
+                    assert_eq!(fast_preview.title, "Orig Title!");
+                    view.refresh_document();
+                    let full_preview = view.default_doc_directory.doc_preview(&doc_id).unwrap();
+                    assert_eq!(fast_preview.title, full_preview.title);
+                    assert_eq!(fast_preview.snippet, full_preview.snippet);
+                    assert_eq!(fast_preview.updated_at_ms, full_preview.updated_at_ms);
+                    assert_eq!(fast_preview.revision.wrapping_add(1), full_preview.revision);
+                }
+
+                // 6. Self-referential EmbedLinkedDoc: snippet change invalidates dirty_text, and
+                // 3rd-paragraph undo after title undo refreshes directory + card layout without stale title B.
+                {
+                    use blocksuite_editor::WorkspaceDocDirectory as _;
+                    let doc_id = crate::directory::EditorDocId::new(HOME_PAGE_ID);
+                    view.page_mut().unwrap().stop_capturing().unwrap();
+                    let c_p2 = view
+                        .page_mut()
+                        .unwrap()
+                        .add_block(
+                            "p2",
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text: "second paragraph".into(),
+                            },
+                            Some("note"),
+                            None,
+                            398,
+                        )
+                        .unwrap();
+                    view.did_edit(c_p2, None, w, cx);
+                    let c_p3 = view
+                        .page_mut()
+                        .unwrap()
+                        .add_block(
+                            "p3",
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text: "third paragraph".into(),
+                            },
+                            Some("note"),
+                            None,
+                            399,
+                        )
+                        .unwrap();
+                    view.did_edit(c_p3, None, w, cx);
+                    let commit = view
+                        .page_mut()
+                        .unwrap()
+                        .add_block(
+                            "self-card",
+                            BlockSpec::EmbedLinkedDoc {
+                                page_id: HOME_PAGE_ID.into(),
+                                style: "horizontal".into(),
+                                caption: String::new(),
+                            },
+                            Some("note"),
+                            None,
+                            400,
+                        )
+                        .unwrap();
+                    view.did_edit(commit, None, w, cx);
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    // 6a. Editing p1 changes snippet -> Undo/Redo must clear dirty_text for self-card.
+                    view.page_mut().unwrap().stop_capturing().unwrap();
+                    view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p1", 10)));
+                    view.replace_text_in_range(None, "!", w, cx);
+                    view.refresh_document();
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    view.history(false, w, cx).unwrap();
+                    assert!(
+                        view.dirty_text.is_none(),
+                        "snippet change with self-referential EmbedLinkedDoc must fall back from dirty_text"
+                    );
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    view.history(true, w, cx).unwrap();
+                    assert!(view.dirty_text.is_none());
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+                    view.history(false, w, cx).unwrap();
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    // 6b. Edit 3rd paragraph (snippet unchanged) -> edit title A->B -> undo title ->
+                    // layout -> undo 3rd paragraph: directory get/query/preview and self-card layout
+                    // must already reflect authoritative A ("Orig Title!") before refresh_document().
+                    view.page_mut().unwrap().stop_capturing().unwrap();
+                    view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p3", 15)));
+                    view.replace_text_in_range(None, " delta", w, cx);
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    view.page_mut().unwrap().stop_capturing().unwrap();
+                    view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("root", 11)));
+                    view.replace_text_in_range(None, " B", w, cx);
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                    view.history(false, w, cx).unwrap();
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+                    view.history(false, w, cx).unwrap();
+                    let layout_before_refresh = view.ensure_layout(width.column_width, w).unwrap();
+                    assert_eq!(
+                        view.default_doc_directory.get(&doc_id).unwrap().title,
+                        "Orig Title!"
+                    );
+                    let queried = view
+                        .default_doc_directory
+                        .query_linked_docs(&crate::directory::DocQueryRequest::new("", 10))
+                        .unwrap();
+                    assert_eq!(
+                        queried
+                            .items
+                            .iter()
+                            .find(|item| item.doc.id == doc_id)
+                            .unwrap()
+                            .doc
+                            .title,
+                        "Orig Title!"
+                    );
+                    assert_eq!(
+                        view.default_doc_directory
+                            .doc_preview(&doc_id)
+                            .unwrap()
+                            .title,
+                        "Orig Title!"
+                    );
+                    let card_rect_before = layout_before_refresh.block("self-card").unwrap().rect();
+                    drop(layout_before_refresh);
+                    view.refresh_document();
+                    let layout_after_refresh = view.ensure_layout(width.column_width, w).unwrap();
+                    assert_eq!(
+                        card_rect_before,
+                        layout_after_refresh.block("self-card").unwrap().rect()
+                    );
+                    drop(layout_after_refresh);
+                }
+
+                // 7. Collapsed hidden child, dirty_text == None, pending_flow_splice, and active overlay fall back.
+                {
+                    let hidden_commit = y_octo::SessionCommit {
+                        revision: 2,
+                        is_local: true,
+                        can_undo: true,
+                        can_redo: false,
+                        origin_kind: y_octo::SessionOriginKind::Undo { stack_id: 0 },
+                        update: Vec::new(),
+                        selection_meta: None,
+                        changed: vec![y_octo::SessionChangedType {
+                            identity: y_octo::TypeIdentity::Root("blocks".into()),
+                            path: Some(y_octo::TypePath::root("blocks").key("p1").key("prop:text")),
+                            keys: Vec::new(),
+                        }],
+                        subdocs_added: Vec::new(),
+                        subdocs_removed: Vec::new(),
+                    };
+                    assert_eq!(
+                        view.single_body_text_history_block(Some(&hidden_commit)),
+                        Some("p1")
+                    );
+
+                    // dirty_text == None
+                    let saved_dirty = view.dirty_text.take();
+                    assert!(view.single_body_text_history_block(Some(&hidden_commit)).is_none());
+                    view.dirty_text = saved_dirty;
+
+                    // pending_flow_splice.is_some()
+                    view.pending_flow_splice = Some(crate::layout_splice::FlowSpliceHint {
+                        epoch: view.doc_epoch,
+                        old_doc_rev: view.doc_rev,
+                        new_doc_rev: view.doc_rev + 1,
+                        parent_id: "note".into(),
+                        slot: 0,
+                        op: crate::layout_splice::FlowSpliceOp::Split {
+                            edited_id: "p1".into(),
+                            new_id: "p2".into(),
+                        },
+                    });
+                    assert!(view.single_body_text_history_block(Some(&hidden_commit)).is_none());
+                    view.pending_flow_splice = None;
+
+                    // Active overlay (caption_editor)
+                    view.focus_caption("self-card".into(), None, 0, false, w, cx);
+                    assert!(view.caption_editor.is_some());
+                    assert!(view.single_body_text_history_block(Some(&hidden_commit)).is_none());
+                    let _ = view.finish_caption_editor(
+                        crate::overlays::InlineTargetEnd::CommitPreedit,
+                        Some(cx),
+                    );
+
+                    // Collapsed hidden child block is absent from hot layout.
+                    view.page_mut().unwrap().stop_capturing().unwrap();
+                    let c1 = view
+                        .page_mut()
+                        .unwrap()
+                        .add_block(
+                            "toggle1",
+                            BlockSpec::List {
+                                list_type: blocksuite_playground_doc::schema::ListType::Toggle,
+                                text: "Toggle".into(),
+                                checked: false,
+                                order: None,
+                            },
+                            Some("note"),
+                            None,
+                            500,
+                        )
+                        .unwrap();
+                    view.did_edit(c1, None, w, cx);
+                    let c_col = view
+                        .page_mut()
+                        .unwrap()
+                        .set_block_prop(
+                            "toggle1",
+                            "prop:collapsed",
+                            y_octo::SessionValue::Any(y_octo::Any::True),
+                            500,
+                        )
+                        .unwrap();
+                    view.did_edit(c_col, None, w, cx);
+                    let c2 = view
+                        .page_mut()
+                        .unwrap()
+                        .add_block(
+                            "hidden-child",
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text: "secret".into(),
+                            },
+                            Some("toggle1"),
+                            None,
+                            501,
+                        )
+                        .unwrap();
+                    view.did_edit(c2, None, w, cx);
+                    assert!(view.ensure_layout(width.column_width, w).is_some());
+                    let collapsed_commit = y_octo::SessionCommit {
+                        revision: 3,
+                        is_local: true,
+                        can_undo: true,
+                        can_redo: false,
+                        origin_kind: y_octo::SessionOriginKind::Undo { stack_id: 0 },
+                        update: Vec::new(),
+                        selection_meta: None,
+                        changed: vec![y_octo::SessionChangedType {
+                            identity: y_octo::TypeIdentity::Root("blocks".into()),
+                            path: Some(
+                                y_octo::TypePath::root("blocks")
+                                    .key("hidden-child")
+                                    .key("prop:text"),
+                            ),
+                            keys: Vec::new(),
+                        }],
+                        subdocs_added: Vec::new(),
+                        subdocs_removed: Vec::new(),
+                    };
+                    assert!(
+                        view.single_body_text_history_block(Some(&collapsed_commit))
+                            .is_none()
+                    );
+                }
+
+                // 8. Edgeless Frame prop:title undo syncs EdgelessLabelEditor.
+                view.set_mode(crate::PlaygroundMode::Edgeless, w, cx);
+            })
+            .unwrap();
+        });
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                assert!(view.edgeless_begin_inline_edit("frame1", w, cx));
+                view.replace_text_in_range(None, "Frame B", w, cx);
+                view.edgeless_commit_inline_edit(w, cx);
+                assert!(view.edgeless_begin_inline_edit("frame1", w, cx));
+                view.history(false, w, cx).unwrap();
+                assert_eq!(
+                    view.edgeless
+                        .authoring
+                        .label_editor()
+                        .unwrap()
+                        .input
+                        .text
+                        .as_str(),
+                    "Frame A"
+                );
             })
             .unwrap();
         });

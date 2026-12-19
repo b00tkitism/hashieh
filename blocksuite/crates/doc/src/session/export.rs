@@ -161,19 +161,28 @@ impl PageDocSession {
     }
 
     pub fn undo(&mut self) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
-        self.sync_raw_registration();
-        self.close_history_group()?;
-        let res = self.session.undo_stack(self.undo_stack_id)?;
-        self.refresh_all_surface_orders();
-        Ok(self.record_commit(res))
+        self.run_history_step(false)
     }
 
     pub fn redo(&mut self) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
+        self.run_history_step(true)
+    }
+
+    fn run_history_step(
+        &mut self,
+        redo: bool,
+    ) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
+        let raw_was_dirty = self.registration_order.borrow().raw_mutation;
         self.sync_raw_registration();
         self.close_history_group()?;
-        let res = self.session.redo_stack(self.undo_stack_id)?;
-        self.refresh_all_surface_orders();
-        Ok(self.record_commit(res))
+        let res = if redo {
+            self.session.redo_stack(self.undo_stack_id)?
+        } else {
+            self.session.undo_stack(self.undo_stack_id)?
+        };
+        let commit = self.record_commit(res);
+        self.refresh_surfaces_after_history(commit.as_slice(), raw_was_dirty);
+        Ok(commit)
     }
 
     pub fn can_undo(&self) -> bool {

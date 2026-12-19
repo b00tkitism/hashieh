@@ -263,6 +263,7 @@ impl PageDocSession {
                 order.pending_surface_baselines.insert(key.to_owned());
                 self.sync_group_registrations(order, key, None);
             } else {
+                order.pending_surface_baselines.remove(key);
                 order.group_ids_by_surface.remove(key);
             }
         }
@@ -573,6 +574,91 @@ impl PageDocSession {
             .borrow_mut()
             .pending_surface_baselines
             .clear();
+    }
+
+    pub(super) fn refresh_surfaces_for_commits(
+        &mut self,
+        commits: &[y_octo::SessionCommit<SelectionSnapshot>],
+        raw_was_dirty: bool,
+    ) {
+        match self.classify_surface_refresh(commits, raw_was_dirty) {
+            SurfaceRefreshScope::None => {}
+            SurfaceRefreshScope::Scoped(ids) => {
+                for id in ids {
+                    if self.refresh_scoped_surface_order(&id) {
+                        self.snapshot_cache.get_mut().mark_dirty(&id);
+                    }
+                }
+            }
+            SurfaceRefreshScope::Full => self.refresh_all_surface_orders_and_mark_cache(),
+        }
+    }
+
+    pub(super) fn refresh_surfaces_after_history(
+        &mut self,
+        commits: &[y_octo::SessionCommit<SelectionSnapshot>],
+        raw_was_dirty: bool,
+    ) {
+        if raw_was_dirty {
+            return self.refresh_all_surface_orders_and_mark_cache();
+        }
+        let scoped = match self.classify_surface_refresh(commits, false) {
+            SurfaceRefreshScope::Full => {
+                return self.refresh_all_surface_orders_and_mark_cache();
+            }
+            SurfaceRefreshScope::None => None,
+            SurfaceRefreshScope::Scoped(ids) => Some(ids),
+        };
+        let has_extra = {
+            let order = self.registration_order.borrow();
+            let existing = self.surface_element_order.borrow();
+            !order.pending_surface_baselines.is_empty()
+                || existing
+                    .keys()
+                    .any(|id| !order.surface_entries.iter().any(|(r, _)| r == id))
+        };
+        if scoped.is_none() && !has_extra {
+            return;
+        }
+        let mut ids = scoped.unwrap_or_default();
+        if has_extra {
+            let order = self.registration_order.borrow();
+            let existing = self.surface_element_order.borrow();
+            ids.extend(order.pending_surface_baselines.iter().cloned());
+            for id in existing.keys() {
+                if !order.surface_entries.iter().any(|(r, _)| r == id) {
+                    ids.insert(id.clone());
+                }
+            }
+        }
+        for id in ids {
+            if self.refresh_scoped_surface_order(&id) {
+                self.snapshot_cache.get_mut().mark_dirty(&id);
+            }
+        }
+    }
+
+    fn refresh_all_surface_orders_and_mark_cache(&mut self) {
+        let surface_orders_before = self
+            .snapshot_cache
+            .get_mut()
+            .is_initialized()
+            .then(|| self.surface_element_order.borrow().clone());
+        self.refresh_all_surface_orders();
+        if let Some(before) = surface_orders_before {
+            let after = self.surface_element_order.borrow();
+            let cache = self.snapshot_cache.get_mut();
+            for (id, order) in after.iter() {
+                if before.get(id) != Some(order) {
+                    cache.mark_dirty(id);
+                }
+            }
+            for id in before.keys() {
+                if !after.contains_key(id) {
+                    cache.mark_dirty(id);
+                }
+            }
+        }
     }
 }
 
@@ -1479,6 +1565,335 @@ mod tests {
                 SurfaceRefreshScope::Full
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn undo_and_redo_incremental_surface_refresh_matches_full_rebuild() -> DocResult {
+        use crate::schema::ParagraphType;
+        use y_octo::{SessionValue, TypePath};
+
+        let shape = || SurfaceElementSpec::Shape {
+            shape_type: "rect".into(),
+            xywh: "[0,0,100,60]".into(),
+            seed: 1,
+            filled: false,
+            text: None,
+        };
+        let assert_cached_eq_uncached = |page: &PageDocSession, label: &str| -> DocResult {
+            assert_eq!(
+                *page.read_page_snapshot_arc()?,
+                page.read_page_snapshot_uncached()?,
+                "cached snapshot diverged from uncached rebuild at {label}"
+            );
+            Ok(())
+        };
+
+        // 1. Clean empty undo/redo stack vs raw inner_mut surface write with empty and non-empty stacks.
+        {
+            let mut page = PageDocSession::new("empty-raw", 10)?;
+            page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            page.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            page.add_surface_element("surf", "e1", "a0", shape(), 2)?;
+            assert_cached_eq_uncached(&page, "initial")?;
+            page.session.clear_history(true, true)?;
+            assert!(page.undo()?.is_none());
+            assert!(page.redo()?.is_none());
+            assert_cached_eq_uncached(&page, "clean empty stack")?;
+
+            // Raw untracked write to surface via inner_mut, then empty-stack undo still refreshes baseline.
+            let target = TypeTarget::Path(
+                TypePath::root("blocks")
+                    .key("surf")
+                    .key("prop:elements")
+                    .key("value"),
+            );
+            {
+                let inner = page.inner_mut();
+                inner.begin_tx(y_octo::SessionTxOrigin::Untracked)?;
+                inner.map_set(
+                    &target,
+                    "raw-el".into(),
+                    SessionValue::Map(shape().into_ymap_entries("raw-el", "a0")),
+                )?;
+                inner.commit_tx()?;
+            }
+            assert!(page.registration_order.borrow().raw_mutation);
+            assert!(page.undo()?.is_none());
+            assert!(!page.registration_order.borrow().raw_mutation);
+            assert!(
+                page.surface_element_order_matches(
+                    "surf",
+                    &["e1".to_string(), "raw-el".to_string()]
+                )
+            );
+            assert_cached_eq_uncached(&page, "raw write + empty undo")?;
+
+            // Raw untracked write followed by non-empty undo refreshes both raw and undone state.
+            page.stop_capturing()?;
+            page.add_block(
+                "p1",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "hello".into(),
+                },
+                Some("page"),
+                None,
+                5,
+            )?;
+            {
+                let inner = page.inner_mut();
+                inner.begin_tx(y_octo::SessionTxOrigin::Untracked)?;
+                inner.map_set(
+                    &target,
+                    "raw-el2".into(),
+                    SessionValue::Map(shape().into_ymap_entries("raw-el2", "a0")),
+                )?;
+                inner.commit_tx()?;
+            }
+            assert!(page.registration_order.borrow().raw_mutation);
+            assert!(page.undo()?.is_some());
+            assert!(!page.registration_order.borrow().raw_mutation);
+            assert!(page.surface_element_order_matches(
+                "surf",
+                &[
+                    "e1".to_string(),
+                    "raw-el".to_string(),
+                    "raw-el2".to_string()
+                ]
+            ));
+            assert_cached_eq_uncached(&page, "raw write + non-empty undo")?;
+            assert!(page.redo()?.is_some());
+            assert_cached_eq_uncached(&page, "raw write + redo")?;
+        }
+
+        // 2. Delete first or last surface with multiple elements, undo to revive, redo to delete.
+        for delete_id in ["surf-a", "surf-b"] {
+            let mut page = PageDocSession::new("del-revive", 11)?;
+            page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            page.add_block("surf-a", BlockSpec::Surface, Some("page"), None, 1)?;
+            page.add_surface_element("surf-a", "a1", "a0", shape(), 2)?;
+            page.add_surface_element("surf-a", "a2", "a0", shape(), 3)?;
+            page.add_block("surf-b", BlockSpec::Surface, Some("page"), None, 4)?;
+            page.add_surface_element("surf-b", "b1", "a0", shape(), 5)?;
+            page.add_surface_element("surf-b", "b2", "a0", shape(), 6)?;
+            assert_cached_eq_uncached(&page, "before delete")?;
+
+            page.stop_capturing()?;
+            page.delete_block_subtree("page", delete_id, 10)?;
+            assert_cached_eq_uncached(&page, "after delete")?;
+
+            assert!(page.undo()?.is_some());
+            assert!(
+                page.registration_order
+                    .borrow()
+                    .surface_entries
+                    .iter()
+                    .any(|(id, _)| id == delete_id)
+            );
+            assert!(page.surface_element_order.borrow().contains_key(delete_id));
+            assert_cached_eq_uncached(&page, "after undo revive")?;
+
+            assert!(page.redo()?.is_some());
+            assert!(
+                !page
+                    .registration_order
+                    .borrow()
+                    .surface_entries
+                    .iter()
+                    .any(|(id, _)| id == delete_id)
+            );
+            assert!(!page.surface_element_order.borrow().contains_key(delete_id));
+            assert_cached_eq_uncached(&page, "after redo delete")?;
+        }
+
+        // 3. Create surface without reading snapshot, then undo immediately: zero residue.
+        {
+            let mut page = PageDocSession::new("unread-undo", 12)?;
+            page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            page.stop_capturing()?;
+            page.add_block("surf-tmp", BlockSpec::Surface, Some("page"), None, 1)?;
+            assert!(
+                page.registration_order
+                    .borrow()
+                    .pending_surface_baselines
+                    .contains("surf-tmp")
+            );
+            assert!(page.undo()?.is_some());
+            {
+                let order = page.registration_order.borrow();
+                assert!(!order.surface_entries.iter().any(|(id, _)| id == "surf-tmp"));
+                assert!(!order.pending_surface_baselines.contains("surf-tmp"));
+                assert!(!order.group_ids_by_surface.contains_key("surf-tmp"));
+            }
+            assert!(!page.surface_element_order.borrow().contains_key("surf-tmp"));
+            assert_cached_eq_uncached(&page, "unread surface create undone")?;
+        }
+
+        // 4. Same-ID surface replacement and flavour switch across undo/redo.
+        {
+            let mut page = PageDocSession::new("replace-flavour", 13)?;
+            page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            page.add_block("s1", BlockSpec::Surface, Some("page"), None, 1)?;
+            page.add_surface_element("s1", "e1", "a0", shape(), 2)?;
+            assert_cached_eq_uncached(&page, "initial s1")?;
+
+            page.stop_capturing()?;
+            // Replace s1 with a fresh Surface map (new TypeIdentity).
+            page.structural_edit(5, |p| {
+                let blocks = p.blocks_target.clone();
+                p.session.map_set(
+                    &blocks,
+                    "s1".into(),
+                    SessionValue::Map(BlockSpec::Surface.into_yblock_entries("s1")),
+                )?;
+                Ok(())
+            })?;
+            page.add_surface_element("s1", "e2", "a0", shape(), 6)?;
+            assert_cached_eq_uncached(&page, "replaced s1")?;
+
+            page.stop_capturing()?;
+            // Switch flavour to paragraph.
+            page.structural_edit(10, |p| {
+                let blocks = p.blocks_target.clone();
+                let para = BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "now text".into(),
+                };
+                p.session.map_set(
+                    &blocks,
+                    "s1".into(),
+                    SessionValue::Map(para.into_yblock_entries("s1")),
+                )?;
+                Ok(())
+            })?;
+            assert_cached_eq_uncached(&page, "flavour switched to paragraph")?;
+
+            assert!(page.undo()?.is_some());
+            assert_cached_eq_uncached(&page, "undo flavour switch")?;
+            assert!(page.undo()?.is_some());
+            assert_cached_eq_uncached(&page, "undo surface replacement")?;
+            assert!(page.redo()?.is_some());
+            assert_cached_eq_uncached(&page, "redo surface replacement")?;
+            assert!(page.redo()?.is_some());
+            assert_cached_eq_uncached(&page, "redo flavour switch")?;
+        }
+
+        // 5. Same-index [e1, e2] locked -> remove e1 -> undo (both without reading and after reading)
+        // keeps ["e1", "e2"], and a subsequent high-client remote element appends after both.
+        for read_before_undo in [false, true] {
+            let mut page = PageDocSession::new("tie-order-undo", 10)?;
+            page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            page.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            page.add_surface_element("surf", "e1", "a0", shape(), 2)?;
+            page.add_surface_element("surf", "e2", "a0", shape(), 3)?;
+            let _ = page.read_page_snapshot_arc()?;
+            assert!(
+                page.surface_element_order_matches("surf", &["e1".to_string(), "e2".to_string()])
+            );
+
+            page.stop_capturing()?;
+            page.remove_surface_element("surf", "e1", 4)?;
+            if read_before_undo {
+                let _ = page.read_page_snapshot_arc()?;
+            }
+            assert!(page.undo()?.is_some());
+            if !read_before_undo {
+                assert!(
+                    page.surface_element_order_matches(
+                        "surf",
+                        &["e1".to_string(), "e2".to_string()]
+                    ),
+                    "unread undo must preserve established [e1, e2] order"
+                );
+            }
+            assert_cached_eq_uncached(&page, "after tie-order undo")?;
+
+            let mut remote = PageDocSession::new("tie-order-undo", 99)?;
+            remote.apply_remote_update_v1(&page.encode_update_v1()?)?;
+            let sv = remote.encode_state_vector_v1()?;
+            remote.add_surface_element("surf", "e3", "a0", shape(), 5)?;
+            page.apply_remote_update_v1(&remote.encode_diff_v1(&sv)?)?;
+
+            let expected_ids: Vec<String> = if read_before_undo {
+                vec!["e2".into(), "e1".into(), "e3".into()]
+            } else {
+                vec!["e1".into(), "e2".into(), "e3".into()]
+            };
+            assert!(
+                page.surface_element_order_matches("surf", &expected_ids),
+                "unexpected tie-order for read_before_undo={read_before_undo}: {:?}",
+                page.surface_element_order.borrow().get("surf")
+            );
+            let snap_before_full = page.read_page_snapshot_arc()?;
+            page.refresh_all_surface_orders();
+            assert!(page.surface_element_order_matches("surf", &expected_ids));
+            assert_eq!(*snap_before_full, page.read_page_snapshot_uncached()?);
+        }
+
+        // 6. Deleting the sole surface leaves an orphan until history step cleans it before any read.
+        for empty_stack in [false, true] {
+            let mut page = PageDocSession::new("orphan-clean", 14)?;
+            page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            page.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            page.add_surface_element("surf", "e1", "a0", shape(), 2)?;
+            page.add_block(
+                "p1",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "body".into(),
+                },
+                Some("page"),
+                None,
+                3,
+            )?;
+            let _ = page.read_page_snapshot_arc()?;
+            assert!(page.surface_element_order.borrow().contains_key("surf"));
+
+            page.stop_capturing()?;
+            page.delete_block_subtree("page", "surf", 4)?;
+            page.stop_capturing()?;
+            page.insert_text("p1", "prop:text", 4, "!", 5)?;
+            if empty_stack {
+                page.session.clear_history(true, true)?;
+                assert!(page.undo()?.is_none());
+            } else {
+                assert!(page.undo()?.is_some());
+            }
+            assert!(
+                !page.surface_element_order.borrow().contains_key("surf"),
+                "orphan surface_element_order must be cleared before snapshot read (empty_stack={empty_stack})"
+            );
+            assert_cached_eq_uncached(&page, "orphan cleaned")?;
+        }
+
+        // 7. In-place sys:flavour mutation on sole surface across undo/redo matches uncached rebuild.
+        {
+            let mut page = PageDocSession::new("inplace-flavour", 15)?;
+            page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+            page.add_block("s1", BlockSpec::Surface, Some("page"), None, 1)?;
+            page.add_surface_element("s1", "e1", "a0", shape(), 2)?;
+            assert_cached_eq_uncached(&page, "sole surface initial")?;
+
+            page.stop_capturing()?;
+            page.structural_edit(5, |p| {
+                let target = TypeTarget::Path(TypePath::root("blocks").key("s1"));
+                p.session.map_set(
+                    &target,
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:paragraph".into())),
+                )?;
+                Ok(())
+            })?;
+            assert_cached_eq_uncached(&page, "in-place flavour to paragraph")?;
+            assert!(page.undo()?.is_some());
+            assert!(page.surface_element_order.borrow().contains_key("s1"));
+            assert_cached_eq_uncached(&page, "undo in-place flavour")?;
+            assert!(page.redo()?.is_some());
+            assert!(!page.surface_element_order.borrow().contains_key("s1"));
+            assert_cached_eq_uncached(&page, "redo in-place flavour")?;
+        }
+
         Ok(())
     }
 }

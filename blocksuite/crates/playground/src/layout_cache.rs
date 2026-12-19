@@ -8,7 +8,7 @@ use std::{
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 use ui::{Motion, MotionCurve, Window};
 
-fn extract_page_snippet(snap: &PageSnapshot) -> String {
+pub(crate) fn extract_page_snippet(snap: &PageSnapshot) -> String {
     snap.root
         .as_ref()
         .map(|root| {

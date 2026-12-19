@@ -319,11 +319,18 @@ impl BlockNode {
 
     /// Depth-first pre-order iterator over this node and all of its descendants.
     pub fn walk(&self) -> impl Iterator<Item = &BlockNode> {
-        let mut stack = vec![self];
+        let mut stack = vec![std::slice::from_ref(self).iter()];
         std::iter::from_fn(move || {
-            let node = stack.pop()?;
-            stack.extend(node.children.iter().rev());
-            Some(node)
+            while let Some(top) = stack.last_mut() {
+                if let Some(node) = top.next() {
+                    if !node.children.is_empty() {
+                        stack.push(node.children.iter());
+                    }
+                    return Some(node);
+                }
+                stack.pop();
+            }
+            None
         })
     }
 }

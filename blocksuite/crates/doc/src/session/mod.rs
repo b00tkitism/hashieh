@@ -566,38 +566,7 @@ impl PageDocSession {
         if use_v1_order {
             self.registration_order.get_mut().v1_order.clear_batch();
         }
-        match self.classify_surface_refresh(commits, raw_was_dirty) {
-            order::SurfaceRefreshScope::None => {}
-            order::SurfaceRefreshScope::Scoped(ids) => {
-                for id in ids {
-                    if self.refresh_scoped_surface_order(&id) {
-                        self.snapshot_cache.get_mut().mark_dirty(&id);
-                    }
-                }
-            }
-            order::SurfaceRefreshScope::Full => {
-                let surface_orders_before = self
-                    .snapshot_cache
-                    .get_mut()
-                    .is_initialized()
-                    .then(|| self.surface_element_order.borrow().clone());
-                self.refresh_all_surface_orders();
-                if let Some(before) = surface_orders_before {
-                    let after = self.surface_element_order.borrow();
-                    let cache = self.snapshot_cache.get_mut();
-                    for (id, order) in after.iter() {
-                        if before.get(id) != Some(order) {
-                            cache.mark_dirty(id);
-                        }
-                    }
-                    for id in before.keys() {
-                        if !after.contains_key(id) {
-                            cache.mark_dirty(id);
-                        }
-                    }
-                }
-            }
-        }
+        self.refresh_surfaces_for_commits(commits, raw_was_dirty);
     }
 
     fn collect_outbound_updates(commits: &[SessionCommit<SelectionSnapshot>]) -> Vec<Vec<u8>> {
