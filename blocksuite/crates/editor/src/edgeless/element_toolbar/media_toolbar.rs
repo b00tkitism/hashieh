@@ -122,8 +122,26 @@ pub(super) fn summarize_surface_block(
         _ => false,
     };
     let can_toggle_view = match &node.content {
-        BlockContent::Attachment { .. }
-        | BlockContent::EmbedLinkedDoc { .. }
+        BlockContent::Attachment {
+            name,
+            mime_type,
+            source_id,
+            embed,
+            ..
+        } => {
+            if *embed {
+                true
+            } else if source_id.is_empty() {
+                false
+            } else {
+                let is_pdf = blocksuite_playground_doc::read::is_pdf_attachment(name, mime_type);
+                let is_audio =
+                    blocksuite_playground_doc::read::is_audio_attachment(name, mime_type)
+                        && crate::block_flow::has_audio_playback_host();
+                is_pdf || is_audio
+            }
+        }
+        BlockContent::EmbedLinkedDoc { .. }
         | BlockContent::EmbedSyncedDoc { .. }
         | BlockContent::ExternalEmbed { .. } => true,
         BlockContent::Bookmark { url, .. } => {

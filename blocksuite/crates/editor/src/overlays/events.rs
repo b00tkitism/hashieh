@@ -121,6 +121,23 @@ pub enum DocEdit {
     },
 }
 
+/// Per-block UI flags for embedded audio hit targets and the rate menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AudioOverlayUiState {
+    pub rate: f32,
+    pub is_ready: bool,
+    pub can_reload: bool,
+}
+
+/// Actions for embedded audio controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AudioOverlayAction {
+    TogglePlay,
+    SeekStart(f32),
+    SetRate(f32),
+    Reload,
+}
+
 /// Something that happened to the overlays: input routed by the view, or a call of the
 /// public API (`PlaygroundView::dispatch_overlay`). Pointer positions are in window space.
 #[derive(Clone, Debug, PartialEq)]
@@ -440,6 +457,11 @@ pub enum OverlayEvent {
         click_count: usize,
         shift: bool,
     },
+    /// Trigger an action on an embedded audio attachment block.
+    Audio {
+        block_id: String,
+        action: AudioOverlayAction,
+    },
     AttachmentPdfPage {
         block_id: String,
         delta: i32,
@@ -493,6 +515,7 @@ impl OverlayEvent {
         matches!(
             self,
             Self::CloseBlockSubmenu
+                | Self::Audio { .. }
                 | Self::EmbedToolbarAction { .. }
                 | Self::BookmarkToolbarAction { .. }
                 | Self::ImageToolbarAction { .. }

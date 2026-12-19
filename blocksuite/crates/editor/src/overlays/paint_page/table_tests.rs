@@ -240,6 +240,7 @@ impl ui::Render for OverlayPage {
             page_readonly: false,
             local_collapsed: &Default::default(),
             topbar_height: 0.0,
+            audio_ui: None,
         };
         let palette = PlaygroundTheme::Light.palette();
         let mut overlays = Overlays::default();

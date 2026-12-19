@@ -295,9 +295,7 @@ impl PlaygroundView {
                     }
                     Some(BlockContent::Attachment {
                         name, mime_type, ..
-                    }) if mime_type.eq_ignore_ascii_case("application/pdf")
-                        || name.to_ascii_lowercase().ends_with(".pdf") =>
-                    {
+                    }) if blocksuite_playground_doc::read::is_pdf_attachment(name, mime_type) => {
                         OverlayEvent::AttachmentToolbarAction {
                             block_id: item_id.into(),
                             action: AttachmentToolbarAction::OpenViewer,

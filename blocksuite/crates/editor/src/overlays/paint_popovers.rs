@@ -116,6 +116,7 @@ impl Overlays {
         let attachment_els = self.render_attachment_toolbar(scene, palette, cx);
         let attachment_shown = !attachment_els.is_empty();
         elements.extend(attachment_els);
+        elements.extend(self.render_audio_rate_menu(scene, palette, cx));
         let bookmark_els = self.render_bookmark_toolbar(scene, palette, cx);
         let bookmark_shown = !bookmark_els.is_empty();
         elements.extend(bookmark_els);

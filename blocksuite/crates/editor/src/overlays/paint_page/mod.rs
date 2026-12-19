@@ -1,3 +1,4 @@
+mod audio;
 mod controls;
 mod geometry;
 mod handle;
@@ -434,7 +435,7 @@ impl Overlays {
                 }
                 FlowKind::Attachment => {
                     let selected = scene.selected_attachment_block == Some(block.block_id.as_str());
-                    let can_open_pdf_viewer = block.body.pdf_controls.is_some()
+                    let can_open_pdf_viewer = block.body.pdf_controls().is_some()
                         || scene.snapshot.block(&block.block_id).is_some_and(|n| {
                             matches!(
                                 &n.content,
@@ -444,8 +445,9 @@ impl Overlays {
                                     source_id,
                                     ..
                                 } if !source_id.is_empty()
-                                    && (mime_type.eq_ignore_ascii_case("application/pdf")
-                                        || name.to_ascii_lowercase().ends_with(".pdf"))
+                                    && blocksuite_playground_doc::read::is_pdf_attachment(
+                                        name, mime_type,
+                                    )
                             )
                         });
                     if viewport.intersects(&rect) {
@@ -483,7 +485,18 @@ impl Overlays {
                         }
                         elements.push(card.into_any_element());
                     }
-                    if let Some(pdf) = block.body.pdf_controls.as_deref() {
+                    if let Some(audio) = block.body.audio_controls() {
+                        self.push_audio_controls(
+                            block,
+                            rect,
+                            audio,
+                            scene,
+                            viewport,
+                            cx,
+                            &mut elements,
+                        );
+                    }
+                    if let Some(pdf) = block.body.pdf_controls() {
                         let expand_hit = |r: FlowRect| -> FlowRect {
                             if scene.is_touch || scene.form_factor.is_touch_form_factor() {
                                 let pad = ((44.0 - r.w).max(0.0) / 2.0).round();

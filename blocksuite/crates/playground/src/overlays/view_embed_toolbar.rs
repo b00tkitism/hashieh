@@ -655,6 +655,10 @@ impl PlaygroundView {
         if !self.can_reload_attachment(block_id) {
             return;
         }
+        if self.is_embedded_audio_attachment(block_id) {
+            self.reload_audio_block(block_id, cx);
+            return;
+        }
         if embed && self.has_blob_bytes(&source_id) {
             self.reload_pdf_preview(block_id, &source_id);
         } else if let Some(room) = self.room.as_ref() {

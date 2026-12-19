@@ -102,6 +102,7 @@ impl PlaygroundView {
             page_readonly: self.mode == PlaygroundMode::Page && self.page_readonly,
             local_collapsed,
             topbar_height,
+            audio_ui: self.audio.ui_state(),
         }
     }
 
@@ -137,6 +138,15 @@ impl PlaygroundView {
         self.overlays
             .set_comment_enabled(self.can_comment_selection());
         let local_collapsed = self.flow.local_collapsed.clone();
+        let viewport = crate::block_flow::PageViewport {
+            column_x: self.current_page_geometry(self.window_size.0).column_x,
+            height: self.window_size.1,
+            scroll_y: blocksuite_editor::scroll::snap_device_pixel(
+                self.scroll_y,
+                self.last_scale_factor,
+            ),
+        };
+        self.sync_audio_for_page(&snapshot, layout, viewport, cx);
         let scene = self.overlay_scene(
             &snapshot,
             layout,
@@ -164,6 +174,7 @@ impl PlaygroundView {
             .focused_comment
             .clone_from(&self.comment_hooks.focused);
         self.paint_link_underline(&mut layer.0);
+        self.apply_audio_page_paint(&mut layer.0);
         layer
     }
 }

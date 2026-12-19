@@ -403,13 +403,15 @@ impl BlockFlow {
 impl<'a> FlowPass<'a> {
     fn take_layout(&mut self) -> FlowLayout {
         debug_assert!(self.blocks.windows(2).all(|w| w[0].y <= w[1].y));
+        let blocks = std::mem::take(&mut self.blocks);
+        let lookup = super::FlowLookup::from_blocks(&blocks);
         FlowLayout {
-            blocks: std::mem::take(&mut self.blocks),
+            blocks,
             width: self.input.width,
             height: self.y,
             direction: self.direction,
             stats: self.stats,
-            lookup: Default::default(),
+            lookup,
         }
     }
 

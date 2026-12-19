@@ -387,7 +387,7 @@ impl FlowPass<'_> {
             text: None,
             prefix: None,
             code_scroll: None,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         };
@@ -576,7 +576,7 @@ impl FlowPass<'_> {
             text: None,
             prefix: None,
             code_scroll: None,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         };
@@ -608,6 +608,9 @@ fn translate_prim_in_place(prim: &mut Prim, dx: f32, dy: f32) {
             *x += dx;
             *y += dy;
             *clip = clip.translated(dx, dy);
+        }
+        Prim::AudioBody(audio) => {
+            audio.controls = audio.controls.translated(dx, dy);
         }
     }
 }

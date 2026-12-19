@@ -284,23 +284,12 @@ impl PlaygroundView {
         self.sync_database_authoring_from_snapshot();
         self.sync_database_record_sheet_from_snapshot();
 
-        let mut referenced = BTreeSet::new();
-        for node in self
-            .snapshot
-            .iter()
-            .flat_map(|snapshot| snapshot.root.iter())
-            .flat_map(|root| root.walk())
-        {
-            match &node.content {
-                BlockContent::Image { source_id, .. }
-                | BlockContent::Attachment { source_id, .. }
-                    if !source_id.is_empty() =>
-                {
-                    referenced.insert(source_id.clone());
-                }
-                _ => {}
-            }
-        }
+        let referenced: BTreeSet<String> = self
+            .audio
+            .refresh_snapshot_refs(self.snapshot.as_deref())
+            .keys()
+            .cloned()
+            .collect();
         let pdf_attachments = self.active_pdf_attachments();
         self.refresh_pdf_previews(&pdf_attachments);
         if self.pdf_viewer.is_open() {
@@ -316,12 +305,14 @@ impl PlaygroundView {
         }
         self.images.reconcile(&referenced);
         for source_id in referenced {
-            if let Some(bytes) = self.state.blobs.get(&source_id) {
-                // Decoded once; a blob that is no image stays unavailable.
-                if self.blob_fetches.remove(&source_id).is_some()
-                    || self.images.needs_decode(&source_id)
+            let kinds = self.audio.blob_ref_kinds_for(&source_id);
+            let track_image = !(kinds.by_audio && !kinds.by_image);
+            if let Some(bytes) = self.state.blobs.get(&source_id).cloned() {
+                if (self.blob_fetches.remove(&source_id).is_some()
+                    || self.images.needs_decode(&source_id))
+                    && track_image
                 {
-                    self.images.decode_into_slot(source_id, bytes);
+                    self.images.decode_into_slot(source_id, &bytes);
                 }
             } else if let Some(room) = &self.room
                 && !self.blob_fetches.contains_key(&source_id)
@@ -334,14 +325,19 @@ impl PlaygroundView {
                     },
                 );
                 room.link.send(RoomCommand::FetchBlob(source_id));
-            } else if self.room.is_none()
-                && !self.images.host_manages_blobs()
-                && !matches!(
-                    self.images.get(&source_id),
-                    Some(crate::block_flow::ImageSlot::Loading(_))
-                )
-            {
-                self.images.mark_missing(source_id);
+            } else if self.room.is_none() && !self.images.host_manages_blobs() {
+                if kinds.by_audio {
+                    self.audio
+                        .on_blob_changed(&source_id, crate::overlays::AudioHostBlobStatus::Missing);
+                }
+                if track_image
+                    && !matches!(
+                        self.images.get(&source_id),
+                        Some(crate::block_flow::ImageSlot::Loading(_))
+                    )
+                {
+                    self.images.mark_missing(source_id);
+                }
             }
         }
     }
@@ -573,6 +569,7 @@ impl PlaygroundView {
         let has_math = equation_draft.is_none()
             && self.flow.code_preview_blocks.is_empty()
             && self.snapshot_has_math_cached(&snapshot);
+        self.sync_audio_host_env();
         let focused_table = (!self.table_is_readonly())
             .then(|| self.table_cell.as_ref().map(|c| c.block_id.as_str()))
             .flatten();

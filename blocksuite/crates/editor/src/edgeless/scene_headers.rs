@@ -707,6 +707,7 @@ mod tests {
             page_titles: &page_titles,
             images: &images,
             pdf_previews: None,
+            audio_paints: None,
             doc_directory: None,
             viewport_width: 1280.0,
             viewport_height: 800.0,

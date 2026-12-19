@@ -24,6 +24,8 @@ pub struct BlockPaint {
     /// UTF-16 range of the link under the pointer in the block's text, underlined as
     /// BlockSuite underlines `affine-link a:hover`.
     pub hovered_link: Option<Range<u64>>,
+    /// Transient playback state of an embedded audio attachment block.
+    pub audio: Option<super::AudioPlaybackPaint>,
     pub(super) focused_comment: Option<Rc<str>>,
 }
 

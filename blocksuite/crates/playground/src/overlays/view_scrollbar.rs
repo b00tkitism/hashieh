@@ -47,6 +47,14 @@ impl PlaygroundView {
                 return;
             }
         }
+        if self.handle_audio_scrub_move(
+            f32::from(event.position.x),
+            f32::from(event.position.y),
+            event.pressed_button == Some(MouseButton::Left),
+            cx,
+        ) {
+            return;
+        }
         if self.mode == PlaygroundMode::Page {
             if event.pressed_button != Some(MouseButton::Left) {
                 if self.scrollbar_drag.take().is_some() {
@@ -160,6 +168,7 @@ impl PlaygroundView {
         if self.scrollbar_drag.take().is_some() {
             cx.notify();
         }
+        let _ = self.handle_audio_scrub_up(cx);
         let _ = self.database_authoring_mouse_up(window, cx);
         if self.mouse_image_resize().is_some() {
             self.finish_image_resize_drag(window, cx);

@@ -12,6 +12,7 @@
 //! out and painted by [`RichParagraph`]; single-style labels use the plain [`InlineLayout`].
 
 mod attachment_block;
+mod audio_player;
 mod blocks;
 mod body;
 mod bookmark_block;
@@ -43,10 +44,18 @@ pub use typography::{
 };
 
 pub use attachment_block::format_attachment_byte_size;
+pub use audio_player::{
+    AUDIO_CARD_HEIGHT, AUDIO_END_SNAP_SECS, AUDIO_PLAYBACK_RATES, AUDIO_WAVEFORM_PAD_X,
+    AttachmentAudioControls, AudioMetadata, AudioPlayState, AudioPlaybackHost, AudioPlaybackKey,
+    AudioPlaybackPaint, AudioPlaybackSnapshot, AudioProbeResult, AudioProbeViewState,
+    AudioResourceKey, AudioWakeupSubscription, audio_playback_host, display_audio_position,
+    fast_blob_content_hash, format_audio_time, format_playback_rate, has_audio_playback_host,
+    notify_audio_wakeup, register_audio_playback_host, resample_waveform, subscribe_audio_wakeup,
+};
 pub use body::{
-    AttachmentPdfControls, BlockBody, BodyArgs, EmbedCardState, EquationDraft, FlowBlock,
-    FlowInput, FlowKind, FlowLayout, FlowLookup, FlowStats, FlowText, FlowTextLayout, FormFactor,
-    TableCellHit, TableCells, paint_chevron,
+    AttachmentControls, AttachmentPdfControls, BlockBody, BodyArgs, EmbedCardState, EquationDraft,
+    FlowBlock, FlowInput, FlowKind, FlowLayout, FlowLookup, FlowStats, FlowText, FlowTextLayout,
+    FormFactor, TableCellHit, TableCells, paint_chevron,
 };
 pub use code_preview::{
     CodePreviewKind, CodePreviewProvider, CodePreviewResult, CodePreviewSlot,

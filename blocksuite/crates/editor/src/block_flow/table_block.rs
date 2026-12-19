@@ -390,7 +390,7 @@ impl FlowPass<'_> {
             text: None,
             prefix: None,
             code_scroll,
-            pdf_controls: None,
+            attachment_controls: None,
             // Device pixel snapping of the content mask and of the cell box edges adds at
             // most one pixel each beyond what the cells measure.
             table_cells: TableCells::new(table_cells, ink_reach + 2.0),
@@ -509,7 +509,7 @@ impl FlowPass<'_> {
             text: None,
             prefix: None,
             code_scroll: output.code_scroll,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         }

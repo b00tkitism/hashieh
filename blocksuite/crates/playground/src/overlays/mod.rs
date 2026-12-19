@@ -1,7 +1,13 @@
 //! PlaygroundView glue for `blocksuite_editor::overlays`.
 
+#[cfg(test)]
+mod audio_mock_host;
 mod external_drop;
+#[cfg(test)]
+pub use audio_mock_host::MockAudioPlaybackHost;
 mod view;
+mod view_audio;
+pub(crate) use view_audio::{AudioHostBlobStatus, AudioPlayerRuntime};
 mod view_callout_bar;
 mod view_caption;
 mod view_chrome;
@@ -25,6 +31,10 @@ pub(crate) use view_pdf_viewer::{
 };
 #[cfg(test)]
 mod tests_attachment_actions;
+#[cfg(test)]
+mod tests_audio_block;
+#[cfg(test)]
+mod tests_audio_block_r2;
 #[cfg(test)]
 mod tests_b6;
 #[cfg(test)]

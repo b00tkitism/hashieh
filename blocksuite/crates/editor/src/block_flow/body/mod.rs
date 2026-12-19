@@ -26,7 +26,7 @@ pub(super) use paint::patch_inline_latex_draft;
 
 use super::{
     BlockPaint, CAPTION_GAP, CaptionSlot, CodeScroll, EditorTypography, FlowRect, ImageSlot,
-    InlineLayout, PdfPreviewPage, Prim, paint_quad,
+    InlineLayout, PdfPreviewPage, Prim, audio_player::paint_audio_body, paint_quad,
 };
 
 /// What a laid-out block is, for tests and snapshot consumers.
@@ -209,6 +209,13 @@ pub struct AttachmentPdfControls {
     pub peek: FlowRect,
     pub page_index: usize,
     pub page_count: usize,
+}
+
+/// Interactive controls of an embedded attachment block (PDF pagination or Audio player).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AttachmentControls {
+    Pdf(AttachmentPdfControls),
+    Audio(super::AttachmentAudioControls),
 }
 
 /// Interactive hit target and laid-out rich text geometry of one `affine:table` cell,
@@ -450,8 +457,8 @@ pub struct BlockBody {
     pub prefix: Option<FlowRect>,
     /// Horizontal scroll range of an unwrapped code block whose lines overflow.
     pub code_scroll: Option<CodeScroll>,
-    /// Pagination buttons of an embedded PDF attachment block, if active.
-    pub pdf_controls: Option<Box<AttachmentPdfControls>>,
+    /// Interactive controls of an embedded PDF or audio attachment block, if active.
+    pub attachment_controls: Option<Box<AttachmentControls>>,
     /// Cell hit boxes of an `affine:table` block.
     pub table_cells: TableCells,
     /// Laid-out caption slot of a captioned block, when non-empty or actively edited.
@@ -460,6 +467,22 @@ pub struct BlockBody {
 }
 
 impl BlockBody {
+    /// Embedded PDF pagination controls, if this block rendered an embedded PDF.
+    pub fn pdf_controls(&self) -> Option<&AttachmentPdfControls> {
+        match self.attachment_controls.as_deref() {
+            Some(AttachmentControls::Pdf(pdf)) => Some(pdf),
+            _ => None,
+        }
+    }
+
+    /// Embedded audio player controls, if this block rendered an embedded audio player.
+    pub fn audio_controls(&self) -> Option<&super::AttachmentAudioControls> {
+        match self.attachment_controls.as_deref() {
+            Some(AttachmentControls::Audio(audio)) => Some(audio),
+            _ => None,
+        }
+    }
+
     /// Read the text and checkbox state of a database cell from its paint primitives.
     pub fn database_cell_accessibility(
         &self,
@@ -752,7 +775,7 @@ mod tests {
                 text: None,
                 prefix: None,
                 code_scroll: None,
-                pdf_controls: None,
+                attachment_controls: None,
                 table_cells: Default::default(),
                 caption_slot: None,
                 prims: Vec::new(),

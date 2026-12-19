@@ -558,6 +558,7 @@ impl Overlays {
             | OverlayEvent::ImageToolbarAction { .. }
             | OverlayEvent::FocusTableCell { .. }
             | OverlayEvent::TableCellMouseDown { .. }
+            | OverlayEvent::Audio { .. }
             | OverlayEvent::AttachmentPdfPage { .. }
             | OverlayEvent::SelectAttachmentBlock(_)
             | OverlayEvent::AttachmentToolbarAction { .. }

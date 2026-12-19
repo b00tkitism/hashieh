@@ -586,6 +586,7 @@ mod tests {
             page_readonly: false,
             local_collapsed: &local_collapsed,
             topbar_height: 52.0,
+            audio_ui: None,
         };
         f(&scene);
     }
@@ -923,6 +924,7 @@ mod tests {
             page_readonly: false,
             local_collapsed: &local_collapsed,
             topbar_height: 52.0,
+            audio_ui: None,
         };
 
         let top = scene.topbar_height;
@@ -1130,6 +1132,7 @@ mod tests {
                 page_readonly: false,
                 local_collapsed: &local_collapsed,
                 topbar_height: 52.0,
+                audio_ui: None,
             };
             let mut full_scene = indexed_scene.clone();
             full_scene.layout = &full_scan_layout;

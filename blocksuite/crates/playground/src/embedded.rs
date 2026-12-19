@@ -211,6 +211,7 @@ impl PlaygroundView {
         self.edgeless_readonly_selection_target = None;
         self.clear_keyboard_dismissed_state();
         self.pending_media_pick = None;
+        self.audio.release_and_clear();
         self.mode = target;
         if target == PlaygroundMode::Edgeless {
             self.images.discard_dirty_tracking();
@@ -296,6 +297,7 @@ impl PlaygroundView {
         self.touch_long_press_anchor = None;
         self.scroll_axis_latch.reset();
         self.scrollbar_drag = None;
+        self.audio.release_and_clear();
         self.edgeless_readonly_selection_target = None;
         self.page_scroll_fling = None;
         self.code_scroll_fling = None;
@@ -510,30 +512,61 @@ impl PlaygroundView {
         let mut any_changed = false;
         let mut anchor_captured = false;
         for (source_id, update) in updates {
+            let kinds = self.audio.blob_ref_kinds_for(&source_id);
+            let track_image = !(kinds.by_audio && !kinds.by_image);
             let changed = match update {
                 Poll::Pending => {
                     self.state.blobs.remove(&source_id);
-                    self.images.insert(source_id, ImageSlot::Loading(None))
+                    let audio_changed = kinds.by_audio
+                        && self.audio.on_blob_changed(
+                            &source_id,
+                            crate::overlays::AudioHostBlobStatus::Pending,
+                        );
+                    let img_changed =
+                        track_image && self.images.insert(source_id, ImageSlot::Loading(None));
+                    audio_changed || img_changed
                 }
                 Poll::Ready(None) => {
                     self.state.blobs.remove(&source_id);
-                    self.images.mark_host_missing(source_id)
+                    let audio_changed = kinds.by_audio
+                        && self.audio.on_blob_changed(
+                            &source_id,
+                            crate::overlays::AudioHostBlobStatus::Missing,
+                        );
+                    let img_changed = track_image && self.images.mark_host_missing(source_id);
+                    audio_changed || img_changed
                 }
                 Poll::Ready(Some(bytes)) => {
-                    if self
+                    let same_bytes = self
                         .state
                         .blobs
                         .get(&source_id)
-                        .is_some_and(|existing| existing.as_slice() == bytes.as_slice())
-                        && !self.images.needs_decode(&source_id)
-                    {
+                        .is_some_and(|existing| existing.as_slice() == bytes.as_slice());
+                    let audio_changed = if kinds.by_audio {
+                        if same_bytes {
+                            self.audio.set_host_blob_status(
+                                source_id.clone(),
+                                crate::overlays::AudioHostBlobStatus::Ready,
+                            )
+                        } else {
+                            self.audio.on_blob_changed(
+                                &source_id,
+                                crate::overlays::AudioHostBlobStatus::Ready,
+                            )
+                        }
+                    } else {
                         false
+                    };
+                    if same_bytes && (!track_image || !self.images.needs_decode(&source_id)) {
+                        audio_changed
                     } else {
                         let bytes = std::sync::Arc::new(bytes);
                         self.state
                             .blobs
                             .extend_synced([(source_id.clone(), bytes.clone())]);
-                        self.images.decode_into_slot(source_id, &bytes)
+                        let img_changed =
+                            track_image && self.images.decode_into_slot(source_id, &bytes);
+                        audio_changed || img_changed
                     }
                 }
             };

@@ -314,6 +314,11 @@ fn clip_prim(mut prim: Prim, area: FlowRect) -> Option<Prim> {
                 return None;
             }
         }
+        Prim::AudioBody(audio) => {
+            if audio.controls.card_rect.bottom() > area.bottom() {
+                return None;
+            }
+        }
     }
     Some(prim)
 }

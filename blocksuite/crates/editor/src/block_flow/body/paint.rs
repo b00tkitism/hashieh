@@ -318,6 +318,9 @@ impl BlockBody {
                     paint_surface_transformed(layout, matrix, bounds, window, cx);
                 });
             }
+            Prim::AudioBody(prim) => {
+                super::paint_audio_body(prim, origin, state.audio.as_ref(), window, cx);
+            }
         }
     }
 }
@@ -329,6 +332,7 @@ fn prim_top_y(prim: &Prim) -> f32 {
         | Prim::Icon { rect, .. }
         | Prim::Image { rect, .. }
         | Prim::Surface { rect, .. } => rect.y,
+        Prim::AudioBody(prim) => prim.controls.card_rect.y,
         Prim::Text { y, .. } | Prim::CodeLine { y, .. } | Prim::Rich { y, .. } => *y,
     }
 }

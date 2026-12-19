@@ -84,6 +84,7 @@ pub fn build_edgeless_layer_prepared(
     toolbar_hidden: bool,
     controls: impl IntoIterator<Item = AnyElement>,
 ) -> AnyElement {
+    let audio_paints = input.audio_paints.cloned();
     let PreparedEdgelessScene {
         frames,
         notes,
@@ -553,12 +554,12 @@ pub fn build_edgeless_layer_prepared(
                                                     px(note.rect.x + NOTE_CARD_PADDING + block.x),
                                                     px(note.rect.y + NOTE_CARD_PADDING + block.y),
                                                 );
-                                                block.body.paint(
-                                                    origin,
-                                                    &BlockPaint::default(),
-                                                    window,
-                                                    cx,
-                                                );
+                                                let mut bp = BlockPaint::default();
+                                                bp.audio = audio_paints
+                                                    .as_ref()
+                                                    .and_then(|m| m.get(&block.block_id))
+                                                    .cloned();
+                                                block.body.paint(origin, &bp, window, cx);
                                             }
                                             if let Some((ref eid, true, ref sel_rects, caret)) =
                                                 editing_overlay
@@ -663,7 +664,7 @@ pub fn build_edgeless_layer_prepared(
                             PaintItem::SurfaceBlock(i) => {
                                 let block = &surface_blocks[i];
                                 if block.world_aabb.intersects(cull_world) {
-                                    block.paint(window, cx);
+                                    block.paint(audio_paints.as_ref(), window, cx);
                                 }
                             }
                         };
@@ -846,6 +847,7 @@ mod tests {
                 editing_selection: None,
                 local_collapsed: None,
                 default_code_line_numbers: None,
+                audio_paints: None,
             };
             build_edgeless_layer(&mut state, &input, window, div().into_any_element(), None)
         }
@@ -956,6 +958,7 @@ mod tests {
                 editing_selection: None,
                 local_collapsed: None,
                 default_code_line_numbers: None,
+                audio_paints: None,
             };
             let scene = prepare_edgeless_scene(&mut self.state, &input, window);
             let authoring = &mut self.state.authoring;
@@ -1365,6 +1368,7 @@ mod tests {
                     editing_selection: None,
                     local_collapsed: None,
                     default_code_line_numbers: None,
+                    audio_paints: None,
                 },
                 window,
             ));

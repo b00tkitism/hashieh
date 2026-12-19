@@ -5,6 +5,7 @@
 //! Popovers mount at `>= 0.01` opacity while opening and drop listeners while fading out.
 
 mod attachment_toolbar;
+mod audio_rate_menu;
 mod block_toggles;
 mod bookmark_prompt;
 mod bookmark_toolbar;
@@ -283,7 +284,10 @@ pub(super) const COPY_BUTTON_SIZE: f32 = 28.0;
 /// A pointer this close to a block's row still counts as hovering it.
 pub(super) const HOVER_SLACK: f32 = 9.0;
 
-pub use events::{BlockMenuAction, DocEdit, OverlayEffects, OverlayEvent, SelectionFormatKind};
+pub use events::{
+    AudioOverlayAction, AudioOverlayUiState, BlockMenuAction, DocEdit, OverlayEffects,
+    OverlayEvent, SelectionFormatKind,
+};
 
 /// The outermost Callout that contains `block_id` under `node`: `None` when `node` does not
 /// contain the block, `Some(None)` when no Callout contains it. One pass from the top that only
@@ -369,6 +373,8 @@ pub struct OverlayScene<'a> {
     pub local_collapsed: &'a BTreeSet<String>,
     /// Effective top-bar height (`0.0` when embedded with `hide_chrome`, `TOPBAR_HEIGHT` standalone).
     pub topbar_height: f32,
+    /// Per-audio-block UI flags for hit targets and the rate menu.
+    pub audio_ui: Option<Rc<HashMap<String, AudioOverlayUiState>>>,
 }
 
 impl OverlayScene<'_> {
@@ -899,6 +905,7 @@ mod pane_dismissal_tests {
                 page_readonly: false,
                 local_collapsed: &BTreeSet::new(),
                 topbar_height: 0.0,
+                audio_ui: None,
             };
             let palette = PlaygroundTheme::Light.palette();
             let mut overlays = Overlays::new();

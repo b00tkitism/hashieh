@@ -215,8 +215,7 @@ impl PlaygroundView {
                 ..
             } = &node.content
                 && !source_id.is_empty()
-                && (mime_type.eq_ignore_ascii_case("application/pdf")
-                    || name.to_ascii_lowercase().ends_with(".pdf"))
+                && blocksuite_playground_doc::read::is_pdf_attachment(name, mime_type)
             {
                 out.push((node.id.clone(), source_id.clone()));
             }

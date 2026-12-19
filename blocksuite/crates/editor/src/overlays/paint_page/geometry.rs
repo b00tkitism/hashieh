@@ -860,6 +860,7 @@ mod tests {
                 page_readonly: false,
                 local_collapsed,
                 topbar_height: 52.0,
+                audio_ui: None,
             }
         }
 

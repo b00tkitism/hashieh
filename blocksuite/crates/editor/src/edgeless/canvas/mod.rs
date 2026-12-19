@@ -755,6 +755,7 @@ pub struct EdgelessRenderInput<'a> {
     pub page_titles: &'a BTreeMap<String, String>,
     pub images: &'a HashMap<String, ImageSlot>,
     pub pdf_previews: Option<&'a HashMap<String, crate::block_flow::PdfPreviewPage>>,
+    pub audio_paints: Option<&'a HashMap<String, crate::block_flow::AudioPlaybackPaint>>,
     pub doc_directory: Option<&'a dyn crate::directory::WorkspaceDocDirectory>,
     pub viewport_width: f32,
     pub viewport_height: f32,

@@ -119,6 +119,7 @@ impl Render for Board {
             page_titles: &BTreeMap::new(),
             images: &HashMap::new(),
             pdf_previews: None,
+            audio_paints: None,
             doc_directory: None,
             viewport_width: WIDTH as f32,
             viewport_height: HEIGHT as f32,

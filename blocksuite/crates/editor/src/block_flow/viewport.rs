@@ -878,7 +878,7 @@ mod tests {
                     text: None,
                     prefix: None,
                     code_scroll: None,
-                    pdf_controls: None,
+                    attachment_controls: None,
                     table_cells: Default::default(),
                     caption_slot: None,
                     prims: Vec::new(),

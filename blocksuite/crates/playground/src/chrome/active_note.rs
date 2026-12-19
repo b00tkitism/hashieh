@@ -398,7 +398,7 @@ impl PlaygroundView {
                 }
                 FlowKind::Attachment => {
                     let selected = selected_attachment.as_deref() == Some(block.block_id.as_str());
-                    let can_open_pdf = block.body.pdf_controls.is_some()
+                    let can_open_pdf = block.body.pdf_controls().is_some()
                         || snapshot.block(&block.block_id).is_some_and(|n| {
                             matches!(
                                 &n.content,
@@ -408,8 +408,9 @@ impl PlaygroundView {
                                     source_id,
                                     ..
                                 } if !source_id.is_empty()
-                                    && (mime_type.eq_ignore_ascii_case("application/pdf")
-                                        || name.to_ascii_lowercase().ends_with(".pdf"))
+                                    && blocksuite_playground_doc::read::is_pdf_attachment(
+                                        name, mime_type,
+                                    )
                             )
                         });
                     let bid = block.block_id.clone();
@@ -442,6 +443,97 @@ impl PlaygroundView {
                             .snapshot_focused(selected);
                     }
                     elements.push(card.into_any_element());
+                    if let Some(audio) = block.body.audio_controls() {
+                        let ui_state = self
+                            .audio
+                            .ui_state()
+                            .and_then(|map| map.get(&block.block_id).copied());
+                        let bid = &block.block_id;
+                        let push_btn =
+                            |r: FlowRect,
+                             id: String,
+                             ev: OverlayEvent,
+                             els: &mut Vec<AnyElement>| {
+                                els.push(
+                                    place_rect(to_viewport(
+                                        transform,
+                                        vp_origin,
+                                        &r.translated(rect.x, rect.y),
+                                    ))
+                                    .id(SharedString::from(id))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.dispatch_overlay(ev.clone(), w, cx);
+                                    }))
+                                    .into_any_element(),
+                                );
+                            };
+                        push_btn(
+                            audio.play_btn,
+                            format!("an-audio-play-{bid}"),
+                            OverlayEvent::Audio {
+                                block_id: bid.clone(),
+                                action: crate::overlays::AudioOverlayAction::TogglePlay,
+                            },
+                            &mut elements,
+                        );
+                        push_btn(
+                            audio.rate_btn,
+                            format!("an-audio-rate-{bid}"),
+                            OverlayEvent::ToggleBlockSubmenu(
+                                crate::overlays::BlockToolbarSubmenu::AudioRate(bid.clone()),
+                            ),
+                            &mut elements,
+                        );
+                        if ui_state.is_some_and(|u| u.is_ready) {
+                            let wf_vp = to_viewport(
+                                transform,
+                                vp_origin,
+                                &audio.waveform_rect.translated(rect.x, rect.y),
+                            );
+                            let wf_bid = bid.clone();
+                            let controls = *audio;
+                            let block_x = rect.x;
+                            elements.push(
+                                place_rect(wf_vp)
+                                    .id(SharedString::from(format!("an-audio-waveform-{bid}")))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
+                                            cx.stop_propagation();
+                                            let lx = f32::from(ev.position.x) - f32::from(this.pane_origin().x);
+                                            let ly = f32::from(ev.position.y) - f32::from(this.pane_origin().y);
+                                            let wx = transform.screen_to_local(lx, ly).0;
+                                            let p = controls.progress_from_local_x(wx - block_x) as f32;
+                                            this.dispatch_overlay(
+                                                OverlayEvent::Audio {
+                                                    block_id: wf_bid.clone(),
+                                                    action: crate::overlays::AudioOverlayAction::SeekStart(p),
+                                                },
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
+                        if ui_state.is_some_and(|u| u.can_reload) {
+                            push_btn(
+                                audio.reload_btn,
+                                format!("an-audio-reload-{bid}"),
+                                OverlayEvent::Audio {
+                                    block_id: bid.clone(),
+                                    action: crate::overlays::AudioOverlayAction::Reload,
+                                },
+                                &mut elements,
+                            );
+                        }
+                    }
                 }
                 FlowKind::EmbedLinkedDoc | FlowKind::EmbedSyncedDoc => {
                     // Open the doc like the canvas card does: a linked card with `params`

@@ -263,9 +263,12 @@ impl PlaygroundView {
                 BlockContent::Attachment {
                     name,
                     size,
+                    mime_type,
                     source_id,
                     ..
-                } if !source_id.is_empty() => {
+                } if !source_id.is_empty()
+                    && blocksuite_playground_doc::read::is_pdf_attachment(name, mime_type) =>
+                {
                     let title = if name.is_empty() {
                         "Untitled.pdf".to_string()
                     } else {
@@ -393,6 +396,7 @@ impl PlaygroundView {
                                 matches!(n.content, BlockContent::Attachment { embed: true, .. })
                             });
                         if is_embed {
+                            self.stop_audio_block(block_id);
                             let _ = self.run_overlay_edit(
                                 DocEdit::SetProp {
                                     block_id: block_id.clone(),
@@ -406,21 +410,36 @@ impl PlaygroundView {
                         }
                     }
                     AttachmentToolbarAction::EmbedView if !readonly => {
-                        let is_card = self
+                        let embed_target = self
                             .snapshot
                             .as_ref()
                             .and_then(|s| s.block(block_id))
-                            .is_some_and(|n| {
-                                matches!(
-                                    n.content,
-                                    BlockContent::Attachment {
-                                        embed: false,
-                                        ref source_id,
-                                        ..
-                                    } if !source_id.is_empty()
-                                )
+                            .and_then(|n| match &n.content {
+                                BlockContent::Attachment {
+                                    embed: false,
+                                    name,
+                                    mime_type,
+                                    source_id,
+                                    ..
+                                } if !source_id.is_empty() => {
+                                    let is_pdf = blocksuite_playground_doc::read::is_pdf_attachment(
+                                        name, mime_type,
+                                    );
+                                    let is_audio =
+                                        blocksuite_playground_doc::read::is_audio_attachment(
+                                            name, mime_type,
+                                        ) && crate::block_flow::has_audio_playback_host();
+                                    if is_pdf {
+                                        Some(true)
+                                    } else if is_audio {
+                                        Some(false)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
                             });
-                        if is_card {
+                        if let Some(is_pdf) = embed_target {
                             let _ = self.run_overlay_edit(
                                 DocEdit::SetProp {
                                     block_id: block_id.clone(),
@@ -430,13 +449,16 @@ impl PlaygroundView {
                                 window,
                                 cx,
                             );
-                            let attachments = self.active_pdf_attachments();
-                            self.refresh_pdf_previews(&attachments);
+                            if is_pdf {
+                                let attachments = self.active_pdf_attachments();
+                                self.refresh_pdf_previews(&attachments);
+                            }
                             self.set_block_selection(vec![block_id.clone()], false, window, cx);
                         }
                     }
                     AttachmentToolbarAction::OpenViewer => self.open_pdf_viewer(block_id, cx),
                     AttachmentToolbarAction::Replace if !readonly => {
+                        self.stop_audio_block(block_id);
                         self.trigger_attachment_replace_picker(block_id.clone(), cx);
                     }
                     AttachmentToolbarAction::Reload => self.reload_attachment(block_id, cx),
@@ -472,6 +494,7 @@ impl PlaygroundView {
                         );
                     }
                     AttachmentToolbarAction::Delete if !readonly => {
+                        self.stop_audio_block(block_id);
                         let _ = self.execute_block_menu_action(
                             block_id,
                             BlockMenuAction::Delete,

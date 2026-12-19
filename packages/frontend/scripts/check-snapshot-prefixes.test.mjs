@@ -455,8 +455,8 @@ test('rejects bare snapshot container IDs in Wasm Data segments', () => {
   }
 });
 
-test('verifies all 324 live prefixes including desktop production sources', () => {
-  assert.equal(ZERO_IN_PRODUCTION.length, 324);
+test('verifies all 326 live prefixes including desktop production sources', () => {
+  assert.equal(ZERO_IN_PRODUCTION.length, 326);
   const firstBatchAdditions = ZERO_IN_PRODUCTION.slice(81, 175);
   assert.deepEqual(
     firstBatchAdditions,
@@ -581,9 +581,14 @@ test('verifies all 324 live prefixes including desktop production sources', () =
     'Explorer row prefixes must match appended order'
   );
   assert.deepEqual(
-    ZERO_IN_PRODUCTION.slice(323),
+    ZERO_IN_PRODUCTION.slice(323, 324),
     ['desktop.inspector.resize'],
     'Right sidebar resize prefix must match appended order'
+  );
+  assert.deepEqual(
+    ZERO_IN_PRODUCTION.slice(324),
+    ['overlay.audio_rate_menu.', 'overlay.audio_rate_menu'],
+    'Audio rate menu prefixes must match appended order'
   );
   assert.equal(
     new Set(ZERO_IN_PRODUCTION).size,
@@ -684,7 +689,7 @@ test('verifies all 324 live prefixes including desktop production sources', () =
     true,
     `Missing prefixes in repo: ${result.missing.join(', ')}`
   );
-  assert.equal(Object.keys(result.counts).length, 324);
+  assert.equal(Object.keys(result.counts).length, 326);
   for (const prefix of [
     ...DESKTOP_PREFIXES,
     ...NEW_DESKTOP_PREFIXES,
@@ -912,7 +917,7 @@ test('fails CLI gate on desktop prefixes in Section 11 and ignores custom/code s
       encoding: 'utf8',
     });
     assert.equal(passRun.status, 0, passRun.stderr);
-    assert.match(passRun.stdout, /324\/324 prefixes at 0/);
+    assert.match(passRun.stdout, /326\/326 prefixes at 0/);
 
     const desktopOnlyOptWasm = join(dir, 'affine_desktop_bg.opt.wasm');
     writeFileSync(
@@ -925,7 +930,7 @@ test('fails CLI gate on desktop prefixes in Section 11 and ignores custom/code s
       { encoding: 'utf8' }
     );
     assert.equal(singleRun.status, 0, singleRun.stderr);
-    assert.match(singleRun.stdout, /324\/324 prefixes at 0/);
+    assert.match(singleRun.stdout, /326\/326 prefixes at 0/);
     assert.match(singleRun.stdout, /affine_desktop_bg\.opt\.wasm/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

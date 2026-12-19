@@ -103,6 +103,7 @@ pub enum BlockToolbarSubmenu {
     ImageMore(String),
     AttachmentView(String),
     AttachmentMore(String),
+    AudioRate(String),
     BookmarkView(String),
     BookmarkStyle(String),
     BookmarkMore(String),
@@ -610,6 +611,10 @@ impl Overlays {
                             && self.surface_ref_hover.active_target() == Some(id))
                 }
                 S::LinkPopupView | S::LinkPopupMore => self.link_popup.is_some(),
+                S::AudioRate(id) => scene
+                    .layout
+                    .block(id)
+                    .is_some_and(|b| b.body.audio_controls().is_some()),
             };
             if !shown {
                 self.close_block_submenu();

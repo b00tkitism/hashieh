@@ -277,6 +277,8 @@ const CORE_ICONS = [
   ['SCRIBBLED_TRIANGLE', 'ScribbledTriangleIcon'],
   ['SCRIBBLED_ROUNDED_RECTANGLE', 'ScribbledRoundedRectangleIcon'],
   ['DISCORD', 'DiscordIcon'],
+  ['VOICE', 'VoiceIcon'],
+  ['PLAY_FILL', 'PlayFillIcon'],
 ];
 
 /**

@@ -122,6 +122,7 @@ fn canvas_input<'a>(
         page_titles: &view.page_titles,
         images: &view.images,
         pdf_previews: Some(&view.pdf_previews),
+        audio_paints: view.audio.edgeless_paints(),
         doc_directory: Some(view.doc_directory()),
         viewport_width: 0.0,
         viewport_height: 0.0,

@@ -66,6 +66,7 @@ impl PlaygroundView {
             || self.overlays.dragged_block().is_some()
             || self.image_resize_drag.is_some()
             || self.scrollbar_drag.is_some()
+            || self.audio.is_scrubbing()
             || self.editor.dragging
             || self.touch_selection_menu_open
             || self.pdf_viewer.is_open()

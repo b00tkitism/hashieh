@@ -348,9 +348,31 @@ impl PlaygroundView {
                 // Present bytes are decoded once; bytes that are no image stay unavailable
                 // and are never fetched again.
                 self.blob_fetches.remove(&source_id);
+                let kinds = self.audio.blob_ref_kinds_for(&source_id);
+                let track_image = !(kinds.by_audio && !kinds.by_image);
+                let same_bytes = self
+                    .state
+                    .blobs
+                    .get(&source_id)
+                    .is_some_and(|existing| existing.as_slice() == bytes.as_slice());
                 let bytes = Arc::new(bytes);
                 self.state.blobs.insert(source_id.clone(), bytes.clone());
-                self.images.decode_into_slot(source_id, &bytes);
+                if kinds.by_audio {
+                    if same_bytes {
+                        self.audio.set_host_blob_status(
+                            source_id.clone(),
+                            crate::overlays::AudioHostBlobStatus::Ready,
+                        );
+                    } else {
+                        self.audio.on_blob_changed(
+                            &source_id,
+                            crate::overlays::AudioHostBlobStatus::Ready,
+                        );
+                    }
+                }
+                if track_image {
+                    self.images.decode_into_slot(source_id, &bytes);
+                }
                 blob_arrived = true;
                 Ok(RoomEffects::default())
             }
@@ -364,10 +386,20 @@ impl PlaygroundView {
                     fetch.next_retry_ms =
                         now_ms.saturating_add(blob_retry_backoff_ms(fetch.misses));
                     // The frame says so after a few misses; the fetch keeps retrying.
-                    if fetch.misses >= BLOB_MISSES_SHOWN_UNAVAILABLE
-                        && !matches!(self.images.get(&source_id), Some(ImageSlot::Unavailable))
-                    {
-                        self.images.insert(source_id, ImageSlot::Unavailable);
+                    if fetch.misses >= BLOB_MISSES_SHOWN_UNAVAILABLE {
+                        let kinds = self.audio.blob_ref_kinds_for(&source_id);
+                        let track_image = !(kinds.by_audio && !kinds.by_image);
+                        if kinds.by_audio {
+                            self.audio.on_blob_changed(
+                                &source_id,
+                                crate::overlays::AudioHostBlobStatus::Missing,
+                            );
+                        }
+                        if track_image
+                            && !matches!(self.images.get(&source_id), Some(ImageSlot::Unavailable))
+                        {
+                            self.images.insert(source_id, ImageSlot::Unavailable);
+                        }
                     }
                 }
                 Ok(RoomEffects::default())

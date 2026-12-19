@@ -79,8 +79,9 @@ fn resolve_attachment_toolbar_state(
     else {
         return None;
     };
-    let is_pdf = mime_type.eq_ignore_ascii_case("application/pdf")
-        || name.to_ascii_lowercase().ends_with(".pdf");
+    let is_pdf = blocksuite_playground_doc::read::is_pdf_attachment(name, mime_type);
+    let is_audio = blocksuite_playground_doc::read::is_audio_attachment(name, mime_type);
+    let can_embed_audio = is_audio && crate::block_flow::has_audio_playback_host();
     let is_citation = node.props.get("prop:style").and_then(|v| v.as_str()) == Some("citation");
     let has_footnote_identifier = node
         .props
@@ -93,7 +94,7 @@ fn resolve_attachment_toolbar_state(
     }
     Some(AttachmentToolbarState {
         embed: *embed,
-        can_embed: is_pdf && has_source && !*embed,
+        can_embed: (is_pdf || can_embed_audio) && has_source && !*embed,
         has_caption: !caption.is_empty(),
         download,
         replace: can_pick_files,

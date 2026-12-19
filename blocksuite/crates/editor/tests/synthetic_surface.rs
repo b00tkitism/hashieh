@@ -84,6 +84,7 @@ fn prepare(state: &mut EdgelessCanvasState, doc: &PageSnapshot, rev: u64, window
         page_titles: &BTreeMap::new(),
         images: &HashMap::new(),
         pdf_previews: None,
+        audio_paints: None,
         doc_directory: None,
         viewport_width: 1280.,
         viewport_height: 800.,

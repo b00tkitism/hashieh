@@ -244,8 +244,7 @@ fn embedded_pdf_preserves_exact_aspect_ratio_for_portrait_and_landscape() {
                         .block("b-pdf")
                         .unwrap()
                         .body
-                        .pdf_controls
-                        .as_deref()
+                        .pdf_controls()
                         .copied()
                         .unwrap()
                 })
@@ -300,7 +299,7 @@ fn attachment_card_embed_toggle_undo_and_readonly_peek() {
                 let col_w = page_geometry(f32::from(w.viewport_size().width)).column_width;
                 let layout = v.ensure_layout(col_w, w).unwrap();
                 let body = &layout.block("b-pdf").unwrap().body;
-                (body.height, body.pdf_controls.is_some())
+                (body.height, body.pdf_controls().is_some())
             })
             .unwrap()
     });

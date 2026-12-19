@@ -101,6 +101,7 @@ impl PlaygroundView {
             page_titles: &self.page_titles,
             images: &self.images,
             pdf_previews: Some(&self.pdf_previews),
+            audio_paints: None,
             doc_directory: Some(doc_dir),
             viewport_width: f32::from(vp_size.width).max(1.0),
             viewport_height: f32::from(vp_size.height).max(1.0),

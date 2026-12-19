@@ -345,6 +345,8 @@ export const ZERO_IN_PRODUCTION = Object.freeze([
   'desktop.explorer.brief.',
   'desktop.explorer.inline_properties.',
   'desktop.inspector.resize',
+  'overlay.audio_rate_menu.',
+  'overlay.audio_rate_menu',
 ]);
 
 const WASM_MAGIC = new Uint8Array([0x00, 0x61, 0x73, 0x6d]);

@@ -187,11 +187,12 @@ impl FlowPass<'_> {
                 }
             }
             BlockContent::Attachment { .. } => {
-                match node.props.get("prop:style").and_then(|v| v.as_str()) {
+                let style_bits = match node.props.get("prop:style").and_then(|v| v.as_str()) {
                     Some("horizontal" | "horizontalThin") => 1,
                     Some("cube" | "cubeThick") => 2,
                     _ => 0,
-                }
+                };
+                style_bits | (u8::from(super::has_audio_playback_host()) << 2)
             }
             BlockContent::Code { .. } => {
                 let ln = match node.props.get("prop:lineNumber").and_then(|v| v.as_bool()) {

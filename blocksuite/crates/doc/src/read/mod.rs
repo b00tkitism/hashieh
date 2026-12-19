@@ -120,7 +120,7 @@ pub use rich_blocks::{TableCell, TableColumn, TableData, TableRow};
 pub use surface::*;
 pub use transcription::{
     TranscriptionData, TranscriptionQuality, TranscriptionSourceAudio, active_transcription_child,
-    shows_attachment_children,
+    is_audio_attachment, is_pdf_attachment, shows_attachment_children,
 };
 
 /// Kind of external embedded card (`affine:embed-*` flavours).

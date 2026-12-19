@@ -3,7 +3,9 @@ use ui::{
     point, px, size,
 };
 
-use crate::block_flow::BlockPaint;
+use std::collections::HashMap;
+
+use crate::block_flow::{AudioPlaybackPaint, BlockPaint};
 
 use super::PaintSurfaceBlock;
 use super::{
@@ -47,7 +49,12 @@ impl PaintNote {
 impl PaintSurfaceBlock {
     /// Paint the content top-aligned and clipped to the block frame, rotated about its center,
     /// with the caption below the frame.
-    pub(super) fn paint(&self, window: &mut Window, cx: &mut ui::App) {
+    pub(super) fn paint(
+        &self,
+        audio_paints: Option<&HashMap<String, AudioPlaybackPaint>>,
+        window: &mut Window,
+        cx: &mut ui::App,
+    ) {
         let (x, y) = self.rect.center();
         let transform = TransformationMatrix::unit()
             .translate(point(ScaledPixels(x), ScaledPixels(y)))
@@ -93,12 +100,14 @@ impl PaintSurfaceBlock {
             if inset_y < f32::from(clip.size.height) {
                 window.with_local_paint_mask(ContentMask { bounds: clip }, |window| {
                     for block in &self.layout.blocks {
+                        let mut bp = BlockPaint::default();
+                        bp.audio = audio_paints.and_then(|m| m.get(&block.block_id)).cloned();
                         block.body.paint_content(
                             point(
                                 px(self.rect.x + inset_x + block.x),
                                 px(self.rect.y + inset_y),
                             ),
-                            BlockPaint::default(),
+                            bp,
                             window,
                             cx,
                         );
@@ -153,7 +162,7 @@ impl PreparedEdgelessScene {
                 PaintItem::SurfaceBlock(i) => {
                     let block = &self.surface_blocks[i];
                     if block.world_aabb.intersects(visible) {
-                        block.paint(window, cx);
+                        block.paint(None, window, cx);
                     }
                     continue;
                 }

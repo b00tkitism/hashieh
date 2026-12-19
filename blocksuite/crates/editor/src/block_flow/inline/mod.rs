@@ -616,6 +616,8 @@ pub(super) enum Prim {
         world_origin: (f32, f32),
         scale: f32,
     },
+    /// Dynamic body of an embedded audio attachment block painted from `BlockPaint::audio`.
+    AudioBody(Box<super::audio_player::AudioBodyPrim>),
 }
 
 #[cfg(test)]

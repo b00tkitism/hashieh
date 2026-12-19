@@ -122,6 +122,10 @@ impl PlaygroundView {
                 let _ = self.insert_picked_attachment_bytes(&bytes, &name, &mime_type, window, cx);
                 true
             }
+            OverlayEvent::Audio { block_id, action } => {
+                self.handle_audio_overlay_action(block_id, *action, window, cx);
+                true
+            }
             OverlayEvent::AttachmentPdfPage { block_id, delta } => {
                 self.step_attachment_pdf_page(block_id, *delta, cx);
                 true

@@ -43,6 +43,7 @@ pub(crate) enum TouchStrokeOwner {
     None,
     Page,
     ImageResize,
+    AudioScrub,
     ModalOverlay,
     TableAxisMenu,
 }
@@ -98,28 +99,45 @@ impl PlaygroundView {
                 }
             }
             match (self.mode, gesture) {
-                (PlaygroundMode::Page, TouchGesture::PanStart { origin, .. }) => {
+                (_, TouchGesture::PanStart { origin, .. }) => {
                     self.cancel_flings();
                     self.scroll_axis_latch.reset_touch();
                     self.touch_selection_menu_open = false;
                     self.edgeless_readonly_selection_target = None;
-                    if self.image_resize_drag.as_ref().is_some_and(|d| d.via_touch)
-                        || self.try_start_touch_image_resize(
-                            f32::from(origin.x),
-                            f32::from(origin.y),
-                            window,
-                            cx,
-                        )
+                    let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
+                    if self.mode == PlaygroundMode::Page
+                        && (self.image_resize_drag.as_ref().is_some_and(|d| d.via_touch)
+                            || self.try_start_touch_image_resize(ox, oy, window, cx))
                     {
                         self.active_touch_owner = TouchStrokeOwner::ImageResize;
+                    } else if self.try_start_touch_audio_scrub(ox, oy, cx) {
+                        self.active_touch_owner = TouchStrokeOwner::AudioScrub;
                     }
+                }
+                (_, TouchGesture::PanUpdate { position, .. })
+                    if self.active_touch_owner == TouchStrokeOwner::AudioScrub
+                        || self.audio.is_scrubbing() =>
+                {
+                    let _ = self.handle_audio_scrub_move(
+                        f32::from(position.x),
+                        f32::from(position.y),
+                        true,
+                        cx,
+                    );
+                }
+                (_, TouchGesture::PanEnd { .. })
+                    if self.active_touch_owner == TouchStrokeOwner::AudioScrub
+                        || self.audio.is_scrubbing() =>
+                {
+                    let _ = self.handle_audio_scrub_up(cx);
+                    self.active_touch_owner = TouchStrokeOwner::None;
                 }
                 (PlaygroundMode::Page, TouchGesture::PanUpdate { position, .. })
                     if self.active_touch_owner == TouchStrokeOwner::ImageResize =>
                 {
                     let _ = self.update_image_resize_drag(f32::from(position.x), true, cx);
                 }
-                (_, TouchGesture::PanStart { .. } | TouchGesture::PinchStart { .. }) => {
+                (_, TouchGesture::PinchStart { .. }) => {
                     self.cancel_flings();
                     self.scroll_axis_latch.reset_touch();
                     self.touch_selection_menu_open = false;
@@ -131,6 +149,10 @@ impl PlaygroundView {
                     self.touch_selection_menu_open = false;
                     self.edgeless_readonly_selection_target = None;
                     let (x, y) = (f32::from(position.x), f32::from(position.y));
+                    if self.try_start_touch_audio_scrub(x, y, cx) {
+                        let _ = self.handle_audio_scrub_up(cx);
+                        continue;
+                    }
                     if self.try_touch_expanded_control_hit(x, y, window, cx) {
                         continue;
                     }
@@ -178,11 +200,20 @@ impl PlaygroundView {
                         cx.notify();
                     }
                 }
-                (PlaygroundMode::Edgeless, TouchGesture::Tap { .. }) => {
+                (PlaygroundMode::Edgeless, TouchGesture::Tap { position, count }) => {
                     self.cancel_flings();
                     self.scroll_axis_latch.reset_touch();
                     self.touch_selection_menu_open = false;
                     self.edgeless_readonly_selection_target = None;
+                    if count == 1
+                        && self.try_start_touch_audio_scrub(
+                            f32::from(position.x),
+                            f32::from(position.y),
+                            cx,
+                        )
+                    {
+                        let _ = self.handle_audio_scrub_up(cx);
+                    }
                 }
                 (PlaygroundMode::Page, TouchGesture::LongPress { position }) => {
                     self.cancel_flings();
@@ -407,6 +438,10 @@ impl PlaygroundView {
                 && self.image_resize_drag.is_some()
             {
                 self.cancel_image_resize_drag();
+                cx.notify();
+            }
+            if self.active_touch_owner == TouchStrokeOwner::AudioScrub && self.audio.cancel_scrub()
+            {
                 cx.notify();
             }
             self.touch_long_press_anchor = None;

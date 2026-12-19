@@ -16,6 +16,22 @@ pub struct FlowLookup {
     /// `(id_hash(block_id), index)` for each block, sorted.
     ids: OnceCell<Box<[(u64, u32)]>>,
     cull: OnceCell<CullIndex>,
+    audio_block_indices: Vec<usize>,
+}
+
+impl FlowLookup {
+    pub(in crate::block_flow) fn from_blocks(blocks: &[FlowBlock]) -> Self {
+        let audio_block_indices = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.body.audio_controls().is_some().then_some(i))
+            .collect();
+        Self {
+            ids: OnceCell::new(),
+            cull: OnceCell::new(),
+            audio_block_indices,
+        }
+    }
 }
 
 /// The running maximum of the block bottoms of one layout, in block order, alongside the
@@ -93,6 +109,10 @@ fn id_hash(id: &str) -> u64 {
 }
 
 impl FlowLayout {
+    /// Pre-indexed positions of embedded audio attachment blocks in `self.blocks` (O(1) empty check).
+    pub fn audio_block_indices(&self) -> &[usize] {
+        &self.lookup.audio_block_indices
+    }
     pub fn block(&self, block_id: &str) -> Option<&FlowBlock> {
         self.blocks.get(self.position(block_id)?)
     }
@@ -161,7 +181,7 @@ mod tests {
             text: None,
             prefix: None,
             code_scroll: None,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
             prims: Vec::new(),

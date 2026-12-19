@@ -146,12 +146,17 @@ impl PlaygroundView {
                         .is_some()
                     {
                         self.active_touch_owner = crate::TouchStrokeOwner::ImageResize;
+                    } else if self.hits_ready_audio_waveform(x0, y0).is_some() {
+                        self.active_touch_owner = crate::TouchStrokeOwner::AudioScrub;
                     } else {
                         self.active_touch_owner = crate::TouchStrokeOwner::Page;
                     }
                 }
             }
-            if self.active_touch_owner == crate::TouchStrokeOwner::ImageResize {
+            if matches!(
+                self.active_touch_owner,
+                crate::TouchStrokeOwner::ImageResize | crate::TouchStrokeOwner::AudioScrub
+            ) {
                 return;
             }
             if self.active_touch_owner == crate::TouchStrokeOwner::ModalOverlay {

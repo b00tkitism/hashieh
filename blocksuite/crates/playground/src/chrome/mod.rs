@@ -48,6 +48,7 @@ impl PlaygroundView {
             page_titles: &self.page_titles,
             images: &self.images,
             pdf_previews: Some(&self.pdf_previews),
+            audio_paints: self.audio.edgeless_paints(),
             doc_directory: Some(self.doc_directory()),
             viewport_width: 0.0,
             viewport_height: 0.0,
@@ -453,6 +454,7 @@ impl PlaygroundView {
 
         let (_, utc_offset_minutes) = self.local_calendar_now(cx);
         let offset_at = self.utc_offset_resolver();
+        self.sync_audio_host_env();
         let (_, preview_rev) = self.preview_revisions();
         let direction = window.layout_direction();
         // Prepare the spatial scene once before building floating selection chrome so
@@ -473,6 +475,7 @@ impl PlaygroundView {
                 page_titles: &self.page_titles,
                 images: &self.images,
                 pdf_previews: Some(&self.pdf_previews),
+                audio_paints: None,
                 doc_directory: Some(doc_dir),
                 viewport_width,
                 viewport_height,
@@ -497,6 +500,7 @@ impl PlaygroundView {
             }
             prepared
         };
+        self.sync_edgeless_audio(&render_snapshot, viewport_width, viewport_height, cx);
         if !presenting {
             self.reveal_edgeless_spatial_caret(window);
             self.prepare_edgeless_find(vp_size, cx);
@@ -535,6 +539,7 @@ impl PlaygroundView {
             page_titles: &self.page_titles,
             images: &self.images,
             pdf_previews: Some(&self.pdf_previews),
+            audio_paints: self.audio.edgeless_paints(),
             doc_directory: Some(doc_dir),
             viewport_width,
             viewport_height,

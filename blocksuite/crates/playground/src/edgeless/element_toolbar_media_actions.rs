@@ -309,13 +309,30 @@ impl PlaygroundView {
     ) {
         let block_id = node.id.clone();
         match &node.content {
-            BlockContent::Attachment { .. } => {
+            BlockContent::Attachment {
+                name,
+                mime_type,
+                source_id,
+                ..
+            } => {
                 let cur = node
                     .props
                     .get("prop:embed")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let next = !cur;
+                if next {
+                    let can_embed = !source_id.is_empty()
+                        && (blocksuite_playground_doc::read::is_pdf_attachment(name, mime_type)
+                            || (blocksuite_playground_doc::read::is_audio_attachment(
+                                name, mime_type,
+                            ) && crate::block_flow::has_audio_playback_host()));
+                    if !can_embed {
+                        return;
+                    }
+                } else {
+                    self.stop_audio_block(&block_id);
+                }
                 let commit = self.page_mut().ok().and_then(|page| {
                     page.structural_edit(now_ms, move |page| {
                         page.set_block_prop(

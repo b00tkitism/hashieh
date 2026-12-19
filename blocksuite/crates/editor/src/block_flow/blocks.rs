@@ -147,7 +147,7 @@ impl FlowPass<'_> {
             }),
             prefix: None,
             code_scroll: None,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         }
@@ -292,7 +292,7 @@ impl FlowPass<'_> {
             }),
             prefix: Some(prefix),
             code_scroll: None,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         }
@@ -316,7 +316,7 @@ impl FlowPass<'_> {
             text: None,
             prefix: None,
             code_scroll: None,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         }
@@ -559,7 +559,7 @@ impl FlowPass<'_> {
             }),
             prefix: None,
             code_scroll,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         };
@@ -714,7 +714,7 @@ impl FlowPass<'_> {
             text: None,
             prefix: None,
             code_scroll: None,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         };

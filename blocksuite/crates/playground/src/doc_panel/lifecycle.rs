@@ -67,6 +67,7 @@ impl PlaygroundView {
         self.failed_pdf_blobs.clear();
         self.pdf_page_indices.clear();
         self.pdf_viewer.clear(&mut self.images);
+        self.audio.release_and_clear();
         self.last_opened_embed_doc = None;
         self.nav_history.clear();
         self.page_id = None;
@@ -171,8 +172,27 @@ fn subscribe_typed_wakeup(
 
 pub(crate) fn install_preview_wakeup(
     tasks: &mut Vec<ui::Task<()>>,
+    audio_scope_id: u64,
     cx: &mut ui::Context<PlaygroundView>,
 ) {
+    let (audio_tx, audio_rx) = async_channel::bounded::<()>(1);
+    let audio_sub = crate::block_flow::subscribe_audio_wakeup(
+        audio_scope_id,
+        Arc::new(move || {
+            let _ = audio_tx.try_send(());
+        }),
+    );
+    tasks.push(cx.spawn(async move |this, cx| {
+        let _keep_alive = audio_sub;
+        while audio_rx.recv().await.is_ok() {
+            if this
+                .update(cx, |view, cx| view.on_audio_wakeup(cx))
+                .is_err()
+            {
+                break;
+            }
+        }
+    }));
     #[cfg(not(target_arch = "wasm32"))]
     crate::block_flow::ensure_native_preview_providers_installed();
     #[cfg(target_arch = "wasm32")]

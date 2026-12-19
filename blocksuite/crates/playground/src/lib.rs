@@ -222,15 +222,12 @@ pub struct PlaygroundView {
     /// What each referenced image shows. An entry without a pending fetch was decoded
     /// from its blob and is final.
     pub(crate) images: image_cache::ImageStore,
-    /// Rasterized PDF attachment previews keyed by attachment block id.
     pub(crate) pdf_previews: HashMap<String, block_flow::PdfPreviewPage>,
-    /// Cache key `(source_id, page_index, content_hash)` for each rendered PDF attachment block.
     pub(crate) pdf_preview_keys: HashMap<String, (String, usize, u64)>,
-    /// Failed PDF blobs `(source_id, byte_len, content_hash)` skipped on subsequent frames.
     pub(crate) failed_pdf_blobs: BTreeSet<(String, usize, u64)>,
-    /// Active 0-based page index for each embedded PDF attachment block id.
     pub(crate) pdf_page_indices: HashMap<String, usize>,
     pub(crate) pdf_viewer: overlays::PdfViewerOverlay,
+    pub(crate) audio: overlays::AudioPlayerRuntime,
     /// Whether the user explicitly dismissed the mobile keyboard toolbar for the current focus.
     pub(crate) keyboard_toolbar_dismissed: bool,
     /// Cached per-frame software-keyboard and bottom safe-area insets (logical px).
@@ -372,7 +369,8 @@ impl PlaygroundView {
         let initial = DocState::new(HOME_PAGE_ID, 1).map(|state| (state, None));
         let (state, room) = initial.expect("valid initial document state");
 
-        doc_panel::install_preview_wakeup(&mut tasks, cx);
+        let audio = overlays::AudioPlayerRuntime::default();
+        doc_panel::install_preview_wakeup(&mut tasks, audio.scope_id(), cx);
 
         let default_doc_directory = directory::InMemoryDocDirectory::with_namespace(format!(
             "doc:{:x}",
@@ -418,6 +416,7 @@ impl PlaygroundView {
             failed_pdf_blobs: BTreeSet::new(),
             pdf_page_indices: HashMap::new(),
             pdf_viewer: Default::default(),
+            audio,
             keyboard_toolbar_dismissed: false,
             ime_insets: chrome::ImeInsetsState::default(),
             table_cell: None,
@@ -629,6 +628,7 @@ impl PlaygroundView {
         self.edgeless_readonly_selection_target = None;
         self.caret_blink_task = None;
         self.scrollbar_drag = None;
+        self.audio.cancel_scrub();
         self.context_toast_timer = None;
         self.context_paste_task = None;
         self.context_menu_target = None;

@@ -87,10 +87,23 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.source == ui::ScrollSource::Touch
-            && self.capture_table_axis_touch_scroll(window, cx)
-        {
-            return;
+        if event.source == ui::ScrollSource::Touch {
+            if self.capture_table_axis_touch_scroll(window, cx)
+                || self.active_touch_owner == crate::TouchStrokeOwner::AudioScrub
+            {
+                return;
+            }
+            if event.touch_phase == ui::TouchPhase::Started
+                || self.active_touch_owner == crate::TouchStrokeOwner::None
+            {
+                let d = event.delta.pixel_delta(px(SCROLL_LINE));
+                let x0 = f32::from(event.position.x) - f32::from(d.x);
+                let y0 = f32::from(event.position.y) - f32::from(d.y);
+                if self.hits_ready_audio_waveform(x0, y0).is_some() {
+                    self.active_touch_owner = crate::TouchStrokeOwner::AudioScrub;
+                    return;
+                }
+            }
         }
         let now_ms = self.now_ms(cx);
         self.touch_selection_menu_open = false;

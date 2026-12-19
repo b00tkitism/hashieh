@@ -91,6 +91,7 @@ impl PlaygroundView {
             return true;
         }
         if self.scrollbar_drag.take().is_some()
+            || self.audio.cancel_scrub()
             || self.overlays.table_hover.add_drag.take().is_some()
         {
             cx.notify();

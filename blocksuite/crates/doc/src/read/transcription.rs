@@ -68,8 +68,56 @@ impl TranscriptionData {
     }
 }
 
+/// Report whether an `affine:attachment` is an audio file.
+///
+/// Check the lowercased MIME type without parameters first. Fall back to the lowercased
+/// extension only when the MIME type is empty or `application/octet-stream`.
+pub fn is_audio_attachment(name: &str, mime_type: &str) -> bool {
+    let mime = mime_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if mime.starts_with("audio/") {
+        return true;
+    }
+    if !mime.is_empty() && mime != "application/octet-stream" {
+        return false;
+    }
+    let ext = name
+        .rsplit_once('.')
+        .map_or("", |(_, ext)| ext)
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus"
+    )
+}
+
+/// Report whether an `affine:attachment` is a PDF document.
+///
+/// Check the lowercased MIME type without parameters first. Fall back to `.pdf` only when the
+/// MIME type is empty or `application/octet-stream`.
+pub fn is_pdf_attachment(name: &str, mime_type: &str) -> bool {
+    let mime = mime_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if mime == "application/pdf" {
+        return true;
+    }
+    if !mime.is_empty() && mime != "application/octet-stream" {
+        return false;
+    }
+    name.trim().to_ascii_lowercase().ends_with(".pdf")
+}
+
 /// Whether Page mode shows the child blocks of an `affine:attachment`. Only the embed view of
-/// an `audio/` file shows them, as its transcription (`audio-view.tsx`). Page layout and page
+/// an audio attachment shows them, as its transcription (`audio-view.tsx`). Page layout and page
 /// search share this rule, so search finds no block that the page hides.
 pub fn shows_attachment_children(embed: bool, mime_type: &str) -> bool {
     embed && mime_type.starts_with("audio/")
@@ -79,7 +127,7 @@ pub fn shows_attachment_children(embed: bool, mime_type: &str) -> bool {
 ///
 /// Matches AFFiNE `0.27.5` `AudioAttachmentBlock.transcriptionBlock$`
 /// (`audio-attachment-block.ts:74-85`) and `TranscriptionBlock` (`transcription-block.tsx:27-29`).
-/// Only an embedded `audio/` attachment exposes a transcription.
+/// Only an embedded audio attachment exposes a transcription.
 /// When several `affine:transcription` children exist, Page mode selects the last child.
 /// An empty trailing transcription never falls back to an earlier one.
 pub fn active_transcription_child(attachment: &BlockNode) -> Option<&BlockNode> {
@@ -120,7 +168,9 @@ impl BlockContent {
     pub fn attachment_hides_children(&self) -> bool {
         matches!(
             self,
-            Self::Attachment { embed, mime_type, .. } if !shows_attachment_children(*embed, mime_type)
+            Self::Attachment {
+                embed, mime_type, ..
+            } if !shows_attachment_children(*embed, mime_type)
         )
     }
 }
@@ -320,5 +370,84 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn is_audio_attachment_checks_mime_before_extension_fallback() {
+        let cases = [
+            ("explicit audio/opus", "clip.bin", "audio/opus", true),
+            (
+                "audio mime with params",
+                "clip",
+                "AUDIO/OGG; codecs=opus",
+                true,
+            ),
+            ("empty mime opus ext", "Meeting.OPUS", "", true),
+            (
+                "octet-stream mp3 ext",
+                "song.mp3",
+                "application/octet-stream",
+                true,
+            ),
+            (
+                "octet-stream wav ext",
+                "voice.wav",
+                "application/octet-stream",
+                true,
+            ),
+            (
+                "octet-stream m4a ext",
+                "memo.m4a",
+                "application/octet-stream",
+                true,
+            ),
+            (
+                "octet-stream flac ext",
+                "hi.flac",
+                "application/octet-stream",
+                true,
+            ),
+            (
+                "octet-stream aac ext",
+                "hi.aac",
+                "application/octet-stream",
+                true,
+            ),
+            (
+                "octet-stream ogg ext",
+                "hi.ogg",
+                "application/octet-stream",
+                true,
+            ),
+            (
+                "explicit video/ogg rejected",
+                "clip.ogg",
+                "video/ogg",
+                false,
+            ),
+            (
+                "explicit pdf rejected",
+                "fake.mp3",
+                "application/pdf",
+                false,
+            ),
+            ("audio mime with pdf ext", "clip.pdf", "audio/opus", true),
+            ("empty mime non-audio ext", "doc.pdf", "", false),
+            ("no mime no ext", "README", "", false),
+        ];
+        for (label, name, mime, want) in cases {
+            assert_eq!(is_audio_attachment(name, mime), want, "{label}");
+        }
+        assert!(!is_pdf_attachment("clip.pdf", "audio/opus"));
+        assert!(is_pdf_attachment("spec.pdf", "application/pdf"));
+        assert!(is_pdf_attachment("spec.pdf", ""));
+        assert!(is_pdf_attachment("spec.pdf", "application/octet-stream"));
+        assert!(!is_pdf_attachment("voice.opus", "application/octet-stream"));
+        assert!(!shows_attachment_children(true, "application/octet-stream"));
+        assert!(!shows_attachment_children(true, "AUDIO/OPUS"));
+        assert!(!shows_attachment_children(true, " audio/opus"));
+        assert!(shows_attachment_children(true, "audio/opus"));
+        assert!(is_audio_attachment("clip.opus", "AUDIO/OPUS"));
+        assert!(is_audio_attachment("clip.opus", " audio/opus"));
     }
 }

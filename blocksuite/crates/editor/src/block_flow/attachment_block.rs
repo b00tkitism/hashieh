@@ -10,8 +10,8 @@ use crate::{
 };
 
 use super::{
-    BlockBody, CARD_BLOCK_MARGIN, FlowKind, FlowPass, FlowRect, InlineAlign, InlineStyle, Prim,
-    body::AttachmentPdfControls, embed_card_size, inline::truncate_to_width,
+    AttachmentControls, AttachmentPdfControls, BlockBody, CARD_BLOCK_MARGIN, FlowKind, FlowPass,
+    FlowRect, InlineAlign, InlineStyle, Prim, embed_card_size, inline::truncate_to_width,
 };
 
 pub fn format_attachment_byte_size(bytes: i64) -> String {
@@ -94,8 +94,7 @@ impl FlowPass<'_> {
         card_style: Option<&str>,
         width: f32,
     ) -> BlockBody {
-        let is_pdf = mime_type.eq_ignore_ascii_case("application/pdf")
-            || name.to_ascii_lowercase().ends_with(".pdf");
+        let is_pdf = blocksuite_playground_doc::read::is_pdf_attachment(name, mime_type);
         let pdf_preview = (embed && is_pdf && !source_id.is_empty())
             .then(|| {
                 self.input
@@ -111,6 +110,16 @@ impl FlowPass<'_> {
             name
         };
         let meta = format!("{}  {}", format_attachment_byte_size(size), mime_type);
+
+        if embed
+            && !source_id.is_empty()
+            && blocksuite_playground_doc::read::is_audio_attachment(name, mime_type)
+            && super::has_audio_playback_host()
+        {
+            let mut body = self.audio_attachment_body(title, size, width);
+            self.push_caption(block_id, &mut body, caption);
+            return body;
+        }
 
         if embed && is_pdf && !source_id.is_empty() && !pdf_invalid {
             let pad = 12.0;
@@ -286,15 +295,17 @@ impl FlowPass<'_> {
                     text: None,
                     prefix: None,
                     code_scroll: None,
-                    pdf_controls: Some(Box::new(AttachmentPdfControls {
-                        canvas: canvas_rect,
-                        page_rect: img_rect,
-                        prev: prev_rect,
-                        next: next_rect,
-                        peek: peek_rect,
-                        page_index: pdf.page_index,
-                        page_count: pdf.page_count,
-                    })),
+                    attachment_controls: Some(Box::new(AttachmentControls::Pdf(
+                        AttachmentPdfControls {
+                            canvas: canvas_rect,
+                            page_rect: img_rect,
+                            prev: prev_rect,
+                            next: next_rect,
+                            peek: peek_rect,
+                            page_index: pdf.page_index,
+                            page_count: pdf.page_count,
+                        },
+                    ))),
                     table_cells: Default::default(),
                     caption_slot: None,
                 };
@@ -402,7 +413,7 @@ impl FlowPass<'_> {
                 text: None,
                 prefix: None,
                 code_scroll: None,
-                pdf_controls: None,
+                attachment_controls: None,
                 table_cells: Default::default(),
                 caption_slot: None,
             };
@@ -514,7 +525,7 @@ impl FlowPass<'_> {
             text: None,
             prefix: None,
             code_scroll: None,
-            pdf_controls: None,
+            attachment_controls: None,
             table_cells: Default::default(),
             caption_slot: None,
         };
