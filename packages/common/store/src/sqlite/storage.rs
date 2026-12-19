@@ -460,6 +460,48 @@ impl SqliteDocStorage {
             })
             .collect())
     }
+
+    /// List document IDs starting with `prefix` in `snapshots`, `updates`, or `clocks`, sorted
+    /// by `doc_id`. Uses the primary-key index range scan rather than a full-table scan.
+    pub async fn list_doc_ids_with_prefix(&self, prefix: &str) -> StoreResult<Vec<String>> {
+        if prefix.is_empty() {
+            return self.list_doc_ids().await;
+        }
+        let upper = prefix_upper_bound(prefix);
+        let sql = if upper.is_some() {
+            "SELECT doc_id FROM snapshots WHERE doc_id >= ?1 AND doc_id < ?2 \
+             UNION SELECT doc_id FROM updates WHERE doc_id >= ?1 AND doc_id < ?2 \
+             UNION SELECT doc_id FROM clocks WHERE doc_id >= ?1 AND doc_id < ?2 \
+             ORDER BY doc_id"
+        } else {
+            "SELECT doc_id FROM snapshots WHERE doc_id >= ?1 \
+             UNION SELECT doc_id FROM updates WHERE doc_id >= ?1 \
+             UNION SELECT doc_id FROM clocks WHERE doc_id >= ?1 \
+             ORDER BY doc_id"
+        };
+        let mut query = sqlx::query(sql).bind(prefix);
+        if let Some(ref upper) = upper {
+            query = query.bind(upper);
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        rows.iter().map(|r| Ok(r.try_get("doc_id")?)).collect()
+    }
+}
+
+/// Compute the exclusive UTF-8 upper bound for `prefix`, or `None` when every scalar in `prefix`
+/// is `U+10FFFF` (so no valid UTF-8 string sorts above all strings starting with `prefix`).
+fn prefix_upper_bound(prefix: &str) -> Option<String> {
+    let mut out = prefix.to_owned();
+    while let Some(last) = out.pop() {
+        let next = match last {
+            '\u{10FFFF}' => continue,
+            '\u{D7FF}' => '\u{E000}',
+            c => char::from_u32(c as u32 + 1)?,
+        };
+        out.push(next);
+        return Some(out);
+    }
+    None
 }
 
 /// The answer of [`SqliteDocStorage::read_docs_if_changed`] for one document.
@@ -1427,5 +1469,58 @@ mod tests {
             matches!(batch, Err(StoreError::InvalidBinary(_))),
             "{batch:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn list_doc_ids_with_prefix_filters_across_tables_and_unicode_bounds() -> StoreResult<()>
+    {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await?;
+
+        // Populate across snapshots, updates, and clocks (with overlap).
+        for id in [
+            "doc-1",
+            "userdata#before",
+            "userdata$",
+            "userdata$a$settings",
+            "userdata%after",
+            "s\u{D7FF}hit",
+            "s\u{E000}miss",
+            "\u{10FFFF}",
+            "a\u{10FFFF}hit",
+            "b",
+        ] {
+            storage.set_doc_snapshot(&snapshot(id, 1, 1_000)).await?;
+        }
+        storage
+            .push_update("userdata$z$favorite", vec![0, 0], 1_001)
+            .await?;
+        storage
+            .push_update("userdata$a$settings", vec![0, 0], 1_002)
+            .await?;
+        storage
+            .push_update("\u{10FFFF}tail", vec![0, 0], 1_003)
+            .await?;
+
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "userdata$",
+                &["userdata$", "userdata$a$settings", "userdata$z$favorite"],
+            ),
+            ("missing$", &[]),
+            ("s\u{D7FF}", &["s\u{D7FF}hit"]),
+            ("\u{10FFFF}", &["\u{10FFFF}", "\u{10FFFF}tail"]),
+            ("a\u{10FFFF}", &["a\u{10FFFF}hit"]),
+        ];
+        for &(prefix, expected) in cases {
+            let actual = storage.list_doc_ids_with_prefix(prefix).await?;
+            let expected: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
+            assert_eq!(actual, expected, "prefix={prefix:?}");
+        }
+        assert_eq!(
+            storage.list_doc_ids_with_prefix("").await?,
+            storage.list_doc_ids().await?
+        );
+        Ok(())
     }
 }

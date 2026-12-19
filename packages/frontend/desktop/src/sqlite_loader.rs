@@ -18,8 +18,8 @@ use affine_client::{LinkGraph, WeightedSearchEngine};
 use affine_store::{
     sqlite::SqliteDocStorage,
     workspace_db::{
-        LOCAL_USER_ID, USERDATA_TABLE_NAMES, UserdataTableName, WORKSPACE_DB_TABLE_NAMES,
-        WorkspaceDb, WorkspaceDbTableName,
+        FavoriteKind, LOCAL_USER_ID, USERDATA_TABLE_NAMES, UserdataTableName,
+        WORKSPACE_DB_TABLE_NAMES, WorkspaceDb, WorkspaceDbTableName,
     },
 };
 use anyhow::{Context as _, Result};
@@ -43,27 +43,32 @@ type WorkspaceOpenPayload = (
 /// Read a known local user's table. Other user IDs are accepted only for workspace settings.
 async fn read_userdata_table(
     storage: &SqliteDocStorage,
-    doc_ids: &[String],
     table: UserdataTableName,
 ) -> Result<Option<(String, Vec<u8>)>> {
-    let suffix = format!("${}", table.as_str());
-    let other_user = (table == UserdataTableName::Settings)
-        .then(|| {
-            doc_ids
-                .iter()
-                .find(|id| id.starts_with("userdata$") && id.ends_with(&suffix))
-                .cloned()
-        })
-        .flatten();
-    let candidates = [LOCAL_USER_ID, LOCAL_DESKTOP_USER, "u-demo"]
-        .map(|user| table.local_doc_id(user))
-        .into_iter()
-        .chain(other_user);
-    for doc_id in candidates {
+    for user in [LOCAL_USER_ID, LOCAL_DESKTOP_USER, "u-demo"] {
+        let doc_id = table.local_doc_id(user);
         if let Some(rec) = storage
             .get_doc_readonly(&doc_id)
             .await
             .with_context(|| format!("failed to read SQLite user table `{doc_id}`"))?
+            && !rec.bin.is_empty()
+        {
+            return Ok(Some((doc_id, rec.bin)));
+        }
+    }
+    if table == UserdataTableName::Settings {
+        let suffix = format!("${}", table.as_str());
+        let userdata_ids = storage
+            .list_doc_ids_with_prefix("userdata$")
+            .await
+            .unwrap_or_default();
+        if let Some(doc_id) = userdata_ids
+            .into_iter()
+            .find(|id| id.starts_with("userdata$") && id.ends_with(&suffix))
+            && let Some(rec) = storage
+                .get_doc_readonly(&doc_id)
+                .await
+                .with_context(|| format!("failed to read SQLite user table `{doc_id}`"))?
             && !rec.bin.is_empty()
         {
             return Ok(Some((doc_id, rec.bin)));
@@ -145,10 +150,9 @@ async fn read_workspace_snapshot(storage: &SqliteDocStorage) -> Result<Workspace
             db_tables.push((table, rec.bin));
         }
     }
-    let doc_ids = storage.list_doc_ids().await.unwrap_or_default();
     let mut userdata = Vec::new();
     for &table in USERDATA_TABLE_NAMES {
-        if let Some((source_doc_id, bytes)) = read_userdata_table(storage, &doc_ids, table).await? {
+        if let Some((source_doc_id, bytes)) = read_userdata_table(storage, table).await? {
             userdata.push((table, source_doc_id, bytes));
         }
     }
@@ -726,12 +730,39 @@ fn open_sqlite_workspace_with_timeout(
     };
     store.reindex_all();
 
+    let mut visible_docs = 0usize;
+    let mut trashed_docs = 0usize;
+    let mut journal_docs = 0usize;
+    for entry in store.docs.values() {
+        if entry.meta.trashed {
+            trashed_docs += 1;
+        } else {
+            visible_docs += 1;
+            if entry.meta.journal_date.is_some() {
+                journal_docs += 1;
+            }
+        }
+    }
+    let favorite_docs = store
+        .directory
+        .db()
+        .favorites()
+        .into_iter()
+        .filter(|record| {
+            record.target.kind == FavoriteKind::Doc
+                && store
+                    .docs
+                    .get(&record.target.id)
+                    .is_some_and(|entry| !entry.meta.trashed)
+        })
+        .count();
+
     let stats = SqliteLoadStats {
         total_docs: store.docs.len(),
-        visible_docs: store.visible_docs().len(),
-        trashed_docs: store.trashed_docs().len(),
-        journal_docs: store.journal_docs().len(),
-        favorite_docs: store.favorite_docs().len(),
+        visible_docs,
+        trashed_docs,
+        journal_docs,
+        favorite_docs,
         folder_rows: store.folder_rows.len(),
         blob_count,
         pending_writebacks,
@@ -1202,7 +1233,7 @@ mod tests {
             .unwrap();
         storage.push_update(&alice_id, bytes, 1_000).await.unwrap();
         assert!(
-            read_userdata_table(&storage, &[alice_id], table)
+            read_userdata_table(&storage, table)
                 .await
                 .unwrap()
                 .is_none()
@@ -1251,15 +1282,14 @@ mod tests {
             .await
             .unwrap();
 
-        let doc_ids = vec![alice_ref_id.clone(), alice_settings_id.clone()];
         assert!(
-            read_userdata_table(&storage, &doc_ids, UserdataTableName::DocIntegrationRef)
+            read_userdata_table(&storage, UserdataTableName::DocIntegrationRef)
                 .await
                 .unwrap()
                 .is_none(),
             "other-user DocIntegrationRef must never fall back"
         );
-        let (source_id, _) = read_userdata_table(&storage, &doc_ids, UserdataTableName::Settings)
+        let (source_id, _) = read_userdata_table(&storage, UserdataTableName::Settings)
             .await
             .unwrap()
             .expect("Settings may fall back to another user");
@@ -2035,6 +2065,215 @@ mod tests {
                     &node.content,
                     BlockContent::Paragraph { text, .. } if text.plain == "Body text 01"
                 ))
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn open_sqlite_workspace_stats_match_views_without_building_views_and_loads_fallback_settings()
+    {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "affine-desktop-sqlite-stats-and-prefix-{}-{}",
+            std::process::id(),
+            random_client_id()
+        ));
+        std::fs::create_dir(&temp_dir).unwrap();
+        let db_path = temp_dir.join("stats.affine");
+        let db_str = db_path.to_string_lossy().into_owned();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let mut ws_db = WorkspaceDb::new("ws-stats", "custom-owner", random_client_id());
+        ws_db.initialize_meta().unwrap();
+        ws_db
+            .create_page(PageIdSource::Explicit("doc-vis"), "Visible", 1_764_360_000)
+            .unwrap();
+        ws_db
+            .create_page(
+                PageIdSource::Explicit("doc-journal"),
+                "Journal",
+                1_764_360_001,
+            )
+            .unwrap();
+        ws_db
+            .create_page(
+                PageIdSource::Explicit("doc-trashed-journal"),
+                "Trashed Journal",
+                1_764_360_002,
+            )
+            .unwrap();
+        ws_db
+            .trash_page("doc-trashed-journal", 1_764_360_003)
+            .unwrap();
+        ws_db
+            .create_page(
+                PageIdSource::Explicit("doc-dup-pk"),
+                "Dup PK",
+                1_764_360_004,
+            )
+            .unwrap();
+
+        // Corrupt row (non-string id) and duplicate PK rows where higher PK must win.
+        let props_doc = y_octo::DocOptions::from_identity(99, "db$docProperties".into()).build();
+        for (pk, fields) in [
+            (
+                "doc-journal",
+                vec![
+                    ("id", y_octo::Any::String("doc-journal".into())),
+                    ("journal", y_octo::Any::String("2026-12-19".into())),
+                ],
+            ),
+            (
+                "doc-trashed-journal",
+                vec![
+                    ("id", y_octo::Any::String("doc-trashed-journal".into())),
+                    ("journal", y_octo::Any::String("2026-12-18".into())),
+                ],
+            ),
+            (
+                "pk-corrupt",
+                vec![
+                    ("id", y_octo::Any::Integer(12345)),
+                    ("primaryMode", y_octo::Any::String("edgeless".into())),
+                ],
+            ),
+            (
+                "pk-1",
+                vec![
+                    ("id", y_octo::Any::String("doc-dup-pk".into())),
+                    ("primaryMode", y_octo::Any::String("page".into())),
+                ],
+            ),
+            (
+                "pk-2",
+                vec![
+                    ("id", y_octo::Any::String("doc-dup-pk".into())),
+                    ("primaryMode", y_octo::Any::String("edgeless".into())),
+                    ("pageWidth", y_octo::Any::String("fullWidth".into())),
+                ],
+            ),
+        ] {
+            let mut map = props_doc.get_or_create_map(pk).unwrap();
+            for (field, val) in fields {
+                map.insert(field.into(), val).unwrap();
+            }
+        }
+        let props_bin = props_doc
+            .encode_state_as_update_v1(&Default::default())
+            .unwrap();
+
+        // Favorites table with visible doc, trashed doc, missing doc, and folder.
+        ws_db
+            .place_favorite(
+                &affine_store::workspace_db::FavoriteRef::new(FavoriteKind::Doc, "doc-vis"),
+                affine_store::workspace_db::FavoritePosition::Last,
+            )
+            .unwrap();
+        ws_db
+            .place_favorite(
+                &affine_store::workspace_db::FavoriteRef::new(
+                    FavoriteKind::Doc,
+                    "doc-trashed-journal",
+                ),
+                affine_store::workspace_db::FavoritePosition::Last,
+            )
+            .unwrap();
+        ws_db
+            .place_favorite(
+                &affine_store::workspace_db::FavoriteRef::new(FavoriteKind::Doc, "doc-missing"),
+                affine_store::workspace_db::FavoritePosition::Last,
+            )
+            .unwrap();
+        ws_db
+            .place_favorite(
+                &affine_store::workspace_db::FavoriteRef::new(FavoriteKind::Folder, "folder-1"),
+                affine_store::workspace_db::FavoritePosition::Last,
+            )
+            .unwrap();
+
+        let settings_doc =
+            y_octo::DocOptions::from_identity(100, "userdata$custom-owner$settings".into()).build();
+        {
+            let mut map = settings_doc.get_or_create_map("theme").unwrap();
+            map.insert("id".into(), y_octo::Any::String("theme".into()))
+                .unwrap();
+            map.insert("value".into(), y_octo::Any::String("dark".into()))
+                .unwrap();
+        }
+        let settings_bin = settings_doc
+            .encode_state_as_update_v1(&Default::default())
+            .unwrap();
+        let fav_bin = ws_db
+            .userdata_table(UserdataTableName::Favorite)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+        let root_bin = ws_db.root().encode_update_v1().unwrap();
+
+        rt.block_on(async {
+            let storage = SqliteDocStorage::new(&db_str);
+            storage.connect().await.unwrap();
+            storage.set_space_id("ws-stats").await.unwrap();
+            storage
+                .push_update("ws-stats", root_bin, 1_764_360_010)
+                .await
+                .unwrap();
+            storage
+                .push_update(
+                    &WorkspaceDbTableName::DocProperties.local_doc_id(),
+                    props_bin,
+                    1_764_360_010,
+                )
+                .await
+                .unwrap();
+            storage
+                .push_update(
+                    &UserdataTableName::Favorite.local_doc_id(LOCAL_USER_ID),
+                    fav_bin,
+                    1_764_360_010,
+                )
+                .await
+                .unwrap();
+            storage
+                .push_update(
+                    "userdata$custom-owner$settings",
+                    settings_bin,
+                    1_764_360_010,
+                )
+                .await
+                .unwrap();
+            storage.close().await;
+        });
+
+        let (store, stats) = open_sqlite_workspace(&db_path).unwrap();
+        assert_eq!(
+            store.derived_work().view_builds,
+            0,
+            "cold open must compute SqliteLoadStats without triggering DocViews::build"
+        );
+        assert_eq!(stats.total_docs, 4);
+        assert_eq!(stats.visible_docs, store.visible_docs().len());
+        assert_eq!(stats.trashed_docs, store.trashed_docs().len());
+        assert_eq!(stats.journal_docs, store.journal_docs().len());
+        assert_eq!(stats.favorite_docs, store.favorite_docs().len());
+        assert_eq!(stats.visible_docs, 3);
+        assert_eq!(stats.trashed_docs, 1);
+        assert_eq!(stats.journal_docs, 1);
+        assert_eq!(stats.favorite_docs, 1);
+        let dup_meta = &store.get_doc("doc-dup-pk").unwrap().meta;
+        assert_eq!(dup_meta.default_mode, DocMode::Edgeless);
+        assert_eq!(dup_meta.page_width, Some(crate::doc_store::PageWidth::Full));
+        assert!(
+            store
+                .directory
+                .db()
+                .userdata_table(UserdataTableName::Settings)
+                .is_some(),
+            "lazy userdata$ prefix lookup must load fallback custom-owner settings"
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);

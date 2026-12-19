@@ -1,7 +1,7 @@
 //! Workspace loading from stored CRDT state for [`DesktopDocStore`].
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
@@ -111,7 +111,7 @@ struct RawDocPropsSlot {
 }
 
 fn flush_doc_props_slot(
-    by_id: &mut BTreeMap<String, (String, DocPropertyFlags)>,
+    by_id: &mut HashMap<String, (String, DocPropertyFlags)>,
     cur_pk: &str,
     slot: &mut RawDocPropsSlot,
 ) {
@@ -133,10 +133,10 @@ fn flush_doc_props_slot(
         journal,
     };
     match by_id.entry(id) {
-        std::collections::btree_map::Entry::Vacant(entry) => {
+        std::collections::hash_map::Entry::Vacant(entry) => {
             entry.insert((cur_pk.to_owned(), flags));
         }
-        std::collections::btree_map::Entry::Occupied(mut entry) => {
+        std::collections::hash_map::Entry::Occupied(mut entry) => {
             if cur_pk >= entry.get().0.as_str() {
                 entry.insert((cur_pk.to_owned(), flags));
             }
@@ -144,11 +144,14 @@ fn flush_doc_props_slot(
     }
 }
 
-fn scan_doc_property_flags(db: &WorkspaceDb) -> BTreeMap<String, (String, DocPropertyFlags)> {
+fn scan_doc_property_flags(
+    db: &WorkspaceDb,
+    capacity: usize,
+) -> HashMap<String, (String, DocPropertyFlags)> {
     let Some(table) = db.db_table(WorkspaceDbTableName::DocProperties) else {
-        return BTreeMap::new();
+        return HashMap::new();
     };
-    let mut by_id: BTreeMap<String, (String, DocPropertyFlags)> = BTreeMap::new();
+    let mut by_id: HashMap<String, (String, DocPropertyFlags)> = HashMap::with_capacity(capacity);
     let mut cur_pk_buf = String::new();
     let mut has_cur = false;
     let mut slot = RawDocPropsSlot::default();
@@ -244,7 +247,7 @@ fn doc_favorite_ids(db: &WorkspaceDb) -> HashSet<String> {
 
 /// Update document property metadata fields in place from `db$docProperties`.
 pub(crate) fn project_doc_properties_into(db: &WorkspaceDb, docs: &mut DocMap) -> Result<()> {
-    let props_by_id = scan_doc_property_flags(db);
+    let props_by_id = scan_doc_property_flags(db, docs.len());
     for (id, entry) in docs.iter_mut() {
         let props = props_by_id.get(id).map(|(_, flags)| flags);
         entry.meta.default_mode = DocMode::from_wire(props.and_then(|p| p.primary_mode.as_deref()));
@@ -264,20 +267,20 @@ pub(crate) fn project_favorites_into(db: &WorkspaceDb, docs: &mut DocMap) {
     }
 }
 
-/// Read page metadata, folder rows, and document properties from `db` without creating page
-/// replicas.
-pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetadataProjection> {
+fn project_workspace_metadata(
+    db: &WorkspaceDb,
+    mut on_doc: impl FnMut(DesktopDocMeta),
+) -> Result<Vec<FolderRow>> {
     let folder_rows = read_folder_rows(db)?;
-    let mut props_by_id = scan_doc_property_flags(db);
-    let favorites = doc_favorite_ids(db);
     let root_pages = db.root().list_pages_shared().with_context(|| {
         format!(
             "failed to list pages from workspace root `{}`",
             db.space_id()
         )
     })?;
+    let mut props_by_id = scan_doc_property_flags(db, root_pages.len());
+    let favorites = doc_favorite_ids(db);
 
-    let mut docs = BTreeMap::new();
     for page in root_pages.iter() {
         let props = props_by_id.get_mut(&page.id).map(|(_, flags)| flags);
         let default_mode =
@@ -287,7 +290,7 @@ pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetad
         let journal_date = props
             .and_then(|p| p.journal.take())
             .filter(|s| !s.is_empty());
-        let meta = DesktopDocMeta {
+        on_doc(DesktopDocMeta {
             id: page.id.clone(),
             title: if page.title.trim().is_empty() {
                 "Untitled".to_string()
@@ -304,9 +307,18 @@ pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetad
             updated_date_ms: page.updated_date_ms,
             updated_at_ms: page.updated_date_ms.unwrap_or(page.create_date_ms),
             outgoing_refs: Vec::new(),
-        };
-        docs.insert(page.id.clone(), meta);
+        });
     }
+    Ok(folder_rows)
+}
+
+/// Read page metadata, folder rows, and document properties from `db` without creating page
+/// replicas.
+pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetadataProjection> {
+    let mut docs = BTreeMap::new();
+    let folder_rows = project_workspace_metadata(db, |meta| {
+        docs.insert(meta.id.clone(), meta);
+    })?;
     Ok(WorkspaceMetadataProjection { docs, folder_rows })
 }
 
@@ -324,17 +336,13 @@ pub(crate) fn load_workspace_metadata(db: WorkspaceDb) -> Result<LoadedWorkspace
 /// List the pages of `db` as unhydrated entries with the folder rows and document properties
 /// that `db` stores. Each page gets an empty replica under `client_id`.
 pub(crate) fn load_workspace(db: WorkspaceDb, client_id: u64) -> Result<LoadedWorkspace> {
-    let LoadedWorkspaceMetadata {
-        directory,
-        docs: metas,
-        folder_rows,
-    } = load_workspace_metadata(db)?;
     let mut docs = DocMap::new();
-    for (id, meta) in metas {
-        docs.insert(id, unhydrated_doc_entry(meta, client_id)?);
-    }
+    let folder_rows = project_workspace_metadata(&db, |meta| {
+        let id = meta.id.clone();
+        docs.insert(id, LiveDocEntry::unloaded(meta, client_id));
+    })?;
     Ok(LoadedWorkspace {
-        directory,
+        directory: WorkspaceDirectory::new(db),
         docs,
         folder_rows,
     })
@@ -503,7 +511,7 @@ mod tests {
         db.load_db_table(WorkspaceDbTableName::DocProperties, &update)
             .unwrap();
 
-        let scanned = scan_doc_property_flags(&db);
+        let scanned = scan_doc_property_flags(&db, 0);
         let reference: BTreeMap<String, DocPropertiesRow> =
             table_rows::<DocPropertiesRow>(&db, WorkspaceDbTableName::DocProperties)
                 .unwrap()

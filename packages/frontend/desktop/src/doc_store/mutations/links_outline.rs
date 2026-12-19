@@ -270,7 +270,7 @@ impl DesktopDocStore {
         self.sync_active_workspace_name_from_root();
         self.link_graph = LinkGraph::default();
         for entry in self.docs.values() {
-            if entry.meta.trashed {
+            if entry.meta.trashed || (!entry.is_loaded() && entry.meta.outgoing_refs.is_empty()) {
                 continue;
             }
             self.link_graph
@@ -732,5 +732,162 @@ mod tests {
         let snapshot = saved.read_page_snapshot().unwrap();
         assert!(snapshot.block(&original).is_some());
         assert_eq!(&snapshot, entry.snapshot().as_ref());
+    }
+
+    #[test]
+    fn reindex_all_clears_stale_edges_skips_unhydrated_empty_and_keeps_hydrated_text_fast_path() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        let hydrated = store.create_doc("Hydrated Empty", DocMode::Page, None, 100);
+        let _excerpt = store.append_paragraph(&hydrated, "Excerpt", 101).unwrap();
+        let body = store.append_paragraph(&hydrated, "Body", 102).unwrap();
+        let trashed = store.create_doc("Trashed Doc", DocMode::Page, None, 103);
+        assert!(store.trash_doc(&trashed, 104));
+
+        let unhydrated_empty_id = "unhydrated-empty".to_owned();
+        let unhydrated_refs_id = "unhydrated-refs".to_owned();
+        let empty_meta = DesktopDocMeta {
+            id: unhydrated_empty_id.clone(),
+            title: "Empty".to_owned(),
+            summary: String::new(),
+            default_mode: DocMode::Page,
+            page_width: None,
+            tags: Vec::new(),
+            is_favorite: false,
+            trashed: false,
+            journal_date: None,
+            updated_date_ms: None,
+            updated_at_ms: 100,
+            outgoing_refs: Vec::new(),
+        };
+        store.docs.insert(
+            unhydrated_empty_id.clone(),
+            LiveDocEntry::unloaded(empty_meta, client_id_from_seed(91)),
+        );
+        let refs_meta = DesktopDocMeta {
+            id: unhydrated_refs_id.clone(),
+            title: "With Ref".to_owned(),
+            summary: String::new(),
+            default_mode: DocMode::Page,
+            page_width: None,
+            tags: Vec::new(),
+            is_favorite: false,
+            trashed: false,
+            journal_date: None,
+            updated_date_ms: None,
+            updated_at_ms: 100,
+            outgoing_refs: vec![hydrated.clone()],
+        };
+        store.docs.insert(
+            unhydrated_refs_id.clone(),
+            LiveDocEntry::unloaded(refs_meta, client_id_from_seed(92)),
+        );
+
+        let stale_edge = |source: &str| {
+            vec![DocRefEdge {
+                source_doc_id: source.to_owned(),
+                target_doc_id: hydrated.clone(),
+                source_block_id: "b-stale".to_owned(),
+                kind: OutboundRefKind::InlineMention,
+            }]
+        };
+        store
+            .link_graph
+            .replace_edges("ghost-doc", stale_edge("ghost-doc"), 77);
+        store
+            .link_graph
+            .replace_edges(&trashed, stale_edge(&trashed), 88);
+        store
+            .link_graph
+            .replace_edges(&unhydrated_empty_id, stale_edge(&unhydrated_empty_id), 99);
+
+        let expected_indexed = store
+            .docs
+            .values()
+            .filter(|entry| {
+                !entry.meta.trashed && (entry.is_loaded() || !entry.meta.outgoing_refs.is_empty())
+            })
+            .count() as u64;
+        let updates_before = store.derived_work().link_index_updates;
+        store.reindex_all();
+        assert_eq!(
+            store.derived_work().link_index_updates - updates_before,
+            expected_indexed,
+            "reindex_all must count one link_update per indexed document"
+        );
+
+        assert!(store.link_graph.outbound_edges("ghost-doc").is_empty());
+        assert_eq!(store.link_graph.indexed_clock("ghost-doc"), None);
+        assert!(store.link_graph.outbound_edges(&trashed).is_empty());
+        assert_eq!(store.link_graph.indexed_clock(&trashed), None);
+        assert!(
+            store
+                .link_graph
+                .outbound_edges(&unhydrated_empty_id)
+                .is_empty()
+        );
+        assert_eq!(store.link_graph.indexed_clock(&unhydrated_empty_id), None);
+        assert_eq!(
+            store.link_graph.outbound_edges(&unhydrated_refs_id).len(),
+            1
+        );
+        assert_eq!(store.link_graph.indexed_clock(&unhydrated_refs_id), Some(0));
+
+        let hydrated_rev = store.get_doc(&hydrated).unwrap().revision;
+        assert_eq!(
+            store.link_graph.indexed_clock(&hydrated),
+            Some(hydrated_rev),
+            "hydrated doc with empty edges must keep indexed_clock for merge.rs fast path"
+        );
+
+        let seed = store
+            .get_doc(&hydrated)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+        let mut peer = PageDocSession::new(&hydrated, client_id_from_seed(93)).unwrap();
+        peer.apply_remote_update_v1(&seed).unwrap();
+        let sv = peer.encode_state_vector_v1().unwrap();
+        peer.apply_text_delta(
+            &body,
+            "prop:text",
+            &[
+                TextDeltaOp::Retain {
+                    retain: 4,
+                    format: None,
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("!".into()),
+                    format: None,
+                },
+            ],
+            105,
+        )
+        .unwrap();
+        let diff = peer.encode_diff_v1(&sv).unwrap();
+        let impact = store.apply_mounted_doc_update(&hydrated, &diff, &|_, _| {});
+        assert_eq!(impact, Some(crate::doc_store::DocEditImpact::Editor));
+        assert_eq!(
+            store.link_graph.indexed_clock(&hydrated),
+            Some(store.get_doc(&hydrated).unwrap().revision)
+        );
+
+        // When every remaining document is unloaded with empty refs, reindex_all skips all of them
+        // and records zero link updates.
+        let to_remove: Vec<String> = store
+            .docs
+            .keys()
+            .filter(|id| *id != &unhydrated_empty_id)
+            .cloned()
+            .collect();
+        for id in to_remove {
+            store.docs.remove(&id);
+        }
+        let skip_before = store.derived_work().link_index_updates;
+        store.reindex_all();
+        assert_eq!(
+            store.derived_work().link_index_updates,
+            skip_before,
+            "all-skipped reindex_all must emit zero link updates"
+        );
     }
 }
