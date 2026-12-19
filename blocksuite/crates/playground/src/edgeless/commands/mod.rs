@@ -2758,4 +2758,98 @@ mod tests {
             .unwrap();
         });
     }
+
+    #[test]
+    fn edgeless_text_creation_keeps_auto_min_width_across_zooms() {
+        use ui::EntityInputHandler;
+
+        let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = open_edgeless_view(&app, &platform);
+        let hw = platform.windows().into_iter().next().unwrap();
+        let wx = 400.0_f32;
+        let wy = 300.0_f32;
+
+        for zoom in [0.1_f32, 1.0, 5.0] {
+            let mut et_id = String::new();
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    view.edgeless.camera.zoom = zoom;
+                    view.create_edgeless_text_at(wx, wy, window, cx);
+                    let (id, is_note) = view
+                        .edgeless
+                        .authoring
+                        .editing_spatial_block()
+                        .expect("created edgeless-text");
+                    assert!(!is_note);
+                    et_id = id.to_string();
+
+                    let block = find_block(view.snapshot.as_ref().unwrap(), &et_id)
+                        .expect("edgeless-text in snapshot");
+                    let xywh_str = match &block.content {
+                        blocksuite_playground_doc::read::BlockContent::EdgelessText { xywh } => {
+                            xywh.as_str()
+                        }
+                        other => panic!("expected EdgelessText, got {other:?}"),
+                    };
+                    let rect = blocksuite_editor::edgeless::parse_xywh(xywh_str)
+                        .expect("valid edgeless-text xywh");
+                    let expected_x = wx
+                        - blocksuite_editor::edgeless::EDGELESS_TEXT_BLOCK_MIN_WIDTH * zoom / 2.0;
+                    let expected_y = wy
+                        - blocksuite_editor::edgeless::EDGELESS_TEXT_BLOCK_MIN_HEIGHT * zoom / 2.0;
+                    assert!(
+                        (rect.x - expected_x).abs() < 0.01,
+                        "zoom={zoom}: x={} expected={expected_x}",
+                        rect.x
+                    );
+                    assert!(
+                        (rect.y - expected_y).abs() < 0.01,
+                        "zoom={zoom}: y={} expected={expected_y}",
+                        rect.y
+                    );
+                    assert!(
+                        (rect.w - blocksuite_editor::edgeless::EDGELESS_TEXT_AUTO_MIN_WIDTH).abs()
+                            < 0.01,
+                        "zoom={zoom}: initial width must stay 220.0, got {}",
+                        rect.w
+                    );
+
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    view.replace_text_in_range(None, "hello", window, cx);
+                    view.edgeless_commit_inline_edit(window, cx);
+                    cx.notify();
+                })
+                .unwrap();
+            });
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    let info = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|i| i.id == et_id)
+                        .expect("painted edgeless-text");
+                    assert!(
+                        (info.rect.w - blocksuite_editor::edgeless::EDGELESS_TEXT_AUTO_MIN_WIDTH)
+                            .abs()
+                            < 0.01,
+                        "zoom={zoom}: painted width must stay 220.0, got {}",
+                        info.rect.w
+                    );
+                })
+                .unwrap();
+            });
+        }
+    }
 }

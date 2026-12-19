@@ -2544,4 +2544,117 @@ mod tests {
             .unwrap();
         });
     }
+
+    #[test]
+    fn edgeless_text_offscreen_relayout_at_low_zoom_keeps_xywh_without_drift() {
+        use blocksuite_playground_doc::schema::ParagraphType;
+        use blocksuite_playground_doc::session::PageDocSession;
+        use ui::{Application, HeadlessPlatform};
+
+        let mut page = PageDocSession::new("edgeless-text-low-zoom-doc", 1).unwrap();
+        page.structural_edit(1, |p| {
+            p.add_block(
+                "page",
+                BlockSpec::Page {
+                    title: String::new(),
+                },
+                None,
+                None,
+                1,
+            )?;
+            p.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            for (id, xywh) in [
+                ("et-origin", "[0,0,220,26]"),
+                ("et-offscreen", "[2400,-1800,220,26]"),
+            ] {
+                p.add_block(
+                    id,
+                    BlockSpec::EdgelessText {
+                        xywh: Some(xywh.into()),
+                    },
+                    Some("surf"),
+                    None,
+                    1,
+                )?;
+                p.add_block(
+                    &format!("{id}-p"),
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "first\nsecond".into(),
+                    },
+                    Some(id),
+                    None,
+                    1,
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let snapshot = page.read_page_snapshot().unwrap();
+        let palette = PlaygroundTheme::Light.palette();
+        let page_titles = BTreeMap::new();
+        let images = HashMap::new();
+        let input = test_render_input(&snapshot, &palette, &page_titles, &images);
+
+        let app = Application::with_platform(HeadlessPlatform::new(1280, 800, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+
+        let mut baseline: BTreeMap<&str, crate::edgeless::WorldRect> = BTreeMap::new();
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                for (zoom, pan_x, pan_y) in [
+                    (1.0_f32, 0.0_f32, 0.0_f32),
+                    (0.1, 4000.0, -3000.0),
+                    (5.0, 0.0, 0.0),
+                    (0.1, 0.0, 0.0),
+                ] {
+                    let mut state = EdgelessCanvasState::new();
+                    state.camera.zoom = zoom;
+                    state.camera.pan_x = pan_x;
+                    state.camera.pan_y = pan_y;
+                    let scene = prepare_edgeless_scene(&mut state, &input, window);
+                    assert!(
+                        state.last_frame_relayouts > 0,
+                        "zoom={zoom} pan=({pan_x},{pan_y}): cold scene must relayout"
+                    );
+                    let cached = prepare_edgeless_scene(&mut state, &input, window);
+                    assert_eq!(
+                        state.last_frame_relayouts, 0,
+                        "zoom={zoom} pan=({pan_x},{pan_y}): warm second frame must hit cache"
+                    );
+                    for (id, expected_x, expected_y, expected_w) in [
+                        ("et-origin", 0.0_f32, 0.0_f32, 220.0_f32),
+                        ("et-offscreen", 2400.0_f32, -1800.0_f32, 220.0_f32),
+                    ] {
+                        let text = scene
+                            .texts
+                            .iter()
+                            .find(|t| t.id == id)
+                            .expect("edgeless text in scene");
+                        let cached_text = cached
+                            .texts
+                            .iter()
+                            .find(|t| t.id == id)
+                            .expect("cached edgeless text in scene");
+                        assert_eq!(cached_text.rect, text.rect);
+                        assert!(
+                            (text.rect.x - expected_x).abs() < 0.01
+                                && (text.rect.y - expected_y).abs() < 0.01
+                                && (text.rect.w - expected_w).abs() < 0.01,
+                            "zoom={zoom} pan=({pan_x},{pan_y}) id={id}: rect={:?}",
+                            text.rect
+                        );
+                        let base = *baseline.entry(id).or_insert(text.rect);
+                        assert_eq!(
+                            text.rect, base,
+                            "zoom={zoom} pan=({pan_x},{pan_y}) id={id}: rect drifted from baseline"
+                        );
+                    }
+                }
+                cx.new(|_| TestEmptyView)
+            })
+            .unwrap();
+        });
+    }
 }

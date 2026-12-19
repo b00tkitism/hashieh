@@ -206,8 +206,8 @@ impl Overlays {
             .code_lang_picker()
             .map(|p| p.block_id.as_str())
             .or_else(|| self.code_more_menu().map(|m| m.block_id.as_str()))
-            .or_else(|| self.copied_block())
-            .or(scene.selected_code_block);
+            .or(scene.selected_code_block)
+            .or_else(|| self.copied_block());
 
         let hovered_code = (!suppressed)
             .then(|| self.hovered.as_deref())
@@ -667,5 +667,131 @@ mod tests {
                 Key::EditorCodeToolbarExpand
             )
         );
+    }
+
+    #[test]
+    fn selected_code_block_overrides_active_copied_block_and_falls_back_on_deselect() {
+        use std::collections::BTreeSet;
+        use std::rc::Rc;
+
+        use blocksuite_playground_doc::read::PageSnapshot;
+
+        use crate::block_flow::{BlockBody, FlowBlock, FlowLayout, FlowStats, page_geometry};
+        use crate::overlays::{OverlayScene, Overlays};
+
+        let snapshot = PageSnapshot {
+            doc_id: "doc".into(),
+            surface_ref_registration: Default::default(),
+            root: None,
+            detached: vec![],
+            lookup: Default::default(),
+        };
+        let make_block = |id: &str, y: f32| FlowBlock {
+            block_id: id.into(),
+            is_title_block: false,
+            x: 80.0,
+            y,
+            has_gutter_chevron: false,
+            args: Default::default(),
+            body: Rc::new(BlockBody::test_paragraph(320.0, 60.0)),
+        };
+        let layout = Rc::new(FlowLayout {
+            blocks: vec![make_block("code-a", 100.0), make_block("code-b", 200.0)],
+            width: 400.0,
+            height: 800.0,
+            direction: ui::Direction::Ltr,
+            stats: FlowStats::default(),
+            lookup: Default::default(),
+        });
+        let collapsed = BTreeSet::new();
+        let make_scene = |selected_code_block: Option<&'static str>| OverlayScene {
+            snapshot: &snapshot,
+            surface_ref_owner: None,
+            layout: &layout,
+            geometry: page_geometry(1280.0),
+            window: (1280.0, 800.0),
+            pane_origin: ui::Point::default(),
+            bottom_inset: 0.0,
+            bottom_toolbar_inset: 0.0,
+            scroll_y: 0.0,
+            direction: ui::Direction::Ltr,
+            locale: ui_i18n::Locale::En,
+            form_factor: FormFactor::Desktop,
+            default_code_line_numbers: None,
+            is_touch: false,
+            focused_code_block: None,
+            selected_code_block,
+            selected_image_block: None,
+            can_download_blobs: false,
+            can_reload_attachment: false,
+            selected_attachment_block: None,
+            audio_ui: None,
+            selected_bookmark_block: None,
+            selected_embed_block: None,
+            selected_callout_block: None,
+            selected_latex_block: None,
+            selection: None,
+            selection_inside_callout: false,
+            screen_transform: None,
+            suppress_floating_format_buttons: false,
+            page_readonly: false,
+            local_collapsed: &collapsed,
+            topbar_height: 0.0,
+        };
+
+        let mut overlays = Overlays::new();
+        overlays.copied = Some(("code-a".into(), 1));
+
+        // With no block selection during the 1.5s copy window, the toolbar targets code-a.
+        overlays.sync_code_toolbar_hover(&make_scene(None), 100.0);
+        assert_eq!(
+            overlays
+                .code_toolbar_hover
+                .as_ref()
+                .map(|s| s.block_id.as_str()),
+            Some("code-a")
+        );
+
+        // Selecting code-b during the active copy window switches the toolbar to code-b at once.
+        overlays.sync_code_toolbar_hover(&make_scene(Some("code-b")), 200.0);
+        assert_eq!(
+            overlays
+                .code_toolbar_hover
+                .as_ref()
+                .map(|s| s.block_id.as_str()),
+            Some("code-b")
+        );
+
+        // Clearing selection during the copy window falls back to code-a.
+        overlays.sync_code_toolbar_hover(&make_scene(None), 300.0);
+        assert_eq!(
+            overlays
+                .code_toolbar_hover
+                .as_ref()
+                .map(|s| s.block_id.as_str()),
+            Some("code-a")
+        );
+
+        // Once the copy window expires, the toolbar runs the leave delay and fade out.
+        assert!(overlays.copied_expired(1));
+        overlays.sync_code_toolbar_hover(&make_scene(None), 1600.0);
+        assert!(
+            overlays
+                .code_toolbar_hover
+                .as_ref()
+                .is_some_and(|s| s.leave_at_ms == Some(1600.0) && !s.closing)
+        );
+        overlays.sync_code_toolbar_hover(&make_scene(None), 1600.0 + CODE_TOOLBAR_LEAVE_DELAY_MS);
+        assert!(
+            overlays
+                .code_toolbar_hover
+                .as_ref()
+                .is_some_and(|s| s.closing)
+        );
+        overlays.sync_code_toolbar_hover(
+            &make_scene(None),
+            1600.0 + CODE_TOOLBAR_LEAVE_DELAY_MS + CODE_TOOLBAR_FADE_MS,
+        );
+        assert!(overlays.code_toolbar_hover.is_none());
     }
 }

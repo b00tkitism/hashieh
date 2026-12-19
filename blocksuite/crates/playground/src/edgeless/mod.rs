@@ -330,14 +330,14 @@ impl crate::PlaygroundView {
         let text_id_clone = text_id.clone();
         let para_id_clone = para_id.clone();
         // BlockSuite `0.27.5` `insertEdgelessTextCommand` centers a box of
-        // `EDGELESS_TEXT_BLOCK_MIN_* * zoom` on the pointer. Its resize observer then stores the
-        // measured auto-width box at once (`_updateW` / `_updateH`); this writes that box directly.
+        // `EDGELESS_TEXT_BLOCK_MIN_* * zoom` on the pointer. The `edgeless-text-block.ts`
+        // `ResizeObserver` stores `max(inlineSize * scale, EDGELESS_TEXT_BLOCK_MIN_WIDTH)` without
+        // `* zoom`. Writing that box directly keeps the `220.0` initial width at high zoom levels.
         let zoom = f64::from(self.edgeless.camera.zoom);
         let xywh = [
             f64::from(wx) - f64::from(EDGELESS_TEXT_BLOCK_MIN_WIDTH) * zoom / 2.0,
             f64::from(wy) - f64::from(EDGELESS_TEXT_BLOCK_MIN_HEIGHT) * zoom / 2.0,
-            f64::from(EDGELESS_TEXT_AUTO_MIN_WIDTH)
-                .max(f64::from(EDGELESS_TEXT_BLOCK_MIN_WIDTH) * zoom),
+            f64::from(EDGELESS_TEXT_AUTO_MIN_WIDTH).max(f64::from(EDGELESS_TEXT_BLOCK_MIN_WIDTH)),
             f64::from(EDGELESS_TEXT_LINE_HEIGHT),
         ];
         let defaults = self.edgeless.authoring.props.resolved().clone();
