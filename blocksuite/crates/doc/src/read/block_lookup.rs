@@ -1,11 +1,117 @@
 //! An index from block ID to tree position over one [`PageSnapshot`].
 
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use super::{BlockNode, PageSnapshot};
+use serde_json::Value as JsonValue;
+use y_octo::{Any, SessionReadValue};
+
+use super::{BlockContent, BlockNode, PageSnapshot};
+
+pub(super) const TRIM_TEXT_OR_TITLE: u8 = 1 << 0;
+pub(super) const TRIM_TYPE: u8 = 1 << 1;
+pub(super) const TRIM_COLLAPSED: u8 = 1 << 2;
+pub(super) const TRIM_CHECKED: u8 = 1 << 3;
+pub(super) const TRIM_ORDER: u8 = 1 << 4;
+pub(super) const TRIM_LATEX: u8 = 1 << 5;
+pub(super) const TRIM_SURFACE_ELEMENTS: u8 = 1 << 6;
+
+pub(super) fn standard_trimmed_mask(flavour: &str) -> u8 {
+    match flavour {
+        "affine:page" | "affine:frame" | "affine:callout" => TRIM_TEXT_OR_TITLE,
+        "affine:paragraph" => TRIM_TEXT_OR_TITLE | TRIM_TYPE | TRIM_COLLAPSED,
+        "affine:list" => {
+            TRIM_TEXT_OR_TITLE | TRIM_TYPE | TRIM_CHECKED | TRIM_COLLAPSED | TRIM_ORDER
+        }
+        "affine:latex" => TRIM_LATEX,
+        "affine:surface" => TRIM_SURFACE_ELEMENTS,
+        _ => 0,
+    }
+}
+
+/// Returns `Some(bit)` when `(flavour, key, value)` is trimmed from `BlockNode::props`
+/// (`Some(0)` when `BlockContent` already encodes presence via `Option`, e.g. `prop:textAlign`).
+pub(super) fn trimmed_prop_bit(flavour: &str, key: &str, value: &SessionReadValue) -> Option<u8> {
+    match (flavour, key) {
+        ("affine:page" | "affine:frame", "prop:title")
+        | ("affine:paragraph" | "affine:list" | "affine:callout", "prop:text")
+            if matches!(value, SessionReadValue::Text(_)) =>
+        {
+            Some(TRIM_TEXT_OR_TITLE)
+        }
+        ("affine:paragraph", "prop:type")
+            if matches!(
+                value,
+                SessionReadValue::Any(Any::String(s))
+                    if matches!(
+                        s.as_str(),
+                        "text" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "quote"
+                    )
+            ) =>
+        {
+            Some(TRIM_TYPE)
+        }
+        ("affine:paragraph", "prop:collapsed")
+            if matches!(value, SessionReadValue::Any(Any::True | Any::False)) =>
+        {
+            Some(TRIM_COLLAPSED)
+        }
+        ("affine:paragraph" | "affine:list", "prop:textAlign")
+            if matches!(
+                value,
+                SessionReadValue::Any(Any::String(s)) if super::TextAlign::parse(s).is_some()
+            ) =>
+        {
+            Some(0)
+        }
+        ("affine:list", "prop:type")
+            if matches!(
+                value,
+                SessionReadValue::Any(Any::String(s))
+                    if matches!(s.as_str(), "bulleted" | "numbered" | "todo" | "toggle")
+            ) =>
+        {
+            Some(TRIM_TYPE)
+        }
+        ("affine:list", "prop:checked")
+            if matches!(value, SessionReadValue::Any(Any::True | Any::False)) =>
+        {
+            Some(TRIM_CHECKED)
+        }
+        ("affine:list", "prop:collapsed")
+            if matches!(value, SessionReadValue::Any(Any::True | Any::False)) =>
+        {
+            Some(TRIM_COLLAPSED)
+        }
+        ("affine:list", "prop:order")
+            if matches!(
+                value,
+                SessionReadValue::Any(Any::Null | Any::Undefined | Any::Integer(_))
+            ) || matches!(
+                value,
+                SessionReadValue::Any(Any::Float32(v))
+                    if v.0.is_finite() && v.0.fract() == 0.0 && (v.0 as i64 as f32) == v.0
+            ) || matches!(
+                value,
+                SessionReadValue::Any(Any::Float64(v))
+                    if v.0.is_finite() && v.0.fract() == 0.0 && (v.0 as i64 as f64) == v.0
+            ) =>
+        {
+            Some(TRIM_ORDER)
+        }
+        ("affine:latex", "prop:latex")
+            if matches!(value, SessionReadValue::Any(Any::String(_))) =>
+        {
+            Some(TRIM_LATEX)
+        }
+        _ => None,
+    }
+}
 
 /// Snapshots with fewer blocks walk the tree: an index costs more than it saves.
 const LOOKUP_MIN_BLOCKS: usize = 64;
@@ -21,15 +127,61 @@ const TOP: u32 = u32::MAX;
 /// ID must reset this value to its default, or a lookup can give a later block of that ID.
 /// A clone starts without an index, as private copies are the snapshots that edits reshape.
 /// Equality and debug output ignore the index.
+/// Sparse per-block bitmask of trimmed properties whose presence differs from the flavour's
+/// standard schema defaults. Empty for standard documents (zero heap allocation).
+#[derive(Clone, Debug, Default)]
+pub(super) struct TrimmedPropsMeta {
+    pub(super) non_standard_flags: BTreeMap<String, u8>,
+}
+
 #[derive(Default)]
 pub struct BlockLookup {
     looked_up: AtomicBool,
     index: OnceLock<Index>,
+    pub(super) trimmed: Option<Arc<TrimmedPropsMeta>>,
+}
+
+static EMPTY_TRIMMED: OnceLock<Arc<TrimmedPropsMeta>> = OnceLock::new();
+
+impl BlockLookup {
+    pub(super) fn with_trimmed(trimmed: TrimmedPropsMeta) -> Self {
+        let arc = if trimmed.non_standard_flags.is_empty() {
+            Arc::clone(EMPTY_TRIMMED.get_or_init(|| Arc::new(TrimmedPropsMeta::default())))
+        } else {
+            Arc::new(trimmed)
+        };
+        Self {
+            looked_up: AtomicBool::new(false),
+            index: OnceLock::new(),
+            trimmed: Some(arc),
+        }
+    }
+
+    pub(super) fn update_trimmed_flag(&mut self, id: &str, flavour: &str, flags: u8) {
+        let Some(arc) = self.trimmed.as_mut() else {
+            return;
+        };
+        let std_mask = standard_trimmed_mask(flavour);
+        let current = arc.non_standard_flags.get(id).copied();
+        if flags == std_mask {
+            if current.is_some() {
+                Arc::make_mut(arc).non_standard_flags.remove(id);
+            }
+        } else if current != Some(flags) {
+            Arc::make_mut(arc)
+                .non_standard_flags
+                .insert(id.to_owned(), flags);
+        }
+    }
 }
 
 impl Clone for BlockLookup {
     fn clone(&self) -> Self {
-        Self::default()
+        Self {
+            looked_up: AtomicBool::new(false),
+            index: OnceLock::new(),
+            trimmed: self.trimmed.clone(),
+        }
     }
 }
 
@@ -186,6 +338,163 @@ impl PageSnapshot {
             (Some(position), Some(index)) => root_node_at_mut(root, index, position),
             _ => first_mut(root, id),
         }
+    }
+
+    fn trimmed_flags_for(&self, id: &str, flavour: &str) -> Option<u8> {
+        let meta = self.lookup.trimmed.as_deref()?;
+        Some(
+            meta.non_standard_flags
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| standard_trimmed_mask(flavour)),
+        )
+    }
+
+    /// Whether `block_id` had a valid `Y.Text` `prop:text`/`prop:title` trimmed from `BlockNode::props`.
+    pub fn has_trimmed_text(&self, block_id: &str) -> bool {
+        let Some(meta) = self.lookup.trimmed.as_deref() else {
+            return false;
+        };
+        if let Some(&flags) = meta.non_standard_flags.get(block_id) {
+            return flags & TRIM_TEXT_OR_TITLE != 0;
+        }
+        self.block(block_id)
+            .is_some_and(|node| standard_trimmed_mask(&node.flavour) & TRIM_TEXT_OR_TITLE != 0)
+    }
+
+    /// Whether `node` has identical trimmed-key presence in `self` and `other`.
+    pub fn has_same_trimmed_keys(&self, other: &Self, node: &BlockNode) -> bool {
+        self.trimmed_flags_for(&node.id, &node.flavour)
+            == other.trimmed_flags_for(&node.id, &node.flavour)
+    }
+
+    /// Materialize the full `prop:*` JSON map for `node`, restoring only keys that were actually
+    /// present in the source document and trimmed from `node.props`.
+    pub fn materialized_props(&self, node: &BlockNode) -> BTreeMap<String, JsonValue> {
+        let Some(flags) = self.trimmed_flags_for(&node.id, &node.flavour) else {
+            return node.props.clone();
+        };
+        let mut props = node.props.clone();
+        match &node.content {
+            BlockContent::Page { title } | BlockContent::Frame { title, .. } => {
+                if flags & TRIM_TEXT_OR_TITLE != 0 {
+                    props
+                        .entry("prop:title".into())
+                        .or_insert_with(|| title.to_delta_json());
+                }
+            }
+            BlockContent::Paragraph {
+                kind,
+                text,
+                collapsed,
+                text_align,
+            } => {
+                if flags & TRIM_TYPE != 0 {
+                    props
+                        .entry("prop:type".into())
+                        .or_insert_with(|| JsonValue::String(kind.as_str().to_owned()));
+                }
+                if flags & TRIM_TEXT_OR_TITLE != 0 {
+                    props
+                        .entry("prop:text".into())
+                        .or_insert_with(|| text.to_delta_json());
+                }
+                if flags & TRIM_COLLAPSED != 0 {
+                    props
+                        .entry("prop:collapsed".into())
+                        .or_insert(JsonValue::Bool(*collapsed));
+                }
+                if let Some(align) = text_align {
+                    props
+                        .entry("prop:textAlign".into())
+                        .or_insert_with(|| JsonValue::String(align.as_str().to_owned()));
+                }
+            }
+            BlockContent::List {
+                kind,
+                checked,
+                collapsed,
+                text,
+                order,
+                text_align,
+                ..
+            } => {
+                if flags & TRIM_TYPE != 0 {
+                    props
+                        .entry("prop:type".into())
+                        .or_insert_with(|| JsonValue::String(kind.as_str().to_owned()));
+                }
+                if flags & TRIM_TEXT_OR_TITLE != 0 {
+                    props
+                        .entry("prop:text".into())
+                        .or_insert_with(|| text.to_delta_json());
+                }
+                if flags & TRIM_CHECKED != 0 {
+                    props
+                        .entry("prop:checked".into())
+                        .or_insert(JsonValue::Bool(*checked));
+                }
+                if flags & TRIM_COLLAPSED != 0 {
+                    props
+                        .entry("prop:collapsed".into())
+                        .or_insert(JsonValue::Bool(*collapsed));
+                }
+                if flags & TRIM_ORDER != 0 {
+                    props
+                        .entry("prop:order".into())
+                        .or_insert_with(|| order.map_or(JsonValue::Null, JsonValue::from));
+                }
+                if let Some(align) = text_align {
+                    props
+                        .entry("prop:textAlign".into())
+                        .or_insert_with(|| JsonValue::String(align.as_str().to_owned()));
+                }
+            }
+            BlockContent::Latex { latex } => {
+                if flags & TRIM_LATEX != 0 {
+                    props
+                        .entry("prop:latex".into())
+                        .or_insert_with(|| JsonValue::String(latex.clone()));
+                }
+            }
+            BlockContent::Callout { text, .. } => {
+                if flags & TRIM_TEXT_OR_TITLE != 0 {
+                    props
+                        .entry("prop:text".into())
+                        .or_insert_with(|| text.to_delta_json());
+                }
+            }
+            BlockContent::Surface { elements, .. } => {
+                if flags & TRIM_SURFACE_ELEMENTS != 0 {
+                    let outer = match props
+                        .entry("prop:elements".into())
+                        .or_insert_with(|| JsonValue::Object(serde_json::Map::new()))
+                    {
+                        JsonValue::Object(map) => Some(map),
+                        _ => None,
+                    };
+                    if let Some(outer) = outer {
+                        let val_entry = outer
+                            .entry("value")
+                            .or_insert_with(|| JsonValue::Object(serde_json::Map::new()));
+                        if let JsonValue::Object(val_map) = val_entry {
+                            for el in elements {
+                                val_map.entry(el.id.clone()).or_insert_with(|| {
+                                    JsonValue::Object(
+                                        el.props
+                                            .iter()
+                                            .map(|(k, v)| (k.clone(), v.clone()))
+                                            .collect(),
+                                    )
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        props
     }
 }
 

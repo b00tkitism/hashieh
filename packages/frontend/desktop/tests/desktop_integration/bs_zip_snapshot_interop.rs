@@ -391,9 +391,12 @@ fn import_rewrites_package_references_and_keeps_scoped_links_verbatim() -> Resul
     let bookmark = page.block("bookmark").context("Bookmark")?;
     assert_eq!(bookmark.props["prop:url"], BOOKMARK);
     let paragraph = page.block("paragraph").context("Paragraph")?;
-    let text = paragraph.props["prop:text"]
-        .as_array()
-        .context("Text delta")?;
+    let blocksuite_playground_doc::read::BlockContent::Paragraph { text, .. } = &paragraph.content
+    else {
+        anyhow::bail!("Expected paragraph content");
+    };
+    let text_json = text.to_delta_json();
+    let text = text_json.as_array().context("Text delta")?;
     assert_eq!(text[0]["attributes"]["link"], CROSS_WORKSPACE);
     assert_eq!(text[1]["attributes"]["link"], EXTERNAL);
     assert_eq!(text[2]["attributes"]["reference"]["pageId"], doc.id);

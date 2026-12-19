@@ -842,10 +842,11 @@ fn ab_ba_ablation_512_block_and_8_block_templates() {
     }
 
     // PageDocSession caches leaf blocks across reads and removes redundant y-octo decoding.
-    // The shared path still avoids the second PageSnapshot tree assembly (~1.1 MiB).
+    // The shared path still avoids the second PageSnapshot tree assembly (~0.3 MiB after
+    // trimming redundant pure-text props).
     assert!(
-        alloc_drop_512_mib >= 0.9,
-        "expected >= 0.9 MiB ({alloc_drop_512_mb:.2} MB) allocation drop on 512-block template, got {alloc_drop_512_mib:.2} MiB"
+        alloc_drop_512_mib >= 0.2,
+        "expected >= 0.2 MiB ({alloc_drop_512_mb:.2} MB) allocation drop on 512-block template, got {alloc_drop_512_mib:.2} MiB"
     );
     assert!(
         b8_kb <= a8_kb,

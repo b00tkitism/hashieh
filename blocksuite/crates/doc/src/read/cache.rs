@@ -20,13 +20,16 @@ use crate::{
 };
 
 use super::{
-    BlockContent, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, RawBlock, RichText, SnapshotReadMode,
-    SnapshotReader, SurfaceElement, any_as_f64,
+    BlockContent, BlockLookup, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, RawBlock,
+    SnapshotReadMode, SnapshotReader, any_as_f64,
+    block_lookup::{
+        TRIM_SURFACE_ELEMENTS, TrimmedPropsMeta, standard_trimmed_mask, trimmed_prop_bit,
+    },
     cache_assemble::{
-        CachedLeafBlock, CachedSurfaceElements, LeafPayload, NodePath, SurfaceElementDirtyPatch,
-        assemble_snapshot, assign_numbered_indices, decode_surface_element, leaf_content,
-        patch_surface_leaf_parts, reclaim_from_prev, resolve_node_mut, resolve_node_ref,
-        surface_has_mindmap, try_patch_assembled,
+        CachedLeafBlock, CachedSurfaceElements, LeafPayload, NodePath, OwnedLeafPayload,
+        SurfaceElementDirtyPatch, assemble_snapshot, assign_numbered_indices,
+        decode_surface_element, leaf_content, patch_surface_leaf_parts, reclaim_from_prev,
+        resolve_node_mut, resolve_node_ref, surface_has_mindmap, try_patch_assembled,
     },
     cache_searchable::assemble_searchable_snapshot,
 };
@@ -351,13 +354,13 @@ impl PageDocSession {
                 continue;
             };
             match &mut leaf.payload {
-                LeafPayload::Owned { props, content } => {
+                LeafPayload::Owned(owned) => {
                     if !patch_surface_leaf_parts(
                         self,
                         &sid,
-                        leaf.surface.as_mut(),
-                        content,
-                        props,
+                        leaf.surface.as_deref_mut(),
+                        &mut owned.content,
+                        &mut owned.props,
                         &patch,
                     )? {
                         cache.mark_dirty(&sid);
@@ -377,7 +380,7 @@ impl PageDocSession {
                         let ok = patch_surface_leaf_parts(
                             self,
                             &sid,
-                            leaf.surface.as_mut(),
+                            leaf.surface.as_deref_mut(),
                             &mut node.content,
                             &mut node.props,
                             &patch,
@@ -398,12 +401,13 @@ impl PageDocSession {
                         if patch_surface_leaf_parts(
                             self,
                             &sid,
-                            leaf.surface.as_mut(),
+                            leaf.surface.as_deref_mut(),
                             &mut content,
                             &mut props,
                             &patch,
                         )? {
-                            leaf.payload = LeafPayload::Owned { props, content };
+                            leaf.payload =
+                                LeafPayload::Owned(Box::new(OwnedLeafPayload { props, content }));
                             promoted_to_owned = true;
                         }
                     }
@@ -460,13 +464,14 @@ impl PageDocSession {
     pub(crate) fn read_page_snapshot_uncached(&self) -> DocResult<PageSnapshot> {
         let mut reader = snapshot_reader(self);
         reader.load()?;
+        let mut non_standard_flags = BTreeMap::new();
         let root_id = reader
             .raw
             .iter()
             .find(|(_, b)| b.flavour == "affine:page")
             .map(|(id, _)| id.clone());
         let root = root_id
-            .map(|id| reader.build(&id, 0))
+            .map(|id| reader.build(&id, 0, &mut non_standard_flags))
             .transpose()?
             .flatten();
 
@@ -484,7 +489,7 @@ impl PageDocSession {
             .filter(|id| !referenced.contains(*id))
             .chain(&ids)
         {
-            if let Some(node) = reader.build(id, 0)? {
+            if let Some(node) = reader.build(id, 0, &mut non_standard_flags)? {
                 detached.push(node);
             }
         }
@@ -493,7 +498,7 @@ impl PageDocSession {
             root,
             detached,
             surface_ref_registration: self.surface_ref_registration(),
-            lookup: Default::default(),
+            lookup: BlockLookup::with_trimmed(TrimmedPropsMeta { non_standard_flags }),
         })
     }
 }
@@ -510,7 +515,12 @@ impl SnapshotReader<'_> {
         Ok(())
     }
 
-    pub(super) fn build(&mut self, id: &str, depth: usize) -> DocResult<Option<BlockNode>> {
+    pub(super) fn build(
+        &mut self,
+        id: &str,
+        depth: usize,
+        non_standard_flags: &mut BTreeMap<String, u8>,
+    ) -> DocResult<Option<BlockNode>> {
         if depth > MAX_BLOCK_DEPTH || !self.raw.contains_key(id) || !self.visited.insert(id.into())
         {
             return Ok(None);
@@ -520,7 +530,7 @@ impl SnapshotReader<'_> {
         };
         let mut children = Vec::with_capacity(child_ids.len());
         for child_id in &child_ids {
-            if let Some(child) = self.build(child_id, depth + 1)? {
+            if let Some(child) = self.build(child_id, depth + 1, non_standard_flags)? {
                 children.push(child);
             }
         }
@@ -529,13 +539,36 @@ impl SnapshotReader<'_> {
         let Some(block) = self.raw.get(id) else {
             return Ok(None);
         };
+        let is_surface = block.flavour == "affine:surface";
         let mut props = BTreeMap::new();
+        let mut trimmed_flags = 0u8;
         for (key, value) in &block.entries {
-            if key.starts_with("prop:") {
+            if !key.starts_with("prop:") || (is_surface && key == "prop:elements") {
+                continue;
+            }
+            if let Some(bit) = trimmed_prop_bit(&block.flavour, key, value) {
+                trimmed_flags |= bit;
+            } else {
                 props.insert(key.clone(), self.page.export_y_value(value)?);
             }
         }
-        let mut content = self.read_content(id, block, &props, &children)?;
+        let mut content = if is_surface {
+            let (content, _, trimmed_elements) = decode_surface_prop_elements(
+                self.page,
+                id,
+                block.entries.get("prop:elements"),
+                &mut props,
+            )?;
+            if trimmed_elements {
+                trimmed_flags |= TRIM_SURFACE_ELEMENTS;
+            }
+            content
+        } else {
+            self.read_content(id, block, &props, &children)?
+        };
+        if trimmed_flags != standard_trimmed_mask(&block.flavour) {
+            non_standard_flags.insert(id.to_owned(), trimmed_flags);
+        }
         super::mindmap_conflicts::project_mindmap_owners(&mut content);
         Ok(Some(BlockNode {
             id: id.to_string(),
@@ -545,54 +578,6 @@ impl SnapshotReader<'_> {
             props,
             children,
         }))
-    }
-
-    pub(super) fn surface_elements(
-        &self,
-        surface_id: &str,
-        value: Option<&SessionReadValue>,
-        normalized: Option<&JsonValue>,
-    ) -> DocResult<Vec<SurfaceElement>> {
-        let session = self.page.inner();
-        let (Some(SessionReadValue::Map(elements)), Some(raw)) =
-            (value, normalized.and_then(|v| v.get("value")?.as_object()))
-        else {
-            return Ok(vec![]);
-        };
-        let Some(SessionReadValue::Map(value)) =
-            session.get_map_value(&TypeTarget::Identity(elements.clone()), "value")?
-        else {
-            return Ok(vec![]);
-        };
-        let map_entries = session.read_map(&TypeTarget::Identity(value))?;
-        let ordered_ids = self
-            .page
-            .refresh_surface_element_order(surface_id, &map_entries);
-        let mut by_id: BTreeMap<String, SessionReadValue> = map_entries.into_iter().collect();
-        let mut elements = Vec::with_capacity(ordered_ids.len());
-        for id in &ordered_ids {
-            let Some(val) = by_id.remove(id) else {
-                continue;
-            };
-            let properties = raw.get(id).unwrap_or(&JsonValue::Null);
-            let (props, text) = if let SessionReadValue::Map(identity) = val {
-                let key = if properties["type"] == "group" {
-                    "title"
-                } else {
-                    "text"
-                };
-                let field = session.get_map_value(&TypeTarget::Identity(identity), key)?;
-                (properties.clone(), self.rich_text(field.as_ref())?)
-            } else {
-                (
-                    serde_json::json!({ "value": properties }),
-                    RichText::default(),
-                )
-            };
-            elements.push(SurfaceElement::from_properties(id.clone(), props, text));
-        }
-        elements.sort_by(|a, b| a.index.cmp(&b.index));
-        Ok(elements)
     }
 }
 
@@ -664,15 +649,28 @@ fn decode_leaf_block(
     });
     let is_surface = raw.flavour == "affine:surface";
     let mut props = BTreeMap::new();
+    let mut trimmed_flags = 0u8;
     for (key, value) in &raw.entries {
-        if key.starts_with("prop:")
-            && !super::rich_blocks::skip_prop_export(&raw.flavour, key, value)
-        {
+        if !key.starts_with("prop:") {
+            continue;
+        }
+        if let Some(bit) = trimmed_prop_bit(&raw.flavour, key, value) {
+            trimmed_flags |= bit;
+        } else if !super::rich_blocks::skip_prop_export(&raw.flavour, key, value) {
             props.insert(key.clone(), page.export_y_value(value)?);
         }
     }
     let (content, surface) = if is_surface {
-        decode_surface_prop_elements(page, block_id, raw.entries.get("prop:elements"), &mut props)?
+        let (content, surface, trimmed_elements) = decode_surface_prop_elements(
+            page,
+            block_id,
+            raw.entries.get("prop:elements"),
+            &mut props,
+        )?;
+        if trimmed_elements {
+            trimmed_flags |= TRIM_SURFACE_ELEMENTS;
+        }
+        (content, surface)
     } else {
         (
             snapshot_reader(page).decode_leaf_content(block_id, &raw, &mut props)?,
@@ -684,22 +682,23 @@ fn decode_leaf_block(
         version: raw.version,
         children: raw.children,
         sys_created_at,
-        payload: LeafPayload::Owned { props, content },
-        surface,
+        payload: LeafPayload::Owned(Box::new(OwnedLeafPayload { props, content })),
+        surface: surface.map(Box::new),
+        trimmed_flags,
     })
 }
 
-fn decode_surface_prop_elements(
+pub(super) fn decode_surface_prop_elements(
     page: &PageDocSession,
     block_id: &str,
     value: Option<&SessionReadValue>,
     props: &mut BTreeMap<String, JsonValue>,
-) -> DocResult<(BlockContent, Option<CachedSurfaceElements>)> {
-    let (mut elements, mut surface) = (Vec::new(), None);
+) -> DocResult<(BlockContent, Option<CachedSurfaceElements>, bool)> {
+    let (mut elements, mut surface, mut trimmed_elements) = (Vec::new(), None, false);
     if let Some(SessionReadValue::Map(outer_id)) = value {
         let session = page.inner();
         let outer = session.read_map(&TypeTarget::Identity(outer_id.clone()))?;
-        let mut outer_json = serde_json::Map::with_capacity(outer.len());
+        let mut outer_json = serde_json::Map::new();
         let reader = snapshot_reader(page);
         for (k, v) in outer {
             if k == "value"
@@ -708,17 +707,22 @@ fn decode_surface_prop_elements(
                 let entries = session.read_map(&TypeTarget::Identity(value_map_id.clone()))?;
                 let order = page.refresh_surface_element_order(block_id, &entries);
                 let mut by_id: HashMap<_, _> = entries.into_iter().collect();
-                let mut val_json = serde_json::Map::with_capacity(order.len());
+                let mut sparse_non_map = serde_json::Map::new();
                 elements = Vec::with_capacity(order.len());
                 for id in &order {
                     if let Some(el_val) = by_id.remove(id) {
-                        let (el_json, el) = decode_surface_element(&reader, id, &el_val)?;
-                        val_json.insert(id.clone(), el_json);
+                        let (el, raw_non_map) = decode_surface_element(&reader, id, &el_val)?;
+                        if let Some(raw_json) = raw_non_map {
+                            sparse_non_map.insert(id.clone(), raw_json);
+                        }
                         elements.push(el);
                     }
                 }
                 elements.sort_by(|a, b| a.index.cmp(&b.index));
-                outer_json.insert(k, JsonValue::Object(val_json));
+                if !sparse_non_map.is_empty() {
+                    outer_json.insert(k, JsonValue::Object(sparse_non_map));
+                }
+                trimmed_elements = true;
                 surface = Some(CachedSurfaceElements {
                     value_map_id,
                     order,
@@ -727,7 +731,9 @@ fn decode_surface_prop_elements(
                 outer_json.insert(k, page.export_y_value(&v)?);
             }
         }
-        props.insert("prop:elements".to_owned(), JsonValue::Object(outer_json));
+        if !trimmed_elements || !outer_json.is_empty() {
+            props.insert("prop:elements".to_owned(), JsonValue::Object(outer_json));
+        }
     } else if let Some(other) = value {
         props.insert("prop:elements".to_owned(), page.export_y_value(other)?);
     }
@@ -735,7 +741,7 @@ fn decode_surface_prop_elements(
         element_count: elements.len(),
         elements,
     };
-    Ok((content, surface))
+    Ok((content, surface, trimmed_elements))
 }
 
 #[cfg(test)]
@@ -1753,13 +1759,25 @@ mod tests {
         cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
         let snap = assert_matches_uncached(&cold, "single-pass cold load")?;
 
-        // Verify P0-2: props["prop:elements"] was NOT mutated with "code": true on shape s1.
+        // Verify P0-2: SurfaceElement props kept extra fields without injected code:true,
+        // while surface_node.props["prop:elements"] omits the redundant "value" map.
         let surface_node = snap
             .root
             .as_ref()
             .and_then(|r| r.children.iter().find(|c| c.id == "surface"))
             .expect("surface node");
-        let s1_json_text = &surface_node.props["prop:elements"]["value"]["s1"]["text"];
+        assert!(
+            !surface_node.props["prop:elements"]
+                .as_object()
+                .unwrap()
+                .contains_key("value"),
+            "surface_node.props[prop:elements] must omit redundant value map"
+        );
+        let BlockContent::Surface { elements, .. } = &surface_node.content else {
+            panic!("expected surface content");
+        };
+        let s1 = elements.iter().find(|e| e.id == "s1").expect("s1");
+        let s1_json_text = &s1.props["text"];
         let has_injected_code = s1_json_text
             .as_array()
             .into_iter()
@@ -1769,14 +1787,12 @@ mod tests {
             !has_injected_code,
             "props must not receive injected code:true"
         );
-        assert_eq!(
-            surface_node.props["prop:elements"]["value"]["s1"]["title"],
-            json!("extra-title")
-        );
-        assert_eq!(
-            surface_node.props["prop:elements"]["value"]["g-extra"]["text"],
-            json!("extra-group-text")
-        );
+        assert_eq!(s1.props["title"], json!("extra-title"));
+        let g_extra = elements
+            .iter()
+            .find(|e| e.id == "g-extra")
+            .expect("g-extra");
+        assert_eq!(g_extra.props["text"], json!("extra-group-text"));
 
         // Verify P0-3: nested table did not synthesize flat keys; flat table kept bad_no_colon.
         let note = snap
@@ -3195,6 +3211,384 @@ mod tests {
         assert_eq!(
             page.read_searchable_page_snapshot()?,
             cold.read_searchable_page_snapshot()?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn leaf_payload_is_pointer_sized_and_trimmed_props_preserve_corrupt_and_unknown_keys()
+    -> DocResult {
+        assert_eq!(
+            std::mem::size_of::<LeafPayload>(),
+            std::mem::size_of::<usize>(),
+            "boxed LeafPayload::Owned must niche-optimize to pointer size"
+        );
+        assert!(
+            std::mem::size_of::<CachedLeafBlock>() <= 136,
+            "CachedLeafBlock must stay <= 136 B, got {}",
+            std::mem::size_of::<CachedLeafBlock>()
+        );
+        let mut page = PageDocSession::new("doc:trim-props", 211)?;
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Title".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )?;
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, 3)?;
+        page.add_block(
+            "p-clean",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::H2,
+                text: "Clean".into(),
+            },
+            Some("note"),
+            None,
+            4,
+        )?;
+        page.add_block(
+            "p-corrupt",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Corrupt".into(),
+            },
+            Some("note"),
+            None,
+            5,
+        )?;
+        page.set_block_prop(
+            "p-corrupt",
+            "prop:type",
+            SessionValue::Any(Any::String("future-kind".into())),
+            6,
+        )?;
+        page.set_block_prop(
+            "p-corrupt",
+            "prop:collapsed",
+            SessionValue::Any(Any::Integer(7)),
+            7,
+        )?;
+        page.set_block_prop(
+            "p-corrupt",
+            "prop:textAlign",
+            SessionValue::Any(Any::String("justify".into())),
+            8,
+        )?;
+        page.set_block_prop(
+            "p-corrupt",
+            "prop:customExt",
+            SessionValue::Any(Any::String("keep".into())),
+            9,
+        )?;
+        page.add_block(
+            "l-clean",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "Item".into(),
+                checked: false,
+                order: Some(3),
+            },
+            Some("note"),
+            None,
+            10,
+        )?;
+        page.add_block(
+            "l-corrupt",
+            BlockSpec::List {
+                list_type: ListType::Todo,
+                text: "BadOrder".into(),
+                checked: true,
+                order: None,
+            },
+            Some("note"),
+            None,
+            11,
+        )?;
+        page.set_block_prop(
+            "l-corrupt",
+            "prop:order",
+            SessionValue::Any(Any::Float64(1.5.into())),
+            12,
+        )?;
+        page.add_block(
+            "lx-clean",
+            BlockSpec::Latex {
+                latex: "a+b".into(),
+            },
+            Some("note"),
+            None,
+            13,
+        )?;
+        page.add_block(
+            "lx-corrupt",
+            BlockSpec::Latex {
+                latex: String::new(),
+            },
+            Some("note"),
+            None,
+            14,
+        )?;
+        page.set_block_prop(
+            "lx-corrupt",
+            "prop:latex",
+            SessionValue::Any(Any::Integer(9)),
+            15,
+        )?;
+        page.add_block(
+            "code",
+            BlockSpec::Code {
+                text: "fn f() {}".into(),
+                language: Some("rust".into()),
+                caption: "cap".into(),
+            },
+            Some("note"),
+            None,
+            16,
+        )?;
+        page.add_block(
+            "callout",
+            BlockSpec::Callout {
+                icon: "\u{1F4A1}".into(),
+                background_color: Some("blue".into()),
+            },
+            Some("note"),
+            None,
+            17,
+        )?;
+        page.add_block(
+            "frame",
+            BlockSpec::Frame {
+                title: "F1".into(),
+                xywh: Some("[0,0,100,100]".into()),
+                presentation_index: Some("a0".into()),
+            },
+            Some("root"),
+            None,
+            18,
+        )?;
+        page.add_surface_element(
+            "surface",
+            "s1",
+            "a0",
+            SurfaceElementSpec::Shape {
+                shape_type: "rect".into(),
+                xywh: "[0,0,50,50]".into(),
+                seed: 1,
+                filled: false,
+                text: Some("S1".into()),
+            },
+            19,
+        )?;
+
+        let snap = assert_matches_uncached(&page, "trimmed props initial")?;
+        assert!(snap.block("root").unwrap().props.is_empty());
+        assert!(snap.block("p-clean").unwrap().props.is_empty());
+        assert!(snap.block("l-clean").unwrap().props.is_empty());
+        assert!(
+            !snap
+                .block("lx-clean")
+                .unwrap()
+                .props
+                .contains_key("prop:latex")
+        );
+
+        let pc = snap.block("p-corrupt").unwrap();
+        assert_eq!(pc.props["prop:type"], json!("future-kind"));
+        assert_eq!(pc.props["prop:collapsed"], json!(7));
+        assert_eq!(pc.props["prop:textAlign"], json!("justify"));
+        assert_eq!(pc.props["prop:customExt"], json!("keep"));
+        assert!(!pc.props.contains_key("prop:text"));
+
+        let lc = snap.block("l-corrupt").unwrap();
+        assert_eq!(lc.props["prop:order"], json!(1.5));
+        assert!(!lc.props.contains_key("prop:text"));
+        assert!(!lc.props.contains_key("prop:checked"));
+
+        assert_eq!(
+            snap.block("lx-corrupt").unwrap().props["prop:latex"],
+            json!(9)
+        );
+        let code = snap.block("code").unwrap();
+        assert!(code.props.contains_key("prop:text"));
+        assert_eq!(code.props["prop:language"], json!("rust"));
+        assert_eq!(code.props["prop:caption"], json!("cap"));
+        let callout = snap.block("callout").unwrap();
+        assert!(!callout.props.contains_key("prop:text"));
+        assert!(callout.props.contains_key("prop:icon"));
+        assert!(callout.props.contains_key("prop:backgroundColorName"));
+        let frame = snap.block("frame").unwrap();
+        assert!(!frame.props.contains_key("prop:title"));
+        assert_eq!(frame.props["prop:xywh"], json!("[0,0,100,100]"));
+
+        // Single-element surface patch works without props["prop:elements"]["value"].
+        page.splice_surface_element_text("surface", "s1", "text", 2, 0, "!", 20)?;
+        let patched = assert_matches_uncached(&page, "surface patch without value map")?;
+        let BlockContent::Surface { elements, .. } = &patched.block("surface").unwrap().content
+        else {
+            panic!("expected surface");
+        };
+        assert_eq!(elements[0].props["text"], json!([{ "insert": "S1!" }]));
+
+        // Non-Map entry `7` under prop:elements.value is sparsely preserved as raw `7` in materialized_props.
+        let value_map = TypeTarget::Path(
+            TypePath::root("blocks")
+                .key("surface")
+                .key("prop:elements")
+                .key("value"),
+        );
+        page.inner_mut().map_set(
+            &value_map,
+            "bad-num".into(),
+            SessionValue::Any(Any::Integer(7)),
+        )?;
+        let bad_snap = assert_matches_uncached(&page, "sparse non-map surface element")?;
+        let bad_surface = bad_snap.block("surface").unwrap();
+        assert_eq!(
+            bad_surface.props["prop:elements"]["value"]["bad-num"],
+            json!(7)
+        );
+        let mat_surface = bad_snap.materialized_props(bad_surface);
+        assert_eq!(mat_surface["prop:elements"]["value"]["bad-num"], json!(7));
+        assert!(mat_surface["prop:elements"]["value"]["s1"].is_object());
+
+        // Standard document produces empty non_standard_flags (0 extra heap memory).
+        let mut std_page = PageDocSession::new("doc:std-zero-meta", 212)?;
+        std_page.add_block("root", BlockSpec::Page { title: "S".into() }, None, None, 1)?;
+        std_page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )?;
+        std_page.add_block("surface", BlockSpec::Surface, Some("root"), None, 3)?;
+        std_page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Hi".into(),
+            },
+            Some("note"),
+            None,
+            4,
+        )?;
+        let std_snap = assert_matches_uncached(&std_page, "standard empty non_standard_flags")?;
+        assert!(
+            std_snap
+                .lookup
+                .trimmed
+                .as_deref()
+                .unwrap()
+                .non_standard_flags
+                .is_empty()
+        );
+
+        // Surface prop:elements 3-state parity (missing vs empty Y.Map {} vs { value: {} })
+        // and List prop:order BigInt64(2^53 + 1) exact 64-bit preservation.
+        let mut edge = PageDocSession::new("doc:r3-edge", 213)?;
+        edge.add_block("root", BlockSpec::Page { title: "E".into() }, None, None, 1)?;
+        edge.add_raw_block(
+            "surf-missing",
+            "affine:surface",
+            5,
+            vec![],
+            Some("root"),
+            None,
+            2,
+        )?;
+        edge.add_raw_block(
+            "surf-empty-outer",
+            "affine:surface",
+            5,
+            vec![("prop:elements".into(), SessionValue::Map(vec![]))],
+            Some("root"),
+            None,
+            3,
+        )?;
+        edge.add_raw_block(
+            "surf-empty-val",
+            "affine:surface",
+            5,
+            vec![(
+                "prop:elements".into(),
+                SessionValue::Map(vec![("value".into(), SessionValue::Map(vec![]))]),
+            )],
+            Some("root"),
+            None,
+            4,
+        )?;
+        edge.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            5,
+        )?;
+        edge.add_block(
+            "list-bigint",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "Big".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+            None,
+            6,
+        )?;
+        const EXACT_I64: i64 = 9_007_199_254_740_993;
+        edge.set_block_prop(
+            "list-bigint",
+            "prop:order",
+            SessionValue::Any(Any::BigInt64(EXACT_I64)),
+            7,
+        )?;
+        let edge_snap = assert_matches_uncached(&edge, "r3 surface 3-state and bigint64 order")?;
+        let exported = edge.export_doc_json()?;
+        for id in [
+            "surf-missing",
+            "surf-empty-outer",
+            "surf-empty-val",
+            "list-bigint",
+        ] {
+            let node = edge_snap.block(id).unwrap();
+            let mat = edge_snap.materialized_props(node);
+            let exp: BTreeMap<String, JsonValue> = exported["blocks"][id]
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, _)| k.starts_with("prop:"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            assert_eq!(mat, exp, "materialized_props mismatch for {id}");
+        }
+        assert!(
+            !edge_snap
+                .block("surf-missing")
+                .unwrap()
+                .props
+                .contains_key("prop:elements")
+        );
+        assert_eq!(
+            edge_snap.block("surf-empty-outer").unwrap().props["prop:elements"],
+            json!({})
+        );
+        assert!(edge_snap.block("surf-empty-val").unwrap().props.is_empty());
+        assert_eq!(
+            edge_snap
+                .materialized_props(edge_snap.block("list-bigint").unwrap())
+                .get("prop:order"),
+            Some(&json!(EXACT_I64))
         );
         Ok(())
     }

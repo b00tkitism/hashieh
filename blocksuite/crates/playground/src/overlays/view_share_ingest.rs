@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use blocksuite_playground_doc::{
-    read::BlockNode,
+    read::{BlockNode, PageSnapshot},
     schema::{BlockSpec, ParagraphType},
 };
 use ui::{Context, Window};
@@ -14,13 +14,13 @@ use crate::PlaygroundView;
 
 use super::sha256_base64url;
 
-fn block_node_to_json(node: &BlockNode) -> serde_json::Value {
+fn block_node_to_json(snap: &PageSnapshot, node: &BlockNode) -> serde_json::Value {
     serde_json::json!({
         "id": node.id,
         "flavour": node.flavour,
         "version": node.version,
-        "props": node.props,
-        "children": node.children.iter().map(block_node_to_json).collect::<Vec<_>>(),
+        "props": snap.materialized_props(node),
+        "children": node.children.iter().map(|c| block_node_to_json(snap, c)).collect::<Vec<_>>(),
     })
 }
 
@@ -66,8 +66,8 @@ impl PlaygroundView {
         let snap = self.snapshot.as_ref()?;
         let val = serde_json::json!({
             "docId": snap.doc_id,
-            "root": snap.root.as_ref().map(block_node_to_json),
-            "detached": snap.detached.iter().map(block_node_to_json).collect::<Vec<_>>(),
+            "root": snap.root.as_ref().map(|r| block_node_to_json(snap, r)),
+            "detached": snap.detached.iter().map(|d| block_node_to_json(snap, d)).collect::<Vec<_>>(),
         });
         serde_json::to_string(&val).ok()
     }

@@ -5,10 +5,7 @@ use y_octo::{Any, SessionReadValue, TypeIdentity, TypeTarget};
 
 use crate::DocResult;
 
-use super::{
-    BlockContent, RawBlock, RichText, SnapshotReader, boolean, number, parse_list_type,
-    parse_paragraph_type, string, text_align,
-};
+use super::{BlockContent, RawBlock, RichText, SnapshotReader, number, string};
 
 fn is_flat_table_cell_text_key(key: &str) -> bool {
     key.strip_prefix("prop:cells.")
@@ -18,14 +15,11 @@ fn is_flat_table_cell_text_key(key: &str) -> bool {
 }
 
 pub(super) fn skip_prop_export(flavour: &str, key: &str, value: &SessionReadValue) -> bool {
+    if super::block_lookup::trimmed_prop_bit(flavour, key, value).is_some() {
+        return true;
+    }
     match flavour {
         "affine:surface" => key == "prop:elements",
-        "affine:paragraph" | "affine:list" | "affine:code" | "affine:callout" => {
-            key == "prop:text" && matches!(value, SessionReadValue::Text(_))
-        }
-        "affine:page" | "affine:frame" => {
-            key == "prop:title" && matches!(value, SessionReadValue::Text(_))
-        }
         "affine:database" => {
             (key == "prop:title" && matches!(value, SessionReadValue::Text(_)))
                 || (key == "prop:cells" && matches!(value, SessionReadValue::Map(_)))
@@ -35,6 +29,33 @@ pub(super) fn skip_prop_export(flavour: &str, key: &str, value: &SessionReadValu
                 || (is_flat_table_cell_text_key(key) && matches!(value, SessionReadValue::Text(_)))
         }
         _ => false,
+    }
+}
+
+impl RichText {
+    /// Export this rich text's coalesced insert delta as normalized BlockSuite JSON.
+    pub fn to_delta_json(&self) -> JsonValue {
+        crate::session::PageDocSession::export_delta_ops_to_json(&self.delta, false)
+    }
+
+    /// Iterate over `attributes.reference.pageId` strings carried by insert ops in this delta.
+    pub fn referenced_page_ids(&self) -> impl Iterator<Item = &str> {
+        self.delta.iter().filter_map(|op| {
+            let y_octo::TextDeltaOp::Insert {
+                format: Some(attrs),
+                ..
+            } = op
+            else {
+                return None;
+            };
+            let Some(Any::Object(reference)) = attrs.get("reference") else {
+                return None;
+            };
+            match reference.get("pageId") {
+                Some(Any::String(page_id)) => Some(page_id.as_str()),
+                _ => None,
+            }
+        })
     }
 }
 
@@ -142,73 +163,6 @@ impl SnapshotReader<'_> {
     ) -> DocResult<BlockContent> {
         let entries = &raw.entries;
         match raw.flavour.as_str() {
-            "affine:page" => {
-                if let Some(SessionReadValue::Text(id)) = entries.get("prop:title") {
-                    let (title, json) = self.read_y_text_with_json(id)?;
-                    props.insert("prop:title".to_owned(), json);
-                    return Ok(BlockContent::Page { title });
-                }
-            }
-            "affine:frame" => {
-                if let Some(SessionReadValue::Text(id)) = entries.get("prop:title") {
-                    let (title, json) = self.read_y_text_with_json(id)?;
-                    props.insert("prop:title".to_owned(), json);
-                    return Ok(BlockContent::Frame {
-                        title,
-                        xywh: string(entries.get("prop:xywh")).unwrap_or_default(),
-                    });
-                }
-            }
-            "affine:paragraph" => {
-                if let Some(SessionReadValue::Text(id)) = entries.get("prop:text") {
-                    let (text, json) = self.read_y_text_with_json(id)?;
-                    props.insert("prop:text".to_owned(), json);
-                    return Ok(BlockContent::Paragraph {
-                        kind: parse_paragraph_type(string(entries.get("prop:type")).as_deref()),
-                        text,
-                        collapsed: boolean(entries.get("prop:collapsed")),
-                        text_align: text_align(entries.get("prop:textAlign")),
-                    });
-                }
-            }
-            "affine:list" => {
-                if let Some(SessionReadValue::Text(id)) = entries.get("prop:text") {
-                    let (text, json) = self.read_y_text_with_json(id)?;
-                    props.insert("prop:text".to_owned(), json);
-                    return Ok(BlockContent::List {
-                        kind: parse_list_type(string(entries.get("prop:type")).as_deref()),
-                        checked: boolean(entries.get("prop:checked")),
-                        collapsed: boolean(entries.get("prop:collapsed")),
-                        text,
-                        order: number(entries.get("prop:order")).map(|v| v as i64),
-                        numbered_index: None,
-                        text_align: text_align(entries.get("prop:textAlign")),
-                    });
-                }
-            }
-            "affine:code" => {
-                if let Some(SessionReadValue::Text(id)) = entries.get("prop:text") {
-                    let (rich, json) = self.read_y_text_with_json(id)?;
-                    props.insert("prop:text".to_owned(), json);
-                    return Ok(BlockContent::Code {
-                        language: string(entries.get("prop:language")).unwrap_or_default(),
-                        wrap: boolean(entries.get("prop:wrap")),
-                        text: rich.plain,
-                        caption: string(entries.get("prop:caption")).unwrap_or_default(),
-                    });
-                }
-            }
-            "affine:callout" => {
-                if let Some(SessionReadValue::Text(id)) = entries.get("prop:text") {
-                    let (text, json) = self.read_y_text_with_json(id)?;
-                    props.insert("prop:text".to_owned(), json);
-                    return Ok(BlockContent::Callout {
-                        icon: self.callout_icon(entries, props),
-                        text,
-                        background_color: Self::callout_background(props),
-                    });
-                }
-            }
             "affine:table" => {
                 return Ok(BlockContent::Table(self.read_table_with_props(
                     block_id,
@@ -943,7 +897,7 @@ mod tests {
         let snap2 = page.read_page_snapshot()?;
         let callout_block = snap2.block("callout-1").expect("callout");
         assert!(callout_block.props.contains_key("prop:icon"));
-        assert!(callout_block.props.contains_key("prop:text"));
+        assert!(!callout_block.props.contains_key("prop:text"));
         assert!(callout_block.props.contains_key("prop:backgroundColorName"));
         assert!(!callout_block.props.contains_key("prop:emoji"));
         let BlockContent::Callout {

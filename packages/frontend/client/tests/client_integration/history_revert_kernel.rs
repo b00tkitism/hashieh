@@ -808,7 +808,12 @@ async fn preview_replaces_five_snapshots_and_compares_blocks_and_text_without_wr
     for (index, snapshot) in snapshots.iter().enumerate() {
         let open = preview.open(DOC, snapshot).unwrap();
         assert_eq!(
-            open.block("a").unwrap().props["prop:text"][0]["insert"],
+            match &open.block("a").unwrap().content {
+                blocksuite_playground_doc::read::BlockContent::Paragraph { text, .. } => {
+                    text.plain.as_str()
+                }
+                other => panic!("expected paragraph: {other:?}"),
+            },
             format!("{}first\nshared\nlast", "x".repeat(index))
         );
         assert_eq!(preview.current().unwrap().block_count(), 3);

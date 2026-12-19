@@ -156,7 +156,9 @@ fn extract_block_refs<'a>(
                     );
                     scanned_typed_text = true;
                 }
-                BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
+                BlockContent::Paragraph { text, .. }
+                | BlockContent::List { text, .. }
+                | BlockContent::Callout { text, .. } => {
                     extract_rich_text_refs(
                         source_doc_id,
                         &node.id,
@@ -449,6 +451,93 @@ mod tests {
                 "{source}",
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn callout_typed_text_extracts_inline_mention_without_prop_text() -> crate::DocResult {
+        use crate::{schema::BlockSpec, session::PageDocSession};
+        let mut page = PageDocSession::new("src", 412)?;
+        page.add_block(
+            "page",
+            BlockSpec::Page {
+                title: String::new(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("page"),
+            None,
+            2,
+        )?;
+        page.add_block(
+            "callout",
+            BlockSpec::Callout {
+                icon: "\u{1F4A1}".into(),
+                background_color: None,
+            },
+            Some("note"),
+            None,
+            3,
+        )?;
+        let delta: [_; 1] = serde_json::from_value(json!([{
+            "insert": " ",
+            "format": { "reference": { "type": "LinkedPage", "pageId": "target-doc" } },
+        }]))?;
+        page.apply_text_delta("callout", "prop:text", &delta, 4)?;
+        let snap = page.read_page_snapshot()?;
+        assert!(
+            !snap
+                .block("callout")
+                .unwrap()
+                .props
+                .contains_key("prop:text")
+        );
+        assert_eq!(
+            extract_outbound_doc_refs(&snap),
+            [DocRefEdge {
+                source_doc_id: "src".into(),
+                source_block_id: "callout".into(),
+                target_doc_id: "target-doc".into(),
+                kind: OutboundRefKind::InlineMention,
+            }]
+        );
+
+        // Code blocks keep raw prop:text so imported rich-text references stay intact.
+        page.add_block(
+            "code-ref",
+            BlockSpec::Code {
+                text: String::new(),
+                language: Some("rust".into()),
+                caption: String::new(),
+            },
+            Some("note"),
+            None,
+            5,
+        )?;
+        let code_delta: [_; 1] = serde_json::from_value(json!([{
+            "insert": " ",
+            "format": { "reference": { "type": "LinkedPage", "pageId": "target-code" } },
+        }]))?;
+        page.apply_text_delta("code-ref", "prop:text", &code_delta, 6)?;
+        let snap2 = page.read_page_snapshot()?;
+        assert!(
+            snap2
+                .block("code-ref")
+                .unwrap()
+                .props
+                .contains_key("prop:text")
+        );
+        assert!(extract_outbound_doc_refs(&snap2).contains(&DocRefEdge {
+            source_doc_id: "src".into(),
+            source_block_id: "code-ref".into(),
+            target_doc_id: "target-code".into(),
+            kind: OutboundRefKind::InlineMention,
+        }));
         Ok(())
     }
 }

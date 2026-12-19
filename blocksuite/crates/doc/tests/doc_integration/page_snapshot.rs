@@ -429,7 +429,8 @@ fn page_snapshot_reads_ordered_typed_tree_without_losing_properties() {
     assert!(db.views.is_empty());
     assert_eq!(database.props["prop:title"][0]["insert"], "Tasks");
 
-    // Every `prop:*` of every block survives, identical to the normalized doc export.
+    // Every non-trimmed `prop:*` of every block survives identically to the normalized doc export,
+    // while valid typed pure-text props and `surface` `prop:elements.value` are omitted from `props`.
     let exported = page.export_doc_json().unwrap();
     let exported_blocks = exported["blocks"].as_object().unwrap();
     assert_eq!(snapshot.block_count(), exported_blocks.len());
@@ -443,9 +444,55 @@ fn page_snapshot_reads_ordered_typed_tree_without_losing_properties() {
             .iter()
             .filter(|(key, _)| key.starts_with("prop:"))
             .collect();
-        assert_eq!(node.props.len(), exported_props.len(), "props of {id}");
-        for (key, value) in exported_props {
-            assert_eq!(&node.props[key], value, "{id}.{key}");
+        let materialized = snapshot.materialized_props(node);
+        assert_eq!(
+            materialized.len(),
+            exported_props.len(),
+            "materialized props of {id}"
+        );
+        for (key, value) in &exported_props {
+            assert_eq!(&materialized[*key], *value, "materialized {id}.{key}");
+        }
+        match node.flavour.as_str() {
+            "affine:page" | "affine:paragraph" | "affine:list" => {
+                assert!(
+                    node.props.is_empty(),
+                    "valid pure-text block {id} ({}) must have empty props, got {:?}",
+                    node.flavour,
+                    node.props
+                );
+            }
+            "affine:surface" => {
+                let mut expected_elements =
+                    exported_block["prop:elements"].as_object().unwrap().clone();
+                expected_elements.remove("value");
+                assert_eq!(
+                    node.props["prop:elements"],
+                    serde_json::Value::Object(expected_elements)
+                );
+            }
+            "affine:callout" | "affine:frame" | "affine:latex" => {
+                let trimmed_key = match node.flavour.as_str() {
+                    "affine:frame" => "prop:title",
+                    "affine:latex" => "prop:latex",
+                    _ => "prop:text",
+                };
+                assert!(!node.props.contains_key(trimmed_key), "{id}.{trimmed_key}");
+                let remaining: Vec<_> = exported_props
+                    .into_iter()
+                    .filter(|(k, _)| k.as_str() != trimmed_key)
+                    .collect();
+                assert_eq!(node.props.len(), remaining.len(), "props of {id}");
+                for (key, value) in remaining {
+                    assert_eq!(&node.props[key], value, "{id}.{key}");
+                }
+            }
+            _ => {
+                assert_eq!(node.props.len(), exported_props.len(), "props of {id}");
+                for (key, value) in exported_props {
+                    assert_eq!(&node.props[key], value, "{id}.{key}");
+                }
+            }
         }
     }
 
@@ -505,11 +552,19 @@ fn note_display_mode_and_text_align_use_blocksuite_wire_values() {
     assert_eq!(align("h1"), Some(TextAlign::Right));
     assert_eq!(align("n1"), Some(TextAlign::Center));
     assert_eq!(align("n2"), None);
-    // Only `left`, `center` and `right` are alignments.
+    // Only `left`, `center` and `right` are alignments; valid ones are trimmed from `props`
+    // while invalid/unknown values (such as `"justify"`) are preserved in `props`.
     assert_eq!(align("quote"), None);
+    assert!(
+        !snapshot
+            .block("h1")
+            .unwrap()
+            .props
+            .contains_key("prop:textAlign")
+    );
     assert_eq!(
-        snapshot.block("h1").unwrap().props["prop:textAlign"],
-        "right"
+        snapshot.block("quote").unwrap().props["prop:textAlign"],
+        "justify"
     );
     for value in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
         assert_eq!(TextAlign::parse(value.as_str()), Some(value));

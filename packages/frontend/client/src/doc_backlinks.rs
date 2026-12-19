@@ -191,18 +191,20 @@ pub fn row_references(row: &BlockNode, target: &str) -> bool {
     match &row.content {
         BlockContent::EmbedLinkedDoc { page_id, .. }
         | BlockContent::EmbedSyncedDoc { page_id, .. } => matches_target(page_id),
-        BlockContent::Paragraph { .. } | BlockContent::List { .. } | BlockContent::Code { .. } => {
-            row.props
-                .get("prop:text")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|ops| {
-                    ops.iter().any(|op| {
-                        op.pointer("/attributes/reference/pageId")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(matches_target)
-                    })
-                })
+        BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
+            text.referenced_page_ids().any(matches_target)
         }
+        BlockContent::Code { .. } => row
+            .props
+            .get("prop:text")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|ops| {
+                ops.iter().any(|op| {
+                    op.pointer("/attributes/reference/pageId")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(matches_target)
+                })
+            }),
         _ => false,
     }
 }

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use blocksuite_editor::edgeless::{EDGELESS_VIEWPORT_ID, EdgelessTool};
 use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode},
+    read::{BlockContent, BlockNode, PageSnapshot},
     schema::ListType,
 };
 use serde_json::{Map, Value, json};
@@ -59,7 +59,7 @@ impl PlaygroundView {
                         .database_state
                         .ui_state(&node.id)
                         .and_then(|state| state.active_view_id.as_deref());
-                    fields.insert(id, block_fields(node, view));
+                    fields.insert(id, block_fields(Some(&page), node, view));
                 }
                 if roots.is_empty() {
                     break;
@@ -87,7 +87,11 @@ impl PlaygroundView {
     }
 }
 
-fn block_fields(block: &BlockNode, active_view: Option<&str>) -> Map<String, Value> {
+fn block_fields(
+    snapshot: Option<&PageSnapshot>,
+    block: &BlockNode,
+    active_view: Option<&str>,
+) -> Map<String, Value> {
     let flavour = block
         .flavour
         .strip_prefix("affine:")
@@ -125,6 +129,16 @@ fn block_fields(block: &BlockNode, active_view: Option<&str>) -> Map<String, Val
     );
     if let Some(delta) = block.props.get("prop:text").and_then(Value::as_array) {
         fields.insert("marks".into(), Value::Array(mark_runs(delta)));
+    } else if let BlockContent::Paragraph { text, .. }
+    | BlockContent::List { text, .. }
+    | BlockContent::Callout { text, .. } = &block.content
+    {
+        let has_trimmed = snapshot.is_some_and(|s| s.has_trimmed_text(&block.id));
+        if (has_trimmed || !text.delta.is_empty())
+            && let Value::Array(delta) = text.to_delta_json()
+        {
+            fields.insert("marks".into(), Value::Array(mark_runs(&delta)));
+        }
     }
     fields
 }
@@ -205,7 +219,7 @@ mod tests {
                 },
             );
             assert_eq!(
-                Value::Object(block_fields(&node, None)),
+                Value::Object(block_fields(None, &node, None)),
                 json!({ "flavour": "affine:paragraph", "type": expected })
             );
         }
@@ -248,7 +262,7 @@ mod tests {
                     text_align: None,
                 },
             );
-            assert_eq!(Value::Object(block_fields(&node, None)), expected);
+            assert_eq!(Value::Object(block_fields(None, &node, None)), expected);
         }
         let cases = [
             (
@@ -295,7 +309,7 @@ mod tests {
             ),
         ];
         for (node, expected) in cases {
-            assert_eq!(Value::Object(block_fields(&node, None)), expected);
+            assert_eq!(Value::Object(block_fields(None, &node, None)), expected);
         }
     }
 
@@ -334,7 +348,7 @@ mod tests {
             Value::Array(cases.iter().map(|(source, _)| source.clone()).collect()),
         );
         let expected = Value::Array(cases.into_iter().map(|(_, run)| run).collect());
-        let fields = block_fields(&node, None);
+        let fields = block_fields(None, &node, None);
         assert_eq!(fields["marks"], expected);
         let keys: Vec<_> = fields["marks"][1]["attributes"]
             .as_object()
@@ -343,5 +357,94 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, ["bold", "code", "italic", "strike", "underline"]);
+    }
+
+    #[test]
+    fn marks_fall_back_to_typed_rich_text_when_prop_text_is_trimmed() {
+        let mut page =
+            blocksuite_playground_doc::session::PageDocSession::new("doc:marks", 1).unwrap();
+        page.add_block(
+            "root",
+            blocksuite_playground_doc::schema::BlockSpec::Page {
+                title: String::new(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            blocksuite_playground_doc::schema::BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        page.add_block(
+            "p1",
+            blocksuite_playground_doc::schema::BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::H2,
+                text: "bold text".into(),
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .unwrap();
+        let mut attrs = y_octo::TextAttributes::new();
+        attrs.insert("bold".into(), y_octo::Any::True);
+        page.format_text("p1", "prop:text", 0, 4, attrs, 4).unwrap();
+        let snap = page.read_page_snapshot().unwrap();
+        let node = snap.block("p1").unwrap();
+        assert!(node.props.is_empty());
+        let fields = block_fields(Some(&snap), node, None);
+        assert_eq!(fields["type"], "paragraph:h2");
+        assert_eq!(
+            fields["marks"],
+            json!([
+                { "insert": "bold", "attributes": { "bold": true } },
+                { "insert": " text" }
+            ])
+        );
+
+        // Empty paragraph and callout with trimmed prop:text still emit marks (including marks: []).
+        page.add_block(
+            "p-empty",
+            blocksuite_playground_doc::schema::BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+            Some("note"),
+            None,
+            5,
+        )
+        .unwrap();
+        page.add_block(
+            "callout",
+            blocksuite_playground_doc::schema::BlockSpec::Callout {
+                icon: "\u{1F4A1}".into(),
+                background_color: None,
+            },
+            Some("note"),
+            None,
+            6,
+        )
+        .unwrap();
+        page.insert_text("callout", "prop:text", 0, "Tip", 7)
+            .unwrap();
+        let snap2 = page.read_page_snapshot().unwrap();
+        let empty_node = snap2.block("p-empty").unwrap();
+        assert!(empty_node.props.is_empty());
+        assert_eq!(
+            block_fields(Some(&snap2), empty_node, None)["marks"],
+            json!([])
+        );
+        let callout_node = snap2.block("callout").unwrap();
+        assert!(!callout_node.props.contains_key("prop:text"));
+        assert_eq!(
+            block_fields(Some(&snap2), callout_node, None)["marks"],
+            json!([{ "insert": "Tip" }])
+        );
     }
 }

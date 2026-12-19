@@ -545,22 +545,21 @@ impl SnapshotReader<'_> {
             "affine:page" => BlockContent::Page {
                 title: rich("prop:title")?,
             },
-            "affine:surface" => {
-                let elements = loaded
-                    .map(|b| {
-                        self.surface_elements(
-                            id,
-                            b.entries.get("prop:elements"),
-                            props.get("prop:elements"),
-                        )
-                    })
-                    .transpose()?
-                    .unwrap_or_default();
-                BlockContent::Surface {
-                    element_count: elements.len(),
-                    elements,
+            "affine:surface" => match loaded {
+                Some(b) => {
+                    cache::decode_surface_prop_elements(
+                        self.page,
+                        id,
+                        b.entries.get("prop:elements"),
+                        &mut BTreeMap::new(),
+                    )?
+                    .0
                 }
-            }
+                None => BlockContent::Surface {
+                    element_count: 0,
+                    elements: Vec::new(),
+                },
+            },
             "affine:note" => BlockContent::Note {
                 display_mode: NoteDisplayMode::parse(req_s("prop:displayMode")?.as_deref()),
                 xywh: opt_s("prop:xywh")?.unwrap_or_default(),
@@ -791,7 +790,7 @@ mod surface_tests {
     use y_octo::{SessionValue, TypePath};
 
     #[test]
-    fn partial_normalized_surface_map_keeps_missing_entry_as_unknown() -> DocResult {
+    fn surface_snapshot_omits_prop_elements_value_and_keeps_element_props() -> DocResult {
         let mut page = PageDocSession::new("page", 1)?;
         page.add_block("surface", BlockSpec::Surface, None, None, 1)?;
         page.add_surface_element(
@@ -807,21 +806,20 @@ mod surface_tests {
             },
             2,
         )?;
-        let mut reader = SnapshotReader {
-            page: &page,
-            raw: BTreeMap::new(),
-            visited: BTreeSet::new(),
+        let snap = page.read_page_snapshot()?;
+        let surface = snap.block("surface").expect("surface");
+        assert!(
+            !surface.props["prop:elements"]
+                .as_object()
+                .unwrap()
+                .contains_key("value")
+        );
+        let BlockContent::Surface { elements, .. } = &surface.content else {
+            panic!("expected surface");
         };
-        reader.load()?;
-        let partial = serde_json::json!({"value":{}});
-        let result = reader.surface_elements(
-            "surface",
-            reader.raw["surface"].entries.get("prop:elements"),
-            Some(&partial),
-        )?;
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].id, "shape");
-        assert!(matches!(result[0].kind, SurfaceElementKind::Unknown { .. }));
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0].id, "shape");
+        assert_eq!(elements[0].props["xywh"], "[0,0,10,10]");
         Ok(())
     }
     #[test]

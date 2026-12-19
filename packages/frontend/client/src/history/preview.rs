@@ -65,7 +65,17 @@ pub struct HistoryBlockSummary {
 }
 
 impl HistoryBlockSummary {
-    fn new(block: &BlockNode, parent_id: Option<&str>, other: Option<&BlockNode>) -> Self {
+    fn new(
+        snapshot: &PageSnapshot,
+        block: &BlockNode,
+        parent_id: Option<&str>,
+        other: Option<(&PageSnapshot, &BlockNode)>,
+    ) -> Self {
+        let mut properties = snapshot.materialized_props(block);
+        if let Some((other_snap, node)) = other {
+            let other_props = other_snap.materialized_props(node);
+            properties.retain(|key, value| other_props.get(key) != Some(value));
+        }
         Self {
             id: block.id.clone(),
             flavour: block.flavour.clone(),
@@ -73,14 +83,7 @@ impl HistoryBlockSummary {
             parent_id: parent_id.map(str::to_owned),
             children: child_ids(block).map(str::to_owned).collect(),
             text: block_text(block).to_owned(),
-            properties: block
-                .props
-                .iter()
-                .filter(|(key, value)| {
-                    other.is_none_or(|node| node.props.get(*key) != Some(*value))
-                })
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
+            properties,
         }
     }
 }
@@ -120,20 +123,34 @@ impl HistoryDiff {
             .into_iter()
             .filter_map(|id| match (before.get(id), after.get(id)) {
                 (None, Some(&(block, parent))) => Some(HistoryBlockChange::Added(
-                    HistoryBlockSummary::new(block, parent, None),
+                    HistoryBlockSummary::new(target, block, parent, None),
                 )),
                 (Some(&(block, parent)), None) => Some(HistoryBlockChange::Removed(
-                    HistoryBlockSummary::new(block, parent, None),
+                    HistoryBlockSummary::new(live, block, parent, None),
                 )),
-                (Some(&(old, old_parent)), Some(&(new, new_parent)))
-                    if old_parent != new_parent
+                (Some(&(old, old_parent)), Some(&(new, new_parent))) => {
+                    let structural = old_parent != new_parent
                         || old.flavour != new.flavour
                         || old.version != new.version
-                        || old.props != new.props
-                        || child_ids(old).ne(child_ids(new)) =>
-                {
-                    let before = HistoryBlockSummary::new(old, old_parent, Some(new));
-                    let after = HistoryBlockSummary::new(new, new_parent, Some(old));
+                        || child_ids(old).ne(child_ids(new));
+                    if !structural
+                        && old.content == new.content
+                        && old.props == new.props
+                        && live.has_same_trimmed_keys(target, old)
+                    {
+                        return None;
+                    }
+                    let before =
+                        HistoryBlockSummary::new(live, old, old_parent, Some((target, new)));
+                    let after =
+                        HistoryBlockSummary::new(target, new, new_parent, Some((live, old)));
+                    if !structural
+                        && before.properties.is_empty()
+                        && after.properties.is_empty()
+                        && before.text == after.text
+                    {
+                        return None;
+                    }
                     let lines = line_diff(&before.text, &after.text);
                     Some(HistoryBlockChange::Modified {
                         before,
@@ -258,4 +275,290 @@ fn line_diff(before: &str, after: &str) -> Vec<HistoryLineChange> {
             .map(|line| Unchanged((*line).into())),
     );
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::{
+        schema::{BlockSpec, ListType, ParagraphType},
+        session::PageDocSession,
+    };
+    use serde_json::json;
+    use y_octo::{Any, SessionValue};
+
+    use super::{HistoryBlockChange, HistoryDiff};
+
+    #[test]
+    fn history_diff_detects_trimmed_pure_text_and_typed_property_changes() {
+        let mut live = PageDocSession::new("doc:hist-trim", 1).unwrap();
+        live.add_block(
+            "root",
+            BlockSpec::Page { title: "V1".into() },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        live.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        live.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::H1,
+                text: "Hello".into(),
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .unwrap();
+        live.add_block(
+            "l1",
+            BlockSpec::List {
+                list_type: ListType::Todo,
+                text: "Task".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+            None,
+            4,
+        )
+        .unwrap();
+        live.add_block(
+            "lx",
+            BlockSpec::Latex {
+                latex: "x^2".into(),
+            },
+            Some("note"),
+            None,
+            5,
+        )
+        .unwrap();
+        let before = live.read_page_snapshot().unwrap();
+
+        live.insert_text("root", "prop:title", 2, "!", 10).unwrap();
+        live.insert_text("p1", "prop:text", 5, " world", 11)
+            .unwrap();
+        live.set_block_prop("p1", "prop:collapsed", SessionValue::Any(Any::True), 12)
+            .unwrap();
+        live.set_block_prop("l1", "prop:checked", SessionValue::Any(Any::True), 13)
+            .unwrap();
+        live.set_block_prop(
+            "lx",
+            "prop:latex",
+            SessionValue::Any(Any::String("x^3".into())),
+            14,
+        )
+        .unwrap();
+        let after = live.read_page_snapshot().unwrap();
+
+        let diff = HistoryDiff::between(&before, &after);
+        let modified: std::collections::BTreeMap<_, _> = diff
+            .blocks
+            .iter()
+            .filter_map(|c| match c {
+                HistoryBlockChange::Modified { before, after, .. } => {
+                    Some((before.id.as_str(), (before, after)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            modified.keys().copied().collect::<Vec<_>>(),
+            ["l1", "lx", "p1", "root"]
+        );
+        assert_eq!(
+            modified["root"].1.properties["prop:title"],
+            json!([{ "insert": "V1!" }])
+        );
+        assert_eq!(
+            modified["p1"].1.properties["prop:text"],
+            json!([{ "insert": "Hello world" }])
+        );
+        assert_eq!(modified["p1"].1.properties["prop:collapsed"], json!(true));
+        assert!(!modified["p1"].1.properties.contains_key("prop:type"));
+        assert_eq!(modified["l1"].1.properties["prop:checked"], json!(true));
+        assert_eq!(modified["lx"].1.properties["prop:latex"], json!("x^3"));
+    }
+
+    #[test]
+    fn history_diff_ignores_derived_numbered_index_and_tracks_legacy_missing_keys_and_code_attrs() {
+        let mut live = PageDocSession::new("doc:hist-r2", 2).unwrap();
+        live.add_block(
+            "root",
+            BlockSpec::Page { title: "R2".into() },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        live.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        live.add_block(
+            "n1",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "First".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .unwrap();
+        live.add_block(
+            "n2",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "Second".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+            None,
+            4,
+        )
+        .unwrap();
+        // Legacy paragraph missing `prop:collapsed`.
+        live.add_raw_block(
+            "legacy-p",
+            "affine:paragraph",
+            1,
+            vec![
+                (
+                    "prop:type".into(),
+                    SessionValue::Any(Any::String("text".into())),
+                ),
+                (
+                    "prop:text".into(),
+                    SessionValue::Text(vec![y_octo::TextDeltaOp::Insert {
+                        insert: y_octo::TextInsert::Text("Old".into()),
+                        format: None,
+                    }]),
+                ),
+            ],
+            Some("note"),
+            None,
+            5,
+        )
+        .unwrap();
+        live.add_block(
+            "code-ref",
+            BlockSpec::Code {
+                text: "x ".into(),
+                language: Some("rust".into()),
+                caption: String::new(),
+            },
+            Some("note"),
+            None,
+            6,
+        )
+        .unwrap();
+        let before = live.read_page_snapshot().unwrap();
+        assert!(
+            !before
+                .materialized_props(before.block("legacy-p").unwrap())
+                .contains_key("prop:collapsed")
+        );
+
+        // 1) Changing n1 order to 5 updates n2's derived numbered_index (2 -> 6) without modifying n2.
+        live.set_block_prop("n1", "prop:order", SessionValue::Any(Any::Integer(5)), 10)
+            .unwrap();
+        // 2) Explicitly writing `prop:collapsed = false` onto legacy-p must be detected as Modified.
+        live.set_block_prop(
+            "legacy-p",
+            "prop:collapsed",
+            SessionValue::Any(Any::False),
+            11,
+        )
+        .unwrap();
+        // 3) Formatting code-ref with a reference attribute keeps doc_backlinks + HistoryDiff intact.
+        let delta: [y_octo::TextDeltaOp; 1] = serde_json::from_value(json!([{
+            "insert": " ",
+            "format": { "reference": { "type": "LinkedPage", "pageId": "doc-target" } },
+        }]))
+        .unwrap();
+        live.apply_text_delta("code-ref", "prop:text", &delta, 12)
+            .unwrap();
+        let after = live.read_page_snapshot().unwrap();
+
+        assert!(crate::doc_backlinks::row_references(
+            after.block("code-ref").unwrap(),
+            "doc-target"
+        ));
+        assert!(
+            after
+                .materialized_props(after.block("legacy-p").unwrap())
+                .get("prop:collapsed")
+                == Some(&json!(false))
+        );
+
+        let diff = HistoryDiff::between(&before, &after);
+        let modified: std::collections::BTreeMap<_, _> = diff
+            .blocks
+            .iter()
+            .filter_map(|c| match c {
+                HistoryBlockChange::Modified { before, after, .. } => {
+                    Some((before.id.as_str(), (before, after)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !modified.contains_key("n2"),
+            "derived numbered_index must not mark n2 Modified"
+        );
+        assert_eq!(
+            modified.keys().copied().collect::<Vec<_>>(),
+            ["code-ref", "legacy-p", "n1"]
+        );
+        assert_eq!(modified["n1"].1.properties["prop:order"], json!(5));
+        assert!(
+            !modified["legacy-p"]
+                .0
+                .properties
+                .contains_key("prop:collapsed")
+        );
+        assert_eq!(
+            modified["legacy-p"].1.properties["prop:collapsed"],
+            json!(false)
+        );
+        assert!(modified["code-ref"].1.properties.contains_key("prop:text"));
+
+        // 4) Surface prop:elements missing -> empty Y.Map {} is detected as Modified in HistoryDiff.
+        let mut s_doc = PageDocSession::new("doc:hist-surf", 3).unwrap();
+        s_doc
+            .add_block("root", BlockSpec::Page { title: "S".into() }, None, None, 1)
+            .unwrap();
+        s_doc
+            .add_raw_block("surf", "affine:surface", 5, vec![], Some("root"), None, 2)
+            .unwrap();
+        let s_before = s_doc.read_page_snapshot().unwrap();
+        s_doc
+            .set_block_prop("surf", "prop:elements", SessionValue::Map(vec![]), 3)
+            .unwrap();
+        let s_after = s_doc.read_page_snapshot().unwrap();
+        let s_diff = HistoryDiff::between(&s_before, &s_after);
+        assert!(matches!(
+            s_diff.blocks.as_slice(),
+            [HistoryBlockChange::Modified { before, after, .. }]
+                if before.id == "surf"
+                    && !before.properties.contains_key("prop:elements")
+                    && after.properties.get("prop:elements") == Some(&json!({}))
+        ));
+    }
 }
