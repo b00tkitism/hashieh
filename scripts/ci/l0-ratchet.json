@@ -1,6 +1,6 @@
 {
   "waitForTimeout": {
-    "total": 371,
+    "total": 370,
     "files": {
       "blocksuite/framework/std/src/__tests__/inline/utils.ts": 3,
       "tests/affine-cloud-copilot/e2e/basic/chat.spec.ts": 3,
@@ -79,7 +79,7 @@
       "tests/blocksuite/e2e/utils/asserts.ts": 1,
       "tests/blocksuite/e2e/utils/inline-editor.ts": 1,
       "tests/kit/src/utils/clipboard.ts": 1,
-      "tests/kit/src/utils/cloud.ts": 5,
+      "tests/kit/src/utils/cloud.ts": 4,
       "tests/kit/src/utils/editor.ts": 7,
       "tests/kit/src/utils/image.ts": 1,
       "tests/kit/src/utils/page-logic.ts": 3,
