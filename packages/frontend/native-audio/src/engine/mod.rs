@@ -21,8 +21,9 @@ use blocksuite_editor::block_flow::{
 use parking_lot::{Condvar, Mutex};
 
 use crate::sink::{PcmSinkFactory, RenderedFrameCounter};
+pub use playback_worker::ActiveListener;
 use playback_worker::{
-    PlaybackWorkerContext, run_playback_worker_loop, transition_active_to_failed,
+    PlaybackActivity, PlaybackWorkerContext, run_playback_worker_loop, transition_active_to_failed,
 };
 use probe_worker::{ProbeJob, spawn_probe_worker_if_needed};
 
@@ -181,6 +182,9 @@ struct EngineInner {
     active: Option<ActivePlayback>,
     pending_play: Option<PlaybackWorkerContext>,
     playback_worker_running: bool,
+    /// A lifecycle pause asks the worker to report `false` before its next playback, so the host
+    /// sets its audio session up again after a reset.
+    force_session_reset: bool,
     rejected_stale_calls: usize,
 }
 
@@ -198,6 +202,7 @@ impl EngineInner {
             active: None,
             pending_play: None,
             playback_worker_running: false,
+            force_session_reset: false,
             rejected_stale_calls: 0,
         }
     }
@@ -263,6 +268,7 @@ pub struct NativeAudioHost {
     active_probe_threads: Arc<AtomicUsize>,
     active_playback_threads: Arc<AtomicUsize>,
     idle_notify: Arc<IdleNotifier>,
+    playback_activity: Arc<PlaybackActivity>,
 }
 
 impl NativeAudioHost {
@@ -274,7 +280,36 @@ impl NativeAudioHost {
             active_probe_threads: Arc::new(AtomicUsize::new(0)),
             active_playback_threads: Arc::new(AtomicUsize::new(0)),
             idle_notify: Arc::new(IdleNotifier::new()),
+            playback_activity: Arc::new(PlaybackActivity::new()),
         })
+    }
+
+    /// Reports from the playback worker thread when playback starts to hold the output device and
+    /// after it released it, so a host holds a system audio session only while sound plays.
+    ///
+    /// Do not call this method from inside the listener: the call waits for the lock that the
+    /// listener runs under. Replace a listener only after its callback returned.
+    pub fn set_active_listener(&self, listener: Option<ActiveListener>) {
+        self.playback_activity.set_listener(listener);
+    }
+
+    /// Pauses the active playback for a system interruption, a lost output route, or a move to
+    /// the background. Returns `true` when a playing block paused.
+    ///
+    /// A playback that starts before the worker released the paused sink still gets `false` and
+    /// then `true`, so the host activates its session again.
+    pub fn pause_active_for_lifecycle(&self) -> bool {
+        let paused_scope = {
+            let mut inner = self.state.lock();
+            if inner.playback_worker_running {
+                inner.force_session_reset = true;
+            }
+            inner.freeze_active_position()
+        };
+        if let Some(scope_id) = paused_scope {
+            notify_audio_wakeup(Some(scope_id));
+        }
+        paused_scope.is_some()
     }
 
     pub fn active_probe_threads(&self) -> usize {
@@ -315,6 +350,7 @@ impl NativeAudioHost {
         let state = Arc::clone(&self.state);
         let counter = Arc::clone(&self.active_playback_threads);
         let idle_notify = Arc::clone(&self.idle_notify);
+        let activity = Arc::clone(&self.playback_activity);
         {
             let mut inner = state.lock();
             if inner.playback_worker_running || inner.pending_play.is_none() {
@@ -325,7 +361,7 @@ impl NativeAudioHost {
         counter.fetch_add(1, Ordering::AcqRel);
         let spawn_res = thread::Builder::new()
             .name("affine-audio-play".to_string())
-            .spawn(move || run_playback_worker_loop(state, counter, idle_notify));
+            .spawn(move || run_playback_worker_loop(state, counter, idle_notify, activity));
 
         if let Err(err) = spawn_res {
             log::warn!("failed to spawn audio playback thread: {err}");
@@ -751,5 +787,272 @@ fn clamp_position(pos: f64, duration_secs: f64) -> f64 {
         pos.clamp(0.0, duration_secs)
     } else {
         pos
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+        thread::{self, ThreadId},
+        time::Duration,
+    };
+
+    use blocksuite_editor::block_flow::{
+        AudioPlayState, AudioPlaybackHost, AudioPlaybackKey, subscribe_audio_wakeup,
+    };
+    use parking_lot::{Condvar, Mutex};
+
+    use super::NativeAudioHost;
+    use crate::{
+        PcmSink, PcmSinkFactory, RenderedFrameCounter, SinkEvent, SinkFormat,
+        test_fixtures::synth_wav_i16, tests::FakeSinkFactory,
+    };
+
+    fn key(scope_id: u64, play_seq: u64) -> AudioPlaybackKey {
+        AudioPlaybackKey {
+            scope_id,
+            block_id: format!("blk-{scope_id}"),
+            source_id: "src-lifecycle".to_string(),
+            content_hash: 0x5EED,
+            play_seq,
+        }
+    }
+
+    fn sine_wav() -> Arc<Vec<u8>> {
+        Arc::new(synth_wav_i16(48_000, 2, 48_000, |frame, _| {
+            (frame as f32 * 0.05).sin() * 0.3
+        }))
+    }
+
+    #[derive(Default)]
+    struct ActivityLog {
+        events: Mutex<Vec<(bool, ThreadId)>>,
+        changed: Condvar,
+    }
+
+    impl ActivityLog {
+        fn wait_for(&self, expected: &[bool]) -> Vec<ThreadId> {
+            let mut events = self.events.lock();
+            for _ in 0..200 {
+                if events.iter().map(|(a, _)| *a).eq(expected.iter().copied()) {
+                    break;
+                }
+                self.changed
+                    .wait_for(&mut events, Duration::from_millis(25));
+            }
+            let seen: Vec<bool> = events.iter().map(|(a, _)| *a).collect();
+            assert_eq!(seen, expected);
+            events.iter().map(|(_, t)| *t).collect()
+        }
+    }
+
+    #[test]
+    fn lifecycle_pause_and_active_listener_run_on_the_playback_worker() {
+        let wav = sine_wav();
+        let factory = FakeSinkFactory::new(false);
+        let host = NativeAudioHost::new(factory.clone());
+        let log = Arc::new(ActivityLog::default());
+        let recorder = Arc::clone(&log);
+        host.set_active_listener(Some(Arc::new(move |active| {
+            recorder
+                .events
+                .lock()
+                .push((active, thread::current().id()));
+            recorder.changed.notify_all();
+        })));
+        let wakeups = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&wakeups);
+        let _sub = subscribe_audio_wakeup(
+            9_102,
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        assert!(
+            !host.pause_active_for_lifecycle(),
+            "an idle engine pauses nothing"
+        );
+
+        let (first, second) = (key(9_101, 1), key(9_102, 1));
+        host.play(&first, "audio/wav", &wav, 0.0, 1.0);
+        factory.wait_until(|st| st.created_count == 1);
+        // A block that takes over the device keeps the session active.
+        host.play(&second, "audio/wav", &wav, 0.0, 1.0);
+        factory.wait_until(|st| st.created_count == 2);
+        log.wait_for(&[true]);
+
+        let before = wakeups.load(Ordering::Acquire);
+        assert!(host.pause_active_for_lifecycle());
+        assert_eq!(wakeups.load(Ordering::Acquire), before + 1);
+        host.wait_idle();
+        assert_eq!(
+            host.playback_snapshot(&second).state,
+            AudioPlayState::Paused
+        );
+        // The normal worker exit reports `false` once, as often as it reported `true`.
+        let threads = log.wait_for(&[true, false]);
+        let ui_thread = thread::current().id();
+        assert!(
+            threads.iter().all(|t| *t != ui_thread),
+            "the listener runs only on the playback worker"
+        );
+        assert!(!host.pause_active_for_lifecycle());
+
+        host.play(&key(9_102, 2), "audio/wav", &wav, 0.0, 1.0);
+        factory.wait_until(|st| st.created_count == 3);
+        log.wait_for(&[true, false, true]);
+        host.set_active_listener(None);
+        host.pause_active_for_lifecycle();
+        host.wait_idle();
+        log.wait_for(&[true, false, true]);
+    }
+
+    #[test]
+    fn panicking_listener_keeps_the_playback_queued_in_its_callback() {
+        let wav = sine_wav();
+        let factory = FakeSinkFactory::new(false);
+        let host = NativeAudioHost::new(factory.clone());
+        let (first, second) = (key(9_201, 1), key(9_202, 1));
+        let weak = Arc::downgrade(&host);
+        let (queued, queued_wav, queued_key) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&wav),
+            second.clone(),
+        );
+        let queued_flag = Arc::clone(&queued);
+        host.set_active_listener(Some(Arc::new(move |active| {
+            if !active && !queued_flag.swap(true, Ordering::AcqRel) {
+                if let Some(host) = weak.upgrade() {
+                    host.play(&queued_key, "audio/wav", &queued_wav, 0.0, 1.0);
+                }
+                panic!("listener panic after it queued a playback");
+            }
+        })));
+
+        host.play(&first, "audio/wav", &wav, 0.0, 1.0);
+        factory.wait_until(|st| st.created_count == 1);
+        assert!(host.pause_active_for_lifecycle());
+        factory.wait_until(|st| st.created_count == 2);
+        assert!(queued.load(Ordering::Acquire));
+        assert_eq!(host.active_playback_threads(), 1);
+        assert_eq!(
+            host.playback_snapshot(&second).state,
+            AudioPlayState::Playing
+        );
+        host.set_active_listener(None);
+        host.pause_active_for_lifecycle();
+        host.wait_idle();
+    }
+
+    /// Holds each sink in `stop_and_release` until the test opens the gate.
+    #[derive(Default)]
+    struct ReleaseGate {
+        /// Created sinks, whether a release waits, and whether the gate is open.
+        state: Mutex<(usize, bool, bool)>,
+        changed: Condvar,
+    }
+
+    impl ReleaseGate {
+        fn wait(&self, mut pred: impl FnMut(&(usize, bool, bool)) -> bool) {
+            let mut st = self.state.lock();
+            for _ in 0..200 {
+                if pred(&st) {
+                    return;
+                }
+                self.changed.wait_for(&mut st, Duration::from_millis(25));
+            }
+            assert!(pred(&st), "timed out waiting for the release gate");
+        }
+
+        fn set(&self, update: impl FnOnce(&mut (usize, bool, bool))) {
+            update(&mut self.state.lock());
+            self.changed.notify_all();
+        }
+    }
+
+    struct GatedSink {
+        format: SinkFormat,
+        gate: Arc<ReleaseGate>,
+    }
+
+    impl PcmSink for GatedSink {
+        fn format(&self) -> SinkFormat {
+            self.format
+        }
+        fn set_rate(&self, _rate: f32) {}
+        fn write_interleaved(&mut self, _samples: &[f32]) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn rendered_source_frames(&self) -> u64 {
+            0
+        }
+        fn flush_and_reset_frames(&mut self, _base_frame: u64) {}
+        fn finish_input(&mut self) {}
+        fn is_drained(&self) -> bool {
+            false
+        }
+        fn stop_and_release(&mut self) {
+            self.gate.set(|st| st.1 = true);
+            self.gate.wait(|st| st.2);
+        }
+    }
+
+    struct GatedSinkFactory(Arc<ReleaseGate>);
+
+    impl PcmSinkFactory for GatedSinkFactory {
+        fn create_sink(
+            &self,
+            format: SinkFormat,
+            _initial_rate: f32,
+            _rendered_frames: Arc<RenderedFrameCounter>,
+            _on_event: Arc<dyn Fn(SinkEvent) + Send + Sync>,
+            _on_wake_producer: Arc<dyn Fn() + Send + Sync>,
+        ) -> Result<Box<dyn PcmSink>, String> {
+            self.0.set(|st| st.0 += 1);
+            Ok(Box::new(GatedSink {
+                format,
+                gate: Arc::clone(&self.0),
+            }))
+        }
+    }
+
+    #[test]
+    fn playback_queued_during_a_lifecycle_release_reactivates_the_session() {
+        let wav = sine_wav();
+        let gate = Arc::new(ReleaseGate::default());
+        let host = NativeAudioHost::new(Arc::new(GatedSinkFactory(Arc::clone(&gate))));
+        let log = Arc::new(ActivityLog::default());
+        let recorder = Arc::clone(&log);
+        host.set_active_listener(Some(Arc::new(move |active| {
+            recorder
+                .events
+                .lock()
+                .push((active, thread::current().id()));
+            recorder.changed.notify_all();
+        })));
+        let (first, second) = (key(9_301, 1), key(9_302, 1));
+
+        host.play(&first, "audio/wav", &wav, 0.0, 1.0);
+        gate.wait(|st| st.0 == 1);
+        log.wait_for(&[true]);
+        // The worker still releases the first sink when the next playback arrives.
+        assert!(host.pause_active_for_lifecycle());
+        gate.wait(|st| st.1);
+        host.play(&second, "audio/wav", &wav, 0.0, 1.0);
+        gate.set(|st| st.2 = true);
+
+        gate.wait(|st| st.0 == 2);
+        log.wait_for(&[true, false, true]);
+        assert_eq!(
+            host.playback_snapshot(&second).state,
+            AudioPlayState::Playing
+        );
+        host.stop(&second);
+        host.wait_idle();
+        log.wait_for(&[true, false, true, false]);
     }
 }

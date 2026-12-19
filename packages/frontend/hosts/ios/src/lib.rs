@@ -9,6 +9,7 @@
 //! zero-IDB `capacitor://localhost` upgrade/rollback bridges behind
 //! `include/affine_mobile_host.h`.
 
+pub mod audio;
 pub mod auth;
 pub mod clipboard;
 pub mod cloud;

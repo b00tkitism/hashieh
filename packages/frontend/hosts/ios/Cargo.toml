@@ -37,6 +37,7 @@ ui-tokens = { path = "../../../ui/tokens" }
 uuid.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+affine-native-audio = { path = "../../native-audio" }
 sqlx.workspace = true
 tokio.workspace = true
 

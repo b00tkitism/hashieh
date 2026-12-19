@@ -1680,6 +1680,7 @@ final class MetalHostView: UIView, UITextInput {
     UInt64(max(0.0, (timestamp * 1000.0).rounded()))
   }
 
+  // A container that holds shell elements must not be a leaf, or VoiceOver never reaches them.
   override var isAccessibilityElement: Bool {
     get {
       if let elements = accessibilityElements, !elements.isEmpty {
@@ -2181,6 +2182,7 @@ final class MetalHostViewController:
     if let handle {
       let rawSelf = Unmanaged.passUnretained(self).toOpaque()
       affine_ios_host_set_frame_wake_callback(handle, affineIosFrameWakeTrampoline, rawSelf)
+      AudioSessionBridge.shared.ensureAttached()
       affine_ios_host_set_clipboard_provider(
         handle,
         AffineClipboardProvider(
@@ -2897,6 +2899,7 @@ final class MetalHostViewController:
     timerWakeWorkItem?.cancel()
     timerWakeWorkItem = nil
     displayLink?.isPaused = true
+    AudioSessionBridge.shared.handleDidEnterBackground()
     flushShellWorkspace()
     releaseShellMemory()
     bootstrapCoordinator.checkpointAllPassive()

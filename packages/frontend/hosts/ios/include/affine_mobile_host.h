@@ -326,6 +326,21 @@ void affine_ios_host_set_frame_wake_callback(
 
 void affine_ios_host_request_frame(AffineIosHost *host);
 
+/* Called with true before audio playback opens the output device and with false after it
+ * released the device. The playback worker thread calls it. Only a new callback set while
+ * playback runs gets its first true on the thread that sets it. */
+typedef void (*AffineAudioSessionCallback)(bool active, void *user_data);
+
+/* Sets the audio session callback (NULL removes it). After the call returns, the earlier
+ * callback is never called again. Never call this function from inside the callback: it waits
+ * for the lock that the callback runs under. Replace the callback after it returned. */
+void affine_ios_host_audio_set_session_callback(
+    AffineAudioSessionCallback callback,
+    void *user_data);
+
+/* Pauses the playing audio attachment. Returns true when a block paused. */
+bool affine_ios_host_audio_pause_active(void);
+
 void affine_ios_host_insert_text(
     AffineIosHost *host,
     const uint16_t *utf16_ptr,

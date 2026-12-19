@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreFoundation
 import CoreGraphics
 import Foundation
@@ -366,8 +367,9 @@ struct IosHostS3SmokeTest {
       testTouchOwnershipPartitionAndReadonlyDocPositions()
       smokeLog("START [3/12]: keyboard avoidance")
       testKeyboardAvoidancePerFrameSlideOverAndBackgroundResume()
-      smokeLog("START [4/12]: haptics bridge")
+      smokeLog("START [4/12]: haptics and audio session bridges")
       testHapticsBridgeDispatchAndBoundedHistory()
+      testAudioSessionBridgeLifecyclePausesAndDeactivates()
       smokeLog("START [5/12]: MetalHostViewController end to end")
       testMetalHostViewControllerEndToEndTextSelectionDragCopyAndMenu()
       try testControllerRetriesShellMountAfterClosingBootstrapStore()
@@ -727,6 +729,79 @@ struct IosHostS3SmokeTest {
       "dispatchedPatterns must stay bounded at \(HapticsBridge.maxRecordedPatterns), got \(bridge.dispatchedPatterns.count)"
     )
     smokeLog("PASS [4/8]: HapticsBridge dispatched all 7 patterns and enforced bounded history cap (64)")
+  }
+
+  /// 4b. AudioSessionBridge: activation only on playback, deactivation on release, and a Rust
+  ///     pause for each lifecycle notification that must stop sound.
+  @MainActor
+  static func testAudioSessionBridgeLifecyclePausesAndDeactivates() {
+    requireS3(!affine_ios_host_audio_pause_active(), "An idle engine must pause nothing")
+    let center = NotificationCenter()
+    let bridge = AudioSessionBridge(center: center)
+    let recorder = AudioSessionRecorder()
+    var pauses = 0
+    bridge.applySession = { try recorder.apply($0) }
+    bridge.pauseActive = {
+      pauses += 1
+      return true
+    }
+    bridge.attach(registerCallback: false)
+    defer { bridge.detach() }
+
+    bridge.playbackActivityChanged(false)
+    bridge.waitForSessionQueue()
+    requireS3(recorder.applied.isEmpty, "An inactive session must not deactivate again")
+    bridge.playbackActivityChanged(true)
+    bridge.waitForSessionQueue()
+    requireS3(recorder.applied == [true] && bridge.holdsSession, "Playback must activate the session")
+
+    let began = AVAudioSession.InterruptionType.began.rawValue
+    let ended = AVAudioSession.InterruptionType.ended.rawValue
+    let lost = AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+    let added = AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue
+    let cases: [(Notification.Name, [AnyHashable: Any]?, Int)] = [
+      (AVAudioSession.interruptionNotification, [AVAudioSessionInterruptionTypeKey: began], 1),
+      (AVAudioSession.interruptionNotification, [AVAudioSessionInterruptionTypeKey: ended], 0),
+      (AVAudioSession.routeChangeNotification, [AVAudioSessionRouteChangeReasonKey: lost], 1),
+      (AVAudioSession.routeChangeNotification, [AVAudioSessionRouteChangeReasonKey: added], 0),
+      (AVAudioSession.mediaServicesWereResetNotification, nil, 1),
+    ]
+    for (name, userInfo, expected) in cases {
+      let before = pauses
+      center.post(name: name, object: nil, userInfo: userInfo)
+      requireS3(pauses - before == expected, "\(name.rawValue) \(userInfo ?? [:]) must pause \(expected) time(s)")
+    }
+    requireS3(!bridge.holdsSession, "A media services reset must drop the session flag")
+
+    // After the reset the engine reports `false` and then `true` again. The `false` finds no
+    // session to release, and a call from the playback worker thread activates the session
+    // before it returns.
+    bridge.playbackActivityChanged(false)
+    bridge.waitForSessionQueue()
+    requireS3(recorder.applied == [true], "The reset release must not deactivate a dropped session")
+    let returned = DispatchSemaphore(value: 0)
+    let appliedOnReturn = AudioSessionRecorder()
+    Thread.detachNewThread {
+      bridge.playbackActivityChanged(true)
+      appliedOnReturn.record(recorder.applied)
+      returned.signal()
+    }
+    returned.wait()
+    requireS3(appliedOnReturn.applied == [true, true], "A worker activation must finish before it returns")
+    bridge.playbackActivityChanged(false)
+    bridge.waitForSessionQueue()
+    requireS3(recorder.applied == [true, true, false], "The release must deactivate the session")
+
+    // A failed activation can still leave the session active, so the release deactivates it.
+    recorder.failActivation = true
+    bridge.playbackActivityChanged(true)
+    bridge.playbackActivityChanged(false)
+    bridge.waitForSessionQueue()
+    requireS3(recorder.applied == [true, true, false, true, false],
+      "A release after a failed activation must still deactivate the session")
+    bridge.handleDidEnterBackground()
+    requireS3(pauses == 4, "Moving to the background must pause playback")
+    smokeLog("PASS [4b]: AudioSessionBridge activates on playback and pauses on interruption, route loss, reset, and background")
   }
 
   /// 5. End-to-end MetalHostViewController: system UITextInteraction mounted (zero SelectionOverlayView
@@ -2196,6 +2271,10 @@ struct IosHostS3SmokeTest {
     let host = controller.hostPointer!
     let canvas = controller.textHostView
     let bridge = controller.shellAccessibilityBridge!
+    // UIKit makes a `UITextInput` view a leaf element. The standalone smoke loads no UIKit
+    // accessibility, so set the flag here and let each tree check reach the container override.
+    canvas.isAccessibilityElement = true
+    defer { canvas.isAccessibilityElement = false }
     bridge.voiceOverRunning = { false }
     bridge.switchControlRunning = { false }
     var posted: [(UIAccessibility.Notification, Any?)] = []
@@ -2363,16 +2442,13 @@ struct IosHostS3SmokeTest {
     shellTap(host, canvas, 1, "mobile.page.block.")
     requireS3(canvas.isFirstResponder && affine_ios_host_wants_software_keyboard(host) && canvas.inputView == nil,
       "Editing the Page must make the canvas the system keyboard responder")
-    // Set the leaf flag explicitly because the standalone smoke does not load UIKit accessibility.
-    canvas.isAccessibilityElement = true
     controller.renderFrameNow()
     recordTree("Page with keyboard")
     bridge.clear()
     requireS3(canvas.isFirstResponder && canvas.accessibilityElements == nil && canvas.isAccessibilityElement,
-      "Clearing the tree must restore the UIKit element flag with the keyboard active")
+      "Clearing the tree must restore the leaf flag that UIKit sets on the UITextInput canvas")
     canvas.accessibilityElements = []
     requireS3(canvas.isAccessibilityElement, "An empty tree must leave the UIKit element flag in place")
-    canvas.isAccessibilityElement = false
     bridge.refresh()
     recordTree("Page after accessibility refresh")
 
@@ -3259,6 +3335,36 @@ final class SmokeSignInSheets: @unchecked Sendable {
     defer { lock.unlock() }
     taken += 1
     return sheets[taken - 1]
+  }
+}
+
+/// Records `AudioSessionBridge` session calls from its serial queue and other threads.
+final class AudioSessionRecorder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var calls: [Bool] = []
+  private var failing = false
+
+  var failActivation: Bool {
+    get { lock.withLock { failing } }
+    set { lock.withLock { failing = newValue } }
+  }
+
+  var applied: [Bool] {
+    lock.withLock { calls }
+  }
+
+  func record(_ values: [Bool]) {
+    lock.withLock { calls = values }
+  }
+
+  func apply(_ active: Bool) throws {
+    let fail = lock.withLock {
+      calls.append(active)
+      return active && failing
+    }
+    if fail {
+      throw NSError(domain: "AudioSessionRecorder", code: 1)
+    }
   }
 }
 

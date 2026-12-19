@@ -1,7 +1,7 @@
 # Working in `packages/frontend/hosts/ios/` (for agents)
 
 This directory holds the zero-CocoaPods iOS thin host for AFFiNE.
-It bridges `UIKit`, `CAMetalLayer`, ProMotion `CADisplayLink`, `UITextInput`, system `UITextInteraction` (`.editable` / `.nonEditable`) + `UIEditMenuInteraction`, per-frame keyboard avoidance (`KeyboardAvoidanceCoordinator`), system `PDFKit` page rasterization (`PdfRendererBridge`), UIKit haptics (`HapticsBridge`), two zero-CocoaPods native-island bridges (`ShareExtensionBridge`, `AffinePaywallBridge`), and the cloud account bridge (`CloudHostBridge`) to the Rust client workspace through a C ABI.
+It bridges `UIKit`, `CAMetalLayer`, ProMotion `CADisplayLink`, `UITextInput`, system `UITextInteraction` (`.editable` / `.nonEditable`) + `UIEditMenuInteraction`, per-frame keyboard avoidance (`KeyboardAvoidanceCoordinator`), system `PDFKit` page rasterization (`PdfRendererBridge`), UIKit haptics (`HapticsBridge`), the `AVAudioSession` lifecycle of audio attachments (`AudioSessionBridge`), two zero-CocoaPods native-island bridges (`ShareExtensionBridge`, `AffinePaywallBridge`), and the cloud account bridge (`CloudHostBridge`) to the Rust client workspace through a C ABI.
 
 ## Hard boundaries
 
@@ -25,7 +25,7 @@ It bridges `UIKit`, `CAMetalLayer`, ProMotion `CADisplayLink`, `UITextInput`, sy
 
 ## Shell accessibility
 
-`ShellAccessibilityBridge` exposes the painted shell tree as virtual elements on `MetalHostView`. It uses shell bounds in points and keeps elements by node ID. It reads tree JSON only while VoiceOver or Switch Control is on. A change to the tree revision, viewport, or layout direction triggers a read.
+`ShellAccessibilityBridge` exposes the painted shell tree as virtual elements on `MetalHostView`. It uses shell bounds in points and keeps elements by node ID. While `MetalHostView` holds elements, it is a container and not a leaf element, so VoiceOver reaches each element. It reads tree JSON only while VoiceOver or Switch Control is on. A change to the tree revision, viewport, or layout direction triggers a read.
 
 The bridge sorts clipped bounds from top to bottom. Within each row, the bridge uses the controller view layout direction. A change of the element order posts a layout change. A move of the focused bounds by at least one point also posts a layout change.
 
@@ -42,6 +42,16 @@ Only the ends read as 0% and 100%. Another shell scroll announces the name or th
 The bridge leaves `UITextInput` and `UITextInteraction` on the canvas.
 
 Focus and Activate use `affine_ios_host_shell_perform_accessibility_action`. A result of 1 means the shell accepted the action. A result of 0 means the action failed. Only an Activate result of -1 allows a tap at a visible node center.
+
+## Audio attachments
+
+The iOS host registers one `affine-native-audio` engine as the process `AudioPlaybackHost` when it creates a host (`src/audio.rs`). The engine owns every playback state. Swift keeps zero playback state.
+
+The process bridge `AudioSessionBridge.shared` lives as long as the engine. The controller `MetalHostViewController` attaches it once when it creates a host and never detaches it.
+
+The bridge activates `AVAudioSession` only when the engine reports that playback holds the output device. It sets the `.playback` category, so sound also plays in silent mode. After a pause, a stop, the end of the track, or a failure, the engine releases the device. Then the bridge deactivates the session with `.notifyOthersOnDeactivation`, also after a failed activation. The host never activates the session at launch or for a waveform probe.
+
+An interruption that starts, a lost output route (`.oldDeviceUnavailable`), a media services reset, and a move to the background call `affine_ios_host_audio_pause_active`. The block keeps its position, and its audio wakeup draws a frame through the frame wake callback.
 
 ## Verification
 

@@ -689,6 +689,7 @@ pub unsafe fn create_shell(
     dark: bool,
     configure: Option<affine_mobile::ShellConfigure>,
 ) -> *mut AffineIosHost {
+    super::audio::install_playback_host();
     let tag = unsafe { c_str_opt(language_tag) }.unwrap_or("en");
     let mut launch = ShellLaunch::new(tag, now_ms, utc_offset_minutes, dark);
     launch.configure = configure;

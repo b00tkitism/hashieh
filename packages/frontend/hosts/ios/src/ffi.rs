@@ -125,6 +125,7 @@ pub extern "C" fn affine_ios_host_create(
     height_pt: f32,
     scale_factor: f32,
 ) -> *mut AffineIosHost {
+    super::audio::install_playback_host();
     let editor = super::editor_runtime::IosEditorRuntime::new(
         width_pt,
         height_pt,

@@ -25,8 +25,8 @@ use crate::{
     },
 };
 
-struct FakeSinkState {
-    created_count: usize,
+pub(crate) struct FakeSinkState {
+    pub(crate) created_count: usize,
     released_count: usize,
     rates: Vec<f32>,
     flush_bases: Vec<u64>,
@@ -39,7 +39,7 @@ struct FakeSinkState {
     auto_drain: bool,
     panic_on_create: bool,
     input_finished: bool,
-    written_frames: u64,
+    pub(crate) written_frames: u64,
 }
 
 impl FakeSinkState {
@@ -63,13 +63,13 @@ impl FakeSinkState {
     }
 }
 
-struct FakeSinkFactory {
+pub(crate) struct FakeSinkFactory {
     state: Arc<Mutex<FakeSinkState>>,
     notify: Arc<Condvar>,
 }
 
 impl FakeSinkFactory {
-    fn new(auto_drain: bool) -> Arc<Self> {
+    pub(crate) fn new(auto_drain: bool) -> Arc<Self> {
         Self::with_cap(auto_drain, None)
     }
 
@@ -83,7 +83,7 @@ impl FakeSinkFactory {
         })
     }
 
-    fn wait_until(&self, mut pred: impl FnMut(&FakeSinkState) -> bool) {
+    pub(crate) fn wait_until(&self, mut pred: impl FnMut(&FakeSinkState) -> bool) {
         let mut st = self.state.lock();
         let mut waited = 0;
         while !pred(&st) && waited < 200 {

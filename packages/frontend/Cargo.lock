@@ -168,6 +168,7 @@ dependencies = [
  "affine-legacy-import",
  "affine-mobile",
  "affine-mobile-cloud",
+ "affine-native-audio",
  "affine-store",
  "anyhow",
  "blocksuite-playground-doc",

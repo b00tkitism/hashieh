@@ -22,6 +22,59 @@ use super::{
     PlaybackWake, SINK_FEED_CHUNK_FRAMES,
 };
 
+/// Host callback that hears `true` before the playback worker opens its first sink and `false`
+/// after it released its last sink. It must not call `set_active_listener` itself, because that
+/// call waits for the lock that the callback runs under.
+pub type ActiveListener = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// Whether the playback worker holds the output device, and the host listener for changes. The
+/// worker reports changes under this lock only, never under the `EngineInner` lock.
+pub(super) struct PlaybackActivity {
+    slot: Mutex<(bool, Option<ActiveListener>)>,
+}
+
+impl PlaybackActivity {
+    pub(super) fn new() -> Self {
+        Self {
+            slot: Mutex::new((false, None)),
+        }
+    }
+
+    /// Replaces the listener. After this returns, the engine never calls the earlier one. A new
+    /// listener set while playback runs gets one `true` on the calling thread. Never call this
+    /// from inside a listener.
+    pub(super) fn set_listener(&self, listener: Option<ActiveListener>) {
+        let mut slot = self.slot.lock();
+        if slot.0
+            && let Some(cb) = listener.as_ref()
+        {
+            call_listener(cb, true);
+        }
+        slot.1 = listener;
+    }
+
+    fn is_active(&self) -> bool {
+        self.slot.lock().0
+    }
+
+    fn report(&self, active: bool) {
+        let mut slot = self.slot.lock();
+        if slot.0 != active {
+            slot.0 = active;
+            if let Some(cb) = slot.1.as_ref() {
+                call_listener(cb, active);
+            }
+        }
+    }
+}
+
+/// A panic in the host listener must not stop the playback worker or unwind into the host.
+fn call_listener(cb: &ActiveListener, active: bool) {
+    if catch_unwind(AssertUnwindSafe(|| cb(active))).is_err() {
+        log::warn!("audio activity listener panicked (active={active})");
+    }
+}
+
 pub(super) struct PlaybackWorkerContext {
     pub(super) state: Arc<Mutex<EngineInner>>,
     pub(super) sink_factory: Arc<dyn PcmSinkFactory>,
@@ -44,18 +97,24 @@ pub(super) fn run_playback_worker_loop(
     state: Arc<Mutex<EngineInner>>,
     counter: Arc<AtomicUsize>,
     idle_notify: Arc<IdleNotifier>,
+    activity: Arc<PlaybackActivity>,
 ) {
     struct PlaybackThreadGuard {
         state: Arc<Mutex<EngineInner>>,
         counter: Arc<AtomicUsize>,
         idle_notify: Arc<IdleNotifier>,
+        activity: Arc<PlaybackActivity>,
         cleared_running: bool,
     }
     impl Drop for PlaybackThreadGuard {
         fn drop(&mut self) {
+            // A normal exit reported `false` before it cleared the running flag. After a panic,
+            // report it before a new worker can take the flag and report `true`.
             if !self.cleared_running {
+                self.activity.report(false);
                 let mut inner = self.state.lock();
                 inner.playback_worker_running = false;
+                inner.force_session_reset = false;
             }
             self.counter.fetch_sub(1, Ordering::AcqRel);
             self.idle_notify.notify_all();
@@ -66,14 +125,25 @@ pub(super) fn run_playback_worker_loop(
         state: Arc::clone(&state),
         counter,
         idle_notify,
+        activity: Arc::clone(&activity),
         cleared_running: false,
     };
 
     loop {
-        let ctx = {
+        // Only this thread changes the activity, so reading it before the engine lock is exact.
+        let holds_device = activity.is_active();
+        let next = {
             let mut inner = state.lock();
+            // After a lifecycle pause, report `false` before a playback that already waits, so
+            // the next `true` reaches the host. A pause before the activation needs no reset.
+            let reset = std::mem::take(&mut inner.force_session_reset) && holds_device;
             match inner.pending_play.take() {
-                Some(req) => req,
+                Some(req) if reset => {
+                    inner.pending_play = Some(req);
+                    None
+                }
+                Some(req) => Some(req),
+                None if holds_device => None,
                 None => {
                     inner.playback_worker_running = false;
                     thread_guard.cleared_running = true;
@@ -81,8 +151,14 @@ pub(super) fn run_playback_worker_loop(
                 }
             }
         };
+        let Some(ctx) = next else {
+            // Release the host session outside the engine lock while this worker still owns
+            // the running flag, then look for a playback that arrived in the meantime.
+            activity.report(false);
+            continue;
+        };
 
-        let result = catch_unwind(AssertUnwindSafe(|| run_playback_session(&ctx)));
+        let result = catch_unwind(AssertUnwindSafe(|| run_playback_session(&ctx, &activity)));
         match result {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
@@ -107,7 +183,10 @@ pub(super) fn run_playback_worker_loop(
     }
 }
 
-fn run_playback_session(ctx: &PlaybackWorkerContext) -> Result<(), String> {
+fn run_playback_session(
+    ctx: &PlaybackWorkerContext,
+    activity: &PlaybackActivity,
+) -> Result<(), String> {
     if ctx.stop_flag.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -161,6 +240,11 @@ fn run_playback_session(ctx: &PlaybackWorkerContext) -> Result<(), String> {
     let producer_wake = Arc::clone(&ctx.wake);
     let on_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || producer_wake.notify());
 
+    // The host activates its audio session here, on this thread, before the sink starts.
+    activity.report(true);
+    if ctx.stop_flag.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let mut sink: Box<dyn PcmSink> = ctx.sink_factory.create_sink(
         format,
         ctx.initial_rate,
