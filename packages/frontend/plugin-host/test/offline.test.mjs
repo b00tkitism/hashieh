@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
+
+import { loadModule } from './load-module.mjs';
+
+const root = 'https://catalog.example.test/plugins/';
+const bytes = new Uint8Array([0, 1, 128, 255]);
+const hash = createHash('sha256').update(bytes).digest('hex');
+const mime = 'application/octet-stream';
+
+for (const name of ['DataCloneError', 'UnknownError']) {
+  test(`offline cache retains verified bytes and MIME after a Blob ${name}`, async t => {
+    const put = IDBObjectStore.prototype.put;
+    let attempts = 0;
+    t.mock.method(IDBObjectStore.prototype, 'put', function (value, key) {
+      if (value instanceof Blob) {
+        attempts++;
+        throw new DOMException('Cannot store Blob', name);
+      }
+      return put.call(this, value, key);
+    });
+    const indexedDB = new IDBFactory();
+    const { resource } = await loadModule('../src/resource.ts', {
+      indexedDB,
+      fetch: async () =>
+        new Response(bytes, { headers: { 'Content-Type': mime } }),
+    });
+    const url = root + 'asset';
+    await resource(url, true, { hash });
+    await resource(root + 'index.json', true);
+    assert.equal(attempts, 1);
+    const offline = await loadModule('../src/resource.ts', {
+      indexedDB,
+      fetch: async () => {
+        throw new Error('Offline');
+      },
+    });
+    for (const [path, options] of [
+      [url, { hash }],
+      [root + 'index.json', {}],
+    ]) {
+      const saved = await offline.resource(path, true, options);
+      assert.equal(saved.type, mime);
+      assert.deepEqual(new Uint8Array(await saved.arrayBuffer()), bytes);
+      await assert.rejects(
+        offline.resource(path, true, { ...options, limit: 3 }),
+        /too large/
+      );
+    }
+    await assert.rejects(
+      offline.resource(url, true, { hash: '0'.repeat(64) }),
+      /Offline/
+    );
+  });
+}
+
+test('a failed cache write never prevents an online load or retries quota errors', async t => {
+  const put = t.mock.method(IDBObjectStore.prototype, 'put', () => {
+    throw new DOMException('Disk full', 'QuotaExceededError');
+  });
+  const warn = t.mock.fn();
+  const { resource } = await loadModule('../src/resource.ts', {
+    indexedDB: new IDBFactory(),
+    console: { warn },
+    fetch: async () => new Response(bytes),
+  });
+  const result = await resource(root + 'asset', true, { hash });
+  assert.deepEqual(new Uint8Array(await result.arrayBuffer()), bytes);
+  assert.equal(put.mock.callCount(), 1);
+  assert.equal(warn.mock.calls[0].arguments[0].name, 'QuotaExceededError');
+});
+
+test('a cached byte record must still match its digest before use', async t => {
+  const put = IDBObjectStore.prototype.put;
+  t.mock.method(IDBObjectStore.prototype, 'put', function (value, key) {
+    if (value instanceof Blob) {
+      return put.call(this, { type: mime, bytes: new ArrayBuffer(4) }, key);
+    }
+    return put.call(this, value, key);
+  });
+  let online = true;
+  const { resource } = await loadModule('../src/resource.ts', {
+    indexedDB: new IDBFactory(),
+    fetch: async () => {
+      if (!online) {
+        throw new Error('Offline');
+      }
+      return new Response(bytes);
+    },
+  });
+  await resource(root + 'asset', true, { hash });
+  online = false;
+  await assert.rejects(resource(root + 'asset', true, { hash }), /integrity/);
+});
+
+test('disposal during an empty cache lookup cancels the network read', async t => {
+  const controller = new AbortController();
+  const get = IDBObjectStore.prototype.get;
+  t.mock.method(IDBObjectStore.prototype, 'get', function (key) {
+    controller.abort();
+    return get.call(this, key);
+  });
+  const fetch = t.mock.fn(async () => new Response(bytes));
+  const { resource } = await loadModule('../src/resource.ts', {
+    indexedDB: new IDBFactory(),
+    fetch,
+  });
+  await assert.rejects(
+    resource(root + 'asset', true, { hash, signal: controller.signal }),
+    { name: 'AbortError' }
+  );
+  assert.equal(fetch.mock.callCount(), 0);
+});
