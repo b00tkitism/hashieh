@@ -20,6 +20,8 @@ declare interface BUILD_CONFIG_TYPE {
   isIOS: boolean;
   isAndroid: boolean;
   isAdmin: boolean;
+  enablePlugins: boolean;
+  enablePluginNode: boolean;
 
   appVersion: string;
   editorVersion: string;
