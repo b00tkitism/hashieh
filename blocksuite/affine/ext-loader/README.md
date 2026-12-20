@@ -109,6 +109,21 @@ const pageExtensions = manager.get('page');
 const edgelessExtensions = manager.get('edgeless');
 ```
 
+### Adding a provider to an existing manager
+
+Use `registerProvider` to add a provider to an existing view or store manager.
+For example, to use `MyViewProvider` with the editor's own manager:
+
+```typescript
+const manager = std.get(ViewExtensionManagerIdentifier);
+manager.registerProvider(MyViewProvider);
+manager.configure(MyViewProvider, { theme: 'dark' });
+```
+
+The next `get(scope)` runs the provider after the existing providers.
+Registering the same class again has no effect. Editors that already hold
+an extension list keep that list until they request a new one.
+
 ### One-time Initialization with Effect
 
 View extensions support one-time initialization through the `effect` method. This method is called automatically during setup, but only once per provider class. It's useful for:

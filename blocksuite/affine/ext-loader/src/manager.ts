@@ -14,7 +14,7 @@ export class ExtensionManager<Scope extends string> {
   /** @internal */
   protected _extensions: Map<string, Set<ExtensionType>> = new Map();
   /** @internal */
-  private readonly _providers: Set<typeof BaseExtensionProvider<Scope>>;
+  private _providers: ReadonlySet<typeof BaseExtensionProvider<Scope>>;
   /** @internal */
   private readonly _providerOptions: Map<
     typeof BaseExtensionProvider<Scope>,
@@ -33,6 +33,22 @@ export class ExtensionManager<Scope extends string> {
    */
   constructor(providers: Array<typeof BaseExtensionProvider<Scope>>) {
     this._providers = new Set(providers);
+  }
+
+  /**
+   * Appends a provider for subsequent calls to `get`. Registering the same
+   * class again preserves its position, instance and configuration.
+   */
+  registerProvider(provider: typeof BaseExtensionProvider<Scope>) {
+    if (this._providers.has(provider)) {
+      return;
+    }
+
+    // Set.forEach visits new entries. If setup registers another provider,
+    // keep the current build on its original set.
+    const providers = new Set(this._providers);
+    providers.add(provider);
+    this._providers = providers;
   }
 
   /** @internal */

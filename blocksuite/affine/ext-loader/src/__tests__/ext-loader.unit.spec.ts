@@ -48,6 +48,64 @@ it('should be able to load extensions', () => {
   expect(storeExtensions).toEqual([Ext1]);
 });
 
+describe('registerProvider', () => {
+  it('adds a configured view provider once and leaves earlier results intact', () => {
+    class CommonProvider extends ViewExtensionProvider {
+      override setup(context: ViewExtensionContext) {
+        super.setup(context);
+        context.register(Ext1);
+      }
+    }
+
+    type Options = { enabled: boolean };
+    class ToolbarProvider extends ViewExtensionProvider<Options> {
+      override setup(context: ViewExtensionContext, options?: Options) {
+        super.setup(context, options);
+        if (context.scope === 'page' && options?.enabled) {
+          context.register(Ext2);
+        }
+      }
+    }
+
+    const setup = vi.spyOn(ToolbarProvider.prototype, 'setup');
+    const manager = new ViewExtensionManager([CommonProvider]);
+    const original = manager.get('page');
+    manager.registerProvider(ToolbarProvider);
+    manager.configure(ToolbarProvider, { enabled: true });
+
+    expect(setup).not.toHaveBeenCalled();
+    expect(manager.get('page').slice(0, 2)).toEqual([Ext1, Ext2]);
+    expect(original).not.toContain(Ext2);
+
+    manager.registerProvider(ToolbarProvider);
+    expect(manager.get('page')).toContain(Ext2);
+    expect(setup).toHaveBeenCalledTimes(2);
+    expect(setup.mock.contexts[1]).toBe(setup.mock.contexts[0]);
+    expect(manager.get('edgeless')).not.toContain(Ext2);
+  });
+
+  it('defers providers registered during store setup until the next build', () => {
+    class ExtraProvider extends StoreExtensionProvider {
+      override setup(context: StoreExtensionContext) {
+        super.setup(context);
+        context.register(Ext2);
+      }
+    }
+
+    class InitialProvider extends StoreExtensionProvider {
+      override setup(context: StoreExtensionContext) {
+        super.setup(context);
+        context.register(Ext1);
+        manager.registerProvider(ExtraProvider);
+      }
+    }
+
+    const manager = new StoreExtensionManager([InitialProvider]);
+    expect(manager.get('store')).not.toContain(Ext2);
+    expect(manager.get('store')).toContain(Ext2);
+  });
+});
+
 describe('multiple scopes', () => {
   const setup1 = vi.fn();
   const setup2 = vi.fn();
