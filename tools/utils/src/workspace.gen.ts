@@ -1348,6 +1348,11 @@ export const PackageList = [
     workspaceDependencies: [],
   },
   {
+    location: 'packages/frontend/plugin-host',
+    name: '@affine-ext/host',
+    workspaceDependencies: ['blocksuite/affine/all', 'packages/common/infra'],
+  },
+  {
     location: 'packages/frontend/track',
     name: '@affine/track',
     workspaceDependencies: ['packages/common/debug'],
@@ -1558,6 +1563,7 @@ export type PackageName =
   | '@affine/electron-api'
   | '@affine/i18n'
   | '@affine/native'
+  | '@affine-ext/host'
   | '@affine/routes'
   | '@affine/templates'
   | '@affine/track'
