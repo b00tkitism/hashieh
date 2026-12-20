@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+
+import ts from 'typescript';
+
+const seams = {
+  'core/src/blocksuite/manager/view.ts': ['PluginViewBridge'],
+  'core/src/blocksuite/manager/store.ts': ['PluginStoreBridge'],
+  'core/src/modules/index.ts': ['configurePluginHostModule'],
+  'core/src/commands/registry/command.ts': ['commandInvoked'],
+  'core/src/modules/workspace/global-schema.ts': ['pluginSchemas'],
+  'core/src/modules/doc/services/docs.ts': ['snapshots'],
+  'core/src/desktop/dialogs/import/commit-service.ts': ['snapshots'],
+  'core/src/desktop/pages/workspace/index.tsx': ['usePluginWorkspace'],
+  'core/src/mobile/pages/workspace/layout.tsx': ['usePluginWorkspace'],
+  'core/src/blocksuite/block-suite-editor/blocksuite-editor.tsx': [
+    'useEditorRevision',
+  ],
+  'core/src/modules/dialogs/constant.ts': ['plugin:'],
+  'core/src/desktop/dialogs/setting/general-setting/index.tsx': [
+    'PluginSettings',
+    'usePluginSettingsTabs',
+  ],
+  'core/src/desktop/pages/workspace/detail-page/detail-page.tsx': [
+    'PluginDocument',
+    'PluginSlot',
+    'doc.sidebar',
+  ],
+  'core/src/components/root-app-sidebar/index.tsx': [
+    'PluginSlot',
+    'app.sidebar',
+  ],
+  'apps/electron/src/main/index.ts': [
+    'affine-plugin',
+    'registerPluginProtocol',
+  ],
+  'apps/electron/src/main/handlers.ts': ['pluginHandlers'],
+  'apps/electron/src/preload/bootstrap.ts': [
+    'pluginPreload',
+    '__takePluginHost',
+  ],
+  'core/src/modules/pdf/views/page-renderer.tsx': [
+    'PluginSlot',
+    'viewer.pdf.overlay',
+  ],
+  '../common/nbstore/src/sync/indexer/index.ts': ['createPluginIndex'],
+  'core/src/mobile/dialogs/setting/index.tsx': ['PluginSettings'],
+  'core/src/mobile/pages/workspace/detail/mobile-detail-page.tsx': [
+    'MobilePluginSheet',
+    'PluginDocument',
+  ],
+  '../../blocksuite/affine/widgets/linked-doc/src/transformers/zip.ts': [
+    'snapshots',
+  ],
+  '../../blocksuite/framework/store/src/model/store/crud.ts': ['beforeDelete'],
+};
+for (const app of ['web', 'android', 'ios', 'mobile', 'electron-renderer']) {
+  const dir = `apps/${app}/src/${app === 'electron-renderer' ? 'app/' : ''}`;
+  seams[dir + 'index.tsx'] = ['bootPluginHost'];
+  seams[dir + 'app.tsx'] = ['PluginStartup'];
+}
+for (const [file, symbols] of Object.entries(seams)) {
+  test(file, async () => {
+    const text = await readFile(
+      new URL('../../' + file, import.meta.url),
+      'utf8'
+    );
+    const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    assert.deepEqual(ast.parseDiagnostics, [], file);
+    const missing = new Set(symbols);
+    function walk(node) {
+      if (ts.isImportDeclaration(node)) {
+        return;
+      }
+      if (ts.isIdentifier(node) && missing.has(node.text)) {
+        const parent = node.parent;
+        if (
+          [
+            'configurePluginHostModule',
+            'createPluginIndex',
+            'usePluginWorkspace',
+            'pluginPreload',
+            'useEditorRevision',
+            'pluginSchemas',
+            'usePluginSettingsTabs',
+            'bootPluginHost',
+          ].includes(node.text)
+        ) {
+          if (ts.isCallExpression(parent) && parent.expression === node) {
+            missing.delete(node.text);
+          }
+          return;
+        }
+        if (['PluginViewBridge', 'PluginStoreBridge'].includes(node.text)) {
+          if (
+            ts.isArrayLiteralExpression(parent) &&
+            ts.isConditionalExpression(parent.parent) &&
+            parent.parent.whenTrue === parent &&
+            ts.isSpreadElement(parent.parent.parent.parent) &&
+            ts.findAncestor(parent, ts.isNewExpression)
+          ) {
+            missing.delete(node.text);
+          }
+          return;
+        }
+        if (
+          [
+            'PluginSettings',
+            'PluginDocument',
+            'PluginStartup',
+            'MobilePluginSheet',
+            'PluginSlot',
+          ].includes(node.text)
+        ) {
+          if (
+            ts.isJsxSelfClosingElement(parent) ||
+            ts.isJsxOpeningElement(parent)
+          ) {
+            missing.delete(node.text);
+          }
+          return;
+        }
+      }
+      if (
+        ts.isIdentifier(node) ||
+        ts.isStringLiteralLike(node) ||
+        ts.isTemplateHead(node)
+      ) {
+        missing.delete(node.text);
+      }
+      ts.forEachChild(node, walk);
+    }
+    walk(ast);
+    assert.deepEqual([...missing], [], file);
+    if (symbols.includes('commandInvoked')) {
+      assert.match(
+        text,
+        /commandInvoked\.next\(options\.id\);\s*return options\.run\(\)/
+      );
+    }
+    if (symbols.includes('snapshots')) {
+      assert.equal(
+        text.match(/\.\.\.transferHooks\.snapshots\b/g)?.length,
+        file.includes('commit-service') ? 1 : 2,
+        file
+      );
+    }
+    if (symbols.includes('configurePluginHostModule')) {
+      assert.match(text, /configurePluginHostModule\(framework\);\s*}/);
+    }
+    if (symbols.includes('registerPluginProtocol')) {
+      assert.match(
+        text,
+        /\.then\(BUILD_CONFIG\.enablePlugins \? registerPluginProtocol : undefined\)/
+      );
+    }
+    if (symbols.includes('PluginStartup')) {
+      assert.match(
+        text,
+        /<FrameworkRoot\b[^>]*>[\s\S]*<PluginStartup\s*\/>[\s\S]*<\/FrameworkRoot>/
+      );
+    }
+    if (symbols.includes('bootPluginHost')) {
+      assert.doesNotMatch(text, /from ['"]\.\/app['"]/);
+      assert.match(
+        text,
+        /await bootPluginHost\([^)]+\);[\s\S]*await import\((?:\/\* webpackMode: "eager" \*\/ )?['"]\.\/app['"]\)/
+      );
+    }
+  });
+}
