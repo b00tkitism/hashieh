@@ -1,0 +1,106 @@
+name: BetterAFFiNE native checks
+on:
+  workflow_dispatch:
+    inputs:
+      extensions_ref:
+        description: SDK repository branch, tag or commit
+        type: string
+        required: true
+        default: main
+      include_ios:
+        description: Also build the unsigned iOS simulator app
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.include_ios && '["android","ios"]' || '["android"]') }}
+    runs-on: ${{ matrix.target == 'android' && 'ubuntu-24.04' || 'macos-15' }}
+    timeout-minutes: 180
+    env:
+      PUBLIC_PATH: /
+      NODE_OPTIONS: --max-old-space-size=8192
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      TARGET_APP: ${{ matrix.target }}
+      ANDROID_NDK_VERSION: '27.0.12077973'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - name: Require an explicitly configured plugin source
+        env:
+          SOURCE_REPO: ${{ vars.EXTENSIONS_REPOSITORY }}
+        run: test -n "$SOURCE_REPO"
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.EXTENSIONS_REPOSITORY }}
+          ref: ${{ inputs.extensions_ref }}
+          path: extensions
+          persist-credentials: false
+      - name: Build catalog
+        working-directory: extensions
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+      - name: Build production renderer with verified assets
+        run: AFFINE_PLUGIN_CATALOG="$PWD/extensions/catalog" yarn affine "@affine/$TARGET_APP" build
+      - uses: actions/setup-java@v5
+        if: matrix.target == 'android'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Assemble arm64 debug APK
+        if: matrix.target == 'android'
+        run: |
+          rustup target add aarch64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ANDROID_NDK_VERSION" 'platforms;android-36' 'build-tools;36.0.0'
+          yarn workspace @affine/android cap sync android
+          cd packages/frontend/apps/android
+          diff -r dist/affine-plugins App/app/src/main/assets/public/affine-plugins
+          cd App
+          bash gradlew --no-daemon :app:assembleStableDebug :app:testStableDebugUnitTest
+          apk=(app/build/outputs/apk/stable/debug/*.apk)
+          test "${#apk[@]}" -eq 1
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "${apk[0]}"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "${apk[0]}"
+          unzip -q "${apk[0]}" 'assets/public/affine-plugins/*' 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apk"
+          for lib in "$RUNNER_TEMP"/apk/lib/arm64-v8a/*.so; do
+            readelf -lW "$lib" | awk '$1 == "LOAD" {print $NF}' > "$RUNNER_TEMP/alignments"
+            test -s "$RUNNER_TEMP/alignments"
+            while read -r align; do
+              if (( align < 16384 )); then
+                echo "Unaligned segment: $lib $align"
+                exit 1
+              fi
+            done < "$RUNNER_TEMP/alignments"
+          done
+          diff -r ../dist/affine-plugins "$RUNNER_TEMP/apk/assets/public/affine-plugins"
+      - uses: actions/upload-artifact@v6
+        if: matrix.target == 'android'
+        with:
+          name: BetterAFFiNE-android-arm64-debug
+          path: packages/frontend/apps/android/App/app/build/outputs/apk/stable/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build iOS simulator app without signing
+        if: matrix.target == 'ios'
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          sed -i '' 's/objectVersion = 77;/objectVersion = 56;/' packages/frontend/apps/ios/App/App.xcodeproj/project.pbxproj
+          yarn workspace @affine/ios cap sync ios
+          cd packages/frontend/apps/ios
+          diff -r dist/affine-plugins App/App/public/affine-plugins
+          cd App
+          xcodebuild -workspace App.xcworkspace -scheme App -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug -derivedDataPath "$RUNNER_TEMP/derived" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
+          diff -r ../dist/affine-plugins "$RUNNER_TEMP"/derived/Build/Products/Debug-iphonesimulator/*.app/public/affine-plugins

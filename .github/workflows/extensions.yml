@@ -1,0 +1,172 @@
+name: Extension host
+on:
+  pull_request:
+  push:
+    branches: [ext, ext-hardened]
+  schedule:
+    - cron: '21 2 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: Optional upstream tag or branch to rebase onto
+        type: string
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      PUBLIC_PATH: /
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      EXTENSIONS_REPO: ${{ vars.EXTENSIONS_REPOSITORY }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &rehearse
+        name: Rehearse the three commits on upstream
+        if: github.event_name == 'schedule' || inputs.upstream
+        env:
+          TARGET: ${{ inputs.upstream || 'canary' }}
+        run: |
+          git config user.name "Extension CI"
+          git config user.email "extensions@localhost"
+          git check-ref-format "refs/heads/$TARGET"
+          git fetch --no-tags https://github.com/toeverything/AFFiNE.git "$TARGET"
+          git rebase --onto FETCH_HEAD HEAD~3
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: true
+      - run: yarn workspace @affine-ext/host test
+      - name: Verify the indexer with and without plugins
+        env:
+          BUILD_TYPE: canary
+        run: |
+          for enabled in true false; do
+            AFFINE_ENABLE_PLUGINS=$enabled yarn vitest run packages/common/nbstore/src/__tests__/sync.spec.ts --maxWorkers=1 --retry=0
+          done
+      - run: yarn vitest run packages/frontend/apps/mobile-shared/src/auth/auth.spec.ts
+      - run: yarn typecheck
+      - run: yarn workspace @affine-ext/host typecheck
+      - run: yarn playwright install --with-deps chromium webkit
+      - name: Check that the disabled web build never discovers plugins
+        env:
+          AFFINE_ENABLE_PLUGINS: 'false'
+        run: |
+          yarn affine @affine/web build
+          node packages/frontend/plugin-host/test/e2e.mjs --disabled
+      - run: yarn affine @affine/web build
+      - run: node packages/frontend/plugin-host/test/e2e.mjs
+      - run: node packages/frontend/plugin-host/test/transfer.mjs
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgtk-3-0t64 libasound2-dev libxdo-dev libxcb1-dev libxrandr-dev libx11-dev libxtst-dev libxfixes-dev libssl-dev libclang-dev protobuf-compiler
+          rustup show
+      - name: Check Electron startup under Xvfb
+        run: |
+          electron="$(node -p "require('node:fs').realpathSync(require('electron'))")"
+          test -x "$electron"
+          # Ubuntu 24.04 restricts user namespaces. Allow Chromium's sandbox
+          # for this runner's Electron binary only, including the desktop suite.
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 ]]; then
+            sudo apparmor_parser -r <<PROFILE
+          abi <abi/4.0>,
+          profile betteraffine-electron "$electron" flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
+          xvfb-run -a "$electron" --version
+      - run: yarn workspace @affine/native build:debug
+      - run: yarn workspace @affine/electron build:dev
+      - run: yarn affine @affine/electron-renderer build
+      - name: Verify the default desktop build has no Node runner
+        run: |
+          test ! -e packages/frontend/apps/electron/dist/plugin-runner.js
+          xvfb-run -a node packages/frontend/plugin-host/test/e2e.mjs --desktop
+      - name: Exercise the separately enabled utility process
+        env:
+          AFFINE_ENABLE_PLUGIN_NODE: 'true'
+        run: |
+          yarn workspace @affine/electron build:dev
+          test -s packages/frontend/apps/electron/dist/plugin-runner.js
+          xvfb-run -a node packages/frontend/plugin-host/test/e2e.mjs --desktop --node
+      - name: Restore the default desktop build and verify cleanup
+        run: |
+          yarn workspace @affine/electron build:dev
+          test ! -e packages/frontend/apps/electron/dist/plugin-runner.js
+      - run: SKIP_WEB_BUILD=1 yarn workspace @affine/electron generate-assets
+      - name: Run desktop regressions with a disposable profile
+        run: |
+          profile="$(mktemp -d)"
+          trap 'rm -rf "$profile"' EXIT
+          HOME="$profile" XDG_CONFIG_HOME="$profile" XDG_DATA_HOME="$profile" XDG_CACHE_HOME="$profile" \
+            xvfb-run -a node node_modules/@playwright/test/cli.js test \
+            --config tests/affine-desktop/playwright.config.ts --workers=1 --retries=1 --timeout=100000
+      - uses: actions/checkout@v7
+        if: env.EXTENSIONS_REPO != ''
+        with:
+          repository: ${{ env.EXTENSIONS_REPO }}
+          path: extensions
+          persist-credentials: false
+      - name: Check plugins against this exact build
+        if: env.EXTENSIONS_REPO != ''
+        working-directory: extensions
+        run: |
+          npm ci
+          node ../packages/frontend/plugin-host/test/sdk-contract.mjs .
+          npm run upgrade -- ..
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Build mobile web assets
+        run: |
+          if test -f extensions/catalog/index.json; then
+            export AFFINE_PLUGIN_CATALOG="$PWD/extensions/catalog"
+          fi
+          for app in mobile ios android; do
+            yarn affine "@affine/$app" build
+            if test -n "$AFFINE_PLUGIN_CATALOG"; then
+              folder=affine-plugins
+              if test "$app" = mobile; then
+                folder=plugins
+              fi
+              test -s "packages/frontend/apps/$app/dist/$folder/index.json"
+            fi
+          done
+      - run: node packages/frontend/plugin-host/test/mobile.mjs
+      - run: node packages/frontend/plugin-host/test/mobile.mjs --webkit
+      - run: node packages/frontend/plugin-host/test/local-suite.mjs --mobile --project="Mobile Chrome" --workers=1
+      - run: yarn workspace @affine/android cap copy android
+      - run: yarn workspace @affine/ios cap copy ios
+      - name: Verify native copies keep the complete catalogs
+        if: env.EXTENSIONS_REPO != ''
+        working-directory: packages/frontend/apps
+        run: |
+          diff -r android/dist/affine-plugins android/App/app/src/main/assets/public/affine-plugins
+          diff -r ios/dist/affine-plugins ios/App/App/public/affine-plugins
+  web-regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      PUBLIC_PATH: /
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - run: yarn playwright install --with-deps chromium
+      - run: yarn affine @affine/web build
+      - run: node packages/frontend/plugin-host/test/local-suite.mjs --shard=${{ matrix.shard }}/2

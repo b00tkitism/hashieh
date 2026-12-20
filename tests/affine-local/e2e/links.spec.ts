@@ -400,8 +400,8 @@ test('@ popover with input=tmr', async ({ page }) => {
   await page.keyboard.press('Enter');
   await waitForEmptyEditor(page);
   await page.keyboard.press('@');
-  await page.keyboard.type('tmr');
   await expect(page.locator('.linked-doc-popover')).toBeVisible();
+  await type(page, 'tmr');
   const tomorrowMenuItem = page
     .locator('.linked-doc-popover')
     .getByText('Tomorrow');
@@ -1136,11 +1136,9 @@ test('should display date as the original title of journal', async ({
 test('should add HTTP protocol into link automatically', async ({ page }) => {
   await page.keyboard.press('Enter');
 
-  await page.keyboard.type('github.com');
-  await page.keyboard.type('/');
-  await page.keyboard.type('toeverything');
-  await page.keyboard.type('/');
-  await page.keyboard.type('affine');
+  // Insert the complete URL as a single input event so '/' does not
+  // independently open a slash menu while the test types the path.
+  await page.keyboard.insertText('github.com/toeverything/affine');
 
   await page.keyboard.press('Space');
 
