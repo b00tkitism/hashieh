@@ -17,6 +17,7 @@ import { configureBrowserWorkspaceFlavours } from '@affine/core/modules/workspac
 import { getWorkerUrl } from '@affine/env/worker';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
+import { PluginStartup } from '@affine-ext/host';
 import { Framework, FrameworkRoot, getCurrentStore } from '@toeverything/infra';
 import { OpClient } from '@toeverything/infra/op';
 import { Suspense } from 'react';
@@ -151,6 +152,7 @@ export function App() {
             <RouterProvider router={router} />
           </AffineContext>
         </I18nProvider>
+        <PluginStartup />
       </FrameworkRoot>
     </Suspense>
   );
