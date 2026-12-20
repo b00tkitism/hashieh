@@ -17,6 +17,8 @@ export function getBuildConfig(
     throw new Error(`Distribution for ${pkg.name} is not found`);
   }
 
+  const enablePlugins =
+    distribution !== 'admin' && process.env.AFFINE_ENABLE_PLUGINS !== 'false';
   const buildPreset: Record<BuildFlags['channel'], BUILD_CONFIG_TYPE> = {
     get stable() {
       return {
@@ -38,6 +40,11 @@ export function getBuildConfig(
           distribution === 'ios' ||
           distribution === 'android',
         isAdmin: distribution === 'admin',
+        enablePlugins,
+        enablePluginNode:
+          enablePlugins &&
+          distribution === 'desktop' &&
+          process.env.AFFINE_ENABLE_PLUGIN_NODE === 'true',
 
         appBuildType: 'stable' as const,
         appVersion: pkg.version,
