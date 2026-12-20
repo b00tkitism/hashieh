@@ -322,12 +322,17 @@ test('unfold collapsed heading when its siblings changed to text type from headi
 test('also move children when dedent collapsed heading', async ({ page }) => {
   await pressEnter(page);
   await type(page, 'aaa');
-  await page.keyboard.press('ArrowDown');
-  await pressTab(page);
-  await type(page, '# bbb\nccc');
-
   const paragraph = page.locator('affine-note affine-paragraph');
   const subParagraph = paragraph.nth(0).locator('affine-paragraph');
+  // Indentation reparents the empty paragraph, which can restore the caret
+  // to the parent. Focus the child after it has moved before typing a heading.
+  await expectParagraphState(paragraph, 1, 'text', '');
+  await paragraph.nth(1).click();
+  await pressTab(page);
+  await expectParagraphState(subParagraph, 0, 'text', '');
+  await subParagraph.first().click();
+  await type(page, '# bbb\nccc');
+
   await expect.poll(() => subParagraph.count()).toBe(2);
   await expectParagraphState(subParagraph, 0, 'h1', 'bbb');
   await expectParagraphState(subParagraph, 1, 'text', 'ccc');
@@ -361,12 +366,13 @@ test('also move collapsed siblings when indent collapsed heading', async ({
   page,
 }) => {
   await pressEnter(page);
-  await type(page, 'aaa');
-  await page.keyboard.press('ArrowDown');
-  await type(page, '# bbb\nccc');
-  await page.keyboard.press('ArrowUp');
-
   const paragraph = page.locator('affine-note affine-paragraph');
+  await type(page, 'aaa');
+  await paragraph.nth(1).click();
+  await type(page, '# bbb\nccc');
+  await expectParagraphState(paragraph, 1, 'h1', 'bbb');
+  await expectParagraphState(paragraph, 2, 'text', 'ccc');
+  await paragraph.nth(1).click();
   expect(await paragraph.nth(0).locator('affine-paragraph').count()).toBe(0);
   await pressTab(page);
   expect(await paragraph.nth(0).locator('affine-paragraph').count()).toBe(1);
@@ -421,12 +427,14 @@ test('unfold collapsed heading when its other blocks indented to be its sibling'
   page,
 }) => {
   await pressEnter(page);
-  await type(page, 'aaa');
-  await page.keyboard.press('ArrowDown');
-  await type(page, '# bbb\nddd');
-  await page.keyboard.press('ArrowUp');
-  await pressTab(page);
   const paragraph = page.locator('affine-note affine-paragraph');
+  await type(page, 'aaa');
+  await paragraph.nth(1).click();
+  await type(page, '# bbb\nddd');
+  await expectParagraphState(paragraph, 1, 'h1', 'bbb');
+  await expectParagraphState(paragraph, 2, 'text', 'ddd');
+  await paragraph.nth(1).click();
+  await pressTab(page);
   const subParagraph = paragraph.nth(0).locator('affine-paragraph');
   await expect.poll(() => subParagraph.count()).toBe(1);
   await expectParagraphState(subParagraph, 0, 'h1', 'bbb');
