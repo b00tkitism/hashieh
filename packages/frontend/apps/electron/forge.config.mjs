@@ -1,5 +1,6 @@
 import cp from 'node:child_process';
-import { readdir, rm, symlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,11 +19,14 @@ import {
   icoPath,
   platform,
   productName,
-} from './scripts/make-env.js';
+} from './scripts/make-env.ts';
 
 const fromBuildIdentifier = utils.fromBuildIdentifier;
 
-const linuxMimeTypes = [`x-scheme-handler/${productName.toLowerCase()}`];
+// AFFiNE's server and native clients use the same authentication callback scheme.
+const callbackScheme =
+  buildType === 'stable' ? 'affine' : `affine-${buildType}`;
+const linuxMimeTypes = [`x-scheme-handler/${callbackScheme}`];
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
@@ -170,7 +174,7 @@ const makers = [
       config: {
         format: 'ULMO',
         icon: icnsPath,
-        name: 'AFFiNE',
+        name: productName,
         'icon-size': 128,
         background: path.join(
           __dirname,
@@ -204,7 +208,7 @@ const makers = [
   {
     name: '@electron-forge/maker-zip',
     config: {
-      name: 'affine',
+      name: productName.toLowerCase(),
       iconUrl: icoPath,
       setupIcon: icoPath,
       platforms: ['darwin', 'linux', 'win32'],
@@ -216,7 +220,6 @@ const makers = [
       name: productName,
       setupIcon: icoPath,
       iconUrl: iconUrl,
-      loadingGif: './resources/icons/affine_installing.gif',
     },
   },
   !process.env.SKIP_BUNDLE && {
@@ -248,7 +251,7 @@ const makers = [
     config: {
       bin: productName,
       options: {
-        name: productName,
+        name: productName.toLowerCase(),
         productName,
         icon: iconX512PngPath,
         mimeType: linuxMimeTypes,
@@ -281,7 +284,7 @@ const makers = [
         files: [
           [
             './resources/affine.metainfo.xml',
-            '/usr/share/metainfo/affine.metainfo.xml',
+            '/usr/share/metainfo/ir.abnoos.betteraffine.metainfo.xml',
           ],
         ],
         modules: [
@@ -332,24 +335,39 @@ export default {
   packagerConfig: {
     name: productName,
     appBundleId: fromBuildIdentifier(appIdMap),
-    icon: icnsPath,
-    osxSign: process.env.AFFINE_UNSIGNED_PACKAGE
-      ? undefined
-      : {
-          identity: 'Developer ID Application: TOEVERYTHING PTE. LTD.',
-          'hardened-runtime': true,
-        },
+    icon:
+      platform === 'win32'
+        ? icoPath
+        : platform === 'darwin'
+          ? icnsPath
+          : iconX512PngPath,
+    osxSign:
+      process.env.AFFINE_UNSIGNED_PACKAGE ||
+      !process.env.BETTERAFFINE_SIGN_IDENTITY
+        ? undefined
+        : {
+            identity: process.env.BETTERAFFINE_SIGN_IDENTITY,
+            'hardened-runtime': true,
+          },
     electronZipDir: process.env.ELECTRON_FORGE_ELECTRON_ZIP_DIR,
-    osxNotarize: process.env.APPLE_ID
-      ? {
-          tool: 'notarytool',
-          appleId: process.env.APPLE_ID,
-          appleIdPassword: process.env.APPLE_PASSWORD,
-          teamId: process.env.APPLE_TEAM_ID,
-        }
-      : undefined,
+    osxNotarize:
+      process.env.APPLE_ID &&
+      process.env.BETTERAFFINE_SIGN_IDENTITY &&
+      !process.env.AFFINE_UNSIGNED_PACKAGE
+        ? {
+            tool: 'notarytool',
+            appleId: process.env.APPLE_ID,
+            appleIdPassword: process.env.APPLE_PASSWORD,
+            teamId: process.env.APPLE_TEAM_ID,
+          }
+        : undefined,
     // We need the following line for updater
     extraResource: [
+      ...(process.env.AFFINE_PLUGIN_CATALOG ||
+      (process.env.SKIP_WEB_BUILD &&
+        existsSync(path.join(__dirname, 'bundled-plugins/index.json')))
+        ? ['./bundled-plugins']
+        : []),
       './resources/app-update.yml',
       './dist/plugin-runner.js',
       platform === 'win32' ? './dist/plugin-shift.exe' : './dist/plugin-shift',
@@ -358,13 +376,19 @@ export default {
     protocols: [
       {
         name: productName,
-        schemes: [productName.toLowerCase()],
+        schemes: [callbackScheme],
       },
     ],
     executableName: productName,
+    // esbuild includes the runtime dependencies in each entry. A symlink to
+    // the monorepo's node_modules leads back into this package via @affine/electron.
+    prune: false,
     ignore: [
+      /^\/bundled-plugins(?:\.staging)?(?:\/|$)/,
+      /^\/node_modules(?:\/|$)/,
       /^\/dist\/plugin-shift(?:\.exe)?$/,
       /^\/dist\/plugin-runner\.js$/,
+      /^\/e2e-(?:ext|dist)-/,
       /\.map$/,
       /\/test($|\/)/,
       /\/scripts($|\/)/,
@@ -388,7 +412,7 @@ export default {
     asar: true,
     extendInfo: {
       NSAudioCaptureUsageDescription:
-        'Please allow access in order to capture audio from other apps by AFFiNE.',
+        'Allow BetterAFFiNE to capture audio from other apps.',
     },
   },
   makers,
@@ -410,19 +434,6 @@ export default {
       // so stable and canary will not share the same app data
       packageJson.productName = productName;
     },
-    prePackage: async () => {
-      if (!process.env.HOIST_NODE_MODULES) {
-        await rm(path.join(__dirname, 'node_modules'), {
-          recursive: true,
-          force: true,
-        });
-
-        await symlink(
-          path.join(__dirname, '..', '..', '..', 'node_modules'),
-          path.join(__dirname, 'node_modules')
-        );
-      }
-    },
     generateAssets: async (_, platform, arch) => {
       if (process.env.SKIP_GENERATE_ASSETS) {
         return;
@@ -436,10 +447,13 @@ export default {
         process.env.TARGET = 'aarch64-apple-darwin';
       }
 
-      cp.spawnSync('yarn', ['generate-assets'], {
+      const generated = cp.spawnSync('yarn', ['generate-assets'], {
         stdio: 'inherit',
         cwd: __dirname,
       });
+      if (generated.status !== 0) {
+        throw new Error('Failed to generate desktop assets');
+      }
     },
   },
 };

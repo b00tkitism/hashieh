@@ -6,6 +6,8 @@ import { Package } from '@affine-tools/utils/workspace';
 import { sentryEsbuildPlugin } from '@sentry/esbuild-plugin';
 import type { BuildOptions, Plugin } from 'esbuild';
 
+import { buildType } from './release-type.ts';
+
 export const electronDir = fileURLToPath(new URL('..', import.meta.url));
 
 export const rootDir = resolve(electronDir, '..', '..', '..', '..');
@@ -21,13 +23,14 @@ export const config = (): BuildOptions => {
     'process.env.SENTRY_RELEASE': process.env.SENTRY_RELEASE,
     'process.env.SENTRY_DSN': process.env.SENTRY_DSN,
     'process.env.DEV_SERVER_URL': process.env.DEV_SERVER_URL,
+    'process.env.BETTERAFFINE_UPDATE_URL': process.env.BETTERAFFINE_UPDATE_URL,
     'process.env.NODE_ENV': process.env.NODE_ENV,
-    REPLACE_ME_BUILD_ENV: process.env.BUILD_TYPE ?? 'stable',
+    REPLACE_ME_BUILD_ENV: buildType,
     ...Object.entries(
       getBuildConfig(new Package('@affine/electron'), {
         mode:
           process.env.NODE_ENV === 'production' ? 'production' : 'development',
-        channel: (process.env.BUILD_TYPE as any) ?? 'canary',
+        channel: buildType,
       })
     ).reduce(
       (def, [key, val]) => {
@@ -90,7 +93,7 @@ export const config = (): BuildOptions => {
     bundle: true,
     target: `node${NODE_MAJOR_VERSION}`,
     platform: 'node',
-    external: ['electron', 'electron-updater', 'semver'],
+    external: ['electron'],
     format: 'cjs',
     loader: {
       '.node': 'copy',
