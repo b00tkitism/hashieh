@@ -3,6 +3,7 @@ import type { SettingTab } from '@affine/core/modules/dialogs/constant';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { MeetingSettingsService } from '@affine/core/modules/media/services/meeting-settings';
 import { useI18n } from '@affine/i18n';
+import { PluginSettings, usePluginSettingsTabs } from '@affine-ext/host';
 import {
   AppearanceIcon,
   ExperimentIcon,
@@ -34,6 +35,7 @@ export type GeneralSettingList = SettingSidebarItem[];
 
 export const useGeneralSettingList = (): GeneralSettingList => {
   const t = useI18n();
+  const pluginTabs = usePluginSettingsTabs();
   const {
     authService,
     serverService,
@@ -136,6 +138,13 @@ export const useGeneralSettingList = (): GeneralSettingList => {
 
     settings.push(
       {
+        key: 'plugin:manage',
+        title: 'Plugins',
+        icon: <ExperimentIcon />,
+        testId: 'plugin-settings',
+      },
+      ...pluginTabs.map(tab => ({ ...tab, icon: <ExperimentIcon /> })),
+      {
         key: 'experimental-features',
         title: t['com.affine.settings.workspace.experimental-features'](),
         icon: <ExperimentIcon />,
@@ -155,6 +164,7 @@ export const useGeneralSettingList = (): GeneralSettingList => {
     enableEditorSettings,
     meetingSettings?.enabled,
     hasPaymentFeature,
+    pluginTabs,
   ]);
 };
 
@@ -168,6 +178,8 @@ export const GeneralSetting = ({
   onChangeSettingState,
 }: GeneralSettingProps) => {
   switch (activeTab) {
+    case 'plugin:manage':
+      return <PluginSettings />;
     case 'shortcuts':
       return <Shortcuts />;
     case 'notifications':
@@ -189,6 +201,9 @@ export const GeneralSetting = ({
     case 'backup':
       return <BackupSettingPanel />;
     default:
+      if (activeTab.startsWith('plugin:')) {
+        return <PluginSettings pluginId={activeTab.slice(7)} />;
+      }
       return null;
   }
 };

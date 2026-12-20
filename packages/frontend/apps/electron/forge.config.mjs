@@ -351,6 +351,8 @@ export default {
     // We need the following line for updater
     extraResource: [
       './resources/app-update.yml',
+      './dist/plugin-runner.js',
+      platform === 'win32' ? './dist/plugin-shift.exe' : './dist/plugin-shift',
       ...(platform === 'linux' ? ['./resources/affine.metainfo.xml'] : []),
     ],
     protocols: [
@@ -361,6 +363,8 @@ export default {
     ],
     executableName: productName,
     ignore: [
+      /^\/dist\/plugin-shift(?:\.exe)?$/,
+      /^\/dist\/plugin-runner\.js$/,
       /\.map$/,
       /\/test($|\/)/,
       /\/scripts($|\/)/,

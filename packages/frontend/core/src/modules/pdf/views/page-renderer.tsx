@@ -1,5 +1,6 @@
 import { observeIntersection } from '@affine/component';
 import { useI18n } from '@affine/i18n';
+import { PluginSlot } from '@affine-ext/host';
 import { useLiveData } from '@toeverything/infra';
 import { debounce } from 'lodash-es';
 import { forwardRef, useEffect, useMemo, useRef, useState } from 'react';
@@ -176,7 +177,7 @@ export const PDFPageRenderer = ({
     <div
       ref={pageViewRef}
       className={className}
-      style={resize?.(viewportInfo, actualSize, maxSize, isThumbnail)}
+      style={{ ...size, position: 'relative' }}
       onClick={() => onSelect?.(pageNum)}
     >
       <PageRendererInner
@@ -185,6 +186,25 @@ export const PDFPageRenderer = ({
         err={error ? t['com.affine.pdf.page.render.error']() : null}
         scale={scale}
       />
+      {!isThumbnail && displayImg && (
+        <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+          <PluginSlot
+            id="viewer.pdf.overlay"
+            blobId={pdf.id}
+            page={pageNum}
+            width={actualSize.width}
+            height={actualSize.height}
+            transform={[
+              size.width / actualSize.width,
+              0,
+              0,
+              size.height / actualSize.height,
+              0,
+              0,
+            ]}
+          />
+        </div>
+      )}
     </div>
   );
 };

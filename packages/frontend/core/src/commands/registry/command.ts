@@ -1,4 +1,7 @@
 import type { ReactNode } from 'react';
+import { Subject } from 'rxjs';
+
+export const commandInvoked = new Subject<string>();
 
 // TODO(@Peng): need better way for composing different precondition strategies
 export enum PreconditionStrategy {
@@ -80,7 +83,10 @@ export function createAffineCommand(
 ): AffineCommand {
   return {
     id: options.id,
-    run: options.run,
+    run() {
+      commandInvoked.next(options.id);
+      return options.run();
+    },
     icon: options.icon,
     preconditionStrategy:
       options.preconditionStrategy ?? PreconditionStrategy.Always,

@@ -1,3 +1,4 @@
+import { addPluginContent } from '@affine-ext/host/search';
 import { isEqual, omit } from 'lodash-es';
 import {
   BehaviorSubject,
@@ -499,6 +500,7 @@ export class IndexerSyncImpl implements IndexerSync {
               }
             }
 
+            await addPluginContent(this.rootDocId, docId, blocks);
             await this.indexer.deleteByQuery('block', {
               type: 'match',
               field: 'docId',

@@ -320,6 +320,7 @@ const WorkspacePage = ({ meta }: { meta: WorkspaceMetadata }) => {
       );
       return () => {
         window.currentWorkspace = undefined;
+        window.dispatchEvent(new Event('affine:workspace:change'));
         globalContextService.globalContext.workspaceId.set(null);
         globalContextService.globalContext.workspaceFlavour.set(null);
       };

@@ -25,6 +25,7 @@ import { TurboRendererViewExtension } from '@affine/core/blocksuite/view-extensi
 import { PeekViewService } from '@affine/core/modules/peek-view';
 import { DebugLogger } from '@affine/debug';
 import { tracker } from '@affine/track';
+import { PluginViewBridge } from '@affine-ext/host';
 import { DatabaseViewExtension } from '@blocksuite/affine/blocks/database/view';
 import { ParagraphViewExtension } from '@blocksuite/affine/blocks/paragraph/view';
 import type {
@@ -103,6 +104,7 @@ class ViewProvider {
       AffineLinkPreviewExtension,
       AffineDatabaseViewExtension,
       CommentViewExtension,
+      PluginViewBridge,
     ]);
   }
 

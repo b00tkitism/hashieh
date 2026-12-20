@@ -96,6 +96,7 @@ export const WorkspaceLayout = ({
       );
       return () => {
         window.currentWorkspace = undefined;
+        window.dispatchEvent(new Event('affine:workspace:change'));
         globalContextService.globalContext.workspaceId.set(null);
         if (workspaceServer) {
           globalContextService.globalContext.serverId.set(

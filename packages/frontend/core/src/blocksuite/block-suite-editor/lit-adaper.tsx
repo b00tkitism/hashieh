@@ -24,6 +24,7 @@ import { useInsidePeekView } from '@affine/core/modules/peek-view';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { ServerFeature } from '@affine/graphql';
 import track from '@affine/track';
+import { useEditorRevision } from '@affine-ext/host';
 import type { DocTitle } from '@blocksuite/affine/fragments/doc-title';
 import type { DocMode } from '@blocksuite/affine/model';
 import type { Store } from '@blocksuite/affine/store';
@@ -61,6 +62,7 @@ interface BlocksuiteEditorProps {
 }
 
 const usePatchSpecs = (mode: DocMode, shared?: boolean) => {
+  const revision = useEditorRevision();
   const [reactToLit, portals] = useLitPortalFactory();
   const { workspaceService, featureFlagService } = useServices({
     WorkspaceService,
@@ -129,8 +131,11 @@ const usePatchSpecs = (mode: DocMode, shared?: boolean) => {
     } else {
       return manager.get(mode);
     }
+    // The bridge reads the registry when manager.get rebuilds the specs.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [
     confirmModal,
+    revision,
     enableAI,
     enablePDFEmbedPreview,
     enableTurboRenderer,
@@ -154,6 +159,7 @@ const usePatchSpecs = (mode: DocMode, shared?: boolean) => {
       ),
       [portals]
     ),
+    revision,
   ] as const;
 };
 
@@ -209,7 +215,7 @@ export const BlocksuiteDocEditor = forwardRef<
     [externalTitleRef]
   );
 
-  const [specs, portals] = usePatchSpecs('page', shared);
+  const [specs, portals, revision] = usePatchSpecs('page', shared);
 
   const displayBiDirectionalLink = useLiveData(
     editorSettingService.editorSetting.settings$.selector(
@@ -277,6 +283,7 @@ export const BlocksuiteDocEditor = forwardRef<
           </div>
         ) : null}
         <LitDocEditor
+          key={revision}
           className={styles.docContainer}
           ref={onDocRef}
           doc={page}
@@ -302,7 +309,7 @@ export const BlocksuiteEdgelessEditor = forwardRef<
   EdgelessEditor,
   BlocksuiteEditorProps
 >(function BlocksuiteEdgelessEditor({ page }, ref) {
-  const [specs, portals] = usePatchSpecs('edgeless');
+  const [specs, portals, revision] = usePatchSpecs('edgeless');
   const editorRef = useRef<EdgelessEditor | null>(null);
 
   const onDocRef = useCallback(
@@ -334,7 +341,12 @@ export const BlocksuiteEdgelessEditor = forwardRef<
 
   return (
     <div className={styles.affineEdgelessDocViewport}>
-      <LitEdgelessEditor ref={onDocRef} doc={page} specs={specs} />
+      <LitEdgelessEditor
+        key={revision}
+        ref={onDocRef}
+        doc={page}
+        specs={specs}
+      />
       {portals}
     </div>
   );
