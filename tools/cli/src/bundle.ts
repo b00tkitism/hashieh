@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { cpus } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 import { Logger } from '@affine-tools/utils/logger';
 import { Package } from '@affine-tools/utils/workspace';
@@ -249,6 +251,18 @@ export class BundleCommand extends PackageCommand {
         return;
       }
       console.log(stats.toString('minimal'));
+      if (
+        ['web', 'mobile', 'android', 'ios', 'electron-renderer'].includes(
+          pkg.dirname
+        )
+      ) {
+        const stage = fileURLToPath(
+          new URL('../../extensions/stage.mjs', import.meta.url)
+        );
+        execFileSync(process.execPath, [stage, pkg.dirname], {
+          stdio: 'inherit',
+        });
+      }
     } catch (error) {
       console.error(error);
       process.exit(1);
