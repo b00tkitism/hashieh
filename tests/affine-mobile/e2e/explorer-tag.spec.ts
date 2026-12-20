@@ -1,11 +1,7 @@
 import { test } from '@affine-test/kit/mobile';
 import { expect, type Locator, type Page } from '@playwright/test';
 
-import {
-  expandCollapsibleSection,
-  getAttrOfActiveElement,
-  openNavigationPanelNodeMenu,
-} from './utils';
+import { expandCollapsibleSection, openNavigationPanelNodeMenu } from './utils';
 
 async function locateTag(scope: Page | Locator, name: string) {
   return scope.locator(
@@ -39,8 +35,7 @@ async function createRootTag(
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   // input name
-  const focusedTestid = await getAttrOfActiveElement(page);
-  expect(focusedTestid).toEqual('rename-input');
+  await expect(dialog.getByTestId('rename-input')).toBeFocused();
   await page.keyboard.type(name);
   // set color
   await changeTagColor(dialog, color);
@@ -88,8 +83,7 @@ test('rename a tag from navigation panel', async ({ page }) => {
   );
   await expect(menu.getByTestId('rename-tag')).toBeVisible();
   await menu.getByTestId('rename-tag').tap();
-  const focusedTestid = await getAttrOfActiveElement(page);
-  expect(focusedTestid).toEqual('rename-input');
+  await expect(menu.getByTestId('rename-input')).toBeFocused();
   await page.keyboard.type(appendedName);
   await menu.getByTestId('rename-confirm').tap();
   await expect(tag).not.toBeVisible();
