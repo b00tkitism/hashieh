@@ -63,12 +63,6 @@ async function make() {
           include: path.resolve(ROOT, 'scripts', 'nsis-installer.nsh'),
           installerIcon: icoPath,
           allowToChangeInstallationDirectory: true,
-          installerSidebar: path.resolve(
-            ROOT,
-            'resources',
-            'icons',
-            'nsis-sidebar.bmp'
-          ),
         },
       },
     }
@@ -91,4 +85,5 @@ async function make() {
 
 make().catch(e => {
   console.error(e);
+  process.exitCode = 1;
 });

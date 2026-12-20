@@ -9,9 +9,15 @@ plugins {
     alias libs.plugins.ksp
     alias libs.plugins.rust.android
     alias libs.plugins.compose
-    alias libs.plugins.google.service
-    alias libs.plugins.firebase.crashlytics
     alias libs.plugins.hilt
+}
+
+// A local/sideloaded build works without a Firebase project. Telemetry
+// requires a separate registration for this fork's application ID.
+def firebaseEnabled = file("google-services.json").isFile()
+if (firebaseEnabled) {
+    apply plugin: "com.google.gms.google-services"
+    apply plugin: "com.google.firebase.crashlytics"
 }
 
 def nativeTarget = System.getenv('AFFINE_ANDROID_NATIVE_TARGET') ?: 'arm64'
@@ -22,13 +28,16 @@ apply from: 'capacitor.build.gradle'
 android {
     namespace = "app.affine.pro"
     compileSdk = rootProject.ext.compileSdkVersion
-    ndkVersion = new File(sdkDirectory, "ndk").listFiles().sort().last().name
+    // Let AGP report the missing SDK package on a fresh machine.
+    def installedNdk = new File(sdkDirectory, "ndk").listFiles()?.findAll { it.isDirectory() }?.sort()
+    ndkVersion = System.getenv('ANDROID_NDK_VERSION') ?: (installedNdk ? installedNdk.last().name : '27.0.12077973')
     defaultConfig {
-        applicationId = "app.affine.pro"
+        applicationId = "ir.abnoos.betteraffine"
+        buildConfigField "boolean", "FIREBASE_ENABLED", firebaseEnabled.toString()
         minSdkVersion = rootProject.ext.minSdkVersion
         targetSdkVersion = rootProject.ext.targetSdkVersion
         versionCode = 1
-        versionName = System.getenv('VERSION_NAME') ?: 'v1.0.0-local'
+        versionName = System.getenv('VERSION_NAME') ?: new groovy.json.JsonSlurper().parse(file('../../package.json')).version
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -44,8 +53,21 @@ android {
         buildConfig = true
         viewBinding = true
     }
+    signingConfigs {
+        if (System.getenv('BETTERAFFINE_KEYSTORE')) {
+            release {
+                storeFile file(System.getenv('BETTERAFFINE_KEYSTORE'))
+                storePassword System.getenv('BETTERAFFINE_STORE_PASSWORD')
+                keyAlias System.getenv('BETTERAFFINE_KEY_ALIAS')
+                keyPassword System.getenv('BETTERAFFINE_KEY_PASSWORD')
+            }
+        }
+    }
     buildTypes {
         release {
+            if (System.getenv('BETTERAFFINE_KEYSTORE')) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'

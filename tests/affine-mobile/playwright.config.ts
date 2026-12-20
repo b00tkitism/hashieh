@@ -26,10 +26,14 @@ const config: PlaywrightTestConfig = {
     },
   ].filter(config => config !== undefined),
   expect: {
-    timeout: process.env.CI ? 15_000 : 5_000,
+    timeout: process.env.AFFINE_TEST_URL
+      ? 20_000
+      : process.env.CI
+        ? 15_000
+        : 5_000,
   },
   use: {
-    baseURL: 'http://localhost:8080/',
+    baseURL: process.env.AFFINE_TEST_URL || 'http://localhost:8080/',
     locale: 'en-US',
     // Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer
     // You can open traces locally(`npx playwright show-trace trace.zip`)
@@ -46,18 +50,20 @@ const config: PlaywrightTestConfig = {
   // See https://playwright.dev/docs/test-reporters#github-actions-annotations
   reporter: process.env.CI ? 'github' : 'list',
 
-  webServer: [
-    // Intentionally not building the web, reminds you to run it by yourself.
-    {
-      command: 'yarn run -T affine dev -p @affine/mobile',
-      timeout: 120 * 1000,
-      reuseExistingServer: !process.env.CI,
-      env: {
-        COVERAGE: process.env.COVERAGE || 'false',
-      },
-      url: 'http://localhost:8080',
-    },
-  ],
+  webServer: process.env.AFFINE_TEST_URL
+    ? []
+    : [
+        // Intentionally not building the web, reminds you to run it by yourself.
+        {
+          command: 'yarn run -T affine dev -p @affine/mobile',
+          timeout: 120 * 1000,
+          reuseExistingServer: !process.env.CI,
+          env: {
+            COVERAGE: process.env.COVERAGE || 'false',
+          },
+          url: 'http://localhost:8080',
+        },
+      ],
 };
 
 if (process.env.CI) {
