@@ -65,19 +65,28 @@ export async function openNavigationPanelNodeSwipeMenu(
     return;
   }
 
+  // The expanded node also contains its children. Start the swipe in the
+  // header row, after its expansion animation has settled.
+  const header = node.getByTestId('navigation-panel-collapsed-button').first();
+  await header.tap({ trial: true });
   const box = await node.boundingBox();
-  if (!box) throw new Error('Navigation row is not visible');
+  const toggle = await header.boundingBox();
+  if (!box || !toggle) {
+    throw new Error('Navigation row is not visible');
+  }
   const session = await page.context().newCDPSession(page);
   try {
-    const y = box.y + box.height / 2;
+    const y = toggle.y + toggle.height / 2;
     await session.send('Input.dispatchTouchEvent', {
       type: 'touchStart',
       touchPoints: [{ x: box.x + box.width - 20, y }],
     });
-    await session.send('Input.dispatchTouchEvent', {
-      type: 'touchMove',
-      touchPoints: [{ x: box.x, y }],
-    });
+    for (let step = 1; step <= 6; step++) {
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: box.x + (box.width - 20) * (1 - step / 6), y }],
+      });
+    }
     await session.send('Input.dispatchTouchEvent', {
       type: 'touchEnd',
       touchPoints: [],
