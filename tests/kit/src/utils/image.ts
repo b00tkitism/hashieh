@@ -1,5 +1,5 @@
 import { Path } from '@affine-tools/utils/path';
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 export async function importImage(page: Page, pathInFixtures: string) {
   await page.evaluate(() => {
@@ -8,16 +8,34 @@ export async function importImage(page: Page, pathInFixtures: string) {
     window.showOpenFilePicker = undefined;
   });
 
-  const fileChooser = page.waitForEvent('filechooser');
-
-  // open slash menu
-  await page.keyboard.type('/image', { delay: 50 });
-  await page.keyboard.press('Enter');
-  await (
-    await fileChooser
-  ).setFiles(
+  const images = page.locator('affine-page-image img');
+  const count = await images.count();
+  // Enter in the title creates a paragraph and moves the caret asynchronously.
+  await page.waitForFunction(
+    () =>
+      !!getSelection()?.focusNode?.parentElement?.closest('affine-paragraph')
+  );
+  await page.keyboard.press('/');
+  const menu = page.locator('affine-slash-menu');
+  await expect(menu.locator('.slash-menu')).toBeVisible();
+  await page.keyboard.type('image');
+  const insert = menu.getByTestId('Image');
+  await expect(insert).toBeVisible();
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    insert.click(),
+  ]);
+  await fileChooser.setFiles(
     Path.dir(import.meta.url).join('../../../fixtures', pathInFixtures).value
   );
-  // TODO(@catsjuice): wait for image to be loaded more reliably
-  await page.waitForTimeout(1000);
+  await expect(images).toHaveCount(count + 1);
+  await expect
+    .poll(() =>
+      images.evaluateAll(nodes =>
+        nodes.every(
+          img => img instanceof HTMLImageElement && img.naturalWidth > 0
+        )
+      )
+    )
+    .toBe(true);
 }
