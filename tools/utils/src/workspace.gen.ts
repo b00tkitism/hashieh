@@ -1156,6 +1156,7 @@ export const PackageList = [
     location: 'packages/common/nbstore',
     name: '@affine/nbstore',
     workspaceDependencies: [
+      'packages/frontend/plugin-host',
       'packages/common/reader',
       'packages/common/realtime',
       'packages/common/infra',
@@ -1194,6 +1195,7 @@ export const PackageList = [
     location: 'packages/frontend/apps/android',
     name: '@affine/android',
     workspaceDependencies: [
+      'packages/frontend/plugin-host',
       'packages/frontend/component',
       'packages/frontend/core',
       'packages/common/env',
@@ -1209,6 +1211,7 @@ export const PackageList = [
     location: 'packages/frontend/apps/electron',
     name: '@affine/electron',
     workspaceDependencies: [
+      'packages/frontend/plugin-host',
       'tools/cli',
       'tools/utils',
       'packages/common/auth',
@@ -1222,6 +1225,7 @@ export const PackageList = [
     location: 'packages/frontend/apps/electron-renderer',
     name: '@affine/electron-renderer',
     workspaceDependencies: [
+      'packages/frontend/plugin-host',
       'packages/frontend/component',
       'packages/frontend/core',
       'packages/common/debug',
@@ -1237,6 +1241,7 @@ export const PackageList = [
     location: 'packages/frontend/apps/ios',
     name: '@affine/ios',
     workspaceDependencies: [
+      'packages/frontend/plugin-host',
       'packages/frontend/component',
       'packages/frontend/core',
       'packages/common/env',
@@ -1255,6 +1260,7 @@ export const PackageList = [
     location: 'packages/frontend/apps/mobile',
     name: '@affine/mobile',
     workspaceDependencies: [
+      'packages/frontend/plugin-host',
       'packages/frontend/component',
       'packages/frontend/core',
       'packages/common/env',
@@ -1273,6 +1279,7 @@ export const PackageList = [
     location: 'packages/frontend/apps/web',
     name: '@affine/web',
     workspaceDependencies: [
+      'packages/frontend/plugin-host',
       'packages/frontend/component',
       'packages/frontend/core',
       'packages/common/env',
@@ -1296,6 +1303,7 @@ export const PackageList = [
     location: 'packages/frontend/core',
     name: '@affine/core',
     workspaceDependencies: [
+      'packages/frontend/plugin-host',
       'packages/frontend/component',
       'packages/common/debug',
       'packages/frontend/electron-api',
@@ -1338,6 +1346,11 @@ export const PackageList = [
     workspaceDependencies: [],
   },
   {
+    location: 'packages/frontend/plugin-host',
+    name: '@affine-ext/host',
+    workspaceDependencies: ['blocksuite/affine/all', 'packages/common/infra'],
+  },
+  {
     location: 'packages/frontend/routes',
     name: '@affine/routes',
     workspaceDependencies: ['tools/cli', 'tools/utils'],
@@ -1346,11 +1359,6 @@ export const PackageList = [
     location: 'packages/frontend/templates',
     name: '@affine/templates',
     workspaceDependencies: [],
-  },
-  {
-    location: 'packages/frontend/plugin-host',
-    name: '@affine-ext/host',
-    workspaceDependencies: ['blocksuite/affine/all', 'packages/common/infra'],
   },
   {
     location: 'packages/frontend/track',
