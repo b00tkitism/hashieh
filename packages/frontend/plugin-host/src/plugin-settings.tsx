@@ -1,0 +1,225 @@
+import { useI18n } from '@affine/i18n';
+import { useMemo, useState } from 'react';
+
+import { Glyph } from './glyph';
+import { type Entry, isEnabled } from './plugin';
+import { TrustedServer } from './plugin-install';
+import { PluginRow } from './plugin-row';
+import { host, usePluginRevision } from './runtime';
+import { SettingsForm } from './settings-form';
+import { settingsStyle } from './settings-style';
+import { PluginSlot } from './slots';
+
+function matchesStatus(entry: Entry, filter: string, blocked: boolean) {
+  switch (filter) {
+    case 'issues':
+      return blocked || !!entry.reason || entry.status === 'failed';
+    case 'enabled':
+      return isEnabled(entry.status);
+    case 'disabled':
+      return entry.source.installed && !isEnabled(entry.status);
+    default:
+      return true;
+  }
+}
+
+export function usePluginSettingsTabs() {
+  const version = usePluginRevision();
+  return useMemo(() => {
+    if (!host || version === 0) {
+      return [];
+    }
+    return [...host.entries.values()]
+      .filter(
+        entry =>
+          isEnabled(entry.status) &&
+          (entry.manifest.contributes.settings ||
+            entry.manifest.contributes.slots.some(s => s.slot === 'settings'))
+      )
+      .map(({ manifest }) => ({
+        key: `plugin:${manifest.id}` as const,
+        title: manifest.name,
+        testId: `plugin-settings-${manifest.id}`,
+      }));
+  }, [version]);
+}
+
+export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
+  const t = useI18n();
+  const revision = usePluginRevision();
+  const [filter, setFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [expanded, setExpanded] = useState<string>();
+  const [installing, setInstalling] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState('');
+  const runtime = host;
+  const issues = useMemo(
+    () =>
+      runtime && revision ? runtime.enableIssues() : new Map<string, string>(),
+    [runtime, revision]
+  );
+  if (!runtime) {
+    return <p>{t['com.affine.plugins.off']()}</p>;
+  }
+  if (pluginId) {
+    const entry = runtime.entries.get(pluginId);
+    if (!entry || !isEnabled(entry.status)) {
+      return <p>{t['com.affine.plugins.unavailable']()}</p>;
+    }
+    return (
+      <section className="ext-settings">
+        <style>{settingsStyle}</style>
+        <h3>{entry.manifest.name}</h3>
+        {entry.source.schema && entry.validate && (
+          <SettingsForm
+            key={`${pluginId}:${runtime.binding.workspaceRevision}`}
+            runtime={runtime}
+            id={pluginId}
+            schema={entry.source.schema}
+          />
+        )}
+        <PluginSlot id="settings" owner={pluginId} />
+      </section>
+    );
+  }
+  const entries = [...runtime.entries.values()].filter(
+    entry => installing || !entry.source.removed
+  );
+  const installed = entries.filter(entry => entry.source.installed);
+  const deferred = !runtime.server && runtime.errors.length > 0;
+
+  const query = filter.trim().toLowerCase();
+  const visible = entries.filter(entry => {
+    if (!matchesStatus(entry, statusFilter, issues.has(entry.manifest.id))) {
+      return false;
+    }
+    const { name, id, description, contributes } = entry.manifest;
+    return [
+      name,
+      id,
+      description,
+      ...contributes.commands.map(command => command.title),
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(query);
+  });
+
+  function perform(operation: () => Promise<void>) {
+    setBusy(true);
+    setIssue('');
+    Promise.resolve()
+      .then(operation)
+      .finally(() => setBusy(false))
+      .catch(error => {
+        setIssue(error instanceof Error ? error.message : String(error));
+      });
+  }
+
+  const row = (entry: Entry) => {
+    const id = entry.manifest.id;
+    return (
+      <PluginRow
+        key={id}
+        entry={entry}
+        blocked={issues.get(id)}
+        runtime={runtime}
+        busy={busy}
+        open={expanded === id}
+        perform={perform}
+        toggle={() => setExpanded(current => (current === id ? undefined : id))}
+      />
+    );
+  };
+  const available = visible.filter(entry => !entry.source.installed);
+  return (
+    <section className="ext-settings">
+      <style>{settingsStyle}</style>
+      <div className="ext-head">
+        <h3>{t['com.affine.plugins.title']()}</h3>
+        {runtime.server && (
+          <button
+            aria-expanded={installing}
+            onClick={() => setInstalling(v => !v)}
+          >
+            <Glyph
+              path={installing ? 'M6 6l12 12M6 18 18 6' : 'M12 5v14M5 12h14'}
+            />
+            {t['com.affine.plugins.add']()}
+          </button>
+        )}
+      </div>
+      <p>
+        {t['com.affine.plugins.enabled-count']({
+          enabled: String(
+            installed.filter(entry => isEnabled(entry.status)).length
+          ),
+          total: String(installed.length),
+        })}
+      </p>
+      {runtime.needsReload && (
+        <button onClick={() => location.reload()}>
+          {t['com.affine.plugins.reload-editors']()}
+        </button>
+      )}
+
+      {runtime.server && installing && (
+        <TrustedServer server={runtime.server} perform={perform} busy={busy} />
+      )}
+      {issue && <p role="alert">{issue}</p>}
+      {entries.length > 0 && (
+        <div className="ext-line">
+          <input
+            type="search"
+            aria-label={t['com.affine.plugins.search']()}
+            placeholder={t['com.affine.plugins.search-placeholder']()}
+            value={filter}
+            onChange={event => setFilter(event.target.value)}
+          />
+          <select
+            aria-label={t['com.affine.plugins.filter']()}
+            value={statusFilter}
+            onChange={event => setStatusFilter(event.target.value)}
+          >
+            <option value="all">{t['com.affine.plugins.filter.all']()}</option>
+            <option value="enabled">
+              {t['com.affine.plugins.filter.enabled']()}
+            </option>
+            <option value="disabled">
+              {t['com.affine.plugins.filter.disabled']()}
+            </option>
+            <option value="issues">
+              {t['com.affine.plugins.filter.issues']()}
+            </option>
+          </select>
+        </div>
+      )}
+      {runtime.errors.map((error, i) => (
+        <p role="alert" key={i}>
+          {error}
+        </p>
+      ))}
+      {deferred && (
+        <button onClick={() => location.reload()}>
+          {t['com.affine.plugins.reload']()}
+        </button>
+      )}
+      {!visible.length && !deferred && (
+        <p className="ext-empty">
+          {entries.length
+            ? t['com.affine.plugins.no-match']()
+            : t['com.affine.plugins.empty-server']()}
+        </p>
+      )}
+
+      {visible.filter(entry => entry.source.installed).map(row)}
+      {available.length > 0 && <h4>{t['com.affine.plugins.available']()}</h4>}
+      {available.map(row)}
+      <div className="ext-help">
+        <small>{t['com.affine.plugins.help']()}</small>
+        <small>{t['com.affine.plugins.trust']()}</small>
+      </div>
+    </section>
+  );
+}
