@@ -427,7 +427,19 @@ test('drag a favourite page into note on edgeless mode', async ({ page }) => {
   await expect(embedDocInNote).toBeVisible();
   await expect(cardDocInNote).toBeHidden();
 
+  // Wait for the nested editor to mount, then select the outer embed.
+  await expect(embedDocInNote.locator('editor-host')).toBeVisible();
+  const selected = embedDocInNote.locator(
+    '.affine-embed-synced-doc-container.selected'
+  );
+  await expect(async () => {
+    if (!(await selected.isVisible())) {
+      await embedDocInNote.locator('.affine-embed-synced-doc-title').click();
+    }
+    await expect(selected).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 8000 });
   await pressBackspace(page);
+  await expect(embedDocInNote).toHaveCount(0);
 
   await dragTo(page, item, edgelessNote);
   await expect(

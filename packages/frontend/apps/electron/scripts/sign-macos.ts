@@ -23,9 +23,14 @@ if (!APPLE_ID || !APPLE_PASSWORD || !APPLE_TEAM_ID) {
   );
 }
 
+if (!process.env.BETTERAFFINE_SIGN_IDENTITY) {
+  throw new Error(
+    'Set BETTERAFFINE_SIGN_IDENTITY to the fork signing identity'
+  );
+}
 await signAsync({
   app: appPath,
-  identity: 'Developer ID Application: TOEVERYTHING PTE. LTD.',
+  identity: process.env.BETTERAFFINE_SIGN_IDENTITY,
   optionsForFile: () => ({ hardenedRuntime: true }),
 });
 try {
