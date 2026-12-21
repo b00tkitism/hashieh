@@ -8,6 +8,7 @@
     "dev": "affine bundle --dev"
   },
   "dependencies": {
+    "@affine-ext/host": "workspace:*",
     "@affine/component": "workspace:*",
     "@affine/core": "workspace:*",
     "@affine/debug": "workspace:*",
