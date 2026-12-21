@@ -1,0 +1,17 @@
+{
+  "extends": "../../../tsconfig.web.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "noEmit": true,
+    "types": ["assets", "build-config", "affine__env", "node"]
+  },
+  "include": ["src", "types", "scripts", "test/contracts.ts"],
+  "references": [
+    { "path": "../core" },
+    { "path": "../i18n" },
+    { "path": "../../common/infra" },
+    { "path": "../../../blocksuite/affine/all" }
+  ]
+}
