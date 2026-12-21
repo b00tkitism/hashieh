@@ -25,6 +25,13 @@ export interface BlobSyncPeerBlobState {
   errorMessage?: string | null;
 }
 
+function nativeKeyFromHex(hex: string) {
+  const bytes = hex.replace(/../g, pair =>
+    String.fromCharCode(parseInt(pair, 16))
+  );
+  return btoa(bytes).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
 export class BlobSyncPeer {
   private readonly status = new BlobSyncPeerStatus();
 
@@ -273,19 +280,35 @@ export class BlobSyncPeer {
 
     const localList = await this.local.list();
 
+    // Older clients could store a SHA-256 digest in hex. The cloud accepts
+    // only its padded URL-safe encoding. Keep the original for history and
+    // repair, but stop retrying it once the same content has synced here.
+    let localSizes: Map<string, number> | undefined;
     const needUpload: string[] = [];
     for (const blob of localList) {
       const uploadedAt = await this.blobSync.getBlobUploadedAt(
         this.peerId,
         blob.key
       );
-      if (uploadedAt === null) {
-        needUpload.push(blob.key);
-      } else {
-        // if the blob has uploaded, we clear its states flags here.
-        // this ensures that the sync status seen by the user is clean.
+      if (uploadedAt !== null) {
         this.status.blobStateClear(blob.key);
+        continue;
       }
+      if (
+        isSourceScopedBlobStorage(this.remote) &&
+        /^[a-f0-9]{64}$/.test(blob.key)
+      ) {
+        const nativeKey = nativeKeyFromHex(blob.key);
+        localSizes ??= new Map(localList.map(item => [item.key, item.size]));
+        if (
+          localSizes.get(nativeKey) === blob.size &&
+          (await this.blobSync.getBlobUploadedAt(this.peerId, nativeKey))
+        ) {
+          this.status.blobStateClear(blob.key);
+          continue;
+        }
+      }
+      needUpload.push(blob.key);
     }
 
     if (needUpload.length === 0) {
