@@ -1,6 +1,7 @@
 package app.affine.pro.service
 
 import app.affine.pro.AFFiNEApp
+import app.affine.pro.BuildConfig
 import app.affine.pro.CapacitorConfig
 import app.affine.pro.utils.LocalNetwork
 import app.affine.pro.utils.dataStore
@@ -82,7 +83,9 @@ object CookieStore {
             cookies.find { it.name == AFFINE_USER_ID }?.let {
                 Timber.d("Update user id [${it.value}]")
                 AFFiNEApp.context().dataStore.set(host + AFFINE_USER_ID, it.toString())
-                Firebase.crashlytics.setUserId(it.value)
+                if (BuildConfig.FIREBASE_ENABLED) {
+                    Firebase.crashlytics.setUserId(it.value)
+                }
             }
             cookies.find { it.name == AFFINE_CSRF_TOKEN }?.let {
                 AFFiNEApp.context().dataStore.set(host + AFFINE_CSRF_TOKEN, it.toString())
@@ -100,7 +103,9 @@ object CookieStore {
         MainScope().launch(Dispatchers.IO) {
             AFFiNEApp.context().dataStore.del(host + AFFINE_USER_ID)
             AFFiNEApp.context().dataStore.del(host + AFFINE_CSRF_TOKEN)
-            Firebase.crashlytics.setUserId("")
+            if (BuildConfig.FIREBASE_ENABLED) {
+                Firebase.crashlytics.setUserId("")
+            }
         }
     }
 
