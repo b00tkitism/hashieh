@@ -6,7 +6,7 @@
 import Foundation
 
 enum ShareInboxConstants {
-  static let appGroupId = "group.app.affine.pro"
+  static let appGroupId = "group.ir.abnoos.betteraffine"
   static let workspaceModeFileName = "share-workspace-mode.json"
   static let inboxDirectoryName = "ShareInbox"
   static let attachmentsDirectoryName = "Attachments"
