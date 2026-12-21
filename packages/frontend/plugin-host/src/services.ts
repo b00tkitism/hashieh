@@ -1,0 +1,67 @@
+import { satisfies } from 'semver';
+
+import type { Host } from './host';
+import { copy, type Json } from './json';
+import type { Entry } from './plugin';
+
+type Status = 'missing' | 'incompatible' | 'inactive' | 'available';
+type Provider = { status: Status; version?: string };
+
+// Optional dependencies never initiate installation, activation or cascading
+// teardown. Callers hold a name, not a handle to an obsolete provider.
+export function services(host: Host, entry: Entry) {
+  const { lifetime, manifest } = entry;
+  function status(id: string): Provider {
+    lifetime.assertActive();
+    const range =
+      manifest.dependencies[id] ?? manifest.optionalDependencies?.[id];
+    if (typeof range !== 'string') {
+      throw new Error(`Undeclared dependency ${id}`);
+    }
+    const provider = host.entries.get(id);
+    if (!provider?.source.installed) {
+      return { status: 'missing' };
+    }
+    const { version } = provider.manifest;
+    if (!satisfies(version, range)) {
+      return { status: 'incompatible', version };
+    }
+    const available =
+      provider.status === 'active' && !provider.lifetime.disposed;
+    return { status: available ? 'available' : 'inactive', version };
+  }
+  return {
+    status,
+    onDidChange(id: string, callback: (provider: Provider) => void) {
+      let previous = status(id);
+      return lifetime.add(
+        host.updates.subscribe(() => {
+          const next = status(id);
+          if (
+            previous.status !== next.status ||
+            previous.version !== next.version
+          ) {
+            previous = next;
+            return callback({ ...next });
+          }
+        })
+      );
+    },
+    async call(id: string, method: string, ...args: Json[]) {
+      const owner = host.entries.get(id);
+      if (status(id).status !== 'available' || !owner) {
+        throw new Error(`Unavailable dependency: ${id}`);
+      }
+      const current = owner.lifetime;
+      const api = owner.exports as Record<string, unknown> | undefined;
+      const fn = api && Object.hasOwn(api, method) && api[method];
+      if (typeof fn !== 'function') {
+        throw new Error(`Missing service: ${id}.${method}`);
+      }
+      const result = await Reflect.apply(fn, api, copy(args));
+      lifetime.assertActive();
+      current.assertActive();
+      return copy(result);
+    },
+  };
+}

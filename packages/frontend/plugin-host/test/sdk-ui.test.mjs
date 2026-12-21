@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { uiFixture } from './ui-fixture.mjs';
+
+test('panel shortcuts, nested dismissals and pointer events stay inside the active panel', async t => {
+  const { window, document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  let disposed = 0;
+  const mount = () => ({ dispose: () => disposed++ });
+  const first = ui.openPanel('Preview', mount);
+  let field;
+  const second = ui.openPanel(
+    'Note',
+    (body, panel) => {
+      panel.setTitle('Edit');
+      field = ui.controls.textarea('Note', 'سلام');
+      field.autofocus = true;
+      body.append(
+        ui.controls.button('Save', { kind: 'primary', submit: true }),
+        field
+      );
+      return mount();
+    },
+    { sheet: true }
+  );
+  const modal = document.querySelector('dialog.affine-ext-sheet');
+  assert.equal(modal.getAttribute('aria-label'), 'Edit');
+  second.focus();
+  assert(
+    document.activeElement === field,
+    `Focused ${document.activeElement?.tagName} instead of the note`
+  );
+  assert.equal(field.dir, 'auto');
+  assert.equal(field.value, 'سلام');
+  let leaks = 0;
+  for (const kind of ['pointerdown', 'keydown']) {
+    document.addEventListener(kind, () => leaks++);
+  }
+  field.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+  const escape = () =>
+    field.dispatchEvent(
+      new window.KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+  const off = second.onKeyDown(e => e.preventDefault());
+  escape();
+  assert(modal.open);
+  off.dispose();
+  escape();
+  assert(!modal.open);
+  assert(!first.signal.aborted);
+  assert.equal(leaks, 0);
+  second.dispose();
+  assert(second.signal.aborted);
+  assert.equal(disposed, 1);
+  assert(ui.dismiss(document.querySelector('dialog h3')));
+  first.dispose();
+  assert(!ui.dismiss(document.body));
+  assert.equal(disposed, 2);
+  const ended = ui.openPanel('Immediate', (_, panel) => {
+    panel.close();
+    return mount();
+  });
+  assert(ended.signal.aborted);
+  assert.equal(disposed, 3);
+  assert(!document.querySelector('dialog'));
+});
+
+test('appearance follows the application, removes observers and suppresses disposed actions', async t => {
+  const { document, ui, lifetime, dispose } = await uiFixture();
+  t.after(dispose);
+  const root = document.documentElement;
+  root.dataset.theme = 'light';
+  const changes = [];
+  const sub = ui.onAppearanceChange(value => changes.push(value));
+  root.dataset.theme = 'dark';
+  root.lang = 'fa';
+  root.style.direction = 'rtl';
+  await new Promise(setImmediate);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].theme, 'dark');
+  assert.equal(changes[0].locale, 'fa');
+  assert.equal(changes[0].direction, 'rtl');
+  sub.dispose();
+  root.lang = 'en';
+  await new Promise(setImmediate);
+  assert.equal(changes.length, 1);
+  const input = ui.controls.field('Find', { type: 'search', value: 'test' });
+  assert.equal(input.getAttribute('aria-label'), 'Find');
+  assert.equal(input.type, 'search');
+  let clicks = 0;
+  const button = ui.controls.button('Save', { onClick: () => clicks++ });
+  button.click();
+  lifetime.dispose();
+  button.click();
+  assert.equal(clicks, 1);
+  assert.throws(ui.appearance, /disposed/);
+});
+
+test('file chooser cancellation cleans up; unsupported sharing and revoked clipboard reads are explicit', async t => {
+  const { document, navigator, files, clipboard, lifetime, dispose } =
+    await uiFixture();
+  t.after(dispose);
+  const pick = files.pick({ accept: ['.png', '.json'], multiple: true });
+  const input = document.querySelector('input[type=file]');
+  assert.equal(input.accept, '.png,.json');
+  assert(input.multiple);
+  input.oncancel();
+  assert.deepEqual(await pick, []);
+  const controller = new AbortController();
+  const aborted = files.pick({ signal: controller.signal });
+  controller.abort();
+  await assert.rejects(aborted, { name: 'AbortError' });
+  assert(!document.querySelector('input'));
+  const blob = new Blob(['x'], { type: 'text/plain' });
+  assert.throws(() => files.save('..', blob), /file name/);
+  assert.equal(await files.share('one.txt', blob), 'unsupported');
+  navigator.canShare = () => true;
+  navigator.share = async ({ files }) => {
+    assert.equal(files[0].name, 'a_b.txt');
+    assert.equal(await files[0].text(), 'x');
+  };
+  assert.equal(await files.share('a/b.txt', blob), 'shared');
+  navigator.share = async () => {
+    throw new DOMException('Cancel', 'AbortError');
+  };
+  assert.equal(await files.share('cancel.txt', blob), 'cancelled');
+  await assert.rejects(clipboard.writeText('hello'), /unavailable/);
+  const pending = Promise.withResolvers();
+  navigator.clipboard = { readText: () => pending.promise };
+  const read = clipboard.readText();
+  const last = files.pick();
+  lifetime.dispose();
+  pending.resolve('stale');
+  await assert.rejects(read, /disposed/);
+  await assert.rejects(last, { name: 'AbortError' });
+  assert(!document.querySelector('input'));
+});
