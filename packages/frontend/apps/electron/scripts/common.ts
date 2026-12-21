@@ -77,12 +77,11 @@ export const config = (): BuildOptions => {
   });
 
   return {
-    entryPoints: [
-      resolve(electronDir, './src/main/index.ts'),
-      resolve(electronDir, './src/preload/index.ts'),
-      resolve(electronDir, './src/helper/index.ts'),
-    ],
-    entryNames: '[dir]',
+    entryPoints: {
+      main: resolve(electronDir, './src/main/index.ts'),
+      preload: resolve(electronDir, './src/preload/index.ts'),
+      helper: resolve(electronDir, './src/helper/index.ts'),
+    },
     outdir: resolve(electronDir, './dist'),
     bundle: true,
     target: `node${NODE_MAJOR_VERSION}`,
