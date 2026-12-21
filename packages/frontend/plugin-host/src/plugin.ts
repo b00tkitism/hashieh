@@ -1,0 +1,118 @@
+import type { GeneralIdentifier } from '@toeverything/infra';
+import type { ValidateFunction } from 'ajv';
+
+import type { createContext } from './context';
+import type { ExtensionRegistry } from './extension-registry';
+import type { Disposable, Lifetime } from './lifetime';
+import type { Manifest, Platform } from './manifest';
+import type { TaskQueue, Timings } from './tasks';
+import type { WorkspaceInfo } from './workspace';
+
+export type Source = {
+  /** Consent is bound to the server and the exact catalog revision. */
+  approval: string;
+  /** Last observed decision for this account, including an explicit absence. */
+  savedApproval?: string | null;
+  installed: boolean;
+  /** Removed catalog entries are offered again only under Add plugin. */
+  removed?: boolean;
+  manifest: unknown;
+  base: string;
+  schema?: Record<string, unknown>;
+  css?: string;
+  enabled: boolean;
+  assets: Map<string, Blob>;
+  verifyFiles?: () => Promise<void>;
+  updateFrom?: string;
+  previousApproval?: string;
+  previousManifest?: Manifest;
+  checkSession?: () => Promise<void>;
+  alternate?: {
+    action: 'Update' | 'Roll back';
+    manifest: Manifest;
+    approval: string;
+    apply: (validate?: () => void) => Promise<void>;
+  };
+  checkApproval?: () => void;
+  prepare?: (signal: AbortSignal) => Promise<void>;
+  load: (signal: AbortSignal) => Promise<Plugin>;
+};
+
+export type Handler = (...args: unknown[]) => unknown;
+export type Mount = (
+  el: HTMLElement,
+  props: Record<string, unknown>
+) => Disposable;
+
+export type Plugin = {
+  configure?: (
+    host: ReturnType<ExtensionRegistry['internals' | 'stable']>
+  ) => unknown;
+  activate?: (ctx: ReturnType<typeof createContext>) => unknown;
+};
+
+export type Entry = {
+  installation: string | null;
+  timings: Timings;
+  tasks: TaskQueue;
+  manifest: Manifest;
+  source: Source;
+  lifetime: Lifetime;
+  plugin?: Plugin;
+  validate?: ValidateFunction;
+  status:
+    | 'discovered'
+    | 'loaded'
+    | 'configured'
+    | 'active'
+    | 'failed'
+    | 'disabled'
+    | 'pending reload';
+  pending?: Promise<unknown>;
+  exports?: unknown;
+  reason?: string;
+  failures: number;
+  generation: number;
+};
+
+export type Hook<T> = { owner: Entry; fn: T };
+
+export type Options = {
+  platform: Platform;
+  version: string;
+  modules: Record<string, unknown>;
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  nativeSave?: (blob: Blob, name: string, signal: AbortSignal) => Promise<void>;
+  timeout?: number;
+  palette?: (
+    meta: Manifest['contributes']['commands'][number],
+    run: () => Promise<void>
+  ) => () => void;
+  execute?: (id: string) => unknown;
+  service?: (id: GeneralIdentifier<unknown>) => unknown;
+  search?: (
+    ws: WorkspaceInfo,
+    text: string,
+    options?: unknown
+  ) => Promise<{ docId: string }[]>;
+  setEnabled?: (id: string, enabled: boolean, source: Source) => Promise<void>;
+};
+
+export type SlotRegistration = Hook<Mount>;
+
+export function isEnabled(status: Entry['status']) {
+  return status === 'configured' || status === 'active';
+}
+
+export function matchesActivation(manifest: Manifest, event: string) {
+  const { activation, contributes } = manifest;
+  if (activation.includes(event)) {
+    return true;
+  }
+  // The host mounts a surface; a manifest can activate on one slot ID there.
+  return contributes.slots.some(
+    slot =>
+      event === `onSlot:${slot.slot}` &&
+      activation.includes(`onSlot:${slot.id}`)
+  );
+}
