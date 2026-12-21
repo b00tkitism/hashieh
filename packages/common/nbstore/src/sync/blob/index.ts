@@ -27,6 +27,8 @@ export interface BlobSyncState {
 }
 
 export interface BlobSyncBlobState {
+  confirmed?: boolean;
+  retryAt?: number;
   needUpload: boolean;
   needDownload: boolean;
   uploading: boolean;
@@ -162,6 +164,10 @@ export class BlobSyncImpl implements BlobSync {
       map(
         peers =>
           ({
+            confirmed:
+              peers.some(p => p.confirmed) &&
+              peers.every(p => p.confirmed !== false),
+            retryAt: peers.find(p => p.retryAt)?.retryAt,
             uploading: peers.some(p => p.uploading),
             downloading: peers.some(p => p.downloading),
             errorMessage: peers.find(p => p.errorMessage)?.errorMessage,
