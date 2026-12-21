@@ -12,7 +12,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@affine-ext/host@workspace:packages/frontend/plugin-host":
+"@affine-ext/host@workspace:*, @affine-ext/host@workspace:packages/frontend/plugin-host":
   version: 0.0.0-use.local
   resolution: "@affine-ext/host@workspace:packages/frontend/plugin-host"
   dependencies:
@@ -252,6 +252,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/android@workspace:packages/frontend/apps/android"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/core": "workspace:*"
     "@affine/env": "workspace:*"
@@ -399,6 +400,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/core@workspace:packages/frontend/core"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/debug": "workspace:*"
     "@affine/electron-api": "workspace:*"
@@ -546,6 +548,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/electron-renderer@workspace:packages/frontend/apps/electron-renderer"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/core": "workspace:*"
     "@affine/debug": "workspace:*"
@@ -574,6 +577,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/electron@workspace:packages/frontend/apps/electron"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine-tools/cli": "workspace:*"
     "@affine-tools/utils": "workspace:*"
     "@affine/auth": "workspace:*"
@@ -688,6 +692,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/ios@workspace:packages/frontend/apps/ios"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine-tools/cli": "workspace:*"
     "@affine-tools/utils": "workspace:*"
     "@affine/component": "workspace:*"
@@ -736,6 +741,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/mobile@workspace:packages/frontend/apps/mobile"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/core": "workspace:*"
     "@affine/env": "workspace:*"
@@ -839,6 +845,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/nbstore@workspace:packages/common/nbstore"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/error": "workspace:*"
     "@affine/graphql": "workspace:*"
     "@affine/reader": "workspace:*"
@@ -1096,6 +1103,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/web@workspace:packages/frontend/apps/web"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/core": "workspace:*"
     "@affine/env": "workspace:*"
