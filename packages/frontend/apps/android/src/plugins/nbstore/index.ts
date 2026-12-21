@@ -361,7 +361,8 @@ export const NbStoreNativeDBApis: NativeDBApis = {
       peer,
       blobId,
     });
-    return result.uploadedAt ? new Date(result.uploadedAt) : null;
+    // Capacitor resolves without a payload when the native row is absent.
+    return result ? new Date(result.uploadedAt) : null;
   },
   setBlobUploadedAt: async function (
     id: string,
