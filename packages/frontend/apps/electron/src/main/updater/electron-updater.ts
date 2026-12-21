@@ -3,7 +3,6 @@ import { autoUpdater as defaultAutoUpdater } from 'electron-updater';
 
 import { buildType } from '../config';
 import { logger } from '../logger';
-import { AFFiNEUpdateProvider } from './affine-update-provider';
 import { updaterSubjects } from './event';
 import { WindowsUpdater } from './windows-updater';
 
@@ -11,7 +10,9 @@ const mode = process.env.NODE_ENV;
 const isDev = mode === 'development';
 
 // skip auto update in dev mode & internal
-const disabled = buildType === 'internal' || isDev;
+const feed = process.env.BETTERAFFINE_UPDATE_URL;
+const disabled =
+  !feed?.startsWith('https://') || buildType === 'internal' || isDev;
 
 export const autoUpdater =
   process.platform === 'win32' ? new WindowsUpdater() : defaultAutoUpdater;
@@ -93,11 +94,14 @@ export const registerUpdater = async () => {
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.autoRunAppAfterInstall = true;
 
-  const feedUrl = AFFiNEUpdateProvider.configFeed({
-    channel: buildType,
+  if (!feed) {
+    return;
+  }
+  autoUpdater.setFeedURL({
+    provider: 'generic',
+    url: feed,
+    channel: `betteraffine-${buildType}`,
   });
-
-  autoUpdater.setFeedURL(feedUrl);
 
   // register events for checkForUpdates
   autoUpdater.on('checking-for-update', () => {
