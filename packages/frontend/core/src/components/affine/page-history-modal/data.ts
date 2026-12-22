@@ -252,6 +252,9 @@ export const historyListGroupByDay = (histories: DocHistory[]) => {
   return [...map.entries()];
 };
 
+// Extension records live in named root maps beside the blocks.
+const isRecordRoot = (key: string) => key.startsWith('ext:');
+
 export function revertUpdate(
   doc: YDoc,
   snapshotUpdate: Uint8Array,
@@ -267,9 +270,17 @@ export function revertUpdate(
     doc,
     snapshotStateVector
   );
+  // Yjs only undoes the roots it is given. Records first written after the
+  // snapshot have a root of their own, which the snapshot does not list.
+  const roots = new Set(snapshotDoc.share.keys());
+  for (const key of doc.share.keys()) {
+    if (isRecordRoot(key)) {
+      roots.add(key);
+    }
+  }
   const undoManager = new UndoManager(
     // oxlint-disable array-callback-return
-    [...snapshotDoc.share.keys()].map(key => {
+    [...roots].map(key => {
       const type = getMetadata(key);
       if (type === 'Text') {
         return snapshotDoc.getText(key);
@@ -314,8 +325,8 @@ export const useRestorePage = (docCollection: Workspace, pageId: string) => {
         applyUpdate(prepared, before);
         const beforeState = encodeStateVector(prepared);
         revertUpdate(prepared, update, key => {
-          if (key !== 'blocks') {
-            throw new Error('Only expect this value is "blocks"');
+          if (key !== 'blocks' && !isRecordRoot(key)) {
+            throw new Error(`Unknown document root: ${key}`);
           }
           return 'Map';
         });

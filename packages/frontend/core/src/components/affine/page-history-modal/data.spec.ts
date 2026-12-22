@@ -4,10 +4,15 @@ import type { BlobSource } from '@blocksuite/affine/sync';
 import { act, renderHook } from '@testing-library/react';
 import type * as Infra from '@toeverything/infra';
 import { afterEach, expect, test, vi } from 'vitest';
-import { applyUpdate, Doc as YDoc, encodeStateAsUpdate } from 'yjs';
+import {
+  applyUpdate,
+  Doc as YDoc,
+  encodeStateAsUpdate,
+  Map as YMap,
+} from 'yjs';
 
 import * as WorkspaceModule from '../../../modules/workspace/impls/workspace';
-import { useRestorePage, useSnapshotPage } from './data';
+import { revertUpdate, useRestorePage, useSnapshotPage } from './data';
 
 const historyMocks = vi.hoisted(() => ({
   services: new Map<string, unknown>(),
@@ -210,3 +215,115 @@ test.each([false, true])(
     }
   }
 );
+
+test('restoring a version returns plugin records to that version', async () => {
+  const named = 'ext:org.example.cards:block';
+  const nested = 'ext:org.example.cards';
+  const historical = new YDoc();
+  historical.getMap('blocks').set('block', 'old');
+  historical.getMap(named).set('question', 'old');
+  historical.getMap(named).set('removed later', true);
+  historical.getMap(nested).set('block', new YMap([['answer', 'old']]));
+  const snapshot = encodeStateAsUpdate(historical);
+
+  const live = new YDoc();
+  applyUpdate(live, snapshot);
+  live.getMap('blocks').set('block', 'new');
+  live.getMap('blocks').set('later', 'new');
+  live.getMap(named).set('question', 'new');
+  live.getMap(named).delete('removed later');
+  live.getMap<YMap<string>>(nested).get('block')?.set('answer', 'new');
+  live.getMap('ext:org.example.cards:later').set('question', 'new');
+  live.getMap('ext:org.example.other').set('later', new YMap([['a', 1]]));
+
+  // Another device sees the same result after the restore has synced.
+  const peer = new YDoc();
+  applyUpdate(peer, encodeStateAsUpdate(live));
+  live.on('update', update => applyUpdate(peer, update));
+
+  historyMocks.page = { spaceDoc: live, meta: { title: '' } };
+  historyMocks.recover.mockResolvedValue(undefined);
+  historyMocks.services.set('WorkspaceService', {
+    workspace: { engine: { doc: { waitForSynced: async () => {} } } },
+  });
+  const collection = new WorkspaceModule.WorkspaceImpl({
+    id: 'workspace-records',
+    rootDoc: new YDoc(),
+  });
+  const view = renderHook(() => useRestorePage(collection, live.guid));
+  try {
+    await act(() =>
+      view.result.current.onRestore('2026-11-10T00:00:00Z', snapshot)
+    );
+    for (const doc of [live, peer]) {
+      expect(doc.getMap('blocks').toJSON()).toEqual({ block: 'old' });
+      expect(doc.getMap(named).toJSON()).toEqual({
+        question: 'old',
+        'removed later': true,
+      });
+      expect(doc.getMap(nested).toJSON()).toEqual({ block: { answer: 'old' } });
+      // Both roots were created after the chosen version.
+      expect(doc.getMap('ext:org.example.cards:later').size).toBe(0);
+      expect(doc.getMap('ext:org.example.other').size).toBe(0);
+    }
+  } finally {
+    view.unmount();
+    collection.dispose();
+    for (const doc of [historical, live, peer]) doc.destroy();
+  }
+});
+
+test('restoring a version still rejects an unknown root without changing the page', async () => {
+  const historical = new YDoc();
+  historical.getMap('blocks').set('block', 'old');
+  historical.getMap('unknown').set('value', 1);
+  const snapshot = encodeStateAsUpdate(historical);
+  const live = new YDoc();
+  applyUpdate(live, snapshot);
+  live.getMap('blocks').set('block', 'new');
+  historyMocks.page = { spaceDoc: live, meta: { title: '' } };
+  historyMocks.services.set('WorkspaceService', {
+    workspace: { engine: { doc: { waitForSynced: async () => {} } } },
+  });
+  const collection = new WorkspaceModule.WorkspaceImpl({
+    id: 'workspace-unknown',
+    rootDoc: new YDoc(),
+  });
+  const view = renderHook(() => useRestorePage(collection, live.guid));
+  try {
+    await act(() =>
+      expect(
+        view.result.current.onRestore('2026-11-10T00:00:00Z', snapshot)
+      ).rejects.toThrow('Unknown document root: unknown')
+    );
+    expect(historyMocks.recover).not.toHaveBeenCalled();
+    expect(live.getMap('blocks').get('block')).toBe('new');
+  } finally {
+    view.unmount();
+    collection.dispose();
+    historical.destroy();
+    live.destroy();
+  }
+});
+
+test('a root that only the current page holds is left alone unless it holds plugin records', () => {
+  const historical = new YDoc();
+  historical.getMap('blocks').set('block', 'old');
+  const live = new YDoc();
+  const snapshot = encodeStateAsUpdate(historical);
+  applyUpdate(live, snapshot);
+  live.getMap('blocks').set('block', 'new');
+  live.getMap('later').set('value', 1);
+  live.getMap('ext:org.example.cards:block').set('question', 'new');
+  const asked: string[] = [];
+  revertUpdate(live, snapshot, key => {
+    asked.push(key);
+    return 'Map';
+  });
+  expect(live.getMap('blocks').get('block')).toBe('old');
+  expect(live.getMap('later').get('value')).toBe(1);
+  expect(live.getMap('ext:org.example.cards:block').size).toBe(0);
+  expect(asked).toEqual(['blocks', 'ext:org.example.cards:block']);
+  historical.destroy();
+  live.destroy();
+});
