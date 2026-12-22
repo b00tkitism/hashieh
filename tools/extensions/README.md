@@ -1,6 +1,6 @@
 # BetterAFFiNE builds
 
-The fork carries three commits: host and workspace registration, integration seams, distribution. V12 targets AFFiNE `168c75c38729bb73abfbfbdeee5a1148ff34b978` (0.27.5). SDK 1.0.0, the test kit and all seven stable plugins build independently in the `extensions` checkout.
+The fork starts with three commits: host and workspace registration, integration seams, distribution. Later published fixes are added after them, and history is never rewritten. V12 targets AFFiNE `168c75c38729bb73abfbfbdeee5a1148ff34b978` (0.27.5). SDK 1.0.0, the test kit and all seven stable plugins build independently in the `extensions` checkout.
 
 V12 ships with the renderer host and zero plugins. Set `AFFINE_ENABLE_PLUGINS=false` for a build without plugin execution. Previous catalog and Node build flags have no effect. Desktop packages omit the utility process, plugin protocol and local installer.
 
@@ -15,15 +15,15 @@ Remove a catalog plugin from its details and reinstall it under **Add plugin**.
 
 ## Rehearse an upgrade
 
-From the root of a clean, full checkout on the three-commit release branch, use Python 3.10+:
+From the root of a clean, full checkout on the release branch, use Python 3.10+:
 
 ```sh
 python3 -B packages/frontend/plugin-host/upgrade.py
 ```
 
-This resolves upstream `canary` to a commit and replays all three changes in a temporary local clone. It lists paths changed on both sides, verifies the stage boundaries, checks the diff and prints a JSON report. Review the overlap, including automatically merged files. Only disjoint numeric version and branding lines in the Xcode project get special conflict handling. Any other unresolved conflict stops the command and reports the affected stage and paths. The original checkout stays on its current commit.
+This resolves upstream `canary` to a commit and replays every fork commit, in order, in a temporary local clone. It finds the current upstream base from the commit that added the host, so later fixes do not move it. It lists paths changed on both sides, verifies the boundaries of the first three commits, checks the diff and prints a JSON report. Review the overlap, including automatically merged files. Only disjoint numeric version and branding lines in the Xcode project get special conflict handling. Any other unresolved conflict stops the command and reports the affected stage and paths. The original checkout stays on its current commit.
 
-Use `refs/tags/<name>` to test a specific release or pass the reported commit ID to repeat the run. Append `--branch ext-upgrade-review` to retain the result on a fresh local branch. Run the checks below in a worktree of that branch. Pushing the reviewed branch to the personal fork runs the **Extension host** workflow. Each scheduled or manually targeted run builds the same pinned upstream tree across all jobs. GitHub only schedules workflows on the default branch and requires a workflow on that branch to enable manual dispatch. The upgrade tool never pushes or deploys.
+Use `refs/tags/<name>` to test a specific release, pass the reported commit ID to repeat the run, or use `--current-base` to check the release on the upstream commit it already uses. Append `--branch ext-upgrade-review` to retain the result on a fresh local branch. Run the checks below in a worktree of that branch. Pushing the reviewed branch to the personal fork runs the **Extension host** workflow. Each scheduled or manually targeted run builds the same pinned upstream tree across all jobs. GitHub only schedules workflows on the default branch and requires a workflow on that branch to enable manual dispatch. The upgrade tool never pushes or deploys.
 
 ## Local checks
 
@@ -130,6 +130,6 @@ python3 -B packages/frontend/plugin-host/upgrade.py canary --branch ext-upgrade-
 git worktree add ../affine-review ext-upgrade-review
 ```
 
-In the new worktree run the local checks above. Point the SDK check at it with `npm run upgrade -- ../affine-review`. Only after reviewing differences, use `--write` to regenerate the declarations or `--bump` to update internals engine ranges too. Stable plugins keep their SDK version across AFFiNE upgrades. Keep any host, seam or distribution fixes in the matching commit and verify that the candidate has exactly three commits above the reported target. A failed replay leaves the source checkout intact; resolve conflicts on a disposable branch before rerunning the suite.
+In the new worktree run the local checks above. Point the SDK check at it with `npm run upgrade -- ../affine-review`. Only after reviewing differences, use `--write` to regenerate the declarations or `--bump` to update internals engine ranges too. Stable plugins keep their SDK version across AFFiNE upgrades. Add further fixes as new commits after the published ones. The report lists each source commit, so check that the candidate has one commit for each above the reported target. A failed replay leaves the source checkout intact; resolve conflicts on a disposable branch before rerunning the suite.
 
 If the distribution commit conflicts in `App.xcodeproj/project.pbxproj`, preserve the incoming source list and marketing versions, then apply only the fork's team, app and share-extension identifiers. Check that the `App` and `ShareExtension` entitlements still reference the same group. Verify the resulting tree and run the host suite at each step.

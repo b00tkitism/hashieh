@@ -24,7 +24,10 @@ class UpgradeTest(unittest.TestCase):
         self.base = self.commit({PROJECT: VERSION + BRAND, "editor": "original\n"})
         self.commit({HOST + "package.json": "{}\n", "yarn.lock": "registered\n"})
         self.commit({HOST + "test/seams.test.mjs": "test\n", "editor": "hook\n"})
-        self.release = self.commit({HOST + "test/shift.test.mjs": "test\n", PROJECT: VERSION + FORK})
+        self.commit({HOST + "test/shift.test.mjs": "test\n", PROJECT: VERSION + FORK})
+        # Published history only grows, and one later fix can span every layer.
+        self.release = self.commit({HOST + "src/fix.ts": "fix\n", "chat": "fix\n",
+                                    ".github/workflow": "fix\n"})
 
     def commit(self, files):
         for path, body in files.items():
@@ -60,7 +63,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertTrue(report["stages"][2]["reconciled_versions"])
         self.assertEqual(git(self.repo, "show", branch + ":" + PROJECT),
                          (next_version + FORK).rstrip())
-        self.assertEqual(git(self.repo, "rev-parse", branch + "~3"), target)
+        self.assertEqual(git(self.repo, "rev-parse", branch + "~4"), target)
         with self.assertRaisesRegex(RuntimeError, "already exists"):
             rehearse(self.repo, target, branch)
 
@@ -70,12 +73,62 @@ class UpgradeTest(unittest.TestCase):
             ("seams", {"editor": "upstream\n"}),
             ("distribution", {PROJECT: VERSION + BRAND.replace("app.", "next.")}),
             ("distribution", {PROJECT: VERSION.replace("1.0", "variable") + BRAND}),
+            ("follow-up", {"chat": "upstream\n"}),
         ]:
             target = self.upstream(edits)
             with self.assertRaisesRegex(RuntimeError, "Stopped at " + stage):
                 rehearse(self.repo, target, "ext-upgrade-stopped")
             self.assertIsNone(git(self.repo, "show-ref", "--verify", "--quiet",
                                   "refs/heads/ext-upgrade-stopped", check=False))
+
+    def test_base_does_not_move_when_the_series_grows(self):
+        for _ in range(3):
+            report = rehearse(self.repo, None)
+            self.assertEqual((report["base"], report["target"]), (self.base, self.base))
+            self.assertEqual(report["tree"], git(self.repo, "rev-parse", "HEAD^{tree}"))
+            names = [stage["stage"] for stage in report["stages"]]
+            self.assertEqual(names[:3], ["host", "seams", "distribution"])
+            self.assertEqual(set(names[3:]), {"follow-up"})
+            self.assertEqual([stage["source"] for stage in report["stages"]],
+                             git(self.repo, "rev-list", "--reverse", self.base + "..HEAD").split())
+            self.release = self.commit({"later": str(len(names)), HOST + "src/later.ts": str(len(names))})
+
+    def test_every_follow_up_reaches_the_candidate(self):
+        target = self.upstream({"unrelated": "upstream\n"})
+        branch = "ext-upgrade-complete"
+        report = rehearse(self.repo, target, branch)
+        self.assertEqual(report["base"], self.base)
+        for path in (HOST + "package.json", HOST + "src/fix.ts", "chat", ".github/workflow", "unrelated"):
+            self.assertIsNotNone(git(self.repo, "show", branch + ":" + path, check=False), path)
+
+    def test_a_fix_that_upstream_already_has_stops_for_review(self):
+        target = self.upstream({"chat": "fix\n"})
+        with self.assertRaisesRegex(RuntimeError, "changed path set in follow-up"):
+            rehearse(self.repo, target)
+
+    def test_history_without_one_clear_base_is_refused(self):
+        def attempt(message, target=None):
+            with self.assertRaisesRegex(RuntimeError, message):
+                rehearse(self.repo, target, allow_divergent=True)
+
+        git(self.repo, "switch", "-c", "changed")
+        try:
+            git(self.repo, "switch", "-c", "side", "HEAD^")
+            self.commit({"side": "side\n"})
+            git(self.repo, "switch", "changed")
+            git(self.repo, "merge", "--no-ff", "-m", "Merge", "side")
+            attempt("linear")
+            git(self.repo, "reset", "--hard", self.release)
+            git(self.repo, "rm", "-q", HOST + "package.json")
+            git(self.repo, "commit", "-m", "Remove")
+            self.commit({HOST + "package.json": "{}\n"})
+            attempt("exactly one commit")
+            git(self.repo, "reset", "--hard", self.base)
+            attempt("exactly one commit", self.base)
+            self.commit({HOST + "package.json": "{}\n"})
+            attempt("host, seams, distribution")
+        finally:
+            git(self.repo, "switch", "source")
 
     def test_dirty_source_and_invalid_branch(self):
         for branch in ("source", "ext-upgrade-..", "ext-upgrade-foo/bar"):
@@ -159,11 +212,13 @@ class UpgradeTest(unittest.TestCase):
         git(self.repo, "switch", "source")
         with self.assertRaisesRegex(RuntimeError, "descendant"):
             rehearse(self.repo, target)
-        git(self.repo, "switch", "-c", "extra")
+        git(self.repo, "switch", "-c", "swapped", self.base)
         try:
-            self.commit({"another": "fourth commit\n"})
+            self.commit({HOST + "package.json": "{}\n", "editor": "hook\n"})
+            self.commit({HOST + "test/seams.test.mjs": "test\n"})
+            self.commit({HOST + "test/shift.test.mjs": "test\n"})
             with self.assertRaisesRegex(RuntimeError, "host boundary"):
-                rehearse(self.repo, self.base, allow_divergent=True)
+                rehearse(self.repo, self.base)
         finally:
             git(self.repo, "switch", "source")
 

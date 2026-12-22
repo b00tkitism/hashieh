@@ -1,4 +1,4 @@
-"""Rehearse the three fork commits in isolation. Never switch, push or deploy."""
+"""Rehearse the fork's commits in isolation. Never switch, push or deploy."""
 
 import argparse
 import json
@@ -100,23 +100,46 @@ def reconcile_versions(repo):
     return True
 
 
-def replay(repo, release, target):
-    base = git(repo, "rev-parse", release + "~3")
-    series = git(repo, "rev-list", "--reverse", "--parents", base + ".." + release)
+def fork_series(repo, release):
+    """Return the upstream base and every (commit, parent) above it, oldest first.
+
+    Published history only grows, so the base cannot be a fixed distance from
+    the release. It is the parent of the one commit that added the host.
+    """
+    added = git(repo, "log", "--full-history", "--diff-filter=A", "--format=%H", release,
+                "--", HOST + "package.json").split()
+    if len(added) != 1:
+        raise RuntimeError(f"Expected exactly one commit to add the host, found {len(added)}")
+    base = git(repo, "rev-parse", "--verify", added[0] + "^")
+    series = git(repo, "rev-list", "--reverse", "--topo-order", "--parents", base + ".." + release)
     commits = [line.split() for line in series.splitlines()]
-    if len(commits) != 3 or any(len(row) != 2 for row in commits):
-        raise RuntimeError("Expected three linear commits: host, seams, distribution")
+    parent = base
+    for row in commits:
+        if row[1:] != [parent]:
+            raise RuntimeError("Expected linear history above the upstream base")
+        parent = row[0]
+    if len(commits) < len(STAGES):
+        raise RuntimeError("Expected commits in this order: host, seams, distribution")
+    return base, commits
+
+
+def replay(repo, release, target):
+    base, commits = fork_series(repo, release)
     upstream = paths(repo, base, target)
     print("Release", release, "base", base, "target", target, flush=True)
     git(repo, "switch", "--detach", target)
     stages = []
-    for (stage, test), (commit, parent) in zip(STAGES.items(), commits, strict=True):
+    # Commits after the first three are published fixes. They may span layers.
+    names = [*STAGES, *["follow-up"] * (len(commits) - len(STAGES))]
+    for stage, (commit, parent) in zip(names, commits, strict=True):
         files = paths(repo, parent, commit)
         host_files = {name for name in files if name.startswith(HOST)}
         if stage == "host":
             valid = HOST + "package.json" in files and files - host_files <= WORKSPACE
+        elif stage in STAGES:
+            valid = host_files == {HOST + "test/" + STAGES[stage] + ".test.mjs"}
         else:
-            valid = host_files == {HOST + "test/" + test + ".test.mjs"}
+            valid = bool(files)
         if not valid:
             raise RuntimeError(f"Unexpected {stage} boundary in {commit}")
         overlap = sorted(files & upstream)
@@ -134,7 +157,9 @@ def replay(repo, release, target):
         stages.append(dict(stage=stage, source=commit, review=overlap,
                            reconciled_versions=reconciled, tree=git(repo, "rev-parse", "HEAD^{tree}")))
     git(repo, "diff", "--check", target, "HEAD")
-    if git(repo, "rev-parse", "HEAD~3") != target or git(repo, "status", "--porcelain"):
+    replayed = git(repo, "rev-list", "--count", target + "..HEAD")
+    if (git(repo, "rev-parse", f"HEAD~{len(commits)}") != target or
+            int(replayed) != len(commits) or git(repo, "status", "--porcelain")):
         raise RuntimeError("Unexpected base or uncommitted changes")
     tree = stages[-1]["tree"]
     if target == base and tree != git(repo, "rev-parse", release + "^{tree}"):
@@ -143,6 +168,7 @@ def replay(repo, release, target):
 
 
 def rehearse(source, target, branch=None, allow_divergent=False):
+    """Replay onto target, or onto the release's own upstream base if it is None."""
     release = git(source, "rev-parse", "HEAD")
     if git(source, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError("Commit or stash tracked changes before rehearsing")
@@ -156,8 +182,9 @@ def rehearse(source, target, branch=None, allow_divergent=False):
     with TemporaryDirectory(prefix="affine-upgrade-") as directory:
         repo = Path(directory)
         git(source, "clone", "--shared", "--no-checkout", str(source), str(repo))
-        pinned = resolve(repo, target)
-        if not allow_divergent and git(repo, "merge-base", "--is-ancestor", release + "~3",
+        base, _ = fork_series(repo, release)
+        pinned = base if target is None else resolve(repo, target)
+        if not allow_divergent and git(repo, "merge-base", "--is-ancestor", base,
                                       pinned, check=False) is None:
             raise RuntimeError("Target is not a descendant of the current upstream base")
         result = replay(repo, release, pinned)
@@ -174,13 +201,17 @@ def rehearse(source, target, branch=None, allow_divergent=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", nargs="?", default="canary",
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("target", nargs="?", default="canary",
                         help="Upstream branch, refs/tags/<name>, or full commit ID")
+    choice.add_argument("--current-base", action="store_true",
+                        help="Replay on the upstream commit this release already uses")
     parser.add_argument("--branch", help="Save a new local ext-upgrade-* branch for full CI")
     parser.add_argument("--allow-divergent", action="store_true",
                         help="Permit a historical or unrelated upstream rehearsal")
     args = parser.parse_args()
     try:
-        print(json.dumps(rehearse(ROOT, args.target, args.branch, args.allow_divergent)))
+        print(json.dumps(rehearse(ROOT, None if args.current_base else args.target,
+                                  args.branch, args.allow_divergent)))
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"Upgrade stopped: {error}\n")
