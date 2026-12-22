@@ -38,6 +38,8 @@ try {
     deleted: true,
     restored: 7,
     original: 42,
+    moved: 20,
+    unmoved: 20,
     updates: 1,
   });
 } finally {

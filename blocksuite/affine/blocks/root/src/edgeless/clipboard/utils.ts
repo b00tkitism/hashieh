@@ -11,7 +11,11 @@ import {
   type GfxModel,
   type SerializedElement,
 } from '@blocksuite/std/gfx';
-import { type BlockSnapshot, BlockSnapshotSchema } from '@blocksuite/store';
+import {
+  type BlockSnapshot,
+  BlockSnapshotSchema,
+  transferHooks,
+} from '@blocksuite/store';
 import DOMPurify from 'dompurify';
 
 import { serializeElement } from '../utils/clone-utils';
@@ -47,7 +51,7 @@ export async function prepareClipboardData(
   selectedAll: GfxModel[],
   std: BlockStdScope
 ) {
-  const job = std.store.getTransformer();
+  const job = std.store.getTransformer([...transferHooks.snapshots]);
   const selected = await Promise.all(
     selectedAll.map(async selected => {
       const data = serializeElement(selected, selectedAll, job);
@@ -65,6 +69,15 @@ export async function prepareClipboardData(
     snapshot: selected.filter(d => !!d),
     blobs,
   };
+}
+
+export function readBlobAsDataURL(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
 }
 
 export function isPureFileInClipboard(clipboardData: DataTransfer) {

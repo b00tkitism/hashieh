@@ -1,4 +1,9 @@
-import type { BlockModel, Store, Text } from '@blocksuite/store';
+import {
+  type BlockModel,
+  deleteReplacedBlocks,
+  type Store,
+  type Text,
+} from '@blocksuite/store';
 
 export function transformModel(
   model: BlockModel,
@@ -27,7 +32,7 @@ export function transformModel(
   if (!doc.getModelById(id)) {
     return null;
   }
-  doc.deleteBlock(model, {
+  deleteReplacedBlocks(model, id, {
     deleteChildren: false,
   });
   return id;

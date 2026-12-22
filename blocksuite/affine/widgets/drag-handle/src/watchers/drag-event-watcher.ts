@@ -69,6 +69,7 @@ import {
   Slice,
   type SliceSnapshot,
   toDraftModel,
+  transferHooks,
 } from '@blocksuite/store';
 import groupBy from 'lodash-es/groupBy';
 import last from 'lodash-es/last';
@@ -1435,6 +1436,7 @@ export class DragEventWatcher {
       reorderList(std),
       surfaceRefToEmbed(std),
       cardStyleUpdater(std),
+      ...transferHooks.snapshots,
     ];
 
     if (selectedIds) {

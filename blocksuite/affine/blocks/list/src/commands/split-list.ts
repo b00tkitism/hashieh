@@ -5,6 +5,7 @@ import {
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import type { Command, EditorHost } from '@blocksuite/std';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 
 import { canDedentListCommand, dedentListCommand } from './dedent-list.js';
 import { correctNumberedListsOrderToPrev } from './utils.js';
@@ -53,7 +54,7 @@ export const splitListCommand: Command<{
       const id = doc.addBlock('affine:paragraph', {}, parent, modelIndex);
       const paragraph = doc.getBlock(id);
       if (!paragraph) return;
-      doc.deleteBlock(model, {
+      deleteReplacedBlocks(model, id, {
         bringChildrenTo: paragraph.model,
       });
 

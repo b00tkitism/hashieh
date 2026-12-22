@@ -22,7 +22,12 @@ import { commandPalette } from './palette';
 import { type Options } from './plugin';
 import { listen } from './search';
 import { documentSearch } from './search-adapter';
-import { removeBlockData, snapshotMiddleware } from './snapshot';
+import {
+  removeBlockData,
+  replaceBlockData,
+  restoreBlockData,
+  snapshotMiddleware,
+} from './snapshot';
 import {
   accountStorage,
   currentAccount,
@@ -65,9 +70,11 @@ export const useEditorRevision = () =>
   );
 
 export async function bootPluginHost(platform: Platform) {
-  // Preserve block metadata during imports and duplication even in default
-  // builds and safe mode. The middleware only copies data.
+  // Preserve block metadata during imports, copies and type changes, even in
+  // default builds and safe mode. These hooks only copy data.
   transferHooks.snapshots.add(snapshot);
+  transferHooks.beforeReplace.add(replaceBlockData);
+  transferHooks.afterRebuild.add(restoreBlockData);
   transferHooks.archiveNotices.set('plugins', archiveNotice);
   if (!BUILD_CONFIG.enablePlugins) {
     return;

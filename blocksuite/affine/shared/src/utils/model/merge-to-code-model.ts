@@ -1,5 +1,5 @@
 import type { BlockModel } from '@blocksuite/store';
-import { Text } from '@blocksuite/store';
+import { deleteReplacedBlocks, Text } from '@blocksuite/store';
 
 export function mergeToCodeModel(models: BlockModel[]) {
   if (models.length === 0) {
@@ -38,6 +38,6 @@ export function mergeToCodeModel(models: BlockModel[]) {
     .forEach(child => {
       doc.moveBlocks([child], parent, doc.getModelById(id), false);
     });
-  models.forEach(model => doc.deleteBlock(model));
+  deleteReplacedBlocks(models, id);
   return id;
 }

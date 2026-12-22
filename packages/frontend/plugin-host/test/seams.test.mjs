@@ -81,10 +81,49 @@ const seams = {
     'snapshots',
   ],
   '../../blocksuite/framework/store/src/model/store/crud.ts': ['beforeDelete'],
+  'core/src/components/affine/page-history-modal/data.ts': ['ext:'],
+  '../../blocksuite/framework/store/src/transfer-hooks.ts': ['beforeReplace'],
+  '../../blocksuite/framework/store/src/transformer/type.ts': ['pluginData'],
+  '../../blocksuite/affine/blocks/root/src/edgeless/clipboard/command.ts': [
+    'afterRebuild',
+  ],
+  '../../blocksuite/affine/blocks/root/src/edgeless/clipboard/clipboard.ts': [
+    'pluginData',
+  ],
+  '../../blocksuite/affine/blocks/root/src/edgeless/configs/toolbar/render-linked-doc.ts':
+    ['snapshots', 'afterRebuild'],
   '../../blocksuite/framework/std/src/gfx/model/surface/surface-model.ts': [
     'createElementData',
   ],
 };
+for (const file of [
+  'blocks/root/src/edgeless/clipboard/utils.ts',
+  'blocks/root/src/edgeless/utils/clone-utils.ts',
+  'widgets/drag-handle/src/watchers/drag-event-watcher.ts',
+]) {
+  seams['../../blocksuite/affine/' + file] = ['snapshots'];
+}
+// Every command that gives a block a new type, and so a new ID.
+for (const file of [
+  'shared/src/utils/model/transform-model.ts',
+  'shared/src/utils/model/list.ts',
+  'shared/src/utils/model/merge-to-code-model.ts',
+  'blocks/note/src/commands/block-type.ts',
+  'blocks/list/src/commands/list-to-paragraph.ts',
+  'blocks/list/src/commands/split-list.ts',
+  'blocks/list/src/markdown.ts',
+  'blocks/paragraph/src/markdown.ts',
+  'blocks/code/src/markdown.ts',
+  'blocks/bookmark/src/configs/toolbar.ts',
+  'blocks/embed/src/configs/toolbar.ts',
+  'blocks/embed/src/embed-iframe-block/configs/toolbar.ts',
+  'blocks/embed-doc/src/embed-linked-doc-block/embed-linked-doc-block.ts',
+  'blocks/embed-doc/src/embed-linked-doc-block/embed-edgeless-linked-doc-block.ts',
+  'blocks/embed-doc/src/embed-synced-doc-block/embed-synced-doc-block.ts',
+  'blocks/embed-doc/src/embed-synced-doc-block/embed-edgeless-synced-doc-block.ts',
+]) {
+  seams['../../blocksuite/affine/' + file] = ['deleteReplacedBlocks'];
+}
 for (const app of ['web', 'android', 'ios', 'mobile', 'electron-renderer']) {
   const dir = `apps/${app}/src/${app === 'electron-renderer' ? 'app/' : ''}`;
   seams[dir + 'index.tsx'] = ['bootPluginHost'];
@@ -172,7 +211,9 @@ for (const [file, symbols] of Object.entries(seams)) {
     if (symbols.includes('snapshots')) {
       assert.equal(
         text.match(/\.\.\.transferHooks\.snapshots\b/g)?.length,
-        file.includes('commit-service') ? 1 : 2,
+        /commit-service|clipboard\/utils|clone-utils|drag-event/.test(file)
+          ? 1
+          : 2,
         file
       );
     }

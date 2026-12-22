@@ -1,6 +1,10 @@
 import { ListBlockModel } from '@blocksuite/affine-model';
 import type { BlockStdScope } from '@blocksuite/std';
-import type { BlockModel, Store } from '@blocksuite/store';
+import {
+  type BlockModel,
+  deleteReplacedBlocks,
+  type Store,
+} from '@blocksuite/store';
 
 import { matchModels } from './checker.js';
 
@@ -138,7 +142,7 @@ export function toNumberedList(
     return;
   }
 
-  doc.deleteBlock(model, {
+  deleteReplacedBlocks(model, newListId, {
     deleteChildren: false,
     bringChildrenTo: newList,
   });

@@ -10,6 +10,8 @@ export type BlockSnapshot = {
   version?: number;
   props: Record<string, unknown>;
   children: BlockSnapshot[];
+  /** Metadata an embedder attached on export. The embedder validates it. */
+  pluginData?: unknown;
 };
 
 export const BlockSnapshotSchema: z.ZodType<BlockSnapshot> = z.object({
@@ -19,6 +21,7 @@ export const BlockSnapshotSchema: z.ZodType<BlockSnapshot> = z.object({
   version: z.number().optional(),
   props: z.record(z.unknown()),
   children: z.lazy(() => BlockSnapshotSchema.array()),
+  pluginData: z.unknown(),
 });
 
 export type SliceSnapshot = {

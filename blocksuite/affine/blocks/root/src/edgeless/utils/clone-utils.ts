@@ -19,7 +19,13 @@ import {
   isGfxGroupCompatibleModel,
   type SerializedElement,
 } from '@blocksuite/std/gfx';
-import type { BlockSnapshot, Transformer } from '@blocksuite/store';
+import {
+  type BlockModel,
+  type BlockSnapshot,
+  Slice,
+  transferHooks,
+  type Transformer,
+} from '@blocksuite/store';
 
 /**
  * return all elements in the tree of the elements
@@ -40,12 +46,21 @@ export function getSortedCloneElements(elements: GfxModel[]) {
 
 export function prepareCloneData(elements: GfxModel[], std: BlockStdScope) {
   elements = sortEdgelessElements(elements);
-  const job = std.store.getTransformer();
+  const job = std.store.getTransformer([...transferHooks.snapshots]);
   const res = elements.map(element => {
     const data = serializeElement(element, elements, job);
     return data;
   });
   return res.filter((d): d is SerializedElement | BlockSnapshot => !!d);
+}
+
+/**
+ * Export one block. Unlike `Transformer.blockToSnapshot`, a slice also tells
+ * the snapshot middlewares which document the block comes from.
+ */
+export function blockToSnapshot(model: BlockModel, job: Transformer) {
+  const slice = Slice.fromModels(model.store, [model]);
+  return job.sliceToSnapshot(slice)?.content[0];
 }
 
 export function serializeElement(
@@ -54,7 +69,7 @@ export function serializeElement(
   job: Transformer
 ) {
   if (element instanceof GfxBlockElementModel) {
-    const snapshot = job.blockToSnapshot(element);
+    const snapshot = blockToSnapshot(element, job);
     if (!snapshot) {
       return;
     }

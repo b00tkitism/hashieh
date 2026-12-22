@@ -1,4 +1,4 @@
-import type * as Y from 'yjs';
+import * as Y from 'yjs';
 
 // A named root already has the same identity on every peer. Creating a
 // nested Y.Map on two offline peers would discard one peer's first edits.
@@ -20,6 +20,43 @@ export function removeBlockData(doc: Y.Doc | null, id: string) {
       doc.getMap(key).delete(id);
     } else if (block === id) {
       doc.getMap(key).clear();
+    }
+  }
+}
+
+/**
+ * Copy the records of block `from` to block `to`, which is about to take its
+ * place. When several blocks merge into one, each plugin keeps the records of
+ * the first block that has any: mixing the keys of two blocks could combine
+ * one card's question with another card's answer.
+ */
+export function replaceBlockData(doc: Y.Doc, from: string, to: string) {
+  const namespaces = new Set<string>();
+  for (const key of doc.share.keys()) {
+    if (!key.startsWith('ext:')) {
+      continue;
+    }
+    const block = recordBlock(key);
+    if (block === undefined) {
+      namespaces.add(key);
+    } else if (block === from) {
+      namespaces.add(key.slice(0, -from.length - 1));
+    }
+  }
+  for (const namespace of namespaces) {
+    // Reading a root that does not exist would create it.
+    const read = (name: string) =>
+      doc.share.has(name) ? doc.getMap(name) : undefined;
+    const nested = read(namespace);
+    if (read(`${namespace}:${to}`)?.size || nested?.has(to)) {
+      continue;
+    }
+    for (const [name, value] of read(`${namespace}:${from}`) ?? []) {
+      doc.getMap(`${namespace}:${to}`).set(name, value);
+    }
+    const saved = nested?.get(from);
+    if (nested && saved instanceof Y.Map) {
+      nested.set(to, saved.clone());
     }
   }
 }

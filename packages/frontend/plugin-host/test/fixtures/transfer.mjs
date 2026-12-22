@@ -1,4 +1,8 @@
-import { removeBlockData, snapshotMiddleware } from '@affine-ext/host/snapshot';
+import {
+  removeBlockData,
+  replaceBlockData,
+  snapshotMiddleware,
+} from '@affine-ext/host/snapshot';
 import {
   BlockSchemaExtension,
   defineBlockSchema,
@@ -9,6 +13,7 @@ import {
 import { TestWorkspace } from '@blocksuite/store/test';
 import * as Y from 'yjs';
 
+import { transformModel } from '../../../../../blocksuite/affine/shared/src/utils/model/transform-model';
 import { WorkspaceBinding } from '../../src/workspace';
 
 window.test = async () => {
@@ -85,13 +90,41 @@ window.test = async () => {
   if (data.has('pasted') || source.spaceDoc.getMap(`${ns}:pasted`).size) {
     throw new Error('Redo retained deleted block records');
   }
+  const original = data.get(id).get('answer');
+  // "Turn into" gives the block a new ID.
+  transferHooks.beforeReplace.add(replaceBlockData);
+  source.captureSync();
+  const converted = transformModel(
+    source.getModelById(id),
+    'example:paragraph',
+    { text: undefined }
+  );
+  const read = block => ({
+    ...data.get(block)?.toJSON(),
+    ...source.spaceDoc.getMap(`${ns}:${block}`).toJSON(),
+  });
+  const moved = read(converted).record;
+  if (source.hasBlock(id) || Object.keys(read(id)).length) {
+    throw new Error('The replaced block kept its records');
+  }
+  source.undo();
+  const unmoved = read(id).record;
+  if (source.hasBlock(converted) || Object.keys(read(converted)).length) {
+    throw new Error('Undo kept the records of the new block');
+  }
+  source.redo();
+  if (read(converted).record !== 20 || Object.keys(read(id)).length) {
+    throw new Error('Redo did not move the records again');
+  }
   detach();
   return {
     imported,
     pasted,
     deleted,
     restored,
-    original: data.get(id).get('answer'),
+    original,
+    moved,
+    unmoved,
     updates: count,
   };
 };

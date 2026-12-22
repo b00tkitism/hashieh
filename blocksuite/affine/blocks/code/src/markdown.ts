@@ -8,6 +8,7 @@ import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { BlockComponent } from '@blocksuite/std';
 import { InlineMarkdownExtension } from '@blocksuite/std/inline';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 
 export const CodeBlockMarkdownExtension =
   InlineMarkdownExtension<AffineTextAttributes>({
@@ -49,12 +50,19 @@ export const CodeBlockMarkdownExtension =
         index
       );
 
+      // The paragraph text moves to the block below when there is any.
+      let replacement = codeId;
       if (model.text && model.text.length > prefixText.length) {
         const text = model.text.clone();
-        store.addBlock('affine:paragraph', { text }, parent, index + 1);
+        replacement = store.addBlock(
+          'affine:paragraph',
+          { text },
+          parent,
+          index + 1
+        );
         text.delete(0, prefixText.length);
       }
-      store.deleteBlock(model, { bringChildrenTo: parent });
+      deleteReplacedBlocks(model, replacement, { bringChildrenTo: parent });
 
       focusTextModel(std, codeId);
     },

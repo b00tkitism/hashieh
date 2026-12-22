@@ -16,7 +16,11 @@ import {
   type SerializedElement,
   SortOrder,
 } from '@blocksuite/std/gfx';
-import { type BlockSnapshot, BlockSnapshotSchema } from '@blocksuite/store';
+import {
+  type BlockSnapshot,
+  BlockSnapshotSchema,
+  transferHooks,
+} from '@blocksuite/store';
 
 import { createCanvasElement } from './canvas';
 import {
@@ -118,6 +122,16 @@ export const createElementsFromClipboardDataCommand: Command<Input, Output> = (
 
         const block = std.store.getBlock(newId);
         if (!block) continue;
+
+        // Many configs copy a fixed list of props instead of importing the
+        // snapshot. An import restores metadata and renames the snapshot.
+        if (blockSnapshot.id === oldId) {
+          std.store.transact(() => {
+            transferHooks.afterRebuild.forEach(fn =>
+              fn(std.store.spaceDoc, newId, blockSnapshot)
+            );
+          });
+        }
 
         assertType<GfxBlockElementModel>(block.model);
         blockModels.push(block.model);

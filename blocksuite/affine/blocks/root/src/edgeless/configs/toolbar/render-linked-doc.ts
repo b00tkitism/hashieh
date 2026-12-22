@@ -10,9 +10,10 @@ import { DocModeProvider } from '@blocksuite/affine-shared/services';
 import { getBlockProps } from '@blocksuite/affine-shared/utils';
 import type { EditorHost } from '@blocksuite/std';
 import { GfxBlockElementModel, type GfxModel } from '@blocksuite/std/gfx';
-import { type Store, Text } from '@blocksuite/store';
+import { type Store, Text, transferHooks } from '@blocksuite/store';
 
 import {
+  blockToSnapshot,
   getElementProps,
   mapFrameIds,
   sortEdgelessElements,
@@ -26,8 +27,9 @@ export function createLinkedDocFromNote(
   const _doc = doc.workspace.createDoc();
   const transformer = doc.getTransformer([
     replaceIdMiddleware(doc.workspace.idGenerator),
+    ...transferHooks.snapshots,
   ]);
-  const blockSnapshot = transformer.blockToSnapshot(note);
+  const blockSnapshot = blockToSnapshot(note, transformer);
   if (!blockSnapshot) {
     console.error('Failed to create linked doc from note');
     return;
@@ -53,7 +55,7 @@ export function createLinkedDocFromEdgelessElements(
   docTitle?: string
 ) {
   const _doc = host.store.workspace.createDoc();
-  const transformer = host.store.getTransformer();
+  const transformer = host.store.getTransformer([...transferHooks.snapshots]);
   const linkedDoc = _doc.getStore();
   linkedDoc.load(() => {
     const rootId = linkedDoc.addBlock('affine:page', {
@@ -70,7 +72,7 @@ export function createLinkedDocFromEdgelessElements(
       if (model instanceof GfxBlockElementModel) {
         const blockProps = getBlockProps(model);
         if (isNoteBlock(model)) {
-          const blockSnapshot = transformer.blockToSnapshot(model);
+          const blockSnapshot = blockToSnapshot(model, transformer);
           if (blockSnapshot) {
             transformer
               .snapshotToBlock(blockSnapshot, linkedDoc, rootId)
@@ -82,6 +84,12 @@ export function createLinkedDocFromEdgelessElements(
           }
 
           newId = linkedDoc.addBlock(model.flavour, blockProps, surfaceId);
+          const snapshot = blockToSnapshot(model, transformer);
+          if (snapshot) {
+            transferHooks.afterRebuild.forEach(fn =>
+              fn(linkedDoc.spaceDoc, newId, snapshot)
+            );
+          }
         }
       } else {
         const props = getElementProps(model, ids);

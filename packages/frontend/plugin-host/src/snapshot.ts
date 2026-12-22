@@ -4,9 +4,37 @@ import * as Y from 'yjs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
 import { recordBlock } from './records';
-export { removeBlockData } from './records';
+export { removeBlockData, replaceBlockData } from './records';
 
 type Extra = { pluginData?: Record<string, Record<string, Json>> };
+
+/** Write the records a snapshot carries to the block created from it. */
+export function restoreBlockData(doc: Y.Doc, id: string, snapshot: object) {
+  const data = (snapshot as Extra).pluginData;
+  if (!data || typeof data !== 'object') {
+    return;
+  }
+  for (const [key, values] of Object.entries(data)) {
+    const namespace = key.replace(/:records$/, '');
+    if (
+      !key.startsWith('ext:') ||
+      !identifier.safeParse(namespace.slice(4)).success ||
+      !values ||
+      typeof values !== 'object' ||
+      Array.isArray(values)
+    ) {
+      continue;
+    }
+    if (namespace !== key) {
+      const map = doc.getMap(namespace + ':' + id);
+      for (const [name, value] of Object.entries(copy(values))) {
+        map.set(name, value);
+      }
+      continue;
+    }
+    doc.getMap(key).set(id, new Y.Map(Object.entries(copy(values))));
+  }
+}
 
 export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
   return ({ slots, docCRUD }) => {
@@ -77,33 +105,8 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
       if (e.type !== 'block') {
         return;
       }
-      const data = (e.snapshot as Extra).pluginData;
-      if (!data) {
-        return;
-      }
-      for (const [key, values] of Object.entries(data)) {
-        const namespace = key.replace(/:records$/, '');
-        if (
-          !key.startsWith('ext:') ||
-          !identifier.safeParse(namespace.slice(4)).success ||
-          !values ||
-          typeof values !== 'object' ||
-          Array.isArray(values)
-        ) {
-          continue;
-        }
-        if (namespace !== key) {
-          const map = e.model.store.spaceDoc.getMap(
-            namespace + ':' + e.model.id
-          );
-          for (const [name, value] of Object.entries(copy(values))) {
-            map.set(name, value);
-          }
-          continue;
-        }
-        const map = e.model.store.spaceDoc.getMap(key);
-        map.set(e.model.id, new Y.Map(Object.entries(copy(values))));
-      }
+      const { store, id } = e.model;
+      store.transact(() => restoreBlockData(store.spaceDoc, id, e.snapshot));
     });
     return () => {
       before.unsubscribe();

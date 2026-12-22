@@ -11,6 +11,7 @@ import {
 import { splitIntoLines } from '@blocksuite/affine-gfx-text';
 import type {
   EmbedCardStyle,
+  ImageBlockModel,
   ShapeElementModel,
 } from '@blocksuite/affine-model';
 import {
@@ -67,12 +68,16 @@ import { type BlockSnapshot, type SliceSnapshot } from '@blocksuite/store';
 import * as Y from 'yjs';
 
 import { PageClipboard } from '../../clipboard/index.js';
-import { getSortedCloneElements } from '../utils/clone-utils.js';
+import {
+  getSortedCloneElements,
+  prepareCloneData,
+} from '../utils/clone-utils.js';
 import { isCanvasElementWithText, isImageBlock } from '../utils/query.js';
 import { createElementsFromClipboardDataCommand } from './command.js';
 import {
   isPureFileInClipboard,
   prepareClipboardData,
+  readBlobAsDataURL,
   tryGetSvgFromClipboard,
 } from './utils.js';
 
@@ -160,6 +165,7 @@ export class EdgelessClipboardController extends PageClipboard {
         if (blob) {
           return {
             ...items,
+            ...(await this._imageMetadataItems(element, blob)),
             [`${type}`]: blob,
           };
         }
@@ -177,6 +183,41 @@ export class EdgelessClipboardController extends PageClipboard {
         [BLOCKSUITE_SURFACE]: JSON.stringify(data),
       };
     });
+  };
+
+  /**
+   * An image file cannot hold embedder metadata, so add snapshots for pasting
+   * on a canvas or in a page. Images without metadata stay plain files, which
+   * every other app accepts.
+   */
+  private readonly _imageMetadataItems = async (
+    image: ImageBlockModel,
+    file: Blob
+  ) => {
+    const [clone] = prepareCloneData([image], this.std);
+    if (!clone || !('pluginData' in clone)) return {};
+
+    const { snapshot, blobs } = await prepareClipboardData([image], this.std);
+    const slice = {
+      type: 'slice',
+      workspaceId: this.std.store.workspace.id,
+      pageId: this.std.store.id,
+      content: snapshot,
+    };
+    return {
+      [BLOCKSUITE_SURFACE]: JSON.stringify({ snapshot, blobs }),
+      [ClipboardAdapter.MIME]: JSON.stringify({ snapshot: slice, blobs }),
+      // Some apps prefer HTML to a file.
+      'text/html': `<img src="${await readBlobAsDataURL(file)}">`,
+    };
+  };
+
+  private readonly _readSnapshots = (data: DataTransfer) => {
+    try {
+      return this.std.clipboard.readFromClipboard(data);
+    } catch {
+      return null;
+    }
   };
 
   private readonly _onCut = async (_context: UIEventStateContext) => {
@@ -236,14 +277,25 @@ export class EdgelessClipboardController extends PageClipboard {
     const lastMousePos = this.toolManager.lastMousePos$.peek();
     const point: IVec = [lastMousePos.x, lastMousePos.y];
 
-    if (isPureFileInClipboard(data)) {
-      const files = data.files;
+    // The browser empties the clipboard data once this handler awaits.
+    const files = isPureFileInClipboard(data) ? [...data.files] : null;
+    const snapshots = this._readSnapshots(data);
+    const surfaceData = snapshots?.[BLOCKSUITE_SURFACE];
+    if (surfaceData !== undefined) {
+      const pasted = await this._pasteSurfaceData(surfaceData).catch(
+        console.error
+      );
+      // Snapshots leave out large blobs. The image file still has its own.
+      if (pasted || !files) return;
+    }
+
+    if (files) {
       if (files.length === 0) return;
 
       const imageFiles: File[] = [],
         attachmentFiles: File[] = [];
 
-      [...files].forEach(file => {
+      files.forEach(file => {
         if (file.type.startsWith('image/')) {
           imageFiles.push(file);
         } else {
@@ -259,7 +311,7 @@ export class EdgelessClipboardController extends PageClipboard {
           shouldTransformPoint: false,
         });
       } else {
-        await addAttachments(this.std, [...files], point, false);
+        await addAttachments(this.std, files, point, false);
       }
 
       this.std.getOptional(TelemetryProvider)?.track('CanvasElementAdded', {
@@ -355,24 +407,13 @@ export class EdgelessClipboardController extends PageClipboard {
       await addImages(this.std, [svg], { point, maxWidth: MAX_IMAGE_WIDTH });
       return;
     }
+    if (!snapshots) {
+      await this._pasteTextContentAsNote(data.getData('text/plain'));
+      return;
+    }
     try {
-      // check for surface elements in clipboard
-      const json = this.std.clipboard.readFromClipboard(data);
-      const mayBeSurfaceDataJson = json[BLOCKSUITE_SURFACE];
-      if (mayBeSurfaceDataJson !== undefined) {
-        const elementsRawData = JSON.parse(mayBeSurfaceDataJson);
-        const { snapshot, blobs } = elementsRawData;
-        const job = this.std.store.getTransformer();
-        const map = job.assetsManager.getAssets();
-        decodeClipboardBlobs(blobs, map);
-        for (const blobId of map.keys()) {
-          await job.assetsManager.writeToBlob(blobId);
-        }
-        await this._pasteShapesAndBlocks(snapshot);
-        return;
-      }
       // check for slice snapshot in clipboard
-      const mayBeSliceDataJson = json[ClipboardAdapter.MIME];
+      const mayBeSliceDataJson = snapshots[ClipboardAdapter.MIME];
       if (mayBeSliceDataJson === undefined) return;
       const clipData = JSON.parse(mayBeSliceDataJson);
       const sliceSnapShot = clipData?.snapshot as SliceSnapshot;
@@ -597,12 +638,25 @@ export class EdgelessClipboardController extends PageClipboard {
         elementsRawData,
       }
     );
-    if (!createdElementsPromise) return;
+    if (!createdElementsPromise) return false;
     const { canvasElements, blockModels } = await createdElementsPromise;
+    if (!canvasElements.length && !blockModels.length) return false;
     this._emitSelectionChangeAfterPaste(
       canvasElements.map(ele => ele.id),
       blockModels.map(block => block.id)
     );
+    return true;
+  }
+
+  private async _pasteSurfaceData(json: string) {
+    const { snapshot, blobs } = JSON.parse(json);
+    const job = this.std.store.getTransformer();
+    const map = job.assetsManager.getAssets();
+    decodeClipboardBlobs(blobs, map);
+    for (const blobId of map.keys()) {
+      await job.assetsManager.writeToBlob(blobId);
+    }
+    return this._pasteShapesAndBlocks(snapshot);
   }
 
   private async _pasteTextContentAsNote(content: BlockSnapshot[] | string) {

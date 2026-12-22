@@ -1,0 +1,214 @@
+import { EmbedLinkedDocBlockComponent } from '@blocksuite/affine/blocks/embed-doc';
+import { listToParagraphCommand } from '@blocksuite/affine/blocks/list';
+import { updateBlockType } from '@blocksuite/affine/blocks/note';
+import { BlockSelection } from '@blocksuite/std';
+import { type BlockModel, Text } from '@blocksuite/store';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import * as Y from 'yjs';
+
+import { wait } from '../utils/common.js';
+import { addNote } from '../utils/edgeless.js';
+import { getRecord, installRecords, setRecord } from '../utils/records.js';
+import { setupEditor } from '../utils/setup.js';
+
+describe('plugin records when a block changes type', () => {
+  let note: BlockModel;
+
+  beforeEach(async () => {
+    const cleanup = await setupEditor('page');
+    const uninstall = installRecords(editor.std);
+    note = doc.getModelById(addNote(doc))!;
+    doc.deleteBlock(note.children[0]);
+    return async () => {
+      uninstall();
+      await cleanup();
+    };
+  });
+
+  async function add(...texts: string[]) {
+    const ids = texts.map(text =>
+      doc.addBlock('affine:paragraph', { text: new Text(text) }, note)
+    );
+    await vi.waitFor(() =>
+      ids.forEach(id => expect(editor.std.view.getBlock(id)).toBeTruthy())
+    );
+    doc.captureSync();
+    return ids;
+  }
+
+  async function turnInto(
+    ids: string[],
+    flavour: string,
+    props?: Record<string, unknown>
+  ) {
+    await vi.waitFor(() =>
+      ids.forEach(id => expect(editor.std.view.getBlock(id)).toBeTruthy())
+    );
+    editor.std.selection.setGroup(
+      'note',
+      ids.map(blockId =>
+        editor.std.selection.create(BlockSelection, { blockId })
+      )
+    );
+    editor.std.command.exec(updateBlockType, { flavour, props });
+    await wait();
+    return note.children.map(({ id }) => id);
+  }
+
+  test.each([
+    ['affine:list', { type: 'bulleted' }],
+    ['affine:list', { type: 'numbered' }],
+    ['affine:code', undefined],
+    ['affine:latex', undefined],
+  ])('Turn into %s %o keeps records', async (flavour, props) => {
+    const [id] = await add('text');
+    setRecord(doc, id, 'kept');
+    doc.captureSync();
+    const [converted] = await turnInto([id], flavour, props);
+    expect(converted).not.toBe(id);
+    expect(note.children.map(child => child.flavour)).toEqual([flavour]);
+    expect(getRecord(doc, converted)).toBe('kept');
+    expect(getRecord(doc, id)).toBeUndefined();
+
+    doc.undo();
+    expect(note.children.map(child => child.id)).toEqual([id]);
+    expect(getRecord(doc, id)).toBe('kept');
+    expect(getRecord(doc, converted)).toBeUndefined();
+    doc.redo();
+    expect(getRecord(doc, converted)).toBe('kept');
+    expect(getRecord(doc, id)).toBeUndefined();
+  });
+
+  test('records survive paragraph, list, code and back, also on another device', async () => {
+    const [id] = await add('text');
+    setRecord(doc, id, 'kept');
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc.spaceDoc));
+    const pending: Uint8Array[] = [];
+    doc.spaceDoc.on('update', update => pending.push(update));
+
+    const [list] = await turnInto([id], 'affine:list', { type: 'bulleted' });
+    const [code] = await turnInto([list], 'affine:code');
+    const [back] = await turnInto([code], 'affine:paragraph', { type: 'text' });
+    expect(new Set([id, list, code, back]).size).toBe(4);
+    expect(note.children[0].text?.toString()).toBe('text');
+    expect(getRecord(doc, back)).toBe('kept');
+
+    // The peer was offline until now.
+    pending.forEach(update => Y.applyUpdate(peer, update));
+    expect(peer.getMap(`ext:org.example.cards:${back}`).toJSON()).toEqual({
+      question: 'kept',
+    });
+    expect(peer.getMap(`ext:org.example.cards:${id}`).size).toBe(0);
+    peer.destroy();
+  });
+
+  test('Turn into callout moves records to the paragraph inside it', async () => {
+    const [id] = await add('text');
+    setRecord(doc, id, 'kept');
+    await turnInto([id], 'affine:callout');
+    const [callout] = note.children;
+    expect(callout.flavour).toBe('affine:callout');
+    expect(getRecord(doc, callout.children[0].id)).toBe('kept');
+  });
+
+  test('merging blocks into code keeps the records of the first annotated one', async () => {
+    const ids = await add('one', 'two', 'three');
+    setRecord(doc, ids[1], 'second');
+    setRecord(doc, ids[2], 'third');
+    const [code] = await turnInto(ids, 'affine:code');
+    expect(note.children.map(child => child.text?.toString())).toEqual([
+      'one\ntwo\nthree',
+    ]);
+    expect(getRecord(doc, code)).toBe('second');
+  });
+
+  test('the list to paragraph command keeps records and children', async () => {
+    const [id] = await add('text');
+    const [list] = await turnInto([id], 'affine:list', { type: 'bulleted' });
+    const child = doc.addBlock(
+      'affine:paragraph',
+      { text: new Text('child') },
+      list
+    );
+    setRecord(doc, list, 'kept');
+    editor.std.command.exec(listToParagraphCommand, { id: list });
+    expect(note.children).toHaveLength(1);
+    const [paragraph] = note.children;
+    expect(paragraph.flavour).toBe('affine:paragraph');
+    expect(paragraph.text?.toString()).toBe('text');
+    expect(paragraph.children.map(({ id }) => id)).toEqual([child]);
+    expect(getRecord(doc, paragraph.id)).toBe('kept');
+  });
+
+  test.each([
+    ['- ', 'affine:list', 'bulleted'],
+    ['3. ', 'affine:list', 'numbered'],
+    ['```js ', 'affine:code', undefined],
+  ])('typing "%s" keeps records', async (prefix, flavour, type) => {
+    const [id] = await add('text');
+    setRecord(doc, id, 'kept');
+    await typePrefix(id, prefix);
+    const [first, second] = note.children;
+    expect(first.flavour).toBe(flavour);
+    if (type) expect(first.props).toMatchObject({ type });
+    // A code fence leaves the text in a new paragraph below the code block.
+    const holder = second ?? first;
+    expect(holder.text?.toString()).toBe('text');
+    expect(getRecord(doc, holder.id)).toBe('kept');
+  });
+
+  test('typing "# " in a list keeps records', async () => {
+    const [id] = await add('text');
+    const [list] = await turnInto([id], 'affine:list', { type: 'bulleted' });
+    setRecord(doc, list, 'kept');
+    await typePrefix(list, '# ');
+    expect(note.children).toHaveLength(1);
+    const [heading] = note.children;
+    expect(heading.flavour).toBe('affine:paragraph');
+    expect(heading.props).toMatchObject({ type: 'h1' });
+    expect(heading.text?.toString()).toBe('text');
+    expect(getRecord(doc, heading.id)).toBe('kept');
+  });
+
+  test('changing a linked doc card to inline text keeps records', async () => {
+    const id = doc.addBlock(
+      'affine:embed-linked-doc',
+      { pageId: 'doc:home' },
+      note
+    );
+    setRecord(doc, id, 'kept');
+    const card = await vi.waitFor(() => {
+      const view = editor.std.view.getBlock(id);
+      expect(view).toBeInstanceOf(EmbedLinkedDocBlockComponent);
+      return view as EmbedLinkedDocBlockComponent;
+    });
+    card.convertToInline();
+    const [paragraph] = note.children;
+    expect(paragraph.flavour).toBe('affine:paragraph');
+    expect(getRecord(doc, paragraph.id)).toBe('kept');
+  });
+
+  // Type the prefix at the start of the block and run its Markdown shortcut.
+  async function typePrefix(id: string, prefix: string) {
+    const richText = await vi.waitFor(() => {
+      const found = editor.std.view.getBlock(id)?.querySelector('rich-text');
+      expect(found?.inlineEditor?.rootElement).toBeTruthy();
+      return found!;
+    });
+    const inlineEditor = richText.inlineEditor!;
+    inlineEditor.insertText({ index: 0, length: 0 }, prefix);
+    await inlineEditor.waitForUpdate();
+    const shortcut = richText.markdownMatches.find(({ pattern }) =>
+      pattern.test(prefix)
+    )!;
+    shortcut.action({
+      inlineEditor,
+      prefixText: prefix,
+      inlineRange: { index: prefix.length, length: 0 },
+      pattern: shortcut.pattern,
+      undoManager: richText.undoManager,
+    });
+    await wait();
+  }
+});

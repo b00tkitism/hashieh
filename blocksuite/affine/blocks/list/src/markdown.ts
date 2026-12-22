@@ -9,6 +9,7 @@ import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
 import { matchModels, toNumberedList } from '@blocksuite/affine-shared/utils';
 import type { BlockComponent } from '@blocksuite/std';
 import { InlineMarkdownExtension } from '@blocksuite/std/inline';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 
 export const ListMarkdownExtension =
   InlineMarkdownExtension<AffineTextAttributes>({
@@ -70,7 +71,7 @@ export const ListMarkdownExtension =
           parent,
           index
         );
-        store.deleteBlock(model, { deleteChildren: false });
+        deleteReplacedBlocks(model, id, { deleteChildren: false });
         focusTextModel(std, id);
       } else {
         let order = parseInt(match[2]);
