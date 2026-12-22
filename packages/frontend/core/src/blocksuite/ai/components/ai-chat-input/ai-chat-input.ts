@@ -45,16 +45,22 @@ import type {
   AIChatRuntime,
   AIChatSendOptions,
   AIChatSnapshot,
+  AIChatSourcePlan,
 } from '../../runtime/chat';
 import { reportResponse } from '../../utils/action-reporter';
 import { readBlobAsURL } from '../../utils/image';
 import type { SearchMenuConfig } from '../ai-chat-add-context';
 import { addFilesToChat } from '../ai-chat-chips/attachment-utils';
 import type { ChatChip, DocDisplayConfig } from '../ai-chat-chips/type';
-import type {
-  CapturedSources,
-  ComposerSources,
-} from '../ai-chat-composer/composer-sources';
+import type { ComposerSources } from '../ai-chat-composer/composer-sources';
+import {
+  listSourceNames,
+  MessageSources,
+  sourceName,
+  SourcesUnavailableError,
+  SourcesUncheckedError,
+} from '../ai-chat-composer/message-sources';
+import { describeSources } from '../ai-chat-composer/source-descriptions';
 import type {
   ChatContextCapture,
   ChatImageChange,
@@ -83,6 +89,14 @@ export class AIChatInput extends SignalWatcher(
       padding: 8px;
       font-size: 13px;
       overflow-wrap: anywhere;
+    }
+    .chat-draft-notice ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .chat-source-status:empty {
+      padding: 0;
     }
     .chat-draft-notice button {
       min-height: 44px;
@@ -419,6 +433,15 @@ export class AIChatInput extends SignalWatcher(
   @state()
   private accessor isPreparing = false;
 
+  /** What the last check of the selected sources is doing or has found. */
+  @state()
+  private accessor sourceCheckStatus:
+    | 'sending'
+    | 'checking'
+    | 'unavailable'
+    | 'available'
+    | undefined;
+
   private _inputVersion = 0;
   private restoredInput?: { raw: string; display: string; version: number };
 
@@ -480,6 +503,7 @@ export class AIChatInput extends SignalWatcher(
     if (!preparation) return;
     this.preparation = undefined;
     this.isPreparing = false;
+    this.sourceCheckStatus = undefined;
     preparation.unsubscribe();
     preparation.controller.abort();
   }
@@ -831,7 +855,9 @@ export class AIChatInput extends SignalWatcher(
     }
   }
 
-  protected override willUpdate() {
+  protected override willUpdate(changedProperties: PropertyValues<this>) {
+    if (changedProperties.has('sources') && !this.isPreparing)
+      this.sourceCheckStatus = undefined;
     refreshChatRequestTargets();
     for (const [controller, isCurrent] of this.deferredChatRequests) {
       if (!isCurrent()) controller.abort();
@@ -961,13 +987,19 @@ export class AIChatInput extends SignalWatcher(
 
     const draft = this.aiDraftService;
     const issue = draft?.issue.value;
+    const unsaved = issue === 'storage' ? draft?.unsaved.value : undefined;
+    const canStop =
+      status === 'transmitting' ||
+      status === 'loading' ||
+      this.sourceCheckStatus === 'sending';
     return html` ${this.pendingRequests.render()}
       ${
         issue
           ? html`<div class="chat-draft-notice" role="alert">
               <p>
-                ${issue === 'missing' ? I18n['com.affine.ai.chat-panel.draft-missing']() : issue === 'conflict' ? I18n['com.affine.ai.chat-panel.draft-conflict']() : I18n['com.affine.ai.chat-panel.draft-failed']()}
+                ${issue === 'missing' ? I18n['com.affine.ai.chat-panel.draft-missing']() : issue === 'conflict' ? I18n['com.affine.ai.chat-panel.draft-conflict']() : unsaved === 'sources' ? I18n['com.affine.ai.chat-panel.draft-sources-unsaved']() : I18n['com.affine.ai.chat-panel.draft-failed']()}
               </p>
+              ${unsaved ? html`<button type="button" ?disabled=${this.draftActionPending} @click=${() => this.handleDraftAction('save')}>${I18n['com.affine.ai.chat-panel.draft-save-again']()}</button>` : nothing}
               <button
                 type="button"
                 ?disabled=${this.draftActionPending}
@@ -1115,7 +1147,7 @@ export class AIChatInput extends SignalWatcher(
             .onAISubscribe=${this.onAISubscribe}
           ></chat-input-preference>
           ${
-            status === 'transmitting' || status === 'loading'
+            canStop
               ? html`<button
                   type="button"
                   class="chat-panel-stop"
@@ -1142,34 +1174,139 @@ export class AIChatInput extends SignalWatcher(
   }
 
   private renderSourceNotice() {
-    const { sources } = this;
-    if (!sources?.blocked) return nothing;
-    return html`<div
-      class="chat-draft-notice"
-      role="alert"
-      data-testid="chat-sources-unavailable"
-    >
-      <p>${I18n['com.affine.ai.chat-panel.sources-unavailable']()}</p>
-      <button type="button" @click=${this.recheckSources}>
-        ${I18n['com.affine.ai.chat-panel.sources-check']()}
-      </button>
-      <button type="button" @click=${sources.removeUnavailable}>
-        ${I18n['com.affine.ai.chat-panel.sources-remove']()}
-      </button>
-    </div>`;
+    const { sources, sourceCheckStatus: status } = this;
+    const kinds = {
+      doc: I18n['com.affine.ai.chat-panel.draft-source-doc'](),
+      tag: I18n['com.affine.ai.chat-panel.draft-source-tag'](),
+      collection: I18n['com.affine.ai.chat-panel.draft-source-collection'](),
+      file: I18n['com.affine.ai.chat-panel.draft-source-file'](),
+    };
+    return html`${
+        sources?.blocked
+          ? html`<div
+              class="chat-draft-notice"
+              role="alert"
+              data-testid="chat-sources-unavailable"
+            >
+              <p>${I18n['com.affine.ai.chat-panel.sources-unavailable']()}</p>
+              <ul>
+                ${repeat(
+                  sources.blocking,
+                  source => source.key,
+                  source =>
+                    html`<li>
+                      <span dir="auto"
+                        >${kinds[source.kind]}: ${source.name}</span
+                      >
+                      <button
+                        type="button"
+                        aria-label=${I18n['com.affine.ai.chat-panel.source-remove']({ name: source.name })}
+                        @click=${() => this.removeSources(source.remove)}
+                      >
+                        ${I18n['com.affine.ai.chat-panel.source-remove-short']()}
+                      </button>
+                    </li>`
+                )}
+              </ul>
+              <button
+                type="button"
+                aria-disabled=${status === 'checking'}
+                @click=${this.recheckSources}
+              >
+                ${I18n['com.affine.ai.chat-panel.sources-check']()}
+              </button>
+              <button
+                type="button"
+                @click=${() => this.removeSources(sources.removeUnavailable)}
+              >
+                ${I18n['com.affine.ai.chat-panel.sources-remove']()}
+              </button>
+            </div>`
+          : nothing
+      }
+      <div class="chat-draft-notice chat-source-status" role="status">
+        ${
+          status === 'sending' || status === 'checking'
+            ? I18n['com.affine.ai.chat-panel.sources-checking']()
+            : status === 'unavailable'
+              ? I18n['com.affine.ai.chat-panel.sources-still-unavailable']()
+              : status === 'available'
+                ? I18n['com.affine.ai.chat-panel.sources-available']()
+                : nothing
+        }
+      </div>`;
+  }
+
+  /** Removed buttons would leave the keyboard at the start of the page. */
+  private keepFocus(change: () => void) {
+    const notice = () =>
+      this.querySelector('[data-testid=chat-sources-unavailable]');
+    const { activeElement } = document;
+    const isFocused = !!activeElement && !!notice()?.contains(activeElement);
+    change();
+    if (!isFocused) return;
+    this.updateComplete
+      .then(() => {
+        if (!this.isConnected || activeElement.isConnected) return;
+        (notice()?.querySelector('button') ?? this.textarea).focus();
+      })
+      .catch(() => {});
+  }
+
+  private removeSources(remove: () => void) {
+    this.sourceCheckStatus = undefined;
+    this.keepFocus(() => {
+      remove();
+      this.requestUpdate();
+    });
   }
 
   private readonly recheckSources = () => {
     const { sources } = this;
-    sources?.recheck().catch(() => {
-      if (this.isConnected && this.sources === sources)
-        this.reportSourceCheckFailure();
-    });
+    if (!sources || this.sourceCheckStatus === 'checking') return;
+    const finish = (status: typeof this.sourceCheckStatus) => {
+      if (this.sources !== sources || this.sourceCheckStatus !== 'checking')
+        return false;
+      this.keepFocus(() => {
+        this.sourceCheckStatus = status;
+      });
+      return this.isConnected;
+    };
+    this.sourceCheckStatus = 'checking';
+    sources.recheck().then(
+      () => finish(sources.blocked ? 'unavailable' : 'available'),
+      error => {
+        if (finish(undefined)) this.reportSourceFailure(error);
+      }
+    );
   };
 
-  private reportSourceCheckFailure() {
+  private reportSourceFailure(error: unknown) {
+    if (
+      !(error instanceof SourcesUnavailableError) &&
+      !(error instanceof SourcesUncheckedError)
+    )
+      throw error;
+    const names = listSourceNames(
+      error.sources.map(source => sourceName(this.docDisplayConfig, source))
+    );
     this.notificationService.toast(
-      I18n['com.affine.ai.chat-panel.sources-check-failed']()
+      error instanceof SourcesUnavailableError
+        ? I18n['com.affine.ai.chat-panel.sources-request-unavailable']({
+            names,
+          })
+        : I18n['com.affine.ai.chat-panel.sources-check-failed']({ names })
+    );
+  }
+
+  /** Selected files that only failed to be stored can still be sent. */
+  private get isDraftBlocked() {
+    const draft = this.aiDraftService;
+    if (!draft) return false;
+    const issue = draft.issue.value;
+    return (
+      !draft.ready.value ||
+      (!!issue && !(issue === 'storage' && draft.unsaved.value === 'sources'))
     );
   }
 
@@ -1180,10 +1317,8 @@ export class AIChatInput extends SignalWatcher(
       this.isInputEmpty ||
       this.draftActionPending ||
       this.sources?.blocked ||
-      (this.aiDraftService &&
-        (!this.aiDraftService.isCurrent() ||
-          !this.aiDraftService.ready.value ||
-          this.aiDraftService.issue.value))
+      (this.aiDraftService && !this.aiDraftService.isCurrent()) ||
+      this.isDraftBlocked
     ) {
       return true;
     }
@@ -1210,6 +1345,8 @@ export class AIChatInput extends SignalWatcher(
     }
     this.restoredInput = undefined;
     this.cancelDraftAction();
+    if (this.sourceCheckStatus?.endsWith('available'))
+      this.sourceCheckStatus = undefined;
     const { textarea } = this;
     const value = textarea.value;
     this.isInputEmpty = !value.trim();
@@ -1316,6 +1453,8 @@ export class AIChatInput extends SignalWatcher(
   };
 
   private readonly _handleAbort = () => {
+    // The Send button replaces this one.
+    if (this.sourceCheckStatus === 'sending') this.textarea.focus();
     this.cancelPreparation();
     if (this.runtime) {
       this.runtime.dispatch({ type: 'stop' }).catch(console.error);
@@ -1360,7 +1499,13 @@ export class AIChatInput extends SignalWatcher(
   };
 
   private readonly handleDraftAction = async (
-    action: 'reload' | 'remove-missing' | 'export' | 'export-current' | 'import'
+    action:
+      | 'save'
+      | 'reload'
+      | 'remove-missing'
+      | 'export'
+      | 'export-current'
+      | 'import'
   ) => {
     const draft = this.aiDraftService;
     if (
@@ -1409,6 +1554,10 @@ export class AIChatInput extends SignalWatcher(
       if (!isCurrent()) controller.abort();
     });
     try {
+      if (action === 'save') {
+        await draft.retry({ signal: lifetime });
+        return;
+      }
       const visibleDraft = {
         ...copyDraftContext(chatContextValue ?? {}),
         input: this.exportInput,
@@ -1430,19 +1579,32 @@ export class AIChatInput extends SignalWatcher(
         ]
           .filter(Boolean)
           .join(' · ');
+        const visible = {
+          ...visibleDraft,
+          images: visibleDraft.images.map(file => ({
+            name: file.name,
+            type: file.type,
+            size: file.size,
+            missing: false,
+          })),
+          ...(selectedSources?.length
+            ? { sources: summarizeDraftSources(selectedSources) }
+            : {}),
+        };
+        const describe = await describeSources(
+          [review.after, review.before, visible],
+          () => this.docDisplayConfig,
+          lifetime
+        );
         if (
-          !(await reviewDraftRecovery(review, target, lifetime, {
-            ...visibleDraft,
-            images: visibleDraft.images.map(file => ({
-              name: file.name,
-              type: file.type,
-              size: file.size,
-              missing: false,
-            })),
-            ...(selectedSources?.length
-              ? { sources: summarizeDraftSources(selectedSources) }
-              : {}),
-          })) ||
+          !isCurrent() ||
+          !(await reviewDraftRecovery(
+            review,
+            target,
+            lifetime,
+            visible,
+            describe
+          )) ||
           !isCurrent()
         )
           return;
@@ -1451,6 +1613,7 @@ export class AIChatInput extends SignalWatcher(
         this._inputVersion++;
         this.restoreInput(saved.input);
         this.onDraftRestored?.(saved);
+        sources?.saveNames(saved.sources ?? []);
         return;
       }
       const confirmed = await withDraftAbort(
@@ -1480,15 +1643,27 @@ export class AIChatInput extends SignalWatcher(
       );
       if (!confirmed || !isCurrent()) return;
       if (action === 'export' || action === 'export-current') {
+        let omitted: readonly string[] = [];
         const blob =
           action === 'export'
             ? await draft.exportLegacyDraft({ signal: lifetime })
             : await draft.exportDraft(
                 { ...visibleDraft, sources: [...(selectedSources ?? [])] },
-                { signal: lifetime }
+                {
+                  signal: lifetime,
+                  onOmitted: names => {
+                    omitted = names;
+                  },
+                }
               );
-        if (isCurrent())
-          await downloadBlob(blob, 'affine-ai-draft-recovery.json');
+        if (!isCurrent()) return;
+        await downloadBlob(blob, 'affine-ai-draft-recovery.json');
+        if (omitted.length)
+          this.notificationService.toast(
+            I18n['com.affine.ai.chat-panel.draft-export-omitted']({
+              names: listSourceNames(omitted),
+            })
+          );
       } else if (action === 'reload') {
         const saved = await withDraftAbort(draft.getDraft(), lifetime);
         if (!isCurrent()) return;
@@ -1536,9 +1711,8 @@ export class AIChatInput extends SignalWatcher(
       this.draftActionPending ||
       pending?.signal.aborted ||
       (!pending && this.sources?.blocked) ||
-      (draft &&
-        (!draft.isCurrent() ||
-          (!pending && (!draft.ready.value || draft.issue.value))))
+      (draft && !draft.isCurrent()) ||
+      (!pending && this.isDraftBlocked)
     )
       return;
     if (!runtime || this.isPreparing || !runtime.getSnapshot().uiPolicy.canSend)
@@ -1578,8 +1752,26 @@ export class AIChatInput extends SignalWatcher(
       ? AbortSignal.any([preparation.controller.signal, pending.signal])
       : preparation.controller.signal;
     let activePendingRequest: (() => boolean) | undefined;
-    const sources = pending ? undefined : this.sources?.capture();
-    let expanded: Awaited<ReturnType<CapturedSources['resolve']>>;
+    const captured = pending ? undefined : this.sources?.capture();
+    const docIds = [...new Set(context.value.docs ?? [])];
+    let isPersisted = false;
+    const messageSources = new MessageSources({
+      runtime,
+      config: () => this.docDisplayConfig,
+      items: captured?.items ?? [],
+      docIds,
+      // Persisting the message also takes its documents out of the draft.
+      isDocRemoved: docId =>
+        !pending &&
+        !isPersisted &&
+        this.runtime === runtime &&
+        !(
+          this.captureSendContext()?.value ?? this.chatContextValue
+        ).docs.includes(docId),
+      observe: checked =>
+        pending ? undefined : this.sources?.observe(checked),
+    });
+    let plan: AIChatSourcePlan | undefined;
     let imageAttachments: string[];
     let submit: ReturnType<typeof runtime.prepareSend>;
     try {
@@ -1596,7 +1788,9 @@ export class AIChatInput extends SignalWatcher(
         onCompleted,
         onBeforeStream: pending?.onBeforeStream,
         onDelivered: pending?.onDelivered,
+        sourceCheck: messageSources.isEmpty ? undefined : messageSources,
         onPersisted: () => {
+          isPersisted = true;
           if (
             pending ||
             this.connectionVersion !== connectionVersion ||
@@ -1606,14 +1800,14 @@ export class AIChatInput extends SignalWatcher(
             (isContextCurrent && !isContextCurrent())
           )
             return;
-          sources?.consume();
+          captured?.consume();
           if (context.consume()) onPersisted?.();
         },
         input: text,
         contexts: this._getMatchedContexts(context.value, !pending),
         attachments: images,
         selectedSources: {
-          docIds: [...(context.value.docs ?? [])],
+          docIds,
           blobIds: (context.value.attachments ?? []).map(
             attachment => attachment.sourceId
           ),
@@ -1635,16 +1829,22 @@ export class AIChatInput extends SignalWatcher(
         images.map(image => readBlobAsURL(image, preparationSignal))
       );
       preparationSignal.throwIfAborted();
-      if (sources) {
+      if (!messageSources.isEmpty) {
+        this.sourceCheckStatus = messageSources.needsAnswer
+          ? 'sending'
+          : undefined;
         try {
-          expanded = await sources.resolve(preparationSignal);
-        } catch {
+          plan = await messageSources.resolve(preparationSignal);
+        } catch (error) {
           preparationSignal.throwIfAborted();
-          this.reportSourceCheckFailure();
+          if (error instanceof SourcesUnavailableError && !pending)
+            this.sources?.markUnavailable(error.sources);
+          else this.reportSourceFailure(error);
+          return;
         }
-        // Nothing was sent. The text and every source are still here.
-        if (!expanded) return;
         preparationSignal.throwIfAborted();
+        // Nothing was sent. The text and every remaining source are still here.
+        if (!messageSources.isComplete(plan)) return;
       }
     } catch (error) {
       if (preparationSignal.aborted) return;
@@ -1654,6 +1854,7 @@ export class AIChatInput extends SignalWatcher(
       if (this.preparation === preparation) {
         this.preparation = undefined;
         this.isPreparing = false;
+        this.sourceCheckStatus = undefined;
       }
       preparation.controller.abort();
     }
@@ -1675,7 +1876,7 @@ export class AIChatInput extends SignalWatcher(
     };
     pending?.signal.addEventListener('abort', abortPending, { once: true });
     try {
-      await submit(imageAttachments, expanded);
+      await submit(imageAttachments, plan);
     } finally {
       pending?.signal.removeEventListener('abort', abortPending);
     }

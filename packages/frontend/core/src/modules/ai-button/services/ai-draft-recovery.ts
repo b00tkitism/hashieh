@@ -159,10 +159,15 @@ function decodeFile(data: unknown, size: number) {
   return bytes;
 }
 
+/**
+ * Text and images must fit. Selected files that do not fit are refused as well,
+ * unless the caller can tell the user that only their names are included.
+ */
 export async function exportDraftRecovery(
   state: AIDraftState,
   missing: readonly CacheFile[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  onOmitted?: (names: string[]) => void
 ): Promise<Blob> {
   signal.throwIfAborted();
   const fields = text(state);
@@ -197,15 +202,20 @@ export async function exportDraftRecovery(
     });
   }
   const exportedSources = [];
+  const omitted: string[] = [];
   for (const source of sources) {
     if (source.kind !== 'file') {
       exportedSources.push(source);
       continue;
     }
     const { file, id: _id, ...record } = source;
-    if (file) bytes += file.size;
-    if (bytes > DRAFT_RECOVERY_LIMITS.imageBytes) invalid();
-    const data = file ? await encodeFile(file, signal) : null;
+    const fits = !file || bytes + file.size <= DRAFT_RECOVERY_LIMITS.imageBytes;
+    if (!fits) {
+      if (!onOmitted) invalid();
+      omitted.push(record.name);
+    }
+    const data = file && fits ? await encodeFile(file, signal) : null;
+    if (file && data !== null) bytes += file.size;
     exportedSources.push({ ...record, data, missing: data === null });
   }
   signal.throwIfAborted();
@@ -230,6 +240,7 @@ export async function exportDraftRecovery(
     { type: 'application/json' }
   );
   if (blob.size > DRAFT_RECOVERY_LIMITS.fileBytes) invalid();
+  if (omitted.length) onOmitted?.(omitted);
   return blob;
 }
 

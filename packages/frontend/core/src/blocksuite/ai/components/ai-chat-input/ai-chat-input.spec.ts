@@ -164,6 +164,8 @@ async function createInput() {
     getDocMeta: vi.fn(() => null),
     getTitle: vi.fn(docId => `Doc ${docId}`),
     getTagTitle: vi.fn(tagId => `Tag ${tagId}`),
+    isSourceAvailable: async () => true,
+    findSource: () => undefined,
   } as unknown as AIChatInput['docDisplayConfig'];
   input.reasoningConfig = { enabled: signal(false), setEnabled: vi.fn() };
   input.aiToolsConfigService = {

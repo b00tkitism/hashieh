@@ -67,6 +67,12 @@ export interface AIDraft {
   readonly issue: ReadonlySignal<
     'storage' | 'conflict' | 'missing' | undefined
   >;
+  /**
+   * Changes that a storage failure kept out of the saved draft. `retry` tries
+   * them again, and so do later saves for sources. With 'sources', only the
+   * storage of the selected sources failed, and their files could be read.
+   */
+  readonly unsaved: ReadonlySignal<'sources' | 'other' | undefined>;
   readonly ready: ReadonlySignal<boolean>;
   isCurrent(): boolean;
   getDraft(): Promise<AIDraftSnapshot>;
@@ -74,9 +80,15 @@ export interface AIDraft {
     data: Partial<AIDraftState>,
     options?: { discardMissing?: boolean; signal?: AbortSignal }
   ): Promise<void>;
+  /** Saves the changes that could not be saved before. */
+  retry(options?: { signal?: AbortSignal }): Promise<void>;
   exportDraft(
     data: AIDraftState,
-    options?: { signal?: AbortSignal }
+    options?: {
+      signal?: AbortSignal;
+      /** Names of selected files that are too large for the exported file. */
+      onOmitted?: (names: string[]) => void;
+    }
   ): Promise<Blob>;
   prepareRecovery(
     file: Blob,
@@ -89,6 +101,9 @@ export interface AIDraft {
   hasLegacyDraft(): boolean;
   exportLegacyDraft(options?: { signal?: AbortSignal }): Promise<Blob>;
 }
+
+const FIRST_RETRY_DELAY = 5_000;
+const LAST_RETRY_DELAY = 5 * 60_000;
 
 /** Reads the files whose bytes are not saved yet. */
 function prepareSources(
@@ -181,6 +196,24 @@ export class AIDraftService extends Service {
     const ready = createSignal(false);
     const fields = DRAFT_FIELDS;
     const failedFields = new Set<keyof AIDraftState>();
+    const unsaved = createSignal<'sources' | 'other' | undefined>(undefined);
+    let retained: Partial<AIDraftState> = {};
+    let storageRefused = false;
+    let retryDelay = 0;
+    let retryAt = 0;
+    const updateUnsaved = () => {
+      const count = Object.keys(retained).length;
+      if (!retained.sources) retryDelay = retryAt = 0;
+      unsaved.value = !count
+        ? undefined
+        : count === 1 && retained.sources && storageRefused && !needsReload
+          ? 'sources'
+          : 'other';
+    };
+    const forgetUnsaved = () => {
+      retained = {};
+      updateUnsaved();
+    };
     let needsReload = false;
     const enqueue = <Value>(
       operation: (operationSignal: AbortSignal) => Promise<Value>,
@@ -212,8 +245,10 @@ export class AIDraftService extends Service {
         })
         .catch(error => {
           if (isCurrent() && changed !== 'export' && !operationSignal.aborted) {
-            if (changed === 'read') needsReload = true;
-            else changed.forEach(field => failedFields.add(field));
+            if (changed === 'read') {
+              needsReload = true;
+              updateUnsaved();
+            } else changed.forEach(field => failedFields.add(field));
             issue.value =
               error instanceof AIDraftConflictError ? 'conflict' : 'storage';
           }
@@ -225,81 +260,28 @@ export class AIDraftService extends Service {
       );
       return withDraftAbort(result, operationSignal);
     };
-    return {
-      signal,
-      pending: new AIPendingInbox(
-        this.pendingStorage,
-        {
-          serverId: server.id,
-          baseUrl: server.baseUrl,
-          accountId: expectedAccountId,
-          workspaceId,
-          docId,
-        },
-        signal,
-        isCurrent
-      ),
-      issue,
-      ready,
-      isCurrent,
-      getDraft: () => {
-        if (!reading) {
-          ready.value = false;
-          reading = enqueue(async operationSignal => {
-            const loaded = await this.storage.read(key, operationSignal);
-            assertCurrent();
-            baseline = loaded.record;
-            missingImages = loaded.state.missingImages.map(image => ({
-              ...image,
-            }));
-            needsReload = false;
-            failedFields.clear();
-            issue.value = loaded.state.missingImages.length
-              ? 'missing'
-              : undefined;
-            ready.value = true;
-            return loaded.state;
-          });
-          const clear = () => {
-            reading = undefined;
-          };
-          reading.then(clear, clear);
-        }
-        return reading.then(state => ({
-          ...state,
-          ...copyDraftContext(state),
-          images: [...state.images],
-          missingImages: state.missingImages.map(image => ({ ...image })),
-          ...(state.sources
-            ? { sources: copyDraftSources(state.sources) }
-            : {}),
-        }));
-      },
-      setDraft: (data, options) => {
-        let context: Pick<AIDraftState, 'sources'> & AIDraftContext;
-        try {
-          context = {
-            ...copyDraftContext(data),
-            ...(data.sources
-              ? { sources: copyDraftSources(data.sources) }
-              : {}),
-          };
-        } catch (error) {
-          return enqueue(
-            async () => {
-              throw error;
-            },
-            fields.filter(field => data[field] !== undefined),
-            options?.signal
-          );
-        }
-        const patch = {
-          ...data,
-          ...context,
-          ...(data.images ? { images: [...data.images] } : {}),
-        };
-        return enqueue(
-          async operationSignal => {
+    const save = (
+      values: Partial<AIDraftState>,
+      options?: { discardMissing?: boolean; signal?: AbortSignal },
+      again = false
+    ) => {
+      const patch = { ...values };
+      const changed = fields.filter(field => patch[field] !== undefined);
+      return enqueue(
+        async operationSignal => {
+          if (again) {
+            // A newer change can have been saved while this one waited.
+            const replaced = changed.filter(
+              field => retained[field] !== patch[field]
+            );
+            for (const field of replaced) {
+              delete patch[field];
+              changed.splice(changed.indexOf(field), 1);
+            }
+            if (!changed.length) return;
+          }
+          let prepared = false;
+          try {
             if (!baseline) {
               const loaded = await this.storage.read(key, operationSignal);
               baseline = loaded.record;
@@ -332,7 +314,8 @@ export class AIDraftService extends Service {
             const previous = baseline;
             const retainedMissing =
               patch.images && options?.discardMissing ? [] : missingImages;
-            baseline = await this.storage.write(
+            prepared = true;
+            const written = await this.storage.write(
               key,
               { ...patch, images, sources, missingImages: retainedMissing },
               baseline,
@@ -340,16 +323,25 @@ export class AIDraftService extends Service {
             );
             assertCurrent();
             missingImages = retainedMissing;
-            const changed = fields.filter(field => patch[field] !== undefined);
-            changed.forEach(field => failedFields.delete(field));
-            if (
-              fields.some(
-                field =>
-                  patch[field] === undefined &&
-                  JSON.stringify(previous[field]) !==
-                    JSON.stringify(baseline?.[field])
-              )
-            ) {
+            for (const field of changed) {
+              failedFields.delete(field);
+              delete retained[field];
+            }
+            const changedElsewhere = fields.filter(
+              field =>
+                patch[field] === undefined &&
+                JSON.stringify(previous[field]) !==
+                  JSON.stringify(written[field])
+            );
+            // This view never showed those values, so a later save of the same
+            // field must still be refused.
+            baseline = {
+              ...written,
+              ...Object.fromEntries(
+                changedElsewhere.map(field => [field, previous[field]])
+              ),
+            };
+            if (changedElsewhere.length) {
               needsReload = true;
               issue.value = 'conflict';
             } else if (
@@ -359,12 +351,138 @@ export class AIDraftService extends Service {
             ) {
               issue.value = missingImages.length ? 'missing' : undefined;
             }
+            updateUnsaved();
             if (ready.value || patch.images || !baseline.images.length)
               ready.value = true;
-          },
-          fields.filter(field => patch[field] !== undefined),
-          options?.signal
-        );
+          } catch (error) {
+            if (isCurrent() && !operationSignal.aborted) {
+              for (const field of changed) delete retained[field];
+              if (
+                !(error instanceof AIDraftConflictError) &&
+                !options?.discardMissing
+              ) {
+                retained = {
+                  ...retained,
+                  ...Object.fromEntries(
+                    changed.map(field => [field, patch[field]])
+                  ),
+                };
+                storageRefused = prepared;
+                retryAt = retryDelay ? performance.now() + retryDelay : 0;
+                retryDelay = Math.min(
+                  retryDelay ? retryDelay * 2 : FIRST_RETRY_DELAY,
+                  LAST_RETRY_DELAY
+                );
+              }
+              updateUnsaved();
+            }
+            throw error;
+          }
+        },
+        changed,
+        options?.signal
+      );
+    };
+    /**
+     * Typing saves the text again by itself, but nothing repeats the sources.
+     * Their files are not written again for every typed character.
+     */
+    const retryWhenDue = () => {
+      const { sources } = retained;
+      if (
+        sources &&
+        !needsReload &&
+        isCurrent() &&
+        performance.now() >= retryAt
+      )
+        save({ sources }, undefined, true).catch(() => {});
+    };
+    return {
+      signal,
+      pending: new AIPendingInbox(
+        this.pendingStorage,
+        {
+          serverId: server.id,
+          baseUrl: server.baseUrl,
+          accountId: expectedAccountId,
+          workspaceId,
+          docId,
+        },
+        signal,
+        isCurrent
+      ),
+      issue,
+      unsaved,
+      ready,
+      isCurrent,
+      getDraft: () => {
+        if (!reading) {
+          ready.value = false;
+          reading = enqueue(async operationSignal => {
+            const loaded = await this.storage.read(key, operationSignal);
+            assertCurrent();
+            baseline = loaded.record;
+            missingImages = loaded.state.missingImages.map(image => ({
+              ...image,
+            }));
+            needsReload = false;
+            failedFields.clear();
+            forgetUnsaved();
+            issue.value = loaded.state.missingImages.length
+              ? 'missing'
+              : undefined;
+            ready.value = true;
+            return loaded.state;
+          });
+          const clear = () => {
+            reading = undefined;
+          };
+          reading.then(clear, clear);
+        }
+        return reading.then(state => ({
+          ...state,
+          ...copyDraftContext(state),
+          images: [...state.images],
+          missingImages: state.missingImages.map(image => ({ ...image })),
+          ...(state.sources
+            ? { sources: copyDraftSources(state.sources) }
+            : {}),
+        }));
+      },
+      setDraft: (data, options) => {
+        let context: Pick<AIDraftState, 'sources'> & AIDraftContext;
+        try {
+          context = {
+            ...copyDraftContext(data),
+            ...(data.sources
+              ? { sources: copyDraftSources(data.sources) }
+              : {}),
+          };
+        } catch (error) {
+          const refused = fields.filter(field => data[field] !== undefined);
+          return enqueue(
+            async () => {
+              for (const field of refused) delete retained[field];
+              updateUnsaved();
+              throw error;
+            },
+            refused,
+            options?.signal
+          );
+        }
+        const patch = {
+          ...data,
+          ...context,
+          ...(data.images ? { images: [...data.images] } : {}),
+        };
+        const saving = save(patch, options);
+        saving.then(retryWhenDue, () => {});
+        return saving;
+      },
+      retry: async options => {
+        if (unsaved.value) await save(retained, options, true);
+        else if (issue.value === 'storage')
+          throw new Error('AI draft cannot be saved again');
       },
       exportDraft: async (data, options) => {
         assertCurrent();
@@ -374,7 +492,8 @@ export class AIDraftService extends Service {
         const exported = await exportDraftRecovery(
           { ...data, images: [...data.images] },
           missingImages,
-          operationSignal
+          operationSignal,
+          names => options?.onOmitted?.(names)
         );
         assertCurrent();
         return exported;
@@ -481,6 +600,7 @@ export class AIDraftService extends Service {
             missingImages = missing;
             failedFields.clear();
             needsReload = false;
+            forgetUnsaved();
             issue.value = missing.length ? 'missing' : undefined;
             ready.value = true;
             return {

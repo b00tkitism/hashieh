@@ -164,6 +164,8 @@ async function setup() {
     getDocMeta: () => undefined,
     getTitle: (docId: string) => docId,
     getTagTitle: () => '',
+    isSourceAvailable: async () => true,
+    findSource: () => undefined,
   } as never;
   input.captureSendContext = vi.fn();
   input.updateContext = vi.fn();

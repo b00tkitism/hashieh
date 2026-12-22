@@ -60,6 +60,11 @@ export type ChatChip =
   | AttachmentChip
   | SelectedContextChip;
 
+export type LibrarySource = {
+  kind: 'doc' | 'tag' | 'collection';
+  id: string;
+};
+
 export interface DocDisplayConfig {
   getIcon: (docId: string) => any;
   getTitle: (docId: string) => string;
@@ -93,7 +98,13 @@ export interface DocDisplayConfig {
   getCollectionPageIds: (collectionId: string) => string[];
   /** Rejects when the answer is unknown, for example without a connection. */
   isSourceAvailable: (
-    source: { kind: 'doc' | 'tag' | 'collection'; id: string },
-    signal: AbortSignal
+    source: LibrarySource,
+    signal: AbortSignal,
+    /** Accepts a permission that was granted earlier instead of asking again. */
+    options?: { cached?: boolean }
   ) => Promise<boolean>;
+  /** What is known without waiting. Undefined before the lists are loaded. */
+  findSource: (
+    source: LibrarySource
+  ) => { name: string } | 'missing' | undefined;
 }

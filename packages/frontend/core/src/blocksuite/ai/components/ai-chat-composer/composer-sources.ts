@@ -1,5 +1,4 @@
 import type { AIDraft } from '@affine/core/modules/ai-button';
-import { withDraftAbort } from '@affine/core/modules/ai-button/services/ai-draft-async';
 import {
   type AIDraftFileSource,
   type AIDraftSource,
@@ -8,8 +7,16 @@ import {
 
 import type { AIChatRuntime, AIChatScopeSelector } from '../../runtime/chat';
 import type { DocDisplayConfig } from '../ai-chat-chips';
+import type { LibrarySource } from '../ai-chat-chips/type';
+import {
+  checkSources,
+  sourceKey,
+  sourceName,
+  type SourceObserver,
+  SourcesUnavailableError,
+  toLibrarySource,
+} from './message-sources';
 
-const CHECK_TIMEOUT = 15000;
 const NO_ITEMS: readonly AIChatScopeSelector[] = [];
 const NO_SOURCES: readonly AIDraftSource[] = [];
 
@@ -18,11 +25,11 @@ const fileIds = new WeakMap<File, string>();
 /** Selections the server already has. They are not part of the draft anymore. */
 const delivered = new WeakSet<AIChatScopeSelector>();
 
-const sourceKey = ({ kind, id }: Pick<AIDraftSource, 'kind' | 'id'>) =>
-  `${kind}:${id}`;
-
 const signature = (sources: readonly AIDraftSource[]) =>
   JSON.stringify(sources.map(({ kind, id, name }) => [kind, id, name]));
+/** A renamed document is no change of the selection. */
+const identity = (sources: readonly AIDraftSource[]) =>
+  JSON.stringify(sources.map(sourceKey));
 
 function toSource(item: AIChatScopeSelector): AIDraftSource | undefined {
   const named = (kind: 'doc' | 'tag' | 'collection', id: string) => ({
@@ -70,17 +77,25 @@ export type MissingFile = {
 
 type CarriedSources = {
   readonly sources: readonly AIDraftSource[];
+  /** Undefined when they could not be saved. */
   readonly saved: string | undefined;
 };
 
+type CarriedState = {
+  readonly sources: CarriedSources | undefined;
+  readonly answers: ReadonlyMap<string, boolean>;
+};
+
+/** One entry of the list of sources that keep a message from being sent. */
+export type BlockingSource = {
+  readonly key: string;
+  readonly kind: AIDraftSource['kind'];
+  readonly name: string;
+  readonly remove: () => void;
+};
+
 export type CapturedSources = {
-  /**
-   * Checks every captured source again and reads the current documents of tags
-   * and collections. Resolves to undefined when nothing may be sent.
-   */
-  resolve(
-    signal: AbortSignal
-  ): Promise<ReadonlyMap<AIChatScopeSelector, readonly string[]> | undefined>;
+  readonly items: readonly AIChatScopeSelector[];
   /** The server has the message, so the draft must not offer it again. */
   consume(): void;
 };
@@ -101,10 +116,13 @@ export class ComposerSources {
   private observed?: {
     items: readonly AIChatScopeSelector[];
     generating: boolean;
+    error: Error | null;
   };
   private missing: MissingFile[] = [];
-  private readonly unavailable = new Set<string>();
+  /** The last answer for each selected source: whether it can be used. */
+  private readonly answers: Map<string, boolean>;
   private readonly removed = new Set<string>();
+  /** The newest unanswered check of each source. */
   private readonly checks = new Map<string, object>();
 
   constructor(
@@ -112,11 +130,18 @@ export class ComposerSources {
       runtime: AIChatRuntime;
       draft: AIDraft | undefined;
       config: () => DocDisplayConfig;
+      /** Documents that belong to the draft without being selected by hand. */
+      references: () => readonly string[];
+      removeReferences: (docIds: readonly string[]) => void;
       isCurrent: () => boolean;
       signal: AbortSignal;
       onChange: () => void;
+      previous?: CarriedState;
     }
-  ) {}
+  ) {
+    this.inherited = options.previous?.sources;
+    this.answers = new Map(options.previous?.answers);
+  }
 
   /** The runtime can still hold the selection of an account that signed out. */
   private get items() {
@@ -133,15 +158,59 @@ export class ComposerSources {
     return this.options.isCurrent() ? this.missing : [];
   }
 
-  /** True while a selected source cannot be used. Sending waits for the user. */
-  get blocked() {
-    return this.missingFiles.length > 0 || this.items.some(this.isUnavailable);
+  private get references() {
+    return this.options.isCurrent() ? this.options.references() : [];
   }
 
-  readonly isUnavailable = (item: AIChatScopeSelector) => {
-    const source = toSource(item);
-    return !!source && this.unavailable.has(sourceKey(source));
-  };
+  /** Everything whose availability can change. */
+  private get librarySources() {
+    const sources = new Map<string, LibrarySource>();
+    for (const item of this.items) {
+      const source = toLibrarySource(item);
+      if (source) sources.set(sourceKey(source), source);
+    }
+    for (const id of this.references) {
+      const source = { kind: 'doc', id } as const;
+      sources.set(sourceKey(source), source);
+    }
+    return [...sources.values()];
+  }
+
+  /** True while a selected source cannot be used. Sending waits for the user. */
+  get blocked() {
+    return (
+      this.missingFiles.length > 0 ||
+      this.librarySources.some(this.isUnavailable)
+    );
+  }
+
+  readonly isUnavailable = (source: LibrarySource) =>
+    this.answers.get(sourceKey(source)) === false;
+
+  /** What the user has to remove or make available again. */
+  get blocking(): readonly BlockingSource[] {
+    const names = new Map(
+      this.list().map(source => [sourceKey(source), source.name])
+    );
+    return [
+      ...this.missingFiles.map(({ source, placeholder }) => ({
+        key: sourceKey(source),
+        kind: source.kind,
+        name: source.name,
+        remove: () => this.removeMissing(placeholder),
+      })),
+      ...this.librarySources.filter(this.isUnavailable).map(source => ({
+        key: sourceKey(source),
+        kind: source.kind,
+        name: sourceName(
+          this.options.config(),
+          source,
+          names.get(sourceKey(source))
+        ),
+        remove: () => this.removeSources([source]),
+      })),
+    ];
+  }
 
   /** The selection as the user sees it. Stable while it does not change. */
   list(): readonly AIDraftSource[] {
@@ -166,15 +235,32 @@ export class ComposerSources {
   readonly sync = () => {
     if (!this.options.isCurrent()) return;
     const { items, generating, observed } = this;
-    if (observed?.items === items && observed.generating === generating) return;
-    this.observed = { items, generating };
-    const selected = new Set(
-      items.map(toSource).map(source => source && sourceKey(source))
-    );
-    for (const key of this.unavailable) {
-      if (!selected.has(key)) this.unavailable.delete(key);
-    }
+    const { error } = this.options.runtime.getSnapshot();
+    if (
+      observed?.items === items &&
+      observed.generating === generating &&
+      observed.error === error
+    )
+      return;
+    this.observed = { items, generating, error };
+    this.forgetRemoved();
     this.persist();
+    if (error !== observed?.error && error instanceof SourcesUnavailableError)
+      this.markUnavailable(error.sources);
+  };
+
+  private forgetRemoved() {
+    const selected = new Set(this.librarySources.map(sourceKey));
+    for (const key of this.answers.keys()) {
+      if (!selected.has(key)) this.answers.delete(key);
+    }
+  }
+
+  /** The documents of the draft changed. They are checked when they are new. */
+  readonly syncReferences = () => {
+    if (!this.options.isCurrent()) return;
+    this.forgetRemoved();
+    this.checkNew(this.references.map(id => ({ kind: 'doc', id })));
   };
 
   private persist() {
@@ -182,7 +268,7 @@ export class ComposerSources {
     // Saving before the restore would replace sources nobody has seen yet.
     if (!draft || !this.restored || this.applying || !isCurrent()) return;
     const sources = this.list();
-    const key = signature(sources);
+    const key = identity(sources);
     if (key === this.saved) return;
     this.saved = key;
     draft.setDraft({ sources: [...sources] }).catch(() => {
@@ -201,17 +287,22 @@ export class ComposerSources {
       : this.inherited;
   }
 
-  async restore(inherited?: CarriedSources) {
+  /** What is known about the selection, for the next binding of this draft. */
+  get state(): CarriedState {
+    return { sources: this.carried, answers: this.answers };
+  }
+
+  async restore() {
+    const { inherited } = this;
     const { draft, isCurrent } = this.options;
     if (!draft) return;
     if (inherited) {
-      this.inherited = inherited;
-      if (isCurrent()) this.apply(inherited.sources, inherited.saved);
+      if (isCurrent()) this.apply(inherited);
       return;
     }
     try {
-      const { sources } = await draft.getDraft();
-      if (isCurrent()) this.apply(sources ?? []);
+      const { sources = [] } = await draft.getDraft();
+      if (isCurrent()) this.apply({ sources, saved: identity(sources) });
     } catch {
       if (isCurrent()) console.warn('AI draft sources could not be restored.');
     }
@@ -229,16 +320,20 @@ export class ComposerSources {
       this.applying = false;
     }
     this.missing = [];
-    this.unavailable.clear();
+    this.answers.clear();
     this.removed.clear();
     this.checks.clear();
-    this.apply(sources);
+    this.apply({ sources, saved: identity(sources) });
   }
 
-  private apply(
-    sources: readonly AIDraftSource[],
-    saved: string | undefined = signature(sources)
-  ) {
+  /** Replaces the names a recovery file claimed by the ones known here. */
+  saveNames(sources: readonly AIDraftSource[]) {
+    if (signature(this.list()) === signature(sources)) return;
+    this.saved = undefined;
+    this.persist();
+  }
+
+  private apply({ sources, saved }: CarriedSources) {
     const { isCurrent, onChange } = this.options;
     const present = new Set([
       ...this.items.map(toSource).map(source => source && sourceKey(source)),
@@ -267,18 +362,21 @@ export class ComposerSources {
       this.applying = false;
     }
     this.restored = true;
+    // From here on this keeps its own list. The old one can hold large files.
+    this.inherited = undefined;
     this.removed.clear();
     this.saved = saved;
     onChange();
     this.persist();
-    this.recheck().catch(() => {});
+    this.checkNew(this.librarySources);
   }
 
   private toItem(
     source: Exclude<AIDraftSource, AIDraftFileSource>
   ): AIChatScopeSelector {
-    const { id, name } = source;
+    const { id } = source;
     const config = this.options.config();
+    const name = sourceName(config, source, source.name);
     switch (source.kind) {
       case 'doc':
         return { kind: 'doc', docId: id, name };
@@ -322,87 +420,91 @@ export class ComposerSources {
     this.persist();
   }
 
+  private removeSources(sources: readonly LibrarySource[]) {
+    if (!this.options.isCurrent()) return;
+    const keys = new Set(sources.map(sourceKey));
+    for (const item of this.items) {
+      const source = toLibrarySource(item);
+      if (source && keys.has(sourceKey(source)))
+        this.dispatch('removeScopeSelector', item);
+    }
+    const removed = this.references.filter(id =>
+      keys.has(sourceKey({ kind: 'doc', id }))
+    );
+    if (removed.length) this.options.removeReferences(removed);
+    this.forgetRemoved();
+    this.options.onChange();
+    this.persist();
+  }
+
   readonly removeUnavailable = () => {
     if (!this.options.isCurrent()) return;
     this.missing = [];
-    for (const item of this.items.filter(this.isUnavailable))
-      this.dispatch('removeScopeSelector', item);
-    this.options.onChange();
-    this.persist();
+    this.removeSources(this.librarySources.filter(this.isUnavailable));
   };
 
-  /** Rejects when a source could not be checked; its last state is kept. */
-  readonly recheck = async () => {
-    await this.check(this.items, this.options.signal);
-  };
-
-  private async check(
-    items: readonly AIChatScopeSelector[],
-    signal: AbortSignal
-  ) {
-    const { config, isCurrent, onChange } = this.options;
-    const results = await Promise.allSettled(
-      items.map(async item => {
-        const source = toSource(item);
-        // The bytes of a file are already here.
-        if (!source || source.kind === 'file') return true;
-        const key = sourceKey(source);
-        const token = {};
-        this.checks.set(key, token);
-        const available = await withDraftAbort(
-          config().isSourceAvailable(
-            { kind: source.kind, id: source.id },
-            signal
-          ),
-          signal
-        );
-        if (isCurrent() && this.checks.get(key) === token) {
-          this.checks.delete(key);
-          const changed = available
-            ? this.unavailable.delete(key)
-            : this.items.includes(item) &&
-              !this.unavailable.has(key) &&
-              !!this.unavailable.add(key);
-          if (changed) onChange();
-        }
-        return available;
-      })
-    );
-    const failure = results.find(result => result.status === 'rejected');
-    if (failure) throw failure.reason;
-    return results.every(
-      result => result.status === 'fulfilled' && result.value
-    );
+  private setAnswers(sources: readonly LibrarySource[], available: boolean) {
+    const selected = new Set(this.librarySources.map(sourceKey));
+    let changed = false;
+    for (const source of sources) {
+      const key = sourceKey(source);
+      if (!selected.has(key)) continue;
+      changed ||= (this.answers.get(key) ?? true) !== available;
+      this.answers.set(key, available);
+    }
+    if (changed) this.options.onChange();
   }
 
-  /** Returns undefined when nothing is selected. */
-  capture(): CapturedSources | undefined {
-    const { items } = this;
-    if (!items.length) return;
+  markUnavailable(sources: readonly LibrarySource[]) {
+    if (!this.options.isCurrent()) return;
+    for (const source of sources) this.checks.delete(sourceKey(source));
+    this.setAnswers(sources, false);
+  }
+
+  /** Only the newest check of a source decides how it is shown. */
+  readonly observe = (sources: readonly LibrarySource[]): SourceObserver => {
+    const check = {};
+    for (const source of sources) this.checks.set(sourceKey(source), check);
+    const isNewest = (source: LibrarySource) =>
+      this.checks.get(sourceKey(source)) === check;
     return {
-      resolve: async signal => {
-        const available = await this.check(
-          items,
-          AbortSignal.any([
-            signal,
-            this.options.signal,
-            AbortSignal.timeout(CHECK_TIMEOUT),
-          ])
-        );
-        if (!available || !this.options.isCurrent()) return;
-        const { items: selected } = this;
-        // Removing a source while it is checked withdraws it from the message.
-        if (!items.every(item => selected.includes(item))) return;
-        const config = this.options.config();
-        const docIds = new Map<AIChatScopeSelector, readonly string[]>();
-        for (const item of items) {
-          if (item.kind === 'tag')
-            docIds.set(item, config.getTagPageIds(item.tagId));
-          else if (item.kind === 'collection')
-            docIds.set(item, config.getCollectionPageIds(item.collectionId));
-        }
-        return docIds;
+      answer: (source, available) => {
+        if (!this.options.isCurrent() || !isNewest(source)) return;
+        this.checks.delete(sourceKey(source));
+        this.setAnswers([source], available);
       },
+      end: () => {
+        for (const source of sources.filter(isNewest))
+          this.checks.delete(sourceKey(source));
+      },
+    };
+  };
+
+  private async check(sources: readonly LibrarySource[], cached: boolean) {
+    const { config, signal } = this.options;
+    if (!sources.length) return;
+    const observer = this.observe(sources);
+    await checkSources(sources, { config, signal, cached, observer });
+  }
+
+  /** Rejects when a source could not be checked; its last state is kept. */
+  readonly recheck = () => this.check(this.librarySources, false);
+
+  /** Every message asks again, so here an earlier permission is enough. */
+  private checkNew(sources: readonly LibrarySource[]) {
+    const unknown = sources.filter(source => {
+      const key = sourceKey(source);
+      return !this.answers.has(key) && !this.checks.has(key);
+    });
+    this.check(unknown, true).catch(() => {});
+  }
+
+  /** Returns undefined while the selection does not belong to this view. */
+  capture(): CapturedSources | undefined {
+    if (!this.options.isCurrent()) return;
+    const { items } = this;
+    return {
+      items,
       consume: () => {
         for (const item of items) delivered.add(item);
         this.persist();

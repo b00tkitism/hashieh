@@ -4,6 +4,37 @@ import type {
 } from '@affine/core/modules/ai-button/services/ai-draft-recovery';
 import { I18n } from '@affine/i18n';
 
+import type { LibrarySource } from '../ai-chat-chips/type';
+import type { DescribeSource } from '../ai-chat-composer/source-descriptions';
+
+/** The real source comes first, then how the file called it, then its id. */
+function describeLine(
+  kind: string,
+  source: LibrarySource & { savedName: string },
+  describe: DescribeSource
+) {
+  const { name, state } = describe(source);
+  const { id, savedName } = source;
+  const stateText =
+    state === 'unavailable'
+      ? I18n['com.affine.ai.chat-panel.draft-image-unavailable']()
+      : state === 'unchecked'
+        ? I18n['com.affine.ai.chat-panel.draft-source-unchecked']()
+        : undefined;
+  return [
+    `${kind}: ${name ?? stateText}`,
+    name === undefined ? undefined : stateText,
+    savedName && savedName !== name
+      ? I18n['com.affine.ai.chat-panel.draft-source-saved-name']({
+          name: savedName,
+        })
+      : undefined,
+    id,
+  ]
+    .filter(Boolean)
+    .join(' — ');
+}
+
 export function pickDraftRecovery(signal: AbortSignal): Promise<File | null> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -47,7 +78,8 @@ export function reviewDraftRecovery(
   review: DraftRecoveryReview,
   target: string,
   signal: AbortSignal,
-  visible?: DraftRecoverySummary
+  visible?: DraftRecoverySummary,
+  describe?: DescribeSource
 ): Promise<boolean> {
   signal.throwIfAborted();
   return new Promise(resolve => {
@@ -120,6 +152,24 @@ export function reviewDraftRecovery(
         images.append(item);
       }
       container.append(images);
+      if (describe && summary.docs?.length) {
+        const docs = document.createElement('ul');
+        docs.setAttribute(
+          'aria-label',
+          I18n['com.affine.ai.chat-panel.draft-field-docs']()
+        );
+        for (const id of summary.docs) {
+          const item = document.createElement('li');
+          item.dir = 'auto';
+          item.textContent = describeLine(
+            I18n['com.affine.ai.chat-panel.draft-source-doc'](),
+            { kind: 'doc', id, savedName: '' },
+            describe
+          );
+          docs.append(item);
+        }
+        container.append(docs);
+      }
       if (summary.sources?.length) {
         const sources = document.createElement('ul');
         const label = I18n['com.affine.ai.chat-panel.draft-field-sources']();
@@ -134,6 +184,16 @@ export function reviewDraftRecovery(
         for (const source of summary.sources) {
           const item = document.createElement('li');
           item.dir = 'auto';
+          sources.append(item);
+          const { kind, id, name } = source;
+          if (describe && kind !== 'file' && id) {
+            item.textContent = describeLine(
+              kinds[kind],
+              { kind, id, savedName: name },
+              describe
+            );
+            continue;
+          }
           item.textContent = [
             `${kinds[source.kind]}: ${source.name || source.id}`,
             source.size === undefined ? '' : `${source.size} bytes`,
@@ -143,7 +203,6 @@ export function reviewDraftRecovery(
           ]
             .filter(Boolean)
             .join(' — ');
-          sources.append(item);
         }
         const heading = document.createElement('p');
         heading.textContent = label;

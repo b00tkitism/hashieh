@@ -1,11 +1,16 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
+import { SelectedSourcesUnavailableError } from '../../provider/error';
 import type { AIRequestService } from '../request';
 import type {
   AICreatedMessage,
   AIWithdrawOutcome,
 } from '../request/copilot-client';
-import type { AIChatAction, AIChatSendOptions } from './actions';
+import type {
+  AIChatAction,
+  AIChatSendOptions,
+  AIChatSourcePlan,
+} from './actions';
 import type { AIChatSessionStrategy } from './session-strategy';
 import {
   type AIChatMessage,
@@ -23,6 +28,11 @@ type RuntimeOptions = {
   request: AIRequestService;
   scope: AIChatScope;
   strategy: AIChatSessionStrategy;
+};
+
+type CreatedChatMessage = AICreatedMessage & {
+  /** The sources the server stored with it. */
+  readonly selectionKey: string;
 };
 
 type ComposerAttachment = {
@@ -54,7 +64,7 @@ export class AIChatRuntime {
     sessionId: string | null;
     isScopeCurrent: () => boolean;
     /** Created on the server, but no answer has confirmed its delivery. */
-    message?: AICreatedMessage;
+    message?: CreatedChatMessage;
   };
 
   constructor(private readonly options: RuntimeOptions) {
@@ -84,15 +94,11 @@ export class AIChatRuntime {
     const prepared = this.captureSend(action);
     const { onAccepted, onCompleted } = action;
     let consumed = false;
-    return async (
-      attachmentPreviews?: string[],
-      /** Current documents of the captured tags and collections. */
-      expanded?: ReadonlyMap<AIChatScopeSelector, readonly string[]>
-    ) => {
+    return async (attachmentPreviews?: string[], plan?: AIChatSourcePlan) => {
       if (consumed) return;
       consumed = true;
       if (!isCurrent()) return;
-      if (expanded) prepared.selectedDocIds = prepared.expandDocIds(expanded);
+      if (plan) prepared.applyPlan(plan);
       if (attachmentPreviews)
         prepared.options.attachmentPreviews = [...attachmentPreviews];
       await this.send(
@@ -528,63 +534,113 @@ export class AIChatRuntime {
     const contexts = options.contexts
       ? structuredClone(options.contexts)
       : undefined;
-    const attachments = [
-      ...(isolated ? [] : composer.attachments),
-      ...(options.attachments ?? []),
-    ];
-    for (const blobId of options.selectedSources?.blobIds ?? []) {
-      if (!attachments.includes(blobId)) attachments.push(blobId);
-    }
+    const composerAttachments = this.composerAttachments;
+    const extraAttachments = [...(options.attachments ?? [])];
+    const blobIds = [...(options.selectedSources?.blobIds ?? [])];
     const reasoning = options.reasoning ?? composer.reasoning;
     const toolsConfig = structuredClone(
       options.toolsConfig ?? composer.toolsConfig
     );
     const routeTargetId = options.routeTargetId ?? composer.routeTargetId;
-    const scopeSelectors = scopeItems
-      .map(item => this.selectorInput(item))
-      .filter(selector => selector !== null);
-    for (const docId of options.selectedSources?.docIds ?? []) {
-      if (
-        !scopeSelectors.some(
-          selector => selector.kind === 'document' && selector.id === docId
-        )
-      )
-        scopeSelectors.push({ kind: 'document', id: docId, name: undefined });
-    }
     const focusSelectors = focusItems
       .map(item => this.selectorInput(item))
       .filter(selector => selector !== null);
     const selectedSourceIds = [...(options.selectedSources?.docIds ?? [])];
-    const expandDocIds = (
-      expanded?: ReadonlyMap<AIChatScopeSelector, readonly string[]>
-    ) => [
-      ...[...scopeItems, ...focusItems].flatMap(item => {
-        switch (item.kind) {
-          case 'doc':
-            return [item.docId];
-          case 'tag':
-          case 'collection':
-            return [...(expanded?.get(item) ?? item.docIds)];
-          default:
-            return [];
-        }
-      }),
-      ...selectedSourceIds,
-    ];
-    return {
+    /** Everything that depends on which sources belong to the message. */
+    const select = (plan?: AIChatSourcePlan) => {
+      const items = plan
+        ? scopeItems.filter(item => plan.items.has(item))
+        : scopeItems;
+      const docIds = plan?.docIds ?? selectedSourceIds;
+      const scopeSelectors = items
+        .map(item => {
+          const name = plan?.items.get(item)?.name;
+          return this.selectorInput(
+            name && item.kind !== 'file' && item.kind !== 'blob'
+              ? { ...item, name }
+              : item
+          );
+        })
+        .filter(selector => selector !== null);
+      for (const docId of docIds) {
+        if (
+          !scopeSelectors.some(
+            selector => selector.kind === 'document' && selector.id === docId
+          )
+        )
+          scopeSelectors.push({ kind: 'document', id: docId, name: undefined });
+      }
+      const removedKeys = new Set(
+        scopeItems
+          .filter(item => !items.includes(item))
+          .map(item => this.getScopeSelectorKey(item))
+      );
+      const attachments = [
+        ...(isolated
+          ? []
+          : composerAttachments
+              .filter(
+                ({ selectorKey }) =>
+                  selectorKey === undefined || !removedKeys.has(selectorKey)
+              )
+              .map(({ value }) => value)),
+        ...extraAttachments,
+      ];
+      for (const blobId of blobIds) {
+        if (!attachments.includes(blobId)) attachments.push(blobId);
+      }
+      const removedDocs = new Set([
+        ...selectedSourceIds,
+        ...scopeItems.flatMap(item =>
+          item.kind === 'doc' ? [item.docId] : []
+        ),
+      ]);
+      for (const { id } of scopeSelectors) removedDocs.delete(id);
+      return {
+        selectionKey: JSON.stringify([
+          scopeSelectors.map(({ kind, id }) => [kind, id]),
+          attachments.length,
+        ]),
+        scopeSelectors,
+        attachments,
+        contexts: contexts?.docs
+          ? {
+              ...contexts,
+              docs: contexts.docs.filter(
+                ({ docId }) => !removedDocs.has(docId)
+              ),
+            }
+          : contexts,
+        selectedDocIds: [
+          ...[...items, ...focusItems].flatMap(item => {
+            switch (item.kind) {
+              case 'doc':
+                return [item.docId];
+              case 'tag':
+              case 'collection':
+                return [...(plan?.items.get(item)?.docIds ?? item.docIds)];
+              default:
+                return [];
+            }
+          }),
+          ...docIds,
+        ],
+      };
+    };
+    const { attachments, contexts: _contexts, ...selection } = select();
+    const prepared = {
       composer,
       isolated,
       composerTextRevision: this.composerTextRevision,
-      composerAttachments: this.composerAttachments,
+      composerAttachments,
       content,
       onPersisted: options.onPersisted,
       onBeforeStream: options.onBeforeStream,
       onDelivered: options.onDelivered,
       isPersisted: false,
-      scopeSelectors,
+      sourceCheck: options.sourceCheck,
+      ...selection,
       focusSelectors,
-      selectedDocIds: expandDocIds(),
-      expandDocIds,
       options: {
         input: content,
         contexts,
@@ -601,6 +657,13 @@ export class AIChatRuntime {
         userInfo: options.userInfo ? { ...options.userInfo } : undefined,
       },
     };
+    return Object.assign(prepared, {
+      applyPlan(plan: AIChatSourcePlan) {
+        const { attachments, contexts, ...selection } = select(plan);
+        Object.assign(prepared, selection);
+        Object.assign(prepared.options, { attachments, contexts });
+      },
+    });
   }
 
   private getRetrySend() {
@@ -621,16 +684,10 @@ export class AIChatRuntime {
     onAccepted?: () => void,
     onCompleted?: () => void | Promise<void>,
     retained?: ReturnType<AIChatRuntime['captureSend']>,
-    message?: AICreatedMessage
+    message?: CreatedChatMessage
   ) {
     const prepared = retained ?? this.captureSend(options);
-    const {
-      composer,
-      content,
-      scopeSelectors,
-      focusSelectors,
-      selectedDocIds,
-    } = prepared;
+    const { composer, content, focusSelectors, sourceCheck } = prepared;
     if (!content.trim() || !(retryExisting || this.snapshot.uiPolicy.canSend))
       return;
     const { seq, signal } = this.beginRequest();
@@ -676,6 +733,17 @@ export class AIChatRuntime {
     }
     try {
       signal.throwIfAborted();
+      if (retryExisting && sourceCheck) {
+        const plan = await sourceCheck.resolve(signal);
+        if (seq !== this.requestSeq) return;
+        // The server would answer the message with the sources it already has.
+        prepared.applyPlan(plan);
+        if (message && message.selectionKey !== prepared.selectionKey)
+          throw new SelectedSourcesUnavailableError(
+            'The sources of the message changed after it was created'
+          );
+      }
+      const { scopeSelectors, selectedDocIds } = prepared;
       const session = await this.ensureSession(signal);
       if (seq !== this.requestSeq) return;
       if (!session) {
@@ -703,6 +771,7 @@ export class AIChatRuntime {
       }
 
       signal.throwIfAborted();
+      sourceCheck?.assertPresent();
       const stream = (await this.options.request.executeAction('chat', {
         ...prepared.options,
         workspaceId: this.snapshot.scope.workspaceId,
@@ -718,7 +787,11 @@ export class AIChatRuntime {
         onBeforeStream: prepared.onBeforeStream,
         onMessageCreated: (messageId: string) => {
           if (this.getRetrySend() !== retryState) return;
-          retryState.message = { sessionId: session.sessionId, messageId };
+          retryState.message = {
+            sessionId: session.sessionId,
+            messageId,
+            selectionKey: prepared.selectionKey,
+          };
           if (prepared.isPersisted) return;
           prepared.isPersisted = true;
           Promise.resolve()
@@ -825,7 +898,11 @@ export class AIChatRuntime {
     });
     try {
       signal.throwIfAborted();
-      const outcome = await this.withdrawMessage(retained.message, signal);
+      const { sessionId, messageId } = retained.message;
+      const outcome = await this.withdrawMessage(
+        { sessionId, messageId },
+        signal
+      );
       if (seq !== this.requestSeq || this.getRetrySend() !== retained) return;
       if (outcome === 'withdrawn') retained.message = undefined;
       if (outcome === 'accepted') {

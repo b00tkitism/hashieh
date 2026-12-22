@@ -684,7 +684,8 @@ test('import review includes current unsaved input rather than only the persiste
     review,
     expect.any(String),
     expect.any(AbortSignal),
-    expect.objectContaining({ input: 'unsaved visible text' })
+    expect.objectContaining({ input: 'unsaved visible text' }),
+    expect.any(Function)
   );
   expect(input.textarea.value).toBe('unsaved visible text');
 });

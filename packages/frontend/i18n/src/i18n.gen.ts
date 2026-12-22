@@ -892,6 +892,14 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-failed"](): string;
     /**
+      * `The selected sources could not be saved on this device, usually because its storage is full. You can still send this message. They are lost if you close this view first.`
+      */
+    ["com.affine.ai.chat-panel.draft-sources-unsaved"](): string;
+    /**
+      * `Try saving again`
+      */
+    ["com.affine.ai.chat-panel.draft-save-again"](): string;
+    /**
       * `Reload saved draft`
       */
     ["com.affine.ai.chat-panel.draft-reload"](): string;
@@ -1056,6 +1064,12 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-export-current-confirm"](): string;
     /**
+      * `The draft was exported without the contents of these files, because a recovery file holds at most 32 MiB of images and files: {{names}}. Everything else is included.`
+      */
+    ["com.affine.ai.chat-panel.draft-export-omitted"](options: {
+        readonly names: string;
+    }): string;
+    /**
       * `Import recovered draft`
       */
     ["com.affine.ai.chat-panel.draft-import"](): string;
@@ -1146,6 +1160,16 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-source-file"](): string;
     /**
+      * `saved as “{{name}}”`
+      */
+    ["com.affine.ai.chat-panel.draft-source-saved-name"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Could not be checked`
+      */
+    ["com.affine.ai.chat-panel.draft-source-unchecked"](): string;
+    /**
       * `Some selected sources no longer exist or you can no longer read them. Remove them or check again before sending.`
       */
     ["com.affine.ai.chat-panel.sources-unavailable"](): string;
@@ -1154,17 +1178,54 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.sources-check"](): string;
     /**
+      * `Checking the selected sources…`
+      */
+    ["com.affine.ai.chat-panel.sources-checking"](): string;
+    /**
+      * `Checked again. Some selected sources are still unavailable.`
+      */
+    ["com.affine.ai.chat-panel.sources-still-unavailable"](): string;
+    /**
+      * `The selected sources are available again.`
+      */
+    ["com.affine.ai.chat-panel.sources-available"](): string;
+    /**
       * `Remove unavailable sources`
       */
     ["com.affine.ai.chat-panel.sources-remove"](): string;
+    /**
+      * `Remove {{name}}`
+      */
+    ["com.affine.ai.chat-panel.source-remove"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Remove`
+      */
+    ["com.affine.ai.chat-panel.source-remove-short"](): string;
     /**
       * `Unavailable. Remove it or check again before sending.`
       */
     ["com.affine.ai.chat-panel.source-unavailable"](): string;
     /**
-      * `The selected sources could not be checked. Nothing was sent and your message is still here. Check your connection and try again.`
+      * `These sources could not be checked: {{names}}. Nothing was sent and your message is still here. Check your connection and try again.`
       */
-    ["com.affine.ai.chat-panel.sources-check-failed"](): string;
+    ["com.affine.ai.chat-panel.sources-check-failed"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Nothing was sent. These sources no longer exist or you can no longer read them: {{names}}.`
+      */
+    ["com.affine.ai.chat-panel.sources-request-unavailable"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `{{names}} and {{count}} more`
+      */
+    ["com.affine.ai.chat-panel.sources-more"](options: Readonly<{
+        names: string;
+        count: string;
+    }>): string;
     /**
       * `Unavailable`
       */

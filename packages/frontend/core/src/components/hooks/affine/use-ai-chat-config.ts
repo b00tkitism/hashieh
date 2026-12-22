@@ -17,7 +17,10 @@ import { WorkspaceService } from '@affine/core/modules/workspace';
 import { createSignalFromObservable } from '@blocksuite/affine/shared/utils';
 import { useFramework } from '@toeverything/infra';
 
-import { createSourceAvailability } from './ai-source-availability';
+import {
+  createSourceAvailability,
+  createSourceLookup,
+} from './ai-source-availability';
 
 export function useAIChatConfig() {
   const framework = useFramework();
@@ -103,6 +106,12 @@ export function useAIChatConfig() {
       tagService,
       collectionService,
       guardService,
+    }),
+    findSource: createSourceLookup({
+      docsService,
+      tagService,
+      collectionService,
+      getDocTitle: docId => docDisplayMetaService.title$(docId).value,
     }),
   };
 

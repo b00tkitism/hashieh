@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import { SignalWatcher, WithDisposable } from '@blocksuite/affine/global/lit';
 import { unsafeCSSVarV2 } from '@blocksuite/affine/shared/theme';
 import { ShadowlessElement } from '@blocksuite/affine/std';
@@ -12,6 +13,7 @@ export class ChatPanelChip extends SignalWatcher(
 ) {
   static override styles = css`
     .chip-card {
+      position: relative;
       display: flex;
       height: 24px;
       align-items: center;
@@ -71,6 +73,17 @@ export class ChatPanelChip extends SignalWatcher(
       justify-content: center;
       cursor: pointer;
       border-radius: 4px;
+      border: none;
+      padding: 0;
+      background: transparent;
+    }
+    .chip-card-state {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
     .chip-card-close:hover {
       background: ${unsafeCSSVarV2('layer/background/hoverOverlay')};
@@ -112,6 +125,11 @@ export class ChatPanelChip extends SignalWatcher(
           <span class="chip-card-title">
             <span data-testid="chat-panel-chip-title">${this.name}</span>
           </span>
+          ${
+            this.state === 'failed'
+              ? html`<span class="chip-card-state">${this.tooltip}</span>`
+              : ''
+          }
           <affine-tooltip>${this.tooltip}</affine-tooltip>
         </div>
         ${
@@ -119,9 +137,14 @@ export class ChatPanelChip extends SignalWatcher(
             ? html`${PlusIcon()}`
             : this.closeable
               ? html`
-                  <div class="chip-card-close" @click=${this.onChipDelete}>
+                  <button
+                    type="button"
+                    class="chip-card-close"
+                    aria-label=${I18n['com.affine.ai.chat-panel.source-remove']({ name: this.name })}
+                    @click=${this.onChipDelete}
+                  >
                     ${CloseIcon()}
-                  </div>
+                  </button>
                 `
               : ''
         }

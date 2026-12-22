@@ -3,8 +3,31 @@ import type { CopilotChatHistoryFragment } from '@affine/graphql';
 import type { AICreatedMessage } from '../request/copilot-client';
 import type { AIChatScope, AIChatScopeSelector } from './state';
 
+/** What may be sent of the sources that were selected for a message. */
+export type AIChatSourcePlan = {
+  /** The selected sources that still belong to the message. */
+  readonly items: ReadonlyMap<
+    AIChatScopeSelector,
+    { readonly name?: string; readonly docIds?: readonly string[] }
+  >;
+  /** The documents that still belong to it from `selectedSources`. */
+  readonly docIds: readonly string[];
+};
+
+export interface AIChatSourceCheck {
+  /** Rejects when a source is unavailable or its state is unknown. */
+  resolve(signal: AbortSignal): Promise<AIChatSourcePlan>;
+  /** Throws when a checked source is known to be gone. Never waits. */
+  assertPresent(): void;
+}
+
 export type AIChatSendOptions = {
   input?: string;
+  /**
+   * The caller resolves it before the first attempt, where it can still keep the
+   * message back. The runtime repeats it for every retry.
+   */
+  sourceCheck?: AIChatSourceCheck;
   contextMode?: 'composer' | 'isolated';
   onPersisted?: () => void | Promise<void>;
   /** Awaited before the server can add the message to the chat. */

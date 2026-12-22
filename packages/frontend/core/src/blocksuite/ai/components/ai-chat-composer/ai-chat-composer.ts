@@ -58,6 +58,7 @@ import type {
 } from '../ai-chat-content/context-ownership';
 import type { AIChatInputContext, AIReasoningConfig } from '../ai-chat-input';
 import { ComposerSources } from './composer-sources';
+import { toLibrarySource } from './message-sources';
 
 export class AIChatComposer extends SignalWatcher(
   WithDisposable(ShadowlessElement)
@@ -393,6 +394,11 @@ export class AIChatComposer extends SignalWatcher(
           runtime,
           draft: aiDraftService,
           config: () => this.docDisplayConfig,
+          references: () => this.contextDocIds,
+          removeReferences: this.removeContextDocs,
+          previous: previous?.continues(aiDraftService)
+            ? previous.sources?.state
+            : undefined,
           isCurrent,
           signal: controller.signal,
           onChange: this.syncChipsFromRuntimeSnapshot,
@@ -433,13 +439,7 @@ export class AIChatComposer extends SignalWatcher(
       );
     }
     this.syncChipsFromRuntimeSnapshot();
-    sources
-      ?.restore(
-        previous?.continues(aiDraftService)
-          ? previous.sources?.carried
-          : undefined
-      )
-      .catch(() => {});
+    sources?.restore().catch(() => {});
   }
 
   private readonly beforeChatSourceSend = (
@@ -473,12 +473,49 @@ export class AIChatComposer extends SignalWatcher(
     item: AIChatSnapshot['composer']['scopeSelection']['items'][number]
   ): ChatChip => {
     const chip = this.projectRuntimeItem(item);
-    if (!this.lifetime?.sources?.isUnavailable(item)) return chip;
+    const source = toLibrarySource(item);
+    if (!source || !this.lifetime?.sources?.isUnavailable(source)) return chip;
     return {
       ...chip,
       state: 'failed',
       tooltip: I18n['com.affine.ai.chat-panel.source-unavailable'](),
     };
+  };
+
+  /** Marks documents of the draft context, which are not runtime items. */
+  private readonly updateContextChip = (chip: ChatChip): ChatChip => {
+    if (!isDocChip(chip)) return chip;
+    const state = this.lifetime?.sources?.isUnavailable({
+      kind: 'doc',
+      id: chip.docId,
+    })
+      ? 'failed'
+      : 'finished';
+    if (chip.state === state) return chip;
+    return {
+      ...chip,
+      state,
+      tooltip:
+        state === 'failed'
+          ? I18n['com.affine.ai.chat-panel.source-unavailable']()
+          : undefined,
+    };
+  };
+
+  private get contextDocIds() {
+    return (this.selectedContext?.chips ?? []).flatMap(chip =>
+      isDocChip(chip) ? [chip.docId] : []
+    );
+  }
+
+  private readonly removeContextDocs = (docIds: readonly string[]) => {
+    const selected = this.selectedContext;
+    if (!selected) return;
+    const context = selected.capture?.value ?? selected.value;
+    this.updateContext({
+      docs: context.docs.filter(docId => !docIds.includes(docId)),
+    });
+    this.syncSelectedContext();
   };
 
   private readonly projectRuntimeItem = (
@@ -541,9 +578,19 @@ export class AIChatComposer extends SignalWatcher(
     const snapshot = this.runtime?.getSnapshot();
     const context = snapshot?.composer.scopeSelection;
     if (!context) return;
-    const selectedChips = this.chips.filter(
-      chip => chip.origin === 'selection' || isSelectedContextChip(chip)
+    const contextChips = new Map(
+      this.selectedContext?.chips.map(chip => [
+        chip,
+        this.updateContextChip(chip),
+      ])
     );
+    if (this.selectedContext)
+      this.selectedContext.chips = [...contextChips.values()];
+    const selectedChips = this.chips
+      .filter(
+        chip => chip.origin === 'selection' || isSelectedContextChip(chip)
+      )
+      .map(chip => contextChips.get(chip) ?? chip);
     this.updateChips([
       ...context.items.map(this.runtimeItemToChip),
       ...(this.lifetime.sources?.missingFiles ?? []).map(
@@ -657,10 +704,7 @@ export class AIChatComposer extends SignalWatcher(
       )
         return;
       const context = selected.capture?.value ?? selected.value;
-      if (isDocChip(chip))
-        this.updateContext({
-          docs: context.docs.filter(docId => docId !== chip.docId),
-        });
+      if (isDocChip(chip)) this.removeContextDocs([chip.docId]);
       else if (isAttachmentChip(chip))
         this.updateContext({
           attachments: context.attachments.filter(
@@ -721,13 +765,18 @@ export class AIChatComposer extends SignalWatcher(
       attachments.map(attachment => [attachment.sourceId, attachment])
     ).values())
       chips.push({ ...attachment, state: 'finished', origin: 'selection' });
-    this.selectedContext = { capture, value: this.chatContextValue, chips };
+    this.selectedContext = {
+      capture,
+      value: this.chatContextValue,
+      chips: chips.map(this.updateContextChip),
+    };
     this.updateChips([
       ...this.chips.filter(
         chip => chip.origin !== 'selection' && !isSelectedContextChip(chip)
       ),
-      ...chips,
+      ...this.selectedContext.chips,
     ]);
+    this.lifetime.sources?.syncReferences();
   };
 
   private readonly addSource = async (chip: ChatChip) => {
