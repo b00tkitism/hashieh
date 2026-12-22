@@ -1,3 +1,4 @@
+import { PluginError } from './errors';
 import type { Lifetime } from './lifetime';
 
 const maxSeries = 64;
@@ -10,7 +11,7 @@ export class Timings {
 
   async measure<T>(name: string, fn: () => T | Promise<T>): Promise<T> {
     if (!/^[\w.:-]{1,160}$/.test(name)) {
-      throw new Error('Invalid measurement name');
+      throw new PluginError('invalid', 'Invalid measurement name');
     }
     if (this.series.size >= maxSeries && !this.series.has(name)) {
       name = 'other';
@@ -92,7 +93,7 @@ export class TaskQueue {
         : lifetime.signal;
       signal.throwIfAborted();
       if (this.queue.size >= 64) {
-        throw new Error('Plugin task queue is full');
+        throw new PluginError('busy', 'Plugin task queue is full');
       }
       return new Promise<T>((resolve, reject) => {
         const abort = () => {

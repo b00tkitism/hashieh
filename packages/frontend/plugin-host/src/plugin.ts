@@ -106,6 +106,14 @@ export type Entry = {
 
 export type Hook<T> = { owner: Entry; fn: T };
 
+export type SearchHit = {
+  docId: string;
+  title: string;
+  score: number;
+  blockId?: string;
+  blockContent?: string;
+};
+
 export type Options = {
   platform: Platform;
   version: string;
@@ -126,7 +134,7 @@ export type Options = {
     ws: WorkspaceInfo,
     text: string,
     options?: unknown
-  ) => Promise<{ docId: string }[]>;
+  ) => Promise<SearchHit[]>;
   setEnabled?: (id: string, enabled: boolean, source: Source) => Promise<void>;
 };
 

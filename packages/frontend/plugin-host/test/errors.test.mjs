@@ -1,0 +1,322 @@
+import 'fake-indexeddb/auto';
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { canvasFixture } from './canvas-fixture.mjs';
+import {
+  createHost,
+  dependencyId,
+  fixture,
+  id,
+  memory,
+} from './host-fixture.mjs';
+import { Y } from './load-module.mjs';
+
+const failure = (code, message) => error => {
+  assert.equal(error.name, 'PluginError');
+  assert.equal(error.code, code, error.message);
+  assert.match(error.message, message);
+  assert(error instanceof Error);
+  return true;
+};
+const fails = (run, code, message) =>
+  assert.throws(run, failure(code, message));
+const rejects = (promise, code, message) =>
+  assert.rejects(promise, failure(code, message));
+
+async function setup(t, capabilities, activate = ctx => ctx) {
+  const state = await canvasFixture();
+  state.blocks.set(
+    'text',
+    new Y.Map([
+      ['sys:flavour', 'affine:paragraph'],
+      ['sys:children', new Y.Array()],
+      ['prop:text', new Y.Text('one 👍')],
+    ])
+  );
+  t.after(state.dispose);
+  if (capabilities) {
+    state.storage = memory();
+    const runtime = createHost({ storage: state.storage });
+    runtime.binding.set(state.workspace, 'note');
+    await runtime.load([fixture(id, { capabilities }, { activate })]);
+    await runtime.start();
+    state.limited = await runtime.activate(id);
+    t.after(() => runtime.binding.set());
+  }
+  return state;
+}
+
+test('document failures carry a code for each reaction a plugin can take', async t => {
+  const { ctx, doc, store, blocks, binding, workspace } = await setup(t);
+  const ws = ctx.workspaces.current;
+  const edit = { id: 'text', start: 0, expected: 'one', replacement: '1' };
+  const write = fn => () => doc.transact(fn);
+
+  fails(() => doc.setText('text', 'x'), 'invalid', /Use DocHandle.transact/);
+  fails(
+    write(() => doc.transact(() => {})),
+    'invalid',
+    /Nested transaction/
+  );
+  fails(
+    write(async () => {}),
+    'invalid',
+    /must be synchronous/
+  );
+  fails(
+    write(() => doc.applyTextEdits([{ ...edit, expected: 'two' }])),
+    'stale',
+    /Text changed/
+  );
+  fails(
+    write(() => doc.replaceText('text', 5, 1, '')),
+    'invalid',
+    /splits a Unicode character/
+  );
+  fails(
+    write(() => doc.replaceText('text', 90, 1, '')),
+    'invalid',
+    /Invalid text range/
+  );
+  fails(
+    write(() => doc.formatText('text', 0, 1, { bold: 'yes' })),
+    'invalid',
+    /boolean/
+  );
+  fails(
+    write(() => doc.records('gone').set('key', 1)),
+    'not_found',
+    /Unknown block/
+  );
+  fails(
+    write(() => doc.records('text').set('key', () => {})),
+    'invalid',
+    /Expected JSON/
+  );
+  fails(() => doc.watchRecords('gone', () => {}), 'not_found', /Unknown block/);
+  fails(() => doc.parent('gone'), 'not_found', /Unknown block: gone/);
+  fails(() => doc.watchDelivery(() => {}), 'unavailable', /sync barrier/);
+  fails(() => doc.presence.peers('gone'), 'not_found', /use presence/);
+  fails(
+    () => ctx.docs.scan(ws, { concurrency: 9 }),
+    'invalid',
+    /concurrency between/
+  );
+  fails(() => ctx.docs.open(ws, 'gone'), 'not_found', /no longer available/);
+  fails(() => ctx.docs.open(ws, 'note'), 'unavailable', /Navigation/);
+  await rejects(ctx.docs.get(ws, 'gone'), 'not_found', /Unknown document/);
+  await rejects(
+    ctx.docs.get({ id: 'other' }, 'note'),
+    'closed',
+    /Workspace unavailable/
+  );
+
+  store.readonly = true;
+  fails(() => doc.transact(() => {}), 'read_only', /Read-only document/);
+  store.readonly = false;
+  binding.editor = () => undefined;
+  fails(
+    write(() => doc.moveBlock('text', 'text')),
+    'unavailable',
+    /Open an editable document/
+  );
+  blocks.delete('text');
+  workspace.docCollection.docs.delete('note');
+  fails(() => doc.blocks(), 'closed', /Closed document/);
+});
+
+test('canvas failures distinguish a closed view, read-only access and missing or locked items', async t => {
+  const { ctx, doc, blocks, gfx, root, store } = await setup(t);
+  const canvas = await ctx.canvas.open();
+  const image = {
+    caption: 'Board',
+    sourceId: 'a',
+    size: 1,
+    bounds: [0, 0, 1, 1],
+  };
+  fails(() => canvas.setViewport([0], 1), 'invalid', /Invalid viewport/);
+  fails(() => canvas.select(['gone']), 'not_found', /Unknown canvas element/);
+  fails(() => canvas.insertImage({}, image), 'invalid', /from this plugin/);
+  let key;
+  doc.transact(() => {
+    key = canvas.insertImage(doc, image);
+  });
+  const update = target => () =>
+    doc.transact(() => canvas.updateImage(doc, target, image));
+  fails(update('gone'), 'not_found', /missing, locked or moved/);
+  gfx.getElementById = id => (blocks.has(id) ? { isLocked: () => true } : null);
+  fails(update(key), 'read_only', /missing, locked or moved/);
+  store.readonly = true;
+  await rejects(
+    canvas.storeImage(doc, new Blob(['a'], { type: 'image/png' })),
+    'read_only',
+    /./
+  );
+  root.isConnected = false;
+  fails(() => canvas.selection(), 'closed', /Canvas closed/);
+});
+
+test('capability, permission, dependency and lifetime failures are distinct', async t => {
+  const { ctx, host, limited, binding } = await setup(t, []);
+  fails(
+    () => limited.storage.device.get('key'),
+    'missing_capability',
+    /Missing capability: storage/
+  );
+  fails(
+    () => limited.net.fetch('https://example.test'),
+    'missing_capability',
+    /Missing capability: net/
+  );
+  const doc = await limited.docs.current();
+  fails(() => doc.transact(() => {}), 'missing_capability', /workspace.write/);
+  fails(() => ctx.settings.set('x', 1), 'invalid', /Undeclared setting/);
+  fails(() => ctx.plugins.status('org.other'), 'invalid', /Undeclared/);
+  fails(() => ctx.plugins.exports('org.other'), 'invalid', /Undeclared/);
+  fails(() => ctx.commands.register('x', () => {}), 'invalid', /undeclared/);
+  await rejects(ctx.commands.execute('x'), 'not_found', /Unknown command/);
+  fails(() => ctx.selection.set({}), 'unavailable', /No active editor/);
+  fails(() => ctx.assetUrl('missing.png'), 'not_found', /offline asset/);
+  fails(() => ctx.assetUrl('../secret'), 'invalid', /./);
+  fails(() => ctx.ui.slots.register('x', () => {}), 'invalid', /Undeclared/);
+  await rejects(
+    ctx.search.query(ctx.workspaces.current, 'text'),
+    'unavailable',
+    /Search unavailable/
+  );
+  await rejects(
+    ctx.diagnostics.measure('not valid!', () => {}),
+    'invalid',
+    /measurement name/
+  );
+  binding.canWriteWorkspace = false;
+  fails(
+    () => ctx.storage.workspace.set('key', 1),
+    'read_only',
+    /Read-only workspace/
+  );
+  host.entries.get(id).lifetime.dispose();
+  fails(() => ctx.docs.list({ id: 'notes' }), 'disposed', /Plugin disposed/);
+});
+
+test('service failures distinguish an inactive provider from a missing method', async () => {
+  const host = createHost();
+  await host.load([
+    fixture(dependencyId, {}, { activate: () => ({}) }),
+    fixture(
+      id,
+      { dependencies: { [dependencyId]: '*' } },
+      { activate: ctx => ctx }
+    ),
+  ]);
+  await host.start();
+  const { plugins } = await host.activate(id);
+  await rejects(plugins.call(dependencyId, 'x'), 'not_found', /Missing serv/);
+  const provider = host.entries.get(dependencyId);
+  provider.status = 'configured';
+  await rejects(
+    plugins.call(dependencyId, 'x'),
+    'unavailable',
+    /Unavailable dependency/
+  );
+});
+
+test('local storage failures separate conflicts, versions, a full disk and closed writers', async t => {
+  const state = await setup(t, ['storage']);
+  const ctx = state.limited;
+  const { local } = ctx.storage;
+  const items = await local.open('errors', { version: 2 });
+  await items.commit([{ key: 'a', value: 1 }]);
+  await rejects(
+    items.commit([{ key: 'a', expected: null, value: 2 }]),
+    'conflict',
+    /Revision conflict: a/
+  );
+  assert.equal((await items.get('a')).value, 1);
+  await rejects(local.open('errors'), 'version', /migration required/);
+  await rejects(local.open(''), 'invalid', /collection options/);
+  await rejects(
+    items.commit([
+      { key: 'a', value: 1 },
+      { key: 'a', value: 2 },
+    ]),
+    'invalid',
+    /Duplicate local key/
+  );
+  const writer = local.writer('journal', () => undefined);
+  writer.dispose();
+  await rejects(writer.commit([]), 'closed', /Local writer closed/);
+
+  const { put } = IDBObjectStore.prototype;
+  t.after(() => {
+    IDBObjectStore.prototype.put = put;
+  });
+  const full = new DOMException('Disk full', 'QuotaExceededError');
+  IDBObjectStore.prototype.put = () => {
+    throw full;
+  };
+  await assert.rejects(items.commit([{ key: 'b', value: 1 }]), error => {
+    failure('quota', /Disk full/)(error);
+    assert.equal(error.cause, full);
+    return true;
+  });
+  t.mock.method(state.storage, 'setItem', () => {
+    throw full;
+  });
+  fails(() => ctx.storage.device.set('b', 1), 'quota', /Disk full/);
+});
+
+test('a full task queue asks the plugin to retry, and activation timeouts are typed', async t => {
+  const { ctx } = await setup(t);
+  const stop = new AbortController();
+  const jobs = Array.from({ length: 64 }, () =>
+    ctx.tasks.run('wait', () => {}, { signal: stop.signal }).catch(() => {})
+  );
+  await rejects(
+    ctx.tasks.run('extra', () => {}),
+    'busy',
+    /queue is full/
+  );
+  stop.abort();
+  await Promise.all(jobs);
+
+  const host = createHost({ timeout: 10 });
+  await host.load([fixture(id, {}, { activate: () => new Promise(() => {}) })]);
+  await host.start();
+  await rejects(host.activate(id), 'timeout', /timed out after 10ms/);
+});
+
+test('AI errors are plugin errors with their own name and codes', async t => {
+  const { ctx } = await setup(t);
+  await assert.rejects(ctx.ai.generate({ prompt: 'x', context: [] }), error => {
+    assert.equal(error.name, 'AIError');
+    assert.equal(error.code, 'permission_denied');
+    assert.equal(
+      Object.getPrototypeOf(Object.getPrototypeOf(error)).constructor.name,
+      'PluginError'
+    );
+    return true;
+  });
+});
+
+test('ctx.log names the plugin and keeps console formatting', async t => {
+  const { ctx } = await setup(t);
+  const seen = [];
+  for (const level of ['debug', 'error', 'info', 'log', 'trace', 'warn']) {
+    t.mock.method(console, level, (...args) => seen.push([level, ...args]));
+  }
+  const error = new Error('details');
+  ctx.log.warn('Saved %d notes', 3, error);
+  ctx.log.error(error);
+  const { info } = ctx.log;
+  info();
+  assert.deepEqual(seen, [
+    ['warn', `[${id}] Saved %d notes`, 3, error],
+    ['error', `[${id}]`, error],
+    ['info', `[${id}]`],
+  ]);
+  assert.equal(typeof ctx.log.table, 'function');
+  assert.equal(typeof ctx.log.time, 'function');
+});

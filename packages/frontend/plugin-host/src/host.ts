@@ -7,6 +7,7 @@ import { AITools } from './ai-tools';
 import { catalogTransition, whileUsingFiles } from './catalog-lock';
 import { createContext } from './context';
 import { Decorations } from './decorations';
+import { PluginError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import type { Json } from './json';
 import { bounded, Lifetime, Signal } from './lifetime';
@@ -369,11 +370,11 @@ export class Host {
     // Commands are registered during load, before startup has verified the
     // session. Reject early calls without marking the plugin as failed.
     if (!this.running) {
-      throw new Error('Plugin host has not started');
+      throw new PluginError('unavailable', 'Plugin host has not started');
     }
     const entry = this.entries.get(id);
     if (!entry || !isEnabled(entry.status)) {
-      throw new Error(`${id} unavailable`);
+      throw new PluginError('unavailable', `${id} unavailable`);
     }
     if (entry.pending) {
       return entry.pending;
@@ -385,7 +386,7 @@ export class Host {
           await this.activate(dependency);
         }
         if (generation !== entry.generation) {
-          throw new Error('Activation canceled');
+          throw new PluginError('unavailable', 'Activation canceled');
         }
         const result = await entry.timings.measure('activate', () =>
           bounded(
@@ -394,7 +395,7 @@ export class Host {
           )
         );
         if (generation !== entry.generation) {
-          throw new Error('Activation canceled');
+          throw new PluginError('unavailable', 'Activation canceled');
         }
         entry.exports = result;
         entry.status = 'active';
@@ -419,7 +420,7 @@ export class Host {
 
   registerHandler(entry: Entry, id: string, handler: Handler) {
     if (this.commands.get(id) !== entry || this.handlers.has(id)) {
-      throw new Error(`Duplicate or undeclared command ${id}`);
+      throw new PluginError('invalid', `Duplicate or undeclared command ${id}`);
     }
     this.handlers.set(id, handler);
     return entry.lifetime.add(() => this.handlers.delete(id));
@@ -431,7 +432,7 @@ export class Host {
       if (this.options.execute) {
         return this.options.execute(id);
       }
-      throw new Error(`Unknown command: ${id}`);
+      throw new PluginError('not_found', `Unknown command: ${id}`);
     }
     // Direct plugin execution bypasses the app's command registry. Activation
     // is shared with the registry notification when invoked via the palette.
@@ -439,7 +440,7 @@ export class Host {
     await this.activate(owner.manifest.id);
     const handler = this.handlers.get(id);
     if (!handler) {
-      throw new Error(`No handler for ${id}`);
+      throw new PluginError('unavailable', `No handler for ${id}`);
     }
     return owner.timings.measure(`command:${id.slice(0, 150)}`, () =>
       handler(...args)

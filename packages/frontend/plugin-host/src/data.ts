@@ -2,6 +2,7 @@ import { canvasAPI } from './canvas';
 import type { Contributions } from './contributions';
 import type { DataContext } from './doc-handle';
 import { docsAPI, workspacesAPI } from './docs-api';
+import { PluginError } from './errors';
 import type { Lifetime } from './lifetime';
 import type { WorkspaceBinding } from './workspace';
 import { workspaceStorage } from './workspace-storage';
@@ -32,7 +33,10 @@ export function dataAPI(
       (handle, doc, transaction) => {
         const authorize = context.authorizations.get(handle);
         if (!authorize) {
-          throw new Error('Expected a document from this plugin');
+          throw new PluginError(
+            'invalid',
+            'Expected a document from this plugin'
+          );
         }
         authorize(doc, transaction);
       },

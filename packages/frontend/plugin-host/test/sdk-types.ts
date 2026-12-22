@@ -1,0 +1,103 @@
+// sdk-contract.mjs compiles this file against the SDK's own declarations.
+// The host never imports them, so a changed argument or result would
+// otherwise reach plugin authors as a runtime failure in correct code.
+import type * as SDK from '@affine-ext/api';
+
+import type { createContext } from '../src/context';
+import type { PluginError } from '../src/errors';
+import type { ExtensionRegistry } from '../src/extension-registry';
+
+// TypeScript compares method parameters loosely. Function properties are
+// compared strictly, so a host cannot quietly accept less than it documents.
+type Strict<T> = {
+  [K in keyof T]: T[K] extends (...args: infer Args) => infer Result
+    ? (...args: Args) => Result
+    : T[K];
+};
+
+type Context = ReturnType<typeof createContext>;
+type Handle = Awaited<ReturnType<Context['docs']['get']>>;
+type Canvas = NonNullable<ReturnType<Context['canvas']['current']>>;
+type Records = ReturnType<Handle['records']>;
+type PublicRecords = ReturnType<SDK.DocHandle['records']>;
+type Collection = Awaited<ReturnType<Context['storage']['local']['open']>>;
+
+export function contract(
+  context: Context,
+  handle: Handle,
+  canvas: Canvas,
+  records: Records,
+  collection: Collection,
+  configure: ReturnType<ExtensionRegistry['stable']>,
+  error: PluginError
+) {
+  const { docs, plugins, storage, ui } = context;
+
+  // These two return or accept a type the caller chooses. Nothing in the host
+  // can check it, so compare the untyped form and everything around them.
+  const exports: (id: string) => unknown = plugins.exports;
+  const services = { ...plugins, exports: exports as <T>(id: string) => T };
+  const register: (slot: string, mount: SDK.Mount) => SDK.Disposable =
+    ui.slots.register;
+  const slots = { register: register as SDK.Slots['register'] };
+  const typed = { ...context, plugins: services, ui: { ...ui, slots } };
+
+  typed satisfies SDK.PluginContext;
+  typed satisfies Strict<Omit<SDK.PluginContext, 'plugins' | 'ui'>>;
+  context.ai satisfies Strict<SDK.AI>;
+  context.canvas satisfies Strict<SDK.CanvasAccess>;
+  context.tasks satisfies Strict<SDK.Tasks>;
+  context.diagnostics satisfies Strict<SDK.Diagnostics>;
+  context.clipboard satisfies Strict<SDK.ClipboardAccess>;
+  context.files satisfies Strict<SDK.Files>;
+  context.commands satisfies Strict<SDK.Commands>;
+  context.selection satisfies Strict<SDK.SelectionAccess>;
+  context.settings satisfies Strict<SDK.Settings>;
+  context.workspaces satisfies Strict<SDK.Workspaces>;
+  context.search satisfies Strict<SDK.Search>;
+  context.net satisfies Strict<SDK.Network>;
+  context.env satisfies Strict<SDK.PluginContext['env']>;
+  storage.local satisfies Strict<SDK.LocalStorage>;
+  storage.device satisfies Strict<SDK.ObservableStorage>;
+  storage.workspace satisfies Strict<SDK.ObservableStorage>;
+  storage.blobs satisfies Strict<SDK.Blobs>;
+  docs satisfies Strict<SDK.Docs>;
+  services satisfies Strict<SDK.PluginServices>;
+  ui satisfies Strict<Omit<SDK.PluginUI, 'slots' | 'controls'>>;
+  ui.controls satisfies Strict<SDK.Controls>;
+
+  handle satisfies SDK.DocHandle;
+  handle satisfies Strict<SDK.DocHandle>;
+  handle.presence satisfies Strict<SDK.Presence>;
+  records satisfies Strict<PublicRecords>;
+  collection satisfies Strict<SDK.LocalCollection>;
+  storage.local.writer('', () => undefined) satisfies Strict<SDK.LocalWriter>;
+  canvas satisfies SDK.Canvas;
+  canvas satisfies Strict<SDK.Canvas>;
+  ui.openPanel('', () => ({ dispose() {} })) satisfies Strict<SDK.Panel>;
+  configure satisfies Strict<SDK.ConfigureHost>;
+  error satisfies SDK.PluginError;
+  error.code satisfies SDK.PluginError['code'];
+  ({}) as SDK.PluginError['code'] satisfies PluginError['code'];
+}
+
+// Prove that drift fails. An unused expectation is itself an error.
+export function drift(
+  result: Omit<Context, 'assetUrl'> & { assetUrl(path: string): number },
+  argument: Omit<Handle, 'setText'> & {
+    setText(block: string, text: 'only'): void;
+  },
+  event: Omit<Collection, 'get'> & {
+    get(key: string): Promise<{ revision: number } | undefined>;
+  },
+  missing: Omit<Canvas, 'selection'>
+) {
+  // @ts-expect-error A result has a different type.
+  result satisfies SDK.Assets;
+  // @ts-expect-error An argument accepts fewer values.
+  argument satisfies Strict<SDK.DocHandle>;
+  // @ts-expect-error A field of an asynchronous result changed.
+  event satisfies SDK.LocalCollection;
+  // @ts-expect-error A method is missing.
+  missing satisfies SDK.Canvas;
+}

@@ -1,3 +1,4 @@
+import { PluginError } from './errors';
 import { type Disposable, invoke, type Lifetime } from './lifetime';
 
 type Action = {
@@ -54,7 +55,10 @@ function validate(label: string, actions: Action[]) {
     !label.trim() ||
     actions.some(a => !a.label.trim() || typeof a.onClick !== 'function')
   ) {
-    throw new Error('Controls require an accessible label and an action');
+    throw new PluginError(
+      'invalid',
+      'Controls require an accessible label and an action'
+    );
   }
 }
 
@@ -277,7 +281,7 @@ export function nativeControls(lifetime: Lifetime) {
       prepare();
       const width = options.minColumnWidth ?? 240;
       if (!Number.isFinite(width) || width <= 0) {
-        throw new Error('Invalid column width');
+        throw new PluginError('invalid', 'Invalid column width');
       }
       const root = document.createElement('div');
       root.className = 'ext-layout';

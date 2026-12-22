@@ -1,5 +1,6 @@
 import type { Store } from '@blocksuite/affine/store';
 
+import { PluginError } from './errors';
 import { copy, type Json } from './json';
 import { type Disposable, invoke } from './lifetime';
 
@@ -19,7 +20,7 @@ export function presence(
     const { awareness } = store.awarenessStore;
     const check = (write: boolean) => {
       if (active(id, write) !== store) {
-        throw new Error('Editor changed');
+        throw new PluginError('closed', 'Editor changed');
       }
     };
     const read = (known: Set<number>): Update => {
@@ -103,7 +104,7 @@ export function presence(
           __affinePulse: pulse,
         };
         if (new TextEncoder().encode(JSON.stringify(message)).length > 8192) {
-          throw RangeError('Presence exceeds 8 KiB');
+          throw new PluginError('limit', 'Presence exceeds 8 KiB');
         }
         awareness.setLocalStateField(field, message);
       };
@@ -150,7 +151,7 @@ export function presence(
         awareness.on('change', changed);
         publish({});
         if (disposed || !owns()) {
-          throw new Error('Presence session closed');
+          throw new PluginError('closed', 'Presence session closed');
         }
         slots.get(field)?.dispose();
         slots.set(field, { dispose: release });
@@ -167,7 +168,7 @@ export function presence(
         dispose: token.dispose,
         update(data: State) {
           if (disposed || !owns()) {
-            throw new Error('Presence session closed');
+            throw new PluginError('closed', 'Presence session closed');
           }
           try {
             check(true);

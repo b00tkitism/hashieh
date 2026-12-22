@@ -3,6 +3,7 @@ import type { GfxController } from '@blocksuite/affine/std/gfx';
 import type * as Y from 'yjs';
 
 import { canvasElements, reserveIndex } from './canvas-elements';
+import { PluginError } from './errors';
 import type { Json } from './json';
 import { invoke, Lifetime, Signal } from './lifetime';
 import type { WorkspaceBinding } from './workspace';
@@ -62,7 +63,7 @@ function properties({ caption, sourceId, size, bounds }: Image) {
     size < 0 ||
     !validBounds(bounds)
   ) {
-    throw new Error('Invalid image properties');
+    throw new PluginError('invalid', 'Invalid image properties');
   }
   return {
     caption,
@@ -161,7 +162,7 @@ function taps(root: Root, callback: (id: string) => void, flavour?: string) {
 function overlay(editor: EditorHost, element: HTMLElement) {
   const viewport = editor.closest('.affine-edgeless-viewport');
   if (!viewport) {
-    throw new Error('Canvas viewport unavailable');
+    throw new PluginError('unavailable', 'Canvas viewport unavailable');
   }
   const header =
     document.querySelector('[data-testid="mobile-page-header"]') ??
@@ -207,7 +208,7 @@ function attach(
   const { store } = editor;
   const surface = gfx.surface;
   if (!surface) {
-    throw new Error('Canvas surface unavailable');
+    throw new PluginError('unavailable', 'Canvas surface unavailable');
   }
   const current = () =>
     !scope.disposed &&
@@ -220,7 +221,7 @@ function attach(
     active();
   const guard = () => {
     if (!current()) {
-      throw new Error('Canvas closed');
+      throw new PluginError('closed', 'Canvas closed');
     }
   };
   const locked = (id: string) => {
@@ -232,7 +233,7 @@ function attach(
     guard();
     verify(doc, store.spaceDoc, transaction);
     if (readonly() || store.readonly) {
-      throw new Error('Read-only canvas');
+      throw new PluginError('read_only', 'Read-only canvas');
     }
     if (
       id !== undefined &&
@@ -240,7 +241,13 @@ function attach(
         store.getBlock(id)?.model.flavour !== 'affine:image' ||
         locked(id))
     ) {
-      throw new Error('Image missing, locked or moved');
+      throw new PluginError(
+        store.getBlock(id)?.model.flavour === 'affine:image' &&
+          store.getParent(id)?.id === surface.id
+          ? 'read_only'
+          : 'not_found',
+        'Image missing, locked or moved'
+      );
     }
   };
   const view = () => {
@@ -252,7 +259,7 @@ function attach(
     ...canvasElements(gfx, guard, write, locked, value => {
       const active = binding.editor?.(store.spaceDoc);
       if (!active || active.store !== store) {
-        throw new Error('Canvas editor changed');
+        throw new PluginError('closed', 'Canvas editor changed');
       }
       return new active.Text(value);
     }),
@@ -277,7 +284,7 @@ function attach(
         !Number.isFinite(zoom) ||
         zoom <= 0
       ) {
-        throw new Error('Invalid viewport');
+        throw new PluginError('invalid', 'Invalid viewport');
       }
       gfx.viewport.setViewport(zoom, [...center]);
     },
@@ -297,7 +304,7 @@ function attach(
     select(ids: string[]) {
       guard();
       if (ids.some(id => !gfx.getElementById(id))) {
-        throw new Error('Unknown canvas element');
+        throw new PluginError('not_found', 'Unknown canvas element');
       }
       gfx.selection.set({ elements: [...new Set(ids)], editing: false });
     },
@@ -330,7 +337,7 @@ function attach(
     outlineImages(captionPrefix: string) {
       guard();
       if (!captionPrefix) {
-        throw new Error('Expected a nonempty caption prefix');
+        throw new PluginError('invalid', 'Expected a nonempty caption prefix');
       }
       const style = document.createElement('style');
       const attribute = `data-outline-${crypto.randomUUID()}`;
@@ -390,7 +397,7 @@ function attach(
       check('storage');
       write(doc, undefined, false);
       if (!blob?.type?.startsWith('image/')) {
-        throw new Error('Expected an image');
+        throw new PluginError('invalid', 'Expected an image');
       }
       // Drawings exported in an iframe have that frame's Blob prototype.
       // The Web API brand check accepts them and rejects lookalike objects.
@@ -417,7 +424,7 @@ function attach(
     replaceImageSource(doc: object, id: string, sourceId: string) {
       write(doc, id);
       if (typeof sourceId !== 'string' || !sourceId) {
-        throw new Error('Invalid image source');
+        throw new PluginError('invalid', 'Invalid image source');
       }
       store.updateBlock(id, { sourceId });
     },
@@ -545,12 +552,12 @@ export function canvasAPI(
       const view = binding.view?.();
       options?.signal?.throwIfAborted();
       if (!doc || !view || !binding.hasDocument(doc)) {
-        throw new Error('No active document');
+        throw new PluginError('unavailable', 'No active document');
       }
       const ws = binding.current;
       const bound = ws && binding.bindDocument(ws, doc, lifetime);
       if (!bound) {
-        throw new Error('Document changed');
+        throw new PluginError('closed', 'Document changed');
       }
       const navigation = new AbortController();
       const signals = [navigation.signal, session, lifetime.signal];
@@ -559,7 +566,7 @@ export function canvasAPI(
       }
       const signal = AbortSignal.any(signals);
       const off = binding.activeChanged.subscribe(() =>
-        navigation.abort(new Error('Document changed'))
+        navigation.abort(new PluginError('closed', 'Document changed'))
       );
       try {
         if (view.mode !== 'edgeless') {
@@ -579,7 +586,7 @@ export function canvasAPI(
             try {
               signal.throwIfAborted();
               if (!bound.isOpen() || binding.view?.()?.mode !== 'edgeless') {
-                throw new Error('Document changed');
+                throw new PluginError('closed', 'Document changed');
               }
               const handle = current();
               if (handle) {

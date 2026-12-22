@@ -1,5 +1,6 @@
 import { sha } from '@blocksuite/global/utils';
 
+import { PluginError } from './errors';
 import { copy } from './json';
 import type { Lifetime } from './lifetime';
 import type { BlobState, WorkspaceBinding } from './workspace';
@@ -32,11 +33,11 @@ export function workspaceBlobs(
       check('workspace.write');
       const workspace = binding.writable();
       if (!(await workspace.engine.blob.upload?.(key))) {
-        throw new Error('Upload unavailable');
+        throw new PluginError('unavailable', 'Upload unavailable');
       }
       check('workspace.write');
       if (binding.writable() !== workspace) {
-        throw new Error('Closed workspace');
+        throw new PluginError('closed', 'Closed workspace');
       }
     },
     async listLocal() {
@@ -46,7 +47,7 @@ export function workspaceBlobs(
       const items = await workspace.engine.blob.storage?.list();
       check('workspace.write');
       if (binding.writable() !== workspace) {
-        throw new Error('Closed workspace');
+        throw new PluginError('closed', 'Closed workspace');
       }
       return (items ?? []).map(({ key, size, mime }) => ({
         key,
@@ -60,7 +61,7 @@ export function workspaceBlobs(
       const result = await workspace.engine.blob.get(key);
       check('storage');
       if (binding.workspace !== workspace) {
-        throw new Error('Closed workspace');
+        throw new PluginError('closed', 'Closed workspace');
       }
       return result
         ? new Blob([new Uint8Array(result.data)], { type: result.mime })
@@ -75,7 +76,7 @@ export function workspaceBlobs(
       const key = await sha(bytes);
       check('workspace.write');
       if (binding.writable() !== workspace) {
-        throw new Error('Closed workspace');
+        throw new PluginError('closed', 'Closed workspace');
       }
       await workspace.engine.blob.set({
         key,
@@ -84,7 +85,7 @@ export function workspaceBlobs(
       });
       check('workspace.write');
       if (binding.workspace !== workspace) {
-        throw new Error('Closed workspace');
+        throw new PluginError('closed', 'Closed workspace');
       }
       return key;
     },

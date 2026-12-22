@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { parse, PluginError } from './errors';
 import { assertSynchronous, type Lifetime } from './lifetime';
 import type { Entry, Mount } from './plugin';
 
@@ -62,17 +63,20 @@ export type Definition<T> = { spec: T; lifetime: Lifetime };
 // Keep the original wire fields. Upgrading and rolling back cannot race
 // another client's edit by rewriting the document when a view opens.
 function checked(defaults: Properties, values: unknown, complete = false) {
-  const parsed = properties.parse(values);
+  const parsed = parse(properties, values);
   for (const [key, value] of Object.entries(parsed)) {
     if (
       !Object.hasOwn(defaults, key) ||
       typeof value !== typeof defaults[key]
     ) {
-      throw new Error(`Unknown or invalid custom property: ${key}`);
+      throw new PluginError(
+        'invalid',
+        `Unknown or invalid custom property: ${key}`
+      );
     }
   }
   if (complete && Object.keys(parsed).length !== Object.keys(defaults).length) {
-    throw new Error('Incomplete custom property conversion');
+    throw new PluginError('invalid', 'Incomplete custom property conversion');
   }
   return { ...defaults, ...parsed };
 }
@@ -99,7 +103,7 @@ function project(spec: BlockSpec, props: Properties, read: boolean) {
   };
   const result = apply(props, read);
   if (!equalFields(apply(result, !read), props)) {
-    throw new Error('Lossy custom property conversion');
+    throw new PluginError('invalid', 'Lossy custom property conversion');
   }
   return result;
 }
@@ -129,25 +133,28 @@ export class Contributions {
   readonly inlines = new Map<string, InlineSpec>();
 
   addBlock(input: unknown, owner: Entry) {
-    const spec = block.parse(input);
+    const spec = parse<BlockSpec>(block, input);
     if (
       !owner.manifest.contributes.blockFlavours.includes(spec.flavour) ||
       this.blocks.has(spec.flavour)
     ) {
-      throw new Error(`Undeclared or duplicate block flavour: ${spec.flavour}`);
+      throw new PluginError(
+        'invalid',
+        `Undeclared or duplicate block flavour: ${spec.flavour}`
+      );
     }
     if (
       spec.storage &&
       !equalFields(project(spec, spec.defaults, false), spec.storage.defaults)
     ) {
-      throw new Error('Incompatible custom property defaults');
+      throw new PluginError('invalid', 'Incompatible custom property defaults');
     }
     this.blocks.set(spec.flavour, spec);
     return spec;
   }
 
   addInline(input: unknown, owner: Entry, claimed: Set<string>) {
-    const spec = inline.parse(input);
+    const spec = parse<InlineSpec>(inline, input);
     const fields = inlineFields(spec);
     if (
       new Set(fields).size !== fields.length ||
@@ -157,7 +164,10 @@ export class Contributions {
           claimed.has(key)
       )
     ) {
-      throw new Error(`Undeclared or duplicate inline attribute: ${spec.name}`);
+      throw new PluginError(
+        'invalid',
+        `Undeclared or duplicate inline attribute: ${spec.name}`
+      );
     }
     for (const key of fields) {
       claimed.add(key);
@@ -170,7 +180,10 @@ export class Contributions {
   validateBlock(input: CustomBlock) {
     const spec = this.blocks.get(input.flavour);
     if (!spec || typeof input.text !== 'string' || !input.text.trim()) {
-      throw new Error('Expected a registered block with a text fallback');
+      throw new PluginError(
+        'invalid',
+        'Expected a registered block with a text fallback'
+      );
     }
     return project(spec, checked(spec.defaults, input.props), false);
   }
@@ -181,12 +194,12 @@ export class Contributions {
       current.text !== expected.text ||
       !equalFields(current.props, expected.props)
     ) {
-      throw new Error('Custom block changed');
+      throw new PluginError('stale', 'Custom block changed');
     }
   }
 
   validateInline(text: string, attrs: Record<string, string>) {
-    const values = z.record(z.string()).parse(attrs);
+    const values = parse(z.record(z.string()), attrs);
     const spec = [...this.inlines.values()].find(item => !!values[item.name]);
     if (
       !spec ||
@@ -196,7 +209,7 @@ export class Contributions {
       ('prefix' in spec &&
         text !== spec.prefix + values[spec.name] + spec.suffix)
     ) {
-      throw new Error('Invalid inline text or attributes');
+      throw new PluginError('invalid', 'Invalid inline text or attributes');
     }
     return values;
   }

@@ -13,6 +13,7 @@ import { presentAIReview } from './ai-review';
 import { archiveNotice } from './archive-notice';
 import { claimDesktop } from './desktop-bridge';
 import { EditorBridge } from './editor';
+import { PluginError } from './errors';
 import { Host } from './host';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
@@ -47,7 +48,7 @@ async function saveOnAndroid(blob: Blob, name: string, signal: AbortSignal) {
   signal.throwIfAborted();
   const save = getNativeFileSaver();
   if (!save) {
-    throw new Error('Android file saver unavailable');
+    throw new PluginError('unavailable', 'Android file saver unavailable');
   }
   await save(blob, name);
 }

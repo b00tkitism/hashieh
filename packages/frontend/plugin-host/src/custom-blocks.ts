@@ -4,6 +4,7 @@ import {
   type CustomBlock,
   readProperties,
 } from './contributions';
+import { PluginError } from './errors';
 
 // Registered plugin blocks and inline fields. Native blocks use blocks.ts.
 export function customBlockAPI(
@@ -52,7 +53,8 @@ export function customBlockAPI(
           ? store.getModelsByFlavour('affine:note')[0]
           : store.getParent(after);
       if (!container) {
-        throw new Error(
+        throw new PluginError(
+          'not_found',
           after === undefined
             ? 'No note in this document'
             : 'Source block removed'
@@ -63,7 +65,7 @@ export function customBlockAPI(
           ? undefined
           : container.children.findIndex(c => c.id === after) + 1;
       if (index === 0) {
-        throw new Error('Source block removed');
+        throw new PluginError('not_found', 'Source block removed');
       }
       // Check both relationships before writing the portable parent. Yjs
       // transactions batch mutations but do not roll back thrown exceptions.
@@ -84,12 +86,12 @@ export function customBlockAPI(
       const values = contributions.validateBlock(input);
       const model = store.getBlock(id)?.model;
       if (!model || model.flavour !== input.flavour) {
-        throw new Error('Custom block changed');
+        throw new PluginError('stale', 'Custom block changed');
       }
       if (expected || contributions.blocks.get(input.flavour)?.storage) {
         const current = customBlock(id);
         if (!current) {
-          throw new Error('Custom block changed');
+          throw new PluginError('stale', 'Custom block changed');
         }
         if (expected) {
           contributions.assertUnchanged(current, expected);

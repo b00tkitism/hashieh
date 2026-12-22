@@ -1,14 +1,18 @@
 import { aiContext, AIError } from './ai';
 import { pluginAssets } from './assets';
 import { dataAPI } from './data';
+import { PluginError } from './errors';
 import { platformFiles } from './files';
 import type { Host } from './host';
+import type { Json } from './json';
 import { localStorageAPI } from './local';
+import { pluginLog } from './log';
 import { networkAPI } from './net';
 import { platformUI } from './platform-ui';
 import type { Entry, Handler, Mount, Options } from './plugin';
 import type { PluginPreferences } from './preferences';
-import { sdkVersion } from './sdk-version';
+import { features, type SdkVersion } from './sdk-version';
+import type { Request as ContentRequest } from './search';
 import { services } from './services';
 import { ui } from './ui';
 import type { WorkspaceInfo } from './workspace';
@@ -24,7 +28,10 @@ export function createContext(
   const installation = entry.installation;
   const checkInstallation = () => {
     if (options.storage.getItem(`installation:${id}`) !== installation) {
-      throw new Error('Plugin installation changed. Reload to retry.');
+      throw new PluginError(
+        'disposed',
+        'Plugin installation changed. Reload to retry.'
+      );
     }
   };
   const check = (capability?: string) => {
@@ -42,7 +49,10 @@ export function createContext(
       capability &&
       !manifest.capabilities.some(value => value === capability)
     ) {
-      throw new Error(`Missing capability: ${capability}`);
+      throw new PluginError(
+        'missing_capability',
+        `Missing capability: ${capability}`
+      );
     }
   };
   const checkInteractive = () => {
@@ -66,7 +76,9 @@ export function createContext(
     env: Object.freeze({
       platform: options.platform,
       affineVersion: options.version,
-      sdkVersion,
+      // The contract the plugin was built for, not the host's newest.
+      sdkVersion: manifest.sdkVersion as SdkVersion,
+      supports: (feature: string) => features.has(feature),
     }),
     signal: lifetime.signal,
     ai: { ...aiContext(host, entry, options), ...host.ai.context(entry) },
@@ -75,7 +87,7 @@ export function createContext(
     ...platformFiles(lifetime, options.nativeSave),
     subscriptions: lifetime.subscriptions,
     onDispose: lifetime.add,
-    log: console,
+    log: pluginLog(id),
     tasks: entry.tasks.context(lifetime),
     diagnostics: {
       measure: <T>(name: string, fn: () => T | Promise<T>) => {
@@ -106,9 +118,10 @@ export function createContext(
     },
     commands: {
       ...actions.commands,
-      register: (key: string, fn: Handler) => {
+      register: (key: string, fn: (...args: Json[]) => unknown) => {
         checkInteractive();
-        return host.registerHandler(entry, key, fn);
+        // Callers pass JSON; the host itself forwards arguments untyped.
+        return host.registerHandler(entry, key, fn as Handler);
       },
       execute: (key: string, ...args: unknown[]) => {
         checkInteractive();
@@ -129,18 +142,20 @@ export function createContext(
         check();
         const workspace = host.binding.require(ws);
         if (!options.search) {
-          throw new Error('Search unavailable');
+          throw new PluginError('unavailable', 'Search unavailable');
         }
         const results = await options.search(ws, text, queryOptions);
         check();
         if (host.binding.workspace !== workspace) {
-          throw new Error('Closed workspace');
+          throw new PluginError('closed', 'Closed workspace');
         }
         return results.filter(hit => host.binding.hasDocument(hit.docId));
       },
-      registerContentProvider: (fn: Handler) => {
+      registerContentProvider: (
+        fn: (request: ContentRequest) => string | Promise<string>
+      ) => {
         check();
-        const provider = { owner: entry, fn };
+        const provider = { owner: entry, fn: fn as Handler };
         host.providers.add(provider);
         const subscription = lifetime.add(() => {
           host.providers.delete(provider);
@@ -162,7 +177,10 @@ export function createContext(
             slot => slot.id === key || slot.slot === key
           );
           if (!declaration || host.slots.has(declaration.id)) {
-            throw new Error(`Undeclared or duplicate slot ${key}`);
+            throw new PluginError(
+              'invalid',
+              `Undeclared or duplicate slot ${key}`
+            );
           }
           host.slots.set(declaration.id, { owner: entry, fn });
           host.update();
@@ -178,7 +196,10 @@ export function createContext(
       exports: (dependency: string) => {
         checkInteractive();
         if (!Object.hasOwn(manifest.dependencies, dependency)) {
-          throw new Error(`Undeclared dependency ${dependency}`);
+          throw new PluginError(
+            'invalid',
+            `Undeclared dependency ${dependency}`
+          );
         }
         return host.entries.get(dependency)?.exports;
       },

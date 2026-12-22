@@ -1,7 +1,7 @@
 import type { Handler, Hook } from './plugin';
 
 // nbstore may be in a SharedWorker. Never transfer callbacks or a live Y.Doc.
-type Request = {
+export type Request = {
   workspace: string;
   docId: string;
   blockId: string;

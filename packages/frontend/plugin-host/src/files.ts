@@ -1,10 +1,11 @@
+import { PluginError } from './errors';
 import type { Lifetime } from './lifetime';
 import type { Options } from './plugin';
 
 function fileName(name: string) {
   const clean = name.replace(/[/\\:*?"<>|]|\p{Cc}/gu, '_').trim();
   if (!clean || clean === '.' || clean === '..') {
-    throw new Error('Expected a file name');
+    throw new PluginError('invalid', 'Expected a file name');
   }
   return clean;
 }
@@ -18,7 +19,7 @@ export function platformFiles(
       async writeText(value: string) {
         lifetime.assertActive();
         if (!navigator.clipboard?.writeText) {
-          throw new Error('Clipboard unavailable');
+          throw new PluginError('unavailable', 'Clipboard unavailable');
         }
         await navigator.clipboard.writeText(value);
         lifetime.assertActive();
@@ -26,7 +27,7 @@ export function platformFiles(
       async readText() {
         lifetime.assertActive();
         if (!navigator.clipboard?.readText) {
-          throw new Error('Clipboard unavailable');
+          throw new PluginError('unavailable', 'Clipboard unavailable');
         }
         const text = await navigator.clipboard.readText();
         lifetime.assertActive();

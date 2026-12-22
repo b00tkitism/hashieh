@@ -1,3 +1,4 @@
+import { PluginError } from './errors';
 import type { Host } from './host';
 import { type Entry, isEnabled, type Options } from './plugin';
 
@@ -43,11 +44,12 @@ const messages: Record<AIErrorCode, string> = {
   tool_failed: 'The plugin could not complete this AI action.',
 };
 
-export class AIError extends Error {
+export class AIError extends PluginError {
   override readonly name = 'AIError';
+  declare readonly code: AIErrorCode;
 
-  constructor(readonly code: AIErrorCode) {
-    super(messages[code]);
+  constructor(code: AIErrorCode) {
+    super(code, messages[code]);
   }
 }
 

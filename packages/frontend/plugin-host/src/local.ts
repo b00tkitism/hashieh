@@ -1,3 +1,4 @@
+import { PluginError, storageError } from './errors';
 import { copy, type Json } from './json';
 import { assertSynchronous, invoke } from './lifetime';
 import type { WorkspaceBinding } from './workspace';
@@ -60,7 +61,7 @@ function open(name: string) {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(name, 1);
     request.onupgradeneeded = () => request.result.createObjectStore('local');
-    request.onerror = () => reject(request.error);
+    request.onerror = () => reject(storageError(request.error));
     request.onsuccess = () => resolve(request.result);
   });
 }
@@ -75,7 +76,7 @@ function read<T>(request: IDBRequest<T>) {
 function detached(value: Value) {
   assertSynchronous(value, 'Migration');
   if (value === undefined) {
-    throw new Error('A value is required');
+    throw new PluginError('invalid', 'A value is required');
   }
   if (value instanceof ArrayBuffer) {
     return value.slice(0);
@@ -107,7 +108,7 @@ export function localStorageAPI(
       history < 0 ||
       history > 20
     ) {
-      throw new Error('Invalid collection options');
+      throw new PluginError('invalid', 'Invalid collection options');
     }
     const prefix = [binding.require().id, name];
     const dbName = database(account, id);
@@ -118,7 +119,7 @@ export function localStorageAPI(
     };
     const keyOf = (key: string) => {
       if (typeof key !== 'string' || key.length > 2048) {
-        throw new Error('Invalid local key');
+        throw new PluginError('invalid', 'Invalid local key');
       }
       return [...prefix, key];
     };
@@ -154,7 +155,10 @@ export function localStorageAPI(
       const done = new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve();
         tx.onabort = () =>
-          reject(tx.error ?? new Error('Local transaction aborted'));
+          reject(
+            tx.error ??
+              new PluginError('unavailable', 'Local transaction aborted')
+          );
       });
       try {
         const store = tx.objectStore('local');
@@ -165,7 +169,10 @@ export function localStorageAPI(
             !initialize ||
             (current !== undefined && (current > version || !migrate))
           ) {
-            throw new Error('Collection version changed; migration required');
+            throw new PluginError(
+              'version',
+              'Collection version changed; migration required'
+            );
           }
           if (current !== undefined && migrate) {
             for (const key of await read(store.getAllKeys(range))) {
@@ -196,7 +203,7 @@ export function localStorageAPI(
           // Native quota and clone failures may already have aborted it.
         }
         await done.catch(() => undefined);
-        throw error;
+        throw storageError(error);
       }
     }
     async function commit(changes: Change[], accepted = false) {
@@ -209,7 +216,7 @@ export function localStorageAPI(
           'value' in change === 'delete' in change ||
           ('delete' in change && change.delete !== true)
         ) {
-          throw new Error('Specify a value or delete');
+          throw new PluginError('invalid', 'Specify a value or delete');
         }
         return {
           key,
@@ -218,7 +225,7 @@ export function localStorageAPI(
         };
       });
       if (new Set(batch.map(item => item.key[2])).size !== batch.length) {
-        throw new Error('Duplicate local key');
+        throw new PluginError('invalid', 'Duplicate local key');
       }
       const write = () =>
         run(
@@ -234,7 +241,10 @@ export function localStorageAPI(
                 expected !== undefined &&
                 (old?.revision ?? null) !== expected
               ) {
-                throw new Error(`Revision conflict: ${key[2]}`);
+                throw new PluginError(
+                  'conflict',
+                  `Revision conflict: ${key[2]}`
+                );
               }
               if (value === undefined) {
                 store.delete(key);
@@ -319,7 +329,7 @@ export function localStorageAPI(
       return {
         async commit(changes: Change[]) {
           if (closed) {
-            throw new Error('Local writer closed');
+            throw new PluginError('closed', 'Local writer closed');
           }
           check('storage');
           session.throwIfAborted();

@@ -1,4 +1,5 @@
 import { type DataContext, documentHandle } from './doc-handle';
+import { PluginError } from './errors';
 import { copy } from './json';
 import type { Signal } from './lifetime';
 import { readBlocks } from './read-blocks';
@@ -65,10 +66,10 @@ export function docsAPI(context: DataContext) {
       check();
       binding.require(ws);
       if (!binding.hasDocument(id)) {
-        throw new Error('Document no longer available');
+        throw new PluginError('not_found', 'Document no longer available');
       }
       if (!binding.openDoc) {
-        throw new Error('Navigation unavailable');
+        throw new PluginError('unavailable', 'Navigation unavailable');
       }
       binding.openDoc(id, blockId);
     },
@@ -112,7 +113,7 @@ export function docsAPI(context: DataContext) {
     async get(ws: WorkspaceInfo, docId: string) {
       const bound = binding.bindDocument(ws, docId, lifetime);
       if (!bound) {
-        throw new Error(`Unknown document ${docId}`);
+        throw new PluginError('not_found', `Unknown document ${docId}`);
       }
       const { workspace, document, validate, waitForLoad } = bound;
       if (!document.loaded) {

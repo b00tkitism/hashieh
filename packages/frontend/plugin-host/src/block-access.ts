@@ -1,6 +1,8 @@
 import type { Store, Text } from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 
+import { PluginError } from './errors';
+
 export function range(text: Y.Text, start: number, length: number) {
   if (
     !Number.isSafeInteger(start) ||
@@ -9,7 +11,7 @@ export function range(text: Y.Text, start: number, length: number) {
     length < 0 ||
     start + length > text.length
   ) {
-    throw RangeError('Invalid text range');
+    throw new PluginError('invalid', 'Invalid text range');
   }
   const value = text.toString();
   for (const index of [start, start + length]) {
@@ -17,7 +19,7 @@ export function range(text: Y.Text, start: number, length: number) {
       /[\uD800-\uDBFF]/.test(value[index - 1]) &&
       /[\uDC00-\uDFFF]/.test(value[index])
     ) {
-      throw RangeError('Range splits a Unicode character');
+      throw new PluginError('invalid', 'Range splits a Unicode character');
     }
   }
 }
@@ -33,21 +35,21 @@ export function blockAccess(
   const get = (id: string) => {
     const block = blocks.get(id);
     if (!block) {
-      throw new Error(`Unknown block: ${id}`);
+      throw new PluginError('not_found', `Unknown block: ${id}`);
     }
     return block;
   };
   const text = (id: string) => {
     const content = get(id).get('prop:text');
     if (!(content instanceof Y.Text)) {
-      throw new Error('Block has no text');
+      throw new PluginError('invalid', 'Block has no text');
     }
     return content;
   };
   const children = (id: string) => {
     const list = get(id).get('sys:children');
     if (!(list instanceof Y.Array)) {
-      throw new Error('Invalid parent');
+      throw new PluginError('invalid', 'Invalid parent');
     }
     return list.toArray() as string[];
   };
@@ -66,18 +68,21 @@ export function blockAccess(
     guard(true);
     const editor = active();
     if (!editor || editor.store.readonly) {
-      throw new Error('Open an editable document to change block structure');
+      throw new PluginError(
+        editor ? 'read_only' : 'unavailable',
+        'Open an editable document to change block structure'
+      );
     }
     return editor;
   };
   const position = (parent: string, before?: string) => {
     const flavour = String(get(parent).get('sys:flavour'));
     if (!['affine:note', 'affine:paragraph', 'affine:list'].includes(flavour)) {
-      throw new Error('Unsupported parent');
+      throw new PluginError('invalid', 'Unsupported parent');
     }
     const list = children(parent);
     if (before !== undefined && !list.includes(before)) {
-      throw new Error('Target is not a child of the parent');
+      throw new PluginError('stale', 'Target is not a child of the parent');
     }
     return before === undefined ? list.length : list.indexOf(before);
   };

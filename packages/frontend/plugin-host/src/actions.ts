@@ -1,3 +1,4 @@
+import { PluginError } from './errors';
 import { copy } from './json';
 import { type Lifetime, Signal } from './lifetime';
 import type { Manifest } from './manifest';
@@ -77,7 +78,10 @@ export class Actions {
           continue;
         }
         if (label !== undefined && typeof label !== 'string') {
-          throw new Error('Expected a synchronous command label');
+          throw new PluginError(
+            'invalid',
+            'Expected a synchronous command label'
+          );
         }
         items.push({
           id,
@@ -102,7 +106,7 @@ export class Actions {
       check();
       const command = this.commands.get(id);
       if (!command || !manifest.contributes.commands.includes(command)) {
-        throw new Error(`Undeclared command ${id}`);
+        throw new PluginError('invalid', `Undeclared command ${id}`);
       }
       return command;
     };
@@ -121,7 +125,7 @@ export class Actions {
         set: (at: Parameters<NonNullable<Actions['select']>>[0]) => {
           check();
           if (!this.select) {
-            throw new Error('No active editor');
+            throw new PluginError('unavailable', 'No active editor');
           }
           this.select(at);
         },
@@ -174,7 +178,10 @@ export class Actions {
         },
         present: (id: string, fn: Present) => {
           if (!own(id).editor || this.presenters.has(id)) {
-            throw new Error(`Missing or duplicate editor action ${id}`);
+            throw new PluginError(
+              'invalid',
+              `Missing or duplicate editor action ${id}`
+            );
           }
           this.presenters.set(id, fn);
           return lifetime.add(() => this.presenters.delete(id));
@@ -198,7 +205,7 @@ export class Actions {
           set: (doc: string, ids: string[]) => {
             check();
             if (!this.markers.has(entry)) {
-              throw new Error('Marker disposed');
+              throw new PluginError('closed', 'Marker disposed');
             }
             entry.workspace = binding.require().id;
             entry.doc = doc;

@@ -2,6 +2,7 @@ import { createElement } from 'react';
 
 import type * as Registry from '../../core/src/commands/registry';
 import type { EditorBridge } from './editor';
+import { PluginError } from './errors';
 import { Glyph } from './glyph';
 import type { Options } from './plugin';
 
@@ -18,7 +19,7 @@ export function commandPalette(
           ?.AffineCommandRegistry.getAll()
           .some(existing => existing.id === command.id)
       ) {
-        throw new Error(`Command collision: ${command.id}`);
+        throw new PluginError('conflict', `Command collision: ${command.id}`);
       }
       return (
         registry()?.registerAffineCommand({
@@ -43,7 +44,7 @@ export function commandPalette(
     execute: id => {
       const command = registry()?.AffineCommandRegistry.get(id);
       if (!command) {
-        throw new Error(`Unknown command: ${id}`);
+        throw new PluginError('not_found', `Unknown command: ${id}`);
       }
       return command.run();
     },

@@ -1,5 +1,6 @@
 import type { YMapEvent } from 'yjs';
 
+import { PluginError, storageError } from './errors';
 import { copy, type Json } from './json';
 import { type Lifetime, Signal } from './lifetime';
 import type { Entry, Options } from './plugin';
@@ -96,6 +97,13 @@ export class PluginPreferences {
       }
       return {};
     };
+    const write = (values: Settings) => {
+      try {
+        this.storage.setItem(storageKey, JSON.stringify(values));
+      } catch (error) {
+        throw storageError(error);
+      }
+    };
     function get(key: string) {
       const values = read();
       return Object.hasOwn(values, key) ? values[key] : undefined;
@@ -103,15 +111,12 @@ export class PluginPreferences {
     return {
       get,
       set: (key: string, value: Json) => {
-        this.storage.setItem(
-          storageKey,
-          JSON.stringify({ ...read(), [key]: copy(value) })
-        );
+        write({ ...read(), [key]: copy(value) });
       },
       delete: (key: string) => {
         const values = read();
         delete values[key];
-        this.storage.setItem(storageKey, JSON.stringify(values));
+        write(values);
       },
       entries: read,
     };
@@ -134,11 +139,11 @@ export class PluginPreferences {
     const id = entry.manifest.id;
     const data = copy(values);
     if (entry.validate && !entry.validate(data)) {
-      throw new Error(JSON.stringify(entry.validate.errors));
+      throw new PluginError('invalid', JSON.stringify(entry.validate.errors));
     }
     if (workspace) {
       if (!entry.manifest.capabilities.includes('workspace.write')) {
-        throw new Error('Requires workspace.write');
+        throw new PluginError('missing_capability', 'Requires workspace.write');
       }
       // The Yjs observer publishes changes for local and remote writes.
       this.binding
@@ -170,7 +175,7 @@ export class PluginPreferences {
           !source.schema?.properties ||
           !Object.hasOwn(source.schema.properties, key)
         ) {
-          throw new Error(`Undeclared setting ${key}`);
+          throw new PluginError('invalid', `Undeclared setting ${key}`);
         }
         const workspace = scope === 'workspace';
         this.save(

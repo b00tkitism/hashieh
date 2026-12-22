@@ -2,6 +2,7 @@ import type { EditorHost } from '@blocksuite/affine/std';
 import type * as Y from 'yjs';
 
 import type { blockAPI } from './blocks';
+import { PluginError } from './errors';
 import { Lifetime, Signal } from './lifetime';
 import { observe } from './observe';
 
@@ -105,7 +106,7 @@ export class WorkspaceBinding {
   writable() {
     const workspace = this.require();
     if (workspace.openOptions?.isSharedMode || !this.canWriteWorkspace) {
-      throw new Error('Read-only workspace');
+      throw new PluginError('read_only', 'Read-only workspace');
     }
     return workspace;
   }
@@ -153,7 +154,7 @@ export class WorkspaceBinding {
     // Two handles may share one Y.Doc. A nested write would inherit the
     // outer plugin's origin and disturb its undo boundary.
     if (this.writing.has(doc)) {
-      throw new Error('Nested transaction');
+      throw new PluginError('invalid', 'Nested transaction');
     }
     const histories = this.histories.get(doc);
     for (const history of histories?.keys() ?? []) {
@@ -341,7 +342,7 @@ export class WorkspaceBinding {
     const validate = () => {
       plugin.assertActive();
       if (!isOpen()) {
-        throw new Error('Closed document');
+        throw new PluginError('closed', 'Closed document');
       }
     };
     const waitForLoad = async (signal?: AbortSignal) => {
@@ -371,7 +372,7 @@ export class WorkspaceBinding {
 
   require(ws?: WorkspaceInfo) {
     if (!this.workspace || (ws && ws.id !== this.workspace.id)) {
-      throw new Error('Workspace unavailable');
+      throw new PluginError('closed', 'Workspace unavailable');
     }
     return this.workspace;
   }

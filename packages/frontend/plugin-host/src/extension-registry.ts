@@ -11,6 +11,7 @@ import type { Framework, GeneralIdentifier } from '@toeverything/infra';
 
 import { Contributions, inlineFields } from './contributions';
 import { blockView, fallbackStyle, inlineView } from './custom-views';
+import { PluginError } from './errors';
 import { assertSynchronous, Signal } from './lifetime';
 import type { Entry, Handler, Hook, Options } from './plugin';
 import type { modules } from './shared';
@@ -51,7 +52,7 @@ export class ExtensionRegistry {
 
     for (const flavour of entry.manifest.contributes.blockFlavours) {
       if (!this.schemas.has(flavour)) {
-        throw new Error(`Missing schema for ${flavour}`);
+        throw new PluginError('invalid', `Missing schema for ${flavour}`);
       }
     }
     const registered = this.contributions.get(entry);
@@ -60,7 +61,7 @@ export class ExtensionRegistry {
     );
     for (const key of entry.manifest.contributes.inlineAttributes) {
       if (!fields.has(key)) {
-        throw new Error(`Missing inline attribute ${key}`);
+        throw new PluginError('invalid', `Missing inline attribute ${key}`);
       }
     }
   }
@@ -83,7 +84,7 @@ export class ExtensionRegistry {
     const guard = () => {
       lifetime.assertActive();
       if (this.configuring !== entry) {
-        throw new Error('Only allowed during configure');
+        throw new PluginError('invalid', 'Only allowed during configure');
       }
     };
     return {
@@ -142,7 +143,10 @@ export class ExtensionRegistry {
 
           assertSynchronous(result, 'Framework configuration');
           if (performance.now() - start >= (this.options.timeout ?? 10000)) {
-            throw new Error('Framework configuration timed out');
+            throw new PluginError(
+              'timeout',
+              'Framework configuration timed out'
+            );
           }
         }
         Object.assign(framework, draft.clone());
@@ -185,7 +189,10 @@ export class ExtensionRegistry {
             }
             if (!ext || typeof ext.setup !== 'function') {
               assertSynchronous(ext, 'BlockSuite extension');
-              throw new Error('Expected a synchronous BlockSuite extension');
+              throw new PluginError(
+                'invalid',
+                'Expected a synchronous BlockSuite extension'
+              );
             }
             const before = draft.getFactoryAll(schema);
             const result: unknown = ext.setup(draft);
@@ -197,7 +204,10 @@ export class ExtensionRegistry {
                 before.size !== after.size ||
                 [...before].some(([key, factory]) => after.get(key) !== factory)
               ) {
-                throw new Error('Use editor.registerSchema during configure');
+                throw new PluginError(
+                  'invalid',
+                  'Use editor.registerSchema during configure'
+                );
               }
             }
           }
@@ -230,7 +240,7 @@ export class ExtensionRegistry {
     const configureOnly = () => {
       lifetime.assertActive();
       if (!configuring || this.configuring !== entry) {
-        throw new Error('Only allowed during configure');
+        throw new PluginError('invalid', 'Only allowed during configure');
       }
     };
     return {
@@ -253,7 +263,8 @@ export class ExtensionRegistry {
             !entry.manifest.contributes.blockFlavours.includes(flavour) ||
             this.schemas.has(flavour)
           ) {
-            throw new Error(
+            throw new PluginError(
+              'invalid',
               `Undeclared or duplicate block flavour: ${flavour}`
             );
           }
@@ -269,7 +280,10 @@ export class ExtensionRegistry {
             !(props?.text instanceof store.Text) &&
             typeof props?.text !== 'string'
           ) {
-            throw new Error(`Block ${flavour} requires a text fallback`);
+            throw new PluginError(
+              'invalid',
+              `Block ${flavour} requires a text fallback`
+            );
           }
           const extension = store.BlockSchemaExtension(schema);
           this.schemaExtensions.add(extension);

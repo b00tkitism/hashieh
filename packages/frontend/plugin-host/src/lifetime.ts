@@ -1,3 +1,5 @@
+import { PluginError } from './errors';
+
 export type Disposable = { dispose: () => void };
 
 // Synchronous extension points must close their registration window before
@@ -10,7 +12,7 @@ export function assertSynchronous(result: unknown, operation: string) {
     typeof result.then === 'function'
   ) {
     void Promise.resolve(result).catch(console.error);
-    throw new Error(`${operation} must be synchronous`);
+    throw new PluginError('invalid', `${operation} must be synchronous`);
   }
 }
 
@@ -38,7 +40,7 @@ export class Lifetime {
 
   assertActive() {
     if (this.disposed) {
-      throw new Error('Plugin disposed');
+      throw new PluginError('disposed', 'Plugin disposed');
     }
   }
 
@@ -104,7 +106,7 @@ export async function bounded<T>(
 ): Promise<T> {
   const start = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const error = new Error(`Plugin timed out after ${ms}ms`);
+  const error = new PluginError('timeout', `Plugin timed out after ${ms}ms`);
   try {
     const result = await Promise.race([
       new Promise<never>((_, reject) => {

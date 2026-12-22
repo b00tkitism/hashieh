@@ -8,6 +8,7 @@ import { Text } from '@blocksuite/affine/store';
 import { html } from 'lit';
 
 import type { Target } from './actions';
+import { PluginError } from './errors';
 import type { Host } from './host';
 import { notify } from './ui';
 
@@ -98,7 +99,10 @@ export class EditorBridge {
         target.doc !== at.doc ||
         target.workspace !== at.workspace
       ) {
-        throw new Error('Selection belongs to a different document or block');
+        throw new PluginError(
+          'stale',
+          'Selection belongs to a different document or block'
+        );
       }
       const { selection } = editor.std;
       const { id: blockId, offset: index, length } = at;
@@ -117,7 +121,7 @@ export class EditorBridge {
         length < 0 ||
         index + length > text.length
       ) {
-        throw RangeError('Invalid selection');
+        throw new PluginError('invalid', 'Invalid selection');
       }
       selection.setGroup('note', [
         selection.create(TextSelection, {

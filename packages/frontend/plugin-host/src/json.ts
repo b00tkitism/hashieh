@@ -1,3 +1,5 @@
+import { PluginError } from './errors';
+
 export type Json =
   | null
   | boolean
@@ -16,7 +18,7 @@ export function copy<T>(value: T): T {
         ['function', 'symbol', 'bigint'].includes(typeof item) ||
         (typeof item === 'number' && !Number.isFinite(item))
       ) {
-        throw new Error('Expected JSON');
+        throw new PluginError('invalid', 'Expected JSON');
       }
       return item;
     })

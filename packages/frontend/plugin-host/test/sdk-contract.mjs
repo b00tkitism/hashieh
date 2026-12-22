@@ -38,6 +38,43 @@ compiler.resolveModuleNameLiterals = (names, file) =>
 const program = ts.createProgram([stable, internals], options, compiler);
 const checker = program.getTypeChecker();
 
+// Members can match by name and still differ in arguments or results. Compile
+// the host's inferred types against the same declarations.
+{
+  const root = resolve(import.meta.dirname, '..');
+  const config = ts.parseJsonConfigFileContent(
+    ts.readConfigFile(resolve(root, 'tsconfig.host.json'), ts.sys.readFile)
+      .config,
+    ts.sys,
+    root
+  );
+  const types = resolve(root, 'test/sdk-types.ts');
+  const signatures = ts.createProgram({
+    rootNames: [types, ...config.fileNames.filter(f => f.endsWith('.d.ts'))],
+    options: {
+      ...config.options,
+      paths: { ...config.options.paths, '@affine-ext/api': [stable] },
+    },
+    projectReferences: config.projectReferences,
+  });
+  const source = signatures.getSourceFile(types);
+  const problems = [
+    ...signatures.getOptionsDiagnostics(),
+    ...signatures.getSyntacticDiagnostics(source),
+    ...signatures.getSemanticDiagnostics(source),
+  ];
+  assert.equal(
+    problems.length,
+    0,
+    '\n' +
+      ts.formatDiagnostics(problems, {
+        getCurrentDirectory: () => root,
+        getCanonicalFileName: file => file,
+        getNewLine: () => '\n',
+      })
+  );
+}
+
 function declaration(file, name) {
   const source = program.getSourceFile(file);
   assert(source, `Missing ${file}`);

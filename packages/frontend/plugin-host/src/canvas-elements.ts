@@ -4,6 +4,8 @@ import { generateKeyBetween } from 'fractional-indexing';
 import * as Y from 'yjs';
 import { z } from 'zod';
 
+import { parse, PluginError } from './errors';
+
 const coordinate = z.number().finite();
 const size = coordinate.positive();
 const bounds = z.tuple([coordinate, coordinate, size, size]);
@@ -78,7 +80,7 @@ export function canvasElements(
   text: (value: string) => Text
 ) {
   if (!gfx.surface) {
-    throw new Error('Canvas surface unavailable');
+    throw new PluginError('unavailable', 'Canvas surface unavailable');
   }
   const surface = gfx.surface;
   const store = gfx.doc;
@@ -174,11 +176,12 @@ export function canvasElements(
       };
     }
     if (input.source.id === input.target.id) {
-      throw new Error('Connector endpoints must be distinct');
+      throw new PluginError('invalid', 'Connector endpoints must be distinct');
     }
     for (const end of [input.source, input.target]) {
       if (locked(end.id) || primitiveModel(end.id)?.type !== 'shape') {
-        throw new Error(
+        throw new PluginError(
+          primitiveModel(end.id)?.type === 'shape' ? 'read_only' : 'not_found',
           'Connector requires two unlocked shapes on this canvas'
         );
       }
@@ -202,7 +205,10 @@ export function canvasElements(
   const mutable = (id: string) => {
     const current = element(id);
     if (!current || locked(id)) {
-      throw new Error('Element missing, unsupported or locked');
+      throw new PluginError(
+        current ? 'read_only' : 'not_found',
+        'Element missing, unsupported or locked'
+      );
     }
     return current;
   };
@@ -225,7 +231,7 @@ export function canvasElements(
     },
     insertElement(doc: object, input: Element) {
       write(doc);
-      const parsed = schema.parse(input);
+      const parsed = parse(schema, input);
       if (parsed.kind === 'frame') {
         const index = reserveIndex(gfx, true);
         return store.addBlock(
@@ -247,10 +253,10 @@ export function canvasElements(
     },
     updateElement(doc: object, id: string, input: Element) {
       write(doc);
-      const parsed = schema.parse(input);
+      const parsed = parse(schema, input);
       const current = mutable(id);
       if (current.kind !== parsed.kind) {
-        throw new Error('Element kind changed');
+        throw new PluginError('stale', 'Element kind changed');
       }
       if (parsed.kind === 'frame') {
         store.updateBlock(id, {
@@ -272,7 +278,10 @@ export function canvasElements(
       const current = mutable(id);
       if (current.kind === 'frame') {
         if (Object.keys(getFrame(id)?.childElementIds ?? {}).length) {
-          throw new Error('Move the frame contents before removing it');
+          throw new PluginError(
+            'conflict',
+            'Move the frame contents before removing it'
+          );
         }
         store.deleteBlock(id);
       } else {
@@ -286,7 +295,10 @@ export function canvasElements(
               target?: { id?: string };
             };
             if (edge.source?.id === id || edge.target?.id === id) {
-              throw new Error('Disconnect attached connectors first');
+              throw new PluginError(
+                'conflict',
+                'Disconnect attached connectors first'
+              );
             }
           }
         }

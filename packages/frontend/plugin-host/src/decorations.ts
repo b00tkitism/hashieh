@@ -1,3 +1,4 @@
+import { PluginError } from './errors';
 import { invoke, type Lifetime } from './lifetime';
 import { ui } from './ui';
 
@@ -48,7 +49,10 @@ function rangesFor(line: Element, options: Options) {
       end > content.length ||
       content.slice(start, end).includes('\uFFFC')
     ) {
-      throw new Error('Expected ordered, non-overlapping text ranges');
+      throw new PluginError(
+        'invalid',
+        'Expected ordered, non-overlapping text ranges'
+      );
     }
     boundary = end;
     while (nodes[i] && nodes[i].end <= start) {

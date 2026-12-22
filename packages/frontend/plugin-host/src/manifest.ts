@@ -1,7 +1,7 @@
 import { satisfies, valid, validRange } from 'semver';
 import { z } from 'zod';
 
-import { sdkVersion } from './sdk-version';
+import { supportedSdkVersions } from './sdk-version';
 
 export const identifier = z
   .string()
@@ -180,9 +180,11 @@ export function resolvePlugins(
     if (!definition) {
       return false;
     }
-    if (definition.sdkVersion !== sdkVersion) {
+    if (
+      !supportedSdkVersions.some(version => version === definition.sdkVersion)
+    ) {
       return fail(
-        `Requires SDK ${definition.sdkVersion}; host provides ${sdkVersion}`
+        `Requires SDK ${definition.sdkVersion}; host provides ${supportedSdkVersions.join(', ')}`
       );
     }
     if (definition.engines && !satisfies(version, definition.engines.affine)) {

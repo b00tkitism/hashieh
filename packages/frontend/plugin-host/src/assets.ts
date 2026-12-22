@@ -1,3 +1,4 @@
+import { parse, PluginError } from './errors';
 import { path } from './manifest';
 import type { Entry } from './plugin';
 
@@ -6,10 +7,10 @@ export function pluginAssets(entry: Entry, check: () => void) {
   const urls = new Map<string, string>();
   const assetUrl = (file: string) => {
     check();
-    const key = path.parse(file);
+    const key = parse(path, file);
     const blob = source.assets.get(key);
     if (!blob) {
-      throw new Error(`Missing offline asset: ${key}`);
+      throw new PluginError('not_found', `Missing offline asset: ${key}`);
     }
     let url = urls.get(key);
     if (!url) {

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { type ActiveEditor, blockAccess, range } from './block-access';
 import type { Contributions } from './contributions';
 import { customBlockAPI } from './custom-blocks';
+import { parse, PluginError } from './errors';
 
 // Keep this list deliberately narrower than the schema registry. Unknown
 // flavours, geometry, references and structured props need a native adapter.
@@ -52,9 +53,12 @@ type TextEdit = {
 };
 const props = (flavour: string, values: unknown) => {
   if (!Object.hasOwn(shapes, flavour)) {
-    throw new Error('Unsupported block type');
+    throw new PluginError('invalid', 'Unsupported block type');
   }
-  return shapes[flavour as keyof typeof shapes].parse(values);
+  return parse<Record<string, unknown>>(
+    shapes[flavour as keyof typeof shapes],
+    values
+  );
 };
 
 export function blockAPI(
@@ -84,20 +88,20 @@ export function blockAPI(
         let boundary = Infinity;
         const original = content.toString();
         if (original.length !== content.length) {
-          throw new Error('Text contains inline embeds');
+          throw new PluginError('invalid', 'Text contains inline embeds');
         }
         for (const { start, expected, replacement } of group.sort(
           (a, b) => b.start - a.start
         )) {
           if (typeof expected !== 'string' || typeof replacement !== 'string') {
-            throw new Error('Expected text');
+            throw new PluginError('invalid', 'Expected text');
           }
           range(content, start, expected.length);
           if (start === boundary || start + expected.length > boundary) {
-            throw new Error('Overlapping edits');
+            throw new PluginError('invalid', 'Overlapping edits');
           }
           if (original.slice(start, start + expected.length) !== expected) {
-            throw new Error('Text changed');
+            throw new PluginError('stale', 'Text changed');
           }
           boundary = start;
         }
@@ -123,7 +127,7 @@ export function blockAPI(
       const content = text(id);
       range(content, start, length);
       if (typeof value !== 'string') {
-        throw new Error('Expected text');
+        throw new PluginError('invalid', 'Expected text');
       }
       if (length) {
         content.delete(start, length);
@@ -142,7 +146,7 @@ export function blockAPI(
       const content = text(id);
       range(content, start, length);
       const attributes = Object.fromEntries(
-        Object.entries(marks.parse(style)).map(([key, value]) => [
+        Object.entries(parse(marks, style)).map(([key, value]) => [
           key,
           value || null,
         ])
@@ -156,7 +160,7 @@ export function blockAPI(
       const index = position(parent, before);
       const values = props(input.flavour, input.props ?? {});
       if (input.text !== undefined && typeof input.text !== 'string') {
-        throw new Error('Expected text');
+        throw new PluginError('invalid', 'Expected text');
       }
       return store.addBlock(
         input.flavour,
@@ -169,7 +173,10 @@ export function blockAPI(
       const { store } = writable();
       const values = props(String(get(id).get('sys:flavour')), patch);
       if (!store.getBlock(id)) {
-        throw new Error('Wait for the block to mount before updating it');
+        throw new PluginError(
+          'unavailable',
+          'Wait for the block to mount before updating it'
+        );
       }
       store.updateBlock(id, values);
     },
@@ -187,7 +194,7 @@ export function blockAPI(
         ancestor = parent(ancestor)
       ) {
         if (seen.has(ancestor)) {
-          throw new Error('Cannot create a cycle');
+          throw new PluginError('invalid', 'Cannot create a cycle');
         }
         seen.add(ancestor);
       }
@@ -195,7 +202,7 @@ export function blockAPI(
       const destination = store.getBlock(to)?.model;
       const sibling = before ? store.getBlock(before)?.model : null;
       if (!model || !destination || (before && !sibling) || !parent(id)) {
-        throw new Error('Missing block model');
+        throw new PluginError('unavailable', 'Missing block model');
       }
       store.moveBlocks([model], destination, sibling);
     },
@@ -203,10 +210,11 @@ export function blockAPI(
       const { store } = writable();
       props(String(get(id).get('sys:flavour')), {});
       if (!parent(id)) {
-        throw new Error('Cannot remove a root');
+        throw new PluginError('invalid', 'Cannot remove a root');
       }
       if (children(id).length && options?.recursive !== true) {
-        throw new Error(
+        throw new PluginError(
+          'invalid',
           'Block has children; request recursive deletion explicitly'
         );
       }

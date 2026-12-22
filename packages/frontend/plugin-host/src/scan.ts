@@ -1,3 +1,4 @@
+import { PluginError } from './errors';
 import type { Lifetime } from './lifetime';
 import { readBlocks } from './read-blocks';
 import type { WorkspaceBinding, WorkspaceInfo } from './workspace';
@@ -22,7 +23,7 @@ export function scanner(binding: WorkspaceBinding, lifetime: Lifetime) {
     const signal = AbortSignal.any(signals);
     const { concurrency = 4, textRuns = false } = options;
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
-      throw RangeError('Expected concurrency between 1 and 8');
+      throw new PluginError('invalid', 'Expected concurrency between 1 and 8');
     }
     const ids = [
       ...new Set(options.ids ?? workspace.docCollection.docs.keys()),

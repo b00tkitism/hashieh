@@ -1,0 +1,64 @@
+import type { AIErrorCode } from './ai';
+
+export type PluginErrorCode =
+  | 'disposed'
+  | 'missing_capability'
+  | 'permission_denied'
+  | 'read_only'
+  | 'closed'
+  | 'not_found'
+  | 'not_downloaded'
+  | 'stale'
+  | 'conflict'
+  | 'quota'
+  | 'version'
+  | 'busy'
+  | 'limit'
+  | 'timeout'
+  | 'offline'
+  | 'unavailable'
+  | 'invalid';
+
+type Details = { retryAfterMs?: number; cause?: unknown };
+
+// The public meaning of each code is documented in the SDK's errors.d.ts.
+// Plugins branch on the code, so changing one is a breaking change; the
+// message is for people and may change.
+export class PluginError extends Error {
+  override readonly name: 'PluginError' | 'AIError' = 'PluginError';
+  readonly retryAfterMs?: number;
+
+  constructor(
+    readonly code: PluginErrorCode | AIErrorCode,
+    message: string,
+    { retryAfterMs, cause }: Details = {}
+  ) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+// Check input with a schema, keeping its message without exposing its class.
+export function parse<T>(
+  schema: {
+    safeParse(
+      value: unknown
+    ): { success: true; data: T } | { success: false; error: Error };
+  },
+  value: unknown
+): T {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    throw new PluginError('invalid', result.error.message, {
+      cause: result.error,
+    });
+  }
+  return result.data;
+}
+
+// Browsers report a full disk or origin with a DOMException.
+export function storageError(error: unknown) {
+  return error instanceof Error && error.name === 'QuotaExceededError'
+    ? new PluginError('quota', error.message, { cause: error })
+    : error;
+}

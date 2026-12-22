@@ -4,6 +4,7 @@ import { blockAPI } from './blocks';
 import { imageSnapshot } from './canvas';
 import type { Contributions } from './contributions';
 import { type Delivery, watchDelivery } from './delivery';
+import { PluginError } from './errors';
 import { copy, type Json } from './json';
 import {
   assertSynchronous,
@@ -63,10 +64,10 @@ export function documentHandle(
     }
     check('workspace.write');
     if (!writing) {
-      throw new Error('Use DocHandle.transact');
+      throw new PluginError('invalid', 'Use DocHandle.transact');
     }
     if (!writable()) {
-      throw new Error('Read-only document');
+      throw new PluginError('read_only', 'Read-only document');
     }
   };
   const scoped = (
@@ -118,10 +119,13 @@ export function documentHandle(
         guard();
         const editor = binding.editor?.(doc);
         if (!editor || binding.activeDocId !== docId || !blocks.has(blockId)) {
-          throw new Error('Open the document to use presence');
+          throw new PluginError(
+            blocks.has(blockId) ? 'unavailable' : 'not_found',
+            'Open the document to use presence'
+          );
         }
         if (write && !writable()) {
-          throw new Error('Read-only document');
+          throw new PluginError('read_only', 'Read-only document');
         }
         return editor.store;
       },
@@ -144,7 +148,10 @@ export function documentHandle(
       guard();
       const engine = workspace.engine.doc;
       if (!engine.waitForSynced) {
-        throw new Error('Document sync barrier unavailable');
+        throw new PluginError(
+          'unavailable',
+          'Document sync barrier unavailable'
+        );
       }
       return watchDelivery(
         doc,
@@ -158,7 +165,10 @@ export function documentHandle(
       guard();
       const states = workspace.engine.doc.docState$?.(docId);
       if (!states) {
-        throw new Error('Document sync status unavailable');
+        throw new PluginError(
+          'unavailable',
+          'Document sync status unavailable'
+        );
       }
       const sub = states.subscribe(state => {
         if (!lifetime.disposed && isOpen()) {
@@ -177,7 +187,7 @@ export function documentHandle(
     ) {
       guard();
       if (!blocks.has(blockId)) {
-        throw new Error('Unknown block');
+        throw new PluginError('not_found', 'Unknown block');
       }
       const records = doc.getMap<Json>(`ext:${id}:${blockId}`);
       const nested = doc.getMap<Y.Map<Json>>(`ext:${id}`);
@@ -230,10 +240,10 @@ export function documentHandle(
       guard();
       check('workspace.write');
       if (!writable()) {
-        throw new Error('Read-only document');
+        throw new PluginError('read_only', 'Read-only document');
       }
       if (writing) {
-        throw new Error('Nested transaction');
+        throw new PluginError('invalid', 'Nested transaction');
       }
       binding.transact(doc, id, () => {
         writing = true;
@@ -247,11 +257,11 @@ export function documentHandle(
     setText(blockId: string, text: string) {
       guard(true);
       if (typeof text !== 'string') {
-        throw new Error('Expected text');
+        throw new PluginError('invalid', 'Expected text');
       }
       const content = blocks.get(blockId)?.get('prop:text');
       if (!(content instanceof Y.Text)) {
-        throw new Error('Block has no text');
+        throw new PluginError('invalid', 'Block has no text');
       }
       content.delete(0, content.length);
       content.insert(0, text);
@@ -296,7 +306,7 @@ export function documentHandle(
         set(key: string, value: Json) {
           guard(true);
           if (!blocks.has(blockId)) {
-            throw new Error('Unknown block');
+            throw new PluginError('not_found', 'Unknown block');
           }
           doc.getMap<Json>(name).set(key, copy(value));
         },
@@ -311,7 +321,10 @@ export function documentHandle(
   authorizations.set(handle, (source, transaction) => {
     guard(transaction);
     if (source !== doc || !writable()) {
-      throw new Error('Missing document write permission');
+      throw new PluginError(
+        source === doc ? 'read_only' : 'invalid',
+        'Missing document write permission'
+      );
     }
   });
   return handle;

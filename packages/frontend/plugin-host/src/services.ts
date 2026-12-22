@@ -1,5 +1,6 @@
 import { satisfies } from 'semver';
 
+import { PluginError } from './errors';
 import type { Host } from './host';
 import { copy, type Json } from './json';
 import type { Entry } from './plugin';
@@ -16,7 +17,7 @@ export function services(host: Host, entry: Entry, check: () => void) {
     const range =
       manifest.dependencies[id] ?? manifest.optionalDependencies?.[id];
     if (typeof range !== 'string') {
-      throw new Error(`Undeclared dependency ${id}`);
+      throw new PluginError('invalid', `Undeclared dependency ${id}`);
     }
     const provider = host.entries.get(id);
     if (!provider?.source.installed) {
@@ -51,13 +52,13 @@ export function services(host: Host, entry: Entry, check: () => void) {
       check();
       const owner = host.entries.get(id);
       if (status(id).status !== 'available' || !owner) {
-        throw new Error(`Unavailable dependency: ${id}`);
+        throw new PluginError('unavailable', `Unavailable dependency: ${id}`);
       }
       const current = owner.lifetime;
       const api = owner.exports as Record<string, unknown> | undefined;
       const fn = api && Object.hasOwn(api, method) && api[method];
       if (typeof fn !== 'function') {
-        throw new Error(`Missing service: ${id}.${method}`);
+        throw new PluginError('not_found', `Missing service: ${id}.${method}`);
       }
       const result = await Reflect.apply(fn, api, copy(args));
       check();
