@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 import ts from 'typescript';
 
@@ -18,22 +18,38 @@ const sdk = process.argv[2];
 assert(sdk, 'Pass the root of the extensions repository');
 const stable = resolve(sdk, 'packages/api/index.d.ts');
 const internals = resolve(sdk, 'packages/internals/index.d.ts');
-const program = ts.createProgram([stable, internals], {
-  noResolve: true,
-  noLib: true,
-  types: [],
-  strict: true,
-});
+const options = { noLib: true, types: [], strict: true };
+const compiler = ts.createCompilerHost(options);
+// Follow the SDK's own domain files. Upstream and library types are not
+// needed to list its members, and take minutes to load.
+compiler.resolveModuleNameLiterals = (names, file) =>
+  names.map(({ text }) => ({
+    resolvedModule:
+      file.startsWith(dirname(stable)) && text.startsWith('./')
+        ? {
+            resolvedFileName: resolve(
+              dirname(file),
+              text.replace(/\.js$/, '.d.ts')
+            ),
+            extension: ts.Extension.Dts,
+          }
+        : undefined,
+  }));
+const program = ts.createProgram([stable, internals], options, compiler);
 const checker = program.getTypeChecker();
 
 function declaration(file, name) {
   const source = program.getSourceFile(file);
   assert(source, `Missing ${file}`);
-  const node = source.statements.find(
-    statement => statement.name?.text === name
+  const symbol = checker
+    .getExportsOfModule(checker.getSymbolAtLocation(source))
+    .find(item => item.getName() === name);
+  assert(symbol, `Missing SDK declaration ${name}`);
+  return checker.getDeclaredTypeOfSymbol(
+    symbol.flags & ts.SymbolFlags.Alias
+      ? checker.getAliasedSymbol(symbol)
+      : symbol
   );
-  assert(node, `Missing SDK declaration ${name}`);
-  return checker.getTypeAtLocation(node);
 }
 
 function checkMembers(value, type, path) {
