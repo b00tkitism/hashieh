@@ -112,6 +112,40 @@ test('an invalid catalog saved by an earlier host is not a good copy', async () 
   assert.match(errors.join(), /HTTP 503/);
 });
 
+test('a broken catalog is reported even if an earlier host saved a web page', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  const { saveBlob } = await loadModule('../src/resource.ts', device.globals);
+  const page = new Blob(['<!doctype html>'], { type: 'text/html' });
+  await saveBlob(`${root}index.json`, page);
+  device.respond = failures['invalid JSON'];
+  const broken = await device.start();
+  assert.equal(broken.host.entries.size, 0);
+  assert.match(broken.errors.join(), /invalid JSON/);
+
+  // A server that itself answers with a page has no catalog.
+  device.respond = failures['text/html'];
+  assert.deepEqual((await device.start()).errors, []);
+});
+
+test('a withdrawn catalog is never described as a saved one', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await device.start();
+  device.respond = () => new Response(null, { status: 404 });
+  assert.deepEqual((await device.start()).errors, []);
+
+  device.respond = failures['HTTP 503'];
+  const { host, errors } = await device.start();
+  assert.equal(host.entries.size, 0);
+  assert.deepEqual(errors, ['Plugin catalog unavailable: HTTP 503']);
+
+  device.respond = failures['text/html'];
+  assert.deepEqual((await device.start()).errors, []);
+  device.respond = () => Promise.reject(new TypeError('Failed to fetch'));
+  assert.deepEqual((await device.start()).errors, []);
+});
+
 test('large files may be slow, but never silent', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const chunk = new Uint8Array(200 * 1024);
@@ -326,6 +360,119 @@ test('a full disk is reported and repaired by a later online start', async t => 
   assert.equal(offline.host.entries.get(id).source.offlineReady, true);
 });
 
+test('listed files that the app never reads do not count as missing', async () => {
+  const device = createDevice(root);
+  const notices = 'THIRD-PARTY.txt';
+  device.publish(id, '1.0.0', { 'assets/a.bin': 'a', [notices]: 'MIT' });
+  const { host } = await device.start();
+  const progress = [];
+  await host.enable(id, true, { onProgress: value => progress.push(value) });
+  assert.equal(progress.at(-1).files, 3);
+  assert.equal(progress.at(-1).totalFiles, 3);
+  assert.equal(host.entries.get(id).source.offlineReady, true);
+  assert(!device.requests.some(url => url.includes(notices)));
+});
+
+test('a listed file that is never read does not repeat the whole check', async t => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0', {
+    'assets/a.bin': 'a',
+    'THIRD-PARTY.txt': 'MIT',
+  });
+  await (await device.start()).host.enable(id, true);
+  // Startup reads each saved file once. The later check only lists them.
+  const reads = [];
+  const { get } = IDBObjectStore.prototype;
+  t.mock.method(IDBObjectStore.prototype, 'get', function (key) {
+    reads.push(key);
+    return get.call(this, key);
+  });
+  const next = await device.start();
+  assert.equal(next.host.entries.get(id).source.offlineReady, true);
+  assert.equal(reads.filter(key => key.includes('a.bin')).length, 1);
+  assert.equal(reads.filter(key => key.includes('renderer.js')).length, 1);
+});
+
+test('progress counts a settings schema stored with the assets once', async () => {
+  const device = createDevice(root);
+  const schema = 'assets/settings.json';
+  device.publish(id, '1.0.0', {
+    [schema]: '{"type":"object"}',
+    'affine-plugin.json': JSON.stringify({
+      id,
+      version: '1.0.0',
+      name: id,
+      sdkVersion: '1.0.0',
+      tier: 'stable',
+      platforms: ['web'],
+      main: 'dist/renderer.js',
+      contributes: { settings: { $ref: `./${schema}` } },
+    }),
+  });
+  const { host } = await device.start();
+  const progress = [];
+  await host.enable(id, true, { onProgress: value => progress.push(value) });
+  assert.equal(host.entries.get(id).status, 'configured');
+  assert.equal(progress.at(-1).files, 3);
+  assert.equal(progress.at(-1).totalFiles, 3);
+});
+
+// Storage that refuses the catalog index until `full` is cleared.
+function fillStorage(t) {
+  const state = { full: true };
+  const { put } = IDBObjectStore.prototype;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(IDBObjectStore.prototype, 'put', function (value, key) {
+    if (state.full && key.endsWith('index.json')) {
+      throw new DOMException('Disk full', 'QuotaExceededError');
+    }
+    return put.call(this, value, key);
+  });
+  return state;
+}
+
+test('an installation saves a catalog that startup could not', async t => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await device.start();
+  device.publish(other, '1.0.0');
+  const storage = fillStorage(t);
+  const { host } = await device.start();
+  storage.full = false;
+  await host.enable(other, true);
+  assert.equal(host.entries.get(other).source.offlineReady, true);
+  device.respond = () => Promise.reject(new TypeError('Failed to fetch'));
+  const offline = await device.start();
+  assert.equal(offline.host.entries.get(other)?.status, 'configured');
+});
+
+test('an older window never replaces a newer saved catalog', async t => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  const storage = fillStorage(t);
+  const older = await device.start();
+  const withdrawn = await device.start();
+  storage.full = false;
+  device.publish(other, '1.0.0');
+  await (await device.start()).host.enable(other, true);
+  await older.host.enable(id, true);
+  assert.equal(older.host.entries.get(id).source.offlineReady, true);
+
+  device.respond = () => Promise.reject(new TypeError('Failed to fetch'));
+  const { host } = await device.start();
+  assert.equal(host.entries.get(id)?.status, 'configured');
+  assert.equal(host.entries.get(other)?.status, 'configured');
+
+  // The same applies to a withdrawal.
+  device.respond = url =>
+    url.endsWith('index.json') ? new Response(null, { status: 404 }) : null;
+  await device.start();
+  const { source } = withdrawn.host.entries.get(id);
+  assert.equal((await source.verifyFiles()).offlineReady, false);
+  device.respond = () => Promise.reject(new TypeError('Failed to fetch'));
+  assert.equal((await device.start()).host.entries.size, 0);
+});
+
 test('missing downloads are never counted as failed starts', async t => {
   const device = createDevice(root);
   t.mock.method(console, 'warn', () => {});
@@ -416,9 +563,11 @@ test('removing a plugin deletes its files unless another account uses them', asy
   await (await device.start()).host.enable(id, true);
   const alice = await device.start();
   await alice.host.removeCatalogPlugin(id);
+  // All of Bob's revision, and the manifest that lists the new one.
   const kept = await device.keys(base);
-  assert.equal(kept.length, 3);
+  assert.equal(kept.length, 4);
   assert(kept.includes(`${base}#${device.approval(id, '1.0.0')}`));
+  assert.equal(kept.filter(key => key.includes('renderer.js')).length, 1);
 
   device.account = 'bob';
   device.publish(id, '1.0.0');
@@ -427,8 +576,47 @@ test('removing a plugin deletes its files unless another account uses them', asy
   const { host } = await device.start();
   assert.equal(host.entries.get(id).status, 'configured');
   await host.removeCatalogPlugin(id);
-  assert.deepEqual(await device.keys(base), []);
+  // The catalog still lists the plugin, so its manifest stays.
+  const listed = await device.keys(base);
+  assert.equal(listed.length, 1);
+  assert(listed[0].startsWith(`${base}affine-plugin.json#`));
   assert.equal((await device.keys(`${root}${other}/`)).length, 3);
+});
+
+test('removing a plugin keeps it listed offline for every account', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  device.account = 'bob';
+  await (await device.start()).host.enable(id, true);
+  device.publish(id, '2.0.0');
+  await device.start();
+  device.account = 'alice';
+  const alice = await device.start();
+  await alice.host.enable(id, true);
+  await alice.host.removeCatalogPlugin(id);
+
+  device.respond = () => Promise.reject(new TypeError('Failed to fetch'));
+  device.account = 'bob';
+  const bob = await device.start();
+  assert.equal(bob.host.entries.get(id)?.source.updateFrom, '1.0.0');
+  assert.deepEqual(bob.errors, []);
+  device.account = 'alice';
+  const removed = await device.start();
+  assert.equal(removed.host.entries.get(id)?.source.removed, true);
+  assert.deepEqual(removed.errors, []);
+});
+
+test('removing a plugin that the catalog dropped deletes everything', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  const { host } = await device.start();
+  await host.enable(id, true);
+  device.respond = url =>
+    url.endsWith('index.json') ? Response.json([]) : null;
+  // Another window saves the new catalog.
+  await device.start();
+  await host.removeCatalogPlugin(id);
+  assert.deepEqual(await device.keys(base), []);
 });
 
 test('cleanup covers servers nobody selected and respects a server another account uses', async () => {

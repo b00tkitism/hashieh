@@ -33,9 +33,12 @@ function indexURL(root: string) {
   return new URL('index.json', root).href;
 }
 
+/** Servers without a catalog may serve the SPA shell for missing paths. */
+class MissingCatalog extends Error {}
+
 async function parseIndex(index: Blob): Promise<unknown[]> {
   if (isHTML(index)) {
-    throw new Error(`unexpected ${index.type}`);
+    throw new MissingCatalog(`unexpected ${index.type}`);
   }
   let entries: unknown;
   try {
@@ -52,41 +55,58 @@ async function parseIndex(index: Blob): Promise<unknown[]> {
   return entries;
 }
 
+async function savedIndex(url: string) {
+  const saved = await offline(url, limits.index).catch(() => undefined);
+  return saved instanceof Blob ? saved.text() : saved;
+}
+
 async function readCatalog(root: string, errors: string[]) {
   const url = indexURL(root);
-  let html = false;
   const { value, stale, saved } = await resource(url, {
     limit: limits.index,
     deadline: 'index',
     validate: async blob => {
-      html = isHTML(blob);
       await parseIndex(blob);
     },
   }).catch(error => {
-    // Servers without a catalog may serve the SPA shell for missing paths.
-    if (html) {
+    if (error instanceof MissingCatalog) {
       return { value: 404, stale: undefined, saved: true };
     }
     throw error;
   });
+  const withdrawn = value === 404 || value === 410;
   // An offline device needs no notice. A server that fails while the device
   // is online does, because its catalog may be out of date.
   const isOffline =
     stale instanceof DownloadFailed &&
     stale.unreachable &&
     !globalThis.navigator?.onLine;
-  if (stale && !isOffline) {
-    errors.push(`Using the saved plugin catalog: ${stale.message}`);
+  if (stale && !isOffline && !(withdrawn && stale instanceof MissingCatalog)) {
+    const state = withdrawn
+      ? 'Plugin catalog unavailable'
+      : 'Using the saved plugin catalog';
+    errors.push(`${state}: ${stale.message}`);
   }
-  if (value === 404 || value === 410) {
+  if (withdrawn) {
     return { list: [], save: async () => true };
   }
   if (typeof value === 'number') {
     throw new Error(`Plugin catalog HTTP ${value}`);
   }
   let kept = saved;
+  const before = kept ? undefined : await savedIndex(url);
   // Retry a failed save when a plugin is installed, so it works offline.
-  const save = async () => (kept ||= await store(url, value));
+  // Another window may have saved a newer catalog or a withdrawal since.
+  const save = async () => {
+    if (!kept) {
+      const current = await savedIndex(url);
+      kept =
+        current === before
+          ? await store(url, value)
+          : typeof current === 'string';
+    }
+    return kept;
+  };
   const entries = (await parseIndex(value)) as CatalogEntry[];
   // Never pick the first or last copy of an ambiguous ID. Unrelated
   // packages can still be inspected and installed independently.
@@ -212,6 +232,10 @@ function assetReader(entry: CatalogEntry, base: string, cached = false) {
 
 type ReadAsset = (file: string, options: ReadOptions) => Promise<Blob>;
 
+function isAsset(file: string) {
+  return file.startsWith('assets/') || file === 'dist/worker.js';
+}
+
 async function loadAssets(
   files: string[],
   read: ReadAsset,
@@ -219,9 +243,7 @@ async function loadAssets(
   signal: AbortSignal,
   size: number
 ) {
-  const paths = files.filter(
-    file => file.startsWith('assets/') || file === 'dist/worker.js'
-  );
+  const paths = files.filter(isAsset);
   const parallel = 4;
   for (let index = 0; index < paths.length; index += parallel) {
     signal.throwIfAborted();
@@ -281,7 +303,11 @@ async function readSource(
     throw new Error(`Catalog and manifest disagree for ${id}`);
   }
   const { settings } = definition.contributes;
-  const names = Object.keys(entry.files);
+  const checkedFirst = new Set([metadata, settings?.$ref, stylesheet]);
+  // Packages also list files that the app never reads, such as licences.
+  const names = Object.keys(entry.files).filter(
+    file => checkedFirst.has(file) || isAsset(file) || file === renderer
+  );
   const assets = new Map<string, Blob>();
   // Verified files that storage refused. Startup would download them again
   // under a much shorter time limit.
@@ -344,14 +370,14 @@ async function readSource(
       // Check the settings and stylesheet first. Retain the same bounded
       // parallelism as startup when verifying a large split package.
       let total = 0;
-      for (const file of [metadata, settings?.$ref, stylesheet]) {
+      for (const file of checkedFirst) {
         if (file && (file !== stylesheet || entry.files[stylesheet])) {
           const remaining = limits.package - total;
           total += (await verify(file, { remaining })).size;
         }
       }
       total = await loadAssets(
-        names,
+        names.filter(file => !checkedFirst.has(file)),
         verify,
         new Map(),
         controller.signal,
@@ -385,7 +411,7 @@ async function readSource(
     async checkOffline(signal) {
       const indexSaved = await saveIndex();
       const keys = new Set(await savedKeys(root));
-      const needed = recordKeys(root, base, approval, entry);
+      const needed = recordKeys(root, base, approval, entry, names);
       if (needed.every(key => keys.has(key))) {
         return indexSaved;
       }
@@ -450,19 +476,17 @@ function descriptorKey(base: string, approval: string) {
   return `${base}#${approval}`;
 }
 
-// Everything one revision needs to start without a connection.
 function recordKeys(
   root: string,
   base: string,
   approval: string,
-  { files }: CatalogEntry
+  { files }: CatalogEntry,
+  names = Object.keys(files)
 ) {
   return [
     indexURL(root),
     descriptorKey(base, approval),
-    ...Object.entries(files).map(([file, hash]) =>
-      fileKey(new URL(file, base).href, hash)
-    ),
+    ...names.map(file => fileKey(new URL(file, base).href, files[file])),
   ];
 }
 
@@ -485,14 +509,15 @@ export type SavedReferences = { roots: Set<string>; approvals: Set<string> };
 
 /**
  * Delete saved files that belong to neither the current catalog of a root in
- * use nor an approved revision. Pass a plugin's base URL as `prefix`
- * to clean up only that plugin.
+ * use nor an approved revision. Pass the base URL of a removed plugin to clean
+ * up only that plugin. If a catalog still lists it, the manifest is kept,
+ * because an offline start reads it to show the plugin.
  */
 export function pruneFiles(
   { roots, approvals }: SavedReferences,
-  prefix = ''
+  removed = ''
 ): Promise<void> {
-  return prune(prefix, async keys => {
+  return prune(removed, async keys => {
     const keep = new Set<string>();
     const retain = async (root: string, base: string, entry: CatalogEntry) => {
       const approval = await catalogApproval(base, entry);
@@ -508,8 +533,15 @@ export function pruneFiles(
         index instanceof Blob ? await parseIndex(index).catch(() => []) : [];
       for (const value of entries) {
         const entry = readEntry(value);
-        if (entry) {
-          await retain(root, new URL(`${entry.id}/`, root).href, entry);
+        if (!entry) {
+          continue;
+        }
+        const base = new URL(`${entry.id}/`, root).href;
+        if (!removed) {
+          await retain(root, base, entry);
+        } else if (base === removed) {
+          const url = new URL(metadata, base).href;
+          keep.add(fileKey(url, entry.files[metadata]));
         }
       }
     }

@@ -200,8 +200,10 @@ count toward the three failed starts that disable a plugin.
 After a successful start the host deletes saved files that no account on the
 device needs. It keeps the current catalog's files and every approved, pinned
 and rollback revision. **Remove** deletes the plugin's files unless another
-account uses them. `source.offlineReady` is false when the device could not
-save every file.
+account uses them. It keeps the manifest while the catalog lists the plugin, so
+the plugin can still be shown offline. `source.offlineReady` is false when the
+device could not save every file the app uses. Other listed files, such as
+`THIRD-PARTY.txt`, are neither downloaded nor counted.
 Hashes check file integrity against the catalog; they do not establish
 the identity of the publisher.
 

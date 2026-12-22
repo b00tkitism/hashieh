@@ -93,10 +93,7 @@ function catalogServer(
       ),
     /** Delete one removed plugin's files. The caller holds the catalog lock. */
     removeFiles: (base: string) =>
-      whenFilesUnused(() => {
-        const { approvals } = savedReferences();
-        return pruneFiles({ roots: new Set(), approvals }, base);
-      }),
+      whenFilesUnused(() => pruneFiles(savedReferences(), base)),
     async checkInstall() {
       await checkSession();
       checkServer();

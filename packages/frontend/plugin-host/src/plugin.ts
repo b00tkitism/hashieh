@@ -39,13 +39,13 @@ export type Source = {
   enabled: boolean;
   assets: Map<string, Blob>;
   /**
-   * Download and check every file. `offlineReady` is false when this device
-   * could not save them all, for example because its storage is full.
+   * Download and check every file the app uses. `offlineReady` is false when
+   * this device could not save them all, for example because its storage is full.
    */
   verifyFiles?: (
     options?: DownloadOptions
   ) => Promise<{ offlineReady: boolean }>;
-  /** Report whether every file is saved, downloading missing ones once. */
+  /** Report whether those files are saved, downloading missing ones once. */
   checkOffline?: (signal: AbortSignal) => Promise<boolean>;
   /** Last known result of either check. Undefined until one has finished. */
   offlineReady?: boolean;
