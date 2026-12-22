@@ -1,0 +1,459 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import { createHost, fixture, id, memory } from './host-fixture.mjs';
+import { loadModule, Y } from './load-module.mjs';
+
+const { prepareAIEdit } = await loadModule('../src/ai-edits.ts');
+const string = maxLength => ({ type: 'string', maxLength });
+const object = properties => ({
+  type: 'object',
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+});
+const outputSchema = object({
+  summary: string(400),
+  operations: {
+    type: 'array',
+    maxItems: 32,
+    items: object({
+      type: { ...string(20), enum: ['text.replace'] },
+      blockId: string(256),
+      start: { type: 'integer', minimum: 0 },
+      expected: string(16384),
+      replacement: string(16384),
+    }),
+  },
+});
+
+async function setup(context, options = {}) {
+  const storage = memory();
+  const reviews = [];
+  const runtime = createHost({
+    storage,
+    aiEdits: async (...args) => {
+      const prepared = await prepareAIEdit(
+        runtime.binding,
+        'reviewed-ai'
+      )(...args);
+      if (options.holdPreparation) await options.holdPreparation.promise;
+      return prepared;
+    },
+    aiReview: (state, preview, controls) => {
+      reviews.push({ state, preview, controls });
+      return { dispose() {} };
+    },
+  });
+  runtime.account = 'account';
+  const rootYDoc = new Y.Doc();
+  const doc = new Y.Doc();
+  const blocks = doc.getMap('blocks');
+  const text = new Y.Text('Hello world 🌏');
+  blocks.set(
+    'block',
+    new Y.Map([
+      ['sys:flavour', 'affine:paragraph'],
+      ['prop:text', text],
+    ])
+  );
+  blocks.set(
+    'other',
+    new Y.Map([
+      ['sys:flavour', 'affine:paragraph'],
+      ['prop:text', new Y.Text('Unrelated')],
+    ])
+  );
+  const workspace = {
+    id: 'workspace',
+    rootYDoc,
+    docCollection: {
+      docs: new Map([['doc', { loaded: true, spaceDoc: doc }]]),
+      meta: { getDocMeta: () => ({ title: 'Document' }) },
+      slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
+    },
+    engine: { doc: { waitForDocLoaded: async () => {} } },
+  };
+  const store = {
+    spaceDoc: doc,
+    readonly: false,
+    getBlock: () => ({ model: {} }),
+    getParent: () => undefined,
+  };
+  const editor = { store, isConnected: true };
+  runtime.binding.editor = () => ({ store, Text: Y.Text });
+  runtime.binding.view = () => ({ host: editor, mode: 'page' });
+  runtime.binding.docPermission = async () => () => true;
+  runtime.binding.set(workspace, 'doc');
+  const history = new Y.UndoManager(blocks);
+  const detach = runtime.binding.attach(doc, history);
+  const source = fixture(
+    id,
+    { capabilities: ['ai.tools', 'workspace.write'] },
+    { activate: value => value }
+  );
+  source.savedApproval = source.approval;
+  storage.setItem(`enabled:${id}`, source.approval);
+  await runtime.load([source]);
+  await runtime.start();
+  const plugin = await runtime.activate(id);
+  const plan = options.plan ?? {
+    summary: 'Replace one word',
+    operations: [
+      {
+        type: 'text.replace',
+        blockId: 'block',
+        start: 6,
+        expected: 'world',
+        replacement: 'friend',
+      },
+    ],
+  };
+  const registration = plugin.ai.registerTool({
+    id: 'edit',
+    kind: 'propose-edit',
+    description: 'Propose a text replacement',
+    inputSchema: object({}),
+    outputSchema,
+    run: () => plan,
+  });
+  const identity = {
+    account: 'account',
+    workspaceId: 'workspace',
+    docId: 'doc',
+    sessionId: 'session',
+    clientId: 'client',
+    editorStateId: 'state',
+  };
+  const controller = new AbortController();
+  let current = true;
+  const descriptor = runtime.ai.list(identity)[0];
+  const invoke = async () => {
+    return runtime.ai.invoke(
+      {
+        ...identity,
+        signal: controller.signal,
+        requestId: crypto.randomUUID(),
+        current: () => current,
+      },
+      descriptor.id,
+      descriptor.revision,
+      {}
+    );
+  };
+  context.after(() => {
+    runtime.proposals.cancel('client', 'session');
+    for (const entry of runtime.entries.values()) entry.lifetime.dispose();
+    runtime.binding.set();
+    detach();
+    history.destroy();
+    rootYDoc.destroy();
+    doc.destroy();
+  });
+  return {
+    runtime,
+    text,
+    doc,
+    blocks,
+    history,
+    reviews,
+    source,
+    storage,
+    invoke,
+    registration,
+    controller,
+    store,
+    editor,
+    workspace,
+    plan,
+    staleSelection: () => {
+      current = false;
+    },
+  };
+}
+
+test('proposals are inert, exact, single-use and one undoable peer-convergent transaction', async context => {
+  const state = await setup(context);
+  const peer = new Y.Doc();
+  context.after(() => peer.destroy());
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(state.doc));
+  const updates = [];
+  state.doc.on('update', update => {
+    updates.push(update);
+    Y.applyUpdate(peer, update);
+  });
+  const proposal = await state.invoke();
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+  assert.equal(state.history.undoStack.length, 0);
+  assert.equal(state.reviews.length, 0);
+  assert.equal(proposal.status, 'pending');
+  assert.deepEqual(proposal.changes, [
+    { target: 'block', before: 'Hello world 🌏', after: 'Hello friend 🌏' },
+  ]);
+  state.plan.operations[0].replacement = 'unreviewed';
+  state.runtime.proposals.review(proposal.proposalId);
+  assert.equal(state.reviews.length, 1);
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+  const review = state.reviews[0];
+  assert.equal(review.state.owner.id, id);
+  assert.equal(review.preview.document.id, 'doc');
+  await Promise.all([review.controls.confirm(), review.controls.confirm()]);
+  assert.equal(
+    state.runtime.proposals.state(proposal.proposalId).status,
+    'applied'
+  );
+  assert.equal(state.text.toString(), 'Hello friend 🌏');
+  assert.equal(updates.length, 1);
+  assert.equal(state.history.undoStack.length, 1);
+  assert.equal(
+    peer.getMap('blocks').get('block').get('prop:text').toString(),
+    state.text.toString()
+  );
+  state.history.undo();
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+  state.history.redo();
+  assert.equal(state.text.toString(), 'Hello friend 🌏');
+  await review.controls.confirm();
+  assert.equal(state.history.undoStack.length, 1);
+});
+
+test('all operations validate before any text changes', async context => {
+  const state = await setup(context);
+  state.plan.operations.push({
+    type: 'text.replace',
+    blockId: 'missing',
+    start: 0,
+    expected: 'old',
+    replacement: 'new',
+  });
+  await assert.rejects(state.invoke(), { code: 'invalid_request' });
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+  assert.equal(state.history.undoStack.length, 0);
+  assert.equal(state.reviews.length, 0);
+});
+
+test('oversized source blocks reject before allocating a full preview', async context => {
+  const state = await setup(context);
+  state.text.insert(0, 'x'.repeat(60_001));
+  const length = state.text.length;
+  await assert.rejects(state.invoke(), { code: 'limit_exceeded' });
+  assert.equal(state.text.length, length);
+  assert.equal(state.reviews.length, 0);
+});
+
+test('text batches reject overlapping ranges and split Unicode characters', async context => {
+  const state = await setup(context);
+  state.plan.operations.push({
+    type: 'text.replace',
+    blockId: 'block',
+    start: 7,
+    expected: 'orl',
+    replacement: 'x',
+  });
+  await assert.rejects(state.invoke(), { code: 'invalid_request' });
+  state.plan.operations = [
+    {
+      type: 'text.replace',
+      blockId: 'block',
+      start: 12,
+      expected: '\ud83c',
+      replacement: 'x',
+    },
+  ];
+  await assert.rejects(state.invoke(), { code: 'invalid_request' });
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+});
+
+test('locked blocks, missing write permissions and shared documents cannot produce writable proposals', async context => {
+  const state = await setup(context);
+  state.blocks.get('block').set('prop:locked', true);
+  await assert.rejects(state.invoke(), { code: 'permission_denied' });
+  state.blocks.get('block').delete('prop:locked');
+  state.runtime.binding.docPermission = undefined;
+  await assert.rejects(state.invoke(), { code: 'permission_denied' });
+  state.runtime.binding.docPermission = async () => () => true;
+  state.workspace.openOptions = { isSharedMode: true };
+  await assert.rejects(state.invoke(), { code: 'tool_unavailable' });
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+});
+
+for (const change of [
+  'selection',
+  'account',
+  'permission',
+  'revision',
+  'approval',
+  'installation',
+  'editor',
+  'readonly',
+  'tool',
+]) {
+  test(`proposals become stale after ${change} changes`, async context => {
+    const state = await setup(context);
+    const proposal = await state.invoke();
+    state.runtime.proposals.review(proposal.proposalId);
+    if (change === 'selection') state.staleSelection();
+    if (change === 'account') state.runtime.account = 'different';
+    if (change === 'permission')
+      state.runtime.binding.docPermission = async () => () => false;
+    if (change === 'revision')
+      state.blocks.get('other').get('prop:text').insert(0, 'Independent ');
+    if (change === 'approval')
+      state.storage.setItem(`enabled:${id}`, 'revoked');
+    if (change === 'installation')
+      state.storage.setItem(`installation:${id}`, 'updated');
+    if (change === 'editor') state.editor.isConnected = false;
+    if (change === 'readonly') state.store.readonly = true;
+    if (change === 'tool') state.registration.dispose();
+    const previousUndoEntries = state.history.undoStack.length;
+    await state.reviews[0].controls.confirm();
+    assert.equal(state.text.toString(), 'Hello world 🌏');
+    assert.equal(state.history.undoStack.length, previousUndoEntries);
+    if (change !== 'account')
+      assert.equal(
+        state.runtime.proposals.state(proposal.proposalId).status,
+        'stale'
+      );
+  });
+}
+
+test('Stop and rejection invalidate both unopened and reviewed proposals', async context => {
+  const state = await setup(context);
+  const first = await state.invoke();
+  state.runtime.proposals.cancel('client', 'session');
+  state.runtime.proposals.review(first.proposalId);
+  assert.equal(state.reviews.length, 0);
+  assert.equal(
+    state.runtime.proposals.state(first.proposalId).status,
+    'rejected'
+  );
+  const second = await state.invoke();
+  state.runtime.proposals.review(second.proposalId);
+  state.reviews[0].controls.reject();
+  await state.reviews[0].controls.confirm();
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+  assert.equal(
+    state.runtime.proposals.state(second.proposalId).status,
+    'rejected'
+  );
+});
+
+test('nonoverlapping multi-block edits preserve unrelated formatting and group Undo', async context => {
+  const state = await setup(context);
+  state.text.format(0, 5, { bold: true });
+  state.history.clear();
+  state.plan.operations.push({
+    type: 'text.replace',
+    blockId: 'other',
+    start: 0,
+    expected: 'Unrelated',
+    replacement: 'Second change',
+  });
+  const proposal = await state.invoke();
+  state.runtime.proposals.review(proposal.proposalId);
+  await state.reviews[0].controls.confirm();
+  assert.deepEqual(state.text.toDelta(), [
+    { insert: 'Hello', attributes: { bold: true } },
+    { insert: ' friend 🌏' },
+  ]);
+  assert.equal(
+    state.blocks.get('other').get('prop:text').toString(),
+    'Second change'
+  );
+  assert.equal(state.history.undoStack.length, 1);
+  state.history.undo();
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+  assert.equal(
+    state.blocks.get('other').get('prop:text').toString(),
+    'Unrelated'
+  );
+});
+
+test('permission revalidation cannot apply after a late Stop', async context => {
+  const state = await setup(context);
+  const proposal = await state.invoke();
+  state.runtime.proposals.review(proposal.proposalId);
+  const waiting = Promise.withResolvers();
+  state.runtime.binding.docPermission = () => waiting.promise;
+  const applying = state.reviews[0].controls.confirm();
+  await delay(0);
+  state.runtime.proposals.cancel('client', 'session');
+  await applying;
+  waiting.resolve(() => true);
+  await delay(0);
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+  assert.equal(
+    state.runtime.proposals.state(proposal.proposalId).status,
+    'rejected'
+  );
+});
+
+test('confirmation timeout fails without writes even if session validation resolves later', async context => {
+  const state = await setup(context);
+  const proposal = await state.invoke();
+  state.runtime.proposals.review(proposal.proposalId);
+  const validation = Promise.withResolvers();
+  state.source.checkSession = () => validation.promise;
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const applying = state.reviews[0].controls.confirm();
+  context.mock.timers.tick(5001);
+  await applying;
+  context.mock.timers.reset();
+  assert.equal(
+    state.runtime.proposals.state(proposal.proposalId).status,
+    'failed'
+  );
+  validation.resolve();
+  await delay(0);
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+  assert.equal(state.history.undoStack.length, 0);
+});
+
+test('expired proposals and capacity limits cannot be bypassed by repeated review', async context => {
+  const state = await setup(context);
+  const proposals = [];
+  for (let index = 0; index < 8; index++) proposals.push(await state.invoke());
+  await assert.rejects(state.invoke(), { code: 'busy' });
+  const future = Date.now() + 300_001;
+  context.mock.method(Date, 'now', () => future);
+  for (const proposal of proposals) {
+    state.runtime.proposals.review(proposal.proposalId);
+    assert.equal(
+      state.runtime.proposals.state(proposal.proposalId).status,
+      'expired'
+    );
+  }
+  assert.equal(state.reviews.length, 0);
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+});
+
+test('cancelled preparation disposes its document watcher and never publishes a late proposal', async context => {
+  const held = Promise.withResolvers();
+  const state = await setup(context, { holdPreparation: held });
+  const baseline = state.doc._observers.get('update')?.size ?? 0;
+  const pending = state.invoke();
+  await delay(0);
+  state.controller.abort();
+  await assert.rejects(pending, { code: 'cancelled' });
+  held.resolve();
+  await delay(0);
+  assert.equal(state.doc._observers.get('update')?.size ?? 0, baseline);
+  assert.equal(state.reviews.length, 0);
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+});
+
+test('finished proposals release editor, owner and input references while retaining only bounded status history', async context => {
+  const state = await setup(context);
+  const baseline = state.doc._observers.get('update')?.size ?? 0;
+  for (let index = 0; index < 70; index++) {
+    const proposal = await state.invoke();
+    state.runtime.proposals.cancel('client', 'session');
+    const retained = state.runtime.proposals.records.get(proposal.proposalId);
+    assert.equal(retained.pending, undefined);
+    assert.equal(retained.panel, undefined);
+  }
+  assert(state.runtime.proposals.records.size <= 64);
+  assert.equal(state.runtime.proposals.monitor, undefined);
+  assert.equal(state.doc._observers.get('update')?.size ?? 0, baseline);
+});

@@ -1,0 +1,203 @@
+import { z } from 'zod';
+
+import { assertSynchronous, type Lifetime } from './lifetime';
+import type { Entry, Mount } from './plugin';
+
+const field = z
+  .string()
+  .regex(/^[A-Za-z]\w*$/)
+  .refine(
+    key =>
+      ![
+        'text',
+        'constructor',
+        'prototype',
+        'id',
+        'flavour',
+        'children',
+      ].includes(key)
+  );
+const scalar = z.union([z.string(), z.boolean(), z.number().finite()]);
+const properties = z.record(field, scalar);
+type Properties = z.infer<typeof properties>;
+const convert = z.custom<(props: Readonly<Properties>) => Properties>(
+  fn => typeof fn === 'function'
+);
+const mount = z.custom<Mount>(fn => typeof fn === 'function');
+const block = z
+  .object({
+    flavour: z.string(),
+    version: z.number().int().positive().safe(),
+    defaults: properties,
+    storage: z
+      .object({ defaults: properties, decode: convert, encode: convert })
+      .strict()
+      .optional(),
+    mount,
+  })
+  .strict();
+const inline = z.union([
+  z
+    .object({ name: z.string(), mark: z.string().regex(/^[a-zA-Z][\w-]*$/) })
+    .strict(),
+  z
+    .object({
+      name: z.string(),
+      fields: z.array(z.string()).default([]),
+      prefix: z.string().min(1),
+      suffix: z.string().min(1),
+      mount,
+    })
+    .strict(),
+]);
+export type BlockSpec = z.infer<typeof block>;
+export type InlineSpec = z.infer<typeof inline>;
+export type CustomBlock = {
+  flavour: string;
+  props: Record<string, string | boolean | number>;
+  text: string;
+};
+export type Definition<T> = { spec: T; lifetime: Lifetime };
+
+// Keep the original wire fields. Upgrading and rolling back cannot race
+// another client's edit by rewriting the document when a view opens.
+function checked(defaults: Properties, values: unknown, complete = false) {
+  const parsed = properties.parse(values);
+  for (const [key, value] of Object.entries(parsed)) {
+    if (
+      !Object.hasOwn(defaults, key) ||
+      typeof value !== typeof defaults[key]
+    ) {
+      throw new Error(`Unknown or invalid custom property: ${key}`);
+    }
+  }
+  if (complete && Object.keys(parsed).length !== Object.keys(defaults).length) {
+    throw new Error('Incomplete custom property conversion');
+  }
+  return { ...defaults, ...parsed };
+}
+
+function equalFields(a: Properties, b: Properties) {
+  return (
+    Object.keys(a).length === Object.keys(b).length &&
+    Object.keys(a).every(
+      key => Object.hasOwn(b, key) && Object.is(a[key], b[key])
+    )
+  );
+}
+
+function project(spec: BlockSpec, props: Properties, read: boolean) {
+  const { storage } = spec;
+  if (!storage) {
+    return props;
+  }
+  const apply = (input: Properties, decode: boolean) => {
+    const fn = decode ? storage.decode : storage.encode;
+    const result = fn(Object.freeze({ ...input }));
+    assertSynchronous(result, 'Custom property conversion');
+    return checked(decode ? spec.defaults : storage.defaults, result, true);
+  };
+  const result = apply(props, read);
+  if (!equalFields(apply(result, !read), props)) {
+    throw new Error('Lossy custom property conversion');
+  }
+  return result;
+}
+
+export function readProperties(
+  spec: BlockSpec,
+  get: (name: string) => unknown
+) {
+  const defaults = spec.storage?.defaults ?? spec.defaults;
+  const values: Record<string, unknown> = {};
+  for (const name of Object.keys(defaults)) {
+    const value = get(name);
+    if (value !== undefined) {
+      values[name] = value;
+    }
+  }
+  return project(spec, checked(defaults, values), true);
+}
+
+export function inlineFields(spec: InlineSpec) {
+  return [spec.name, ...('fields' in spec ? spec.fields : [])];
+}
+
+// Each plugin owns its own write schema, even when two plugins share a store.
+export class Contributions {
+  readonly blocks = new Map<string, BlockSpec>();
+  readonly inlines = new Map<string, InlineSpec>();
+
+  addBlock(input: unknown, owner: Entry) {
+    const spec = block.parse(input);
+    if (
+      !owner.manifest.contributes.blockFlavours.includes(spec.flavour) ||
+      this.blocks.has(spec.flavour)
+    ) {
+      throw new Error(`Undeclared or duplicate block flavour: ${spec.flavour}`);
+    }
+    if (
+      spec.storage &&
+      !equalFields(project(spec, spec.defaults, false), spec.storage.defaults)
+    ) {
+      throw new Error('Incompatible custom property defaults');
+    }
+    this.blocks.set(spec.flavour, spec);
+    return spec;
+  }
+
+  addInline(input: unknown, owner: Entry, claimed: Set<string>) {
+    const spec = inline.parse(input);
+    const fields = inlineFields(spec);
+    if (
+      new Set(fields).size !== fields.length ||
+      fields.some(
+        key =>
+          !owner.manifest.contributes.inlineAttributes.includes(key) ||
+          claimed.has(key)
+      )
+    ) {
+      throw new Error(`Undeclared or duplicate inline attribute: ${spec.name}`);
+    }
+    for (const key of fields) {
+      claimed.add(key);
+      owner.lifetime.add(() => claimed.delete(key));
+    }
+    this.inlines.set(spec.name, spec);
+    return spec;
+  }
+
+  validateBlock(input: CustomBlock) {
+    const spec = this.blocks.get(input.flavour);
+    if (!spec || typeof input.text !== 'string' || !input.text.trim()) {
+      throw new Error('Expected a registered block with a text fallback');
+    }
+    return project(spec, checked(spec.defaults, input.props), false);
+  }
+
+  assertUnchanged(current: CustomBlock, expected: CustomBlock) {
+    if (
+      current.flavour !== expected.flavour ||
+      current.text !== expected.text ||
+      !equalFields(current.props, expected.props)
+    ) {
+      throw new Error('Custom block changed');
+    }
+  }
+
+  validateInline(text: string, attrs: Record<string, string>) {
+    const values = z.record(z.string()).parse(attrs);
+    const spec = [...this.inlines.values()].find(item => !!values[item.name]);
+    if (
+      !spec ||
+      typeof text !== 'string' ||
+      !text ||
+      Object.keys(values).some(key => !inlineFields(spec).includes(key)) ||
+      ('prefix' in spec &&
+        text !== spec.prefix + values[spec.name] + spec.suffix)
+    ) {
+      throw new Error('Invalid inline text or attributes');
+    }
+    return values;
+  }
+}

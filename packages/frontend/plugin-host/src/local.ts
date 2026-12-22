@@ -1,0 +1,332 @@
+import { copy, type Json } from './json';
+import { assertSynchronous, invoke } from './lifetime';
+import type { WorkspaceBinding } from './workspace';
+
+type Value = Json | ArrayBuffer;
+type Snapshot = { revision: string; value: Value };
+type Item = Snapshot & { history: Snapshot[] };
+type Change = { key: string; expected?: string | null } & (
+  | { value: Value }
+  | { delete: true }
+);
+type Options = {
+  version?: number;
+  history?: number;
+  migrate?: (key: string, value: Value, previousVersion: number) => Value;
+};
+
+const database = (account: string | undefined, id: string) =>
+  'affine-plugin-local:' + JSON.stringify([account ?? 'local', id]);
+
+// A database's first open can still be upgrading when another open succeeds.
+// Serialize accepted writes across handles. A reopen or uninstall waits for
+// the last accepted snapshot; failures do not poison later attempts.
+const pending = new Map<string, Promise<void>>();
+
+function enqueue<T>(name: string, write: () => Promise<T>) {
+  const previous = pending.get(name);
+  const result = previous ? previous.then(write) : write();
+  const clear = () => {
+    if (pending.get(name) === done) {
+      pending.delete(name);
+    }
+  };
+  const done = result.then(clear, clear);
+  pending.set(name, done);
+  return result;
+}
+
+export async function dropLocal(
+  account: string | undefined,
+  id: string,
+  revoke: () => Promise<void>
+) {
+  const name = database(account, id);
+  await enqueue(name, async () => {
+    // Let this window's accepted snapshots finish before revoking the old
+    // installation. Other windows must see revocation before deletion starts.
+    await revoke();
+    if (typeof indexedDB !== 'undefined') {
+      await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.deleteDatabase(name);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve();
+      });
+    }
+  });
+}
+
+function open(name: string) {
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(name, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('local');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+}
+
+function read<T>(request: IDBRequest<T>) {
+  return new Promise<T>((resolve, reject) => {
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+}
+
+function detached(value: Value) {
+  assertSynchronous(value, 'Migration');
+  if (value === undefined) {
+    throw new Error('A value is required');
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.slice(0);
+  }
+  return typeof value === 'string' ? value : copy(value);
+}
+
+// Use a single database per installation. A transaction spans metadata and
+// data. Connections close immediately after starting a transaction so another
+// tab can uninstall without waiting for a long-lived plugin handle.
+export function localStorageAPI(
+  account: string | undefined,
+  id: string,
+  binding: WorkspaceBinding,
+  check: (capability: string) => void,
+  plugin: AbortSignal,
+  checkInstallation: () => void
+) {
+  function collection(name: string, options: Options = {}) {
+    check('storage');
+    const { version = 1, history = 0, migrate } = options;
+    if (
+      !name ||
+      typeof name !== 'string' ||
+      name.length > 512 ||
+      !Number.isSafeInteger(version) ||
+      version < 1 ||
+      !Number.isInteger(history) ||
+      history < 0 ||
+      history > 20
+    ) {
+      throw new Error('Invalid collection options');
+    }
+    const prefix = [binding.require().id, name];
+    const dbName = database(account, id);
+    const session = binding.session;
+    const guard = () => {
+      check('storage');
+      session.throwIfAborted();
+    };
+    const keyOf = (key: string) => {
+      if (typeof key !== 'string' || key.length > 2048) {
+        throw new Error('Invalid local key');
+      }
+      return [...prefix, key];
+    };
+    const range = IDBKeyRange.bound(prefix, [...prefix, []], true, true);
+    async function run<T>(
+      mode: IDBTransactionMode,
+      fn: (store: IDBObjectStore) => Promise<T>,
+      initialize = false,
+      accepted = false
+    ): Promise<T> {
+      // A write-only journal accepts a detached batch synchronously. Finish
+      // that batch in its original database even if the workspace closes.
+      // No read result or migration callback is exposed after teardown.
+      const validate = accepted ? checkInstallation : guard;
+      validate();
+      if (!accepted && pending.has(dbName)) {
+        await pending.get(dbName);
+        validate();
+      }
+      const db = await open(dbName);
+      let tx: IDBTransaction;
+      try {
+        validate();
+        tx = db.transaction(
+          'local',
+          mode,
+          accepted ? { durability: 'strict' } : undefined
+        );
+      } finally {
+        db.close();
+      }
+      // Only IDB requests may be awaited inside this transaction.
+      const done = new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Local transaction aborted'));
+      });
+      try {
+        const store = tx.objectStore('local');
+        const current: number | undefined = await read(store.get(prefix));
+        validate();
+        if (current !== version) {
+          if (
+            !initialize ||
+            (current !== undefined && (current > version || !migrate))
+          ) {
+            throw new Error('Collection version changed; migration required');
+          }
+          if (current !== undefined && migrate) {
+            for (const key of await read(store.getAllKeys(range))) {
+              const item: Item = await read(store.get(key));
+              // The workspace can close while IndexedDB is reading this key.
+              guard();
+              const value = detached(
+                migrate((key as string[])[2], item.value, current)
+              );
+              guard();
+              store.put(
+                { value, revision: crypto.randomUUID(), history: [] },
+                key
+              );
+            }
+          }
+          store.put(version, prefix);
+        }
+        const result = await fn(store);
+        validate();
+        await done;
+        validate();
+        return result;
+      } catch (error) {
+        try {
+          tx.abort();
+        } catch {
+          // Native quota and clone failures may already have aborted it.
+        }
+        await done.catch(() => undefined);
+        throw error;
+      }
+    }
+    async function commit(changes: Change[], accepted = false) {
+      if (!accepted) {
+        guard();
+      }
+      const batch = changes.map(change => {
+        const key = keyOf(change.key);
+        if (
+          'value' in change === 'delete' in change ||
+          ('delete' in change && change.delete !== true)
+        ) {
+          throw new Error('Specify a value or delete');
+        }
+        return {
+          key,
+          expected: change.expected,
+          value: 'value' in change ? detached(change.value) : undefined,
+        };
+      });
+      if (new Set(batch.map(item => item.key[2])).size !== batch.length) {
+        throw new Error('Duplicate local key');
+      }
+      const write = () =>
+        run(
+          'readwrite',
+          async store => {
+            const results: (string | null)[] = [];
+            for (const { key, expected, value } of batch) {
+              const old: Item | undefined =
+                history || expected !== undefined
+                  ? await read(store.get(key))
+                  : undefined;
+              if (
+                expected !== undefined &&
+                (old?.revision ?? null) !== expected
+              ) {
+                throw new Error(`Revision conflict: ${key[2]}`);
+              }
+              if (value === undefined) {
+                store.delete(key);
+                results.push(null);
+              } else {
+                const previous =
+                  old && history
+                    ? [
+                        { revision: old.revision, value: old.value },
+                        ...old.history,
+                      ].slice(0, history)
+                    : [];
+                const revision = crypto.randomUUID();
+                store.put({ revision, value, history: previous }, key);
+                results.push(revision);
+              }
+            }
+            return results;
+          },
+          accepted,
+          accepted
+        );
+      return accepted ? enqueue(dbName, write) : write();
+    }
+    return {
+      initialize: () => run('readwrite', async () => {}, true),
+      journal: (changes: Change[]) => commit(changes, true),
+      store: {
+        keys: () =>
+          run('readonly', async store => {
+            const keys = await read(store.getAllKeys(range));
+            return keys.map(key => (key as string[])[2]);
+          }),
+        get: (key: string) =>
+          run('readonly', async store => {
+            const item: Item | undefined = await read(store.get(keyOf(key)));
+            return item && { revision: item.revision, value: item.value };
+          }),
+        history: (key: string) =>
+          run('readonly', async store => {
+            const item: Item | undefined = await read(store.get(keyOf(key)));
+            return item?.history ?? [];
+          }),
+        commit: (changes: Change[]) => commit(changes),
+      },
+    };
+  }
+  return {
+    async estimate() {
+      check('storage');
+      const { usage, quota } = await navigator.storage.estimate();
+      check('storage');
+      return { usage, quota };
+    },
+    async open(name: string, options?: Options) {
+      const { initialize, store } = collection(name, options);
+      await initialize();
+      return store;
+    },
+    writer(name: string, onClose: () => Change[] | undefined) {
+      const { journal } = collection(name);
+      const session = binding.session;
+      let closed = false;
+      const close = () => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        session.removeEventListener('abort', close);
+        plugin.removeEventListener('abort', close);
+        invoke(() => {
+          const batch = onClose();
+          assertSynchronous(batch, 'Final snapshot');
+          if (batch?.length) {
+            return journal(batch);
+          }
+          return undefined;
+        }, 'Could not save final local snapshot');
+      };
+      session.addEventListener('abort', close);
+      plugin.addEventListener('abort', close);
+      return {
+        async commit(changes: Change[]) {
+          if (closed) {
+            throw new Error('Local writer closed');
+          }
+          check('storage');
+          session.throwIfAborted();
+          await journal(changes);
+        },
+        dispose: close,
+      };
+    },
+  };
+}

@@ -1,0 +1,36 @@
+import { Window } from 'happy-dom';
+
+import { loadModule } from './load-module.mjs';
+
+export async function uiFixture(nativeSave) {
+  const window = new Window();
+  const navigator = { language: 'en-US' };
+  const globals = {
+    window,
+    navigator,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    getComputedStyle: window.getComputedStyle.bind(window),
+    matchMedia: window.matchMedia.bind(window),
+  };
+  const [{ Lifetime }, { ui }, { platformUI, platformFiles }] =
+    await Promise.all([
+      loadModule('../src/lifetime.ts'),
+      loadModule('../src/ui.ts', globals, {
+        '@affine/i18n': { I18n: { 'com.affine.plugins.close': () => 'Close' } },
+      }),
+      loadModule('../src/platform-ui.ts', globals),
+    ]);
+  const lifetime = new Lifetime();
+  return {
+    ...globals,
+    ...platformFiles(lifetime, nativeSave),
+    ui: { ...ui(lifetime), ...platformUI(lifetime) },
+    lifetime,
+    dispose() {
+      lifetime.dispose();
+      window.close();
+    },
+  };
+}
