@@ -202,6 +202,43 @@ test('siblings and edge children skip a block that has no view', () => {
   ]);
 });
 
+test('lines around a hidden block move together, and it goes along where it may', () => {
+  const { update: saved, ids } = create();
+  const { store } = open(saved);
+  const parent = store.getModelById(ids.parent)!;
+  const model = (id: string) => store.getModelById(id)!;
+  const order = (under = ids.parent) =>
+    model(under).children.map(child => child.id);
+  store.deleteBlock(ids.fallback, { bringChildrenTo: parent });
+  const end = store.addBlock('affine:paragraph', {}, ids.parent);
+  const lines = [model(ids.first), model(ids.last)];
+
+  store.moveBlocks(lines, parent);
+  expect(order()).toEqual([end, ids.first, ids.id, ids.last]);
+  // A hidden block that marks the destination has to stay where it is.
+  store.moveBlocks(lines, parent, model(ids.id));
+  expect(order()).toEqual([end, ids.first, ids.last, ids.id]);
+  store.moveBlocks([model(ids.id)], parent, model(ids.last));
+  store.moveBlocks(lines, parent, model(end));
+  expect(order()).toEqual([ids.first, ids.id, ids.last, end]);
+
+  // This parent does not accept the hidden block.
+  const table = store.addBlock('affine:database', {}, ids.parent);
+  store.moveBlocks(lines, model(table));
+  expect(order(table)).toEqual([ids.first, ids.last]);
+  expect(order()).toEqual([ids.id, end, table]);
+  expect(error).not.toHaveBeenCalled();
+
+  // A visible block in between is still an error.
+  store.moveBlocks([model(end), ...lines], parent);
+  const third = store.addBlock('affine:paragraph', {}, ids.parent);
+  const before = order();
+  error.mockClear();
+  store.moveBlocks([model(before[0]), model(third)], model(table));
+  expect(error).toHaveBeenCalled();
+  expect(order()).toEqual(before);
+});
+
 test('fields another client adds while the plugin is absent are exported', () => {
   const { update: saved, ids } = create();
   const { store, transformer } = open(saved);

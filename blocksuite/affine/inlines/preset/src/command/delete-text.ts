@@ -1,11 +1,19 @@
-import { RootBlockModel } from '@blocksuite/affine-model';
-import { matchModels } from '@blocksuite/affine-shared/utils';
+import { DatabaseBlockModel, RootBlockModel } from '@blocksuite/affine-model';
+import {
+  isHiddenBlockInTextSelection,
+  matchModels,
+} from '@blocksuite/affine-shared/utils';
 import { type Command, TextSelection } from '@blocksuite/std';
 import type { Text } from '@blocksuite/store';
 
 export const deleteTextCommand: Command<{
   currentTextSelection?: TextSelection;
   textSelection?: TextSelection;
+  /**
+   * Also delete the hidden blocks of absent plugins that the selection runs
+   * across. Only a cut may ask for this, because the clipboard then holds them.
+   */
+  deleteHiddenBlocks?: boolean;
 }> = (ctx, next) => {
   const textSelection = ctx.textSelection ?? ctx.currentTextSelection;
   if (!textSelection) return;
@@ -52,6 +60,18 @@ export const deleteTextCommand: Command<{
   const toText = toElement.model.text;
   if (!toText) return;
 
+  const { store } = ctx.std;
+  if (ctx.deleteHiddenBlocks) {
+    selectedElements
+      // Only content blocks are copied from a text selection, not a note.
+      .filter(el => el.model.role === 'content')
+      .flatMap(el => el.model.children)
+      .filter(({ id }) =>
+        isHiddenBlockInTextSelection(store, id, textSelection)
+      )
+      .forEach(model => store.deleteBlock(model));
+  }
+
   fromText.delete(from.index, from.length);
   toText.delete(0, to.length);
 
@@ -63,7 +83,11 @@ export const deleteTextCommand: Command<{
     // selected, such as a hidden block of an absent plugin, so keep them.
     .reverse()
     .forEach(el => {
-      const { store } = ctx.std;
+      // Rows have no view of their own. They belong to the selected table.
+      if (matchModels(el.model, [DatabaseBlockModel])) {
+        store.deleteBlock(el.model);
+        return;
+      }
       const target =
         el.model.id === toElement.model.id
           ? fromElement.model

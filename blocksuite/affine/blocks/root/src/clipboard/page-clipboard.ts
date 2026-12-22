@@ -73,7 +73,9 @@ export class PageClipboard extends ReadOnlyClipboard {
       this.std.command
         .chain()
         .try<{}>(cmd => [
-          cmd.pipe(getTextSelectionCommand).pipe(deleteTextCommand),
+          cmd
+            .pipe(getTextSelectionCommand)
+            .pipe(deleteTextCommand, { deleteHiddenBlocks: true }),
           cmd.pipe(getSelectedModelsCommand).pipe(deleteSelectedModelsCommand),
         ])
         .run();

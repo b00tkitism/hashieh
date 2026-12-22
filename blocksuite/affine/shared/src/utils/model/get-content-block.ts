@@ -44,10 +44,11 @@ export function getPrevContentBlock(
 
       if (!prev) return null;
 
-      while (prev.children.length > 0) {
+      // Nothing inside a hidden block is visible either. `iterate` continues
+      // from the hidden block to the one before it.
+      while (!prev.isUnknown && prev.children.length > 0) {
         prev = prev.children[prev.children.length - 1];
       }
-      // `iterate` continues from a hidden block to the one before it.
       return prev;
     }
 

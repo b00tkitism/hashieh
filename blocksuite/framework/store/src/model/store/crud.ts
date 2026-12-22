@@ -333,15 +333,32 @@ export class DocCRUD {
         return;
       }
 
-      const last = children[children.length - 1];
-      if (this.getNext(last) !== blockId) {
+      const siblings = this._yBlocks.get(parent)!.get('sys:children').toArray();
+      const last = siblings.indexOf(children[children.length - 1]);
+      const current = siblings.indexOf(blockId);
+      const between = siblings.slice(last + 1, current);
+      const flavourOf = (id: string) =>
+        this._yBlocks.get(id)?.get('sys:flavour') as string;
+      if (
+        current < last ||
+        between.some(id => !this._schema.isUnknown(flavourOf(id)))
+      ) {
         throw new BlockSuiteError(
           ErrorCode.ModelCRUDError,
           'The blocks to move are not contiguous under their parent'
         );
       }
 
-      children.push(blockId);
+      // The user cannot see the block of an absent plugin, nor select it. It
+      // keeps its place between the moved blocks where the parent accepts it.
+      children.push(
+        ...between.filter(
+          id =>
+            id !== targetSibling &&
+            this._schema.isValid(flavourOf(id), parentFlavour as string)
+        ),
+        blockId
+      );
     });
 
     let insertIndex = 0;
@@ -355,11 +372,14 @@ export class DocCRUD {
         const sourceParentChildren = sourceParentBlock.get('sys:children');
 
         // Get the IDs of blocks to move
-        // Remove the blocks from their current parent
-        const startIndex = sourceParentChildren
-          .toArray()
-          .findIndex(id => id === blocksToMove[0]);
-        sourceParentChildren.delete(startIndex, blocksToMove.length);
+        // Remove the blocks from their current parent. Hidden blocks that
+        // cannot move stay behind, so the blocks may not be contiguous.
+        blocksToMove.forEach(id => {
+          sourceParentChildren.delete(
+            sourceParentChildren.toArray().indexOf(id),
+            1
+          );
+        });
 
         const updateInsertIndex = () => {
           const first = index === 0;

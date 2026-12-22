@@ -1,4 +1,5 @@
 import { snapshotMiddleware } from '@affine-ext/host/snapshot';
+import { convertToDatabase } from '@blocksuite/affine/blocks/database';
 import { deleteTextCommand } from '@blocksuite/affine/inlines/preset';
 import { AffineSchemas } from '@blocksuite/affine/schemas';
 import { ZipTransformer } from '@blocksuite/affine/widgets/linked-doc';
@@ -116,6 +117,52 @@ describe('the block of an absent plugin', () => {
   async function press(keys: string) {
     await userEvent.keyboard(keys);
     await wait(50);
+  }
+
+  function selectText(
+    from: [id: string, index: number, length: number],
+    to?: [id: string, length: number]
+  ) {
+    const { selection } = editor.host!;
+    const range = selection.create(TextSelection, {
+      from: { blockId: from[0], index: from[1], length: from[2] },
+      to: to ? { blockId: to[0], index: 0, length: to[1] } : null,
+    });
+    selection.setGroup('note', [range]);
+    return range;
+  }
+
+  function selectBlocks(...ids: string[]) {
+    const { selection } = editor.host!;
+    selection.setGroup(
+      'note',
+      ids.map(blockId => selection.create(BlockSelection, { blockId }))
+    );
+  }
+
+  async function toClipboard(type: 'copy' | 'cut') {
+    written = undefined;
+    document.dispatchEvent(
+      new ClipboardEvent(type, { bubbles: true, cancelable: true })
+    );
+    await vi.waitFor(() => expect(written).toBeDefined());
+    await wait(50);
+  }
+
+  async function paste() {
+    const clipboardData = new DataTransfer();
+    for (const type of written!.types) {
+      const blob = await written!.getType(type);
+      clipboardData.setData(type, await blob.text());
+    }
+    document.dispatchEvent(
+      new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData,
+      })
+    );
+    await wait(200);
   }
 
   // Turn the plugin on again, on this device or another one.
@@ -263,15 +310,10 @@ describe('the block of an absent plugin', () => {
 
   test('deleting text across the fallback line keeps the card reachable', async () => {
     await caret(first, 2);
-    const { selection, command } = editor.host!;
-    const range = selection.create(TextSelection, {
-      from: { blockId: first, index: 2, length: 3 },
-      to: { blockId: last, index: 0, length: 2 },
-    });
-    selection.setGroup('note', [range]);
+    const range = selectText([first, 2, 3], [last, 2]);
     await wait(50);
     doc.captureSync();
-    command.exec(deleteTextCommand, { textSelection: range });
+    editor.host!.std.command.exec(deleteTextCommand, { textSelection: range });
     expect(doc.getModelById(first)!.text?.toString()).toBe('fist');
     expect(doc.getModelById(fallback)).toBeNull();
     expect(cards()).toEqual([{ ...saved, parent: undefined }]);
@@ -282,33 +324,229 @@ describe('the block of an absent plugin', () => {
 
   test('cut and paste carries the card and its records', async () => {
     await caret(fallback, 0);
-    const { selection } = editor.host!;
-    selection.setGroup('note', [
-      selection.create(BlockSelection, { blockId: fallback }),
-    ]);
-    document.dispatchEvent(
-      new ClipboardEvent('cut', { bubbles: true, cancelable: true })
-    );
-    await vi.waitFor(() => expect(written).toBeDefined());
-    await vi.waitFor(() => expect(doc.hasBlock(fallback)).toBe(false));
+    selectBlocks(fallback);
+    await toClipboard('cut');
+    expect(doc.hasBlock(fallback)).toBe(false);
     expect(cards()).toEqual([]);
 
     await caret(last, 4);
-    const clipboardData = new DataTransfer();
-    for (const type of written!.types) {
-      const blob = await written!.getType(type);
-      clipboardData.setData(type, await blob.text());
-    }
-    document.dispatchEvent(
-      new ClipboardEvent('paste', {
-        bubbles: true,
-        cancelable: true,
-        clipboardData,
-      })
-    );
+    await paste();
     // Pasting at a caret joins the first pasted line to it.
-    const pasted = [{ ...saved, parent: 'lastFront' }];
-    await vi.waitFor(() => expect(cards()).toEqual(pasted));
+    expect(cards()).toEqual([{ ...saved, parent: 'lastFront' }]);
+  });
+
+  test('pasting the cut line inside other text keeps that text in place', async () => {
+    await caret(fallback, 0);
+    selectBlocks(fallback);
+    await toClipboard('cut');
+    await caret(last, 2);
+    await paste();
+    expect(lines()).toEqual(['first', 'laFrontst']);
+    expect(cards()).toEqual([{ ...saved, parent: 'laFrontst' }]);
+    const text = editor.host!.selection.find(TextSelection);
+    expect(text?.from).toEqual({ blockId: last, index: 7, length: 0 });
+  });
+
+  test('pasting several lines inside other text puts its end after the last line', async () => {
+    await caret(first, 0);
+    selectBlocks(first, fallback);
+    await toClipboard('copy');
+    await caret(last, 2);
+    await paste();
+    expect(lines()).toEqual(['first', 'Front', 'lafirst', 'Frontst']);
+    expect(cards()).toHaveLength(2);
+    expect(cards()).toEqual(
+      expect.arrayContaining([saved, { ...saved, parent: 'Frontst' }])
+    );
+  });
+
+  test.each([
+    ['copy', 'Front'],
+    ['cut', 'nt'],
+  ] as const)(
+    'a %s of part of the line takes only its text',
+    async (type, rest) => {
+      await caret(fallback, 0);
+      selectText([fallback, 0, 3]);
+      await wait(50);
+      await toClipboard(type);
+      await caret(last, 2);
+      await paste();
+      expect(lines()).toEqual(['first', rest, 'laFrost']);
+      expect(cards()).toEqual([{ ...saved, parent: rest }]);
+    }
+  );
+
+  test('a text range that runs past the line carries the card once', async () => {
+    await caret(first, 0);
+    selectText([first, 2, 3], [last, 2]);
+    await wait(50);
+    await toClipboard('copy');
+    expect(cards()).toEqual([saved]);
+    await toClipboard('cut');
+    expect(lines()).toEqual(['fist']);
+    expect(cards()).toEqual([]);
+    await paste();
+    expect(lines()).toEqual(['first', 'Front', 'last']);
+    expect(cards()).toEqual([saved]);
+  });
+
+  test('a text range that ends in the line leaves the card where it is', async () => {
+    await caret(first, 0);
+    selectText([first, 2, 3], [fallback, 3]);
+    await wait(50);
+    await toClipboard('cut');
+    expect(lines()).toEqual(['fint', 'last']);
+    expect(cards()).toEqual([{ ...saved, parent: 'fint' }]);
+    await paste();
+    expect(lines()).toEqual(['first', 'Front', 'last']);
+    expect(cards()).toHaveLength(1);
+  });
+
+  // Copied where the plugin is on, a card can be the only pasted block.
+  test('a pasted card does not turn into text', async () => {
+    const { std } = editor.host!;
+    await std.clipboard.copy(
+      Slice.fromModels(doc, [doc.getModelById('card')!])
+    );
+    await caret(last, 2);
+    await paste();
+    expect(lines().filter(line => line !== undefined)).toEqual([
+      'first',
+      'Front',
+      'last',
+    ]);
+    expect(cards()).toHaveLength(2);
+
+    const empty = doc.addBlock('affine:paragraph', {}, note);
+    const below = doc.addBlock(
+      'affine:paragraph',
+      { text: new Text('below') },
+      empty
+    );
+    await wait(50);
+    await caret(empty, 0);
+    await paste();
+    expect(doc.getParent(below)?.id).toBe(empty);
+    expect(cards()).toHaveLength(3);
+  });
+
+  test('cutting text across a table does not leave its rows in the note', async () => {
+    const table = doc.addBlock('affine:database', {}, note, 1);
+    const database = doc.getModelById(table)!;
+    const row = doc.addBlock(
+      'affine:paragraph',
+      { text: new Text('row') },
+      database
+    );
+    // Another row is the fallback line of a card.
+    doc.moveBlocks([doc.getModelById(fallback)!], database);
+    await wait(100);
+    await caret(first, 0);
+    selectText([first, 2, 3], [last, 2]);
+    await wait(50);
+    doc.captureSync();
+    await toClipboard('cut');
+    expect(lines()).toEqual(['fist']);
+    expect(doc.hasBlock(row)).toBe(false);
+    expect(doc.hasBlock('card')).toBe(false);
+
+    doc.undo();
+    expect(note.children.map(child => child.id)).toEqual([first, table, last]);
+    expect(database.children.map(child => child.id)).toEqual([row, fallback]);
+    expect(cards()).toEqual([saved]);
+  });
+
+  test('Backspace does not join a line to text inside a hidden block', async () => {
+    const { spaceDoc } = doc;
+    spaceDoc.transact(() => {
+      const blocks = spaceDoc.getMap<Y.Map<unknown>>('blocks');
+      const add = (id: string, name: string, children: string[]) =>
+        blocks.set(
+          id,
+          new Y.Map<unknown>([
+            ['sys:id', id],
+            ['sys:flavour', name],
+            ['sys:version', 1],
+            ['sys:children', Y.Array.from(children)],
+          ])
+        );
+      add('inner', 'affine:paragraph', []);
+      blocks.get('inner')!.set('prop:type', 'text');
+      blocks.get('inner')!.set('prop:text', new Y.Text('inner'));
+      add('box', 'org.example.cards:box', ['inner']);
+      (blocks.get(note.id)!.get('sys:children') as Y.Array<string>).insert(2, [
+        'box',
+      ]);
+    }, 'remote');
+    await wait(50);
+    await caret(last, 0);
+    await press('{Backspace}');
+    expect(lines()).toEqual(['first', 'Frontlast', undefined]);
+    expect(doc.getModelById('inner')?.text?.toString()).toBe('inner');
+    expect(doc.getParent('inner')?.id).toBe('box');
+  });
+
+  describe('left between two lines', () => {
+    beforeEach(async () => {
+      await caret(fallback, 0);
+      await press('{Backspace}');
+      expect(note.children.map(child => child.id)).toEqual([
+        first,
+        'card',
+        last,
+      ]);
+    });
+
+    test('does not stop the lines from becoming a table', async () => {
+      const error = vi.spyOn(console, 'error');
+      selectBlocks(first, last);
+      convertToDatabase(editor.host!, 'table');
+      await wait(100);
+      expect(error).not.toHaveBeenCalled();
+      const [database, ...rest] = note.children;
+      expect(database.children.map(child => child.id)).toEqual([first, last]);
+      // A table does not accept the card as a row.
+      expect(rest.map(child => child.id)).toEqual(['card']);
+      expect(cards()).toHaveLength(1);
+    });
+
+    test('stays in the document when a cut runs into another note', async () => {
+      const other = doc.getModelById(addNote(doc))!;
+      const [end] = other.children;
+      doc.updateBlock(end, { text: new Text('end') });
+      doc.moveBlocks([doc.getModelById('card')!], other, end);
+      await wait(100);
+      await caret(first, 0);
+      selectText([first, 2, 8], [end.id, 1]);
+      await wait(50);
+      await toClipboard('cut');
+      expect(doc.getModelById(first)?.text?.toString()).toBe('find');
+      expect(doc.hasBlock(last)).toBe(false);
+      expect(cards()).toHaveLength(1);
+    });
+
+    test('moves with the lines when they are dropped elsewhere', async () => {
+      const end = doc.addBlock(
+        'affine:paragraph',
+        { text: new Text('end') },
+        note
+      );
+      const { std } = editor.host!;
+      const slice = Slice.fromModels(
+        doc,
+        [first, last].map(id => doc.getModelById(id)!)
+      );
+      const snapshot = std.clipboard.sliceToSnapshot(slice)!;
+      await doc.getTransformer().snapshotToSlice(snapshot, doc, note.id, 4);
+      expect(note.children.map(child => child.id)).toEqual([
+        end,
+        first,
+        'card',
+        last,
+      ]);
+      expect(cards()).toHaveLength(1);
+    });
   });
 
   // The same steps as DocsService.duplicate and duplicateFromTemplate.

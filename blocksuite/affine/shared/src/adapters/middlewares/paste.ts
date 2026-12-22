@@ -38,11 +38,13 @@ import { matchModels, referenceToNode } from '../../utils';
 
 function findLastMatchingNode(
   root: BlockSnapshot[],
-  fn: (node: BlockSnapshot) => boolean
+  fn: (node: BlockSnapshot) => boolean,
+  skip: (node: BlockSnapshot) => boolean
 ): BlockSnapshot | null {
   let lastMatchingNode: BlockSnapshot | null = null;
 
   function traverse(node: BlockSnapshot) {
+    if (skip(node)) return;
     if (fn(node)) {
       lastMatchingNode = node;
     }
@@ -56,11 +58,6 @@ function findLastMatchingNode(
   root.forEach(traverse);
   return lastMatchingNode;
 }
-
-// find last child that has text as prop
-const findLast = (snapshot: SliceSnapshot): BlockSnapshot | null => {
-  return findLastMatchingNode(snapshot.content, node => !!node.props.text);
-};
 
 class PointState {
   private readonly _blockFromPath = (id: string) => {
@@ -99,6 +96,19 @@ class PointState {
 }
 
 class PasteTr {
+  // The block of an absent plugin is never rendered. Its text is the plugin's
+  // data, so user text must not be merged with it.
+  private readonly _isHidden = (snapshot: BlockSnapshot) =>
+    this.std.store.schema.isUnknown(snapshot.flavour);
+
+  // find last child that has text as prop
+  private readonly _findLast = () =>
+    findLastMatchingNode(
+      this.snapshot.content,
+      node => !!node.props.text,
+      this._isHidden
+    ) ?? this.snapshot.content.find(node => !this._isHidden(node));
+
   private readonly _getDeltas = () => {
     const firstTextSnapshot = this._textFromSnapshot(this.firstSnapshot!);
     const lastTextSnapshot = this._textFromSnapshot(this.lastSnapshot!);
@@ -132,7 +142,7 @@ class PasteTr {
     }
     // paste the text from the snapshot to code block
     this.snapshot.content.forEach((blockSnapshot, i) => {
-      if (blockSnapshot.props.text) {
+      if (blockSnapshot.props.text && !this._isHidden(blockSnapshot)) {
         const text = this._textFromSnapshot(blockSnapshot);
         if (i > 0) {
           deltas.push({ insert: '\n' });
@@ -146,7 +156,7 @@ class PasteTr {
       deltas.push(...toDelta);
     }
     this.pointState.text.applyDelta(deltas);
-    this.snapshot.content = [];
+    this.snapshot.content = this.snapshot.content.filter(this._isHidden);
   };
 
   private readonly _mergeMultiple = () => {
@@ -167,8 +177,7 @@ class PasteTr {
     removedFirstSnapshot?.children.forEach(block => {
       this.snapshot.content.unshift(block);
     });
-    this.pasteStartModelChildrenCount =
-      removedFirstSnapshot?.children.length ?? 0;
+    this.pasteStartModelChildren = removedFirstSnapshot?.children ?? [];
 
     this._updateSnapshot();
 
@@ -191,7 +200,10 @@ class PasteTr {
       this.pointState.text.applyDelta(ops);
     }
 
-    this.snapshot.content.splice(0, 1);
+    // Only the text was merged. Keep hidden blocks that belong to the line.
+    const [merged] = this.snapshot.content.splice(0, 1);
+    this.pasteStartModelChildren = merged.children.filter(this._isHidden);
+    this.snapshot.content.unshift(...this.pasteStartModelChildren);
     this._updateSnapshot();
   };
 
@@ -208,7 +220,7 @@ class PasteTr {
       return;
     }
     this.firstSnapshot = this.snapshot.content[0];
-    this.lastSnapshot = findLast(this.snapshot) ?? this.firstSnapshot;
+    this.lastSnapshot = this._findLast();
   };
 
   private firstSnapshot?: BlockSnapshot;
@@ -221,7 +233,7 @@ class PasteTr {
 
   private needCleanup = false;
 
-  private pasteStartModelChildrenCount = 0;
+  private pasteStartModelChildren: BlockSnapshot[] = [];
 
   private readonly pointState: PointState;
 
@@ -229,7 +241,10 @@ class PasteTr {
     if (this.snapshot.content.length === 0) {
       return false;
     }
-    if (!this.firstSnapshot!.props.text) {
+    if (
+      !this.firstSnapshot!.props.text ||
+      this._isHidden(this.firstSnapshot!)
+    ) {
       return false;
     }
     const firstTextSnapshot = this._textFromSnapshot(this.firstSnapshot!);
@@ -251,7 +266,7 @@ class PasteTr {
     const linkToDocId = new Map<string, string | null>();
 
     for (const blockSnapshot of this.snapshot.content) {
-      if (blockSnapshot.props.text) {
+      if (blockSnapshot.props.text && !this._isHidden(blockSnapshot)) {
         const [delta, transformed] = this._transformLinkDelta(
           this._textFromSnapshot(blockSnapshot).delta,
           linkToDocId,
@@ -336,27 +351,42 @@ class PasteTr {
   };
 
   pasted = () => {
-    if (!(this.needCleanup || this.pointState.text.length === 0)) {
+    const { store } = this.std;
+    const { model } = this.pointState;
+    const movePastedChildren = () => {
+      const ids = new Set(this.pasteStartModelChildren.map(({ id }) => id));
+      const children = store
+        .getNexts(model.id)
+        .filter(
+          ({ id, flavour }) =>
+            ids.has(id) && store.schema.isValid(flavour, model.flavour)
+        );
+      store.moveBlocks(children, model);
+    };
+
+    // If only hidden blocks were pasted, the line stays as the visible place.
+    const onlyHidden = !this.lastSnapshot && this.snapshot.content.length > 0;
+    if (
+      onlyHidden ||
+      !(this.needCleanup || this.pointState.text.length === 0)
+    ) {
+      movePastedChildren();
       return;
     }
 
     if (this.lastSnapshot) {
-      const lastModel = this.std.store.getBlock(this.lastSnapshot.id)?.model;
+      const lastModel = store.getBlock(this.lastSnapshot.id)?.model;
       if (!lastModel) {
         return;
       }
-      this.std.store.moveBlocks(this.pointState.model.children, lastModel);
+      store.moveBlocks(model.children, lastModel);
     }
 
-    this.std.store.moveBlocks(
-      this.std.store
-        .getNexts(this.pointState.model.id)
-        .slice(0, this.pasteStartModelChildrenCount),
-      this.pointState.model
-    );
+    movePastedChildren();
 
     if (!this.firstSnapshotIsPlainText && this.pointState.text.length == 0) {
-      this.std.store.deleteBlock(this.pointState.model);
+      const bringChildrenTo = store.getParent(model) ?? undefined;
+      store.deleteBlock(model, { bringChildrenTo });
     }
   };
 
@@ -370,10 +400,10 @@ class PasteTr {
     this.pointState = new PointState(std, from);
 
     this.firstSnapshot = snapshot.content[0];
-    this.lastSnapshot = findLast(snapshot) ?? this.firstSnapshot;
+    this.lastSnapshot = this._findLast();
     if (
       this.firstSnapshot !== this.lastSnapshot &&
-      this.lastSnapshot.props.text &&
+      this.lastSnapshot?.props.text &&
       !matchModels(this.pointState.model, [CodeBlockModel])
     ) {
       const text = fromJSON(this.lastSnapshot.props.text) as Text;
@@ -382,23 +412,23 @@ class PasteTr {
       temp.set('text', text.yText);
       this.lastIndex = text.length;
     } else {
-      this.lastIndex =
-        this.pointState.point.index +
-        this.snapshot.content
-          .map(snapshot =>
-            this._textFromSnapshot(snapshot)
-              .delta.map(op => {
-                if (op.insert) {
-                  return op.insert.length;
-                } else if (op.delete) {
-                  return -op.delete;
-                } else {
-                  return 0;
-                }
-              })
-              .reduce((a, b) => a + b, 0)
-          )
-          .reduce((a, b) => a + b + 1, -1);
+      const pastedLength = this.snapshot.content
+        .filter(snapshot => !this._isHidden(snapshot))
+        .map(snapshot =>
+          this._textFromSnapshot(snapshot)
+            .delta.map(op => {
+              if (op.insert) {
+                return op.insert.length;
+              } else if (op.delete) {
+                return -op.delete;
+              } else {
+                return 0;
+              }
+            })
+            .reduce((a, b) => a + b, 0)
+        )
+        .reduce((a, b) => a + b + 1, -1);
+      this.lastIndex = this.pointState.point.index + Math.max(pastedLength, 0);
     }
     this.firstSnapshotIsPlainText =
       this.firstSnapshot.flavour === 'affine:paragraph' &&

@@ -31,8 +31,8 @@ export const draftSelectedModelsCommand: Command<
       const children = isDatabase
         ? model.children
         : model.children.filter(
-            // The block of an absent plugin has no view to select. It belongs
-            // to its selected parent, and a cut deletes both.
+            // The block of an absent plugin has no view to select, so it
+            // belongs to its selected parent.
             child =>
               modelMap.has(child.id) ||
               ctx.std.store.getModelById(child.id)?.isUnknown
