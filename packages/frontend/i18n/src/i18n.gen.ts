@@ -872,6 +872,238 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.loading-history"](): string;
     /**
+      * `Chat history is unavailable. Check your connection and account, then try again.`
+      */
+    ["com.affine.ai.chat-panel.history-unavailable"](): string;
+    /**
+      * `Loading model options…`
+      */
+    ["com.affine.ai.chat-panel.model-options-loading"](): string;
+    /**
+      * `Some saved attachments are unavailable. Reload to check again or explicitly remove them before sending.`
+      */
+    ["com.affine.ai.chat-panel.draft-missing"](): string;
+    /**
+      * `The saved draft changed in another view. Your edits are still here; copy any unsaved text before reloading.`
+      */
+    ["com.affine.ai.chat-panel.draft-conflict"](): string;
+    /**
+      * `The draft could not be saved or restored. Keep this view open and copy any unsaved text before retrying.`
+      */
+    ["com.affine.ai.chat-panel.draft-failed"](): string;
+    /**
+      * `Reload saved draft`
+      */
+    ["com.affine.ai.chat-panel.draft-reload"](): string;
+    /**
+      * `Remove unavailable attachments`
+      */
+    ["com.affine.ai.chat-panel.draft-remove-missing"](): string;
+    /**
+      * `An older, unassigned draft remains on this device. It is not loaded into this conversation or sent to AI.`
+      */
+    ["com.affine.ai.chat-panel.draft-legacy"](): string;
+    /**
+      * `Export older draft`
+      */
+    ["com.affine.ai.chat-panel.draft-export"](): string;
+    /**
+      * `This older draft has no account or workspace ownership information. Export it only if you own it. The download may contain private text and attachments. The original stays untouched and nothing is sent to AI.`
+      */
+    ["com.affine.ai.chat-panel.draft-export-confirm"](): string;
+    /**
+      * `Replace the unsaved draft in this view with its saved copy? Copy any unsaved text or attachments you want to keep first.`
+      */
+    ["com.affine.ai.chat-panel.draft-reload-confirm"](): string;
+    /**
+      * `Remove unavailable attachments from this saved draft? Other text and available attachments will be kept. This does not recover the missing bytes.`
+      */
+    ["com.affine.ai.chat-panel.draft-remove-confirm"](): string;
+    /**
+      * `Continue`
+      */
+    ["com.affine.ai.chat-panel.draft-confirm"](): string;
+    /**
+      * `Cancel`
+      */
+    ["com.affine.ai.chat-panel.draft-cancel"](): string;
+    /**
+      * `Export this draft`
+      */
+    ["com.affine.ai.chat-panel.draft-export-current"](): string;
+    /**
+      * `Download the draft currently visible here, including unsaved text, available images and known missing attachments? The file may contain private content. Nothing is changed or sent to AI.`
+      */
+    ["com.affine.ai.chat-panel.draft-export-current-confirm"](): string;
+    /**
+      * `Import recovered draft`
+      */
+    ["com.affine.ai.chat-panel.draft-import"](): string;
+    /**
+      * `Review recovered draft`
+      */
+    ["com.affine.ai.chat-panel.draft-import-review"](): string;
+    /**
+      * `Import replaces both the saved draft and the draft visible in the account and conversation shown below. Export unsaved changes first if you want to keep them. Missing attachments remain marked unavailable. Nothing is sent to AI.`
+      */
+    ["com.affine.ai.chat-panel.draft-import-explanation"](): string;
+    /**
+      * `Import reviewed draft`
+      */
+    ["com.affine.ai.chat-panel.draft-import-apply"](): string;
+    /**
+      * `Currently saved`
+      */
+    ["com.affine.ai.chat-panel.draft-review-before"](): string;
+    /**
+      * `Currently visible`
+      */
+    ["com.affine.ai.chat-panel.draft-review-visible"](): string;
+    /**
+      * `Remove image: {{name}}`
+      */
+    ["com.affine.ai.chat-panel.remove-image"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Recovered draft`
+      */
+    ["com.affine.ai.chat-panel.draft-review-after"](): string;
+    /**
+      * `Message`
+      */
+    ["com.affine.ai.chat-panel.draft-field-input"](): string;
+    /**
+      * `Quoted selection`
+      */
+    ["com.affine.ai.chat-panel.draft-field-quote"](): string;
+    /**
+      * `Selected Markdown`
+      */
+    ["com.affine.ai.chat-panel.draft-field-markdown"](): string;
+    /**
+      * `Attachments`
+      */
+    ["com.affine.ai.chat-panel.draft-field-images"](): string;
+    /**
+      * `Unavailable`
+      */
+    ["com.affine.ai.chat-panel.draft-image-unavailable"](): string;
+    /**
+      * `Signed out`
+      */
+    ["com.affine.ai.chat-panel.draft-signed-out"](): string;
+    /**
+      * `Workspace chat`
+      */
+    ["com.affine.ai.chat-panel.draft-workspace-chat"](): string;
+    /**
+      * `Preparing draft recovery…`
+      */
+    ["com.affine.ai.chat-panel.draft-recovery-pending"](): string;
+    /**
+      * `Cancel recovery`
+      */
+    ["com.affine.ai.chat-panel.draft-recovery-cancel"](): string;
+    /**
+      * `The saved draft changed while you were reviewing. Nothing was imported. Review the recovery file again.`
+      */
+    ["com.affine.ai.chat-panel.draft-import-stale"](): string;
+    /**
+      * `The recovery operation could not complete. The saved draft was not replaced. Use a valid recovery file up to 64 MiB with at most 64 images, 32 MiB of image data and 8 million text characters, then review it again.`
+      */
+    ["com.affine.ai.chat-panel.draft-recovery-failed"](): string;
+    /**
+      * `Model options unavailable. Retry`
+      */
+    ["com.affine.ai.chat-panel.model-options-retry"](): string;
+    /**
+      * `New chat`
+      */
+    ["com.affine.ai.chat-panel.new-chat"](): string;
+    /**
+      * `Pin this chat`
+      */
+    ["com.affine.ai.chat-panel.pin"](): string;
+    /**
+      * `Unpin this chat`
+      */
+    ["com.affine.ai.chat-panel.unpin"](): string;
+    /**
+      * `Chat history`
+      */
+    ["com.affine.ai.chat-panel.history"](): string;
+    /**
+      * `Close chat history`
+      */
+    ["com.affine.ai.chat-panel.close-history"](): string;
+    /**
+      * `Empty history`
+      */
+    ["com.affine.ai.chat-panel.empty-history"](): string;
+    /**
+      * `Current document`
+      */
+    ["com.affine.ai.chat-panel.current-document"](): string;
+    /**
+      * `Last 7 days`
+      */
+    ["com.affine.ai.chat-panel.last-7-days"](): string;
+    /**
+      * `Last 30 days`
+      */
+    ["com.affine.ai.chat-panel.last-30-days"](): string;
+    /**
+      * `Older`
+      */
+    ["com.affine.ai.chat-panel.older"](): string;
+    /**
+      * `Delete chat: {{title}}`
+      */
+    ["com.affine.ai.chat-panel.delete-chat"](options: {
+        readonly title: string;
+    }): string;
+    /**
+      * `Open document: {{title}}`
+      */
+    ["com.affine.ai.chat-panel.open-doc"](options: {
+        readonly title: string;
+    }): string;
+    /**
+      * `Close chat tab: {{title}}`
+      */
+    ["com.affine.ai.chat-panel.close-tab"](options: {
+        readonly title: string;
+    }): string;
+    /**
+      * `Message to AI`
+      */
+    ["com.affine.ai.chat-panel.message"](): string;
+    /**
+      * `What are your thoughts?`
+      */
+    ["com.affine.ai.chat-panel.input-placeholder"](): string;
+    /**
+      * `Send message`
+      */
+    ["com.affine.ai.chat-panel.send"](): string;
+    /**
+      * `Stop generating`
+      */
+    ["com.affine.ai.chat-panel.stop"](): string;
+    /**
+      * `Remove quoted selection`
+      */
+    ["com.affine.ai.chat-panel.remove-quote"](): string;
+    /**
+      * `Add context`
+      */
+    ["com.affine.ai.chat-panel.add-context"](): string;
+    /**
+      * `AI preferences`
+      */
+    ["com.affine.ai.chat-panel.preferences"](): string;
+    /**
       * `Embedding {{done}}/{{total}}`
       */
     ["com.affine.ai.chat-panel.embedding-progress"](options: Readonly<{
@@ -982,6 +1214,88 @@ export function useAFFiNEI18N(): {
     ["com.affine.ai.chat-panel.tool.live.elements"](options: {
         readonly count: string;
     }): string;
+    /**
+      * `Finding approved plugin actions`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.discovering"](): string;
+    /**
+      * `Found {{count}} approved plugin actions`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.discovered"](options: {
+        readonly count: string;
+    }): string;
+    /**
+      * `Running approved plugin action`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.running"](): string;
+    /**
+      * `Plugin returned a result`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.returned"](): string;
+    /**
+      * `Plugin action could not complete`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.failed"](): string;
+    /**
+      * `Review AI proposed changes`
+      */
+    ["com.affine.plugins.ai.review"](): string;
+    /**
+      * `Diagram layout preview`
+      */
+    ["com.affine.plugins.ai.diagram"](): string;
+    /**
+      * `Paths and styles are schematic. Exact saved properties appear below. Dashed shapes already exist.`
+      */
+    ["com.affine.plugins.ai.diagram-note"](): string;
+    /**
+      * `Before`
+      */
+    ["com.affine.plugins.ai.before"](): string;
+    /**
+      * `After`
+      */
+    ["com.affine.plugins.ai.after"](): string;
+    /**
+      * `Apply reviewed changes`
+      */
+    ["com.affine.plugins.ai.apply"](): string;
+    /**
+      * `Reject changes`
+      */
+    ["com.affine.plugins.ai.reject"](): string;
+    /**
+      * `Proposed changes await your review. Nothing has been applied.`
+      */
+    ["com.affine.plugins.ai.status.pending"](): string;
+    /**
+      * `Review every change before applying. Nothing has been applied.`
+      */
+    ["com.affine.plugins.ai.status.reviewing"](): string;
+    /**
+      * `Checking permissions and applying reviewed changes…`
+      */
+    ["com.affine.plugins.ai.status.applying"](): string;
+    /**
+      * `Reviewed changes applied. You can use Undo to revert them.`
+      */
+    ["com.affine.plugins.ai.status.applied"](): string;
+    /**
+      * `Proposal rejected. No changes were applied.`
+      */
+    ["com.affine.plugins.ai.status.rejected"](): string;
+    /**
+      * `The document or permission changed. Request a new proposal.`
+      */
+    ["com.affine.plugins.ai.status.stale"](): string;
+    /**
+      * `This proposal expired. Request a new proposal.`
+      */
+    ["com.affine.plugins.ai.status.expired"](): string;
+    /**
+      * `The proposed changes could not be applied.`
+      */
+    ["com.affine.plugins.ai.status.failed"](): string;
     /**
       * `Document`
       */
@@ -5086,6 +5400,302 @@ export function useAFFiNEI18N(): {
       * `Copy link`
       */
     ["com.affine.peek-view-controls.copy-link"](): string;
+    /**
+      * `Plugins`
+      */
+    ["com.affine.plugins.title"](): string;
+    /**
+      * `Plugin data was not imported`
+      */
+    ["com.affine.plugins.archive-title"](): string;
+    /**
+      * `This version of AFFiNE cannot restore plugin data on blocks. Keep the original ZIP and import it again in a version that supports plugin data. Updating AFFiNE alone will not restore the missing data.`
+      */
+    ["com.affine.plugins.archive-recovery"](): string;
+    /**
+      * `Plugin host disabled`
+      */
+    ["com.affine.plugins.off"](): string;
+    /**
+      * `Plugin unavailable`
+      */
+    ["com.affine.plugins.unavailable"](): string;
+    /**
+      * `Add plugin`
+      */
+    ["com.affine.plugins.add"](): string;
+    /**
+      * `Server`
+      */
+    ["com.affine.plugins.server"](): string;
+    /**
+      * `{{enabled}} of {{total}} enabled`
+      */
+    ["com.affine.plugins.enabled-count"](options: Readonly<{
+        enabled: string;
+        total: string;
+    }>): string;
+    /**
+      * `Reload to refresh open editors`
+      */
+    ["com.affine.plugins.reload-editors"](): string;
+    /**
+      * `Search plugins`
+      */
+    ["com.affine.plugins.search"](): string;
+    /**
+      * `Search plugins and commands…`
+      */
+    ["com.affine.plugins.search-placeholder"](): string;
+    /**
+      * `Filter plugins`
+      */
+    ["com.affine.plugins.filter"](): string;
+    /**
+      * `All`
+      */
+    ["com.affine.plugins.filter.all"](): string;
+    /**
+      * `Enabled`
+      */
+    ["com.affine.plugins.filter.enabled"](): string;
+    /**
+      * `Disabled`
+      */
+    ["com.affine.plugins.filter.disabled"](): string;
+    /**
+      * `Needs attention`
+      */
+    ["com.affine.plugins.filter.issues"](): string;
+    /**
+      * `No matching plugins`
+      */
+    ["com.affine.plugins.no-match"](): string;
+    /**
+      * `Available from server`
+      */
+    ["com.affine.plugins.available"](): string;
+    /**
+      * `No plugins here yet. Choose Add plugin to connect a catalog or reinstall a plugin.`
+      */
+    ["com.affine.plugins.empty-server"](): string;
+    /**
+      * `Open a plugin to see its commands, permissions and dependencies.`
+      */
+    ["com.affine.plugins.help"](): string;
+    /**
+      * `Plugins run with the app’s privileges and can read or change all your documents. Enable only code you trust. Changes to a server plugin require approval again.`
+      */
+    ["com.affine.plugins.trust"](): string;
+    /**
+      * `{{name}} details`
+      */
+    ["com.affine.plugins.details"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Details for {{name}}`
+      */
+    ["com.affine.plugins.details-toggle"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Disabling {{name}} also disables {{dependents}}. Continue?`
+      */
+    ["com.affine.plugins.disable-dependents"](options: Readonly<{
+        name: string;
+        dependents: string;
+    }>): string;
+    /**
+      * `Remove {{name}} and its device data?`
+      */
+    ["com.affine.plugins.remove-confirm"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `{{dependents}} will be unavailable.`
+      */
+    ["com.affine.plugins.remove-dependents"](options: {
+        readonly dependents: string;
+    }): string;
+    /**
+      * `Remove`
+      */
+    ["com.affine.plugins.remove"](): string;
+    /**
+      * `Reload`
+      */
+    ["com.affine.plugins.reload"](): string;
+    /**
+      * `Permissions:`
+      */
+    ["com.affine.plugins.permissions"](): string;
+    /**
+      * `none requested`
+      */
+    ["com.affine.plugins.none-requested"](): string;
+    /**
+      * `Requires:`
+      */
+    ["com.affine.plugins.requires"](): string;
+    /**
+      * `Used by:`
+      */
+    ["com.affine.plugins.used-by"](): string;
+    /**
+      * `Enter an HTTPS catalog URL without credentials, a query or a fragment.`
+      */
+    ["com.affine.plugins.server-invalid"](): string;
+    /**
+      * `Load the plugin catalog from {{origin}}? You’ll need to approve each plugin and update before it runs.`
+      */
+    ["com.affine.plugins.server-confirm"](options: {
+        readonly origin: string;
+    }): string;
+    /**
+      * `Plugin catalog`
+      */
+    ["com.affine.plugins.server-title"](): string;
+    /**
+      * `Paste an HTTPS catalog directory or index.json URL. A server address alone uses /plugins/. After reload, choose which plugins to install.`
+      */
+    ["com.affine.plugins.server-help"](): string;
+    /**
+      * `HTTPS catalog URL`
+      */
+    ["com.affine.plugins.origin"](): string;
+    /**
+      * `Disconnect and reload`
+      */
+    ["com.affine.plugins.disconnect"](): string;
+    /**
+      * `Reinstall`
+      */
+    ["com.affine.plugins.reinstall"](): string;
+    /**
+      * `Save and reload`
+      */
+    ["com.affine.plugins.save-reload"](): string;
+    /**
+      * `Install`
+      */
+    ["com.affine.plugins.install"](): string;
+    /**
+      * `Choose a value`
+      */
+    ["com.affine.plugins.choose-value"](): string;
+    /**
+      * `Enter valid JSON`
+      */
+    ["com.affine.plugins.invalid-json"](): string;
+    /**
+      * `Settings saved`
+      */
+    ["com.affine.plugins.settings-saved"](): string;
+    /**
+      * `Workspace settings (shared)`
+      */
+    ["com.affine.plugins.workspace-settings"](): string;
+    /**
+      * `Save settings`
+      */
+    ["com.affine.plugins.save-settings"](): string;
+    /**
+      * `Selected text`
+      */
+    ["com.affine.plugins.selected-text"](): string;
+    /**
+      * `Block actions`
+      */
+    ["com.affine.plugins.block-actions"](): string;
+    /**
+      * `Close`
+      */
+    ["com.affine.plugins.close"](): string;
+    /**
+      * `Plugin commands`
+      */
+    ["com.affine.plugins.commands"](): string;
+    /**
+      * `Find a command`
+      */
+    ["com.affine.plugins.find-command"](): string;
+    /**
+      * `No matching commands`
+      */
+    ["com.affine.plugins.no-commands"](): string;
+    /**
+      * `Document changed`
+      */
+    ["com.affine.plugins.doc-changed"](): string;
+    /**
+      * `Action unavailable`
+      */
+    ["com.affine.plugins.action-unavailable"](): string;
+    /**
+      * `Editor extensions changed. Reload to update open editors.`
+      */
+    ["com.affine.plugins.reload-notice"](): string;
+    /**
+      * `Disabled after three failed starts`
+      */
+    ["com.affine.plugins.failed-starts"](): string;
+    /**
+      * `Choose`
+      */
+    ["com.affine.plugins.choose"](): string;
+    /**
+      * `No matches`
+      */
+    ["com.affine.plugins.no-matches"](): string;
+    /**
+      * `Search…`
+      */
+    ["com.affine.plugins.search-options"](): string;
+    /**
+      * `Filter options`
+      */
+    ["com.affine.plugins.filter-options"](): string;
+    /**
+      * `OK`
+      */
+    ["com.affine.plugins.ok"](): string;
+    /**
+      * `Trust {{name}} {{version}} ({{id}})?`
+      */
+    ["com.affine.plugins.trust-install"](options: Readonly<{
+        name: string;
+        version: string;
+        id: string;
+    }>): string;
+    /**
+      * `Discovered`
+      */
+    ["com.affine.plugins.status.discovered"](): string;
+    /**
+      * `Loaded`
+      */
+    ["com.affine.plugins.status.loaded"](): string;
+    /**
+      * `Ready`
+      */
+    ["com.affine.plugins.status.configured"](): string;
+    /**
+      * `Active`
+      */
+    ["com.affine.plugins.status.active"](): string;
+    /**
+      * `Failed`
+      */
+    ["com.affine.plugins.status.failed"](): string;
+    /**
+      * `Disabled`
+      */
+    ["com.affine.plugins.status.disabled"](): string;
+    /**
+      * `Reload required`
+      */
+    ["com.affine.plugins.status.pending"](): string;
     /**
       * `Click or drag`
       */

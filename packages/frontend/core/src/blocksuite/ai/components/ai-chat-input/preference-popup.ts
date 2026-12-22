@@ -1,7 +1,9 @@
 import type { AIToolsConfigService } from '@affine/core/modules/ai-button';
 import type { AIModelService } from '@affine/core/modules/ai-button/services/models';
+import { I18n } from '@affine/i18n';
 import {
   menu,
+  type MenuConfig,
   popMenu,
   popupTargetFromElement,
 } from '@blocksuite/affine/components/context-menu';
@@ -18,8 +20,8 @@ import {
 } from '@blocksuite/icons/lit';
 import { ShadowlessElement } from '@blocksuite/std';
 import { autoPlacement, offset, shift } from '@floating-ui/dom';
-import { computed } from '@preact/signals-core';
-import { css, html } from 'lit';
+import { effect } from '@preact/signals-core';
+import { css, html, type PropertyValues } from 'lit';
 import { property } from 'lit/decorators.js';
 
 const modelSubMenuMiddleware = [
@@ -31,6 +33,13 @@ const modelSubMenuMiddleware = [
 export class ChatInputPreference extends SignalWatcher(
   WithDisposable(ShadowlessElement)
 ) {
+  private preferenceMenu: ReturnType<typeof popMenu> | undefined;
+
+  override disconnectedCallback() {
+    this.preferenceMenu?.close();
+    this.preferenceMenu = undefined;
+    super.disconnectedCallback();
+  }
   static override styles = css`
     .chat-input-preference-trigger {
       display: flex;
@@ -110,86 +119,136 @@ export class ChatInputPreference extends SignalWatcher(
   @property({ attribute: false })
   accessor onAISubscribe!: () => Promise<void>;
 
-  private readonly model = computed(() =>
-    this.aiModelService.models.value.find(
+  private get model() {
+    return this.aiModelService.models.value.find(
       model => model.id === this.aiModelService.modelId.value
-    )
-  );
+    );
+  }
+
+  protected override updated(changedProperties: PropertyValues<this>) {
+    if (changedProperties.has('aiModelService')) this.preferenceMenu?.close();
+  }
 
   openPreference(e: Event) {
     const element = e.currentTarget;
     if (!(element instanceof HTMLElement)) return;
-    const preferenceItems = [];
-    const searchItems = [];
+    const preferenceItems: MenuConfig[] = [];
+    const searchItems: MenuConfig[] = [];
+    const modelService = this.aiModelService;
+    const capturedScope = modelService.captureScope();
+    const isCurrent = () =>
+      this.isConnected &&
+      this.aiModelService === modelService &&
+      capturedScope();
 
-    if (this.aiModelService.models.value.length) {
-      preferenceItems.push(
-        menu.subMenu({
-          name: 'Model',
-          prefix: AiOutlineIcon(),
-          middleware: modelSubMenuMiddleware,
-          postfix: html`
-            <span class="ai-active-model-name">
-              ${this.model.value?.name ?? 'Auto'}
-            </span>
-          `,
-          options: {
-            items: [
-              menu.action({
-                name: 'Auto',
-                prefix: html`
-                  <div class="ai-model-prefix">
-                    ${
-                      this.aiModelService.modelId.value ? undefined : DoneIcon()
-                    }
-                  </div>
-                `,
-                select: () => this.aiModelService.resetModel(),
-              }),
-              ...this.aiModelService.models.value.map(model =>
-                menu.action({
-                  name: model.category,
-                  info: html`
-                    <span class="ai-model-version">${model.version}</span>
-                  `,
-                  prefix: html`
-                    <div class="ai-model-prefix">
-                      ${
-                        model.id === this.aiModelService.modelId.value
-                          ? DoneIcon()
-                          : undefined
-                      }
-                    </div>
-                  `,
-                  postfix: html`
-                    <div class="ai-model-postfix">
-                      ${model.available ? undefined : LockIcon()}
-                    </div>
-                  `,
-                  select: () => {
-                    if (!model.available) {
-                      this.notificationService.toast(
-                        'This model requires an AFFiNE AI subscription.'
-                      );
-                      this.onAISubscribe().catch(console.error);
-                      return;
-                    }
-                    this.aiModelService.setModel(model.id);
-                  },
-                })
-              ),
-            ],
-          },
-        })
-      );
-    }
+    preferenceItems.push(
+      menu.dynamic(() => {
+        const modelItems: MenuConfig[] = [];
+        if (!isCurrent()) return modelItems;
+        if (modelService.loadState.value === 'error') {
+          modelItems.push(
+            menu.action({
+              name: I18n['com.affine.ai.chat-panel.model-options-retry'](),
+              prefix: AiOutlineIcon(),
+              select: () => {
+                if (isCurrent()) modelService.revalidate();
+              },
+            })
+          );
+        }
+
+        if (modelService.loadState.value === 'loading') {
+          modelItems.push(
+            () =>
+              html`<div role="status">
+                ${I18n['com.affine.ai.chat-panel.model-options-loading']()}
+              </div>`
+          );
+        }
+
+        if (this.aiModelService.models.value.length) {
+          modelItems.push(
+            menu.subMenu({
+              name: 'Model',
+              prefix: AiOutlineIcon(),
+              middleware: modelSubMenuMiddleware,
+              postfix: html`
+                <span class="ai-active-model-name">
+                  ${this.model?.name ?? 'Auto'}
+                </span>
+              `,
+              options: {
+                items: [
+                  menu.action({
+                    name: 'Auto',
+                    prefix: html`
+                      <div class="ai-model-prefix">
+                        ${
+                          this.aiModelService.modelId.value
+                            ? undefined
+                            : DoneIcon()
+                        }
+                      </div>
+                    `,
+                    select: () => {
+                      if (isCurrent()) modelService.resetModel();
+                    },
+                  }),
+                  ...this.aiModelService.models.value.map(model =>
+                    menu.action({
+                      name: model.category,
+                      info: html`
+                        <span class="ai-model-version">${model.version}</span>
+                      `,
+                      prefix: html`
+                        <div class="ai-model-prefix">
+                          ${
+                            model.id === this.aiModelService.modelId.value
+                              ? DoneIcon()
+                              : undefined
+                          }
+                        </div>
+                      `,
+                      postfix: html`
+                        <div class="ai-model-postfix">
+                          ${model.available ? undefined : LockIcon()}
+                        </div>
+                      `,
+                      select: () => {
+                        if (!isCurrent()) return;
+                        if (!model.available) {
+                          this.notificationService.toast(
+                            'This model requires an AFFiNE AI subscription.'
+                          );
+                          this.onAISubscribe().catch(() => {
+                            if (isCurrent())
+                              console.warn(
+                                'AI subscription options could not be opened.'
+                              );
+                          });
+                          return;
+                        }
+                        modelService.setModel(model.id);
+                      },
+                    })
+                  ),
+                ],
+              },
+            })
+          );
+        }
+        return modelItems;
+      })
+    );
 
     preferenceItems.push(
       menu.toggleSwitch({
         name: 'Extended Thinking',
         prefix: ThinkingIcon(),
         on: this.extendedThinking,
-        onChange: (value: boolean) => this.onExtendedThinkingChange?.(value),
+        onChange: (value: boolean) => {
+          if (isCurrent()) this.onExtendedThinkingChange?.(value);
+        },
         class: { 'preference-action': true },
       })
     );
@@ -201,17 +260,29 @@ export class ChatInputPreference extends SignalWatcher(
         on:
           !!this.toolsConfigService.config.value.searchWorkspace &&
           !!this.toolsConfigService.config.value.readingDocs,
-        onChange: (value: boolean) =>
+        onChange: (value: boolean) => {
+          if (!isCurrent()) return;
           this.toolsConfigService.setConfig({
             searchWorkspace: value,
             readingDocs: value,
-          }),
+          });
+        },
         class: { 'preference-action': true },
       })
     );
 
-    popMenu(popupTargetFromElement(element), {
+    this.preferenceMenu?.close();
+    let cleanup: (() => void) | undefined;
+    let closed = false;
+    let preferenceMenu: ReturnType<typeof popMenu> | undefined;
+    preferenceMenu = popMenu(popupTargetFromElement(element), {
       options: {
+        onClose: () => {
+          closed = true;
+          cleanup?.();
+          if (this.preferenceMenu === preferenceMenu)
+            this.preferenceMenu = undefined;
+        },
         items: [
           menu.group({
             items: [...preferenceItems],
@@ -223,16 +294,29 @@ export class ChatInputPreference extends SignalWatcher(
         testId: 'chat-input-preference',
       },
     });
+    if (!closed) this.preferenceMenu = preferenceMenu;
+    cleanup = effect(() => {
+      void modelService.models.value;
+      void modelService.loadState.value;
+      if (!isCurrent()) preferenceMenu?.close();
+    });
+    if (closed) {
+      cleanup();
+      if (this.preferenceMenu === preferenceMenu)
+        this.preferenceMenu = undefined;
+    }
   }
 
   override render() {
     return html`<button
+      type="button"
+      aria-label=${I18n['com.affine.ai.chat-panel.preferences']()}
       @click=${this.openPreference}
       data-testid="chat-input-preference-trigger"
       class="chat-input-preference-trigger"
     >
       <span class="chat-input-preference-trigger-label">
-        ${this.model.value?.category ?? 'Auto'}
+        ${this.model?.category ?? 'Auto'}
       </span>
       <span class="chat-input-preference-trigger-icon">
         ${ArrowDownSmallIcon()}

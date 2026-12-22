@@ -1,0 +1,598 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import type * as SharedUtils from '@blocksuite/affine/shared/utils';
+import { downloadBlob } from '@blocksuite/affine/shared/utils';
+import { signal } from '@preact/signals-core';
+import { html } from 'lit';
+import { ref } from 'lit/directives/ref.js';
+import { BehaviorSubject } from 'rxjs';
+import { afterEach, expect, test, vi } from 'vitest';
+
+import type { AIDraftState } from '../../../../modules/ai-button/services/ai-draft';
+import { AIAppEvents } from '../../provider/ai-app-events';
+import { AIChatRuntime, DocAIChatSessionStrategy } from '../../runtime/chat';
+import type { AIRequestService } from '../../runtime/request';
+import { extractSelectedContent } from '../../utils/extract';
+import { AIChatContent } from '../ai-chat-content/ai-chat-content';
+import { AIChatInput } from './ai-chat-input';
+import {
+  pickDraftRecovery,
+  reviewDraftRecovery,
+} from './draft-recovery-review';
+
+vi.mock('../../utils/extract', () => ({ extractSelectedContent: vi.fn() }));
+vi.mock('./draft-recovery-review', () => ({
+  pickDraftRecovery: vi.fn(),
+  reviewDraftRecovery: vi.fn(),
+}));
+vi.mock('@blocksuite/affine/shared/utils', async importOriginal => ({
+  ...(await importOriginal<typeof SharedUtils>()),
+  downloadBlob: vi.fn(),
+}));
+vi.unstubAllGlobals();
+
+class DraftInput extends AIChatInput {
+  override render() {
+    return html`<textarea @input=${this['_handleInput']}></textarea>`;
+  }
+}
+
+class DraftMessages extends HTMLElement {
+  readonly updateComplete = Promise.resolve(true);
+}
+
+class DraftContent extends AIChatContent {
+  override render() {
+    return html`<draft-lifecycle-messages
+      ${ref(this['chatMessagesRef'])}
+    ></draft-lifecycle-messages>`;
+  }
+}
+
+customElements.define('draft-lifecycle-input', DraftInput);
+customElements.define('draft-lifecycle-content', DraftContent);
+customElements.define('draft-lifecycle-messages', DraftMessages);
+
+const runtimes = new Set<AIChatRuntime>();
+const saved: AIDraftState = {
+  input: 'saved input',
+  quote: 'saved quote',
+  markdown: 'saved markdown',
+  images: [new File(['saved'], 'saved.png', { type: 'image/png' })],
+};
+
+async function setup(kind: 'input' | 'content') {
+  const pending = Promise.withResolvers<AIDraftState>();
+  const element = kind === 'input' ? new DraftInput() : new DraftContent();
+  const account = new BehaviorSubject({ id: 'account-a' });
+  const service = {
+    signal: new AbortController().signal,
+    isCurrent: () => true,
+    ready: signal(true),
+    issue: signal(undefined),
+    hasLegacyDraft: () => false,
+    getDraft: vi.fn(() => pending.promise),
+    setDraft: vi.fn().mockResolvedValue(undefined),
+  };
+  element.aiDraftService = service as unknown as AIChatInput['aiDraftService'];
+  element.serverService = {
+    server: { account$: account },
+  } as unknown as AIChatInput['serverService'];
+  element.subscriptionService = {
+    subscription: { revalidate: vi.fn() },
+  } as unknown as AIChatInput['subscriptionService'];
+  element.workspaceId = 'workspace-a';
+  element.docId = 'doc-a';
+  element.host = {} as AIChatInput['host'];
+  element.runtime = new AIChatRuntime({
+    scope: { kind: 'doc', workspaceId: 'workspace-a', docId: 'doc-a' },
+    request: { cancelActiveEditorWork: vi.fn() } as unknown as AIRequestService,
+    strategy: new DocAIChatSessionStrategy(),
+  });
+  runtimes.add(element.runtime);
+  element.aiModelService = {
+    setScope: vi.fn(),
+  } as unknown as AIChatInput['aiModelService'];
+  document.body.append(element);
+  await element.updateComplete;
+  return { element, pending, service, account };
+}
+
+afterEach(() => {
+  document.body.replaceChildren();
+  for (const runtime of runtimes) runtime.dispose();
+  runtimes.clear();
+  AIAppEvents.requestOpenWithChat.next(null);
+  AIAppEvents.requestSendWithChat.next(null);
+  vi.restoreAllMocks();
+  vi.mocked(extractSelectedContent).mockReset();
+  vi.mocked(downloadBlob).mockReset();
+  vi.mocked(pickDraftRecovery).mockReset();
+  vi.mocked(reviewDraftRecovery).mockReset();
+});
+
+test.each(['cancel', 'typing', 'owner', 'disconnect', 'approve'] as const)(
+  'import applies only the still-current reviewed draft: %s',
+  async decision => {
+    const { element, pending, service } = await setup('input');
+    const input = element as DraftInput;
+    pending.resolve(saved);
+    await pending.promise;
+    const reviewed = Promise.withResolvers<boolean>();
+    const review = {
+      before: { input: saved.input, quote: '', markdown: '', images: [] },
+      after: { input: 'imported', quote: '', markdown: '', images: [] },
+    };
+    const prepareRecovery = vi.fn().mockResolvedValue(review);
+    const applyRecovery = vi
+      .fn()
+      .mockResolvedValue({ ...saved, input: 'imported', missingImages: [] });
+    Object.assign(service, { prepareRecovery, applyRecovery });
+    input.onDraftRestored = vi.fn();
+    vi.mocked(pickDraftRecovery).mockResolvedValue(
+      new File(['{}'], 'draft.json')
+    );
+    vi.mocked(reviewDraftRecovery).mockReturnValue(reviewed.promise);
+    const importing = input['handleDraftAction']('import');
+    await vi.waitFor(() => expect(reviewDraftRecovery).toHaveBeenCalledOnce());
+    expect(applyRecovery).not.toHaveBeenCalled();
+    if (decision === 'typing') {
+      input.textarea.value = 'new text';
+      input.textarea.dispatchEvent(new Event('input'));
+    } else if (decision === 'owner') {
+      input.aiDraftService = undefined;
+      await input.updateComplete;
+    } else if (decision === 'disconnect') input.remove();
+    reviewed.resolve(decision !== 'cancel');
+    await importing;
+    if (decision === 'approve') {
+      expect(applyRecovery).toHaveBeenCalledOnce();
+      expect(input.textarea.value).toBe('imported');
+      expect(input.onDraftRestored).toHaveBeenCalledOnce();
+    } else {
+      expect(applyRecovery).not.toHaveBeenCalled();
+      expect(input.onDraftRestored).not.toHaveBeenCalled();
+    }
+  }
+);
+
+test('typing during import application aborts its transaction signal and ignores a late result', async () => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  pending.resolve(saved);
+  await pending.promise;
+  const applying = Promise.withResolvers<typeof saved>();
+  const review = {
+    before: { input: '', quote: '', markdown: '', images: [] },
+    after: { input: 'imported', quote: '', markdown: '', images: [] },
+  };
+  const applyRecovery = vi.fn(() => applying.promise);
+  Object.assign(service, {
+    prepareRecovery: vi.fn().mockResolvedValue(review),
+    applyRecovery,
+  });
+  vi.mocked(pickDraftRecovery).mockResolvedValue(
+    new File(['{}'], 'draft.json')
+  );
+  vi.mocked(reviewDraftRecovery).mockResolvedValue(true);
+  const importing = input['handleDraftAction']('import');
+  await vi.waitFor(() => expect(applyRecovery).toHaveBeenCalledOnce());
+  input.textarea.value = 'newer typing';
+  input.textarea.dispatchEvent(new Event('input'));
+  expect(
+    (
+      applyRecovery.mock.calls[0] as unknown as [
+        unknown,
+        { signal: AbortSignal },
+      ]
+    )[1].signal.aborted
+  ).toBe(true);
+  applying.resolve(saved);
+  await importing;
+  expect(input.textarea.value).toBe('newer typing');
+});
+
+test('import review includes current unsaved input rather than only the persisted draft', async () => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  pending.resolve(saved);
+  await vi.waitFor(() => expect(input.textarea.value).toBe(saved.input));
+  input.textarea.value = 'unsaved visible text';
+  const review = {
+    before: { input: saved.input, quote: '', markdown: '', images: [] },
+    after: { input: 'recovered', quote: '', markdown: '', images: [] },
+  };
+  Object.assign(service, {
+    prepareRecovery: vi.fn().mockResolvedValue(review),
+  });
+  vi.mocked(pickDraftRecovery).mockResolvedValue(
+    new File(['{}'], 'draft.json')
+  );
+  vi.mocked(reviewDraftRecovery).mockResolvedValue(false);
+  await input['handleDraftAction']('import');
+  expect(reviewDraftRecovery).toHaveBeenCalledWith(
+    review,
+    expect.any(String),
+    expect.any(AbortSignal),
+    expect.objectContaining({ input: 'unsaved visible text' })
+  );
+  expect(input.textarea.value).toBe('unsaved visible text');
+});
+
+test('cancelling a blocked reload releases the action and ignores a late read failure', async () => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  pending.resolve(saved);
+  await vi.waitFor(() => expect(input.textarea.value).toBe(saved.input));
+  const reading = Promise.withResolvers<typeof saved>();
+  service.getDraft.mockReturnValueOnce(reading.promise);
+  input.notificationService = {
+    confirm: vi.fn().mockResolvedValue(true),
+  } as never;
+  const reloading = input['handleDraftAction']('reload');
+  await vi.waitFor(() => expect(service.getDraft).toHaveBeenCalledTimes(2));
+  input['cancelDraftAction']();
+  await reloading;
+  expect(input['draftActionPending']).toBe(false);
+  expect(input.textarea.value).toBe(saved.input);
+  reading.reject(new Error('Late read failure'));
+  await Promise.resolve();
+});
+
+test('export snapshots the visible draft and rejects a programmatic text change before confirmation', async () => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  pending.resolve(saved);
+  await pending.promise;
+  const confirmation = Promise.withResolvers<boolean>();
+  input.notificationService = {
+    confirm: vi.fn(() => confirmation.promise),
+    toast: vi.fn(),
+  } as unknown as AIChatInput['notificationService'];
+  const exportDraft = vi.fn();
+  Object.assign(service, { exportDraft });
+  const exporting = input['handleDraftAction']('export-current');
+  input.textarea.value = 'different value';
+  confirmation.resolve(true);
+  await exporting;
+  expect(exportDraft).not.toHaveBeenCalled();
+  expect(downloadBlob).not.toHaveBeenCalled();
+});
+
+test('recovery cannot start an import while attachments are being prepared for sending', async () => {
+  const { element, pending } = await setup('input');
+  const input = element as DraftInput;
+  pending.resolve(saved);
+  await pending.promise;
+  input['isPreparing'] = true;
+  await input['handleDraftAction']('import');
+  expect(pickDraftRecovery).not.toHaveBeenCalled();
+});
+
+test.each(['input', 'content'] as const)(
+  'owner replacement clears the %s view and restores only the new owner',
+  async kind => {
+    const { element, pending, service } = await setup(kind);
+    const current = Promise.withResolvers<AIDraftState>();
+    element.aiDraftService = {
+      ...service,
+      getDraft: () => current.promise,
+    } as unknown as AIChatInput['aiDraftService'];
+    await element.updateComplete;
+    current.resolve({
+      ...saved,
+      input: 'other input',
+      quote: 'other quote',
+      images: [],
+    });
+    await current.promise;
+    await element.updateComplete;
+    pending.resolve(saved);
+    await pending.promise;
+    await element.updateComplete;
+    if (element instanceof DraftInput)
+      expect(element.textarea.value).toBe('other input');
+    else expect(element.chatContextValue.quote).toBe('other quote');
+    expect(service.setDraft).not.toHaveBeenCalled();
+  }
+);
+
+test('revoked draft handles cannot update context or send before React replaces the view', async () => {
+  const { element, service, pending } = await setup('content');
+  pending.resolve(saved);
+  await pending.promise;
+  service.isCurrent = () => false;
+  (element as DraftContent)['updateContext']({ quote: 'obsolete update' });
+  expect(service.setDraft).not.toHaveBeenCalled();
+  const input = await setup('input');
+  input.pending.resolve(saved);
+  await input.pending.promise;
+  input.service.isCurrent = () => false;
+  const dispatch = vi.spyOn(input.element.runtime!, 'dispatch');
+  await (input.element as DraftInput).send('obsolete prompt');
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test.each(['before', 'during', 'current'] as const)(
+  'sending respects composer context ownership: %s preparation',
+  async phase => {
+    const { element, pending } = await setup('input');
+    const input = element as DraftInput;
+    pending.resolve(saved);
+    await pending.promise;
+    let current = phase !== 'before';
+    input.isContextCurrent = () => current;
+    input.chatContextValue = new DraftContent().chatContextValue;
+    input.chips = [];
+    input.reasoningConfig = { enabled: signal(false), setEnabled: vi.fn() };
+    input.aiToolsConfigService = {
+      config: signal({}),
+    } as unknown as AIChatInput['aiToolsConfigService'];
+    input.aiModelService = {
+      setScope: vi.fn(),
+      modelId: signal(undefined),
+    } as unknown as AIChatInput['aiModelService'];
+    const dispatch = vi.spyOn(input.runtime!, 'dispatch').mockResolvedValue();
+    const sending = input.send('prompt');
+    if (phase === 'during') current = false;
+    await sending;
+    if (phase === 'current') {
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'send', input: 'prompt' })
+      );
+    } else expect(dispatch).not.toHaveBeenCalled();
+  }
+);
+
+test.each(['account', 'disconnect', 'replace', 'document', 'runtime'] as const)(
+  'a deferred send cannot transfer old input across %s replacement',
+  async reason => {
+    const { element, pending, service } = await setup('input');
+    const input = element as DraftInput;
+    pending.resolve(saved);
+    await pending.promise;
+    const send = vi.spyOn(input, 'send').mockResolvedValue(undefined);
+    AIAppEvents.requestSendWithChat.next({
+      host: input.host!,
+      input: 'old owner input',
+    });
+    if (reason === 'account') service.isCurrent = () => false;
+    else if (reason === 'disconnect') input.remove();
+    else if (reason === 'replace') input.aiDraftService = undefined;
+    else if (reason === 'document') input.docId = 'doc-b';
+    else input.runtime!.dispose();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(send).not.toHaveBeenCalled();
+    expect(input['deferredSends'].size).toBe(0);
+  }
+);
+
+test('a rejected send event is consumed rather than replayed into a later owner', async () => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  pending.resolve(saved);
+  await pending.promise;
+  const send = vi.spyOn(input, 'send').mockResolvedValue(undefined);
+  service.isCurrent = () => false;
+  AIAppEvents.requestSendWithChat.next({
+    host: input.host!,
+    input: 'rejected input',
+  });
+  expect(AIAppEvents.requestSendWithChat.value).toBeNull();
+  service.isCurrent = () => true;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('a current deferred send waits for the owned draft instead of dropping the request during startup', async () => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  service.ready.value = false;
+  const send = vi.spyOn(input, 'send').mockResolvedValue(undefined);
+  AIAppEvents.requestSendWithChat.next({
+    host: input.host!,
+    input: 'requested input',
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(send).not.toHaveBeenCalled();
+  service.ready.value = true;
+  pending.resolve(saved);
+  await vi.waitFor(() =>
+    expect(send).toHaveBeenCalledExactlyOnceWith('requested input')
+  );
+});
+
+test.each(['cancel', 'account', 'disconnect', 'replace', 'accept'] as const)(
+  'legacy export requires current explicit confirmation: %s',
+  async decision => {
+    const { element, pending, service } = await setup('input');
+    const input = element as DraftInput;
+    pending.resolve(saved);
+    await pending.promise;
+    const confirm = Promise.withResolvers<boolean>();
+    input.notificationService = {
+      confirm: vi.fn(() => confirm.promise),
+      toast: vi.fn(),
+    } as unknown as AIChatInput['notificationService'];
+    const blob = new Blob(['{"owner":null}'], { type: 'application/json' });
+    const exportLegacyDraft = vi.fn().mockResolvedValue(blob);
+    Object.assign(service, { exportLegacyDraft });
+    const exporting = input['handleDraftAction']('export');
+    expect(exportLegacyDraft).not.toHaveBeenCalled();
+    if (decision === 'account') service.isCurrent = () => false;
+    else if (decision === 'disconnect') input.remove();
+    else if (decision === 'replace') input.aiDraftService = undefined;
+    confirm.resolve(decision !== 'cancel');
+    await exporting;
+    if (decision === 'accept') {
+      expect(exportLegacyDraft).toHaveBeenCalledOnce();
+      expect(downloadBlob).toHaveBeenCalledExactlyOnceWith(
+        blob,
+        'affine-ai-draft-recovery.json'
+      );
+    } else {
+      expect(exportLegacyDraft).not.toHaveBeenCalled();
+      expect(downloadBlob).not.toHaveBeenCalled();
+    }
+  }
+);
+
+test('confirmed reload restores text/context without rewriting storage, and later typing revokes it', async () => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  pending.resolve(saved);
+  await pending.promise;
+  input.notificationService = {
+    confirm: vi.fn().mockResolvedValue(true),
+    toast: vi.fn(),
+  } as unknown as AIChatInput['notificationService'];
+  input.onDraftRestored = vi.fn();
+  await input['handleDraftAction']('reload');
+  expect(input.onDraftRestored).toHaveBeenCalledExactlyOnceWith(saved);
+  expect(service.setDraft).not.toHaveBeenCalled();
+  const reloading = Promise.withResolvers<AIDraftState>();
+  service.getDraft.mockReturnValueOnce(reloading.promise);
+  const reload = input['handleDraftAction']('reload');
+  await Promise.resolve();
+  input.textarea.value = 'new edit';
+  input.textarea.dispatchEvent(new Event('input'));
+  reloading.resolve(saved);
+  await reload;
+  expect(input.textarea.value).toBe('new edit');
+  expect(input.onDraftRestored).toHaveBeenCalledOnce();
+});
+
+test.each(['input', 'content'] as const)(
+  'restores a current %s draft without rewriting storage',
+  async kind => {
+    const { element, pending, service } = await setup(kind);
+    pending.resolve(saved);
+    await vi.waitFor(() => {
+      if (element instanceof DraftInput)
+        expect(element.textarea.value).toBe(saved.input);
+      else expect(element.chatContextValue.quote).toBe(saved.quote);
+    });
+    expect(service.setDraft).not.toHaveBeenCalled();
+  }
+);
+
+test.each(['input', 'content'] as const)(
+  'a late %s draft cannot overwrite newer edits',
+  async kind => {
+    const { element, pending } = await setup(kind);
+    if (element instanceof DraftInput) {
+      element.textarea.value = 'new typed input';
+      element.textarea.dispatchEvent(new Event('input'));
+    } else {
+      element['updateContext']({ quote: 'new selected quote', images: [] });
+    }
+    pending.resolve(saved);
+    await pending.promise;
+    await element.updateComplete;
+    if (element instanceof DraftInput)
+      expect(element.textarea.value).toBe('new typed input');
+    else expect(element.chatContextValue.quote).toBe('new selected quote');
+  }
+);
+
+test.each(['input', 'content'] as const)(
+  'a pending %s restore cannot publish after its owner changes',
+  async kind => {
+    for (const reason of [
+      'disconnect',
+      'document',
+      'workspace',
+      'host',
+      'account',
+      'dispose',
+      'service',
+    ] as const) {
+      const { element, pending, account } = await setup(kind);
+      if (reason === 'disconnect') element.remove();
+      else if (reason === 'document') element.docId = 'doc-b';
+      else if (reason === 'workspace') element.workspaceId = 'workspace-b';
+      else if (reason === 'host') element.host = {} as AIChatInput['host'];
+      else if (reason === 'account') account.next({ id: 'account-b' });
+      else if (reason === 'dispose') element.runtime!.dispose();
+      else element.aiDraftService = undefined;
+      pending.resolve(saved);
+      await pending.promise;
+      await element.updateComplete;
+      if (element instanceof DraftInput)
+        expect(element.textarea.value, reason).toBe('');
+      else expect(element.chatContextValue.quote, reason).toBe('');
+      element.remove();
+    }
+  }
+);
+
+test('a late selected-content extraction cannot replace a newer selection', async () => {
+  const { element, pending, service } = await setup('content');
+  const content = element as DraftContent;
+  pending.resolve({ ...saved, quote: '', images: [] });
+  await pending.promise;
+  const extraction = Promise.withResolvers<{ quote: string }>();
+  vi.mocked(extractSelectedContent).mockReturnValueOnce(extraction.promise);
+  AIAppEvents.requestOpenWithChat.next({ host: content.host! });
+  AIAppEvents.requestOpenWithChat.next({
+    host: content.host!,
+    fromAnswer: true,
+    context: { quote: 'new selection' },
+  });
+  service.setDraft.mockClear();
+  extraction.resolve({ quote: 'obsolete selection' });
+  await extraction.promise;
+  await content.updateComplete;
+  expect(content.chatContextValue.quote).toBe('new selection');
+  expect(service.setDraft).not.toHaveBeenCalled();
+});
+
+test('selection extraction cannot persist after document replacement or disconnect', async () => {
+  for (const reason of ['document', 'disconnect'] as const) {
+    const { element, pending, service } = await setup('content');
+    const content = element as DraftContent;
+    pending.resolve({ ...saved, quote: '', images: [] });
+    await pending.promise;
+    const extraction = Promise.withResolvers<{ quote: string }>();
+    vi.mocked(extractSelectedContent).mockReturnValueOnce(extraction.promise);
+    AIAppEvents.requestOpenWithChat.next({ host: content.host! });
+    if (reason === 'document') content.docId = 'doc-b';
+    else content.remove();
+    extraction.resolve({ quote: 'obsolete selection' });
+    await extraction.promise;
+    await content.updateComplete;
+    expect(content.chatContextValue.quote, reason).toBe('');
+    expect(service.setDraft).not.toHaveBeenCalled();
+    content.remove();
+  }
+});
+
+test('chat contexts do not share mutable defaults', () => {
+  const first = new DraftContent();
+  const second = new DraftContent();
+  first.chatContextValue.images.push(saved.images[0]);
+  first.chatContextValue.docs.push('doc-a');
+  expect(second.chatContextValue.images).toEqual([]);
+  expect(second.chatContextValue.docs).toEqual([]);
+});
+
+test('scroll subscriptions are unique across history changes and released on detach', async () => {
+  const { element, pending } = await setup('content');
+  const content = element as DraftContent;
+  pending.resolve(saved);
+  const messages = content.querySelector('draft-lifecycle-messages')!;
+  const add = vi.spyOn(messages, 'addEventListener');
+  const remove = vi.spyOn(messages, 'removeEventListener');
+  for (let index = 0; index < 5; index++) {
+    content.docId = `doc-${index}`;
+    await content.updateComplete;
+  }
+  expect(add.mock.calls.filter(([name]) => name === 'scrollend')).toHaveLength(
+    0
+  );
+  content.remove();
+  expect(
+    remove.mock.calls.filter(([name]) => name === 'scrollend')
+  ).toHaveLength(1);
+});

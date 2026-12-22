@@ -23,9 +23,15 @@ type RuntimeOptions = {
 
 export class AIChatRuntime {
   private readonly listeners = new Set<() => void>();
+  private disposed = false;
   private requestSeq = 0;
+  private scopeRevision = 0;
+  private scopeAbortController = new AbortController();
   private historyRequestSeq = 0;
-  private streamAbortController: AbortController | null = null;
+  private initialSessionController: AbortController | null = null;
+  private historyAbortController: AbortController | null = null;
+  private requestAbortController: AbortController | null = null;
+  private pendingSessionId: string | null = null;
   private createSessionPromiseKey: string | null = null;
   private createSessionPromise: Promise<
     CopilotChatHistoryFragment | null | undefined
@@ -38,7 +44,24 @@ export class AIChatRuntime {
 
   getSnapshot = () => this.snapshot;
 
+  attach() {
+    if (!this.disposed) return;
+    this.disposed = false;
+    this.scopeAbortController = new AbortController();
+  }
+
+  captureScope = () => {
+    const revision = this.scopeRevision;
+    return () => !this.disposed && revision === this.scopeRevision;
+  };
+
+  captureRequest = () => {
+    const sequence = this.requestSeq;
+    return () => !this.disposed && sequence === this.requestSeq;
+  };
+
   subscribe = (listener: () => void) => {
+    if (this.disposed) return () => {};
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -46,33 +69,103 @@ export class AIChatRuntime {
   };
 
   async createSession(options: { pinned?: boolean } = {}) {
-    const session = await this.options.strategy.createSession(
-      this.snapshot.scope,
-      this.options.request,
-      options
-    );
-    if (session) {
-      this.openSessionObject(session, true);
+    if (this.disposed) return undefined;
+    const { seq, signal } = this.beginRequest();
+    if (signal.aborted) return undefined;
+    this.commit({ readiness: 'ready', status: 'loading', error: null });
+    try {
+      signal.throwIfAborted();
+      const session = await this.options.strategy.createSession(
+        this.snapshot.scope,
+        this.options.request,
+        options,
+        signal
+      );
+      if (seq !== this.requestSeq || signal.aborted) return undefined;
+      if (session) this.openSessionObject(session, true);
+      if (seq !== this.requestSeq || signal.aborted) return undefined;
+      this.commit({ status: 'idle' });
+      return session ?? undefined;
+    } catch (error) {
+      if (seq !== this.requestSeq || signal.aborted) return undefined;
+      this.commit({ status: 'error', error: this.toError(error) });
+      throw error;
     }
-    return session ?? undefined;
   }
 
   loadInitialSession() {
-    return this.options.strategy.loadInitialSession(
-      this.snapshot.scope,
-      this.options.request
-    );
+    if (this.disposed) return Promise.resolve(null);
+    return this.beginInitialSession(this.snapshot.scope).promise;
+  }
+
+  private cancelRequest() {
+    const seq = ++this.requestSeq;
+    const initial = this.initialSessionController;
+    const request = this.requestAbortController;
+    this.initialSessionController = null;
+    this.requestAbortController = null;
+    this.pendingSessionId = null;
+    this.createSessionPromise = null;
+    this.createSessionPromiseKey = null;
+    this.options.request.cancelActiveEditorWork();
+    initial?.abort();
+    request?.abort();
+    if (
+      seq === this.requestSeq &&
+      this.snapshot.composer.scopeSelection.syncing
+    )
+      this.updateScopeSelection({ syncing: false });
+    return seq;
+  }
+
+  private beginRequest() {
+    const seq = this.cancelRequest();
+    const controller = new AbortController();
+    if (this.disposed || seq !== this.requestSeq) controller.abort();
+    else this.requestAbortController = controller;
+    return { seq, signal: controller.signal };
+  }
+
+  private beginInitialSession(scope: AIChatScope) {
+    const previous = this.initialSessionController;
+    const controller = new AbortController();
+    this.initialSessionController = controller;
+    previous?.abort();
+    const promise = (async () => {
+      try {
+        controller.signal.throwIfAborted();
+        const session = await this.options.strategy.loadInitialSession(
+          scope,
+          this.options.request,
+          controller.signal
+        );
+        return controller.signal.aborted ? null : session;
+      } catch (error) {
+        if (controller.signal.aborted) return null;
+        throw error;
+      } finally {
+        if (this.initialSessionController === controller) {
+          this.initialSessionController = null;
+        }
+      }
+    })();
+    return { promise, signal: controller.signal };
   }
 
   dispose() {
-    this.requestSeq++;
-    this.createSessionPromise = null;
-    this.createSessionPromiseKey = null;
-    this.streamAbortController?.abort();
+    if (this.disposed) return;
+    this.disposed = true;
+    this.scopeRevision++;
+    this.scopeAbortController.abort();
+    this.cancelRequest();
+    this.historyRequestSeq++;
+    this.historyAbortController?.abort();
+    for (const listener of this.listeners) listener();
     this.listeners.clear();
   }
 
   async dispatch(action: AIChatAction) {
+    if (this.disposed) return;
     switch (action.type) {
       case 'initialize':
         await this.initialize(action.scope ?? this.snapshot.scope);
@@ -81,14 +174,16 @@ export class AIChatRuntime {
         await this.setScope(action.scope);
         return;
       case 'refreshHistory':
-        await this.refreshHistory();
+        await this.refreshHistory(action.signal);
         return;
       case 'openSession':
         await this.openSession(action.sessionId);
         return;
-      case 'openSessionObject':
-        this.openSessionObject(action.session);
+      case 'openSessionObject': {
+        const seq = this.cancelRequest();
+        if (seq === this.requestSeq) this.openSessionObject(action.session);
         return;
+      }
       case 'closeTab':
         await this.closeTab(action.tabId);
         return;
@@ -99,10 +194,10 @@ export class AIChatRuntime {
         await this.togglePinActiveSession();
         return;
       case 'send':
-        await this.send(action, false, action.onAccepted);
+        await this.send(action, false, action.onAccepted, action.onCompleted);
         return;
       case 'retry':
-        await this.retry();
+        await this.retry(action.onCompleted);
         return;
       case 'stop':
         this.stop();
@@ -192,6 +287,7 @@ export class AIChatRuntime {
   }
 
   private commit(patch: Partial<AIChatSnapshot>) {
+    if (this.disposed) return;
     const next = {
       ...this.snapshot,
       ...patch,
@@ -243,16 +339,42 @@ export class AIChatRuntime {
   }
 
   private async initialize(scope: AIChatScope) {
-    const seq = ++this.requestSeq;
+    const revision = ++this.scopeRevision;
+    const previousScope = this.scopeAbortController;
+    this.scopeAbortController = new AbortController();
+    this.snapshot = this.createInitialSnapshot(scope);
+    const seq = this.cancelRequest();
+    previousScope.abort();
+    if (
+      this.disposed ||
+      seq !== this.requestSeq ||
+      revision !== this.scopeRevision
+    )
+      return;
+    this.historyRequestSeq++;
+    const previousHistory = this.historyAbortController;
+    this.historyAbortController = null;
+    previousHistory?.abort();
+    if (this.disposed || seq !== this.requestSeq) return;
+    const initial = this.beginInitialSession(scope);
+    if (seq !== this.requestSeq || initial.signal.aborted) return;
     this.commit({
-      ...this.createInitialSnapshot(scope),
       readiness: 'initializing',
     });
-    const session = await this.options.strategy.loadInitialSession(
-      scope,
-      this.options.request
-    );
-    if (seq !== this.requestSeq) return;
+    let session: CopilotChatHistoryFragment | null | undefined;
+    try {
+      session = await initial.promise;
+    } catch (error) {
+      if (seq === this.requestSeq) {
+        this.commit({
+          readiness: 'ready',
+          status: 'error',
+          error: this.toError(error),
+        });
+      }
+      return;
+    }
+    if (seq !== this.requestSeq || initial.signal.aborted) return;
     if (!session) {
       const draft = this.options.strategy.createDraftSession(scope);
       this.commit({
@@ -266,17 +388,14 @@ export class AIChatRuntime {
       return;
     }
     this.openSessionObject(session);
-    this.commit({ readiness: 'ready' });
   }
 
   private async setScope(scope: AIChatScope) {
-    this.stop();
-    this.createSessionPromise = null;
-    this.createSessionPromiseKey = null;
     await this.initialize(scope);
   }
 
-  private async ensureSession() {
+  private async ensureSession(signal: AbortSignal) {
+    signal.throwIfAborted();
     const activeSessionId = this.snapshot.activeSessionId;
     if (activeSessionId) {
       return (
@@ -285,7 +404,8 @@ export class AIChatRuntime {
         ) ??
         this.options.request.getSession(
           this.snapshot.scope.workspaceId,
-          activeSessionId
+          activeSessionId,
+          signal
         )
       );
     }
@@ -295,12 +415,15 @@ export class AIChatRuntime {
       this.createSessionPromiseKey !== scopeKey
     ) {
       this.createSessionPromiseKey = scopeKey;
-      this.createSessionPromise = this.options.strategy
-        .createSession(this.snapshot.scope, this.options.request)
+      const pending = this.options.strategy
+        .createSession(this.snapshot.scope, this.options.request, {}, signal)
         .finally(() => {
-          this.createSessionPromise = null;
-          this.createSessionPromiseKey = null;
+          if (this.createSessionPromise === pending) {
+            this.createSessionPromise = null;
+            this.createSessionPromiseKey = null;
+          }
         });
+      this.createSessionPromise = pending;
     }
     return this.createSessionPromise;
   }
@@ -317,12 +440,15 @@ export class AIChatRuntime {
     return this.snapshot.messages.findLast(message => message.role === 'user');
   }
 
-  private async activateEditorContext(sessionId: string) {
+  private async activateEditorContext(sessionId: string, signal: AbortSignal) {
     try {
-      await this.options.request.activateEditor?.(sessionId);
+      signal.throwIfAborted();
+      await this.options.request.activateEditor?.(sessionId, signal);
+      signal.throwIfAborted();
       return this.options.request.getActiveEditorContext();
-    } catch (error) {
-      console.error(error);
+    } catch {
+      if (!signal.aborted)
+        console.warn('AI chat editor connection is unavailable.');
       return undefined;
     }
   }
@@ -330,14 +456,15 @@ export class AIChatRuntime {
   private async send(
     options: AIChatSendOptions,
     retryExisting = false,
-    onAccepted?: () => void
+    onAccepted?: () => void,
+    onCompleted?: () => void | Promise<void>
   ) {
     const content = options.input || this.snapshot.composer.text;
     if (!content.trim() || !this.snapshot.uiPolicy.canSend) return;
-    const seq = ++this.requestSeq;
-    this.streamAbortController?.abort();
-    this.streamAbortController = new AbortController();
+    const { seq, signal } = this.beginRequest();
+    if (signal.aborted) return;
     this.commit({
+      readiness: 'ready',
       status: 'loading',
       error: null,
       messages: retryExisting
@@ -352,12 +479,14 @@ export class AIChatRuntime {
           ],
     });
     try {
+      signal.throwIfAborted();
       onAccepted?.();
-    } catch (error) {
-      console.error(error);
+    } catch {
+      if (!signal.aborted) console.warn('AI chat acceptance callback failed.');
     }
     try {
-      const session = await this.ensureSession();
+      signal.throwIfAborted();
+      const session = await this.ensureSession(signal);
       if (seq !== this.requestSeq) return;
       if (!session) {
         this.commit({ status: 'error', error: new Error('Session not found') });
@@ -367,8 +496,10 @@ export class AIChatRuntime {
         this.openSessionObject(session, true);
       }
       const liveEditorContext = await this.activateEditorContext(
-        session.sessionId
+        session.sessionId,
+        signal
       );
+      if (seq !== this.requestSeq) return;
       const scopeSelectors = this.snapshot.composer.scopeSelection.items
         .map(item => this.selectorInput(item))
         .filter(selector => selector !== null);
@@ -377,6 +508,7 @@ export class AIChatRuntime {
         .filter(selector => selector !== null);
       if (scopeSelectors.length || focusSelectors.length) {
         this.updateScopeSelection({ syncing: true, error: null });
+        signal.throwIfAborted();
         const selectedDocIds = [
           ...this.snapshot.composer.scopeSelection.items,
           ...this.snapshot.composer.focus.items,
@@ -391,13 +523,15 @@ export class AIChatRuntime {
               return [];
           }
         });
-        await this.options.request.waitForSelectedSources([
-          ...new Set(selectedDocIds),
-        ]);
+        await this.options.request.waitForSelectedSources(
+          [...new Set(selectedDocIds)],
+          signal
+        );
         if (seq !== this.requestSeq) return;
         this.updateScopeSelection({ syncing: false });
       }
 
+      signal.throwIfAborted();
       const stream = (await this.options.request.executeAction('chat', {
         workspaceId: this.snapshot.scope.workspaceId,
         docId:
@@ -422,12 +556,13 @@ export class AIChatRuntime {
         where: options.where,
         control: options.control,
         stream: true,
-        signal: this.streamAbortController.signal,
+        signal,
       })) as AsyncIterable<string>;
 
       for await (const chunk of stream) {
         if (seq !== this.requestSeq) return;
         this.appendAssistantContent(chunk);
+        if (seq !== this.requestSeq) return;
         this.commit({ status: 'transmitting' });
       }
       if (seq !== this.requestSeq) return;
@@ -446,30 +581,43 @@ export class AIChatRuntime {
           },
         },
       });
-      await this.refreshLastMessageId(session.sessionId).catch(console.error);
-      await this.bindActiveSessionToDoc().catch(console.error);
+      await this.refreshLastMessageId(session.sessionId, signal).catch(() => {
+        if (!signal.aborted)
+          console.warn('AI chat message metadata could not be refreshed.');
+      });
+      if (seq !== this.requestSeq) return;
+      await this.bindActiveSessionToDoc(signal).catch(() => {
+        if (!signal.aborted)
+          console.warn('AI chat session metadata could not be updated.');
+      });
+      await this.notifyCompleted(seq, signal, onCompleted);
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
       this.updateScopeSelection({ syncing: false, error: resolved });
+      if (seq !== this.requestSeq) return;
       this.commit({ status: 'error', error: resolved });
     }
   }
 
-  private async retry() {
+  private async retry(onCompleted?: () => void | Promise<void>) {
     if (!this.snapshot.uiPolicy.canSend) {
       return;
     }
     if (!this.snapshot.activeSessionId) {
       const lastUserMessage = this.getLastUserMessage();
       if (lastUserMessage) {
-        await this.send({ input: lastUserMessage.content }, true);
+        await this.send(
+          { input: lastUserMessage.content },
+          true,
+          undefined,
+          onCompleted
+        );
       }
       return;
     }
-    const seq = ++this.requestSeq;
-    this.streamAbortController?.abort();
-    this.streamAbortController = new AbortController();
+    const { seq, signal } = this.beginRequest();
+    if (signal.aborted) return;
     this.commit({
       status: 'loading',
       error: null,
@@ -477,27 +625,39 @@ export class AIChatRuntime {
     });
     try {
       const liveEditorContext = await this.activateEditorContext(
-        this.snapshot.activeSessionId
+        this.snapshot.activeSessionId,
+        signal
       );
+      if (seq !== this.requestSeq) return;
       const stream = (await this.options.request.executeAction('chat', {
         workspaceId: this.snapshot.scope.workspaceId,
         sessionId: this.snapshot.activeSessionId,
         liveEditorContext,
         retry: true,
         stream: true,
-        signal: this.streamAbortController.signal,
+        signal,
       })) as AsyncIterable<string>;
       for await (const chunk of stream) {
         if (seq !== this.requestSeq) return;
         this.appendAssistantContent(chunk);
+        if (seq !== this.requestSeq) return;
         this.commit({ status: 'transmitting' });
       }
       if (seq === this.requestSeq) {
         this.commit({ status: 'success' });
-        await this.refreshLastMessageId(this.snapshot.activeSessionId).catch(
-          console.error
-        );
-        await this.bindActiveSessionToDoc().catch(console.error);
+        await this.refreshLastMessageId(
+          this.snapshot.activeSessionId,
+          signal
+        ).catch(() => {
+          if (!signal.aborted)
+            console.warn('AI chat message metadata could not be refreshed.');
+        });
+        if (seq !== this.requestSeq) return;
+        await this.bindActiveSessionToDoc(signal).catch(() => {
+          if (!signal.aborted)
+            console.warn('AI chat session metadata could not be updated.');
+        });
+        await this.notifyCompleted(seq, signal, onCompleted);
       }
     } catch (error) {
       if (seq !== this.requestSeq) return;
@@ -505,35 +665,82 @@ export class AIChatRuntime {
     }
   }
 
-  private stop() {
-    this.requestSeq++;
-    this.streamAbortController?.abort();
-    this.streamAbortController = null;
+  private async notifyCompleted(
+    sequence: number,
+    signal: AbortSignal,
+    callback?: () => void | Promise<void>
+  ) {
     if (
-      this.snapshot.status === 'loading' ||
-      this.snapshot.status === 'transmitting'
-    ) {
-      this.commit({ status: 'success' });
+      signal.aborted ||
+      sequence !== this.requestSeq ||
+      this.snapshot.status !== 'success'
+    )
+      return;
+    try {
+      await callback?.();
+    } catch {
+      if (!signal.aborted)
+        console.warn('AI chat completion could not be saved.');
     }
   }
 
-  private async refreshHistory() {
+  private stop() {
+    const seq = this.cancelRequest();
+    if (this.disposed || seq !== this.requestSeq) return;
+    if (
+      this.snapshot.readiness === 'initializing' ||
+      this.snapshot.status === 'loading' ||
+      this.snapshot.status === 'transmitting'
+    ) {
+      this.commit({
+        readiness: 'ready',
+        status:
+          this.snapshot.status === 'loading' ||
+          this.snapshot.status === 'transmitting'
+            ? 'success'
+            : this.snapshot.status,
+      });
+    }
+  }
+
+  private async refreshHistory(signal?: AbortSignal) {
+    if (signal?.aborted) return;
     const seq = ++this.historyRequestSeq;
-    this.commit({
-      history: { ...this.snapshot.history, loading: true, error: null },
-    });
+    const previous = this.historyAbortController;
+    const controller = new AbortController();
+    this.historyAbortController = controller;
+    const abort = () => controller.abort();
+    const cancel = () => {
+      if (seq !== this.historyRequestSeq) return;
+      this.historyRequestSeq++;
+      this.commit({ history: { ...this.snapshot.history, loading: false } });
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    controller.signal.addEventListener('abort', cancel, { once: true });
     try {
+      previous?.abort();
+      if (signal?.aborted) controller.abort();
+      if (controller.signal.aborted || seq !== this.historyRequestSeq) return;
+      this.commit({
+        history: { ...this.snapshot.history, loading: true, error: null },
+      });
+      if (controller.signal.aborted) return;
       const currentDoc =
         this.snapshot.scope.kind === 'doc'
           ? ((await this.options.request.getSessions(
               this.snapshot.scope.workspaceId,
               this.snapshot.scope.docId,
-              { action: false, fork: false }
+              { action: false, fork: false },
+              controller.signal
             )) ?? [])
           : [];
+      if (seq !== this.historyRequestSeq) return;
       const recent =
         (await this.options.request.getRecentSessions(
-          this.snapshot.scope.workspaceId
+          this.snapshot.scope.workspaceId,
+          undefined,
+          undefined,
+          controller.signal
         )) ?? [];
       if (seq !== this.historyRequestSeq) return;
       this.commit({
@@ -553,6 +760,12 @@ export class AIChatRuntime {
           error: error instanceof Error ? error : new Error(String(error)),
         },
       });
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      controller.signal.removeEventListener('abort', cancel);
+      if (this.historyAbortController === controller) {
+        this.historyAbortController = null;
+      }
     }
   }
 
@@ -662,26 +875,36 @@ export class AIChatRuntime {
   }
 
   private async openSession(sessionId: string) {
-    const seq = ++this.requestSeq;
-    this.streamAbortController?.abort();
-    const session = await this.options.request.getSession(
-      this.snapshot.scope.workspaceId,
-      sessionId
-    );
-    if (seq !== this.requestSeq) return;
-    if (session) {
-      this.openSessionObject(session);
-    } else {
-      this.commit({
-        tabs: this.snapshot.tabs.filter(tab => tab.id !== sessionId),
-        sessions: this.snapshot.sessions.filter(
-          session => session.sessionId !== sessionId
-        ),
-        messages:
-          this.snapshot.activeSessionId === sessionId
-            ? []
-            : this.snapshot.messages,
-      });
+    const { seq, signal } = this.beginRequest();
+    if (signal.aborted) return;
+    this.pendingSessionId = sessionId;
+    this.commit({ readiness: 'ready', status: 'loading', error: null });
+    try {
+      signal.throwIfAborted();
+      const session = await this.options.request.getSession(
+        this.snapshot.scope.workspaceId,
+        sessionId,
+        signal
+      );
+      if (seq !== this.requestSeq || signal.aborted) return;
+      if (session) {
+        this.openSessionObject(session);
+      } else if (this.snapshot.activeSessionId === sessionId) {
+        await this.closeTab(sessionId);
+      } else {
+        this.commit({
+          status: 'idle',
+          tabs: this.snapshot.tabs.filter(tab => tab.id !== sessionId),
+          sessions: this.snapshot.sessions.filter(
+            session => session.sessionId !== sessionId
+          ),
+        });
+      }
+    } catch (error) {
+      if (seq !== this.requestSeq || signal.aborted) return;
+      this.commit({ status: 'error', error: this.toError(error) });
+    } finally {
+      if (seq === this.requestSeq) this.pendingSessionId = null;
     }
   }
 
@@ -689,12 +912,17 @@ export class AIChatRuntime {
     session: CopilotChatHistoryFragment,
     preserveMessages = false
   ) {
+    if (this.disposed) return;
     const result = this.options.strategy.openSession(
       session,
       this.snapshot.scope
     );
     if (result.type === 'navigate') {
       this.commit({
+        readiness: 'ready',
+        status: 'idle',
+        error: null,
+        messages: [],
         navigationRequest: {
           ...result.target,
           resetTabs: true,
@@ -722,8 +950,23 @@ export class AIChatRuntime {
             item.sessionId === result.session.sessionId ? result.session : item
           );
     this.commit({
+      ...(!preserveMessages
+        ? {
+            status: 'idle' as const,
+            error: null,
+            composer: {
+              ...this.snapshot.composer,
+              scopeSelection: {
+                ...this.snapshot.composer.scopeSelection,
+                syncing: false,
+                error: null,
+              },
+            },
+          }
+        : {}),
       tabs,
       sessions,
+      readiness: 'ready',
       activeTabId: tab.id,
       activeSessionId: result.session.sessionId,
       navigationRequest: null,
@@ -739,37 +982,49 @@ export class AIChatRuntime {
       session => session.sessionId !== tabId
     );
     if (this.snapshot.activeTabId !== tabId) {
-      this.commit({ tabs, sessions });
+      if (this.pendingSessionId === tabId) {
+        const seq = this.cancelRequest();
+        if (seq === this.requestSeq)
+          this.commit({ tabs, sessions, status: 'idle' });
+      } else this.commit({ tabs, sessions });
       return;
     }
     const fallback =
       tabs.at(-1) ??
       this.options.strategy.createDraftSession(this.snapshot.scope);
-    const seq = ++this.requestSeq;
-    if (fallback.kind === 'session') {
-      const session = await this.options.request.getSession(
-        this.snapshot.scope.workspaceId,
-        fallback.sessionId
-      );
-      if (seq !== this.requestSeq) return;
-      if (session) {
-        this.commit({ tabs: tabs.length ? tabs : [fallback], sessions });
-        this.openSessionObject(session);
-        return;
-      }
-    }
+    const { seq, signal } = this.beginRequest();
+    if (signal.aborted) return;
     this.commit({
       tabs: tabs.length ? tabs : [fallback],
       sessions,
+      readiness: 'ready',
       activeTabId: fallback.id,
       activeSessionId: fallback.kind === 'session' ? fallback.sessionId : null,
       messages: [],
+      status: fallback.kind === 'session' ? 'loading' : 'idle',
+      error: null,
     });
+    if (fallback.kind !== 'session') return;
+    try {
+      signal.throwIfAborted();
+      const session = await this.options.request.getSession(
+        this.snapshot.scope.workspaceId,
+        fallback.sessionId,
+        signal
+      );
+      if (seq !== this.requestSeq || signal.aborted) return;
+      if (session) this.openSessionObject(session);
+      else await this.closeTab(fallback.id);
+    } catch (error) {
+      if (seq !== this.requestSeq || signal.aborted) return;
+      this.commit({ status: 'error', error: this.toError(error) });
+    }
   }
 
   private async createNewSession(pinned?: boolean) {
     if (!this.snapshot.uiPolicy.canCreateNewSession) return;
-    const seq = ++this.requestSeq;
+    const { seq, signal } = this.beginRequest();
+    if (signal.aborted) return;
     const draft = this.options.strategy.createDraftSession(this.snapshot.scope);
     const activeTabIndex = this.snapshot.tabs.findIndex(
       tab => tab.id === this.snapshot.activeTabId
@@ -784,22 +1039,33 @@ export class AIChatRuntime {
     this.commit({
       tabs,
       sessions: this.snapshot.sessions,
+      readiness: 'ready',
       activeTabId: draft.id,
       activeSessionId: null,
       messages: [],
+      status: 'idle',
+      error: null,
     });
     if (pinned) {
-      const session = await this.options.strategy.createSession(
-        this.snapshot.scope,
-        this.options.request,
-        { pinned }
-      );
-      if (seq !== this.requestSeq) return;
-      if (session) this.openSessionObject(session);
+      try {
+        signal.throwIfAborted();
+        const session = await this.options.strategy.createSession(
+          this.snapshot.scope,
+          this.options.request,
+          { pinned },
+          signal
+        );
+        if (seq !== this.requestSeq || signal.aborted) return;
+        if (session) this.openSessionObject(session);
+      } catch (error) {
+        if (seq !== this.requestSeq || signal.aborted) return;
+        this.commit({ status: 'error', error: this.toError(error) });
+      }
     }
   }
 
   private async togglePinActiveSession() {
+    const isCurrent = this.captureScope();
     const activeSessionId = this.snapshot.activeSessionId;
     if (!activeSessionId) return;
     const active = this.snapshot.tabs.find(
@@ -807,10 +1073,19 @@ export class AIChatRuntime {
     );
     if (!active || active.kind !== 'session') return;
     const nextPinned = !active.pinned;
-    await this.options.request.updateSession({
-      sessionId: activeSessionId,
-      pinned: nextPinned,
-    });
+    try {
+      await this.options.request.updateSession(
+        {
+          sessionId: activeSessionId,
+          pinned: nextPinned,
+        },
+        this.scopeAbortController.signal
+      );
+    } catch (error) {
+      if (!isCurrent()) return;
+      throw error;
+    }
+    if (!isCurrent()) return;
     this.commit({
       tabs: this.snapshot.tabs.map(tab =>
         tab.kind === 'session' && tab.sessionId === activeSessionId
@@ -826,16 +1101,47 @@ export class AIChatRuntime {
   }
 
   private async deleteSession(sessionId: string) {
-    await this.options.request.cleanupSessions({
-      workspaceId: this.snapshot.scope.workspaceId,
-      docId:
-        'docId' in this.snapshot.scope ? this.snapshot.scope.docId : undefined,
-      sessionIds: [sessionId],
+    const isCurrent = this.captureScope();
+    if (this.snapshot.activeSessionId === sessionId) this.stop();
+    if (!isCurrent()) return;
+    try {
+      await this.options.request.cleanupSessions(
+        {
+          workspaceId: this.snapshot.scope.workspaceId,
+          docId:
+            'docId' in this.snapshot.scope
+              ? this.snapshot.scope.docId
+              : undefined,
+          sessionIds: [sessionId],
+        },
+        this.scopeAbortController.signal
+      );
+    } catch (error) {
+      if (!isCurrent()) return;
+      throw error;
+    }
+    if (!isCurrent()) return;
+    this.historyRequestSeq++;
+    this.historyAbortController?.abort();
+    if (!isCurrent()) return;
+    this.commit({
+      history: {
+        ...this.snapshot.history,
+        currentDoc: this.snapshot.history.currentDoc.filter(
+          session => session.sessionId !== sessionId
+        ),
+        recent: this.snapshot.history.recent.filter(
+          session => session.sessionId !== sessionId
+        ),
+        loading: false,
+      },
     });
+    if (!isCurrent()) return;
     await this.closeTab(sessionId);
   }
 
-  private async bindActiveSessionToDoc() {
+  private async bindActiveSessionToDoc(signal: AbortSignal) {
+    signal.throwIfAborted();
     if (this.snapshot.scope.kind !== 'doc' || !this.snapshot.activeSessionId) {
       return;
     }
@@ -845,14 +1151,30 @@ export class AIChatRuntime {
     if (!active || active.docId === this.snapshot.scope.docId) {
       return;
     }
-    await this.options.request.updateSession({
-      sessionId: active.sessionId,
-      docId: this.snapshot.scope.docId,
-    });
-    const session = await this.options.request.getSession(
-      this.snapshot.scope.workspaceId,
-      active.sessionId
+    const seq = this.requestSeq;
+    const scope = this.snapshot.scope;
+    await this.options.request.updateSession(
+      {
+        sessionId: active.sessionId,
+        docId: scope.docId,
+      },
+      signal
     );
+    if (
+      seq !== this.requestSeq ||
+      this.snapshot.activeSessionId !== active.sessionId
+    )
+      return;
+    const session = await this.options.request.getSession(
+      scope.workspaceId,
+      active.sessionId,
+      signal
+    );
+    if (
+      seq !== this.requestSeq ||
+      this.snapshot.activeSessionId !== active.sessionId
+    )
+      return;
     if (session) {
       this.openSessionObject(session, true);
     }
@@ -960,15 +1282,27 @@ export class AIChatRuntime {
     }, []);
   }
 
-  private async refreshLastMessageId(sessionId: string | null) {
+  private async refreshLastMessageId(
+    sessionId: string | null,
+    signal: AbortSignal
+  ) {
+    signal.throwIfAborted();
+    const seq = this.requestSeq;
     if (!sessionId) return;
     const last = this.snapshot.messages.at(-1);
     if (!last || last.id) return;
     const historyIds = await this.options.request.histories.ids(
       this.snapshot.scope.workspaceId,
       'docId' in this.snapshot.scope ? this.snapshot.scope.docId : undefined,
-      { sessionId, withMessages: true }
+      { sessionId, withMessages: true },
+      signal
     );
+    if (
+      seq !== this.requestSeq ||
+      this.snapshot.activeSessionId !== sessionId ||
+      this.snapshot.messages.at(-1) !== last
+    )
+      return;
     const lastId = historyIds?.[0]?.messages?.at(-1)?.id;
     if (!lastId) return;
     const messages = this.snapshot.messages.slice();

@@ -1,15 +1,15 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
+import { I18n } from '@affine/i18n';
 import { WithDisposable } from '@blocksuite/affine/global/lit';
 import { unsafeCSSVarV2 } from '@blocksuite/affine/shared/theme';
 import { ShadowlessElement } from '@blocksuite/affine/std';
 import { CloseIcon } from '@blocksuite/icons/lit';
-import { css, html, type PropertyValues } from 'lit';
+import { css, html, nothing, type PropertyValues } from 'lit';
 import { property } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 
 import type { AIChatRuntime, AIChatSnapshot } from '../../runtime/chat';
 
-const DEFAULT_TAB_TITLE = 'New chat';
 const TITLE_MAX_LENGTH = 28;
 
 type RenderTabItem =
@@ -26,7 +26,7 @@ function deriveTabTitle(session: CopilotChatHistoryFragment): string {
   if (explicit) return truncate(explicit);
   const firstUserMessage = session.messages?.find(m => m.role === 'user');
   const raw = firstUserMessage?.content?.trim();
-  if (!raw) return DEFAULT_TAB_TITLE;
+  if (!raw) return I18n['com.affine.ai.chat-panel.new-chat']();
   const newlineIdx = raw.indexOf('\n');
   return truncate(newlineIdx === -1 ? raw : raw.slice(0, newlineIdx));
 }
@@ -37,6 +37,13 @@ export class AIChatTabs extends WithDisposable(ShadowlessElement) {
 
   @property({ attribute: false })
   accessor runtime!: AIChatRuntime;
+
+  private closingButton: HTMLElement | null = null;
+
+  override disconnectedCallback() {
+    this.closingButton = null;
+    super.disconnectedCallback();
+  }
 
   static override styles = css`
     ai-chat-tabs {
@@ -76,10 +83,8 @@ export class AIChatTabs extends WithDisposable(ShadowlessElement) {
       gap: 6px;
       flex-shrink: 0;
       max-width: 180px;
-      height: 26px;
-      padding: 0 6px 0 10px;
+      min-height: 26px;
       border-radius: 6px;
-      cursor: pointer;
       color: ${unsafeCSSVarV2('text/secondary')};
       font-size: 12px;
       font-weight: 500;
@@ -108,12 +113,22 @@ export class AIChatTabs extends WithDisposable(ShadowlessElement) {
       min-width: 0;
     }
 
+    .tab-select {
+      border: none;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      padding: 6px 8px;
+      border-radius: 4px;
+    }
+
     .tab-close {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 16px;
-      height: 16px;
+      min-width: 24px;
+      min-height: 26px;
       border: none;
       padding: 0;
       border-radius: 3px;
@@ -192,13 +207,21 @@ export class AIChatTabs extends WithDisposable(ShadowlessElement) {
         data-session-id=${session.sessionId}
         data-testid="ai-chat-tab"
         title=${title}
-        @click=${() => this._handleSelect(session.sessionId)}
       >
-        <span class="tab-title">${title}</span>
         <button
+          type="button"
+          class="tab-title tab-select"
+          dir="auto"
+          aria-current=${active ? 'true' : nothing}
+          @click=${() => this._handleSelect(session.sessionId)}
+        >
+          ${title}
+        </button>
+        <button
+          type="button"
           class="tab-close"
           data-testid="ai-chat-tab-close"
-          aria-label="Close tab"
+          aria-label=${I18n['com.affine.ai.chat-panel.close-tab']({ title })}
           @click=${(e: Event) => this._handleClose(e, session.sessionId)}
         >
           ${CloseIcon()}
@@ -215,9 +238,14 @@ export class AIChatTabs extends WithDisposable(ShadowlessElement) {
         data-kind="draft"
         data-active=${active}
         data-testid="ai-chat-draft-tab"
-        title=${DEFAULT_TAB_TITLE}
+        role="group"
+        tabindex="-1"
+        aria-label=${I18n['com.affine.ai.chat-panel.new-chat']()}
+        title=${I18n['com.affine.ai.chat-panel.new-chat']()}
       >
-        <span class="tab-title">${DEFAULT_TAB_TITLE}</span>
+        <span class="tab-title"
+          >${I18n['com.affine.ai.chat-panel.new-chat']()}</span
+        >
       </div>
     `;
   }
@@ -231,6 +259,9 @@ export class AIChatTabs extends WithDisposable(ShadowlessElement) {
 
   private readonly _handleClose = (e: Event, sessionId: string) => {
     e.stopPropagation();
+    const button = e.currentTarget;
+    this.closingButton =
+      button instanceof HTMLElement && button.matches(':focus') ? button : null;
     this.runtime
       .dispatch({ type: 'closeTab', tabId: sessionId })
       .catch(console.error);
@@ -242,7 +273,7 @@ export class AIChatTabs extends WithDisposable(ShadowlessElement) {
       const activeSessionId = this.runtimeSnapshot?.activeSessionId;
       const activeTab = this.renderRoot.querySelector(
         activeSessionId
-          ? `[data-session-id="${activeSessionId}"]`
+          ? `[data-session-id="${CSS.escape(activeSessionId)}"]`
           : `[data-testid="ai-chat-draft-tab"]`
       );
       activeTab?.scrollIntoView({
@@ -250,6 +281,21 @@ export class AIChatTabs extends WithDisposable(ShadowlessElement) {
         block: 'nearest',
         inline: 'nearest',
       });
+      if (this.closingButton && !this.closingButton.isConnected) {
+        this.closingButton = null;
+        const root = this.getRootNode();
+        const focused =
+          root instanceof ShadowRoot
+            ? root.activeElement
+            : document.activeElement;
+        if (!focused || focused === document.body) {
+          const target =
+            activeTab?.querySelector<HTMLButtonElement>('.tab-select') ??
+            activeTab;
+          if (target instanceof HTMLElement)
+            target.focus({ preventScroll: true });
+        }
+      }
     }
   }
 }

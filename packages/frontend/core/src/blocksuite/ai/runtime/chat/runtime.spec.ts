@@ -68,6 +68,7 @@ function createRequest(
     updateSession: vi.fn().mockResolvedValue(undefined),
     cleanupSessions: vi.fn().mockResolvedValue(undefined),
     getActiveEditorContext: vi.fn().mockReturnValue(undefined),
+    cancelActiveEditorWork: vi.fn(),
     executeAction: vi.fn().mockResolvedValue(stream(['hello'])),
     waitForSelectedSources: vi.fn().mockResolvedValue(undefined),
     histories: {
@@ -86,6 +87,1071 @@ function createRuntime(request = createRequest()) {
 }
 
 describe('AIChatRuntime', () => {
+  test.each(['send', 'retry'] as const)(
+    '%s awaits successful completion work without exposing its diagnostic',
+    async action => {
+      const request = createRequest();
+      const runtime = createRuntime(request);
+      await runtime.dispatch({ type: 'openSessionObject', session: session() });
+      const pending = Promise.withResolvers<void>();
+      const completed = vi.fn().mockReturnValue(pending.promise);
+      const report = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      let settled = false;
+      const sending = runtime
+        .dispatch(
+          action === 'send'
+            ? { type: 'send', input: 'question', onCompleted: completed }
+            : { type: 'retry', messageId: '', onCompleted: completed }
+        )
+        .then(() => {
+          settled = true;
+        });
+      await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+      expect(settled).toBe(false);
+      pending.reject(new Error('Private persistence error'));
+      await sending;
+      expect(runtime.getSnapshot().status).toBe('success');
+      expect(report).toHaveBeenCalledExactlyOnceWith(
+        'AI chat completion could not be saved.'
+      );
+      report.mockRestore();
+      runtime.dispose();
+    }
+  );
+
+  test.each(['close', 'create', 'replace', 'stop'] as const)(
+    '%s clears selected-source synchronization without a stale completion',
+    async transition => {
+      const pending = Promise.withResolvers<void>();
+      const request = createRequest({
+        waitForSelectedSources: vi.fn().mockReturnValue(pending.promise),
+      });
+      const runtime = createRuntime(request);
+      await runtime.dispatch({ type: 'openSessionObject', session: session() });
+      await runtime.dispatch({
+        type: 'addScopeSelector',
+        item: { kind: 'doc', docId: 'selected-doc' },
+      });
+      const sending = runtime.dispatch({ type: 'send', input: 'question' });
+      await waitUntil(() =>
+        expect(request.waitForSelectedSources).toHaveBeenCalledOnce()
+      );
+      const signal = vi.mocked(request.waitForSelectedSources).mock.calls[0][1];
+      expect(runtime.getSnapshot().composer.scopeSelection.syncing).toBe(true);
+      if (transition === 'create') await runtime.createSession();
+      else if (transition === 'close')
+        await runtime.dispatch({ type: 'closeTab', tabId: 'session-1' });
+      else if (transition === 'replace')
+        await runtime.dispatch({
+          type: 'openSessionObject',
+          session: session({ sessionId: 'session-2' }),
+        });
+      else await runtime.dispatch({ type: 'stop' });
+      expect(signal?.aborted).toBe(true);
+      expect(runtime.getSnapshot().composer.scopeSelection.syncing).toBe(false);
+      const snapshot = runtime.getSnapshot();
+      pending.resolve();
+      await sending;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      expect(request.executeAction).not.toHaveBeenCalled();
+      runtime.dispose();
+    }
+  );
+
+  test('Stop cannot settle a new operation started by an abort listener', async () => {
+    const first = Promise.withResolvers<CopilotChatHistoryFragment>();
+    const next = Promise.withResolvers<CopilotChatHistoryFragment>();
+    const request = createRequest({
+      createSessionWithHistory: vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(next.promise),
+    });
+    const runtime = createRuntime(request);
+    const creating = runtime.createSession();
+    let replacement: Promise<unknown> | undefined;
+    vi.mocked(
+      request.createSessionWithHistory
+    ).mock.calls[0][1]?.addEventListener(
+      'abort',
+      () => {
+        replacement = runtime.createSession();
+      },
+      { once: true }
+    );
+    await runtime.dispatch({ type: 'stop' });
+    expect(runtime.getSnapshot().status).toBe('loading');
+    expect(runtime.getSnapshot().uiPolicy.canSend).toBe(false);
+    expect(
+      vi.mocked(request.createSessionWithHistory).mock.calls[1][1]?.aborted
+    ).toBe(false);
+    next.resolve(session({ sessionId: 'replacement' }));
+    await replacement;
+    first.resolve(session());
+    await creating;
+    expect(runtime.getSnapshot().activeSessionId).toBe('replacement');
+    runtime.dispose();
+  });
+
+  test('a later scope reset from a mutation abort listener owns initialization', async () => {
+    const pending = Promise.withResolvers<void>();
+    const request = createRequest({
+      updateSession: vi.fn().mockReturnValue(pending.promise),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'openSessionObject', session: session() });
+    const pinning = runtime.dispatch({ type: 'togglePinActiveSession' });
+    let replacement: Promise<void> | undefined;
+    vi.mocked(request.updateSession).mock.calls[0][1]?.addEventListener(
+      'abort',
+      () => {
+        replacement = runtime.dispatch({
+          type: 'initialize',
+          scope: { ...docScope, docId: 'latest-doc' },
+        });
+      },
+      { once: true }
+    );
+    await runtime.dispatch({
+      type: 'initialize',
+      scope: { ...docScope, docId: 'obsolete-doc' },
+    });
+    await replacement;
+    expect(runtime.getSnapshot().scope).toEqual({
+      ...docScope,
+      docId: 'latest-doc',
+    });
+    expect(
+      vi.mocked(request.getSessions).mock.calls.map(call => call[1])
+    ).toEqual([undefined, 'latest-doc']);
+    pending.resolve();
+    await pinning;
+    runtime.dispose();
+  });
+
+  test.each(['send', 'retry'] as const)(
+    '%s cannot mark a replacement session transmitting from an old chunk',
+    async action => {
+      const request = createRequest();
+      const runtime = createRuntime(request);
+      await runtime.dispatch({
+        type: 'openSessionObject',
+        session: session({
+          messages: [
+            {
+              id: 'message-1',
+              role: 'assistant',
+              content: 'previous',
+              createdAt: new Date().toISOString(),
+              attachments: [],
+              streamObjects: [],
+              scopeSnapshot: null,
+            },
+          ],
+        }),
+      });
+      const unsubscribe = runtime.subscribe(() => {
+        if (runtime.getSnapshot().messages.at(-1)?.content !== 'hello') return;
+        unsubscribe();
+        void runtime.dispatch({
+          type: 'openSessionObject',
+          session: session({ sessionId: 'replacement' }),
+        });
+      });
+      await runtime.dispatch(
+        action === 'send'
+          ? { type: 'send', input: 'question' }
+          : { type: 'retry', messageId: 'message-1' }
+      );
+      expect(runtime.getSnapshot().activeSessionId).toBe('replacement');
+      expect(runtime.getSnapshot().status).toBe('idle');
+      runtime.dispose();
+    }
+  );
+
+  test.each([true, false])(
+    'cancellation from the source-sync %s subscriber prevents subsequent transport',
+    async syncing => {
+      const request = createRequest();
+      const runtime = createRuntime(request);
+      await runtime.dispatch({ type: 'openSessionObject', session: session() });
+      await runtime.dispatch({
+        type: 'addScopeSelector',
+        item: { kind: 'doc', docId: 'selected-doc' },
+      });
+      let started = false;
+      const unsubscribe = runtime.subscribe(() => {
+        started ||= runtime.getSnapshot().composer.scopeSelection.syncing;
+        if (
+          !started ||
+          runtime.getSnapshot().composer.scopeSelection.syncing !== syncing
+        )
+          return;
+        unsubscribe();
+        void runtime.dispatch({ type: 'stop' });
+      });
+      await runtime.dispatch({ type: 'send', input: 'question' });
+      expect(request.waitForSelectedSources).toHaveBeenCalledTimes(
+        syncing ? 0 : 1
+      );
+      expect(request.executeAction).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot().composer.scopeSelection.syncing).toBe(false);
+      runtime.dispose();
+    }
+  );
+
+  test('initial transport callbacks cannot overwrite a newer scope reset', async () => {
+    const request = createRequest();
+    const runtime = createRuntime(request);
+    let replacement: Promise<void> | undefined;
+    vi.mocked(request.getSessions).mockImplementationOnce(async () => {
+      replacement = runtime.dispatch({
+        type: 'initialize',
+        scope: { ...docScope, docId: 'latest-doc' },
+      });
+      return [];
+    });
+    await runtime.dispatch({ type: 'initialize' });
+    await replacement;
+    expect(runtime.getSnapshot().scope).toEqual({
+      ...docScope,
+      docId: 'latest-doc',
+    });
+    expect(vi.mocked(request.getSessions).mock.calls[0][3]?.aborted).toBe(true);
+    runtime.dispose();
+  });
+
+  test('reset publishes the new scope before aborted work can start another operation', async () => {
+    const mutation = Promise.withResolvers<void>();
+    const creation = Promise.withResolvers<CopilotChatHistoryFragment>();
+    const request = createRequest({
+      updateSession: vi.fn().mockReturnValue(mutation.promise),
+      createSessionWithHistory: vi.fn().mockReturnValue(creation.promise),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'openSessionObject', session: session() });
+    await runtime.dispatch({
+      type: 'setComposerText',
+      text: 'Previous account draft',
+    });
+    const pinning = runtime.dispatch({ type: 'togglePinActiveSession' });
+    let replacement: Promise<unknown> | undefined;
+    vi.mocked(request.updateSession).mock.calls[0][1]?.addEventListener(
+      'abort',
+      () => {
+        replacement = runtime.createSession();
+      },
+      { once: true }
+    );
+    await runtime.dispatch({
+      type: 'initialize',
+      scope: { ...docScope, docId: 'latest-doc' },
+    });
+    expect(request.createSessionWithHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ docId: 'latest-doc' }),
+      expect.any(AbortSignal)
+    );
+    expect(runtime.getSnapshot().composer.text).toBe('');
+    expect(runtime.getSnapshot().activeSessionId).toBeNull();
+    expect(runtime.getSnapshot().messages).toEqual([]);
+    creation.resolve(
+      session({ sessionId: 'replacement', docId: 'latest-doc' })
+    );
+    mutation.resolve();
+    await Promise.all([pinning, replacement]);
+    expect(runtime.getSnapshot().activeSessionId).toBe('replacement');
+    runtime.dispose();
+  });
+
+  test.each(['initial', 'popup'] as const)(
+    'replacement %s history owns its controller before aborting the previous read',
+    async historyKind => {
+      const first = Promise.withResolvers<CopilotChatHistoryFragment[]>();
+      const next = Promise.withResolvers<CopilotChatHistoryFragment[]>();
+      const request = createRequest({
+        getSessions: vi
+          .fn()
+          .mockReturnValueOnce(first.promise)
+          .mockReturnValueOnce(next.promise),
+      });
+      const runtime = createRuntime(request);
+      const load = () =>
+        historyKind === 'initial'
+          ? runtime.loadInitialSession()
+          : runtime.dispatch({ type: 'refreshHistory' });
+      const original = load();
+      let replacement: ReturnType<typeof load> | undefined;
+      vi.mocked(request.getSessions).mock.calls[0][3]?.addEventListener(
+        'abort',
+        () => {
+          replacement = load();
+        },
+        { once: true }
+      );
+      const superseded = load();
+      expect(request.getSessions).toHaveBeenCalledTimes(2);
+      const replacementSignal = vi.mocked(request.getSessions).mock.calls[1][3];
+      expect(replacementSignal?.aborted).toBe(false);
+      runtime.dispose();
+      expect(replacementSignal?.aborted).toBe(true);
+      first.resolve([]);
+      next.resolve([]);
+      await Promise.all([original, superseded, replacement]);
+    }
+  );
+
+  test('a source-error subscriber cannot contaminate its replacement session', async () => {
+    const request = createRequest({
+      waitForSelectedSources: vi
+        .fn()
+        .mockRejectedValue(new Error('Source unavailable')),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'openSessionObject', session: session() });
+    await runtime.dispatch({
+      type: 'addScopeSelector',
+      item: { kind: 'doc', docId: 'selected-doc' },
+    });
+    const unsubscribe = runtime.subscribe(() => {
+      if (!runtime.getSnapshot().composer.scopeSelection.error) return;
+      unsubscribe();
+      void runtime.dispatch({
+        type: 'openSessionObject',
+        session: session({ sessionId: 'replacement' }),
+      });
+    });
+    await runtime.dispatch({ type: 'send', input: 'question' });
+    expect(runtime.getSnapshot()).toMatchObject({
+      activeSessionId: 'replacement',
+      status: 'idle',
+      error: null,
+    });
+    runtime.dispose();
+  });
+
+  test.each(['stop', 'replace', 'scope', 'dispose'] as const)(
+    'pending session history is canceled by %s without publishing a late failure',
+    async reason => {
+      const pending = Promise.withResolvers<CopilotChatHistoryFragment>();
+      const request = createRequest({
+        getSession: vi.fn().mockReturnValue(pending.promise),
+      });
+      const runtime = createRuntime(request);
+      const completion = runtime.dispatch({
+        type: 'openSession',
+        sessionId: 'old-session',
+      });
+      const signal = vi.mocked(request.getSession).mock.calls[0][2];
+      expect(signal?.aborted).toBe(false);
+      expect(runtime.getSnapshot().uiPolicy.canSend).toBe(false);
+      if (reason === 'dispose') runtime.dispose();
+      else if (reason === 'replace')
+        await runtime.dispatch({
+          type: 'openSessionObject',
+          session: session(),
+        });
+      else if (reason === 'scope')
+        await runtime.dispatch({
+          type: 'initialize',
+          scope: { ...docScope, docId: 'other-doc' },
+        });
+      else await runtime.dispatch({ type: 'stop' });
+      expect(signal?.aborted).toBe(true);
+      const snapshot = runtime.getSnapshot();
+      pending.reject(new Error('Private history diagnostic'));
+      await completion;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      runtime.dispose();
+    }
+  );
+
+  test('closing a tab whose history is loading cannot reopen it later', async () => {
+    const pending = Promise.withResolvers<CopilotChatHistoryFragment>();
+    const request = createRequest({
+      getSession: vi.fn().mockReturnValue(pending.promise),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({
+      type: 'openSessionObject',
+      session: session({ sessionId: 'session-2' }),
+    });
+    await runtime.dispatch({ type: 'openSessionObject', session: session() });
+    const loading = runtime.dispatch({
+      type: 'openSession',
+      sessionId: 'session-2',
+    });
+    await runtime.dispatch({ type: 'closeTab', tabId: 'session-2' });
+    const snapshot = runtime.getSnapshot();
+    expect(snapshot.activeSessionId).toBe('session-1');
+    expect(snapshot.status).toBe('idle');
+    expect(vi.mocked(request.getSession).mock.calls[0][2]?.aborted).toBe(true);
+    pending.resolve(session({ sessionId: 'session-2' }));
+    await loading;
+    expect(runtime.getSnapshot()).toBe(snapshot);
+    expect(snapshot.tabs.map(tab => tab.id)).toEqual(['session-1']);
+    runtime.dispose();
+  });
+
+  test('closing another tab during fallback loading does not resurrect it', async () => {
+    const pending = Promise.withResolvers<CopilotChatHistoryFragment>();
+    const request = createRequest({
+      getSession: vi.fn().mockReturnValue(pending.promise),
+    });
+    const runtime = createRuntime(request);
+    for (const sessionId of ['session-1', 'session-2', 'session-3']) {
+      await runtime.dispatch({
+        type: 'openSessionObject',
+        session: session({ sessionId }),
+      });
+    }
+    const closing = runtime.dispatch({ type: 'closeTab', tabId: 'session-3' });
+    await runtime.dispatch({ type: 'closeTab', tabId: 'session-1' });
+    pending.resolve(session({ sessionId: 'session-2' }));
+    await closing;
+    expect(runtime.getSnapshot().tabs.map(tab => tab.id)).toEqual([
+      'session-2',
+    ]);
+    runtime.dispose();
+  });
+
+  test('missing fallback history does not retain a nonexistent active session', async () => {
+    const runtime = createRuntime();
+    await runtime.dispatch({ type: 'openSessionObject', session: session() });
+    await runtime.dispatch({
+      type: 'openSessionObject',
+      session: session({ sessionId: 'session-2' }),
+    });
+    await runtime.dispatch({ type: 'closeTab', tabId: 'session-2' });
+    expect(runtime.getSnapshot().activeSessionId).toBeNull();
+    expect(runtime.getSnapshot().tabs.map(tab => tab.kind)).toEqual(['draft']);
+    expect(runtime.getSnapshot().status).toBe('idle');
+    runtime.dispose();
+  });
+
+  test.each(['ids', 'binding', 'reloading'] as const)(
+    'session replacement aborts %s finalization and cannot bind its new session',
+    async stage => {
+      const pending = Promise.withResolvers<void>();
+      const request = createRequest({
+        updateSession: vi.fn().mockImplementation(async () => {
+          if (stage === 'binding') await pending.promise;
+        }),
+        getSession: vi.fn().mockImplementation(async () => {
+          if (stage === 'reloading') await pending.promise;
+          return session();
+        }),
+      });
+      vi.mocked(request.histories.ids).mockImplementation(async () => {
+        if (stage === 'ids') await pending.promise;
+        return [];
+      });
+      const runtime = createRuntime(request);
+      await runtime.dispatch({
+        type: 'openSessionObject',
+        session: session({ docId: null }),
+      });
+      const completion = runtime.dispatch({ type: 'send', input: 'question' });
+      const transport =
+        stage === 'ids'
+          ? request.histories.ids
+          : stage === 'binding'
+            ? request.updateSession
+            : request.getSession;
+      await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+      const signal =
+        stage === 'ids'
+          ? vi.mocked(request.histories.ids).mock.calls[0][3]
+          : stage === 'binding'
+            ? vi.mocked(request.updateSession).mock.calls[0][1]
+            : vi.mocked(request.getSession).mock.calls[0][2];
+      expect(signal).toBe(
+        vi.mocked(request.executeAction).mock.calls[0][1].signal
+      );
+      await runtime.dispatch({
+        type: 'openSessionObject',
+        session: session({ sessionId: 'session-2', docId: null }),
+      });
+      expect(signal?.aborted).toBe(true);
+      const snapshot = runtime.getSnapshot();
+      pending.resolve();
+      await completion;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      expect(request.updateSession).toHaveBeenCalledTimes(
+        stage === 'ids' ? 0 : 1
+      );
+      expect(request.getSession).toHaveBeenCalledTimes(
+        stage === 'reloading' ? 1 : 0
+      );
+      runtime.dispose();
+    }
+  );
+
+  test.each(['pin', 'delete'] as const)(
+    'scope reset aborts the %s mutation transport',
+    async action => {
+      const pending = Promise.withResolvers<void>();
+      const request = createRequest({
+        updateSession: vi.fn().mockReturnValue(pending.promise),
+        cleanupSessions: vi.fn().mockReturnValue(pending.promise),
+      });
+      const runtime = createRuntime(request);
+      await runtime.dispatch({ type: 'openSessionObject', session: session() });
+      const completion = runtime.dispatch(
+        action === 'pin'
+          ? { type: 'togglePinActiveSession' }
+          : { type: 'deleteSession', sessionId: 'session-1' }
+      );
+      const signal =
+        action === 'pin'
+          ? vi.mocked(request.updateSession).mock.calls[0][1]
+          : vi.mocked(request.cleanupSessions).mock.calls[0][1];
+      await runtime.dispatch({ type: 'initialize' });
+      expect(signal?.aborted).toBe(true);
+      const snapshot = runtime.getSnapshot();
+      pending.reject(new Error('Private mutation diagnostic'));
+      await completion;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      runtime.dispose();
+    }
+  );
+
+  test.each(['send', 'open', 'create'] as const)(
+    '%s does not start transport after a loading subscriber disposes the runtime',
+    async action => {
+      const request = createRequest();
+      const runtime = createRuntime(request);
+      const accepted = vi.fn();
+      runtime.subscribe(() => {
+        if (runtime.getSnapshot().status === 'loading') runtime.dispose();
+      });
+      if (action === 'create') await runtime.createSession();
+      else if (action === 'open')
+        await runtime.dispatch({ type: 'openSession', sessionId: 'session-1' });
+      else
+        await runtime.dispatch({
+          type: 'send',
+          input: 'question',
+          onAccepted: accepted,
+        });
+      expect(request.getSession).not.toHaveBeenCalled();
+      expect(request.createSessionWithHistory).not.toHaveBeenCalled();
+      expect(request.executeAction).not.toHaveBeenCalled();
+      expect(accepted).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(['replace', 'close'] as const)(
+    '%s session cancels the previous stream and delegated editor work',
+    async transition => {
+      const pending = Promise.withResolvers<void>();
+      const replacement = session({ sessionId: 'session-2' });
+      const request = createRequest({
+        getSession: vi.fn().mockResolvedValue(replacement),
+        executeAction: vi.fn().mockResolvedValue({
+          async *[Symbol.asyncIterator]() {
+            await pending.promise;
+            yield 'obsolete answer';
+          },
+        }),
+      });
+      const runtime = createRuntime(request);
+      await runtime.dispatch({
+        type: 'openSessionObject',
+        session: replacement,
+      });
+      await runtime.dispatch({ type: 'openSessionObject', session: session() });
+      const completion = runtime.dispatch({ type: 'send', input: 'question' });
+      await waitUntil(() =>
+        expect(request.executeAction).toHaveBeenCalledOnce()
+      );
+      const signal = vi.mocked(request.executeAction).mock.calls[0][1].signal;
+      vi.mocked(request.cancelActiveEditorWork).mockClear();
+      if (transition === 'replace') {
+        await runtime.dispatch({
+          type: 'openSessionObject',
+          session: replacement,
+        });
+      } else {
+        await runtime.dispatch({ type: 'closeTab', tabId: 'session-1' });
+      }
+      const snapshot = runtime.getSnapshot();
+      pending.resolve();
+      await completion;
+      expect(signal?.aborted).toBe(true);
+      expect(request.cancelActiveEditorWork).toHaveBeenCalled();
+      expect(snapshot.status).toBe('idle');
+      expect(snapshot.activeSessionId).toBe('session-2');
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      runtime.dispose();
+    }
+  );
+
+  test('public session creation cannot replace a newer same-scope session', async () => {
+    const pending = Promise.withResolvers<CopilotChatHistoryFragment>();
+    const request = createRequest({
+      createSessionWithHistory: vi.fn().mockReturnValue(pending.promise),
+    });
+    const runtime = createRuntime(request);
+    const completion = runtime.createSession();
+    await runtime.dispatch({
+      type: 'openSessionObject',
+      session: session({ sessionId: 'session-2' }),
+    });
+    const snapshot = runtime.getSnapshot();
+    pending.resolve(session());
+    expect(await completion).toBeUndefined();
+    expect(runtime.getSnapshot()).toBe(snapshot);
+    runtime.dispose();
+  });
+
+  test('disposed runtimes cannot restart requests or accept new subscriptions', async () => {
+    const request = createRequest();
+    const runtime = createRuntime(request);
+    runtime.dispose();
+    const snapshot = runtime.getSnapshot();
+    const listener = vi.fn();
+    const unsubscribe = runtime.subscribe(listener);
+    await runtime.dispatch({ type: 'setComposerText', text: 'after disposal' });
+    await runtime.dispatch({ type: 'initialize' });
+    await runtime.dispatch({ type: 'send', input: 'after disposal' });
+    expect(await runtime.createSession()).toBeUndefined();
+    expect(await runtime.loadInitialSession()).toBeNull();
+    runtime.dispose();
+    unsubscribe();
+    expect(listener).not.toHaveBeenCalled();
+    expect(request.getSessions).not.toHaveBeenCalled();
+    expect(request.createSessionWithHistory).not.toHaveBeenCalled();
+    expect(request.executeAction).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toBe(snapshot);
+  });
+
+  test.each(['send', 'retry'] as const)(
+    'a late %s editor activation cannot start generation after scope reset',
+    async type => {
+      const pending = Promise.withResolvers<void>();
+      const request = createRequest({
+        activateEditor: vi.fn().mockReturnValueOnce(pending.promise),
+      });
+      const runtime = createRuntime(request);
+      if (type === 'retry')
+        await runtime.dispatch({
+          type: 'openSessionObject',
+          session: session(),
+        });
+      const completion =
+        type === 'send'
+          ? runtime.dispatch({ type: 'send', input: 'old question' })
+          : runtime.dispatch({ type: 'retry', messageId: 'message-1' });
+      await waitUntil(() =>
+        expect(request.activateEditor).toHaveBeenCalledOnce()
+      );
+      await runtime.dispatch({
+        type: 'initialize',
+        scope: {
+          kind: 'doc',
+          workspaceId: 'other-workspace',
+          docId: 'other-doc',
+        },
+      });
+      const snapshot = runtime.getSnapshot();
+      pending.resolve();
+      await completion;
+      expect(request.executeAction).not.toHaveBeenCalled();
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      runtime.dispose();
+    }
+  );
+
+  test('a late message-id refresh cannot change a reset chat or bind its new session', async () => {
+    const pending = Promise.withResolvers<BlockSuitePresets.AIHistoryIds[]>();
+    const request = createRequest();
+    vi.mocked(request.histories.ids).mockReturnValueOnce(pending.promise);
+    const runtime = createRuntime(request);
+    const completion = runtime.dispatch({
+      type: 'send',
+      input: 'old question',
+    });
+    await vi.waitFor(() =>
+      expect(request.histories.ids).toHaveBeenCalledOnce()
+    );
+    await runtime.dispatch({ type: 'initialize' });
+    await runtime.dispatch({
+      type: 'openSessionObject',
+      session: session({ sessionId: 'new-session', docId: null }),
+    });
+    const snapshot = runtime.getSnapshot();
+    pending.resolve([
+      { messages: [{ id: 'old-message' }] },
+    ] as BlockSuitePresets.AIHistoryIds[]);
+    await completion;
+    expect(runtime.getSnapshot()).toBe(snapshot);
+    expect(request.updateSession).not.toHaveBeenCalled();
+    runtime.dispose();
+  });
+
+  test.each(['binding', 'reloading'] as const)(
+    'a late session %s cannot reopen a session after scope reset',
+    async stage => {
+      const pending = Promise.withResolvers<void>();
+      const request = createRequest({
+        updateSession: vi.fn().mockImplementation(async () => {
+          if (stage === 'binding') await pending.promise;
+        }),
+        getSession: vi.fn().mockImplementation(async () => {
+          await pending.promise;
+          return session({ docId: 'old-doc' });
+        }),
+      });
+      const runtime = createRuntime(request);
+      await runtime.dispatch({
+        type: 'openSessionObject',
+        session: session({ docId: null }),
+      });
+      const completion = runtime.dispatch({
+        type: 'send',
+        input: 'old question',
+      });
+      await vi.waitFor(() =>
+        expect(
+          stage === 'binding' ? request.updateSession : request.getSession
+        ).toHaveBeenCalledOnce()
+      );
+      await runtime.dispatch({
+        type: 'initialize',
+        scope: {
+          kind: 'doc',
+          workspaceId: 'other-workspace',
+          docId: 'other-doc',
+        },
+      });
+      const snapshot = runtime.getSnapshot();
+      pending.resolve();
+      await completion;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      expect(request.getSession).toHaveBeenCalledTimes(
+        stage === 'binding' ? 0 : 1
+      );
+      runtime.dispose();
+    }
+  );
+
+  test.each(['initialize', 'setScope'] as const)(
+    '%s cancels active generation and editor work before resetting the chat',
+    async type => {
+      const pending = Promise.withResolvers<void>();
+      const request = createRequest({
+        executeAction: vi.fn().mockResolvedValue({
+          async *[Symbol.asyncIterator]() {
+            await pending.promise;
+            yield 'old response';
+          },
+        }),
+      });
+      const runtime = createRuntime(request);
+      await runtime.dispatch({ type: 'initialize' });
+      const sending = runtime.dispatch({ type: 'send', input: 'old question' });
+      await waitUntil(() =>
+        expect(request.executeAction).toHaveBeenCalledOnce()
+      );
+      const signal = vi.mocked(request.executeAction).mock.calls[0][1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      vi.mocked(request.cancelActiveEditorWork).mockClear();
+      await runtime.dispatch({
+        type,
+        scope: { ...docScope, docId: 'other-doc' },
+      });
+      expect(signal?.aborted).toBe(true);
+      expect(request.cancelActiveEditorWork).toHaveBeenCalledOnce();
+      const snapshot = runtime.getSnapshot();
+      expect(snapshot.messages).toEqual([]);
+      pending.resolve();
+      await sending;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      runtime.dispose();
+    }
+  );
+
+  test('canceled session creation cannot replace or be reused by a later request', async () => {
+    const oldSession = Promise.withResolvers<CopilotChatHistoryFragment>();
+    const newSession = Promise.withResolvers<CopilotChatHistoryFragment>();
+    const replacementSession =
+      Promise.withResolvers<CopilotChatHistoryFragment>();
+    const request = createRequest({
+      createSessionWithHistory: vi
+        .fn()
+        .mockReturnValueOnce(oldSession.promise)
+        .mockReturnValueOnce(newSession.promise)
+        .mockReturnValueOnce(replacementSession.promise),
+    });
+    const runtime = createRuntime(request);
+    const first = runtime.dispatch({ type: 'send', input: 'old question' });
+    await runtime.dispatch({
+      type: 'setScope',
+      scope: { ...docScope, docId: 'other-doc' },
+    });
+    const second = runtime.dispatch({ type: 'send', input: 'new question' });
+    oldSession.resolve(session({ sessionId: 'old-session' }));
+    await first;
+    await runtime.dispatch({ type: 'stop' });
+    const third = runtime.dispatch({
+      type: 'send',
+      input: 'replacement question',
+    });
+    expect(request.createSessionWithHistory).toHaveBeenCalledTimes(3);
+    const calls = vi.mocked(request.createSessionWithHistory).mock.calls;
+    expect(calls[0][1]?.aborted).toBe(true);
+    expect(calls[1][1]?.aborted).toBe(true);
+    expect(calls[2][1]?.aborted).toBe(false);
+    const snapshot = runtime.getSnapshot();
+    newSession.resolve(
+      session({ sessionId: 'canceled-session', docId: 'other-doc' })
+    );
+    await second;
+    expect(runtime.getSnapshot()).toBe(snapshot);
+    expect(request.executeAction).not.toHaveBeenCalled();
+    replacementSession.resolve(
+      session({ sessionId: 'new-session', docId: 'other-doc' })
+    );
+    await third;
+    expect(runtime.getSnapshot().activeSessionId).toBe('new-session');
+    expect(request.executeAction).toHaveBeenCalledOnce();
+    runtime.dispose();
+  });
+
+  test.each(['pinned list', 'document list', 'session history'] as const)(
+    'cancels every initial %s transport on disposal, replacement, scope change and Stop',
+    async stage => {
+      for (const reason of ['dispose', 'replace', 'scope', 'stop'] as const) {
+        const pending = Promise.withResolvers<
+          CopilotChatHistoryFragment[] | CopilotChatHistoryFragment
+        >();
+        const request = createRequest({
+          getSessions:
+            stage === 'pinned list'
+              ? vi
+                  .fn()
+                  .mockReturnValueOnce(pending.promise)
+                  .mockResolvedValue([])
+              : vi
+                  .fn()
+                  .mockResolvedValueOnce([])
+                  .mockImplementationOnce(() =>
+                    stage === 'document list' ? pending.promise : [session()]
+                  )
+                  .mockResolvedValue([]),
+          getSession: vi
+            .fn()
+            .mockReturnValueOnce(pending.promise)
+            .mockResolvedValue(null),
+        });
+        const runtime = createRuntime(request);
+        const completion = runtime.dispatch({ type: 'initialize' });
+        let signal: AbortSignal | undefined;
+        await waitUntil(() => {
+          signal =
+            stage === 'session history'
+              ? vi.mocked(request.getSession).mock.calls[0]?.[2]
+              : vi.mocked(request.getSessions).mock.calls[
+                  stage === 'pinned list' ? 0 : 1
+                ]?.[3];
+          expect(signal?.aborted).toBe(false);
+        });
+        if (reason === 'dispose') runtime.dispose();
+        else if (reason === 'replace')
+          await runtime.dispatch({ type: 'initialize' });
+        else if (reason === 'scope')
+          await runtime.dispatch({
+            type: 'setScope',
+            scope: { ...docScope, docId: 'other-doc' },
+          });
+        else await runtime.dispatch({ type: 'stop' });
+        expect(signal?.aborted).toBe(true);
+        if (reason === 'stop')
+          expect(runtime.getSnapshot().readiness).toBe('ready');
+        const snapshot = runtime.getSnapshot();
+        const sessionCalls = vi.mocked(request.getSession).mock.calls.length;
+        const listCalls = vi.mocked(request.getSessions).mock.calls.length;
+        pending.resolve(stage === 'session history' ? session() : [session()]);
+        await completion;
+        expect(runtime.getSnapshot()).toBe(snapshot);
+        expect(request.getSession).toHaveBeenCalledTimes(sessionCalls);
+        expect(request.getSessions).toHaveBeenCalledTimes(listCalls);
+        runtime.dispose();
+      }
+    }
+  );
+
+  test('disposal from an initializing subscriber aborts the already-owned transport', async () => {
+    const pending = Promise.withResolvers<[]>();
+    const request = createRequest({
+      getSessions: vi.fn().mockReturnValueOnce(pending.promise),
+    });
+    const runtime = createRuntime(request);
+    const unsubscribe = runtime.subscribe(() => {
+      unsubscribe();
+      runtime.dispose();
+    });
+    const completion = runtime.dispatch({ type: 'initialize' });
+    expect(vi.mocked(request.getSessions).mock.calls[0][3]?.aborted).toBe(true);
+    const snapshot = runtime.getSnapshot();
+    pending.resolve([]);
+    await completion;
+    expect(runtime.getSnapshot()).toBe(snapshot);
+    expect(request.getSessions).toHaveBeenCalledOnce();
+  });
+
+  test('direct initial-session reads are cancelled on disposal without publishing late data', async () => {
+    const pending = Promise.withResolvers<CopilotChatHistoryFragment[]>();
+    const request = createRequest({
+      getSessions: vi.fn().mockReturnValueOnce(pending.promise),
+    });
+    const runtime = createRuntime(request);
+    const completion = runtime.loadInitialSession();
+    runtime.dispose();
+    expect(vi.mocked(request.getSessions).mock.calls[0][3]?.aborted).toBe(true);
+    pending.resolve([session()]);
+    expect(await completion).toBeNull();
+    expect(request.getSession).not.toHaveBeenCalled();
+  });
+
+  test('failed initialization leaves a retryable draft rather than permanent loading', async () => {
+    const request = createRequest({
+      getSessions: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Unavailable history'))
+        .mockResolvedValue([]),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    expect(runtime.getSnapshot()).toMatchObject({
+      readiness: 'ready',
+      status: 'error',
+      activeSessionId: null,
+      messages: [],
+    });
+    expect(runtime.getSnapshot().error?.message).toBe('Unavailable history');
+    await runtime.dispatch({ type: 'initialize' });
+    expect(runtime.getSnapshot()).toMatchObject({
+      readiness: 'ready',
+      status: 'idle',
+      error: null,
+    });
+    runtime.dispose();
+  });
+
+  test.each(['dispose', 'replace'] as const)(
+    'ignores late initialization failure after %s',
+    async reason => {
+      const pending = Promise.withResolvers<never>();
+      const request = createRequest({
+        getSessions: vi
+          .fn()
+          .mockReturnValueOnce(pending.promise)
+          .mockResolvedValue([]),
+      });
+      const runtime = createRuntime(request);
+      const completion = runtime.dispatch({ type: 'initialize' });
+      if (reason === 'dispose') runtime.dispose();
+      else await runtime.dispatch({ type: 'initialize' });
+      const snapshot = runtime.getSnapshot();
+      pending.reject(new Error('Old scope failed'));
+      await completion;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      expect(runtime.getSnapshot().error).toBeNull();
+      runtime.dispose();
+    }
+  );
+
+  test('disposal stops stale history publication and follow-up requests', async () => {
+    const pending = Promise.withResolvers<[]>();
+    const request = createRequest({
+      getSessions: vi.fn().mockReturnValue(pending.promise),
+    });
+    const runtime = createRuntime(request);
+    const completion = runtime.dispatch({ type: 'refreshHistory' });
+    runtime.dispose();
+    const snapshot = runtime.getSnapshot();
+    pending.resolve([]);
+    await completion;
+    expect(runtime.getSnapshot()).toBe(snapshot);
+    expect(request.getRecentSessions).not.toHaveBeenCalled();
+    expect(vi.mocked(request.getSessions).mock.calls[0][3]?.aborted).toBe(true);
+  });
+
+  test.each(['current', 'recent'] as const)(
+    'cancels the %s history transport and ignores late completion',
+    async stage => {
+      const pending = Promise.withResolvers<[]>();
+      const request = createRequest({
+        [stage === 'current' ? 'getSessions' : 'getRecentSessions']: vi
+          .fn()
+          .mockReturnValue(pending.promise),
+      });
+      const runtime = createRuntime(request);
+      const controller = new AbortController();
+      const completion = runtime.dispatch({
+        type: 'refreshHistory',
+        signal: controller.signal,
+      });
+      const transport =
+        stage === 'current' ? request.getSessions : request.getRecentSessions;
+      await waitUntil(() => expect(transport).toHaveBeenCalledOnce());
+      const transportSignal = vi.mocked(transport).mock.calls[0][3];
+      expect(transportSignal?.aborted).toBe(false);
+      controller.abort();
+      expect(transportSignal?.aborted).toBe(true);
+      expect(runtime.getSnapshot().history).toMatchObject({
+        loading: false,
+        error: null,
+      });
+      const snapshot = runtime.getSnapshot();
+      pending.resolve([]);
+      await completion;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      if (stage === 'current')
+        expect(request.getRecentSessions).not.toHaveBeenCalled();
+      runtime.dispose();
+    }
+  );
+
+  test('an already-aborted history refresh makes no requests', async () => {
+    const request = createRequest();
+    const runtime = createRuntime(request);
+    const snapshot = runtime.getSnapshot();
+    await runtime.dispatch({
+      type: 'refreshHistory',
+      signal: AbortSignal.abort(),
+    });
+    expect(runtime.getSnapshot()).toBe(snapshot);
+    expect(request.getSessions).not.toHaveBeenCalled();
+    expect(request.getRecentSessions).not.toHaveBeenCalled();
+    runtime.dispose();
+  });
+
+  test.each(['refreshHistory', 'initialize'] as const)(
+    '%s aborts a previous refresh without overwriting the new history',
+    async type => {
+      const pending = Promise.withResolvers<[]>();
+      const request = createRequest({
+        getSessions: vi
+          .fn()
+          .mockReturnValueOnce(pending.promise)
+          .mockResolvedValue([]),
+      });
+      const runtime = createRuntime(request);
+      const completion = runtime.dispatch({ type: 'refreshHistory' });
+      await runtime.dispatch({ type });
+      expect(vi.mocked(request.getSessions).mock.calls[0][3]?.aborted).toBe(
+        true
+      );
+      const snapshot = runtime.getSnapshot();
+      pending.resolve([]);
+      await completion;
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      runtime.dispose();
+    }
+  );
+
   test('initializes doc scope with a draft tab when no session exists', async () => {
     const runtime = createRuntime();
 
@@ -98,6 +1164,66 @@ describe('AIChatRuntime', () => {
       expect.objectContaining({ kind: 'draft', hasMessages: false }),
     ]);
     expect(snapshot.uiPolicy.showDraftTab).toBe(true);
+  });
+
+  test.each(['initialize', 'dispose'] as const)(
+    '%s invalidates captured scope and ignores late pin, delete and session creation results',
+    async change => {
+      const pending = Promise.withResolvers<void>();
+      const request = createRequest({
+        updateSession: vi.fn().mockReturnValue(pending.promise),
+        cleanupSessions: vi.fn().mockReturnValue(pending.promise),
+        createSessionWithHistory: vi.fn().mockImplementation(async () => {
+          await pending.promise;
+          return session({ sessionId: 'late-session' });
+        }),
+      });
+      const runtime = createRuntime(request);
+      await runtime.dispatch({ type: 'openSessionObject', session: session() });
+      const isScopeCurrent = runtime.captureScope();
+      const pinning = runtime.dispatch({ type: 'togglePinActiveSession' });
+      const deleting = runtime.dispatch({
+        type: 'deleteSession',
+        sessionId: 'session-1',
+      });
+      const creating = runtime.createSession();
+      if (change === 'initialize')
+        await runtime.dispatch({ type: 'initialize' });
+      else runtime.dispose();
+      expect(isScopeCurrent()).toBe(false);
+      const snapshot = runtime.getSnapshot();
+      pending.resolve();
+      await Promise.all([pinning, deleting]);
+      expect(await creating).toBeUndefined();
+      expect(runtime.getSnapshot()).toBe(snapshot);
+      runtime.dispose();
+    }
+  );
+
+  test('deletion removes history rows and cancels refreshes that could restore them', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof session>[]>();
+    const request = createRequest({
+      getSessions: vi
+        .fn()
+        .mockResolvedValueOnce([session()])
+        .mockReturnValue(pending.promise),
+      getRecentSessions: vi.fn().mockResolvedValue([session()]),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'refreshHistory' });
+    const refresh = runtime.dispatch({ type: 'refreshHistory' });
+    await runtime.dispatch({ type: 'deleteSession', sessionId: 'session-1' });
+    const snapshot = runtime.getSnapshot();
+    expect(snapshot.history).toMatchObject({
+      currentDoc: [],
+      recent: [],
+      loading: false,
+    });
+    expect(vi.mocked(request.getSessions).mock.calls[1][3]?.aborted).toBe(true);
+    pending.resolve([session()]);
+    await refresh;
+    expect(runtime.getSnapshot()).toBe(snapshot);
+    runtime.dispose();
   });
 
   test('initializes doc scope with full messages for the latest session', async () => {
@@ -127,7 +1253,11 @@ describe('AIChatRuntime', () => {
 
     await runtime.dispatch({ type: 'initialize' });
 
-    expect(request.getSession).toHaveBeenCalledWith('workspace-1', 'session-1');
+    expect(request.getSession).toHaveBeenCalledWith(
+      'workspace-1',
+      'session-1',
+      expect.any(AbortSignal)
+    );
     expect(runtime.getSnapshot().messages).toEqual(fullSession.messages);
   });
 
@@ -182,8 +1312,8 @@ describe('AIChatRuntime', () => {
     expect(runtime.getSnapshot().uiPolicy.canCreateNewSession).toBe(true);
 
     const activationError = new Error('editor unavailable');
-    const consoleError = vi
-      .spyOn(console, 'error')
+    using consoleWarning = vi
+      .spyOn(console, 'warn')
       .mockImplementation(() => undefined);
     const fallbackRequest = createRequest({
       activateEditor: vi.fn().mockRejectedValue(activationError),
@@ -195,7 +1325,9 @@ describe('AIChatRuntime', () => {
 
     await fallbackRuntime.dispatch({ type: 'send', input: 'hello' });
 
-    expect(consoleError).toHaveBeenCalledWith(activationError);
+    expect(consoleWarning).toHaveBeenCalledExactlyOnceWith(
+      'AI chat editor connection is unavailable.'
+    );
     expect(fallbackRequest.executeAction).toHaveBeenCalledWith(
       'chat',
       expect.objectContaining({ liveEditorContext: undefined })
@@ -204,13 +1336,12 @@ describe('AIChatRuntime', () => {
       'fallback'
     );
     expect(fallbackRuntime.getSnapshot().status).toBe('success');
-    consoleError.mockRestore();
   });
 
   test('send completes when the acceptance callback throws', async () => {
     const error = new Error('Draft cleanup failed');
-    using consoleError = vi
-      .spyOn(console, 'error')
+    using consoleWarning = vi
+      .spyOn(console, 'warn')
       .mockImplementation(() => {});
     const request = createRequest();
     const runtime = createRuntime(request);
@@ -224,7 +1355,9 @@ describe('AIChatRuntime', () => {
       },
     });
 
-    expect(consoleError).toHaveBeenCalledWith(error);
+    expect(consoleWarning).toHaveBeenCalledExactlyOnceWith(
+      'AI chat acceptance callback failed.'
+    );
     expect(request.executeAction).toHaveBeenCalledOnce();
     expect(runtime.getSnapshot()).toMatchObject({
       status: 'success',
@@ -246,11 +1379,18 @@ describe('AIChatRuntime', () => {
 
     await runtime.dispatch({ type: 'send', input: 'hello' });
 
-    expect(request.updateSession).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      docId: 'doc-1',
-    });
-    expect(request.getSession).toHaveBeenCalledWith('workspace-1', 'session-1');
+    expect(request.updateSession).toHaveBeenCalledWith(
+      {
+        sessionId: 'session-1',
+        docId: 'doc-1',
+      },
+      expect.any(AbortSignal)
+    );
+    expect(request.getSession).toHaveBeenCalledWith(
+      'workspace-1',
+      'session-1',
+      expect.any(AbortSignal)
+    );
     expect(runtime.getSnapshot().sessions[0].docId).toBe('doc-1');
   });
 
@@ -312,10 +1452,13 @@ describe('AIChatRuntime', () => {
 
     await runtime.dispatch({ type: 'togglePinActiveSession' });
 
-    expect(request.updateSession).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      pinned: true,
-    });
+    expect(request.updateSession).toHaveBeenCalledWith(
+      {
+        sessionId: 'session-1',
+        pinned: true,
+      },
+      expect.any(AbortSignal)
+    );
     expect(runtime.getSnapshot().tabs[0]).toEqual(
       expect.objectContaining({ pinned: true })
     );
@@ -393,7 +1536,9 @@ describe('AIChatRuntime', () => {
   });
 
   test('close active tab falls back to the previous session tab', async () => {
-    const runtime = createRuntime();
+    const runtime = createRuntime(
+      createRequest({ getSession: vi.fn().mockResolvedValue(session()) })
+    );
     await runtime.dispatch({
       type: 'openSessionObject',
       session: session({ sessionId: 'session-1', title: 'One' }),
@@ -439,7 +1584,11 @@ describe('AIChatRuntime', () => {
 
     await runtime.dispatch({ type: 'closeTab', tabId: 'session-2' });
 
-    expect(request.getSession).toHaveBeenCalledWith('workspace-1', 'session-1');
+    expect(request.getSession).toHaveBeenCalledWith(
+      'workspace-1',
+      'session-1',
+      expect.any(AbortSignal)
+    );
     expect(runtime.getSnapshot().activeSessionId).toBe('session-1');
     expect(runtime.getSnapshot().messages).toEqual(fallbackSession.messages);
   });
@@ -555,8 +1704,8 @@ describe('AIChatRuntime', () => {
 
   test('send remains successful when refreshing the assistant message id fails', async () => {
     const error = new Error('history unavailable');
-    const consoleError = vi
-      .spyOn(console, 'error')
+    using consoleWarning = vi
+      .spyOn(console, 'warn')
       .mockImplementation(() => {});
     const request = createRequest();
     (request.histories.ids as ReturnType<typeof vi.fn>).mockRejectedValue(
@@ -572,8 +1721,9 @@ describe('AIChatRuntime', () => {
     expect(runtime.getSnapshot().messages.at(-1)).toEqual(
       expect.objectContaining({ role: 'assistant', content: 'hello' })
     );
-    expect(consoleError).toHaveBeenCalledWith(error);
-    consoleError.mockRestore();
+    expect(consoleWarning).toHaveBeenCalledExactlyOnceWith(
+      'AI chat message metadata could not be refreshed.'
+    );
   });
 
   test('stop marks the active assistant response as complete', async () => {
@@ -599,6 +1749,7 @@ describe('AIChatRuntime', () => {
     });
 
     await runtime.dispatch({ type: 'stop' });
+    expect(request.cancelActiveEditorWork).toHaveBeenCalled();
     release();
     await send;
 
@@ -738,8 +1889,8 @@ describe('AIChatRuntime', () => {
 
   test('retry remains successful when refreshing the assistant message id fails', async () => {
     const error = new Error('history unavailable');
-    const consoleError = vi
-      .spyOn(console, 'error')
+    using consoleWarning = vi
+      .spyOn(console, 'warn')
       .mockImplementation(() => {});
     const request = createRequest({
       executeAction: vi.fn().mockResolvedValue(stream(['retry'])),
@@ -781,8 +1932,9 @@ describe('AIChatRuntime', () => {
     expect(runtime.getSnapshot().messages[1]).toEqual(
       expect.objectContaining({ role: 'assistant', content: 'retry' })
     );
-    expect(consoleError).toHaveBeenCalledWith(error);
-    consoleError.mockRestore();
+    expect(consoleWarning).toHaveBeenCalledExactlyOnceWith(
+      'AI chat message metadata could not be refreshed.'
+    );
   });
 
   test('retry reuses failed initial messages when no session was created', async () => {
@@ -886,10 +2038,10 @@ describe('AIChatRuntime', () => {
     });
 
     expect(request.waitForSelectedSources).toHaveBeenCalledTimes(1);
-    expect(request.waitForSelectedSources).toHaveBeenCalledWith([
-      'doc-2',
-      'doc-3',
-    ]);
+    expect(request.waitForSelectedSources).toHaveBeenCalledWith(
+      ['doc-2', 'doc-3'],
+      expect.any(AbortSignal)
+    );
     expect(request.executeAction).toHaveBeenCalledWith(
       'chat',
       expect.objectContaining({
@@ -950,12 +2102,15 @@ describe('AIChatRuntime', () => {
 
     await runtime.dispatch({ type: 'send', input: 'hello' });
 
-    expect(request.forkChat).toHaveBeenCalledWith({
-      workspaceId: 'workspace-1',
-      docId: 'doc-1',
-      sessionId: 'parent-session',
-      latestMessageId: 'message-1',
-    });
+    expect(request.forkChat).toHaveBeenCalledWith(
+      {
+        workspaceId: 'workspace-1',
+        docId: 'doc-1',
+        sessionId: 'parent-session',
+        latestMessageId: 'message-1',
+      },
+      expect.any(AbortSignal)
+    );
     expect(runtime.getSnapshot().navigationRequest).toBeNull();
     expect(runtime.getSnapshot().activeSessionId).toBe('fork-session');
   });
@@ -984,11 +2139,14 @@ describe('AIChatRuntime', () => {
 
     const forkSession = await runtime.createSession();
 
-    expect(request.forkChat).toHaveBeenCalledWith({
-      workspaceId: 'workspace-1',
-      docId: 'doc-1',
-      sessionId: 'root-session',
-    });
+    expect(request.forkChat).toHaveBeenCalledWith(
+      {
+        workspaceId: 'workspace-1',
+        docId: 'doc-1',
+        sessionId: 'root-session',
+      },
+      expect.any(AbortSignal)
+    );
     expect(forkSession?.sessionId).toBe('playground-fork');
   });
 });

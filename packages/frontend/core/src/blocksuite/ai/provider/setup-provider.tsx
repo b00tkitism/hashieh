@@ -3,7 +3,11 @@ import type { AuthAccountInfo, AuthService } from '@affine/core/modules/cloud';
 import type { GlobalDialogService } from '@affine/core/modules/dialogs';
 
 import type { AIRequestService } from '../runtime/request';
-import { setAIRequestService } from '../runtime/request';
+import {
+  getAIRequestService,
+  hasAIRequestService,
+  setAIRequestService,
+} from '../runtime/request';
 import { AIAppEvents } from './ai-app-events';
 import { AIProvider } from './ai-provider';
 import { setupTracker } from './tracker';
@@ -21,9 +25,10 @@ function toAIUserInfo(account: AuthAccountInfo | null) {
 export function setupAIProvider(
   requestService: AIRequestService,
   globalDialogService: GlobalDialogService,
-  authService: AuthService
+  authService: AuthService,
+  workspaceId: string
 ) {
-  setAIRequestService(requestService);
+  setAIRequestService(requestService, workspaceId);
 
   AIProvider.provide('userInfo', () => {
     return toAIUserInfo(authService.session.account$.value);
@@ -70,7 +75,9 @@ export function setupAIProvider(
   const trackerDisposer = setupTracker(requestService);
 
   return () => {
-    setAIRequestService(null);
+    if (hasAIRequestService() && getAIRequestService() === requestService) {
+      setAIRequestService(null);
+    }
     trackerDisposer();
     disposeRequestLoginHandler.unsubscribe();
     accountSubscription.unsubscribe();

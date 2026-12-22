@@ -1,6 +1,7 @@
+export { useAIDraft } from './hooks/use-draft';
 export { AIButtonProvider } from './provider/ai-button';
 export { AIButtonService } from './services/ai-button';
-export { AIDraftService } from './services/ai-draft';
+export { type AIDraft, AIDraftService } from './services/ai-draft';
 export { AIModelService } from './services/models';
 export {
   type AIToolsConfig,
@@ -9,13 +10,18 @@ export {
 
 import type { Framework } from '@toeverything/infra';
 
-import { GraphQLService, ServerScope, SubscriptionService } from '../cloud';
+import {
+  GraphQLService,
+  ServerScope,
+  ServerService,
+  SubscriptionService,
+} from '../cloud';
 import { FeatureFlagService } from '../feature-flag';
 import { CacheStorage, GlobalStateService } from '../storage';
-import { WorkspaceScope } from '../workspace';
 import { AIButtonProvider } from './provider/ai-button';
 import { AIButtonService } from './services/ai-button';
 import { AIDraftService } from './services/ai-draft';
+import { AIDraftStorage } from './services/ai-draft-storage';
 import { AIModelService } from './services/models';
 import { AIPlaygroundService } from './services/playground';
 import { AIReasoningService } from './services/reasoning';
@@ -36,9 +42,15 @@ export function configureAIPlaygroundModule(framework: Framework) {
 }
 
 export function configureAIDraftModule(framework: Framework) {
+  framework.service(AIDraftStorage, () => new AIDraftStorage());
   framework
-    .scope(WorkspaceScope)
-    .service(AIDraftService, [GlobalStateService, CacheStorage]);
+    .scope(ServerScope)
+    .service(AIDraftService, [
+      AIDraftStorage,
+      ServerService,
+      GlobalStateService,
+      CacheStorage,
+    ]);
 }
 
 export function configureAIToolsConfigModule(framework: Framework) {
@@ -52,5 +64,6 @@ export function configureAIModelModule(framework: Framework) {
       GlobalStateService,
       GraphQLService,
       SubscriptionService,
+      ServerService,
     ]);
 }

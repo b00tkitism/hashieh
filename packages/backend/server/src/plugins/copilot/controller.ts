@@ -12,6 +12,9 @@ import type { Request, Response } from 'express';
 import {
   BehaviorSubject,
   catchError,
+  concatWith,
+  defer,
+  EMPTY,
   filter,
   finalize,
   from,
@@ -20,6 +23,7 @@ import {
   map,
   merge,
   Observable,
+  of,
   Subject,
   take,
   takeUntil,
@@ -42,7 +46,7 @@ import { TurnOrchestrator } from './runtime/turn-orchestrator';
 import { getSignal } from './utils';
 
 export interface ChatEvent {
-  type: 'event' | 'attachment' | 'message' | 'error' | 'ping';
+  type: 'event' | 'attachment' | 'message' | 'error' | 'ping' | 'complete';
   id?: string;
   data: string | object;
 }
@@ -89,6 +93,48 @@ export class CopilotController implements BeforeApplicationShutdown {
 
   private toAttachmentEvent(messageId: string | undefined, data: string) {
     return { type: 'attachment' as const, id: messageId, data };
+  }
+
+  private pluginError(error: unknown): Observable<ChatEvent> {
+    const status =
+      error &&
+      typeof error === 'object' &&
+      'status' in error &&
+      typeof error.status === 'number' &&
+      [400, 401, 402, 403, 404, 408, 429, 500, 501, 503, 504].includes(
+        error.status
+      )
+        ? error.status
+        : 500;
+    return of({ type: 'error', data: { status } });
+  }
+
+  @Get('/plugins/capabilities')
+  pluginCapabilities(@CurrentUser() _user: CurrentUser) {
+    return { generation: 1 };
+  }
+
+  @Sse('/chat/:sessionId/plugin-stream')
+  async pluginStream(
+    @CurrentUser() user: CurrentUser,
+    @Req() req: Request,
+    @Param('sessionId') sessionId: string,
+    @Query() query: Record<string, string>
+  ): Promise<Observable<ChatEvent>> {
+    const { messageId, routeTargetId, byokLeaseId } = query;
+    return this.streamObjects(
+      user,
+      req,
+      sessionId,
+      {
+        ...(messageId ? { messageId } : {}),
+        ...(routeTargetId ? { routeTargetId } : {}),
+        ...(byokLeaseId ? { byokLeaseId } : {}),
+        toolsConfig: JSON.stringify({ enabled: false }),
+        reasoning: 'false',
+      },
+      true
+    );
   }
 
   @Sse('/chat/:sessionId/stream')
@@ -145,6 +191,16 @@ export class CopilotController implements BeforeApplicationShutdown {
     @Param('sessionId') sessionId: string,
     @Query() query: Record<string, string>
   ): Promise<Observable<ChatEvent>> {
+    return this.streamObjects(user, req, sessionId, query, false);
+  }
+
+  private async streamObjects(
+    user: CurrentUser,
+    req: Request,
+    sessionId: string,
+    query: Record<string, string>,
+    plugin: boolean
+  ): Promise<Observable<ChatEvent>> {
     try {
       const { signal, onConnectionClosed } = getSignal(req);
       let endBeforePromiseResolve = false;
@@ -167,10 +223,25 @@ export class CopilotController implements BeforeApplicationShutdown {
 
       const source$ = from(prepared.stream).pipe(
         map(data => this.toMessageEvent(prepared.messageId, data)),
+        concatWith(
+          defer(() => {
+            if (!plugin || signal.aborted) {
+              return EMPTY;
+            }
+            return of<ChatEvent>({
+              type: 'complete',
+              id: prepared.messageId,
+              data: { version: 1 },
+            });
+          })
+        ),
         catchError(e => {
           metrics.ai
             .counter('chat_object_stream_errors')
             .add(1, { stage: 'stream' });
+          if (plugin) {
+            return this.pluginError(e);
+          }
           return mapSseError(e, {
             endpoint: 'chat_object',
             stage: 'stream',
@@ -186,6 +257,9 @@ export class CopilotController implements BeforeApplicationShutdown {
       metrics.ai
         .counter('chat_object_stream_errors')
         .add(1, { stage: 'prepare' });
+      if (plugin) {
+        return this.pluginError(err);
+      }
       return mapSseError(err, {
         endpoint: 'chat_object',
         stage: 'prepare',

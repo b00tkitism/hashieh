@@ -1,6 +1,8 @@
 import type { ActionEventType } from '../provider';
-import { getAIRequestService } from '../runtime/request';
+import { getAIRequestService, hasAIRequestService } from '../runtime/request';
 
 export function reportResponse(event: ActionEventType, host?: unknown) {
-  getAIRequestService().reportLastAction(event, host);
+  if (hasAIRequestService()) {
+    getAIRequestService().reportLastAction(event, host);
+  }
 }

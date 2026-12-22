@@ -897,6 +897,8 @@
         "frontendReadSelection",
         "frontendReadNodes",
         "frontendSnapshotDocument",
+        "frontendListPluginTools",
+        "frontendInvokePluginTool",
         "docCreate",
         "docUpdate",
         "docUpdateMeta",

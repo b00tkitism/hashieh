@@ -21,6 +21,10 @@ export class AIChatAddContext extends SignalWatcher(
       align-items: center;
       justify-content: center;
       cursor: pointer;
+      border: none;
+      padding: 0;
+      color: inherit;
+      background: transparent;
 
       &[aria-disabled='true'] {
         cursor: not-allowed;
@@ -50,16 +54,24 @@ export class AIChatAddContext extends SignalWatcher(
   accessor portalContainer: HTMLElement | null = null;
 
   @query('.ai-chat-add-context')
-  accessor addButton!: HTMLDivElement;
+  accessor addButton!: HTMLButtonElement;
 
   private abortController: AbortController | null = null;
+
+  override disconnectedCallback() {
+    this.abortController?.abort();
+    super.disconnectedCallback();
+  }
 
   override render() {
     const disabled = !this.searchMenuConfig.addContextAvailable;
     return html`
-      <div
+      <button
+        type="button"
         class="ai-chat-add-context"
+        aria-label=${I18n['com.affine.ai.chat-panel.add-context']()}
         aria-disabled=${disabled}
+        ?disabled=${disabled}
         data-testid="chat-panel-with-button"
         @click=${this.toggleAddDocMenu}
       >
@@ -73,7 +85,7 @@ export class AIChatAddContext extends SignalWatcher(
               </affine-tooltip>`
             : null
         }
-      </div>
+      </button>
     `;
   }
 

@@ -161,7 +161,8 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
       ${
         this.showAction
           ? html`<div class="action">
-              <span
+              <button
+                type="button"
                 class="action-button"
                 @click=${this.onClick}
                 data-testid="ai-error-action-button"
@@ -174,7 +175,7 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
                       </affine-tooltip>`
                     : nothing
                 }
-              </span>
+              </button>
             </div>`
           : nothing
       }

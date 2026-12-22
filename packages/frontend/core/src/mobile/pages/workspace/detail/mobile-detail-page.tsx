@@ -20,6 +20,7 @@ import { ViewService } from '@affine/core/modules/workbench/services/view';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { i18nTime, useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
+import { MobilePluginSheet, PluginDocument } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { EditIcon, ViewIcon as ViewIconBlocksuite } from '@blocksuite/icons/rc';
@@ -40,6 +41,7 @@ import { useMobileShellTabs } from '../../../components';
 import { globalVars } from '../../../styles/variables.css';
 import { JournalConflictBlock } from './journal-conflict-block';
 import { JournalDatePicker } from './journal-date-picker';
+import { MobileAIChatButton } from './mobile-ai-chat';
 import * as styles from './mobile-detail-page.css';
 import {
   getImmersiveZoomToolbarBottom,
@@ -133,7 +135,10 @@ const DetailPageImpl = ({
   }, [doc, globalContext, mode]);
 
   useEffect(() => {
-    if (!enableAIButton) return;
+    if (!enableAIButton || BUILD_CONFIG.isAndroid) {
+      aIButtonService.presentAIButton(false);
+      return;
+    }
     aIButtonService.presentAIButton(true);
 
     return () => {
@@ -174,13 +179,14 @@ const DetailPageImpl = ({
         );
       }
 
-      editor.bindEditorContainer(
+      const unbind = editor.bindEditorContainer(
         editorContainer,
         editorContainer.docTitle,
         scrollViewportRef.current
       );
 
       return () => {
+        unbind();
         disposable.dispose();
       };
     },
@@ -202,6 +208,8 @@ const DetailPageImpl = ({
 
   return (
     <FrameworkScope scope={editor.scope}>
+      <PluginDocument workspace={workspace} id={doc.id} readonly={readonly} />
+      {BUILD_CONFIG.enablePlugins && <MobilePluginSheet />}
       <div className={styles.mainContainer}>
         <div
           data-mode={mode}
@@ -329,6 +337,7 @@ const MobileDetailPageHeader = ({
               }
             />
           )}
+          <MobileAIChatButton />
           <PageHeaderShareButton />
           <PageHeaderMenuButton />
         </>

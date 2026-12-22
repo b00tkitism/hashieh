@@ -55,6 +55,16 @@ export class DelegatedEditorRealtimeProvider implements OnModuleInit {
   ) {}
 
   onModuleInit() {
+    this.registry.registerRequest({
+      name: 'copilot.delegated.capabilities',
+      input: z.object({}).strict(),
+      handle: async user => {
+        if (!user) {
+          throw new Error('INVALID_DELEGATED_EDITOR_SESSION');
+        }
+        return { pluginTools: 1 as const };
+      },
+    });
     const leaseInput = z
       .object({
         clientId: z.string().min(1).max(128),
@@ -72,9 +82,11 @@ export class DelegatedEditorRealtimeProvider implements OnModuleInit {
               'frontend_read_selection',
               'frontend_read_nodes',
               'frontend_snapshot_document',
+              'frontend_list_plugin_tools',
+              'frontend_invoke_plugin_tool',
             ])
           )
-          .max(4),
+          .max(6),
       })
       .strict();
     this.registry.registerRequest({

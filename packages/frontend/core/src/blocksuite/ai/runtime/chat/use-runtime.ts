@@ -1,21 +1,45 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
+import { AIAppEvents } from '../../provider/ai-app-events';
 import type { AIChatRuntime } from './runtime';
 
 /**
  * Initializes and owns the passed runtime for the current React mount.
  */
 export function useAIChatRuntime(runtime: AIChatRuntime | null) {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!runtime) return () => {};
+      runtime.attach();
+      return runtime.subscribe(listener);
+    },
+    [runtime]
+  );
   const snapshot = useSyncExternalStore(
-    runtime?.subscribe ?? (() => () => {}),
+    subscribe,
     runtime?.getSnapshot ?? (() => null),
     runtime?.getSnapshot ?? (() => null)
   );
 
   useEffect(() => {
     if (!runtime) return;
-    runtime.dispatch({ type: 'initialize' }).catch(console.error);
-    return () => runtime.dispose();
+    let accountId = AIAppEvents.userInfo.value?.id ?? null;
+    const initialize = () => {
+      runtime.dispatch({ type: 'initialize' }).catch(() => {
+        console.warn('AI chat initialization failed.');
+      });
+    };
+    const subscription = AIAppEvents.userInfo.subscribe(userInfo => {
+      const nextAccountId = userInfo?.id ?? null;
+      if (nextAccountId === accountId) return;
+      accountId = nextAccountId;
+      initialize();
+    });
+    initialize();
+    return () => {
+      subscription.unsubscribe();
+      runtime.dispose();
+    };
   }, [runtime]);
 
   return snapshot;

@@ -210,19 +210,23 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
       }
     );
 
-    props = this._propsToY(type as string, props);
-
-    yMap.set('type', type);
-    yMap.set('id', id);
-
-    Object.keys(rest).forEach(key => {
-      if (props[key] !== undefined) {
-        // @ts-expect-error ignore
-        elementModel.model[key] = props[key];
-      }
-    });
-
-    return elementModel;
+    try {
+      props = this._propsToY(type as string, props);
+      yMap.set('type', type);
+      yMap.set('id', id);
+      Object.keys(rest).forEach(key => {
+        if (
+          props[key] !== undefined &&
+          !Reflect.set(elementModel.model, key, props[key])
+        ) {
+          throw new Error(`Cannot set element property: ${key}`);
+        }
+      });
+      return elementModel;
+    } catch (error) {
+      elementModel.unmount();
+      throw error;
+    }
   }
 
   private _createElementFromYMap(
@@ -247,26 +251,34 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
       throw new Error(`Invalid element type: ${yMap.get('type')}`);
     }
     const state = this._decoratorState;
+    const previousCreating = state.creating;
+    const previousSkipField = state.skipField;
+    const previousConstructorState = Reflect.get(Ctor, '_decoratorState');
+    const hadConstructorState = Object.hasOwn(Ctor, '_decoratorState');
 
     state.creating = true;
     state.skipField = options.skipFieldInit ?? false;
 
     let mounted = false;
-    // @ts-expect-error ignore
-    Ctor['_decoratorState'] = state;
-
-    const elementModel = new Ctor({
-      id,
-      yMap,
-      model: this,
-      stashedStore: stashed,
-      onChange: payload => mounted && options.onChange({ id, ...payload }),
-    }) as GfxPrimitiveElementModel;
-
-    // @ts-expect-error ignore
-    delete Ctor['_decoratorState'];
-    state.creating = false;
-    state.skipField = false;
+    Reflect.set(Ctor, '_decoratorState', state);
+    let elementModel: GfxPrimitiveElementModel;
+    try {
+      elementModel = new Ctor({
+        id,
+        yMap,
+        model: this,
+        stashedStore: stashed,
+        onChange: payload => mounted && options.onChange({ id, ...payload }),
+      });
+    } finally {
+      if (!hadConstructorState) {
+        Reflect.deleteProperty(Ctor, '_decoratorState');
+      } else {
+        Reflect.set(Ctor, '_decoratorState', previousConstructorState);
+      }
+      state.creating = previousCreating;
+      state.skipField = previousSkipField;
+    }
 
     const unmount = () => {
       mounted = false;
@@ -704,6 +716,21 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
     });
 
     this._groupChildIdsMap.set(groupId, [...nextChildIds]);
+  }
+
+  createElementData<T extends object = Record<string, unknown>>(
+    props: Partial<T> & { type: string },
+    id = nanoid()
+  ): Y.Map<unknown> {
+    const element = this._createElementFromProps(
+      { ...props, id },
+      { onChange: () => {} }
+    );
+    try {
+      return element.model.yMap;
+    } finally {
+      element.unmount();
+    }
   }
 
   addElement<T extends object = Record<string, unknown>>(

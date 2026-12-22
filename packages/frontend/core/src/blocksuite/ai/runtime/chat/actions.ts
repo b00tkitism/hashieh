@@ -26,7 +26,7 @@ export type AIChatSendOptions = {
 export type AIChatAction =
   | { type: 'initialize'; scope?: AIChatScope }
   | { type: 'setScope'; scope: AIChatScope }
-  | { type: 'refreshHistory' }
+  | { type: 'refreshHistory'; signal?: AbortSignal }
   | {
       type: 'openSession';
       sessionId: string;
@@ -49,6 +49,14 @@ export type AIChatAction =
   | { type: 'removeScopeSelector'; item: AIChatScopeSelector }
   | { type: 'addFocusSelector'; item: AIChatScopeSelector }
   | { type: 'removeFocusSelector'; item: AIChatScopeSelector }
-  | ({ type: 'send'; onAccepted?: () => void } & AIChatSendOptions)
-  | { type: 'retry'; messageId: string }
+  | ({
+      type: 'send';
+      onAccepted?: () => void;
+      onCompleted?: () => void | Promise<void>;
+    } & AIChatSendOptions)
+  | {
+      type: 'retry';
+      messageId: string;
+      onCompleted?: () => void | Promise<void>;
+    }
   | { type: 'stop' };

@@ -1,19 +1,23 @@
 import type {
-  AIDraftService,
+  AIDraft,
   AIModelService,
   AIToolsConfigService,
 } from '@affine/core/modules/ai-button';
+import { withDraftAbort } from '@affine/core/modules/ai-button/services/ai-draft-async';
+import { AIDraftConflictError } from '@affine/core/modules/ai-button/services/ai-draft-storage';
 import type {
   ServerService,
   SubscriptionService,
 } from '@affine/core/modules/cloud';
 import type { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
+import { I18n } from '@affine/i18n';
 import track, { type EventArgs } from '@affine/track';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import { dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
 import { SignalWatcher, WithDisposable } from '@blocksuite/affine/global/lit';
 import { unsafeCSSVar, unsafeCSSVarV2 } from '@blocksuite/affine/shared/theme';
+import { downloadBlob } from '@blocksuite/affine/shared/utils';
 import type { EditorHost } from '@blocksuite/affine/std';
 import { ShadowlessElement } from '@blocksuite/affine/std';
 import type { NotificationService } from '@blocksuite/affine-shared/services';
@@ -36,6 +40,10 @@ import type { SearchMenuConfig } from '../ai-chat-add-context';
 import { addFilesToChat } from '../ai-chat-chips/attachment-utils';
 import type { ChatChip, DocDisplayConfig } from '../ai-chat-chips/type';
 import { isDocChip } from '../ai-chat-chips/utils';
+import {
+  pickDraftRecovery,
+  reviewDraftRecovery,
+} from './draft-recovery-review';
 import type { AIChatInputContext, AIReasoningConfig } from './type';
 
 function getFirstTwoLines(text: string) {
@@ -47,6 +55,18 @@ export class AIChatInput extends SignalWatcher(
   WithDisposable(ShadowlessElement)
 ) {
   static override styles = css`
+    .chat-draft-notice {
+      padding: 8px;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+    .chat-draft-notice button {
+      min-height: 44px;
+      min-width: 44px;
+      font: inherit;
+      cursor: pointer;
+      margin-inline-end: 8px;
+    }
     :host {
       width: 100%;
     }
@@ -101,7 +121,8 @@ export class AIChatInput extends SignalWatcher(
 
       .chat-selection-quote {
         padding: 4px 0px 8px 0px;
-        padding-left: 15px;
+        padding-inline-start: 15px;
+        padding-inline-end: 28px;
         max-height: 56px;
         font-size: 14px;
         font-weight: 400;
@@ -117,22 +138,20 @@ export class AIChatInput extends SignalWatcher(
 
         .chat-quote-close {
           position: absolute;
-          right: 0;
+          inset-inline-end: 0;
           top: 0;
           cursor: pointer;
-          display: none;
-          width: 16px;
-          height: 16px;
+          display: flex;
+          justify-content: center;
+          align-items: center;
+          width: 20px;
+          height: 20px;
+          padding: 0;
+          color: inherit;
           border-radius: 4px;
           border: 1px solid var(--affine-border-color);
           background-color: var(--affine-white);
         }
-      }
-
-      .chat-selection-quote:hover .chat-quote-close {
-        display: flex;
-        justify-content: center;
-        align-items: center;
       }
 
       .chat-selection-quote::after {
@@ -141,7 +160,7 @@ export class AIChatInput extends SignalWatcher(
         height: calc(100% - 10px);
         margin-top: 5px;
         position: absolute;
-        left: 0;
+        inset-inline-start: 0;
         top: 0;
         background: var(--affine-quote-color);
         border-radius: 18px;
@@ -349,6 +368,9 @@ export class AIChatInput extends SignalWatcher(
   @property({ attribute: false })
   accessor runtimeSnapshot: AIChatSnapshot | null | undefined;
 
+  @property({ attribute: false })
+  accessor isContextCurrent: (() => boolean) | undefined;
+
   @query('image-preview-grid')
   accessor imagePreviewGrid: HTMLDivElement | null = null;
 
@@ -371,6 +393,62 @@ export class AIChatInput extends SignalWatcher(
   private accessor isPreparing = false;
 
   private _inputVersion = 0;
+  private restoredInput?: { raw: string; display: string; version: number };
+
+  private restoreInput(value: string) {
+    this.textarea.value = value;
+    this.isInputEmpty = !value.trim();
+    this.restoredInput = {
+      raw: value,
+      display: this.textarea.value,
+      version: this._inputVersion,
+    };
+  }
+
+  private get exportInput() {
+    const saved = this.restoredInput;
+    return saved &&
+      saved.version === this._inputVersion &&
+      saved.display === this.textarea.value
+      ? saved.raw
+      : this.textarea.value;
+  }
+  private connectionVersion = 0;
+  private boundDraft: AIDraft | undefined;
+  private readonly deferredSends = new Set<ReturnType<typeof setTimeout>>();
+
+  @state()
+  private accessor draftActionPending = false;
+  private draftAction?: {
+    controller: AbortController;
+    isCurrent: () => boolean;
+  };
+
+  private cancelDraftAction() {
+    const action = this.draftAction;
+    if (!action) return;
+    this.draftAction = undefined;
+    this.draftActionPending = false;
+    action.controller.abort();
+  }
+
+  private preparation?: {
+    controller: AbortController;
+    runtime: AIChatRuntime;
+    host: EditorHost | null | undefined;
+    workspaceId: string;
+    docId: string | undefined;
+    unsubscribe: () => void;
+  };
+
+  private cancelPreparation() {
+    const preparation = this.preparation;
+    if (!preparation) return;
+    this.preparation = undefined;
+    this.isPreparing = false;
+    preparation.unsubscribe();
+    preparation.controller.abort();
+  }
 
   private _dragEnterCounter = 0;
 
@@ -404,7 +482,12 @@ export class AIChatInput extends SignalWatcher(
   accessor serverService!: ServerService;
 
   @property({ attribute: false })
-  accessor aiDraftService: AIDraftService | undefined;
+  accessor aiDraftService: AIDraft | undefined;
+
+  @property({ attribute: false })
+  accessor onDraftRestored:
+    | ((draft: Awaited<ReturnType<AIDraft['getDraft']>>) => void)
+    | undefined;
 
   @property({ attribute: false })
   accessor aiToolsConfigService!: AIToolsConfigService;
@@ -428,7 +511,7 @@ export class AIChatInput extends SignalWatcher(
   accessor isRootSession: boolean = true;
 
   @property({ attribute: false })
-  accessor onChatSuccess: (() => void) | undefined;
+  accessor onChatSuccess: (() => void | Promise<void>) | undefined;
 
   @property({ attribute: false })
   accessor trackOptions: BlockSuitePresets.TrackerOptions | undefined;
@@ -444,7 +527,9 @@ export class AIChatInput extends SignalWatcher(
   }
 
   override connectedCallback() {
+    this.connectionVersion++;
     super.connectedCallback();
+    this.requestUpdate();
 
     this._disposables.add(
       AIAppEvents.requestSendWithChat.subscribe(
@@ -454,12 +539,48 @@ export class AIChatInput extends SignalWatcher(
           }
           const { input, context, host } = params;
           if (this.host === host) {
+            const draft = this.aiDraftService;
+            const {
+              runtime,
+              workspaceId,
+              docId,
+              connectionVersion,
+              serverService,
+            } = this;
+            const accountId = serverService?.server.account$.value?.id;
+            const captured = runtime?.captureRequest();
+            const isCurrent = () =>
+              this.isConnected &&
+              this.connectionVersion === connectionVersion &&
+              this.host === host &&
+              this.runtime === runtime &&
+              this.workspaceId === workspaceId &&
+              this.docId === docId &&
+              this.aiDraftService === draft &&
+              (!draft || draft.isCurrent()) &&
+              this.serverService === serverService &&
+              serverService?.server.account$.value?.id === accountId &&
+              (!captured || captured());
+            if (!isCurrent()) {
+              AIAppEvents.requestSendWithChat.next(null);
+              return;
+            }
             if (context) {
               this.updateContext(context);
             }
-            setTimeout(() => {
-              this.send(input).catch(console.error);
+            const timer = setTimeout(() => {
+              this.deferredSends.delete(timer);
+              (async () => {
+                await this.updateComplete;
+                if (!isCurrent()) return;
+                if (draft && !draft.ready.value) await draft.getDraft();
+                if (isCurrent()) await this.send(input);
+              })().catch(() => {
+                if (isCurrent())
+                  console.warn('AI chat request could not be prepared.');
+              });
             }, 0);
+            this.deferredSends.add(timer);
           }
           AIAppEvents.requestSendWithChat.next(null);
         }
@@ -475,8 +596,8 @@ export class AIChatInput extends SignalWatcher(
 
         if (input) {
           this._inputVersion++;
-          this.textarea.value = input;
-          this.isInputEmpty = !this.textarea.value.trim();
+          this.cancelDraftAction();
+          this.restoreInput(input);
         }
       })
     );
@@ -495,25 +616,87 @@ export class AIChatInput extends SignalWatcher(
   }
 
   protected override updated(changedProperties: PropertyValues<this>) {
+    const preparation = this.preparation;
+    if (
+      preparation &&
+      (preparation.runtime !== this.runtime ||
+        preparation.host !== this.host ||
+        preparation.workspaceId !== this.workspaceId ||
+        preparation.docId !== this.docId)
+    )
+      this.cancelPreparation();
     if (changedProperties.has('workspaceId')) {
       this.aiModelService.setScope(this.workspaceId, 'Chat With AFFiNE AI');
     }
   }
 
-  protected override firstUpdated(changedProperties: PropertyValues): void {
-    super.firstUpdated(changedProperties);
-    if (this.aiDraftService) {
-      this.aiDraftService
+  protected override willUpdate() {
+    if (this.draftAction && !this.draftAction.isCurrent())
+      this.cancelDraftAction();
+    if (this.hasUpdated) this.restoreDraftOwnership();
+  }
+
+  protected override firstUpdated() {
+    this.restoreDraftOwnership();
+  }
+
+  private restoreDraftOwnership() {
+    if (!this.isConnected) return;
+    const draftService = this.aiDraftService;
+    if (this.boundDraft === draftService) return;
+    this.boundDraft = draftService;
+    this._inputVersion++;
+    this.textarea.value = '';
+    this.restoredInput = undefined;
+    this.isInputEmpty = true;
+    this.cancelDraftAction();
+    this.draftActionPending = false;
+    if (draftService) {
+      const {
+        connectionVersion,
+        _inputVersion,
+        runtime,
+        host,
+        workspaceId,
+        docId,
+        serverService,
+      } = this;
+      const isCurrentRequest = runtime?.captureRequest();
+      const accountId = serverService?.server.account$.value?.id;
+      const isCurrent = () =>
+        this.isConnected &&
+        this.connectionVersion === connectionVersion &&
+        this._inputVersion === _inputVersion &&
+        this.aiDraftService === draftService &&
+        draftService.isCurrent() &&
+        this.runtime === runtime &&
+        this.host === host &&
+        this.workspaceId === workspaceId &&
+        this.docId === docId &&
+        this.serverService === serverService &&
+        serverService?.server.account$.value?.id === accountId &&
+        (!isCurrentRequest || isCurrentRequest());
+      draftService
         .getDraft()
         .then(draft => {
-          this.textarea.value = draft.input;
-          this.isInputEmpty = !this.textarea.value.trim();
+          if (!isCurrent()) return;
+          this.restoreInput(draft.input);
         })
-        .catch(console.error);
+        .catch(() => {
+          if (isCurrent()) console.warn('AI draft could not be restored.');
+        });
     }
   }
 
   override disconnectedCallback(): void {
+    this.connectionVersion++;
+    this.cancelDraftAction();
+    this.deferredSends.forEach(timer => clearTimeout(timer));
+    this.deferredSends.clear();
+    this.boundDraft = undefined;
+    if (this.textarea) this.textarea.value = '';
+    this.restoredInput = undefined;
+    this.cancelPreparation();
     super.disconnectedCallback();
     this._internalDropCleanup?.();
     this._internalDropCleanup = null;
@@ -570,124 +753,196 @@ export class AIChatInput extends SignalWatcher(
     const hasImages = images.length > 0;
     const maxHeight = hasImages ? 272 + 2 : 200 + 2;
 
-    return html`<div
-      class="chat-panel-input"
-      data-independent-mode=${this.independentMode}
-      data-if-focused=${this.focused}
-      data-drag-over=${this.isDragOver}
-      style=${styleMap({
-        maxHeight: `${maxHeight}px !important`,
-      })}
-      @pointerdown=${this._handlePointerDown}
-      @dragenter=${this._handleDragEnter}
-      @dragover=${this._handleDragOver}
-      @dragleave=${this._handleDragLeave}
-      @drop=${this._handleDrop}
-    >
-      ${
-        this.isDragOver
-          ? html`<div class="chat-panel-input-drop-overlay">
-              Drop to attach
-            </div>`
-          : nothing
-      }
-      ${
-        hasImages
-          ? html`
-              <image-preview-grid
-                .images=${images}
-                .onImageRemove=${this._handleImageRemove}
-              ></image-preview-grid>
-            `
-          : nothing
-      }
-      ${
-        this.chatContextValue.quote
-          ? html`<div
-              class="chat-selection-quote"
-              data-testid="chat-selection-quote"
-            >
-              ${repeat(
-                getFirstTwoLines(this.chatContextValue.quote),
-                line => line,
-                line => html`<div>${line}</div>`
-              )}
-              <div
-                class="chat-quote-close"
-                @click=${() => {
-                  this.updateContext({ quote: '', markdown: '' });
-                }}
+    const draft = this.aiDraftService;
+    const issue = draft?.issue.value;
+    return html` ${
+        issue
+          ? html`<div class="chat-draft-notice" role="alert">
+              <p>
+                ${issue === 'missing' ? I18n['com.affine.ai.chat-panel.draft-missing']() : issue === 'conflict' ? I18n['com.affine.ai.chat-panel.draft-conflict']() : I18n['com.affine.ai.chat-panel.draft-failed']()}
+              </p>
+              <button
+                type="button"
+                ?disabled=${this.draftActionPending}
+                @click=${() => this.handleDraftAction('reload')}
               >
-                ${CloseIcon()}
-              </div>
+                ${I18n['com.affine.ai.chat-panel.draft-reload']()}
+              </button>
+              ${issue === 'missing' ? html`<button type="button" ?disabled=${this.draftActionPending} @click=${() => this.handleDraftAction('remove-missing')}>${I18n['com.affine.ai.chat-panel.draft-remove-missing']()}</button>` : nothing}
             </div>`
           : nothing
       }
-      <textarea
-        rows="1"
-        placeholder="What are your thoughts?"
-        @input=${this._handleInput}
-        @keydown=${this._handleKeyDown}
-        @focus=${() => {
-          this.focused = true;
-        }}
-        @blur=${() => {
-          this.focused = false;
-        }}
-        @paste=${this._handlePaste}
-        data-testid="chat-panel-input"
-      ></textarea>
-      <div class="chat-panel-input-actions">
-        <div
-          class="chat-input-icon"
-          aria-disabled=${!this.searchMenuConfig.addContextAvailable}
-        >
-          <ai-chat-add-context
-            .docId=${this.docId}
-            .independentMode=${this.independentMode}
-            .addChip=${this.addChip}
-            .addImages=${this.addImages}
-            .docDisplayConfig=${this.docDisplayConfig}
-            .searchMenuConfig=${this.searchMenuConfig}
-            .portalContainer=${this.portalContainer}
-          ></ai-chat-add-context>
-        </div>
-        <div class="chat-input-footer-spacer"></div>
-        <chat-input-preference
-          .session=${this.session}
-          .extendedThinking=${this._isReasoningActive}
-          .onExtendedThinkingChange=${this._toggleReasoning}
-          .serverService=${this.serverService}
-          .toolsConfigService=${this.aiToolsConfigService}
-          .aiModelService=${this.aiModelService}
-          .notificationService=${this.notificationService}
-          .subscriptionService=${this.subscriptionService}
-          .onAISubscribe=${this.onAISubscribe}
-        ></chat-input-preference>
+      ${
+        draft?.hasLegacyDraft()
+          ? html`<div class="chat-draft-notice" role="status">
+              <p>${I18n['com.affine.ai.chat-panel.draft-legacy']()}</p>
+              <button
+                type="button"
+                ?disabled=${this.draftActionPending}
+                @click=${() => this.handleDraftAction('export')}
+              >
+                ${I18n['com.affine.ai.chat-panel.draft-export']()}
+              </button>
+            </div>`
+          : nothing
+      }
+      ${
+        draft
+          ? html`<div class="chat-draft-notice chat-draft-actions">
+              ${this.draftActionPending ? html`<span role="status">${I18n['com.affine.ai.chat-panel.draft-recovery-pending']()}</span><button type="button" @click=${this.cancelDraftAction}>${I18n['com.affine.ai.chat-panel.draft-recovery-cancel']()}</button>` : nothing}
+              <button
+                type="button"
+                ?disabled=${this.draftActionPending}
+                @click=${() => this.handleDraftAction('export-current')}
+              >
+                ${I18n['com.affine.ai.chat-panel.draft-export-current']()}
+              </button>
+              <button
+                type="button"
+                ?disabled=${this.draftActionPending || this.isPreparing}
+                @click=${() => this.handleDraftAction('import')}
+              >
+                ${I18n['com.affine.ai.chat-panel.draft-import']()}
+              </button>
+            </div>`
+          : nothing
+      }
+      <div
+        class="chat-panel-input"
+        data-independent-mode=${this.independentMode}
+        data-if-focused=${this.focused}
+        data-drag-over=${this.isDragOver}
+        style=${styleMap({
+          maxHeight: `${maxHeight}px !important`,
+        })}
+        @pointerdown=${this._handlePointerDown}
+        @dragenter=${this._handleDragEnter}
+        @dragover=${this._handleDragOver}
+        @dragleave=${this._handleDragLeave}
+        @drop=${this._handleDrop}
+      >
         ${
-          status === 'transmitting' || status === 'loading'
-            ? html`<button
-                class="chat-panel-stop"
-                @click=${this._handleAbort}
-                data-testid="chat-panel-stop"
-              >
-                ${ChatAbortIcon}
-              </button>`
-            : html`<button
-                @click="${this._onTextareaSend}"
-                class="chat-panel-send"
-                aria-disabled=${this.isSendDisabled}
-                data-testid="chat-panel-send"
-              >
-                ${ArrowUpBigIcon()}
-              </button>`
+          this.isDragOver
+            ? html`<div class="chat-panel-input-drop-overlay">
+                Drop to attach
+              </div>`
+            : nothing
         }
-      </div>
-    </div>`;
+        ${
+          hasImages
+            ? html`
+                <image-preview-grid
+                  .images=${images}
+                  .onImageRemove=${this._handleImageRemove}
+                ></image-preview-grid>
+              `
+            : nothing
+        }
+        ${
+          this.chatContextValue.quote
+            ? html`<div
+                class="chat-selection-quote"
+                data-testid="chat-selection-quote"
+              >
+                ${repeat(
+                  getFirstTwoLines(this.chatContextValue.quote),
+                  line => line,
+                  line => html`<div>${line}</div>`
+                )}
+                <button
+                  type="button"
+                  class="chat-quote-close"
+                  aria-label=${I18n['com.affine.ai.chat-panel.remove-quote']()}
+                  @click=${() => {
+                    this.updateContext({ quote: '', markdown: '' });
+                  }}
+                >
+                  ${CloseIcon()}
+                </button>
+              </div>`
+            : nothing
+        }
+        <textarea
+          rows="1"
+          dir="auto"
+          aria-label=${I18n['com.affine.ai.chat-panel.message']()}
+          placeholder=${I18n['com.affine.ai.chat-panel.input-placeholder']()}
+          @input=${this._handleInput}
+          @keydown=${this._handleKeyDown}
+          @focus=${() => {
+            this.focused = true;
+          }}
+          @blur=${() => {
+            this.focused = false;
+          }}
+          @paste=${this._handlePaste}
+          data-testid="chat-panel-input"
+        ></textarea>
+        <div class="chat-panel-input-actions">
+          <div
+            class="chat-input-icon"
+            aria-disabled=${!this.searchMenuConfig.addContextAvailable}
+          >
+            <ai-chat-add-context
+              .docId=${this.docId}
+              .independentMode=${this.independentMode}
+              .addChip=${this.addChip}
+              .addImages=${this.addImages}
+              .docDisplayConfig=${this.docDisplayConfig}
+              .searchMenuConfig=${this.searchMenuConfig}
+              .portalContainer=${this.portalContainer}
+            ></ai-chat-add-context>
+          </div>
+          <div class="chat-input-footer-spacer"></div>
+          <chat-input-preference
+            .session=${this.session}
+            .extendedThinking=${this._isReasoningActive}
+            .onExtendedThinkingChange=${this._toggleReasoning}
+            .serverService=${this.serverService}
+            .toolsConfigService=${this.aiToolsConfigService}
+            .aiModelService=${this.aiModelService}
+            .notificationService=${this.notificationService}
+            .subscriptionService=${this.subscriptionService}
+            .onAISubscribe=${this.onAISubscribe}
+          ></chat-input-preference>
+          ${
+            status === 'transmitting' || status === 'loading'
+              ? html`<button
+                  type="button"
+                  class="chat-panel-stop"
+                  aria-label=${I18n['com.affine.ai.chat-panel.stop']()}
+                  @click=${this._handleAbort}
+                  data-testid="chat-panel-stop"
+                >
+                  ${ChatAbortIcon}
+                </button>`
+              : html`<button
+                  type="button"
+                  @click="${this._onTextareaSend}"
+                  class="chat-panel-send"
+                  aria-label=${I18n['com.affine.ai.chat-panel.send']()}
+                  aria-disabled=${this.isSendDisabled}
+                  ?disabled=${this.isSendDisabled}
+                  data-testid="chat-panel-send"
+                >
+                  ${ArrowUpBigIcon()}
+                </button>`
+          }
+        </div>
+      </div>`;
   }
 
   private get isSendDisabled() {
-    if (this.isPreparing || this.isInputEmpty) {
+    if (
+      (this.isContextCurrent && !this.isContextCurrent()) ||
+      this.isPreparing ||
+      this.isInputEmpty ||
+      this.draftActionPending ||
+      (this.aiDraftService &&
+        (!this.aiDraftService.isCurrent() ||
+          !this.aiDraftService.ready.value ||
+          this.aiDraftService.issue.value))
+    ) {
       return true;
     }
 
@@ -708,9 +963,11 @@ export class AIChatInput extends SignalWatcher(
 
   private readonly _handleInput = async () => {
     this._inputVersion++;
+    this.restoredInput = undefined;
+    this.cancelDraftAction();
     const { textarea } = this;
-    const value = textarea.value.trim();
-    this.isInputEmpty = !value;
+    const value = textarea.value;
+    this.isInputEmpty = !value.trim();
 
     textarea.style.height = 'auto';
     textarea.style.height = textarea.scrollHeight + 'px';
@@ -722,9 +979,13 @@ export class AIChatInput extends SignalWatcher(
     }
 
     if (this.aiDraftService) {
-      await this.aiDraftService.setDraft({
-        input: value,
-      });
+      await this.aiDraftService
+        .setDraft({
+          input: value,
+        })
+        .catch(() => {
+          console.warn('AI draft could not be saved.');
+        });
     }
   };
 
@@ -810,6 +1071,7 @@ export class AIChatInput extends SignalWatcher(
   };
 
   private readonly _handleAbort = () => {
+    this.cancelPreparation();
     if (this.runtime) {
       this.runtime.dispatch({ type: 'stop' }).catch(console.error);
       reportResponse('aborted:stop', this.host);
@@ -835,39 +1097,238 @@ export class AIChatInput extends SignalWatcher(
     if (value.length === 0) return;
 
     const inputVersion = this._inputVersion;
+    const draft = this.aiDraftService;
     await this.send(value, () => {
-      if (this._inputVersion !== inputVersion) return;
-      this.textarea.value = '';
-      this.isInputEmpty = true;
+      if (
+        this._inputVersion !== inputVersion ||
+        this.aiDraftService !== draft ||
+        (draft && !draft.isCurrent())
+      )
+        return;
+      this.restoreInput('');
       this.textarea.style.height = 'unset';
-      this.aiDraftService?.setDraft({ input: '' }).catch(console.error);
+      this.aiDraftService?.setDraft({ input: '' }).catch(() => {
+        console.warn('AI draft could not be saved.');
+      });
     });
+  };
+
+  private readonly handleDraftAction = async (
+    action: 'reload' | 'remove-missing' | 'export' | 'export-current' | 'import'
+  ) => {
+    const draft = this.aiDraftService;
+    if (
+      !draft?.isCurrent() ||
+      this.draftActionPending ||
+      (action === 'import' && this.isPreparing)
+    )
+      return;
+    const {
+      connectionVersion,
+      _inputVersion,
+      chatContextValue,
+      workspaceId,
+      docId,
+      host,
+      runtime,
+      serverService,
+    } = this;
+    const controller = new AbortController();
+    const inputValue = this.textarea.value;
+    const visibleDraft = {
+      input: this.exportInput,
+      quote: chatContextValue?.quote ?? '',
+      markdown: chatContextValue?.markdown ?? '',
+      images: [...(chatContextValue?.images ?? [])],
+    };
+    const lifetime = AbortSignal.any([controller.signal, draft.signal]);
+    const capturedRuntime = runtime?.captureRequest();
+    const isCurrent = () =>
+      !lifetime.aborted &&
+      this.isConnected &&
+      this.connectionVersion === connectionVersion &&
+      this.aiDraftService === draft &&
+      draft.isCurrent() &&
+      this._inputVersion === _inputVersion &&
+      this.textarea.value === inputValue &&
+      this.chatContextValue === chatContextValue &&
+      this.workspaceId === workspaceId &&
+      this.docId === docId &&
+      this.host === host &&
+      this.runtime === runtime &&
+      this.serverService === serverService &&
+      (!capturedRuntime || capturedRuntime());
+    const actionScope = { controller, isCurrent };
+    this.draftAction = actionScope;
+    this.draftActionPending = true;
+    const unwatch = runtime?.subscribe(() => {
+      if (!isCurrent()) controller.abort();
+    });
+    try {
+      if (action === 'import') {
+        const file = await pickDraftRecovery(lifetime);
+        if (!file || !isCurrent()) return;
+        const review = await draft.prepareRecovery(file, { signal: lifetime });
+        if (!isCurrent()) return;
+        const target = [
+          serverService?.server.baseUrl,
+          serverService?.server.account$.value?.email ??
+            I18n['com.affine.ai.chat-panel.draft-signed-out'](),
+          workspaceId,
+          docId ?? I18n['com.affine.ai.chat-panel.draft-workspace-chat'](),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        if (
+          !(await reviewDraftRecovery(review, target, lifetime, {
+            ...visibleDraft,
+            images: visibleDraft.images.map(file => ({
+              name: file.name,
+              type: file.type,
+              size: file.size,
+              missing: false,
+            })),
+          })) ||
+          !isCurrent()
+        )
+          return;
+        const saved = await draft.applyRecovery(review, { signal: lifetime });
+        if (!isCurrent()) return;
+        this._inputVersion++;
+        this.restoreInput(saved.input);
+        this.onDraftRestored?.(saved);
+        return;
+      }
+      const confirmed = await withDraftAbort(
+        this.notificationService.confirm({
+          title:
+            action === 'export'
+              ? I18n['com.affine.ai.chat-panel.draft-export']()
+              : action === 'export-current'
+                ? I18n['com.affine.ai.chat-panel.draft-export-current']()
+                : action === 'reload'
+                  ? I18n['com.affine.ai.chat-panel.draft-reload']()
+                  : I18n['com.affine.ai.chat-panel.draft-remove-missing'](),
+          message:
+            action === 'export'
+              ? I18n['com.affine.ai.chat-panel.draft-export-confirm']()
+              : action === 'export-current'
+                ? I18n[
+                    'com.affine.ai.chat-panel.draft-export-current-confirm'
+                  ]()
+                : action === 'reload'
+                  ? I18n['com.affine.ai.chat-panel.draft-reload-confirm']()
+                  : I18n['com.affine.ai.chat-panel.draft-remove-confirm'](),
+          confirmText: I18n['com.affine.ai.chat-panel.draft-confirm'](),
+          cancelText: I18n['com.affine.ai.chat-panel.draft-cancel'](),
+        }),
+        lifetime
+      );
+      if (!confirmed || !isCurrent()) return;
+      if (action === 'export' || action === 'export-current') {
+        const blob =
+          action === 'export'
+            ? await draft.exportLegacyDraft({ signal: lifetime })
+            : await draft.exportDraft(visibleDraft, { signal: lifetime });
+        if (isCurrent())
+          await downloadBlob(blob, 'affine-ai-draft-recovery.json');
+      } else if (action === 'reload') {
+        const saved = await withDraftAbort(draft.getDraft(), lifetime);
+        if (!isCurrent()) return;
+        this._inputVersion++;
+        this.restoreInput(saved.input);
+        this.onDraftRestored?.(saved);
+      } else {
+        await draft.setDraft(
+          { images: [...chatContextValue.images] },
+          { discardMissing: true, signal: lifetime }
+        );
+      }
+    } catch (error) {
+      if (isCurrent())
+        this.notificationService.toast(
+          error instanceof AIDraftConflictError
+            ? action === 'import'
+              ? I18n['com.affine.ai.chat-panel.draft-import-stale']()
+              : I18n['com.affine.ai.chat-panel.draft-conflict']()
+            : action === 'import' || action === 'export-current'
+              ? I18n['com.affine.ai.chat-panel.draft-recovery-failed']()
+              : I18n['com.affine.ai.chat-panel.draft-failed']()
+        );
+    } finally {
+      unwatch?.();
+      controller.abort();
+      if (this.draftAction === actionScope) {
+        this.draftAction = undefined;
+        this.draftActionPending = false;
+      }
+    }
   };
 
   send = async (text: string, onAccepted?: () => void) => {
     const runtime = this.runtime;
+    const draft = this.aiDraftService;
+    const isContextCurrent = this.isContextCurrent;
+    if (
+      (isContextCurrent && !isContextCurrent()) ||
+      this.draftActionPending ||
+      (draft && (!draft.isCurrent() || !draft.ready.value || draft.issue.value))
+    )
+      return;
     if (!runtime || this.isPreparing || !runtime.getSnapshot().uiPolicy.canSend)
       return;
 
+    const isCurrent = runtime.captureRequest();
+    const onCompleted = this.onChatSuccess;
     const { quote, markdown } = this.chatContextValue;
     const images = [...this.chatContextValue.images];
+    const preparation = {
+      controller: new AbortController(),
+      runtime,
+      host: this.host,
+      workspaceId: this.workspaceId,
+      docId: this.docId,
+      unsubscribe: () => {},
+    };
+    this.preparation = preparation;
+    preparation.unsubscribe = runtime.subscribe(() => {
+      if (this.preparation === preparation && !isCurrent())
+        this.cancelPreparation();
+    });
     this.isPreparing = true;
     let imageAttachments: string[];
     let contexts: AIChatSendOptions['contexts'];
     try {
+      contexts = this._getMatchedContexts();
+      preparation.controller.signal.throwIfAborted();
       imageAttachments = await Promise.all(
-        images.map(image => readBlobAsURL(image))
+        images.map(image => readBlobAsURL(image, preparation.controller.signal))
       );
-      contexts = await this._getMatchedContexts();
+      preparation.controller.signal.throwIfAborted();
+    } catch (error) {
+      if (preparation.controller.signal.aborted) return;
+      throw error;
     } finally {
-      this.isPreparing = false;
+      preparation.unsubscribe();
+      if (this.preparation === preparation) {
+        this.preparation = undefined;
+        this.isPreparing = false;
+      }
+      preparation.controller.abort();
     }
+    if (
+      !isCurrent() ||
+      (isContextCurrent && !isContextCurrent()) ||
+      this.runtime !== runtime ||
+      this.aiDraftService !== draft ||
+      (draft && !draft.isCurrent())
+    )
+      return;
     const userInfo = AIAppEvents.userInfo.value;
-    let accepted = false;
     await runtime.dispatch({
       type: 'send',
+      onCompleted,
       onAccepted: () => {
-        accepted = true;
         this.updateContext({
           images: this.chatContextValue.images.filter(
             image => !images.includes(image)
@@ -899,10 +1360,9 @@ export class AIChatInput extends SignalWatcher(
         avatarUrl: userInfo?.avatarUrl ?? undefined,
       },
     });
-    if (accepted) this.onChatSuccess?.();
   };
 
-  private async _getMatchedContexts() {
+  private _getMatchedContexts() {
     const docIds = new Set(
       this.chips
         .filter(isDocChip)

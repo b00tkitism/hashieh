@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ChatMessageUser } from '../../chat-panel/message/user';
 import { AIChatErrorRenderer, AIErrorWrapper } from '../../messages/error';
 import {
+  GeneralNetworkError,
   SelectedSourcesLimitExceededError,
   SelectedSourcesProcessingError,
 } from '../../provider/error';
@@ -16,6 +17,30 @@ import { ToolResultCard } from '../ai-tools/tool-result-card';
 import { AIChatMessages } from './ai-chat-messages';
 
 describe('AIChatMessages scrolling', () => {
+  test('empty failed history offers keyboard-accessible retry without provider details', async () => {
+    const dispatch = vi.fn().mockResolvedValue(undefined);
+    const target = document.createElement('div');
+    const state = {
+      chatStatus: 'error',
+      chatError: new GeneralNetworkError('private provider response'),
+      isHistoryLoading: false,
+      messages: [],
+      canScrollDown: false,
+      independentMode: true,
+      runtime: { dispatch },
+    } as unknown as AIChatMessages;
+    render(AIChatMessages.prototype['render'].call(state), target);
+    expect(target.querySelector('[role="alert"]')).not.toBeNull();
+    expect(target.textContent).not.toContain('private provider response');
+    expect(
+      target.querySelector('[data-testid="chat-panel-loading-state"]')
+    ).toBeNull();
+    const retry = target.querySelector('button');
+    expect(retry?.type).toBe('button');
+    retry?.click();
+    expect(dispatch).toHaveBeenCalledWith({ type: 'initialize' });
+  });
+
   beforeEach(() => {
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       cb(0);

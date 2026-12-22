@@ -5,7 +5,7 @@ import {
 import { describe, expect, test, vi } from 'vitest';
 
 import { effects } from '../../effects.js';
-import type { TestShapeElement } from '../test-gfx-element.js';
+import { TestShapeElement } from '../test-gfx-element.js';
 import {
   RootBlockSchemaExtension,
   type SurfaceBlockModel,
@@ -41,6 +41,57 @@ const commonSetup = () => {
 };
 
 describe('surface basic', () => {
+  test('native element data stages without middleware, live models or document writes', () => {
+    const { surfaceModel } = commonSetup();
+    const changes = vi.fn();
+    const middleware = vi.fn(() => {
+      throw new Error('Editing preferences must not run while staging');
+    });
+    surfaceModel.store.spaceDoc.on('update', changes);
+    surfaceModel.applyMiddlewares([middleware]);
+    const data = surfaceModel.createElementData(
+      { type: 'testShape', xywh: '[10,20,30,40]' },
+      'draft-shape'
+    );
+    expect(data.doc).toBeNull();
+    expect(surfaceModel.elementModels).toHaveLength(0);
+    expect(changes).not.toHaveBeenCalled();
+    expect(middleware).not.toHaveBeenCalled();
+    surfaceModel.store.spaceDoc.transact(() => {
+      surfaceModel.elements.getValue()?.set('draft-shape', data);
+    });
+    expect(changes).toHaveBeenCalledOnce();
+    expect(surfaceModel.getElementById('draft-shape')?.xywh).toBe(
+      '[10,20,30,40]'
+    );
+  });
+
+  test('failed native drafts dispose temporary models and restore constructor state', () => {
+    const { surfaceModel } = commonSetup();
+    const destroyed = vi.spyOn(TestShapeElement.prototype, 'onDestroyed');
+    expect(() =>
+      surfaceModel.createElementData({ type: 'testShape', h: 20 })
+    ).toThrow();
+    expect(destroyed).toHaveBeenCalledOnce();
+    class FailedShape extends TestShapeElement {
+      constructor(...args: ConstructorParameters<typeof TestShapeElement>) {
+        super(...args);
+        throw new Error('Invalid staged shape');
+      }
+    }
+    surfaceModel['_extendElement']({ failure: FailedShape });
+    expect(() => surfaceModel.createElementData({ type: 'failure' })).toThrow(
+      'Invalid staged shape'
+    );
+    expect(Reflect.get(FailedShape, '_decoratorState')).toBeUndefined();
+    expect(surfaceModel['_decoratorState'].creating).toBe(false);
+    expect(surfaceModel['_decoratorState'].skipField).toBe(false);
+    expect(
+      surfaceModel.createElementData({ type: 'testShape' }).doc
+    ).toBeNull();
+    expect(surfaceModel.elementModels).toHaveLength(0);
+    destroyed.mockRestore();
+  });
   test('addElement should work correctly', () => {
     const { surfaceModel: model } = commonSetup();
     const id = model.addElement({

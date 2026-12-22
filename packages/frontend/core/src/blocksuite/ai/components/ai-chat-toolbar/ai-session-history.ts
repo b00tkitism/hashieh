@@ -1,11 +1,13 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
+import { I18n } from '@affine/i18n';
 import { WithDisposable } from '@blocksuite/affine/global/lit';
 import { scrollbarStyle } from '@blocksuite/affine/shared/styles';
 import { unsafeCSSVar, unsafeCSSVarV2 } from '@blocksuite/affine/shared/theme';
 import { ShadowlessElement } from '@blocksuite/affine/std';
-import { DeleteIcon } from '@blocksuite/icons/lit';
-import { css, html, nothing, type PropertyValues } from 'lit';
-import { property, state } from 'lit/decorators.js';
+import { CloseIcon, DeleteIcon } from '@blocksuite/icons/lit';
+import { css, html, nothing } from 'lit';
+import { property } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 
 import type { DocDisplayConfig } from '../ai-chat-chips';
 
@@ -19,7 +21,6 @@ interface GroupedSessions {
 type HistorySessionWithMessages = BlockSuitePresets.AIRecentSession &
   Partial<Pick<CopilotChatHistoryFragment, 'messages'>>;
 
-const DEFAULT_SESSION_TITLE = 'New chat';
 const TITLE_MAX_LENGTH = 28;
 
 function truncateSessionTitle(text: string) {
@@ -34,7 +35,7 @@ function deriveSessionTitle(session: HistorySessionWithMessages) {
     message => message.role === 'user'
   );
   const raw = firstUserMessage?.content?.trim();
-  if (!raw) return DEFAULT_SESSION_TITLE;
+  if (!raw) return I18n['com.affine.ai.chat-panel.new-chat']();
   const newlineIdx = raw.indexOf('\n');
   return truncateSessionTitle(
     newlineIdx === -1 ? raw : raw.slice(0, newlineIdx)
@@ -44,22 +45,69 @@ function deriveSessionTitle(session: HistorySessionWithMessages) {
 export class AISessionHistory extends WithDisposable(ShadowlessElement) {
   static override styles = css`
     .ai-session-history {
-      width: 316px;
-      max-height: 344px;
+      box-sizing: border-box;
+      width: min(360px, calc(100vw - 16px));
+      max-height: min(440px, calc(100dvh - 16px));
       padding: 12px 8px;
-      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
       border: 0.5px solid ${unsafeCSSVarV2('layer/insideBorder/border')};
-      background: ${unsafeCSSVarV2('layer/background/primary')};
       border-radius: 4px;
       background: ${unsafeCSSVarV2('layer/background/overlayPanel')};
       box-shadow: ${unsafeCSSVar('overlayPanelShadow')};
 
-      .loading-container,
-      .empty-container {
+      button {
+        border: none;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        border-radius: 4px;
+        min-height: 32px;
+      }
+
+      button:hover {
+        background: ${unsafeCSSVarV2('layer/background/hoverOverlay')};
+      }
+
+      .history-header {
         display: flex;
         align-items: center;
+        justify-content: space-between;
+        flex-shrink: 0;
+        font-weight: 600;
+        padding-inline-start: 4px;
+      }
+
+      .history-close {
+        display: grid;
+        place-items: center;
+        min-width: 32px;
+      }
+
+      .history-close svg {
+        width: 16px;
+        height: 16px;
+      }
+
+      .history-body {
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
+
+      .loading-container,
+      .empty-container,
+      .error-container {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-items: center;
         justify-content: center;
-        height: 344px;
+        min-height: 160px;
+        padding: 16px;
+        text-align: center;
       }
 
       .loading-title,
@@ -84,28 +132,20 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
       }
 
       .ai-session-item {
-        position: relative;
         display: flex;
-        height: 24px;
-        justify-content: space-between;
         align-items: center;
+        gap: 4px;
         border-radius: 4px;
-        cursor: pointer;
       }
 
-      .ai-session-item:hover:not(:has(.ai-session-doc:hover)) {
-        background: ${unsafeCSSVarV2('layer/background/hoverOverlay')};
-      }
-
-      .ai-session-item[aria-selected='true'] .ai-session-title {
+      .ai-session-title[aria-current='true'] {
         color: ${unsafeCSSVarV2('text/emphasis')};
       }
 
-      .ai-session-doc:hover {
-        background: ${unsafeCSSVarV2('layer/background/hoverOverlay')};
-      }
-
       .ai-session-title {
+        flex: 1;
+        min-width: 0;
+        text-align: start;
         font-size: 12px;
         font-weight: 400;
         line-height: 20px;
@@ -118,11 +158,10 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
 
       .ai-session-doc {
         display: flex;
-        width: 120px;
+        max-width: 100px;
         padding: 2px;
         align-items: center;
         gap: 4px;
-        flex-shrink: 0;
         border-radius: 2px;
         cursor: pointer;
 
@@ -144,22 +183,13 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
       }
 
       .ai-session-item-delete {
-        position: absolute;
-        right: 2px;
-        top: 50%;
-        transform: translateY(-50%);
         display: flex;
         align-items: center;
         justify-content: center;
-        background: ${unsafeCSSVarV2('layer/background/primary')};
+        min-width: 32px;
+        flex-shrink: 0;
         border-radius: 2px;
         padding: 2px;
-        cursor: pointer;
-        opacity: 0;
-        visibility: hidden;
-        transition:
-          opacity 0.2s ease,
-          visibility 0.2s ease;
 
         svg {
           width: 16px;
@@ -168,13 +198,17 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
         }
       }
 
-      .ai-session-item:hover .ai-session-item-delete {
-        opacity: 1;
-        visibility: visible;
+      @media (pointer: coarse), (max-width: 720px) {
+        button,
+        .history-close,
+        .ai-session-item-delete {
+          min-width: 44px;
+          min-height: 44px;
+        }
       }
     }
 
-    ${scrollbarStyle('.ai-session-history')}
+    ${scrollbarStyle('.history-body')}
   `;
 
   @property({ attribute: false })
@@ -193,6 +227,15 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
   accessor loading = false;
 
   @property({ attribute: false })
+  accessor error = false;
+
+  @property({ attribute: false })
+  accessor onRetry: (() => void) | undefined;
+
+  @property({ attribute: false })
+  accessor onClose: (() => void) | undefined;
+
+  @property({ attribute: false })
   accessor docDisplayConfig!: DocDisplayConfig;
 
   @property({ attribute: false })
@@ -206,8 +249,31 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
   @property({ attribute: false })
   accessor onDocClick!: (docId: string, sessionId: string) => void;
 
-  @state()
-  private accessor selectedSessionId: string | undefined;
+  private previousFocus: Element | null = null;
+
+  protected override willUpdate() {
+    const root = this.getRootNode();
+    const focused =
+      root instanceof ShadowRoot ? root.activeElement : document.activeElement;
+    this.previousFocus = focused && this.contains(focused) ? focused : null;
+  }
+
+  protected override updated() {
+    const previous = this.previousFocus;
+    this.previousFocus = null;
+    if (!previous || previous.isConnected) return;
+    const root = this.getRootNode();
+    if (
+      document.activeElement === document.body ||
+      (root instanceof ShadowRoot &&
+        document.activeElement === root.host &&
+        !root.activeElement)
+    ) {
+      this.querySelector<HTMLElement>('[role="dialog"]')?.focus({
+        preventScroll: true,
+      });
+    }
+  }
 
   private groupSessionsByTime(
     sessions: BlockSuitePresets.AIRecentSession[]
@@ -257,17 +323,6 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
     return grouped;
   }
 
-  override connectedCallback() {
-    super.connectedCallback();
-    this.selectedSessionId = this.session?.sessionId ?? undefined;
-  }
-
-  protected override willUpdate(changedProperties: PropertyValues) {
-    if (changedProperties.has('session')) {
-      this.selectedSessionId = this.session?.sessionId ?? undefined;
-    }
-  }
-
   private renderSessionGroup(
     title: string,
     sessions: BlockSuitePresets.AIRecentSession[]
@@ -278,47 +333,51 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
     return html`
       <div class="ai-session-group">
         <div class="ai-session-group-title">${title}</div>
-        ${sessions.map(session => {
-          const sessionTitle = deriveSessionTitle(session);
-          return html`
-            <div
-              class="ai-session-item"
-              @click=${(e: MouseEvent) => {
-                e.stopPropagation();
-                this.selectedSessionId = session.sessionId;
-                if (session.docId) {
-                  this.onDocClick(session.docId, session.sessionId);
-                } else {
-                  this.onSessionClick(session.sessionId);
+        ${repeat(
+          sessions,
+          session => session.sessionId,
+          session => {
+            const sessionTitle = deriveSessionTitle(session);
+            return html`
+              <div class="ai-session-item" data-session-id=${session.sessionId}>
+                <button
+                  type="button"
+                  class="ai-session-title"
+                  dir="auto"
+                  aria-current=${
+                    this.session?.sessionId === session.sessionId
+                      ? 'true'
+                      : nothing
+                  }
+                  @click=${() => {
+                    if (session.docId)
+                      this.onDocClick(session.docId, session.sessionId);
+                    else this.onSessionClick(session.sessionId);
+                  }}
+                >
+                  ${sessionTitle}
+                </button>
+                ${
+                  session.docId
+                    ? this.renderSessionDoc(session.docId, session.sessionId)
+                    : nothing
                 }
-              }}
-              aria-selected=${this.selectedSessionId === session.sessionId}
-              data-session-id=${session.sessionId}
-            >
-              <div class="ai-session-title">
-                ${sessionTitle}
-                <affine-tooltip .offsetX=${60}>
-                  Click to open this chat
-                </affine-tooltip>
+                <button
+                  type="button"
+                  class="ai-session-item-delete"
+                  aria-label=${I18n['com.affine.ai.chat-panel.delete-chat']({
+                    title: sessionTitle,
+                  })}
+                  @click=${() => {
+                    this.onSessionDelete(session);
+                  }}
+                >
+                  ${DeleteIcon()}
+                </button>
               </div>
-              ${
-                session.docId
-                  ? this.renderSessionDoc(session.docId, session.sessionId)
-                  : nothing
-              }
-              <div
-                class="ai-session-item-delete"
-                @click=${(e: MouseEvent) => {
-                  e.stopPropagation();
-                  this.onSessionDelete(session);
-                }}
-              >
-                ${DeleteIcon()}
-                <affine-tooltip>Delete</affine-tooltip>
-              </div>
-            </div>
-          `;
-        })}
+            `;
+          }
+        )}
       </div>
     `;
   }
@@ -326,32 +385,36 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
   private renderSessionDoc(docId: string, sessionId: string) {
     const getIcon = this.docDisplayConfig.getIcon(docId);
     const docIcon = typeof getIcon === 'function' ? getIcon() : getIcon;
-    return html`<div
+    const title = this.docDisplayConfig.getTitle(docId);
+    return html`<button
+      type="button"
       class="ai-session-doc"
-      @click=${(e: MouseEvent) => {
-        e.stopPropagation();
-        this.selectedSessionId = sessionId;
+      aria-label=${I18n['com.affine.ai.chat-panel.open-doc']({ title })}
+      @click=${() => {
         this.onDocClick(docId, sessionId);
       }}
     >
       ${docIcon}
-      <span class="doc-title"> ${this.docDisplayConfig.getTitle(docId)} </span>
-      <affine-tooltip>Open this doc</affine-tooltip>
-    </div>`;
+      <span class="doc-title" dir="auto">${title}</span>
+    </button>`;
   }
 
   private renderLoading() {
     return html`
-      <div class="loading-container">
-        <div class="loading-title">Loading history...</div>
+      <div class="loading-container" role="status">
+        <div class="loading-title">
+          ${I18n['com.affine.ai.chat-panel.loading-history']()}
+        </div>
       </div>
     `;
   }
 
   private renderEmpty() {
     return html`
-      <div class="empty-container">
-        <div class="empty-title">Empty history</div>
+      <div class="empty-container" role="status">
+        <div class="empty-title">
+          ${I18n['com.affine.ai.chat-panel.empty-history']()}
+        </div>
       </div>
     `;
   }
@@ -359,6 +422,16 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
   private renderHistory() {
     if (this.loading) {
       return this.renderLoading();
+    }
+    if (this.error) {
+      return html`<div class="error-container">
+        <p role="alert" dir="auto">
+          ${I18n['com.affine.ai.chat-panel.history-unavailable']()}
+        </p>
+        <button type="button" @click=${() => this.onRetry?.()}>
+          ${I18n['com.affine.ai.error.retry']()}
+        </button>
+      </div>`;
     }
 
     const currentDocSessions = this.currentDocSessions;
@@ -377,17 +450,56 @@ export class AISessionHistory extends WithDisposable(ShadowlessElement) {
 
     const groupedSessions = this.groupSessionsByTime(otherSessions);
     return html`
-      ${this.renderSessionGroup('Current document', currentDocSessions)}
-      ${this.renderSessionGroup('Today', groupedSessions.today)}
-      ${this.renderSessionGroup('Last 7 days', groupedSessions.last7Days)}
-      ${this.renderSessionGroup('Last 30 days', groupedSessions.last30Days)}
-      ${this.renderSessionGroup('Older', groupedSessions.older)}
+      ${this.renderSessionGroup(
+        I18n['com.affine.ai.chat-panel.current-document'](),
+        currentDocSessions
+      )}
+      ${this.renderSessionGroup(
+        I18n['com.affine.today'](),
+        groupedSessions.today
+      )}
+      ${this.renderSessionGroup(
+        I18n['com.affine.ai.chat-panel.last-7-days'](),
+        groupedSessions.last7Days
+      )}
+      ${this.renderSessionGroup(
+        I18n['com.affine.ai.chat-panel.last-30-days'](),
+        groupedSessions.last30Days
+      )}
+      ${this.renderSessionGroup(
+        I18n['com.affine.ai.chat-panel.older'](),
+        groupedSessions.older
+      )}
     `;
   }
 
   override render() {
     return html`
-      <div class="ai-session-history">${this.renderHistory()}</div>
+      <div
+        class="ai-session-history"
+        role="dialog"
+        aria-label=${I18n['com.affine.ai.chat-panel.history']()}
+        tabindex="-1"
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.isComposing && !event.repeat) this.onClose?.();
+        }}
+      >
+        <div class="history-header">
+          <span>${I18n['com.affine.ai.chat-panel.history']()}</span>
+          <button
+            type="button"
+            class="history-close"
+            aria-label=${I18n['com.affine.ai.chat-panel.close-history']()}
+            @click=${() => this.onClose?.()}
+          >
+            ${CloseIcon()}
+          </button>
+        </div>
+        <div class="history-body">${this.renderHistory()}</div>
+      </div>
     `;
   }
 }

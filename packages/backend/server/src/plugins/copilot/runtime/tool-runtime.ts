@@ -36,6 +36,8 @@ import {
   createExaSearchTool,
   createFrontendEditorStateTool,
   createFrontendNodesTool,
+  createFrontendPluginInvocation,
+  createFrontendPluginTools,
   createFrontendSelectionTool,
   createFrontendSnapshotTool,
   createSectionEditTool,
@@ -168,6 +170,24 @@ export class ToolRuntime {
         case 'frontendGetEditorState': {
           if (this.delegated.getLease(options, 'frontend_get_editor_state')) {
             tools.frontend_get_editor_state = createFrontendEditorStateTool(
+              this.delegated,
+              options
+            );
+          }
+          break;
+        }
+        case 'frontendListPluginTools': {
+          if (this.delegated.getLease(options, 'frontend_list_plugin_tools')) {
+            tools.frontend_list_plugin_tools = createFrontendPluginTools(
+              this.delegated,
+              options
+            );
+          }
+          break;
+        }
+        case 'frontendInvokePluginTool': {
+          if (this.delegated.getLease(options, 'frontend_invoke_plugin_tool')) {
+            tools.frontend_invoke_plugin_tool = createFrontendPluginInvocation(
               this.delegated,
               options
             );

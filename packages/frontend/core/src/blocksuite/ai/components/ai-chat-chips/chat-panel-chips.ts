@@ -232,6 +232,7 @@ export class ChatPanelChips extends SignalWatcher(
   }
 
   override disconnectedCallback(): void {
+    this._abortController?.abort();
     super.disconnectedCallback();
     this._cleanup?.();
   }

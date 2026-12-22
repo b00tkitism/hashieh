@@ -76,20 +76,21 @@ export function isAttachmentChip(chip: ChatChip): chip is AttachmentChip {
 
 export function getChipKey(chip: ChatChip) {
   if (isDocChip(chip)) {
-    return chip.docId;
+    return `doc:${chip.docId}`;
   }
   if (isFileChip(chip)) {
-    return chip.file.name;
+    return chip.file;
   }
   if (isTagChip(chip)) {
-    return chip.tagId;
+    return `tag:${chip.tagId}`;
   }
   if (isCollectionChip(chip)) {
-    return chip.collectionId;
+    return `collection:${chip.collectionId}`;
   }
   if (isSelectedContextChip(chip)) {
-    return chip.uuid;
+    return `selection:${chip.uuid}`;
   }
+  if (isAttachmentChip(chip)) return `attachment:${chip.sourceId}`;
   return null;
 }
 

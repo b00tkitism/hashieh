@@ -89,16 +89,10 @@ class MainActivity : BridgeActivity(), AIButtonPlugin.Callback, AFFiNEThemePlugi
         }
     }
 
-    private var navHeight = 0
-
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
-            navHeight = px2dp(insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
-            ViewCompat.onApplyWindowInsets(v, insets)
-        }
     }
 
     override fun load() {
@@ -178,7 +172,8 @@ class MainActivity : BridgeActivity(), AIButtonPlugin.Callback, AFFiNEThemePlugi
     }
 
     override fun getSystemNavBarHeight(): Int {
-        return navHeight
+        val insets = ViewCompat.getRootWindowInsets(window.decorView)
+        return px2dp(insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0)
     }
 
     override fun onClick(v: View) {
