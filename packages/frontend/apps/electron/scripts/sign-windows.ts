@@ -1,84 +1,54 @@
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { readdir, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import { buildType, ROOT } from './make-env.js';
 
-const {
-  AFFINE_SIGNER_ADDR: address,
-  AFFINE_SIGNER_TOKEN: token,
-  AFFINE_SIGN_CLIENT_HASH: clientHash,
-  WINDOWS_SIGNER_PUBLIC_CERT_BASE64: certificate,
-} = process.env;
-if (!address || !token || !clientHash || !certificate) {
+// Use a certificate in the current user's Windows certificate store. Private
+// key material and certificate passwords never need to enter the build tree.
+const thumbprint = process.env.BETTERAFFINE_CERT_THUMBPRINT;
+if (!thumbprint || !/^[0-9a-f]{40}$/i.test(thumbprint)) {
   throw new Error(
-    'Windows signer address, token, client hash and certificate are required'
+    'Set BETTERAFFINE_CERT_THUMBPRINT to a Windows signing certificate'
   );
 }
-
-const client = path.join(ROOT, 'affine-sign-client.exe');
-const cert = path.join(ROOT, 'windows-signer-public.cer');
-if (!existsSync(client)) {
-  const response = await fetch(
-    `https://cdn.affine.pro/sign-client/${clientHash}`
+const tool = process.env.SIGNTOOL || 'signtool.exe';
+const timestamp = process.env.BETTERAFFINE_TIMESTAMP_URL;
+if (!timestamp || new URL(timestamp).protocol !== 'https:') {
+  throw new Error(
+    'Set BETTERAFFINE_TIMESTAMP_URL to an HTTPS timestamp service'
   );
-  if (!response.ok)
-    throw new Error(`Signer download failed: ${response.status}`);
-  await writeFile(client, Buffer.from(await response.arrayBuffer()));
 }
-await writeFile(cert, Buffer.from(certificate, 'base64'));
-
-if (!process.env.SIGNTOOL) {
-  const kits = path.join(
-    process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)',
-    'Windows Kits',
-    '10',
-    'bin'
-  );
-  const versions = (await readdir(kits)).sort().reverse();
-  const signtool = versions
-    .map(version => path.join(kits, version, 'x64', 'signtool.exe'))
-    .find(file => existsSync(file));
-  if (!signtool) throw new Error(`signtool.exe was not found in ${kits}`);
-  process.env.SIGNTOOL = signtool;
-}
-
+const run = promisify(execFile);
+const installers = process.argv.includes('--installers');
 const workdir = path.join(
   ROOT,
   'out',
-  ...(process.argv.includes('--installers') ? [buildType, 'make'] : [])
+  buildType,
+  ...(installers ? ['make'] : [])
 );
-const files = (await readdir(workdir, { recursive: true }))
-  .filter(file =>
-    ['.exe', '.node', '.dll', '.msi'].includes(path.extname(file))
-  )
-  .map(file => `"${file}"`)
-  .join(' ');
-if (!files) throw new Error(`No Windows binaries found in ${workdir}`);
-await new Promise<void>((resolve, reject) => {
-  const signer = spawn(
-    client,
-    [
-      '--server',
-      address,
-      '--token',
-      token,
-      '--workdir',
-      workdir,
-      '--files',
-      files,
-      '--cert',
-      cert,
-      '--plain-tcp',
-    ],
-    { stdio: 'inherit' }
-  );
-  signer.once('error', () =>
-    reject(new Error('Could not start Windows signer'))
-  );
-  signer.once('exit', code => {
-    if (code === 0) resolve();
-    else reject(new Error(`Windows signing failed with exit code ${code}`));
-  });
-});
+const files = (await readdir(workdir, { recursive: true })).filter(
+  file =>
+    (installers || !file.startsWith('make' + path.sep)) &&
+    /\.(?:exe|node|dll|msi)$/i.test(file)
+);
+if (!files.length) {
+  throw new Error(`No Windows binaries in ${workdir}`);
+}
+for (const file of files) {
+  const target = path.join(workdir, file);
+  await run(tool, [
+    'sign',
+    '/sha1',
+    thumbprint,
+    '/fd',
+    'SHA256',
+    '/tr',
+    timestamp,
+    '/td',
+    'SHA256',
+    target,
+  ]);
+  await run(tool, ['verify', '/pa', target]);
+}

@@ -1,10 +1,11 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import * as esbuild from 'esbuild';
 
 import { config, electronDir, mode, rootDir } from './common';
+import { buildPluginShiftHelper } from './plugin-shift.ts';
+import { buildType } from './release-type.ts';
 
 async function assertNoRuntimeWorkspaceDependencies() {
   const packageJson = JSON.parse(
@@ -30,7 +31,7 @@ async function buildLayers() {
   const define: Record<string, string> = {
     ...common.define,
     'process.env.NODE_ENV': `"${mode}"`,
-    'process.env.BUILD_TYPE': `"${process.env.BUILD_TYPE || 'stable'}"`,
+    'process.env.BUILD_TYPE': JSON.stringify(buildType),
   };
 
   if (process.env.BUILD_TYPE_OVERRIDE) {
@@ -45,28 +46,13 @@ async function buildLayers() {
     define: define,
     metafile: !!metafile,
   });
-  const target = process.env.TARGET;
-  const windows = target
-    ? target.includes('windows')
-    : process.platform === 'win32';
-  execFileSync(
-    'rustc',
-    [
-      '--edition=2024',
-      '-O',
-      '-C',
-      'strip=symbols',
-      ...(target ? ['--target', target] : []),
-      path.join(rootDir, 'packages/frontend/plugin-host/native/shift.rs'),
-      '-o',
-      path.join(
-        electronDir,
-        'dist',
-        windows ? 'plugin-shift.exe' : 'plugin-shift'
-      ),
-    ],
-    { stdio: 'inherit' }
-  );
+  // esbuild leaves previous entry points on disk when build settings change.
+  for (const file of ['plugin-runner.js', 'plugin-runner.js.map']) {
+    await fs.rm(path.join(electronDir, 'dist', file), { force: true });
+  }
+  if (define['BUILD_CONFIG.enablePlugins'] === 'true') {
+    buildPluginShiftHelper(rootDir, electronDir, process.env.TARGET);
+  }
 
   if (metafile) {
     await fs.writeFile(

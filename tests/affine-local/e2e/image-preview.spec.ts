@@ -14,7 +14,22 @@ import { expect } from '@playwright/test';
 
 async function closeImagePreviewModal(page: Page) {
   await page.getByTestId('image-preview-close-button').first().click();
-  await page.waitForTimeout(500);
+  await expect(page.getByTestId('image-preview-modal')).toBeHidden();
+}
+
+async function prependPreviewImage(page: Page) {
+  // The preview restores the selected image on close. Move the caret back
+  // into the title before Enter so the new paragraph precedes that image.
+  await page.keyboard.press('Escape');
+  const title = getBlockSuiteEditorTitle(page);
+  await title.click();
+  await title.press('End');
+  await page.waitForFunction(
+    () => !!getSelection()?.focusNode?.parentElement?.closest('doc-title')
+  );
+  await title.press('Enter');
+  await page.locator('affine-paragraph v-line').first().click();
+  await importImage(page, 'affine-preview.png');
 }
 
 test('image preview should be shown', async ({ page }) => {
@@ -53,10 +68,7 @@ test('image go left and right', async ({ page }) => {
     await closeImagePreviewModal(page);
   }
   {
-    const title = getBlockSuiteEditorTitle(page);
-    await title.click();
-    await page.keyboard.press('Enter');
-    await importImage(page, 'affine-preview.png');
+    await prependPreviewImage(page);
   }
   const locator = page.getByTestId('image-preview-modal');
   await expect(locator).toBeHidden();
@@ -204,10 +216,7 @@ test('image should able to go left and right by buttons', async ({ page }) => {
     await closeImagePreviewModal(page);
   }
   {
-    const title = getBlockSuiteEditorTitle(page);
-    await title.click();
-    await page.keyboard.press('Enter');
-    await importImage(page, 'affine-preview.png');
+    await prependPreviewImage(page);
   }
   const locator = page.getByTestId('image-preview-modal');
   await page.locator('affine-page-image').first().dblclick();
@@ -514,10 +523,7 @@ test('image should able to delete and when delete, it will move to previous/next
     await closeImagePreviewModal(page);
   }
   {
-    const title = getBlockSuiteEditorTitle(page);
-    await title.click();
-    await page.keyboard.press('Enter');
-    await importImage(page, 'affine-preview.png');
+    await prependPreviewImage(page);
   }
   const locator = page.getByTestId('image-preview-modal');
   await page.locator('affine-page-image').first().dblclick();
@@ -538,10 +544,7 @@ test('image should able to delete and when delete, it will move to previous/next
       .getAttribute('data-blob-id')) as string;
     expect(newBlobId).toBe(blobId);
     await closeImagePreviewModal(page);
-    const title = getBlockSuiteEditorTitle(page);
-    await title.click();
-    await page.keyboard.press('Enter');
-    await importImage(page, 'affine-preview.png');
+    await prependPreviewImage(page);
   }
   await page.locator('affine-page-image').first().dblclick();
   await locator.getByTestId('next-image-button').click();
