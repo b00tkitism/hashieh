@@ -861,6 +861,16 @@ export class CopilotSessionModel extends BaseModel {
     return message ? this.toPublicMessage(message) : null;
   }
 
+  /**
+   * Orders accepting and withdrawing one submission. The lock lasts until the
+   * surrounding transaction ends, so callers need to be `@Transactional()`.
+   */
+  @Transactional()
+  async lockSubmission(compatSubmissionId: string) {
+    await this.db
+      .$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`copilot-submission:${compatSubmissionId}`}, 0))`;
+  }
+
   @Transactional()
   async findMessageByCompatSubmissionId(
     sessionId: string,

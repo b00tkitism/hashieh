@@ -435,26 +435,29 @@ export class ConversationHost {
     );
 
     await this.assertSessionAccess(userId, sessionId, session);
-    const turn = await this.sessions.appendTurn({
-      sessionId,
-      userId: session.config.userId,
-      workspaceId: session.config.workspaceId,
-      personal: mode === 'personal',
-      compatSubmissionId: messageId,
-      focus: prepared.focus,
-      artifacts: prepared.artifacts,
-      turn: {
-        conversationId: sessionId,
-        role: 'user',
-        content: submission.content ?? '',
-        attachments: submission.attachments ?? [],
-        metadata: prepared.metadata,
-        scopeSnapshot: prepared.scopeSnapshot,
-        renderTrace: [],
-        toolEvents: [],
-        createdAt: submission.createdAt,
+    const turn = await this.sessions.acceptSubmission(
+      {
+        sessionId,
+        userId: session.config.userId,
+        workspaceId: session.config.workspaceId,
+        personal: mode === 'personal',
+        compatSubmissionId: messageId,
+        focus: prepared.focus,
+        artifacts: prepared.artifacts,
+        turn: {
+          conversationId: sessionId,
+          role: 'user',
+          content: submission.content ?? '',
+          attachments: submission.attachments ?? [],
+          metadata: prepared.metadata,
+          scopeSnapshot: prepared.scopeSnapshot,
+          renderTrace: [],
+          toolEvents: [],
+          createdAt: submission.createdAt,
+        },
       },
-    });
+      async () => !!(await this.submissions.get(messageId, userId))
+    );
 
     await this.submissions.markAccepted(messageId, userId, {
       sessionId,

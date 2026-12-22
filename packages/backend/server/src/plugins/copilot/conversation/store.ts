@@ -251,6 +251,10 @@ export class ConversationStore {
     return turnFromChatMessage(message, input.sessionId);
   }
 
+  async lockSubmission(compatSubmissionId: string) {
+    await this.models.copilotSession.lockSubmission(compatSubmissionId);
+  }
+
   async findTurnByCompatSubmissionId(
     sessionId: string,
     userId: string,

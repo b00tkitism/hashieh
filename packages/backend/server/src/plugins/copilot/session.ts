@@ -32,6 +32,22 @@ import {
   type ChatSessionState,
 } from './types';
 
+type AppendTurnInput = {
+  sessionId: string;
+  userId: string;
+  workspaceId: string;
+  personal?: boolean;
+  turn: Turn;
+  compatSubmissionId?: string;
+  focus?: ChatSessionState['focus'];
+  artifacts?: Array<{
+    artifactId: string;
+    role: string;
+    displayName?: string;
+    metadata?: Record<string, unknown>;
+  }>;
+};
+
 export class ChatSession {
   private readonly renderPromptSession: (
     prompt: ResolvedPrompt,
@@ -423,22 +439,57 @@ export class ChatSessionService {
     return message;
   }
 
-  async appendTurn(input: {
-    sessionId: string;
-    userId: string;
-    workspaceId: string;
-    personal?: boolean;
-    turn: Turn;
-    compatSubmissionId?: string;
-    focus?: ChatSessionState['focus'];
-    artifacts?: Array<{
-      artifactId: string;
-      role: string;
-      displayName?: string;
-      metadata?: Record<string, unknown>;
-    }>;
-  }) {
+  async appendTurn(input: AppendTurnInput) {
     return await this.store.appendTurn(input);
+  }
+
+  /**
+   * Turns a submission into a user turn at most once, and never after it was
+   * withdrawn. Preparing a turn can outlast the submission mutex, so both are
+   * decided under a database lock that ends with the transaction.
+   */
+  @Transactional()
+  async acceptSubmission(
+    input: AppendTurnInput & { compatSubmissionId: string },
+    isSubmitted: () => Promise<boolean>
+  ) {
+    const { compatSubmissionId, sessionId, userId, workspaceId } = input;
+    await this.store.lockSubmission(compatSubmissionId);
+    const existing = await this.store.findTurnByCompatSubmissionId(
+      sessionId,
+      userId,
+      workspaceId,
+      compatSubmissionId
+    );
+    if (existing) return existing;
+    if (!(await isSubmitted())) {
+      throw new CopilotMessageNotFound({ messageId: compatSubmissionId });
+    }
+    return await this.store.appendTurn(input);
+  }
+
+  /** Returns false when the submission is already part of the chat. */
+  @Transactional()
+  async withdrawSubmission(
+    input: {
+      sessionId: string;
+      userId: string;
+      workspaceId: string;
+      compatSubmissionId: string;
+    },
+    withdraw: () => Promise<void>
+  ) {
+    const { compatSubmissionId, sessionId, userId, workspaceId } = input;
+    await this.store.lockSubmission(compatSubmissionId);
+    const existing = await this.store.findTurnByCompatSubmissionId(
+      sessionId,
+      userId,
+      workspaceId,
+      compatSubmissionId
+    );
+    if (existing) return false;
+    await withdraw();
+    return true;
   }
 
   async findTurnByCompatSubmissionId(

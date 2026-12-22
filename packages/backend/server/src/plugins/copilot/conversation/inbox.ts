@@ -2,12 +2,17 @@ import { createHash } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 
-import { BadRequest, type FileUpload, sniffMime } from '../../../base';
+import {
+  BadRequest,
+  CopilotMessageNotFound,
+  type FileUpload,
+  sniffMime,
+} from '../../../base';
 import { processImage } from '../../../native';
 import { CopilotAccessService, type CopilotScopeMode } from '../access';
 import { CompatSubmissionStore } from '../compat/submission-store';
 import type { PromptMessage } from '../providers/types';
-import type { ChatSessionService } from '../session';
+import { ChatSessionService } from '../session';
 import { CopilotStorage } from '../storage';
 
 const COPILOT_IMAGE_MAX_EDGE = 1536;
@@ -26,8 +31,35 @@ export class ConversationInboxService {
   constructor(
     private readonly access: CopilotAccessService,
     private readonly storage: CopilotStorage,
-    private readonly submissions: CompatSubmissionStore
+    private readonly submissions: CompatSubmissionStore,
+    private readonly sessions: ChatSessionService
   ) {}
+
+  /**
+   * Makes sure a created message can no longer reach the chat, so that the
+   * client can send it again. Returns false when it is already in the chat.
+   */
+  async withdrawMessage(
+    userId: string,
+    messageId: string,
+    session: { sessionId: string; workspaceId: string }
+  ): Promise<boolean> {
+    const accepted = await this.submissions.getAccepted(messageId, userId);
+    const known = accepted ?? (await this.submissions.get(messageId, userId));
+    if (known && known.sessionId !== session.sessionId) {
+      throw new CopilotMessageNotFound({ messageId });
+    }
+    if (accepted) return false;
+    return await this.sessions.withdrawSubmission(
+      {
+        sessionId: session.sessionId,
+        userId,
+        workspaceId: session.workspaceId,
+        compatSubmissionId: messageId,
+      },
+      () => this.submissions.withdraw(messageId, userId)
+    );
+  }
 
   async createMessage(
     userId: string,

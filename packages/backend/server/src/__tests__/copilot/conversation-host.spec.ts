@@ -27,6 +27,7 @@ function fixture(
     admittedAttachments?: AdmittedAttachmentSource[];
     revokeDuringAdmission?: boolean;
     promptAction?: string;
+    beforeAccept?: (submissions: Map<string, unknown>) => void;
   } = {}
 ) {
   const sessionId = 'session-1';
@@ -80,6 +81,18 @@ function fixture(
     },
     () => []
   );
+  const appendTurn = async (input: {
+    compatSubmissionId: string;
+    turn: Turn;
+  }) => {
+    appendCount += 1;
+    if (options.failFirstAppend && appendCount === 1) {
+      throw new Error('durable append failed');
+    }
+    const stored = { ...input.turn, id: `turn-${appendCount}` };
+    durable.set(input.compatSubmissionId, stored);
+    return stored;
+  };
   const sessions = {
     getOwnedScope: async (id: string, userId: string) =>
       id === sessionId && userId === 'user-1'
@@ -95,15 +108,18 @@ function fixture(
       _workspaceId: string,
       id: string
     ) => durable.get(id),
-    appendTurn: async (input: { compatSubmissionId: string; turn: Turn }) => {
-      appendCount += 1;
-      if (options.failFirstAppend && appendCount === 1) {
-        throw new Error('durable append failed');
-      }
-      const stored = { ...input.turn, id: `turn-${appendCount}` };
-      durable.set(input.compatSubmissionId, stored);
-      return stored;
+    acceptSubmission: async (
+      input: { compatSubmissionId: string; turn: Turn },
+      isSubmitted: () => Promise<boolean>
+    ) => {
+      options.beforeAccept?.(submissions);
+      if (!(await isSubmitted()))
+        throw new CopilotMessageNotFound({
+          messageId: input.compatSubmissionId,
+        });
+      return await appendTurn(input);
     },
+    appendTurn,
     getMessage: async (
       _sessionId: string,
       _userId: string,
@@ -254,6 +270,20 @@ test('durable compat turn recovers after accepted-cache write failure', async t 
   t.is(recovered.latestTurn?.id, state.durable.get(state.token)?.id);
   t.is(state.appendCount(), 1);
   t.truthy(state.accepted.get(state.token));
+});
+
+test('a submission withdrawn while its turn is prepared never reaches the chat', async t => {
+  const state = fixture({
+    beforeAccept: submissions => submissions.delete('submission-1'),
+  });
+  await t.throwsAsync(
+    state.host.prepareTurn('user-1', state.sessionId, {
+      messageId: state.token,
+    }),
+    { instanceOf: CopilotMessageNotFound }
+  );
+  t.is(state.appendCount(), 0);
+  t.false(state.accepted.has(state.token));
 });
 
 test('compat submission remains retryable when durable append fails', async t => {

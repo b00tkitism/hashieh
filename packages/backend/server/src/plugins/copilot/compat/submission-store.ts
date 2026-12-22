@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 
-import { Cache } from '../../../base';
+import { Cache, InternalServerError } from '../../../base';
 import type { PromptMessage } from '../providers/types';
 
 const SUBMISSION_TTL = 24 * 60 * 60 * 1000;
@@ -17,6 +17,9 @@ type StoredCompatSubmission = {
   params?: Record<string, any>;
   createdAt: string;
 };
+
+/** Replaces a submission that must never become part of a chat. */
+type StoredWithdrawal = { withdrawn: true };
 
 type StoredAcceptedSubmission = {
   userId: string;
@@ -49,9 +52,9 @@ export class CompatSubmissionStore {
   }
 
   private fromStoredSubmission(
-    submission?: StoredCompatSubmission
+    submission?: StoredCompatSubmission | StoredWithdrawal
   ): CompatSubmission | undefined {
-    if (!submission) {
+    if (!submission || 'withdrawn' in submission) {
       return;
     }
 
@@ -95,10 +98,23 @@ export class CompatSubmissionStore {
     userId: string
   ): Promise<CompatSubmission | undefined> {
     return this.fromStoredSubmission(
-      await this.cache.get<StoredCompatSubmission>(
+      await this.cache.get<StoredCompatSubmission | StoredWithdrawal>(
         this.submissionKey(userId, token)
       )
     );
+  }
+
+  /**
+   * Call this while holding the submission's database lock. Deleting the key
+   * would not tell a missing key from a failed command, so it is overwritten.
+   */
+  async withdraw(token: string, userId: string) {
+    const stored = await this.cache.set<StoredWithdrawal>(
+      this.submissionKey(userId, token),
+      { withdrawn: true },
+      { ttl: SUBMISSION_TTL }
+    );
+    if (!stored) throw new InternalServerError();
   }
 
   async markAccepted(

@@ -1817,6 +1817,11 @@ type Mutation {
   """Upload a comment attachment and return the access url"""
   uploadCommentAttachment(attachment: Upload!, docId: String!, workspaceId: String!): String!
   verifyEmail(token: String!): Boolean!
+
+  """
+  Withdraw a created chat message so that it can be sent again. Returns false when it is already part of the chat
+  """
+  withdrawCopilotMessage(messageId: String!, sessionId: String!): Boolean!
 }
 
 type NoCopilotProviderAvailableDataType {
