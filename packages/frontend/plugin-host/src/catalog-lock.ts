@@ -1,7 +1,29 @@
 // A plugin toggle can also change the state of its dependents. Share one lock
 // across settings windows and server selection. Older webviews still perform
 // the saved-approval checks before each change.
+// Downloads can take minutes, so finish them before taking this lock.
 export function catalogTransition(run: () => Promise<void>): Promise<void> {
   const locks = globalThis.navigator?.locks;
   return locks ? locks.request('affine:plugin-catalog', run) : run();
+}
+
+const files = 'affine:plugin-files';
+
+// Hold this from the first download until the approval is saved. Until then
+// nothing else shows that the files are in use.
+export function whileUsingFiles(run: () => Promise<void>): Promise<void> {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(files, { mode: 'shared' }, run) : run();
+}
+
+// Cleanup never waits for a download. The next start tries again.
+export function whenFilesUnused(run: () => Promise<void>): Promise<void> {
+  const locks = globalThis.navigator?.locks;
+  return locks
+    ? locks.request(files, { ifAvailable: true }, async lock => {
+        if (lock) {
+          await run();
+        }
+      })
+    : run();
 }

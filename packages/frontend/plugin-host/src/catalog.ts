@@ -1,7 +1,16 @@
 import { fileLimit, limits } from './limits';
 import { identifier, manifest, path } from './manifest';
-import type { Source } from './plugin';
-import { digest, offline, resource, saveBlob } from './resource';
+import type { DownloadOptions, Source } from './plugin';
+import {
+  digest,
+  DownloadFailed,
+  fileKey,
+  offline,
+  prune,
+  resource,
+  savedKeys,
+  store,
+} from './resource';
 
 type CatalogEntry = {
   id: string;
@@ -20,29 +29,65 @@ function isHTML(blob: Blob) {
   return blob.type.includes('text/html');
 }
 
-async function readCatalog(root: string, errors: string[]) {
-  const url = new URL('index.json', root).href;
-  const index = await resource(url, true, { limit: limits.index });
-  if (!index) {
-    return [];
+function indexURL(root: string) {
+  return new URL('index.json', root).href;
+}
+
+async function parseIndex(index: Blob): Promise<unknown[]> {
+  if (isHTML(index)) {
+    throw new Error(`unexpected ${index.type}`);
   }
-  // Servers without a catalog may serve the SPA shell for missing paths.
-  if (index === 404 || index === 410) {
-    return [];
+  let entries: unknown;
+  try {
+    entries = JSON.parse(await index.text());
+  } catch {
+    throw new Error(`invalid JSON (${index.type || 'no content type'})`);
   }
-  if (typeof index === 'number') {
-    throw new Error(`Plugin catalog HTTP ${index}`);
-  }
-  if (index.size > limits.index || isHTML(index)) {
-    return [];
-  }
-  const entries = JSON.parse(await index.text());
   if (!Array.isArray(entries)) {
     throw new Error('Expected plugin array');
   }
   if (entries.length > limits.plugins) {
     throw new Error('Plugin catalog too large');
   }
+  return entries;
+}
+
+async function readCatalog(root: string, errors: string[]) {
+  const url = indexURL(root);
+  let html = false;
+  const { value, stale, saved } = await resource(url, {
+    limit: limits.index,
+    deadline: 'index',
+    validate: async blob => {
+      html = isHTML(blob);
+      await parseIndex(blob);
+    },
+  }).catch(error => {
+    // Servers without a catalog may serve the SPA shell for missing paths.
+    if (html) {
+      return { value: 404, stale: undefined, saved: true };
+    }
+    throw error;
+  });
+  // An offline device needs no notice. A server that fails while the device
+  // is online does, because its catalog may be out of date.
+  const isOffline =
+    stale instanceof DownloadFailed &&
+    stale.unreachable &&
+    !globalThis.navigator?.onLine;
+  if (stale && !isOffline) {
+    errors.push(`Using the saved plugin catalog: ${stale.message}`);
+  }
+  if (value === 404 || value === 410) {
+    return { list: [], save: async () => true };
+  }
+  if (typeof value === 'number') {
+    throw new Error(`Plugin catalog HTTP ${value}`);
+  }
+  let kept = saved;
+  // Retry a failed save when a plugin is installed, so it works offline.
+  const save = async () => (kept ||= await store(url, value));
+  const entries = (await parseIndex(value)) as CatalogEntry[];
   // Never pick the first or last copy of an ambiguous ID. Unrelated
   // packages can still be inspected and installed independently.
   const descriptors = new Map<string, CatalogEntry | undefined>();
@@ -67,7 +112,7 @@ async function readCatalog(root: string, errors: string[]) {
       errors.push(`Invalid enabled flag for ${id}`);
     }
   }
-  return list;
+  return { list, save };
 }
 
 function validateIntegrity({ id, files, sha256: digest }: CatalogEntry) {
@@ -107,11 +152,24 @@ async function catalogApproval(base: string, entry: CatalogEntry) {
   return `sha256:${await digest(bytes)}`;
 }
 
+type ReadOptions = {
+  signal?: AbortSignal;
+  /** Bytes left in the package limit. */
+  remaining?: number;
+  /** The app waits for this file, so bound the whole request. */
+  startup?: boolean;
+  onProgress?: (received: number) => void;
+};
+
 function assetReader(entry: CatalogEntry, base: string, cached = false) {
   return async (
     file: string,
-    signal?: AbortSignal,
-    remaining: number = limits.package
+    {
+      signal,
+      remaining = limits.package,
+      startup = false,
+      onProgress,
+    }: ReadOptions = {}
   ) => {
     if (!Object.hasOwn(entry.files, file)) {
       throw new Error(`Missing integrity metadata for ${entry.id}/${file}`);
@@ -119,9 +177,19 @@ function assetReader(entry: CatalogEntry, base: string, cached = false) {
     const url = new URL(file, base).href;
     const hash = entry.files[file];
     const limit = Math.min(fileLimit(file), remaining);
-    const blob = cached
-      ? await offline(`${url}#sha256=${hash}`, limit)
-      : await resource(url, true, { hash, limit, signal });
+    let blob: Blob | number | undefined;
+    let saved = true;
+    if (cached) {
+      blob = await offline(fileKey(url, hash), limit);
+    } else {
+      ({ value: blob, saved } = await resource(url, {
+        hash,
+        limit,
+        signal,
+        deadline: startup ? 'index' : 'asset',
+        onProgress,
+      }));
+    }
     if (
       !blob ||
       (cached &&
@@ -132,17 +200,17 @@ function assetReader(entry: CatalogEntry, base: string, cached = false) {
       throw new Error(`Verified rollback file unavailable: ${file}`);
     }
     if (typeof blob === 'number') {
-      throw new Error(`${entry.id}/${file}: HTTP ${blob}`);
+      throw new DownloadFailed(`${entry.id}/${file}: HTTP ${blob}`);
     }
     if (isHTML(blob)) {
       throw new Error(`${entry.id}/${file}: unexpected HTML`);
     }
     signal?.throwIfAborted();
-    return blob;
+    return { blob, saved };
   };
 }
 
-type ReadAsset = ReturnType<typeof assetReader>;
+type ReadAsset = (file: string, options: ReadOptions) => Promise<Blob>;
 
 async function loadAssets(
   files: string[],
@@ -159,7 +227,10 @@ async function loadAssets(
     signal.throwIfAborted();
     await Promise.all(
       paths.slice(index, index + parallel).map(async file => {
-        const blob = await read(file, signal, limits.package - size);
+        const blob = await read(file, {
+          signal,
+          remaining: limits.package - size,
+        });
         size += blob.size;
         if (size > limits.package) {
           throw new Error('Plugin assets too large');
@@ -192,14 +263,15 @@ async function importRenderer(blob: Blob, signal: AbortSignal) {
 async function readSource(
   entry: CatalogEntry,
   root: string,
-  cached = false
+  cached = false,
+  saveIndex = async () => true
 ): Promise<Source> {
   const id = identifier.parse(entry.id);
   validateIntegrity(entry);
   const base = new URL(`${id}/`, root).href;
   const approval = await catalogApproval(base, entry);
-  const read = assetReader(entry, base, cached);
-  const metadataBlob = await read(metadata);
+  const readFile = assetReader(entry, base, cached);
+  const { blob: metadataBlob } = await readFile(metadata, { startup: true });
   const manifestSize = metadataBlob.size;
   const definition = manifest.parse(JSON.parse(await metadataBlob.text()));
   if (
@@ -209,8 +281,99 @@ async function readSource(
     throw new Error(`Catalog and manifest disagree for ${id}`);
   }
   const { settings } = definition.contributes;
+  const names = Object.keys(entry.files);
   const assets = new Map<string, Blob>();
+  // Verified files that storage refused. Startup would download them again
+  // under a much shorter time limit.
+  const unsaved = new Map<string, Blob>();
+  let waiting = new Set<string>();
+  let saveFailed = false;
   let preparedSize = manifestSize;
+  const read: ReadAsset = async (file, options) => {
+    const held = unsaved.get(file);
+    if (held) {
+      return held;
+    }
+    const files = waiting;
+    files.add(file);
+    try {
+      const { blob, saved } = await readFile(file, options);
+      saveFailed ||= !saved;
+      files.delete(file);
+      return blob;
+    } catch (error) {
+      if (!(error instanceof DownloadFailed) && !options.signal?.aborted) {
+        files.clear();
+      }
+      throw error;
+    }
+  };
+  async function verifyFiles({ signal, onProgress }: DownloadOptions = {}) {
+    signal?.throwIfAborted();
+    // One failed file stops the others, which could take minutes.
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal?.reason);
+    signal?.addEventListener('abort', cancel, { once: true });
+    let offlineReady = true;
+    let files = 0;
+    let bytes = 0;
+    const report = () =>
+      onProgress?.({ files, totalFiles: names.length, bytes });
+    const verify: ReadAsset = async (file, { remaining }) => {
+      let counted = 0;
+      const { blob, saved } = await readFile(file, {
+        signal: controller.signal,
+        remaining,
+        onProgress(received) {
+          bytes += received - counted;
+          counted = received;
+          report();
+        },
+      });
+      if (!saved) {
+        offlineReady = false;
+        unsaved.set(file, blob);
+      }
+      bytes += blob.size - counted;
+      files++;
+      report();
+      return blob;
+    };
+    unsaved.clear();
+    try {
+      // Check the settings and stylesheet first. Retain the same bounded
+      // parallelism as startup when verifying a large split package.
+      let total = 0;
+      for (const file of [metadata, settings?.$ref, stylesheet]) {
+        if (file && (file !== stylesheet || entry.files[stylesheet])) {
+          const remaining = limits.package - total;
+          total += (await verify(file, { remaining })).size;
+        }
+      }
+      total = await loadAssets(
+        names,
+        verify,
+        new Map(),
+        controller.signal,
+        total
+      );
+      await verify(renderer, { remaining: limits.package - total });
+      if (!cached) {
+        const described = await rememberDescriptor(entry, base, approval);
+        offlineReady = (await saveIndex()) && described && offlineReady;
+      }
+      controller.signal.throwIfAborted();
+      saveFailed = !offlineReady;
+      return { offlineReady };
+    } catch (error) {
+      unsaved.clear();
+      controller.abort(error);
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
+
   const source: Source = {
     manifest: definition,
     enabled: false,
@@ -218,34 +381,36 @@ async function readSource(
     approval,
     base,
     assets,
-    async verifyFiles() {
-      let total = manifestSize;
-      // Check the settings and stylesheet first. Retain the same bounded
-      // parallelism as startup when verifying a large split package.
-      if (settings) {
-        total += (await read(settings.$ref, undefined, limits.package - total))
-          .size;
+    awaitingFiles: () => waiting.size > 0,
+    async checkOffline(signal) {
+      const indexSaved = await saveIndex();
+      const keys = new Set(await savedKeys(root));
+      const needed = recordKeys(root, base, approval, entry);
+      if (needed.every(key => keys.has(key))) {
+        return indexSaved;
       }
-      if (entry.files[stylesheet]) {
-        total += (await read(stylesheet, undefined, limits.package - total))
-          .size;
+      // Storage is full. The next start downloads and saves the files again.
+      if (saveFailed) {
+        return false;
       }
-      total = await loadAssets(
-        Object.keys(entry.files),
-        read,
-        new Map(),
-        new AbortController().signal,
-        total
-      );
-      await read(renderer, undefined, limits.package - total);
+      try {
+        source.checkApproval?.();
+        return (await verifyFiles({ signal })).offlineReady;
+      } finally {
+        unsaved.clear();
+      }
     },
+    verifyFiles,
     // Until approval and dependency checks succeed only fetch the manifest.
     async prepare(signal) {
       source.checkApproval?.();
-      const schema = settings ? await read(settings.$ref, signal) : undefined;
+      waiting = new Set();
+      const schema = settings
+        ? await read(settings.$ref, { signal })
+        : undefined;
       const parsed = schema ? JSON.parse(await schema.text()) : undefined;
       const styles = entry.files[stylesheet]
-        ? await read(stylesheet, signal)
+        ? await read(stylesheet, { signal })
         : undefined;
       const css = await styles?.text();
       signal.throwIfAborted();
@@ -263,24 +428,42 @@ async function readSource(
       );
     },
     async load(signal) {
-      const size = await loadAssets(
-        Object.keys(entry.files),
-        read,
-        assets,
-        signal,
-        preparedSize
-      );
+      const size = await loadAssets(names, read, assets, signal, preparedSize);
       signal.throwIfAborted();
-      const script = await read(renderer, signal, limits.package - size);
+      const script = await read(renderer, {
+        signal,
+        remaining: limits.package - size,
+      });
+      unsaved.clear();
       await source.checkSession?.();
       source.checkApproval?.();
       return importRenderer(script, signal);
     },
   };
-  if (!cached) {
-    await rememberDescriptor(entry, base, approval).catch(console.warn);
+  if (!cached && !(await rememberDescriptor(entry, base, approval))) {
+    saveFailed = true;
   }
   return source;
+}
+
+function descriptorKey(base: string, approval: string) {
+  return `${base}#${approval}`;
+}
+
+// Everything one revision needs to start without a connection.
+function recordKeys(
+  root: string,
+  base: string,
+  approval: string,
+  { files }: CatalogEntry
+) {
+  return [
+    indexURL(root),
+    descriptorKey(base, approval),
+    ...Object.entries(files).map(([file, hash]) =>
+      fileKey(new URL(file, base).href, hash)
+    ),
+  ];
 }
 
 async function rememberDescriptor(
@@ -291,8 +474,70 @@ async function rememberDescriptor(
   const bytes = new Blob([
     JSON.stringify({ id: entry.id, files: entry.files }),
   ]);
-  if (bytes.size <= limits.index) {
-    await saveBlob(`${base}#${approval}`, bytes);
+  return (
+    bytes.size <= limits.index &&
+    (await store(descriptorKey(base, approval), bytes))
+  );
+}
+
+/** Revisions that some account on this device selected or can return to. */
+export type SavedReferences = { roots: Set<string>; approvals: Set<string> };
+
+/**
+ * Delete saved files that belong to neither the current catalog of a root in
+ * use nor an approved revision. Pass a plugin's base URL as `prefix`
+ * to clean up only that plugin.
+ */
+export function pruneFiles(
+  { roots, approvals }: SavedReferences,
+  prefix = ''
+): Promise<void> {
+  return prune(prefix, async keys => {
+    const keep = new Set<string>();
+    const retain = async (root: string, base: string, entry: CatalogEntry) => {
+      const approval = await catalogApproval(base, entry);
+      for (const key of recordKeys(root, base, approval, entry)) {
+        keep.add(key);
+      }
+    };
+    for (const root of roots) {
+      const url = indexURL(root);
+      keep.add(url);
+      const index = await offline(url, limits.index);
+      const entries =
+        index instanceof Blob ? await parseIndex(index).catch(() => []) : [];
+      for (const value of entries) {
+        const entry = readEntry(value);
+        if (entry) {
+          await retain(root, new URL(`${entry.id}/`, root).href, entry);
+        }
+      }
+    }
+    for (const key of keys) {
+      const [base, approval] = key.split('#');
+      if (approvals.has(approval)) {
+        const saved = await offline(key, limits.index);
+        const entry =
+          saved instanceof Blob &&
+          readEntry(await new Response(saved).json().catch(() => undefined));
+        if (entry) {
+          await retain(new URL('..', base).href, base, entry);
+        }
+      }
+    }
+    return keep;
+  });
+}
+
+function readEntry(value: unknown): CatalogEntry | undefined {
+  const entry = value as CatalogEntry;
+  try {
+    identifier.parse(entry?.id);
+    validateIntegrity(entry);
+    return entry;
+  } catch {
+    // A damaged record cannot be loaded, so it protects nothing.
+    return;
   }
 }
 
@@ -301,7 +546,7 @@ export async function cachedSource(root: string, id: string, approval: string) {
     return;
   }
   const base = new URL(`${id}/`, root).href;
-  const blob = await offline(`${base}#${approval}`, limits.index);
+  const blob = await offline(descriptorKey(base, approval), limits.index);
   const entry: CatalogEntry | undefined =
     blob instanceof Blob && blob.size <= limits.index
       ? JSON.parse(await blob.text())
@@ -327,9 +572,9 @@ export async function discover(root: string, errors: string[]) {
   ) {
     throw new Error('Invalid HTTPS catalog');
   }
-  const entries = await readCatalog(root, errors);
+  const { list, save } = await readCatalog(root, errors);
   const results = await Promise.allSettled(
-    entries.map(entry => readSource(entry, root))
+    list.map(entry => readSource(entry, root, false, save))
   );
   const sources: Source[] = [];
   for (const result of results) {

@@ -1,0 +1,145 @@
+import { IDBFactory } from 'fake-indexeddb';
+
+import { catalogEntry, savedApproval } from './catalog-fixture.mjs';
+import { loadModule } from './load-module.mjs';
+
+// One browser profile with its own storage. Each start is a new page load.
+export function createDevice(root, globals = {}, options = {}) {
+  const values = new Map();
+  const releases = new Map();
+  const serverKey = 'affine:trusted-plugin-server';
+  const localStorage = {
+    get length() {
+      return values.size;
+    },
+    key: index => [...values.keys()][index] ?? null,
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: key => values.delete(key),
+  };
+  const indexedDB = new IDBFactory();
+  const device = {
+    account: 'alice',
+    requests: [],
+    /** Return a response, or null for the published file. */
+    respond: null,
+    select: address =>
+      values.set(`extensions:${device.account}:${serverKey}`, address),
+    approved: id =>
+      localStorage.getItem(`extensions:${device.account}:enabled:${id}`),
+    approval: (id, version) =>
+      savedApproval(
+        new URL('..', root).href.slice(0, -1),
+        catalogEntry(id, contents(id, version))
+      ),
+    publish: (id, version, assets) =>
+      releases.set(id, contents(id, version, assets)),
+    keys: async base =>
+      (await records('readonly', store => store.getAllKeys())).filter(key =>
+        key.startsWith(base)
+      ),
+    async forget(match) {
+      for (const key of (await device.keys('')).filter(match)) {
+        await records('readwrite', store => store.delete(key));
+      }
+    },
+  };
+  // Node cannot import blob URLs.
+  class TestURL extends URL {
+    static createObjectURL = () => 'data:text/javascript,export {}';
+    static revokeObjectURL() {}
+  }
+  device.globals = {
+    indexedDB,
+    localStorage,
+    URL: TestURL,
+    async fetch(url, init) {
+      if (url === '/api/auth/session') {
+        return Response.json({ user: { id: device.account } });
+      }
+      device.requests.push(url);
+      const response = await device.respond?.(url, init);
+      if (response) {
+        return response;
+      }
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/index.json')) {
+        return Response.json(
+          Array.from(releases, ([id, files]) => catalogEntry(id, files))
+        );
+      }
+      for (const [id, files] of releases) {
+        const [, file] = pathname.split(`/${id}/`);
+        if (file && Object.hasOwn(files, file)) {
+          return new Response(files[file]);
+        }
+      }
+      return new Response(null, { status: 404 });
+    },
+    ...globals,
+  };
+
+  function records(mode, run) {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('affine-plugins-v1', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('files');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const tx = request.result.transaction('files', mode);
+        const job = run(tx.objectStore('files'));
+        tx.oncomplete = () => resolve(job.result);
+        request.result.close();
+      };
+    });
+  }
+
+  // Bundling takes real time, so tests with a fake clock open the page first.
+  device.open = async () => {
+    const api = await loadModule('../src/startup.ts', device.globals);
+    const { Host } = await loadModule('../src/host.ts', device.globals);
+    return () => start(api, Host);
+  };
+  device.start = async () => (await device.open())();
+
+  async function start(api, Host) {
+    if (!localStorage.getItem(`extensions:${device.account}:${serverKey}`)) {
+      device.select(root);
+    }
+    const storage = api.accountStorage();
+    const host = new Host({
+      version: '0.27.5',
+      platform: 'web',
+      modules: {},
+      storage,
+      setEnabled: async (id, enabled, source) =>
+        api.setSourceEnabled(storage, id, enabled, source),
+      ...options,
+    });
+    const found = await api.discoverSources('web', storage, host.errors);
+    host.account = found.account;
+    host.server = found.server;
+    await host.load(found.sources);
+    await host.start();
+    // Cleanup and repairs continue after startup.
+    await host.maintained;
+    return { host, errors: host.errors };
+  }
+  device.select(root);
+  return device;
+}
+
+function contents(id, version, assets = {}) {
+  return {
+    'affine-plugin.json': JSON.stringify({
+      id,
+      version,
+      name: id,
+      sdkVersion: '1.0.0',
+      tier: 'stable',
+      platforms: ['web'],
+      main: 'dist/renderer.js',
+    }),
+    'dist/renderer.js': `export const version = '${version}'`,
+    ...assets,
+  };
+}

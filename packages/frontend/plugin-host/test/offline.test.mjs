@@ -31,10 +31,10 @@ test('a CDN sees a different URL for each revision while offline keys and catalo
       return new Response(cdn.get(target));
     },
   });
-  await resource(root + 'index.json', true);
-  await resource(url, true, { hash });
+  await resource(root + 'index.json');
+  await resource(url, { hash });
   deployed = updated;
-  const current = await resource(url, true, { hash: next });
+  const { value: current } = await resource(url, { hash: next });
   assert.deepEqual(new Uint8Array(await current.arrayBuffer()), updated);
   assert.deepEqual(requests, [
     root + 'index.json',
@@ -65,8 +65,8 @@ for (const name of ['DataCloneError', 'UnknownError']) {
         new Response(bytes, { headers: { 'Content-Type': mime } }),
     });
     const url = root + 'asset';
-    await resource(url, true, { hash });
-    await resource(root + 'index.json', true);
+    await resource(url, { hash });
+    await resource(root + 'index.json');
     assert.equal(attempts, 1);
     const offline = await loadModule('../src/resource.ts', {
       indexedDB,
@@ -78,16 +78,16 @@ for (const name of ['DataCloneError', 'UnknownError']) {
       [url, { hash }],
       [root + 'index.json', {}],
     ]) {
-      const saved = await offline.resource(path, true, options);
+      const { value: saved } = await offline.resource(path, options);
       assert.equal(saved.type, mime);
       assert.deepEqual(new Uint8Array(await saved.arrayBuffer()), bytes);
       await assert.rejects(
-        offline.resource(path, true, { ...options, limit: 3 }),
+        offline.resource(path, { ...options, limit: 3 }),
         /too large/
       );
     }
     await assert.rejects(
-      offline.resource(url, true, { hash: '0'.repeat(64) }),
+      offline.resource(url, { hash: '0'.repeat(64) }),
       /Offline/
     );
   });
@@ -103,7 +103,8 @@ test('a failed cache write never prevents an online load or retries quota errors
     console: { warn },
     fetch: async () => new Response(bytes),
   });
-  const result = await resource(root + 'asset', true, { hash });
+  const { value: result, saved } = await resource(root + 'asset', { hash });
+  assert.equal(saved, false);
   assert.deepEqual(new Uint8Array(await result.arrayBuffer()), bytes);
   assert.equal(put.mock.callCount(), 1);
   assert.equal(warn.mock.calls[0].arguments[0].name, 'QuotaExceededError');
@@ -127,9 +128,9 @@ test('a cached byte record must still match its digest before use', async t => {
       return new Response(bytes);
     },
   });
-  await resource(root + 'asset', true, { hash });
+  await resource(root + 'asset', { hash });
   online = false;
-  await assert.rejects(resource(root + 'asset', true, { hash }), /integrity/);
+  await assert.rejects(resource(root + 'asset', { hash }), /integrity/);
 });
 
 test('disposal during an empty cache lookup cancels the network read', async t => {
@@ -145,7 +146,7 @@ test('disposal during an empty cache lookup cancels the network read', async t =
     fetch,
   });
   await assert.rejects(
-    resource(root + 'asset', true, { hash, signal: controller.signal }),
+    resource(root + 'asset', { hash, signal: controller.signal }),
     { name: 'AbortError' }
   );
   assert.equal(fetch.mock.callCount(), 0);

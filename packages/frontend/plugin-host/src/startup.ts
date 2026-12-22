@@ -1,6 +1,15 @@
 import type { Desktop } from '../types/preload';
-import { cachedSource, discover } from './catalog';
-import { catalogTransition } from './catalog-lock';
+import {
+  cachedSource,
+  discover,
+  pruneFiles,
+  type SavedReferences,
+} from './catalog';
+import {
+  catalogTransition,
+  whenFilesUnused,
+  whileUsingFiles,
+} from './catalog-lock';
 import type { Manifest, Platform } from './manifest';
 import type { Source } from './plugin';
 
@@ -30,6 +39,28 @@ export function catalogRoot(value: string) {
   return url.href.endsWith('/') ? url.href : url.href + '/';
 }
 
+// Accounts share this device's saved files. Read every account's choices so
+// one account's cleanup cannot delete what another still needs.
+function savedReferences(): SavedReferences {
+  const roots = new Set<string>();
+  const approvals = new Set<string>();
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index) ?? '';
+    const value = localStorage.getItem(key) ?? '';
+    if (key === trustedServerKey || key.endsWith(`:${trustedServerKey}`)) {
+      const root = catalogRoot(value);
+      if (root) {
+        roots.add(root);
+      }
+    } else if (/^extensions:.+:(enabled|rollback|pin):[^:]+$/.test(key)) {
+      for (const [approval] of value.matchAll(/sha256:[a-f\d]{64}/g)) {
+        approvals.add(approval);
+      }
+    }
+  }
+  return { roots, approvals };
+}
+
 function catalogServer(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
   account?: string
@@ -49,6 +80,23 @@ function catalogServer(
   return {
     value,
     checkServer,
+    /** Delete saved revisions that no account needs. */
+    pruneFiles: () =>
+      catalogTransition(() =>
+        whenFilesUnused(async () => {
+          const references = savedReferences();
+          // Another window may have changed the catalog since this start.
+          if (references.roots.has(catalogRoot(value) ?? '')) {
+            await pruneFiles(references);
+          }
+        })
+      ),
+    /** Delete one removed plugin's files. The caller holds the catalog lock. */
+    removeFiles: (base: string) =>
+      whenFilesUnused(() => {
+        const { approvals } = savedReferences();
+        return pruneFiles({ roots: new Set(), approvals }, base);
+      }),
     async checkInstall() {
       await checkSession();
       checkServer();
@@ -206,31 +254,37 @@ async function selectRevision(
     action: pinned ? 'Update' : 'Roll back',
     manifest: alternate.manifest as Manifest,
     approval: alternate.approval,
-    async apply(validate) {
+    async apply(validate, options) {
       const decision = selected.savedApproval;
+      const save = async () => {
+        await server.checkInstall();
+        options?.signal?.throwIfAborted();
+        validate?.();
+        if (
+          decision !== selected.savedApproval ||
+          storage.getItem(`enabled:${id}`) !== decision ||
+          decision?.replace(/^disabled:/, '') !== selected.approval
+        ) {
+          throw new Error('Plugin approval changed. Reload to retry.');
+        }
+        if (pinned) {
+          storage.removeItem(`pin:${id}`);
+        } else {
+          storage.setItem(`pin:${id}`, `${previous}:${current.approval}`);
+        }
+        storage.removeItem(`plugin:${id}:failures`);
+        setSourceEnabled(
+          storage,
+          id,
+          !decision.startsWith('disabled:'),
+          alternate
+        );
+      };
       await server.checkInstall();
-      await alternate.verifyFiles?.();
-      await server.checkInstall();
-      validate?.();
-      if (
-        decision !== selected.savedApproval ||
-        storage.getItem(`enabled:${id}`) !== decision ||
-        decision?.replace(/^disabled:/, '') !== selected.approval
-      ) {
-        throw new Error('Plugin approval changed. Reload to retry.');
-      }
-      if (pinned) {
-        storage.removeItem(`pin:${id}`);
-      } else {
-        storage.setItem(`pin:${id}`, `${previous}:${current.approval}`);
-      }
-      storage.removeItem(`plugin:${id}:failures`);
-      setSourceEnabled(
-        storage,
-        id,
-        !decision.startsWith('disabled:'),
-        alternate
-      );
+      await whileUsingFiles(async () => {
+        await alternate.verifyFiles?.(options);
+        await catalogTransition(save);
+      });
     },
   };
   return selected;

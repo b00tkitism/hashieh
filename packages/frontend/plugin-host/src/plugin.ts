@@ -11,6 +11,19 @@ import type { Manifest, Platform } from './manifest';
 import type { TaskQueue, Timings } from './tasks';
 import type { WorkspaceInfo } from './workspace';
 
+export type DownloadProgress = {
+  files: number;
+  totalFiles: number;
+  /** Decoded bytes so far. The catalog does not list file sizes. */
+  bytes: number;
+};
+
+export type DownloadOptions = {
+  /** Cancelling rejects with the signal's reason and approves nothing. */
+  signal?: AbortSignal;
+  onProgress?: (progress: DownloadProgress) => void;
+};
+
 export type Source = {
   /** Consent is bound to the server and the exact catalog revision. */
   approval: string;
@@ -25,7 +38,19 @@ export type Source = {
   css?: string;
   enabled: boolean;
   assets: Map<string, Blob>;
-  verifyFiles?: () => Promise<void>;
+  /**
+   * Download and check every file. `offlineReady` is false when this device
+   * could not save them all, for example because its storage is full.
+   */
+  verifyFiles?: (
+    options?: DownloadOptions
+  ) => Promise<{ offlineReady: boolean }>;
+  /** Report whether every file is saved, downloading missing ones once. */
+  checkOffline?: (signal: AbortSignal) => Promise<boolean>;
+  /** Last known result of either check. Undefined until one has finished. */
+  offlineReady?: boolean;
+  /** A file needed by the current start has not arrived. */
+  awaitingFiles?: () => boolean;
   updateFrom?: string;
   previousApproval?: string;
   previousManifest?: Manifest;
@@ -34,7 +59,8 @@ export type Source = {
     action: 'Update' | 'Roll back';
     manifest: Manifest;
     approval: string;
-    apply: (validate?: () => void) => Promise<void>;
+    /** Downloads first, then rechecks and saves under the catalog lock. */
+    apply: (validate?: () => void, options?: DownloadOptions) => Promise<void>;
   };
   checkApproval?: () => void;
   prepare?: (signal: AbortSignal) => Promise<void>;

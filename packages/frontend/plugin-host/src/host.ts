@@ -4,7 +4,7 @@ import Ajv from 'ajv';
 import { Actions } from './actions';
 import { AIProposals } from './ai-proposals';
 import { AITools } from './ai-tools';
-import { catalogTransition } from './catalog-lock';
+import { catalogTransition, whileUsingFiles } from './catalog-lock';
 import { createContext } from './context';
 import { Decorations } from './decorations';
 import { ExtensionRegistry } from './extension-registry';
@@ -17,6 +17,7 @@ import {
   resolvePlugins,
 } from './manifest';
 import {
+  type DownloadOptions,
   type Entry,
   type Handler,
   type Hook,
@@ -58,6 +59,9 @@ export class Host {
   private readonly handlers = new Map<string, Handler>();
   private readonly preferences: PluginPreferences;
   private transitions = Promise.resolve();
+  private maintenance?: AbortController;
+  /** Settles when this start has finished with the saved files. */
+  maintained?: Promise<void>;
   private readonly changedRevisions = new Set<string>();
   private running = false;
   private readonly deferredEvents = new Set<string>();
@@ -119,20 +123,31 @@ export class Host {
     entry.validate = undefined;
   }
 
-  fail(entry: Entry, reason: unknown) {
+  fail(
+    entry: Entry,
+    reason: unknown,
+    // A slow or missing download says nothing about the plugin's code.
+    countFailure = !entry.source.awaitingFiles?.()
+  ) {
     if (entry.status === 'failed' || entry.lifetime.disposed) {
       return;
     }
     entry.status = 'failed';
     entry.reason = String(reason);
-    this.preferences.record(entry, entry.failures + 1);
+    if (countFailure) {
+      this.preferences.record(entry, entry.failures + 1);
+    }
     for (const dependency of this.entries.values()) {
       if (
         dependency.manifest.dependencies[entry.manifest.id] &&
         !dependency.lifetime.disposed &&
         dependency.status !== 'disabled'
       ) {
-        this.fail(dependency, `Dependency failed: ${entry.manifest.id}`);
+        this.fail(
+          dependency,
+          `Dependency failed: ${entry.manifest.id}`,
+          countFailure
+        );
       }
     }
     this.dispose(entry);
@@ -306,6 +321,30 @@ export class Host {
     if (this.binding.activeDocId) {
       await this.fire('onDoc');
     }
+    this.maintained ??= this.maintainFiles();
+  }
+
+  // After the first start, free old revisions and fetch files that earlier
+  // starts could not save. A change by the user stops this until the next one.
+  private async maintainFiles() {
+    const { signal } = (this.maintenance = new AbortController());
+    await this.server?.pruneFiles().catch(console.warn);
+    for (const { source } of this.entries.values()) {
+      if (!source.enabled || !source.checkOffline) {
+        continue;
+      }
+      if (signal.aborted) {
+        return;
+      }
+      const ready = await source.checkOffline(signal).catch(error => {
+        console.warn(error);
+        return false;
+      });
+      if (!signal.aborted && source.offlineReady !== ready) {
+        source.offlineReady = ready;
+        this.update();
+      }
+    }
   }
 
   async fire(event: string) {
@@ -407,29 +446,84 @@ export class Host {
     );
   };
 
-  enable(id: string, enabled: boolean) {
-    return this.transition(id, enabled ? 'enable' : 'disable');
+  /**
+   * Installing downloads and checks every file before other windows are locked
+   * out. Cancelling `options.signal` rejects and leaves the approval unchanged.
+   */
+  enable(id: string, enabled: boolean, options?: DownloadOptions) {
+    if (!enabled) {
+      return this.transition(id, 'disable');
+    }
+    return this.enqueue(async () => {
+      const entry = this.requireEntry(id);
+      const saved = this.options.storage.getItem(`enabled:${id}`);
+      const approve = () =>
+        catalogTransition(async () => {
+          options?.signal?.throwIfAborted();
+          await this.toggle(id, 'enable', saved);
+        });
+      if (!entry.source.verifyFiles) {
+        return approve();
+      }
+      await whileUsingFiles(async () => {
+        if (await this.download(entry, options)) {
+          await approve();
+        }
+      });
+    });
+  }
+
+  private async download(entry: Entry, options?: DownloadOptions) {
+    const { manifest, source, status } = entry;
+    options?.signal?.throwIfAborted();
+    if (
+      !source.verifyFiles ||
+      (status !== 'disabled' && status !== 'failed') ||
+      this.enableIssues().has(manifest.id)
+    ) {
+      // Nothing to fetch. toggle() reports why it cannot be enabled.
+      return true;
+    }
+    this.checkRelated(manifest);
+    await this.server?.checkInstall();
+    try {
+      const { offlineReady } = await source.verifyFiles(options);
+      source.offlineReady = offlineReady;
+      return true;
+    } catch (error) {
+      options?.signal?.throwIfAborted();
+      // A corrupt download is retryable. Never mark the code approved or
+      // count it against the plugin's failed activation limit.
+      entry.reason = String(error);
+      this.update();
+      return false;
+    }
   }
 
   removeCatalogPlugin(id: string) {
     return this.transition(id, 'remove');
   }
 
-  private transition(id: string, action: 'enable' | 'disable' | 'remove') {
-    return this.enqueue(() => this.toggle(id, action));
+  private transition(id: string, action: 'disable' | 'remove') {
+    return this.enqueue(() => catalogTransition(() => this.toggle(id, action)));
   }
 
   private enqueue(run: () => Promise<void>) {
     // Keep concurrent toggles in order
     // so two enables cannot import twice or orphan an active lifetime.
-    const next = this.transitions.then(() => catalogTransition(run));
+    this.maintenance?.abort();
+    const next = this.transitions.then(run);
     // The caller receives the rejection. A failed operation must not block
     // every subsequent toggle in the queue.
     this.transitions = next.catch(() => undefined);
     return next;
   }
 
-  private async toggle(id: string, action: 'enable' | 'disable' | 'remove') {
+  private async toggle(
+    id: string,
+    action: 'enable' | 'disable' | 'remove',
+    saved?: string | null
+  ) {
     const entry = this.requireEntry(id);
     this.checkRelated(entry.manifest);
     if (this.changedRevisions.has(id)) {
@@ -465,9 +559,11 @@ export class Host {
           entry.source.removed = true;
           entry.source.savedApproval = `removed:${entry.source.base}`;
           entry.source.installed = false;
+          entry.source.offlineReady = undefined;
+          await this.server?.removeFiles(entry.source.base).catch(console.warn);
         }
       } else if (entry.status === 'disabled' || entry.status === 'failed') {
-        await this.enableEntry(entry);
+        await this.enableEntry(entry, saved);
       }
     } finally {
       // Dependents may already have changed state before a later save failed.
@@ -575,11 +671,11 @@ export class Host {
     return failures;
   }
 
-  async changeRevision(id: string) {
+  async changeRevision(id: string, options?: DownloadOptions) {
     const target = this.requireEntry(id);
     const { source, generation } = target;
     const next = source.alternate;
-    return this.enqueue(async () => {
+    const check = () => {
       if (
         !next ||
         next !== source.alternate ||
@@ -596,13 +692,16 @@ export class Host {
           throw new Error(`${entry.manifest.name}: ${reason}`);
         }
       }
-      await next.apply(() => this.checkRelated(next.manifest));
+      return next;
+    };
+    return this.enqueue(async () => {
+      await check().apply(check, options);
       source.alternate = undefined;
       this.changedRevisions.add(id);
     });
   }
 
-  private async enableEntry(entry: Entry) {
+  private async enableEntry(entry: Entry, saved?: string | null) {
     const { id } = entry.manifest;
     // A queued transition can change eligibility after confirmation.
     const reason = this.enableIssues().get(id);
@@ -611,19 +710,7 @@ export class Host {
     }
 
     const key = `enabled:${id}`;
-    const saved = this.options.storage.getItem(key);
     await this.server?.checkInstall();
-    if (!entry.source.installed && entry.source.verifyFiles) {
-      try {
-        await entry.source.verifyFiles();
-      } catch (error) {
-        // A corrupt download is retryable. Never mark the code approved or
-        // count it against the plugin's failed activation limit.
-        entry.reason = String(error);
-        return;
-      }
-      await this.server?.checkInstall();
-    }
     this.checkRelated(entry.manifest);
     if (saved !== this.options.storage.getItem(key)) {
       throw new Error('Plugin approval changed. Reload to retry.');

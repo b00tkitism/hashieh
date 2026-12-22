@@ -173,7 +173,7 @@ test('corrupt first download or changed approval leaves installation untouched a
   await assert.rejects(runtime.enable(id, true), /approval changed/);
   assert.deepEqual(enabled, []);
   storage.removeItem(`enabled:${id}`);
-  source.verifyFiles = async () => {};
+  source.verifyFiles = async () => ({ offlineReady: true });
   await runtime.enable(id, true);
   assert.deepEqual(enabled, [id]);
 });

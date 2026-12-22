@@ -182,10 +182,26 @@ The host fetches each listed file with `?sha256=<file digest>` and
 verifies the returned bytes. Configure CDNs to include this query in
 the cache key and to bypass caching for `index.json`.
 The host caches verified assets in IndexedDB for offline use.
-When the catalog is unreachable, the host rechecks cached files against
-their digests before loading them. Web and mobile web still require a
+When the catalog is unreachable, answers with HTTP 408, 429 or 5xx, stalls,
+or returns something other than a catalog, the host uses the last valid one.
+Settings reports this unless the device is offline. Cached files are rechecked
+against their digests before loading. Web and mobile web still require a
 successful session check. A catalog returning HTTP 404 or 410 stays
 withdrawn on the next offline startup.
+
+The catalog and each manifest must arrive within 3.5 seconds, because startup
+waits for them. During installation, other files may take longer: the server
+must start answering within 3.5 seconds and send data at least every 5 seconds.
+Each file has 60 seconds plus one second per 16 KiB. Finished files are kept, so
+a retry only repeats the others. Startup still limits each plugin to 10 seconds.
+A file that misses this limit is fetched after startup, and the delay does not
+count toward the three failed starts that disable a plugin.
+
+After a successful start the host deletes saved files that no account on the
+device needs. It keeps the current catalog's files and every approved, pinned
+and rollback revision. **Remove** deletes the plugin's files unless another
+account uses them. `source.offlineReady` is false when the device could not
+save every file.
 Hashes check file integrity against the catalog; they do not establish
 the identity of the publisher.
 
