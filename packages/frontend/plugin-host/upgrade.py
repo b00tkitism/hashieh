@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,8 @@ UPSTREAM = "https://github.com/toeverything/AFFiNE.git"
 HOST = "packages/frontend/plugin-host/"
 WORKSPACE = {"yarn.lock", "tools/utils/src/workspace.gen.ts"}
 PROJECT = "packages/frontend/apps/ios/App/App.xcodeproj/project.pbxproj"
+RESOURCES = "packages/frontend/i18n/src/resources/"
+COUNTS = "packages/frontend/i18n/src/i18n-completenesses.json"
 STAGES = {"host": None, "seams": "seams", "distribution": "shift"}
 SHA = re.compile("[0-9a-f]{40}")
 
@@ -100,6 +103,28 @@ def reconcile_versions(repo):
     return True
 
 
+def translation_counts(repo):
+    """Match the percentages written by packages/frontend/i18n/build.ts."""
+    files = (repo / RESOURCES).glob("*.json")
+    keys = {file.stem: set(json.loads(file.read_text("utf-8"))) for file in files}
+    counts = {}
+    for language in json.loads(git(repo, "show", "HEAD:" + COUNTS)).keys() | keys.keys():
+        if language in keys:
+            parent, _, variant = language.partition("-")
+            own = keys[language] | (keys.get(parent, set()) if variant else set())
+            # The generator rounds this same floating-point expression.
+            counts[language] = min(math.ceil(len(own) / len(keys["en"]) * 100), 100)
+    return json.dumps(dict(sorted(counts.items(), key=lambda row: row[0] + ".json")), indent=2) + "\n"
+
+
+def recalculate_counts(repo):
+    # Both sides change these generated percentages whenever they add text.
+    # Every translation file has already merged cleanly at this point.
+    (repo / COUNTS).write_text(translation_counts(repo), "utf-8")
+    git(repo, "add", "--", COUNTS)
+    git(repo, "commit", "--allow-empty", "-C", "CHERRY_PICK_HEAD")
+
+
 def fork_series(repo, release):
     """Return the upstream base and every (commit, parent) above it, oldest first.
 
@@ -144,18 +169,25 @@ def replay(repo, release, target):
             raise RuntimeError(f"Unexpected {stage} boundary in {commit}")
         overlap = sorted(files & upstream)
         print(stage, commit, "review:", ", ".join(overlap) or "no overlapping files")
-        reconciled = False
+        reconciled = recalculated = False
         try:
             git(repo, "cherry-pick", commit)
         except RuntimeError as error:
             conflicts = git(repo, "diff", "--name-only", "--diff-filter=U")
-            if stage != "distribution" or conflicts != PROJECT or not reconcile_versions(repo):
+            if conflicts == COUNTS:
+                recalculate_counts(repo)
+                recalculated = True
+            elif stage == "distribution" and conflicts == PROJECT and reconcile_versions(repo):
+                reconciled = True
+            else:
                 raise RuntimeError(f"Stopped at {stage} {commit}: {conflicts or error}") from None
-            reconciled = True
-        if paths(repo, "HEAD^", "HEAD") != files:
+        # Recalculated counts can equal upstream's, which leaves that file unchanged.
+        ignored = {COUNTS} if recalculated else set()
+        if paths(repo, "HEAD^", "HEAD") - ignored != files - ignored:
             raise RuntimeError(f"Review changed path set in {stage}")
         stages.append(dict(stage=stage, source=commit, review=overlap,
-                           reconciled_versions=reconciled, tree=git(repo, "rev-parse", "HEAD^{tree}")))
+                           reconciled_versions=reconciled, recalculated_counts=recalculated,
+                           tree=git(repo, "rev-parse", "HEAD^{tree}")))
     git(repo, "diff", "--check", target, "HEAD")
     replayed = git(repo, "rev-list", "--count", target + "..HEAD")
     if (git(repo, "rev-parse", f"HEAD~{len(commits)}") != target or

@@ -1,5 +1,6 @@
 """Use tiny local trees so failures cannot modify the real fork or require a network."""
 
+import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from upgrade import HOST, PROJECT, git, rehearse, replay
+from upgrade import COUNTS, HOST, PROJECT, RESOURCES, git, rehearse, replay, translation_counts
 
 
 VERSION = "  MARKETING_VERSION = 1.0;\n"
@@ -129,6 +130,45 @@ class UpgradeTest(unittest.TestCase):
             attempt("host, seams, distribution")
         finally:
             git(self.repo, "switch", "source")
+
+    def translations(self, edits):
+        """Move the fork onto translation files, then return an upstream edit of them."""
+        def files(resources, counts):
+            return {**{RESOURCES + name + ".json": json.dumps(body) for name, body in resources.items()},
+                    COUNTS: json.dumps(counts, indent=2) + "\n"}
+
+        git(self.repo, "switch", "-c", "translated", self.base)
+        first = {"en": {"a": "a", "b": "b"}, "fr": {"a": "a"}, "fr-CA": {"b": "b"}}
+        self.base = self.commit(files(first, {"en": 100, "fr": 50, "fr-CA": 100}))
+        self.commit({HOST + "package.json": "{}\n"})
+        fork = {**first, "en": {**first["en"], "c": "c"}}
+        self.commit({HOST + "test/seams.test.mjs": "test\n",
+                     **files(fork, {"en": 100, "fr": 34, "fr-CA": 67})})
+        self.commit({HOST + "test/shift.test.mjs": "test\n"})
+        git(self.repo, "branch", "-f", "source", "HEAD")
+        git(self.repo, "switch", "source")
+        self.release = git(self.repo, "rev-parse", "HEAD")
+        return self.upstream(files({**first, **edits.get("resources", {})}, edits["counts"])
+                             | edits.get("files", {}))
+
+    def test_generated_translation_counts_are_recalculated(self):
+        target = self.translations({"resources": {"fr": {"a": "a", "b": "b"}},
+                                    "counts": {"en": 100, "fr": 100, "fr-CA": 100}})
+        branch = "ext-upgrade-counts"
+        report = rehearse(self.repo, target, branch)
+        self.assertTrue(report["stages"][1]["recalculated_counts"])
+        self.assertEqual(json.loads(git(self.repo, "show", branch + ":" + COUNTS)),
+                         {"en": 100, "fr": 67, "fr-CA": 67})
+
+    def test_a_conflict_beside_the_counts_still_stops(self):
+        target = self.translations({"resources": {"en": {"a": "a", "b": "changed"}},
+                                    "counts": {"en": 100, "fr": 51, "fr-CA": 100}})
+        with self.assertRaisesRegex(RuntimeError, "(?s)Stopped at seams .*en.json"):
+            rehearse(self.repo, target)
+
+    def test_real_translation_counts_match_the_generator(self):
+        root = Path(__file__).resolve().parents[4]
+        self.assertEqual(translation_counts(root), (root / COUNTS).read_text())
 
     def test_dirty_source_and_invalid_branch(self):
         for branch in ("source", "ext-upgrade-..", "ext-upgrade-foo/bar"):
