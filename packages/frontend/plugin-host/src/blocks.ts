@@ -1,12 +1,9 @@
-import type { Store, Text } from '@blocksuite/affine/store';
-import * as Y from 'yjs';
+import type * as Y from 'yjs';
 import { z } from 'zod';
 
-import {
-  Contributions,
-  type CustomBlock,
-  readProperties,
-} from './contributions';
+import { type ActiveEditor, blockAccess, range } from './block-access';
+import type { Contributions } from './contributions';
+import { customBlockAPI } from './custom-blocks';
 
 // Keep this list deliberately narrower than the schema registry. Unknown
 // flavours, geometry, references and structured props need a native adapter.
@@ -60,103 +57,16 @@ const props = (flavour: string, values: unknown) => {
   return shapes[flavour as keyof typeof shapes].parse(values);
 };
 
-function range(text: Y.Text, start: number, length: number) {
-  if (
-    !Number.isSafeInteger(start) ||
-    !Number.isSafeInteger(length) ||
-    start < 0 ||
-    length < 0 ||
-    start + length > text.length
-  ) {
-    throw RangeError('Invalid text range');
-  }
-  const value = text.toString();
-  for (const index of [start, start + length]) {
-    if (
-      /[\uD800-\uDBFF]/.test(value[index - 1]) &&
-      /[\uDC00-\uDFFF]/.test(value[index])
-    ) {
-      throw RangeError('Range splits a Unicode character');
-    }
-  }
-}
-
 export function blockAPI(
   blocks: Y.Map<Y.Map<unknown>>,
   guard: (write?: boolean) => void,
-  active: () => { store: Store; Text: typeof Text } | undefined,
-  contributions = new Contributions()
+  active: () => ActiveEditor | undefined,
+  contributions?: Contributions
 ) {
-  const get = (id: string) => {
-    const block = blocks.get(id);
-    if (!block) {
-      throw new Error(`Unknown block: ${id}`);
-    }
-    return block;
-  };
-  const text = (id: string) => {
-    const content = get(id).get('prop:text');
-    if (!(content instanceof Y.Text)) {
-      throw new Error('Block has no text');
-    }
-    return content;
-  };
-  const children = (id: string) => {
-    const list = get(id).get('sys:children');
-    if (!(list instanceof Y.Array)) {
-      throw new Error('Invalid parent');
-    }
-    return list.toArray() as string[];
-  };
-  const parent = (id: string) => {
-    guard();
-    get(id);
-    for (const [key, block] of blocks) {
-      const list = block.get('sys:children');
-      if (list instanceof Y.Array && list.toArray().includes(id)) {
-        return key;
-      }
-    }
-    return undefined;
-  };
-  const writable = () => {
-    guard(true);
-    const editor = active();
-    if (!editor || editor.store.readonly) {
-      throw new Error('Open an editable document to change block structure');
-    }
-    return editor;
-  };
-  const position = (parent: string, before?: string) => {
-    const flavour = String(get(parent).get('sys:flavour'));
-    if (!['affine:note', 'affine:paragraph', 'affine:list'].includes(flavour)) {
-      throw new Error('Unsupported parent');
-    }
-    const list = children(parent);
-    if (before !== undefined && !list.includes(before)) {
-      throw new Error('Target is not a child of the parent');
-    }
-    return before === undefined ? list.length : list.indexOf(before);
-  };
-  function customBlock(id: string): CustomBlock | undefined {
-    guard();
-    const block = blocks.get(id);
-    const flavour = block?.get('sys:flavour');
-    if (!block || typeof flavour !== 'string') {
-      return;
-    }
-    const spec = contributions.blocks.get(flavour);
-    if (spec) {
-      return {
-        flavour,
-        text: text(id).toString(),
-        props: readProperties(spec, key => block.get('prop:' + key)),
-      };
-    }
-    return undefined;
-  }
+  const access = blockAccess(blocks, guard, active);
+  const { get, text, children, parent, writable, position } = access;
   return {
-    customBlock,
+    ...customBlockAPI(access, contributions),
     parent,
     // Validate the entire batch before touching Yjs: a thrown transaction
     // callback does not roll back earlier writes. Offsets refer to the
@@ -239,101 +149,6 @@ export function blockAPI(
       );
       if (length) {
         content.format(start, length, attributes);
-      }
-    },
-    insertInline(
-      id: string,
-      offset: number,
-      value: string,
-      attributes: Record<string, string>
-    ) {
-      writable();
-      const content = text(id);
-      range(content, offset, 0);
-      content.insert(
-        offset,
-        value,
-        contributions.validateInline(value, attributes)
-      );
-    },
-    insertCustomBlock(input: CustomBlock, after?: string) {
-      const { store, Text } = writable();
-      const values = contributions.validateBlock(input);
-      const container =
-        after === undefined
-          ? store.getModelsByFlavour('affine:note')[0]
-          : store.getParent(after);
-      if (!container) {
-        throw new Error(
-          after === undefined
-            ? 'No note in this document'
-            : 'Source block removed'
-        );
-      }
-      const index =
-        after === undefined
-          ? undefined
-          : container.children.findIndex(c => c.id === after) + 1;
-      if (index === 0) {
-        throw new Error('Source block removed');
-      }
-      // Check both relationships before writing the portable parent. Yjs
-      // transactions batch mutations but do not roll back thrown exceptions.
-      store.schema.validate('affine:paragraph', container.flavour, [
-        input.flavour,
-      ]);
-      const child = { ...values, text: new Text(input.text) };
-      const parent = store.addBlock(
-        'affine:paragraph',
-        { text: new Text(input.text) },
-        container.id,
-        index
-      );
-      return store.addBlock(input.flavour, child, parent);
-    },
-    updateCustomBlock(id: string, input: CustomBlock, expected?: CustomBlock) {
-      const { store, Text } = writable();
-      const values = contributions.validateBlock(input);
-      const model = store.getBlock(id)?.model;
-      if (!model || model.flavour !== input.flavour) {
-        throw new Error('Custom block changed');
-      }
-      if (expected || contributions.blocks.get(input.flavour)?.storage) {
-        const current = customBlock(id);
-        if (!current) {
-          throw new Error('Custom block changed');
-        }
-        if (expected) {
-          contributions.assertUnchanged(current, expected);
-        }
-        guard(true);
-      }
-      // Reassigning an unchanged Y.Map field would compete with another
-      // editor's offline change. Compare the encoded fields, since two
-      // versions of a plugin may use different public names for them.
-      const block = get(id);
-      const patch: Record<string, unknown> = {};
-      for (const [field, value] of Object.entries(values)) {
-        if (!Object.is(block.get('prop:' + field), value)) {
-          patch[field] = value;
-        }
-      }
-      const changedText = text(id).toString() !== input.text;
-      if (changedText) {
-        patch.text = new Text(input.text);
-      }
-      if (Object.keys(patch).length === 0) {
-        return;
-      }
-      const parent = changedText ? store.getParent(id) : undefined;
-      const mirror =
-        parent?.flavour === 'affine:paragraph' &&
-        parent.children.length === 1 &&
-        parent.text &&
-        parent.text.toString() === model.text?.toString();
-      store.updateBlock(id, patch);
-      if (mirror) {
-        store.updateBlock(parent.id, { text: new Text(input.text) });
       }
     },
     insertBlock(parent: string, input: Input, before?: string) {

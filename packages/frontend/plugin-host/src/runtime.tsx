@@ -4,7 +4,8 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 import pkg from '../../core/package.json';
 import type * as Registry from '../../core/src/commands/registry';
-import type { Workspace as AffineWorkspace } from '../../core/src/modules/workspace';
+import { bindPermissions } from './access';
+import { affineWorkspace } from './affine-workspace';
 import { setPluginAIHost } from './ai-bridge';
 import { prepareAIEdit } from './ai-edits';
 import { lazyAI } from './ai-lazy';
@@ -12,12 +13,14 @@ import { presentAIReview } from './ai-review';
 import { archiveNotice } from './archive-notice';
 import { claimDesktop } from './desktop-bridge';
 import { EditorBridge } from './editor';
-import { Glyph } from './glyph';
 import { Host } from './host';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
+import { bindNavigation } from './navigation';
+import { commandPalette } from './palette';
 import { type Options } from './plugin';
 import { listen } from './search';
+import { documentSearch } from './search-adapter';
 import { removeBlockData, snapshotMiddleware } from './snapshot';
 import {
   accountStorage,
@@ -30,12 +33,6 @@ import type { Workspace } from './workspace';
 
 export let host: Host | undefined;
 export let editor: EditorBridge | undefined;
-
-// Keep application service lookups at the edge of the host. WorkspaceBinding
-// also accepts lightweight workspace adapters without a framework scope.
-function affineWorkspace(workspace: Workspace) {
-  return workspace as unknown as AffineWorkspace;
-}
 
 const snapshot = snapshotMiddleware();
 let services: ReturnType<typeof useFramework> | undefined;
@@ -96,54 +93,11 @@ export async function bootPluginHost(platform: Platform) {
       setEnabled: async (id, value, source) =>
         setSourceEnabled(storage, id, value, source),
       service: identifier => (services ?? rootServices)?.get(identifier),
-      palette: (command, run) => {
-        if (
-          registry?.AffineCommandRegistry.getAll().some(
-            existing => existing.id === command.id
-          )
-        ) {
-          throw new Error(`Command collision: ${command.id}`);
-        }
-        return (
-          registry?.registerAffineCommand({
-            id: command.id,
-            label: command.title,
-            icon: command.icon ? <Glyph path={command.icon} /> : null,
-            keyBinding:
-              command.keybinding && command.editor
-                ? { binding: command.keybinding, capture: true }
-                : command.keybinding,
-            run: () => {
-              if (command.editor && command.keybinding) {
-                editor?.syncShortcutSelection();
-              }
-              return run();
-            },
-          }) ?? (() => {})
-        );
-      },
-      execute: id => {
-        const command = registry?.AffineCommandRegistry.get(id);
-        if (!command) {
-          throw new Error(`Unknown command: ${id}`);
-        }
-        return command.run();
-      },
-      search: async (ws, text, options) => {
-        const [{ DocsSearchService }, { firstValueFrom }] = await Promise.all([
-          import('../../core/src/modules/docs-search'),
-          import('rxjs'),
-        ]);
-        const workspace = affineWorkspace(runtime.binding.require(ws));
-        const prefer =
-          (options as { prefer?: string } | undefined)?.prefer === 'remote'
-            ? 'remote'
-            : 'local';
-        const results = await firstValueFrom(
-          workspace.scope.get(DocsSearchService).search$(text, prefer)
-        );
-        return JSON.parse(JSON.stringify(results));
-      },
+      ...commandPalette(
+        () => registry,
+        () => editor
+      ),
+      search: (...args) => documentSearch(runtime.binding)(...args),
     } satisfies Options);
     host = runtime;
     setPluginAIHost(runtime);
@@ -176,110 +130,17 @@ export async function bootPluginHost(platform: Platform) {
       await runtime.load(sources);
 
       if (runtime.entries.size) {
-        await bindNavigation(runtime);
+        await bindNavigation(
+          runtime,
+          () => services,
+          () => editor
+        );
       }
     }
   } catch (error) {
     host?.errors.push(String(error));
     console.warn('Plugin startup:', error);
   }
-}
-
-function bindPermissions(runtime: Host) {
-  runtime.binding.docReadPermission = async (workspace, id) => {
-    const ws = affineWorkspace(workspace);
-    if (ws.openOptions.isSharedMode) {
-      return false;
-    }
-    if (ws.flavour === 'local') {
-      return true;
-    }
-    const { GuardService } = await import('../../core/src/modules/permissions');
-    return ws.scope.get(GuardService).can('Doc_Read', id);
-  };
-  runtime.binding.docPermission = async (workspace, id) => {
-    const ws = affineWorkspace(workspace);
-    if (ws.openOptions.isSharedMode) {
-      return () => false;
-    }
-    if (ws.flavour === 'local') {
-      return () => true;
-    }
-    const { GuardService } = await import('../../core/src/modules/permissions');
-    const guard = ws.scope.get(GuardService);
-    const permission = guard.can$('Doc_Update', id);
-    if (permission.value === undefined) {
-      await guard.can('Doc_Update', id).catch(() => false);
-    }
-    return () => permission.value === true;
-  };
-  runtime.binding.opened.subscribe(() => {
-    const ws = affineWorkspace(runtime.binding.require());
-    if (ws.flavour === 'local' || ws.openOptions.isSharedMode) {
-      return;
-    }
-    runtime.binding.canWriteWorkspace = false;
-    import('../../core/src/modules/permissions')
-      .then(async ({ GuardService }) => {
-        const guard = ws.scope.get(GuardService);
-        if (!Object.is(ws, runtime.binding.workspace)) {
-          return;
-        }
-        const permission = guard.can$('Workspace_Properties_Update');
-        const sub = permission.subscribe(value => {
-          if (Object.is(ws, runtime.binding.workspace)) {
-            runtime.binding.canWriteWorkspace = value === true;
-          }
-        });
-        const off = runtime.binding.closed.subscribe(() => {
-          sub.unsubscribe();
-          off();
-        });
-        if (permission.value === undefined) {
-          await guard.can('Workspace_Properties_Update');
-        }
-      })
-      .catch(console.warn);
-  });
-}
-
-async function bindNavigation(runtime: Host) {
-  const [{ WorkbenchService }, { EditorService }] = await Promise.all([
-    import('../../core/src/modules/workbench'),
-    import('../../core/src/modules/editor'),
-  ]);
-  runtime.binding.view = () => {
-    const editor = services?.get(EditorService).editor;
-    if (!editor || editor.doc.id !== runtime.binding.activeDocId) {
-      return;
-    }
-    return {
-      mode: editor.mode$.value,
-      host: editor.editorContainer$.value?.host,
-      watchHost: refresh => editor.editorContainer$.subscribe(refresh),
-      switchMode() {
-        if (editor.doc.trash$.value || editor.isSharedMode) {
-          throw new Error('Mode switching unavailable');
-        }
-        editor.setMode('edgeless');
-        editor.setSelector(undefined);
-      },
-    };
-  };
-  runtime.binding.openDoc = (docId, blockId) => {
-    if (
-      docId === runtime.binding.activeDocId &&
-      blockId &&
-      editor?.reveal(blockId)
-    ) {
-      return;
-    }
-    const ws = affineWorkspace(runtime.binding.require());
-    ws.scope.get(WorkbenchService).workbench.openDoc({
-      docId,
-      blockIds: blockId ? [blockId] : undefined,
-    });
-  };
 }
 
 export function configurePluginHostModule(framework: Framework) {

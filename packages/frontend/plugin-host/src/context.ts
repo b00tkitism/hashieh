@@ -1,9 +1,11 @@
 import { aiContext, AIError } from './ai';
 import { pluginAssets } from './assets';
 import { dataAPI } from './data';
+import { platformFiles } from './files';
 import type { Host } from './host';
 import { localStorageAPI } from './local';
-import { platformFiles, platformUI } from './platform-ui';
+import { networkAPI } from './net';
+import { platformUI } from './platform-ui';
 import type { Entry, Handler, Mount, Options } from './plugin';
 import type { PluginPreferences } from './preferences';
 import { sdkVersion } from './sdk-version';
@@ -117,15 +119,7 @@ export function createContext(
       checkInteractive();
       checkInstallation();
     }),
-    net: {
-      fetch: (url: string, init?: RequestInit) => {
-        check('net');
-        const signal = init?.signal
-          ? AbortSignal.any([lifetime.signal, init.signal])
-          : lifetime.signal;
-        return fetch(url, { ...init, signal });
-      },
-    },
+    net: networkAPI(lifetime, check),
     search: {
       query: async (
         ws: WorkspaceInfo,

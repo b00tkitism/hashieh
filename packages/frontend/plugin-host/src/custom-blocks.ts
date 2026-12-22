@@ -1,0 +1,128 @@
+import { type BlockAccess, range } from './block-access';
+import {
+  Contributions,
+  type CustomBlock,
+  readProperties,
+} from './contributions';
+
+// Registered plugin blocks and inline fields. Native blocks use blocks.ts.
+export function customBlockAPI(
+  { blocks, guard, get, text, writable }: BlockAccess,
+  contributions = new Contributions()
+) {
+  function customBlock(id: string): CustomBlock | undefined {
+    guard();
+    const block = blocks.get(id);
+    const flavour = block?.get('sys:flavour');
+    if (!block || typeof flavour !== 'string') {
+      return;
+    }
+    const spec = contributions.blocks.get(flavour);
+    if (spec) {
+      return {
+        flavour,
+        text: text(id).toString(),
+        props: readProperties(spec, key => block.get('prop:' + key)),
+      };
+    }
+    return undefined;
+  }
+  return {
+    customBlock,
+    insertInline(
+      id: string,
+      offset: number,
+      value: string,
+      attributes: Record<string, string>
+    ) {
+      writable();
+      const content = text(id);
+      range(content, offset, 0);
+      content.insert(
+        offset,
+        value,
+        contributions.validateInline(value, attributes)
+      );
+    },
+    insertCustomBlock(input: CustomBlock, after?: string) {
+      const { store, Text } = writable();
+      const values = contributions.validateBlock(input);
+      const container =
+        after === undefined
+          ? store.getModelsByFlavour('affine:note')[0]
+          : store.getParent(after);
+      if (!container) {
+        throw new Error(
+          after === undefined
+            ? 'No note in this document'
+            : 'Source block removed'
+        );
+      }
+      const index =
+        after === undefined
+          ? undefined
+          : container.children.findIndex(c => c.id === after) + 1;
+      if (index === 0) {
+        throw new Error('Source block removed');
+      }
+      // Check both relationships before writing the portable parent. Yjs
+      // transactions batch mutations but do not roll back thrown exceptions.
+      store.schema.validate('affine:paragraph', container.flavour, [
+        input.flavour,
+      ]);
+      const child = { ...values, text: new Text(input.text) };
+      const parent = store.addBlock(
+        'affine:paragraph',
+        { text: new Text(input.text) },
+        container.id,
+        index
+      );
+      return store.addBlock(input.flavour, child, parent);
+    },
+    updateCustomBlock(id: string, input: CustomBlock, expected?: CustomBlock) {
+      const { store, Text } = writable();
+      const values = contributions.validateBlock(input);
+      const model = store.getBlock(id)?.model;
+      if (!model || model.flavour !== input.flavour) {
+        throw new Error('Custom block changed');
+      }
+      if (expected || contributions.blocks.get(input.flavour)?.storage) {
+        const current = customBlock(id);
+        if (!current) {
+          throw new Error('Custom block changed');
+        }
+        if (expected) {
+          contributions.assertUnchanged(current, expected);
+        }
+        guard(true);
+      }
+      // Reassigning an unchanged Y.Map field would compete with another
+      // editor's offline change. Compare the encoded fields, since two
+      // versions of a plugin may use different public names for them.
+      const block = get(id);
+      const patch: Record<string, unknown> = {};
+      for (const [field, value] of Object.entries(values)) {
+        if (!Object.is(block.get('prop:' + field), value)) {
+          patch[field] = value;
+        }
+      }
+      const changedText = text(id).toString() !== input.text;
+      if (changedText) {
+        patch.text = new Text(input.text);
+      }
+      if (Object.keys(patch).length === 0) {
+        return;
+      }
+      const parent = changedText ? store.getParent(id) : undefined;
+      const mirror =
+        parent?.flavour === 'affine:paragraph' &&
+        parent.children.length === 1 &&
+        parent.text &&
+        parent.text.toString() === model.text?.toString();
+      store.updateBlock(id, patch);
+      if (mirror) {
+        store.updateBlock(parent.id, { text: new Text(input.text) });
+      }
+    },
+  };
+}
