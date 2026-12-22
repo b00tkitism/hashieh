@@ -17,7 +17,11 @@ import {
   AIPendingSourceError,
   pendingFailure,
 } from './ai-pending-errors';
-import { type AIPendingEntry, AIPendingMemory } from './ai-pending-memory';
+import {
+  type AIPendingDelivery,
+  type AIPendingEntry,
+  AIPendingMemory,
+} from './ai-pending-memory';
 
 export {
   AIPendingCapacityError,
@@ -76,6 +80,11 @@ type PendingRecord = {
   bytes: number;
   payload?: StoredPayload;
   attempt?: string;
+  /**
+   * Set before the server is asked to answer. An uncertain request without it
+   * cannot have reached the chat.
+   */
+  delivery?: AIPendingDelivery;
 };
 
 interface PendingDatabase extends DBSchema {
@@ -103,6 +112,7 @@ export type AIPendingSummary = Pick<
   images: number;
   documents: number;
   attachments: number;
+  delivery?: AIPendingDelivery;
   /** False while this tab holds the only known copy. */
   saved: boolean;
   saving?: boolean;
@@ -138,6 +148,21 @@ function ownerKey(owner: AIPendingOwner) {
     owner.workspaceId,
     owner.docId ?? null,
   ]);
+}
+
+function copyDelivery({ sessionId, messageId }: AIPendingDelivery) {
+  identifier(sessionId);
+  identifier(messageId);
+  return { sessionId, messageId };
+}
+
+function isDelivery(
+  left: AIPendingDelivery | undefined,
+  right: AIPendingDelivery
+) {
+  return (
+    left?.sessionId === right.sessionId && left.messageId === right.messageId
+  );
 }
 
 function recordKey(owner: string, id: string) {
@@ -206,7 +231,8 @@ function validate(record: PendingRecord, owner: string, id = record?.id) {
     if (
       record.payload !== undefined ||
       record.bytes !== 0 ||
-      record.attempt !== undefined
+      record.attempt !== undefined ||
+      record.delivery !== undefined
     ) {
       throw new Error('Invalid pending AI request receipt');
     }
@@ -218,8 +244,10 @@ function validate(record: PendingRecord, owner: string, id = record?.id) {
     ) {
       throw new Error('Invalid stored pending AI request payload');
     }
-    if (record.status === 'uncertain') identifier(record.attempt);
-    else if (record.attempt !== undefined)
+    if (record.status === 'uncertain') {
+      identifier(record.attempt);
+      if (record.delivery !== undefined) copyDelivery(record.delivery);
+    } else if (record.attempt !== undefined || record.delivery !== undefined)
       throw new Error('Invalid pending AI request attempt');
   }
   return record;
@@ -237,6 +265,7 @@ function summary(record: PendingRecord): AIPendingSummary {
     images: record.payload.images.length,
     documents: record.payload.docs?.length ?? 0,
     attachments: record.payload.attachments?.length ?? 0,
+    delivery: record.delivery,
     saved: true,
   };
 }
@@ -251,6 +280,7 @@ function retainedSummary(entry: RetainedEntry): AIPendingSummary {
     images: (entry.payload?.images ?? entry.images).length,
     documents: entry.text.docs?.length ?? 0,
     attachments: entry.text.attachments?.length ?? 0,
+    delivery: entry.delivery,
     saved: false,
     saving: !!entry.saving,
     failure: entry.failure,
@@ -606,7 +636,8 @@ export class AIPendingStorage extends Service {
       entry,
       entry.payload,
       lifetime,
-      entry.attempt
+      entry.attempt,
+      entry.delivery
     );
   }
 
@@ -615,7 +646,8 @@ export class AIPendingStorage extends Service {
     { id, createdAt }: AIPendingIdentity,
     payload: StoredPayload,
     signal: AbortSignal,
-    attempt?: string
+    attempt?: string,
+    delivery?: AIPendingDelivery
   ) {
     const key = recordKey(ownerId, id);
     const bytes = payloadBytes(payload);
@@ -631,16 +663,29 @@ export class AIPendingStorage extends Service {
         )
           throw new AIPendingConflictError();
         // An earlier save may have committed before this copy was sent.
-        if (attempt && old.status === 'pending')
+        if (
+          attempt &&
+          old.status !== 'acknowledged' &&
+          (old.attempt !== attempt || delivery)
+        ) {
+          // Another tab can take over a copy that has not been handed over.
+          if (
+            old.delivery
+              ? !delivery || !isDelivery(old.delivery, delivery)
+              : old.attempt && old.attempt !== attempt
+          )
+            throw new AIPendingConflictError();
           await store.put(
             {
               ...old,
               status: 'uncertain',
               attempt,
+              ...(delivery ? { delivery } : {}),
               revision: old.revision + 1,
             },
             key
           );
+        }
         return false;
       }
       if (createdAt <= (await receiptFloor(transaction, ownerId)))
@@ -667,6 +712,7 @@ export class AIPendingStorage extends Service {
           bytes,
           payload,
           ...(attempt ? { attempt } : {}),
+          ...(delivery ? { delivery } : {}),
         },
         key
       );
@@ -745,6 +791,10 @@ export class AIPendingStorage extends Service {
     });
   }
 
+  /**
+   * Starts sending a request. This also takes over an interrupted attempt that
+   * was never handed over: its owner can no longer hand it over.
+   */
   async claim(
     owner: AIPendingOwner,
     id: string,
@@ -753,7 +803,8 @@ export class AIPendingStorage extends Service {
   ): Promise<AIPendingClaim> {
     const entry = this.memory.get(ownerKey(owner), id);
     if (entry) {
-      if (entry.attempt || entry.revision !== revision)
+      const { attempt: previous } = entry;
+      if (entry.delivery || entry.revision !== revision)
         throw new AIPendingConflictError();
       const failure = await this.persist(entry, signal).then(
         () => undefined,
@@ -763,7 +814,8 @@ export class AIPendingStorage extends Service {
       if (failure) {
         if (
           !this.memory.has(entry) ||
-          entry.attempt ||
+          entry.attempt !== previous ||
+          entry.delivery ||
           entry.saving ||
           entry.revision !== revision ||
           // Neither copy can be sent safely, or an image is missing.
@@ -777,7 +829,8 @@ export class AIPendingStorage extends Service {
       }
     }
     return this.change(owner, id, savedRevision(revision), signal, record => {
-      if (record.status !== 'pending') throw new AIPendingConflictError();
+      if (record.status === 'acknowledged' || record.delivery)
+        throw new AIPendingConflictError();
       const attempt = crypto.randomUUID();
       return {
         ...record,
@@ -802,6 +855,99 @@ export class AIPendingStorage extends Service {
     if (entry.attempt !== claim.attempt || entry.revision !== claim.revision)
       throw new AIPendingConflictError();
     return entry;
+  }
+
+  /** Waits for a save in progress, which would not include a later change. */
+  private async settledEntry(
+    find: () => RetainedEntry | undefined,
+    signal: AbortSignal
+  ) {
+    let entry = find();
+    while (entry?.saving) {
+      await entry.saving.catch(() => {});
+      signal.throwIfAborted();
+      entry = find();
+    }
+    return entry;
+  }
+
+  /**
+   * Records the server's message before the server is asked to answer. Once
+   * this succeeds the request may have reached the chat until `settle` decides.
+   */
+  async handOver(
+    owner: AIPendingOwner,
+    claim: AIPendingClaim,
+    message: AIPendingDelivery,
+    signal: AbortSignal
+  ): Promise<AIPendingClaim> {
+    signal.throwIfAborted();
+    const delivery = copyDelivery(message);
+    const entry = await this.settledEntry(
+      () => this.claimedEntry(owner, claim),
+      signal
+    );
+    if (entry) {
+      if (entry.delivery && !isDelivery(entry.delivery, delivery))
+        throw new AIPendingConflictError();
+      entry.delivery = delivery;
+      this.notify(false);
+      return claim;
+    }
+    const { revision } = await this.change(
+      owner,
+      claim.id,
+      claimRevision(claim),
+      signal,
+      record => {
+        if (
+          record.status !== 'uncertain' ||
+          record.attempt !== claim.attempt ||
+          (record.delivery && !isDelivery(record.delivery, delivery))
+        )
+          throw new AIPendingConflictError();
+        return { ...record, delivery, revision: record.revision + 1 };
+      }
+    );
+    return { ...claim, revision };
+  }
+
+  /** Applies the server's decision about a request that was handed over. */
+  async settle(
+    owner: AIPendingOwner,
+    id: string,
+    delivery: AIPendingDelivery,
+    outcome: 'accepted' | 'withdrawn',
+    signal: AbortSignal
+  ) {
+    signal.throwIfAborted();
+    const entry = await this.settledEntry(
+      () => this.memory.get(ownerKey(owner), id),
+      signal
+    );
+    if (entry) {
+      if (!isDelivery(entry.delivery, delivery))
+        throw new AIPendingConflictError();
+      if (outcome === 'accepted') return this.forget(entry);
+      entry.attempt = undefined;
+      entry.delivery = undefined;
+      entry.revision--;
+      this.notify(false);
+      return;
+    }
+    await this.change(owner, id, undefined, signal, record => {
+      if (!isDelivery(record.delivery, delivery))
+        throw new AIPendingConflictError();
+      return outcome === 'accepted'
+        ? this.receipt(record)
+        : {
+            ...record,
+            status: 'pending',
+            attempt: undefined,
+            delivery: undefined,
+            revision: record.revision + 1,
+          };
+    });
   }
 
   /**
@@ -877,6 +1023,7 @@ export class AIPendingStorage extends Service {
     signal.throwIfAborted();
     const entry = this.claimedEntry(owner, claim);
     if (entry) {
+      if (entry.delivery) throw new AIPendingConflictError();
       entry.attempt = undefined;
       entry.revision--;
       this.notify(false);
@@ -888,7 +1035,11 @@ export class AIPendingStorage extends Service {
       claimRevision(claim),
       signal,
       record => {
-        if (record.status !== 'uncertain' || record.attempt !== claim.attempt)
+        if (
+          record.status !== 'uncertain' ||
+          record.attempt !== claim.attempt ||
+          record.delivery
+        )
           throw new AIPendingConflictError();
         return {
           ...record,
@@ -909,12 +1060,11 @@ export class AIPendingStorage extends Service {
     signal.throwIfAborted();
     const entry = this.memory.get(ownerKey(owner), id);
     if (entry) {
-      if (entry.attempt || entry.revision !== revision)
-        throw new AIPendingConflictError();
+      if (entry.revision !== revision) throw new AIPendingConflictError();
       return this.forget(entry);
     }
     return this.change(owner, id, savedRevision(revision), signal, record => {
-      if (record.status !== 'pending') throw new AIPendingConflictError();
+      if (record.status === 'acknowledged') throw new AIPendingConflictError();
       return this.receipt(record);
     }).then(() => undefined);
   }

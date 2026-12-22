@@ -3,7 +3,11 @@ import { partition } from 'lodash-es';
 
 import { toTextStream } from '../../provider/event-source';
 import { createWorkspaceByokLocalLease } from './byok-local-lease';
-import { type CopilotClient, Endpoint } from './copilot-client';
+import {
+  type AICreatedMessage,
+  type CopilotClient,
+  Endpoint,
+} from './copilot-client';
 
 const TIMEOUT = 50000;
 
@@ -29,6 +33,13 @@ export type TextToTextOptions = {
   routeTargetId?: string;
   toolsConfig?: AIToolsConfig;
   onMessageCreated?: (messageId: string) => void;
+  /** Streaming only. Answers this message instead of creating another one. */
+  messageId?: string;
+  /**
+   * Streaming only. Awaited before the server is asked to answer, which is when
+   * the message can reach the chat. Rejecting stops the send.
+   */
+  onBeforeStream?: (message: AICreatedMessage) => void | Promise<void>;
 };
 
 export type ToImageOptions = TextToTextOptions & {
@@ -156,8 +167,10 @@ export function textToText({
   routeTargetId,
   toolsConfig,
   onMessageCreated,
+  messageId: existingMessageId,
+  onBeforeStream,
 }: TextToTextOptions) {
-  let messageId: string | undefined;
+  let messageId = stream && !retry ? existingMessageId : undefined;
   const acknowledgeMessage = () => {
     if (!messageId) return;
     try {
@@ -170,7 +183,7 @@ export function textToText({
   if (stream) {
     return {
       [Symbol.asyncIterator]: async function* () {
-        if (!retry) {
+        if (!retry && !messageId) {
           messageId = await createMessage({
             client,
             sessionId,
@@ -191,6 +204,10 @@ export function textToText({
         );
         if (signal?.aborted) {
           return;
+        }
+        if (messageId) {
+          await onBeforeStream?.({ sessionId, messageId });
+          if (signal?.aborted) return;
         }
         const eventSource = client.chatTextStream(
           {

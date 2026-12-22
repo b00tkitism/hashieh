@@ -1,11 +1,16 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
+import type { AICreatedMessage } from '../request/copilot-client';
 import type { AIChatScope, AIChatScopeSelector } from './state';
 
 export type AIChatSendOptions = {
   input?: string;
   contextMode?: 'composer' | 'isolated';
   onPersisted?: () => void | Promise<void>;
+  /** Awaited before the server can add the message to the chat. */
+  onBeforeStream?: (message: AICreatedMessage) => void | Promise<void>;
+  /** The server is answering, so the message is part of the chat. */
+  onDelivered?: () => void | Promise<void>;
   contexts?: Partial<NonNullable<BlockSuitePresets.ChatOptions['contexts']>>;
   attachments?: (string | Blob | File)[];
   selectedSources?: {

@@ -1,6 +1,10 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
 import type { AIRequestService } from '../request';
+import type {
+  AICreatedMessage,
+  AIWithdrawOutcome,
+} from '../request/copilot-client';
 import type { AIChatAction, AIChatSendOptions } from './actions';
 import type { AIChatSessionStrategy } from './session-strategy';
 import {
@@ -49,6 +53,8 @@ export class AIChatRuntime {
     userMessage: AIChatMessage;
     sessionId: string | null;
     isScopeCurrent: () => boolean;
+    /** Created on the server, but no answer has confirmed its delivery. */
+    message?: AICreatedMessage;
   };
 
   constructor(private readonly options: RuntimeOptions) {
@@ -562,6 +568,9 @@ export class AIChatRuntime {
       composerAttachments: this.composerAttachments,
       content,
       onPersisted: options.onPersisted,
+      onBeforeStream: options.onBeforeStream,
+      onDelivered: options.onDelivered,
+      isPersisted: false,
       scopeSelectors,
       focusSelectors,
       selectedDocIds,
@@ -600,7 +609,8 @@ export class AIChatRuntime {
     retryExisting = false,
     onAccepted?: () => void,
     onCompleted?: () => void | Promise<void>,
-    retained?: ReturnType<AIChatRuntime['captureSend']>
+    retained?: ReturnType<AIChatRuntime['captureSend']>,
+    message?: AICreatedMessage
   ) {
     const prepared = retained ?? this.captureSend(options);
     const {
@@ -610,7 +620,8 @@ export class AIChatRuntime {
       focusSelectors,
       selectedDocIds,
     } = prepared;
-    if (!content.trim() || !this.snapshot.uiPolicy.canSend) return;
+    if (!content.trim() || !(retryExisting || this.snapshot.uiPolicy.canSend))
+      return;
     const { seq, signal } = this.beginRequest();
     if (signal.aborted) return;
     this.commit({
@@ -631,13 +642,21 @@ export class AIChatRuntime {
     if (signal.aborted || seq !== this.requestSeq) return;
     const userMessage = this.getLastUserMessage();
     if (!userMessage) return;
-    const retryState = {
+    const retryState: NonNullable<typeof this.retrySend> = {
       prepared,
       userMessage,
       sessionId: this.snapshot.activeSessionId,
       isScopeCurrent: this.captureScope(),
+      message,
     };
     this.retrySend = retryState;
+    let isDelivered = false;
+    const confirmDelivery = () => {
+      if (isDelivered) return;
+      isDelivered = true;
+      if (this.getRetrySend() === retryState) this.retrySend = undefined;
+      this.reportDelivered(prepared);
+    };
     try {
       signal.throwIfAborted();
       onAccepted?.();
@@ -684,9 +703,13 @@ export class AIChatRuntime {
         scopeSelectors,
         focusSelectors,
         liveEditorContext,
-        onMessageCreated: () => {
+        messageId: message?.messageId,
+        onBeforeStream: prepared.onBeforeStream,
+        onMessageCreated: (messageId: string) => {
           if (this.getRetrySend() !== retryState) return;
-          this.retrySend = undefined;
+          retryState.message = { sessionId: session.sessionId, messageId };
+          if (prepared.isPersisted) return;
+          prepared.isPersisted = true;
           Promise.resolve()
             .then(() => {
               if (
@@ -703,12 +726,13 @@ export class AIChatRuntime {
 
       for await (const chunk of stream) {
         if (seq !== this.requestSeq) return;
+        confirmDelivery();
         this.appendAssistantContent(chunk);
         if (seq !== this.requestSeq) return;
         this.commit({ status: 'transmitting' });
       }
       if (seq !== this.requestSeq) return;
-      if (this.getRetrySend() === retryState) this.retrySend = undefined;
+      confirmDelivery();
       const clearText =
         !prepared.isolated &&
         this.composerTextRevision === prepared.composerTextRevision;
@@ -759,20 +783,71 @@ export class AIChatRuntime {
     }
   }
 
+  private reportDelivered({
+    onDelivered,
+  }: ReturnType<AIChatRuntime['captureSend']>) {
+    Promise.resolve()
+      .then(() => onDelivered?.())
+      .catch(() => console.warn('AI chat delivery callback failed.'));
+  }
+
+  withdrawMessage(message: AICreatedMessage, signal?: AbortSignal) {
+    return this.options.request.withdrawMessage(message, signal);
+  }
+
+  /**
+   * A connection can fail after the message was created and before its answer
+   * started. Creating it again could duplicate it, and regenerating could
+   * replace the previous answer, so the server decides which one applies.
+   * Returns undefined when that is still unknown.
+   */
+  private async checkDelivery(
+    retained: NonNullable<typeof this.retrySend>
+  ): Promise<AIWithdrawOutcome | undefined> {
+    if (!retained.message) return 'withdrawn';
+    const { seq, signal } = this.beginRequest();
+    if (signal.aborted) return;
+    this.commit({
+      status: 'loading',
+      error: null,
+      messages: this.resetLastAssistantMessage(this.snapshot.messages),
+    });
+    try {
+      signal.throwIfAborted();
+      const outcome = await this.withdrawMessage(retained.message, signal);
+      if (seq !== this.requestSeq || this.getRetrySend() !== retained) return;
+      if (outcome === 'withdrawn') retained.message = undefined;
+      if (outcome === 'accepted') {
+        this.retrySend = undefined;
+        this.reportDelivered(retained.prepared);
+      }
+      return outcome;
+    } catch (error) {
+      if (seq !== this.requestSeq) return;
+      this.commit({ status: 'error', error: this.toError(error) });
+      return;
+    }
+  }
+
   private async retry(onCompleted?: () => void | Promise<void>) {
     if (!this.snapshot.uiPolicy.canSend) {
       return;
     }
     const retained = this.getRetrySend();
     if (retained) {
-      await this.send(
-        retained.prepared.options,
-        true,
-        undefined,
-        onCompleted,
-        retained.prepared
-      );
-      return;
+      const outcome = await this.checkDelivery(retained);
+      if (!outcome) return;
+      if (outcome !== 'accepted') {
+        await this.send(
+          retained.prepared.options,
+          true,
+          undefined,
+          onCompleted,
+          retained.prepared,
+          retained.message
+        );
+        return;
+      }
     }
     if (!this.snapshot.activeSessionId) {
       const lastUserMessage = this.getLastUserMessage();

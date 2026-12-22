@@ -1987,6 +1987,8 @@ export interface Mutation {
   /** Upload a comment attachment and return the access url */
   uploadCommentAttachment: Scalars['String']['output'];
   verifyEmail: Scalars['Boolean']['output'];
+  /** Withdraw a created chat message so that it can be sent again. Returns false when it is already part of the chat */
+  withdrawCopilotMessage: Scalars['Boolean']['output'];
 }
 
 export interface MutationAbortBlobUploadArgs {
@@ -2463,6 +2465,11 @@ export interface MutationUploadCommentAttachmentArgs {
 
 export interface MutationVerifyEmailArgs {
   token: Scalars['String']['input'];
+}
+
+export interface MutationWithdrawCopilotMessageArgs {
+  messageId: Scalars['String']['input'];
+  sessionId: Scalars['String']['input'];
 }
 
 export interface NoCopilotProviderAvailableDataType {
@@ -5469,6 +5476,16 @@ export type CreateCopilotMessageMutationVariables = Exact<{
 export type CreateCopilotMessageMutation = {
   __typename?: 'Mutation';
   createCopilotMessage: string;
+};
+
+export type WithdrawCopilotMessageMutationVariables = Exact<{
+  sessionId: Scalars['String']['input'];
+  messageId: Scalars['String']['input'];
+}>;
+
+export type WithdrawCopilotMessageMutation = {
+  __typename?: 'Mutation';
+  withdrawCopilotMessage: boolean;
 };
 
 export type CopilotQuotaQueryVariables = Exact<{ [key: string]: never }>;
@@ -8579,6 +8596,11 @@ export type Mutations =
       name: 'createCopilotMessageMutation';
       variables: CreateCopilotMessageMutationVariables;
       response: CreateCopilotMessageMutation;
+    }
+  | {
+      name: 'withdrawCopilotMessageMutation';
+      variables: WithdrawCopilotMessageMutationVariables;
+      response: WithdrawCopilotMessageMutation;
     }
   | {
       name: 'cleanupCopilotSessionMutation';

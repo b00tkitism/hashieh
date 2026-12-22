@@ -21,6 +21,7 @@ import {
 } from './action-definitions';
 import { createWorkspaceByokLocalLease } from './byok-local-lease';
 import {
+  type AICreatedMessage,
   CopilotClient,
   type CopilotClient as CopilotClientType,
   Endpoint,
@@ -489,6 +490,10 @@ export class AIRequestService {
     return sessionId;
   }
 
+  withdrawMessage(message: AICreatedMessage, signal?: AbortSignal) {
+    return this.client.withdrawMessage(message, signal);
+  }
+
   reportLastAction(event: ActionEventType, host?: unknown) {
     const lastAction = host
       ? this.actionHistory.findLast(item => item.options.host === host)
@@ -524,6 +529,8 @@ export class AIRequestService {
     options.signal?.throwIfAborted();
     const recordedOptions = { ...options };
     delete recordedOptions.onMessageCreated;
+    delete recordedOptions.onBeforeStream;
+    delete recordedOptions.messageId;
     this.actionHistory.push({ action: id, options: recordedOptions });
     if (this.actionHistory.length > 10) {
       this.actionHistory.shift();

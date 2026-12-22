@@ -19,6 +19,7 @@ import {
   type QueryResponse,
   type RequestOptions,
   updateCopilotSessionMutation,
+  withdrawCopilotMessageMutation,
 } from '@affine/graphql';
 import { getCurrentStore } from '@toeverything/infra';
 
@@ -82,6 +83,14 @@ function codeToError(error: UserFriendlyError) {
       );
   }
 }
+
+export type AICreatedMessage = {
+  readonly sessionId: string;
+  readonly messageId: string;
+};
+
+/** Older servers cannot tell whether a message reached the chat. */
+export type AIWithdrawOutcome = 'withdrawn' | 'accepted' | 'unsupported';
 
 export function resolveError(err: any) {
   return codeToError(toUserFriendlyError(err));
@@ -206,6 +215,35 @@ export class CopilotClient {
       throw new GeneralNetworkError('AI message could not be saved.');
     }
     return messageId;
+  }
+
+  /** Decides an unknown delivery. A withdrawn message is safe to send again. */
+  async withdrawMessage(
+    { sessionId, messageId }: AICreatedMessage,
+    signal?: AbortSignal
+  ): Promise<AIWithdrawOutcome> {
+    let withdrawn: unknown;
+    try {
+      const res = await this.gql({
+        query: withdrawCopilotMessageMutation,
+        variables: { sessionId, messageId },
+        signal,
+      });
+      withdrawn = res?.withdrawCopilotMessage;
+    } catch (err) {
+      const error = toUserFriendlyError(err);
+      if (
+        error.name === 'GRAPHQL_BAD_REQUEST' &&
+        error.message.includes('Cannot query field "withdrawCopilotMessage"')
+      )
+        return 'unsupported';
+      throw codeToError(error);
+    }
+    if (typeof withdrawn !== 'boolean')
+      throw new GeneralNetworkError(
+        'AI message delivery could not be checked.'
+      );
+    return withdrawn ? 'withdrawn' : 'accepted';
   }
 
   async getSession(workspaceId: string, sessionId: string) {

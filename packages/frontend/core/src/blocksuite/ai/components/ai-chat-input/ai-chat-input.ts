@@ -748,12 +748,13 @@ export class AIChatInput extends SignalWatcher(
       this.docId === docId &&
       this.connectionVersion === connectionVersion &&
       (!this.isContextCurrent || this.isContextCurrent());
-    if (!isCurrent()) return;
+    if (!runtime || !isCurrent()) return;
     return {
       inbox: draft.pending,
       scope: runtime,
       host,
       isCurrent,
+      withdraw: (message, signal) => runtime.withdrawMessage(message, signal),
       send: request => this.send(request.payload.input, undefined, request),
     };
   }
@@ -1528,9 +1529,11 @@ export class AIChatInput extends SignalWatcher(
             }
           : undefined,
         onCompleted,
+        onBeforeStream: pending?.onBeforeStream,
+        onDelivered: pending?.onDelivered,
         onPersisted: () => {
-          if (pending) return pending.onPersisted();
           if (
+            pending ||
             this.connectionVersion !== connectionVersion ||
             this.runtime !== runtime ||
             this.aiDraftService !== draft ||
@@ -1539,7 +1542,6 @@ export class AIChatInput extends SignalWatcher(
           )
             return;
           if (context.consume()) onPersisted?.();
-          return;
         },
         input: text,
         contexts: this._getMatchedContexts(context.value, !pending),

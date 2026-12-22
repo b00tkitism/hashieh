@@ -66,6 +66,7 @@ vi.mock('@affine/graphql', () => ({
     Collection: 'collection',
   },
   createCopilotMessageMutation: Symbol('createCopilotMessageMutation'),
+  withdrawCopilotMessageMutation: Symbol('withdrawCopilotMessageMutation'),
   createWorkspaceByokLocalLeaseMutation,
 }));
 
@@ -288,6 +289,64 @@ describe('runtime request transport preparation and cancellation', () => {
     } finally {
       warning.mockRestore();
     }
+  });
+
+  test('an answer is requested only after its message was recorded', async () => {
+    const client = createClient();
+    const service = new AIRequestService(client);
+    const recording = Promise.withResolvers<void>();
+    const beforeStream = vi.fn(() => recording.promise);
+    const answer = drainActionResult(
+      await service.executeAction('chat', {
+        workspaceId: 'workspace-1',
+        sessionId: 'session-1',
+        input: 'question',
+        stream: true,
+        onBeforeStream: beforeStream,
+      })
+    );
+    await vi.waitFor(() =>
+      expect(beforeStream).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'session-1',
+        messageId: 'message-1',
+      })
+    );
+    expect(client.chatTextStream).not.toHaveBeenCalled();
+    recording.resolve();
+    await answer;
+    expect(client.chatTextStream).toHaveBeenCalledOnce();
+
+    const refused = await service.executeAction('chat', {
+      workspaceId: 'workspace-1',
+      input: 'question',
+      stream: true,
+      onBeforeStream: async () => {
+        throw new Error('Taken over by another tab');
+      },
+    });
+    await expect(drainActionResult(refused)).rejects.toThrow('Taken over');
+    expect(client.chatTextStream).toHaveBeenCalledOnce();
+    expect(
+      service['actionHistory'].at(-1)?.options.onBeforeStream
+    ).toBeUndefined();
+  });
+
+  test('a known message is answered without being created again', async () => {
+    const client = createClient();
+    await drainActionResult(
+      await new AIRequestService(client).executeAction('chat', {
+        workspaceId: 'workspace-1',
+        sessionId: 'session-1',
+        input: 'question',
+        stream: true,
+        messageId: 'message-0',
+      })
+    );
+    expect(client.createMessage).not.toHaveBeenCalled();
+    expect(client.chatTextStream).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messageId: 'message-0', retry: false }),
+      expect.anything()
+    );
   });
 
   test('message creation is acknowledged before generation and never on failed persistence', async () => {

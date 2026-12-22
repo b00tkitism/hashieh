@@ -448,7 +448,7 @@ describe('AIChatRuntime', () => {
     runtime.dispose();
   });
 
-  test('a persisted message retries generation without resubmitting its payload or retaining local files', async () => {
+  test('an accepted message retries generation without resubmitting its payload or retaining local files', async () => {
     const request = createRequest({
       executeAction: vi
         .fn()
@@ -457,6 +457,7 @@ describe('AIChatRuntime', () => {
           throw new Error('Generation unavailable');
         })
         .mockResolvedValue(stream(['retried'])),
+      withdrawMessage: vi.fn().mockResolvedValue('accepted'),
     });
     const runtime = createRuntime(request);
     await runtime.dispatch({ type: 'initialize' });
@@ -467,8 +468,8 @@ describe('AIChatRuntime', () => {
       attachments: [new File(['original'], 'original.txt')],
     });
     expect(runtime.getSnapshot().status).toBe('error');
-    expect(runtime['retrySend']).toBeUndefined();
     await runtime.dispatch({ type: 'retry', messageId: '' });
+    expect(runtime['retrySend']).toBeUndefined();
     const retry = vi.mocked(request.executeAction).mock.calls.at(-1)?.[1];
     expect(retry).toMatchObject({ retry: true, sessionId: 'session-1' });
     expect(retry?.input).toBeUndefined();
@@ -2931,6 +2932,127 @@ describe('AIChatRuntime', () => {
       runtime.dispose();
     }
   );
+
+  const interruptedFirst = (message = 'saved-user') => {
+    let attempts = 0;
+    return vi.fn(async (_action, options) => {
+      attempts++;
+      if (!options.retry && !options.messageId)
+        options.onMessageCreated?.(`${message}-${attempts}`);
+      const failing = attempts === 1;
+      return (async function* () {
+        if (failing) throw new Error('Connection lost');
+        yield 'Answer';
+      })();
+    });
+  };
+
+  test.each([
+    // Regenerating would answer the previous question and delete its answer.
+    ['withdrawn', { input: 'Question' }],
+    ['accepted', { retry: true }],
+    ['unsupported', { input: 'Question', messageId: 'saved-user-1' }],
+  ] as const)(
+    'retrying a message whose answer never started follows its %s delivery',
+    async (outcome, expected) => {
+      const request = createRequest({
+        executeAction: interruptedFirst(),
+        withdrawMessage: vi.fn().mockResolvedValue(outcome),
+      });
+      const runtime = createRuntime(request);
+      await runtime.dispatch({ type: 'initialize' });
+      const persisted = vi.fn();
+      await runtime.dispatch({
+        type: 'send',
+        input: 'Question',
+        onPersisted: persisted,
+      });
+      expect(runtime.getSnapshot().status).toBe('error');
+      await runtime.dispatch({ type: 'retry', messageId: '' });
+      expect(request.withdrawMessage).toHaveBeenCalledExactlyOnceWith(
+        { sessionId: 'session-1', messageId: 'saved-user-1' },
+        expect.any(AbortSignal)
+      );
+      const retried = vi.mocked(request.executeAction).mock.calls[1][1];
+      expect(retried).toMatchObject(expected);
+      expect(!!retried.retry).toBe(outcome === 'accepted');
+      expect(retried.messageId).toBe(
+        outcome === 'unsupported' ? 'saved-user-1' : undefined
+      );
+      expect(runtime.getSnapshot().status).toBe('success');
+      // The typed draft was already cleared for the first attempt.
+      expect(persisted).toHaveBeenCalledOnce();
+      runtime.dispose();
+    }
+  );
+
+  test('an unknown delivery that cannot be checked is not sent again', async () => {
+    const request = createRequest({
+      executeAction: interruptedFirst(),
+      withdrawMessage: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Still offline'))
+        .mockResolvedValue('withdrawn'),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    await runtime.dispatch({ type: 'send', input: 'Question' });
+    await runtime.dispatch({ type: 'retry', messageId: '' });
+    expect(request.executeAction).toHaveBeenCalledOnce();
+    expect(runtime.getSnapshot()).toMatchObject({
+      status: 'error',
+      error: { message: 'Still offline' },
+    });
+    await runtime.dispatch({ type: 'retry', messageId: '' });
+    expect(request.executeAction).toHaveBeenCalledTimes(2);
+    expect(runtime.getSnapshot().status).toBe('success');
+    runtime.dispose();
+  });
+
+  test('stopping while a delivery is checked sends nothing', async () => {
+    const checking = Promise.withResolvers<'withdrawn'>();
+    const request = createRequest({
+      executeAction: interruptedFirst(),
+      withdrawMessage: vi.fn(() => checking.promise),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    await runtime.dispatch({ type: 'send', input: 'Question' });
+    const retry = runtime.dispatch({ type: 'retry', messageId: '' });
+    await runtime.dispatch({ type: 'stop' });
+    checking.resolve('withdrawn');
+    await retry;
+    expect(request.executeAction).toHaveBeenCalledOnce();
+    runtime.dispose();
+  });
+
+  test('an answer that started is regenerated without checking its delivery', async () => {
+    const request = createRequest({
+      withdrawMessage: vi.fn(),
+      executeAction: vi.fn(async (_action, options) => {
+        if (!options.retry) options.onMessageCreated?.('saved-user');
+        const failing = !options.retry;
+        return (async function* () {
+          yield 'Partial';
+          if (failing) throw new Error('Interrupted response');
+        })();
+      }),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    const delivered = vi.fn();
+    await runtime.dispatch({
+      type: 'send',
+      input: 'Question',
+      onDelivered: delivered,
+    });
+    expect(delivered).toHaveBeenCalledOnce();
+    await runtime.dispatch({ type: 'retry', messageId: '' });
+    expect(request.withdrawMessage).not.toHaveBeenCalled();
+    expect(vi.mocked(request.executeAction).mock.calls[1][1].retry).toBe(true);
+    expect(delivered).toHaveBeenCalledOnce();
+    runtime.dispose();
+  });
 
   test.each(['reopened session', 'reused session identity'])(
     'new chat keeps exactly one draft after a %s',

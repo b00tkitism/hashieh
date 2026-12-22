@@ -1,6 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
+import { gqlFetcherFactory } from '@affine/graphql';
 import { describe, expect, test, vi } from 'vitest';
 
 import {
@@ -30,6 +31,65 @@ describe('CopilotClient action streams', () => {
         message: 'AI message could not be saved.',
       });
     }
+  });
+
+  const respond = (status: number, body: unknown) =>
+    new CopilotClient(
+      gqlFetcherFactory(
+        '/graphql',
+        vi.fn(async () => Response.json(body, { status }))
+      ),
+      vi.fn()
+    );
+  const message = { sessionId: 'session', messageId: 'message' };
+
+  test.each([
+    [true, 'withdrawn'],
+    [false, 'accepted'],
+  ] as const)('a withdrawal result of %s means %s', async (value, outcome) => {
+    const gql = vi.fn().mockResolvedValue({ withdrawCopilotMessage: value });
+    const signal = new AbortController().signal;
+    await expect(
+      new CopilotClient(gql, vi.fn()).withdrawMessage(message, signal)
+    ).resolves.toBe(outcome);
+    expect(gql).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ variables: message, signal })
+    );
+  });
+
+  test('only a server without the mutation is reported as unsupported', async () => {
+    // Captured from the server. See `message-withdrawal.e2e.ts`.
+    const failure = (name: string, detail: string) => ({
+      errors: [
+        {
+          message: detail,
+          extensions: {
+            status: 400,
+            code: 'Bad Request',
+            type: 'BAD_REQUEST',
+            name,
+            message: `GraphQL bad request, code: GRAPHQL_VALIDATION_FAILED, ${detail}`,
+          },
+        },
+      ],
+    });
+    await expect(
+      respond(
+        400,
+        failure(
+          'GRAPHQL_BAD_REQUEST',
+          'Cannot query field "withdrawCopilotMessage" on type "Mutation". Did you mean "createCopilotMessage"?'
+        )
+      ).withdrawMessage(message)
+    ).resolves.toBe('unsupported');
+    for (const client of [
+      respond(400, failure('GRAPHQL_BAD_REQUEST', 'Syntax Error')),
+      respond(404, failure('COPILOT_SESSION_NOT_FOUND', 'Session not found')),
+      respond(502, 'Bad gateway'),
+      respond(200, { data: { withdrawCopilotMessage: null } }),
+      respond(200, { data: {} }),
+    ])
+      await expect(client.withdrawMessage(message)).rejects.toThrow();
   });
 
   test('valid message identity is preserved with request cancellation and timeout', async () => {

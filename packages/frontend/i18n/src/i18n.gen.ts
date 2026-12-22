@@ -962,9 +962,25 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.pending-retry"](): string;
     /**
-      * `Delivery status is unknown. Check the conversation before sending again. This request is retained and will not be retried automatically.`
+      * `The connection was lost while this request was being sent, so it may already be in the chat. Check its delivery before you send it again.`
       */
     ["com.affine.ai.chat-panel.pending-uncertain"](): string;
+    /**
+      * `This request is not in the chat yet. If no other tab is sending it now, you can send it again.`
+      */
+    ["com.affine.ai.chat-panel.pending-interrupted"](): string;
+    /**
+      * `Check delivery`
+      */
+    ["com.affine.ai.chat-panel.pending-check"](): string;
+    /**
+      * `That request had already reached the chat, so it was removed from this list.`
+      */
+    ["com.affine.ai.chat-panel.pending-delivered"](): string;
+    /**
+      * `This server cannot confirm whether the request arrived. Look for it in the chat before you send it again. You can export or discard this copy.`
+      */
+    ["com.affine.ai.chat-panel.pending-unverifiable"](): string;
     /**
       * `The request could not be completed. Try again to reload the inbox, and check the delivery status before you send anything twice. Your current draft was not replaced.`
       */

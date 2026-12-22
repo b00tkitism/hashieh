@@ -9,6 +9,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 import type { AIDraftState } from './ai-draft';
 import { emptyDraftContext } from './ai-draft-context';
+import type { AIPendingDelivery } from './ai-pending-memory';
 import {
   AI_PENDING_LIMITS,
   AI_PENDING_MEMORY_LIMITS,
@@ -40,6 +41,11 @@ const payload = (input = 'pending request'): AIDraftState => ({
   quote: '',
   markdown: '',
   images: [],
+});
+
+const delivery = (messageId = 'message-a'): AIPendingDelivery => ({
+  sessionId: 'session-a',
+  messageId,
 });
 
 function connection(databaseName = `ai-pending-test-${crypto.randomUUID()}`) {
@@ -218,7 +224,7 @@ test('repeated delivery is idempotent and changed content or creation time is re
   expect(await storage.list(owner, signal())).toHaveLength(1);
 });
 
-test('independent connections atomically claim once and retain uncertainty after restart', async () => {
+test('independent connections atomically claim once, and a restart never hands over the old attempt', async () => {
   const { storage, databaseName } = connection();
   const other = connection(databaseName).storage;
   const request = identity();
@@ -237,14 +243,19 @@ test('independent connections atomically claim once and retain uncertainty after
   other.dispose();
   const reopened = connection(databaseName).storage;
   expect(await reopened.list(owner, signal())).toMatchObject([
-    { id: request.id, revision: 2, status: 'uncertain' },
+    { id: request.id, revision: 2, status: 'uncertain', delivery: undefined },
   ]);
+  const [won] = results.flatMap(result =>
+    result.status === 'fulfilled' ? [result.value] : []
+  );
+  const next = await reopened.claim(owner, request.id, 2, signal());
   await expect(
-    reopened.claim(owner, request.id, 2, signal())
+    reopened.handOver(owner, won, delivery(), signal())
   ).rejects.toBeInstanceOf(AIPendingConflictError);
   await expect(
-    reopened.discard(owner, request.id, 2, signal())
+    reopened.releaseUnsent(owner, won, signal())
   ).rejects.toBeInstanceOf(AIPendingConflictError);
+  await reopened.handOver(owner, next, delivery(), signal());
   expect((await reopened.read(owner, request.id, signal()))!.input).toBe(
     'pending request'
   );
@@ -889,7 +900,7 @@ test('releasing an unsent memory claim allows one later claim', async () => {
   await storage.retain(owner, request, payload(), signal()).catch(() => {});
   const first = await storage.claim(owner, request.id, 0, signal());
   await expect(
-    storage.claim(owner, request.id, first.revision, signal())
+    storage.claim(owner, request.id, 0, signal())
   ).rejects.toBeInstanceOf(AIPendingConflictError);
   await storage.releaseUnsent(owner, first, signal());
   await expect(
@@ -940,4 +951,140 @@ test('the desktop shell learns about unsaved work once per change', async () => 
   expect(changed.mock.calls).toEqual([[true]]);
   await storage.save(owner, requests[1].id, signal());
   expect(changed.mock.calls).toEqual([[true], [false]]);
+});
+
+test.each(['saved', 'memory'] as const)(
+  'a %s request that was handed over waits for the server to decide',
+  async place => {
+    const { storage } = connection();
+    const request = identity();
+    const repair = place === 'memory' ? failWrites() : () => {};
+    await storage.retain(owner, request, payload(), signal()).catch(() => {});
+    const items = async () =>
+      place === 'memory'
+        ? storage.retained(owner)
+        : await storage.list(owner, signal());
+    const send = async (message: AIPendingDelivery) => {
+      const [item] = await items();
+      const claim = await storage.claim(
+        owner,
+        request.id,
+        item.revision,
+        signal()
+      );
+      return await storage.handOver(owner, claim, message, signal());
+    };
+    const claim = await send(delivery());
+    // Handing over the same message again is harmless, another one is not.
+    const again = await storage.handOver(owner, claim, delivery(), signal());
+    await expect(
+      storage.handOver(owner, again, delivery('message-b'), signal())
+    ).rejects.toBeInstanceOf(AIPendingConflictError);
+    const [uncertain] = await items();
+    expect(uncertain).toMatchObject({
+      status: 'uncertain',
+      delivery: delivery(),
+      saved: place === 'saved',
+    });
+    await expect(
+      storage.claim(owner, request.id, uncertain.revision, signal())
+    ).rejects.toBeInstanceOf(AIPendingConflictError);
+    await expect(
+      storage.releaseUnsent(owner, again, signal())
+    ).rejects.toBeInstanceOf(AIPendingConflictError);
+    await expect(
+      storage.settle(
+        owner,
+        request.id,
+        delivery('message-b'),
+        'withdrawn',
+        signal()
+      )
+    ).rejects.toBeInstanceOf(AIPendingConflictError);
+
+    await storage.settle(owner, request.id, delivery(), 'withdrawn', signal());
+    expect(await items()).toMatchObject([
+      { status: 'pending', delivery: undefined },
+    ]);
+    await expect(
+      storage.acknowledge(owner, again, signal())
+    ).rejects.toBeInstanceOf(AIPendingConflictError);
+    await send(delivery('message-b'));
+    await storage.settle(
+      owner,
+      request.id,
+      delivery('message-b'),
+      'accepted',
+      signal()
+    );
+    expect(await items()).toEqual([]);
+    repair();
+    // The original event may still arrive again.
+    await storage.retain(owner, request, payload(), signal());
+    expect(await storage.list(owner, signal())).toEqual([]);
+    expect(storage.retained(owner)).toEqual([]);
+  }
+);
+
+test('a save in progress cannot lose the message a request was handed over with', async () => {
+  const { storage, databaseName } = connection();
+  const repair = failWrites();
+  const request = identity();
+  await storage.retain(owner, request, payload(), signal()).catch(() => {});
+  const claim = await storage.claim(owner, request.id, 0, signal());
+  repair();
+  const saving = storage.save(owner, request.id, signal());
+  const handedOver = await storage.handOver(owner, claim, delivery(), signal());
+  await saving;
+  expect(storage.retained(owner)).toEqual([]);
+  expect(await rawRecords(databaseName)).toMatchObject([
+    { status: 'uncertain', attempt: claim.attempt, delivery: delivery() },
+  ]);
+  await storage.acknowledge(owner, handedOver, signal());
+  expect(await storage.list(owner, signal())).toEqual([]);
+});
+
+test('a copy handed over from memory is saved with its message', async () => {
+  const { storage, databaseName } = connection();
+  const repair = failWrites();
+  const request = identity();
+  await storage.retain(owner, request, payload(), signal()).catch(() => {});
+  const claim = await storage.claim(owner, request.id, 0, signal());
+  await storage.handOver(owner, claim, delivery(), signal());
+  repair();
+  await storage.save(owner, request.id, signal());
+  expect(await rawRecords(databaseName)).toMatchObject([
+    { status: 'uncertain', delivery: delivery() },
+  ]);
+  await storage.settle(owner, request.id, delivery(), 'withdrawn', signal());
+  expect(await storage.list(owner, signal())).toMatchObject([
+    { status: 'pending' },
+  ]);
+});
+
+test('an uncertain request can be discarded, which stops the attempt that owns it', async () => {
+  const { storage } = connection();
+  const request = identity();
+  await storage.enqueue(owner, request, payload(), signal());
+  const claim = await storage.claim(owner, request.id, 1, signal());
+  await storage.discard(owner, request.id, claim.revision, signal());
+  expect(await storage.list(owner, signal())).toEqual([]);
+  await expect(
+    storage.handOver(owner, claim, delivery(), signal())
+  ).rejects.toBeInstanceOf(AIPendingConflictError);
+});
+
+test.each([
+  { sessionId: 'session-a' },
+  { sessionId: '', messageId: 'message-a' },
+  { sessionId: 'session-a', messageId: 1 },
+  null,
+])('a damaged stored message %j fails closed', async damaged => {
+  const { storage, databaseName } = connection();
+  const request = identity();
+  await storage.enqueue(owner, request, payload(), signal());
+  await storage.claim(owner, request.id, 1, signal());
+  await alterRecord(databaseName, record => ({ ...record, delivery: damaged }));
+  await expect(storage.list(owner, signal())).rejects.toThrow();
+  await expect(storage.claim(owner, request.id, 2, signal())).rejects.toThrow();
 });

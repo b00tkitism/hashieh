@@ -1,4 +1,5 @@
 import type { AIDraftState } from './ai-draft';
+import type { AIPendingDelivery } from './ai-pending-memory';
 import {
   type AIPendingClaim,
   type AIPendingIdentity,
@@ -92,6 +93,30 @@ export class AIPendingInbox {
   claim(id: string, revision: number, signal?: AbortSignal) {
     return this.run(
       lifetime => this.storage.claim(this.owner, id, revision, lifetime),
+      signal
+    );
+  }
+
+  handOver(
+    claim: AIPendingClaim,
+    delivery: AIPendingDelivery,
+    signal?: AbortSignal
+  ) {
+    return this.run(
+      lifetime => this.storage.handOver(this.owner, claim, delivery, lifetime),
+      signal
+    );
+  }
+
+  settle(
+    id: string,
+    delivery: AIPendingDelivery,
+    outcome: 'accepted' | 'withdrawn',
+    signal?: AbortSignal
+  ) {
+    return this.run(
+      lifetime =>
+        this.storage.settle(this.owner, id, delivery, outcome, lifetime),
       signal
     );
   }

@@ -8,6 +8,12 @@ export const AI_PENDING_MEMORY_LIMITS = Object.freeze({
   settled: 256,
 });
 
+/** The server's message for a request that may have reached the chat. */
+export type AIPendingDelivery = {
+  readonly sessionId: string;
+  readonly messageId: string;
+};
+
 /** A detached request that is not known to be saved. It never holds an editor. */
 export type AIPendingEntry<Text, Payload> = {
   readonly owner: string;
@@ -20,6 +26,7 @@ export type AIPendingEntry<Text, Payload> = {
   payload?: Payload;
   revision: number;
   attempt?: string;
+  delivery?: AIPendingDelivery;
   failure?: AIPendingFailure;
   saving?: Promise<void>;
 };

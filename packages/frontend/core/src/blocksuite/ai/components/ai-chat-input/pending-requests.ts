@@ -2,6 +2,7 @@ import type { AIDraftState } from '@affine/core/modules/ai-button/services/ai-dr
 import { exportDraftRecovery } from '@affine/core/modules/ai-button/services/ai-draft-recovery';
 import type { AIPendingInbox } from '@affine/core/modules/ai-button/services/ai-pending-inbox';
 import {
+  type AIPendingClaim,
   AIPendingConflictError,
   type AIPendingFailure,
   type AIPendingSummary,
@@ -16,6 +17,10 @@ import {
 } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 
+import type {
+  AICreatedMessage,
+  AIWithdrawOutcome,
+} from '../../runtime/request/copilot-client';
 import { reviewPendingRequest } from './pending-request-review';
 
 const FAILURE_KEYS = {
@@ -37,7 +42,8 @@ export type PendingSend = {
   payload: AIDraftState;
   signal: AbortSignal;
   onAccepted: () => void;
-  onPersisted: () => Promise<void>;
+  onBeforeStream: (message: AICreatedMessage) => Promise<void>;
+  onDelivered: () => Promise<void>;
 };
 
 export type PendingBinding = {
@@ -46,7 +52,20 @@ export type PendingBinding = {
   host: unknown;
   isCurrent: () => boolean;
   send: (request: PendingSend) => Promise<void>;
+  withdraw: (
+    message: AICreatedMessage,
+    signal: AbortSignal
+  ) => Promise<AIWithdrawOutcome>;
 };
+
+const DELIVERY_CHECK_MILLISECONDS = 15_000;
+
+type PendingAction = 'send' | 'check' | 'discard' | 'export';
+
+/** Only a request that was handed over can already be in the chat. */
+function isSendable(item: AIPendingSummary) {
+  return !item.delivery && !EXPORT_ONLY.has(item.failure);
+}
 
 export class PendingRequestsController implements ReactiveController {
   private binding?: PendingBinding;
@@ -57,6 +76,7 @@ export class PendingRequestsController implements ReactiveController {
   private busy = false;
   private sending?: string;
   private failed = false;
+  private outcome?: Exclude<AIWithdrawOutcome, 'withdrawn'>;
 
   constructor(
     private readonly host: ReactiveControllerHost,
@@ -101,6 +121,7 @@ export class PendingRequestsController implements ReactiveController {
     this.busy = false;
     this.sending = undefined;
     this.failed = false;
+    this.outcome = undefined;
   }
 
   reportFailure() {
@@ -152,10 +173,7 @@ export class PendingRequestsController implements ReactiveController {
     }
   }
 
-  private async act(
-    item: AIPendingSummary,
-    action: 'send' | 'discard' | 'export'
-  ) {
+  private async act(item: AIPendingSummary, action: PendingAction) {
     const binding = this.binding;
     if (!binding?.isCurrent() || this.busy) return;
     const controller = new AbortController();
@@ -167,8 +185,14 @@ export class PendingRequestsController implements ReactiveController {
     const isCurrent = () =>
       this.binding === binding && binding.isCurrent() && !signal.aborted;
     this.busy = true;
+    this.outcome = undefined;
     this.host.requestUpdate();
     try {
+      if (action === 'check') {
+        if (item.delivery) await this.check(binding, item.id, item.delivery);
+        if (isCurrent()) this.failed = false;
+        return;
+      }
       const request = await binding.inbox.read(item.id, signal);
       if (!isCurrent()) return;
       if (!request || request.revision !== item.revision)
@@ -179,7 +203,8 @@ export class PendingRequestsController implements ReactiveController {
           await downloadBlob(file, 'affine-pending-ai-request.json');
         return;
       }
-      if (request.status !== 'pending') throw new AIPendingConflictError();
+      if (action === 'send' && !isSendable(request))
+        throw new AIPendingConflictError();
       const owner = binding.inbox.owner;
       const target = `${owner.baseUrl} · ${owner.accountId ?? I18n['com.affine.ai.chat-panel.draft-signed-out']()} · ${owner.workspaceId} · ${owner.docId ?? I18n['com.affine.ai.chat-panel.draft-workspace-chat']()}`;
       if (
@@ -197,27 +222,7 @@ export class PendingRequestsController implements ReactiveController {
         return;
       }
       const claim = await binding.inbox.claim(item.id, item.revision, signal);
-      let accepted = false;
-      this.sending = item.id;
-      this.host.requestUpdate();
-      try {
-        if (!isCurrent()) return;
-        await binding.send({
-          payload: request.payload,
-          signal,
-          onAccepted: () => {
-            accepted = true;
-          },
-          onPersisted: async () => {
-            await binding.inbox.acknowledge(claim);
-          },
-        });
-        if (!accepted) throw new Error('Pending request was not accepted');
-      } finally {
-        if (this.binding === binding) this.sending = undefined;
-        if (!accepted && binding.inbox.isCurrent())
-          await binding.inbox.releaseUnsent(claim);
-      }
+      await this.deliver(binding, claim, request.payload, signal, isCurrent);
     } catch {
       if (isCurrent()) this.reportFailure();
     } finally {
@@ -230,6 +235,80 @@ export class PendingRequestsController implements ReactiveController {
     }
   }
 
+  /**
+   * Sends a claimed request. Chat offers its own Retry after a failed answer,
+   * so the callbacks also have to work once the request is back in the inbox.
+   */
+  private async deliver(
+    binding: PendingBinding,
+    claim: AIPendingClaim,
+    payload: AIDraftState,
+    signal: AbortSignal,
+    isCurrent: () => boolean
+  ) {
+    const { inbox } = binding;
+    const { id } = claim;
+    let accepted = false;
+    let delivered = false;
+    let delivery: AICreatedMessage | undefined;
+    let returned: Promise<boolean> | undefined;
+    this.sending = id;
+    this.host.requestUpdate();
+    try {
+      if (!isCurrent()) return;
+      await binding.send({
+        payload,
+        signal,
+        onAccepted: () => {
+          accepted = true;
+        },
+        onBeforeStream: async message => {
+          if (await returned?.catch(() => false)) {
+            const item = await inbox.read(id);
+            if (!item) throw new AIPendingConflictError();
+            claim = await inbox.claim(id, item.revision);
+          }
+          returned = undefined;
+          claim = await inbox.handOver(claim, message);
+          delivery = message;
+        },
+        onDelivered: async () => {
+          delivered = true;
+          await inbox.acknowledge(claim);
+        },
+      });
+      if (!accepted) throw new Error('Pending request was not accepted');
+    } finally {
+      if (this.binding === binding) this.sending = undefined;
+      if (!delivered && inbox.isCurrent()) {
+        returned = delivery
+          ? this.check(binding, id, delivery)
+          : inbox.releaseUnsent(claim).then(() => true);
+        await returned;
+      }
+    }
+  }
+
+  /** Returns whether the request is waiting in the inbox again. */
+  private async check(
+    binding: PendingBinding,
+    id: string,
+    delivery: AICreatedMessage
+  ) {
+    const outcome = await binding.withdraw(
+      delivery,
+      AbortSignal.any([
+        binding.inbox.signal,
+        AbortSignal.timeout(DELIVERY_CHECK_MILLISECONDS),
+      ])
+    );
+    if (outcome !== 'unsupported')
+      await binding.inbox.settle(id, delivery, outcome);
+    if (this.binding === binding && outcome !== 'withdrawn')
+      this.outcome = outcome;
+    return outcome === 'withdrawn';
+  }
+
   private renderStatus(item: AIPendingSummary) {
     if (item.id === this.sending)
       return html`<p role="status">
@@ -238,7 +317,11 @@ export class PendingRequestsController implements ReactiveController {
     const uncertain =
       item.status === 'uncertain'
         ? html`<p role="status">
-            ${I18n['com.affine.ai.chat-panel.pending-uncertain']()}
+            ${
+              item.delivery
+                ? I18n['com.affine.ai.chat-panel.pending-uncertain']()
+                : I18n['com.affine.ai.chat-panel.pending-interrupted']()
+            }
           </p>`
         : nothing;
     if (item.saved) return uncertain;
@@ -253,12 +336,7 @@ export class PendingRequestsController implements ReactiveController {
 
   private renderItem(item: AIPendingSummary) {
     const idle = !item.saving && item.id !== this.sending;
-    const reviewable = idle && item.status === 'pending';
-    const action = (
-      kind: 'send' | 'discard' | 'export',
-      label: string,
-      visible: boolean
-    ) =>
+    const action = (kind: PendingAction, label: string, visible: boolean) =>
       visible
         ? html`<button
             type="button"
@@ -279,12 +357,17 @@ export class PendingRequestsController implements ReactiveController {
       ${action(
         'send',
         I18n['com.affine.ai.chat-panel.pending-review'](),
-        reviewable && !EXPORT_ONLY.has(item.failure)
+        idle && isSendable(item)
+      )}
+      ${action(
+        'check',
+        I18n['com.affine.ai.chat-panel.pending-check'](),
+        idle && !!item.delivery
       )}
       ${action(
         'discard',
         I18n['com.affine.ai.chat-panel.pending-discard'](),
-        reviewable
+        idle
       )}
       ${action(
         'export',
@@ -305,7 +388,8 @@ export class PendingRequestsController implements ReactiveController {
     ].sort((left, right) => left.createdAt - right.createdAt);
     const elsewhere = inbox.retainedElsewhere();
     const retryable = this.failed || retained.some(item => !item.saving);
-    if (!items.length && !retryable && !elsewhere) return nothing;
+    if (!items.length && !retryable && !elsewhere && !this.outcome)
+      return nothing;
     return html`<section
       class="chat-draft-notice"
       data-testid="pending-ai-requests"
@@ -314,6 +398,17 @@ export class PendingRequestsController implements ReactiveController {
         this.failed
           ? html`<p role="alert">
               ${I18n['com.affine.ai.chat-panel.pending-operation-failed']()}
+            </p>`
+          : nothing
+      }
+      ${
+        this.outcome
+          ? html`<p role="status">
+              ${
+                this.outcome === 'accepted'
+                  ? I18n['com.affine.ai.chat-panel.pending-delivered']()
+                  : I18n['com.affine.ai.chat-panel.pending-unverifiable']()
+              }
             </p>`
           : nothing
       }
