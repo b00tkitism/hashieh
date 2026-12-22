@@ -223,6 +223,8 @@ test.each(['refused capture', 'failed extraction', 'edited source'] as const)(
       'error',
       expect.objectContaining({ type: AIErrorType.RequestNotKept })
     );
+    // A chat view that mounts later must not keep a copy the user will retry.
+    expect(AIAppEvents.requestSendWithChat.value).toBeNull();
     vi.mocked(extractSelectedContent).mockResolvedValueOnce({});
     await continuePanelInChat(panel, 'send', params, generation);
     expect(finish).toHaveBeenLastCalledWith('success');

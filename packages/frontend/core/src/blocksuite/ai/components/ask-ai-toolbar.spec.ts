@@ -118,19 +118,23 @@ test.each(['during-extraction', 'finish-callback'] as const)(
   }
 );
 
-test('selection extraction begins before finish or hide can replace the origin', async () => {
-  const { button, host, finish, begin, settle } = setup();
+test('the panel is released only after its original selection was published', async () => {
+  const { button, finish, begin, settle } = setup();
   const original = button.host;
-  finish.mockImplementation(() => {
-    button.host = {
-      isConnected: true,
-      store: { ...host.store, id: 'doc-b' },
-    } as unknown as EditorHost;
+  const order: string[] = [];
+  finish.mockImplementation(() => order.push('finish'));
+  const subscription = AIAppEvents.requestSendWithChat.subscribe(request => {
+    if (request) order.push(request.host === original ? 'original' : 'other');
   });
-  begin();
-  expect(vi.mocked(extractSelectedContent).mock.calls[0][0]).toBe(original);
-  await settle();
-  expect(AIAppEvents.requestSendWithChat.value).toBeNull();
+  try {
+    begin();
+    expect(vi.mocked(extractSelectedContent).mock.calls[0][0]).toBe(original);
+    expect(finish).not.toHaveBeenCalled();
+    await settle();
+    expect(order).toEqual(['original', 'finish']);
+  } finally {
+    subscription.unsubscribe();
+  }
 });
 
 test('current extracted content is published once without replaying an incomplete request', async () => {

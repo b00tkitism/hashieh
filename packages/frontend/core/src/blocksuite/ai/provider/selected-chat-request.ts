@@ -57,7 +57,12 @@ export async function requestSelectedChat(
     if (!published) return false;
     return await retainPendingChatRequest(published).captured.then(
       () => true,
-      () => false
+      () => {
+        // The producer still owns this request, so no later view may keep it.
+        if (AIAppEvents.requestSendWithChat.value === published)
+          AIAppEvents.requestSendWithChat.next(null);
+        return false;
+      }
     );
   } catch {
     if (prepared?.isCurrent() && target.isCurrent() && isOriginCurrent())
