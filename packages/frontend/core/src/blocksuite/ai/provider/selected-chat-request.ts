@@ -42,10 +42,14 @@ export async function requestSelectedChat(
       kind === 'auto' &&
       (context?.attachments?.length || context?.docs?.length)
     ) {
-      return !!AIAppEvents.requestOpenWithChat.publish({
+      const opened = AIAppEvents.requestOpenWithChat.publish({
         ...params,
         autoSelect: true,
       });
+      // Nothing is saved for review, so a chat has to show the question first.
+      return (
+        !!opened && (await AIAppEvents.requestOpenWithChat.received(opened))
+      );
     }
     const input = prepared.request.input;
     if (typeof input !== 'string')

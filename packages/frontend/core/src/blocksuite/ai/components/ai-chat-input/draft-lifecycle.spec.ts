@@ -215,7 +215,7 @@ test('current export captures all visible context before awaiting confirmation',
   );
 });
 
-test('a queued open survives parent connection and wins over the child draft restore', async () => {
+test('a queued open survives parent connection and is added below the stored draft', async () => {
   const { element, pending } = await setup('nested', content => {
     AIAppEvents.requestOpenWithChat.next({
       host: content.host!,
@@ -228,7 +228,9 @@ test('a queued open survives parent connection and wins over the child draft res
   await input.updateComplete;
   pending.resolve(saved);
   await pending.promise;
-  await vi.waitFor(() => expect(input.textarea.value).toBe('queued prompt'));
+  await vi.waitFor(() =>
+    expect(input.textarea.value).toBe('saved input\n\nqueued prompt')
+  );
   expect(element.chatContextValue.quote).toBe('queued quote');
   expect(AIAppEvents.requestOpenWithChat.value).toBeNull();
 });
@@ -246,7 +248,9 @@ test('an unrelated mounted content view cannot consume a target open request', a
   const input = element.querySelector<DraftInput>('draft-lifecycle-input')!;
   await input.updateComplete;
   pending.resolve(saved);
-  await vi.waitFor(() => expect(input.textarea.value).toBe('target prompt'));
+  await vi.waitFor(() =>
+    expect(input.textarea.value).toBe('saved input\n\ntarget prompt')
+  );
   expect(element.chatContextValue.quote).toBe('target quote');
 });
 
@@ -300,7 +304,9 @@ test('a newer open request does not automatically send a retained request', asyn
     input: 'new prompt',
   });
   pending.resolve(saved);
-  await vi.waitFor(() => expect(input.textarea.value).toBe('new prompt'));
+  await vi.waitFor(() =>
+    expect(input.textarea.value).toBe('saved input\n\nnew prompt')
+  );
   expect(send).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(input['deferredChatRequests'].size).toBe(0));
 });
@@ -317,19 +323,70 @@ test('an explicit empty prefill clears input and a later draft read cannot resto
   expect(input.textarea.value).toBe('');
 });
 
-test('user typing after a prefill request wins over its deferred delivery', async () => {
-  const { element, pending } = await setup('input');
+test('a prefill keeps text that was typed before and after it was requested', async () => {
+  const { element, pending, service } = await setup('input');
   const input = element as DraftInput;
   pending.resolve(saved);
-  await pending.promise;
+  await vi.waitFor(() => expect(input.textarea.value).toBe(saved.input));
   AIAppEvents.requestOpenWithChat.next({
     host: input.host!,
-    input: 'obsolete prefill',
+    input: 'question about the selection',
   });
   input.textarea.value = 'new typing';
   input.textarea.dispatchEvent(new Event('input'));
   await vi.waitFor(() => expect(input['deferredChatRequests'].size).toBe(0));
-  expect(input.textarea.value).toBe('new typing');
+  const combined = 'new typing\n\nquestion about the selection';
+  expect(input.textarea.value).toBe(combined);
+  expect(service.setDraft).toHaveBeenLastCalledWith({ input: combined });
+});
+
+test('a prefill waits for the stored draft instead of replacing it', async () => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  AIAppEvents.requestOpenWithChat.next({
+    host: input.host!,
+    input: 'question',
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  expect(service.setDraft).not.toHaveBeenCalled();
+  pending.resolve({ ...saved, input: 'stored\r\ndraft ' });
+  await vi.waitFor(() =>
+    expect(service.setDraft).toHaveBeenCalledExactlyOnceWith({
+      input: 'stored\r\ndraft \n\nquestion',
+    })
+  );
+});
+
+test.each([
+  ['an empty composer', '  \n'],
+  ['the same question', 'question'],
+])('a prefill replaces %s without repeating anything', async (_name, text) => {
+  const { element, pending, service } = await setup('input');
+  const input = element as DraftInput;
+  pending.resolve({ ...saved, input: text });
+  await vi.waitFor(() => expect(input['restoredInput']).toBeDefined());
+  AIAppEvents.requestOpenWithChat.next({
+    host: input.host!,
+    input: 'question',
+  });
+  await vi.waitFor(() =>
+    expect(service.setDraft).toHaveBeenCalledExactlyOnceWith({
+      input: 'question',
+    })
+  );
+  expect(input.textarea.value).toBe('question');
+});
+
+test('a prefill is still shown when the stored draft cannot be read', async () => {
+  const { element, pending } = await setup('input');
+  const input = element as DraftInput;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  AIAppEvents.requestOpenWithChat.next({
+    host: input.host!,
+    input: 'question',
+  });
+  pending.reject(new Error('storage unavailable'));
+  await vi.waitFor(() => expect(input.textarea.value).toBe('question'));
 });
 
 test.each([
@@ -515,7 +572,9 @@ test.each(['before-render', 'metadata'] as const)(
     extraction.resolve({ quote: 'captured selection' });
     await requesting;
     await vi.waitFor(() =>
-      expect(input.textarea.value).toBe('current selection request')
+      expect(input.textarea.value).toBe(
+        'saved input\n\ncurrent selection request'
+      )
     );
     expect(element.chatContextValue.quote).toBe('captured selection');
     await vi.waitFor(() => expect(input['deferredChatRequests'].size).toBe(0));

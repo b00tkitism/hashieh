@@ -83,13 +83,49 @@ test.each(['docs', 'attachments'] as const)(
         ? { docs: ['linked-doc'] }
         : { attachments: [{ sourceId: 'blob', name: 'file.txt' }] };
     vi.mocked(extractSelectedContent).mockResolvedValueOnce(context);
-    await requestSelectedChat({ kind: 'auto', params });
+    const channel = AIAppEvents.requestOpenWithChat;
+    const requesting = requestSelectedChat({ kind: 'auto', params });
+    await vi.waitFor(() => expect(channel.value).not.toBeNull());
     expect(AIAppEvents.requestSendWithChat.value).toBeNull();
-    expect(AIAppEvents.requestOpenWithChat.value).toMatchObject({
+    const request = channel.value!;
+    expect(request).toMatchObject({
       input: 'original',
       autoSelect: true,
       context,
     });
+    const scope = channel.capture(request)!;
+    channel.consume(request);
+    channel.acknowledge(scope);
+    await expect(requesting).resolves.toBe(true);
+  }
+);
+
+test.each(['never opened', 'closed again'] as const)(
+  'a question for review stays in its panel when chat was %s',
+  async reason => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+    const { params } = setup();
+    vi.mocked(extractSelectedContent).mockResolvedValueOnce({ docs: ['doc'] });
+    const channel = AIAppEvents.requestOpenWithChat;
+    const panel = { hide: vi.fn() };
+    const finish = vi.fn();
+    const continuing = continuePanelInChat(panel, 'auto', params, {
+      finish,
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => expect(channel.value).not.toBeNull());
+    if (reason === 'closed again') channel.consume(channel.value!);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(finish).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await continuing;
+    expect(panel.hide).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      'error',
+      expect.objectContaining({ type: AIErrorType.RequestNotKept })
+    );
+    // Opening chat later must not add a question the user still has.
+    expect(channel.value).toBeNull();
   }
 );
 

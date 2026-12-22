@@ -19,6 +19,7 @@ type PendingRequest<Request> = {
   destination?: { workspaceId: string; docId: string };
   transferred: boolean;
   scope: AIChatEventScope;
+  settle: (received: boolean) => void;
   dispose: () => void;
 };
 
@@ -64,6 +65,7 @@ export class AIChatRequestChannel<
   Request extends AIChatParams,
 > extends BehaviorSubject<Request | null> {
   private current?: PendingRequest<Request>;
+  private readonly receipts = new WeakMap<Request, Promise<boolean>>();
   private revision = 0;
   private stopping = false;
 
@@ -136,9 +138,12 @@ export class AIChatRequestChannel<
     const expires = performance.now() + 30_000;
     const controller = new AbortController();
     const cleanups: (() => void)[] = [];
+    const receipt = Promise.withResolvers<boolean>();
+    this.receipts.set(request, receipt.promise);
     const pending: PendingRequest<Request> = {
       request,
       host,
+      settle: receipt.resolve,
       transferred: false,
       scope: {
         signal: controller.signal,
@@ -156,6 +161,7 @@ export class AIChatRequestChannel<
       },
       dispose: () => {
         for (const cleanup of cleanups.splice(0)) cleanup();
+        receipt.resolve(false);
         controller.abort();
       },
     };
@@ -194,6 +200,17 @@ export class AIChatRequestChannel<
       return false;
     super.next(null);
     return scope.isCurrent();
+  }
+
+  /** Confirms that a consumed request is now shown in a chat. */
+  acknowledge(scope: AIChatEventScope) {
+    if (this.current?.scope === scope && scope.isCurrent())
+      this.current.settle(true);
+  }
+
+  /** Resolves to false if a published request ended before any chat had it. */
+  received(request: Readonly<Request>): Promise<boolean> {
+    return this.receipts.get(request) ?? Promise.resolve(false);
   }
 
   isTransferring(request: AIChatParams) {

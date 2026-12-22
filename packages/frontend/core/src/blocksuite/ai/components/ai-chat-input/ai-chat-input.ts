@@ -437,6 +437,7 @@ export class AIChatInput extends SignalWatcher(
   }
   private connectionVersion = 0;
   private boundDraft: AIDraft | undefined;
+  private draftRestored: Promise<void> = Promise.resolve();
   private readonly pendingRequests = new PendingRequestsController(this, () =>
     this.getPendingBinding()
   );
@@ -717,13 +718,21 @@ export class AIChatInput extends SignalWatcher(
       (!captured || captured());
     if (!channel.consume(params) || !isCurrent()) return;
     if (input === undefined) return;
-    this.deferChatRequest(scope, isCurrent, async () => {
+    this.deferChatRequest(scope, isCurrent, async signal => {
       captured ??= runtime?.captureRequest();
-      if (isCurrent() && this._inputVersion === inputVersion) {
+      if (input) await withDraftAbort(this.draftRestored, signal);
+      if (!isCurrent()) return;
+      if (input || this._inputVersion === inputVersion) {
+        const typed = this.exportInput;
+        const next =
+          input && typed.trim() && typed.trim() !== input.trim()
+            ? `${typed}\n\n${input}`
+            : input;
         this._inputVersion++;
         this.cancelDraftAction();
-        this.restoreInput(input);
-        await draft?.setDraft({ input });
+        this.restoreInput(next);
+        channel.acknowledge(scope);
+        await draft?.setDraft({ input: next });
       }
     });
   }
@@ -839,6 +848,7 @@ export class AIChatInput extends SignalWatcher(
     this.isInputEmpty = true;
     this.cancelDraftAction();
     this.draftActionPending = false;
+    this.draftRestored = Promise.resolve();
     if (draftService) {
       const {
         connectionVersion,
@@ -864,7 +874,7 @@ export class AIChatInput extends SignalWatcher(
         this.serverService === serverService &&
         serverService?.server.account$.value?.id === accountId &&
         (!isCurrentRequest || isCurrentRequest());
-      draftService
+      this.draftRestored = draftService
         .getDraft()
         .then(draft => {
           if (!isCurrent()) return;
