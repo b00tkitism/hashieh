@@ -509,9 +509,10 @@ export class Host {
   }
 
   private enqueue(run: () => Promise<void>) {
+    // A change by the user takes priority over background downloads.
+    this.maintenance?.abort();
     // Keep concurrent toggles in order
     // so two enables cannot import twice or orphan an active lifetime.
-    this.maintenance?.abort();
     const next = this.transitions.then(run);
     // The caller receives the rejection. A failed operation must not block
     // every subsequent toggle in the queue.
