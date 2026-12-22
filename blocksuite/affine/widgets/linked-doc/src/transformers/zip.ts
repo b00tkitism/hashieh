@@ -90,10 +90,15 @@ async function exportDocs(
   return download(downloadBlob, `${collection.id}.bs.zip`);
 }
 
+/**
+ * @param onSkipped Receives the block types that could not be imported and the
+ * number of documents that failed, when there are any. Nothing else reports them.
+ */
 async function importDocs(
   collection: Workspace,
   schema: Schema,
-  imported: Blob
+  imported: Blob,
+  onSkipped?: (flavours: string[], docs: number) => void
 ) {
   const unzip = new Unzip();
   await unzip.load(imported);
@@ -156,7 +161,7 @@ async function importDocs(
     assetsMap.set(assetsId, file);
   });
 
-  return Promise.all(
+  const docs = await Promise.all(
     snapshotsBlobs.map(async blob => {
       const json = await blob.text();
       const snapshot = JSON.parse(json) as DocSnapshot;
@@ -189,6 +194,11 @@ async function importDocs(
       return job.snapshotToDoc(snapshot);
     })
   );
+  const failed = docs.filter(doc => !doc).length;
+  if (job.skipped.size || failed) {
+    onSkipped?.([...job.skipped], failed);
+  }
+  return docs;
 }
 
 export const ZipTransformer = {

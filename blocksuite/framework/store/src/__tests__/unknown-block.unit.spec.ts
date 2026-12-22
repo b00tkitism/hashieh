@@ -1,0 +1,312 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import * as Y from 'yjs';
+
+import { BlockSchemaExtension } from '../extension/schema.js';
+import type { YBlock } from '../model/block/types.js';
+import { defineBlockSchema } from '../model/index.js';
+import { Text } from '../reactive/index.js';
+import { TestWorkspace } from '../test/test-workspace.js';
+import { type DocSnapshot, Slice, Transformer } from '../transformer/index.js';
+import {
+  ListBlockSchemaExtension,
+  ParagraphBlockSchemaExtension,
+  RootBlockSchemaExtension,
+} from './test-schema.js';
+
+const flavour = 'org.example.cards:card';
+const card = (version = 1, extra: Record<string, unknown> = {}) =>
+  BlockSchemaExtension(
+    defineBlockSchema({
+      flavour,
+      metadata: { version, role: 'content', children: [], lazyDefaults: true },
+      props: internal => ({
+        front: '',
+        count: 0,
+        ...extra,
+        text: internal.Text(),
+      }),
+    })
+  );
+// The application's note accepts content by role, the shared test schema by name.
+const note = BlockSchemaExtension(
+  defineBlockSchema({
+    flavour: 'affine:note',
+    props: () => ({}),
+    metadata: {
+      version: 1,
+      role: 'hub',
+      parent: ['affine:page'],
+      children: ['@content'],
+    },
+  })
+);
+const database = BlockSchemaExtension(
+  defineBlockSchema({
+    flavour: 'affine:database',
+    props: () => ({}),
+    metadata: {
+      version: 1,
+      role: 'content',
+      children: ['affine:paragraph'],
+    },
+  })
+);
+const native = [
+  RootBlockSchemaExtension,
+  note,
+  database,
+  ParagraphBlockSchemaExtension,
+  ListBlockSchemaExtension,
+];
+
+function open(update?: Uint8Array, extensions = native) {
+  const workspace = new TestWorkspace({ id: 'test' });
+  workspace.meta.initialize();
+  const doc = workspace.createDoc('home');
+  doc.load();
+  if (update) {
+    Y.applyUpdate(doc.spaceDoc, update);
+  }
+  const store = doc.getStore({ extensions });
+  const transformer = () =>
+    new Transformer({
+      schema: store.schema,
+      blobCRUD: workspace.blobSync,
+      docCRUD: {
+        create: id => workspace.createDoc(id).getStore({ id, extensions }),
+        get: id => workspace.getDoc(id)?.getStore({ id, extensions }) ?? null,
+        delete: id => workspace.removeDoc(id),
+      },
+    });
+  return { store, transformer };
+}
+
+const content = (value: string) => new Text(value);
+
+// page > note > [first, fallback > card, last]
+function create(under = 'affine:note') {
+  const { store } = open(undefined, [...native, card()]);
+  const page = store.addBlock('affine:page', {});
+  let parent = store.addBlock('affine:note', {}, page);
+  if (under !== 'affine:note') {
+    parent = store.addBlock(under, {}, parent);
+  }
+  const first = store.addBlock(
+    'affine:paragraph',
+    { text: content('a') },
+    parent
+  );
+  const fallback = store.addBlock(
+    'affine:paragraph',
+    { text: content('Front') },
+    parent
+  );
+  const id = store.addBlock(
+    flavour,
+    { front: 'Front', count: 7, text: content('Front') },
+    fallback
+  );
+  const last = store.addBlock(
+    'affine:paragraph',
+    { text: content('z') },
+    parent
+  );
+  const raw = (doc: Y.Doc, key = id) =>
+    (doc.getMap('blocks').get(key) as YBlock | undefined)?.toJSON();
+  return {
+    update: Y.encodeStateAsUpdate(store.spaceDoc),
+    ids: { page, parent, first, fallback, id, last },
+    raw,
+    original: raw(store.spaceDoc),
+  };
+}
+
+const update = (doc: Y.Doc) => Y.encodeStateAsUpdate(doc);
+let error: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+  error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+afterEach(() => {
+  error.mockRestore();
+});
+
+test('an absent plugin leaves its block in the tree without writing to it', () => {
+  const { update: saved, ids, original, raw } = create();
+  const { store } = open(saved);
+  const before = Y.encodeStateVector(store.spaceDoc);
+  const model = store.getModelById(ids.id);
+  expect(model?.flavour).toBe(flavour);
+  expect(model?.version).toBe(1);
+  expect(store.getModelById(ids.fallback)?.children).toEqual([model]);
+  // Nothing may edit its text in place of the plugin.
+  expect(model?.text).toBeUndefined();
+  expect(store.getBlock(ids.id)?.blockViewType).toBe('hidden');
+  expect(raw(store.spaceDoc)).toEqual(original);
+  expect(Y.encodeStateVector(store.spaceDoc)).toEqual(before);
+  expect(error).not.toHaveBeenCalled();
+});
+
+test('merging the fallback paragraph keeps an absent block reachable, and Undo restores the paragraph', () => {
+  const { update: saved, ids, original, raw } = create();
+  const { store } = open(saved);
+  store.captureSync();
+  const note = store.getModelById(ids.parent)!;
+  store.deleteBlock(ids.fallback, { bringChildrenTo: note });
+  expect(store.hasBlock(ids.fallback)).toBe(false);
+  expect(note.children.map(child => child.id)).toEqual([
+    ids.first,
+    ids.id,
+    ids.last,
+  ]);
+
+  const again = open(update(store.spaceDoc), [...native, card()]).store;
+  expect(again.getParent(ids.id)?.id).toBe(ids.parent);
+  expect(raw(again.spaceDoc)).toEqual(original);
+
+  store.undo();
+  expect(store.getParent(ids.id)?.id).toBe(ids.fallback);
+  expect(raw(store.spaceDoc)).toEqual(original);
+});
+
+test('a refused deletion changes nothing', () => {
+  const { update: saved, ids } = create('affine:database');
+  for (const extensions of [native, [...native, card()]]) {
+    const { store } = open(saved, extensions);
+    const before = Y.encodeStateVector(store.spaceDoc);
+    const deletes = store.spaceDoc.getMap('blocks').toJSON();
+    store.deleteBlock(ids.fallback, {
+      bringChildrenTo: store.getModelById(ids.parent)!,
+    });
+    expect(error).toHaveBeenCalled();
+    expect(Y.encodeStateVector(store.spaceDoc)).toEqual(before);
+    expect(store.spaceDoc.getMap('blocks').toJSON()).toEqual(deletes);
+    expect(store.getParent(ids.id)?.id).toBe(ids.fallback);
+  }
+});
+
+test('siblings and edge children skip a block that has no view', () => {
+  const { update: saved, ids } = create();
+  const { store } = open(saved);
+  const fallback = store.getModelById(ids.fallback)!;
+  expect(fallback.firstChild()).toBeNull();
+  expect(fallback.lastChild()).toBe(fallback);
+  store.deleteBlock(fallback, {
+    bringChildrenTo: store.getModelById(ids.parent)!,
+  });
+  expect(store.getNext(ids.first)?.id).toBe(ids.last);
+  expect(store.getPrev(ids.last)?.id).toBe(ids.first);
+  // Moving a run of siblings still has to take the hidden one along.
+  expect(store.getNexts(ids.first).map(model => model.id)).toEqual([
+    ids.id,
+    ids.last,
+  ]);
+});
+
+test('fields another client adds while the plugin is absent are exported', () => {
+  const { update: saved, ids } = create();
+  const { store, transformer } = open(saved);
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, saved);
+  (peer.getMap('blocks').get(ids.id) as YBlock).set('prop:status', 'done');
+  Y.applyUpdate(store.spaceDoc, update(peer));
+  const slice = Slice.fromModels(store, [store.getModelById(ids.fallback)!]);
+  const snapshot = transformer().sliceToSnapshot(slice);
+  expect(snapshot?.content[0].children[0].props.status).toBe('done');
+});
+
+test('a flavour without a namespace, or in the native one, is still an error', () => {
+  const { store } = open(create().update);
+  const root = store.root!;
+  for (const name of ['card', 'affine:gone']) {
+    error.mockClear();
+    const id = store.addBlock(name, {}, root.children[0]);
+    expect(store.hasBlock(id)).toBe(false);
+    expect(error).toHaveBeenCalled();
+    expect(store.schema.isValid(name, 'affine:note')).toBe(false);
+  }
+  expect(store.schema.flavourSchemaMap.has(flavour)).toBe(false);
+});
+
+test.each([
+  ['present', 'absent', 'present'],
+  ['absent', 'present', 'present'],
+  ['absent', 'absent', 'present'],
+])(
+  'snapshot round trip with the plugin %s on export and %s on import',
+  async (exporting, importing) => {
+    const { update: saved, ids, original, raw } = create();
+    const setup = (state: string) =>
+      state === 'present' ? [...native, card()] : native;
+    const source = open(saved, setup(exporting));
+    // An indented line gives the card a following sibling.
+    source.store.moveBlocks(
+      [source.store.getModelById(ids.last)!],
+      source.store.getModelById(ids.fallback)!
+    );
+    const snapshot = JSON.parse(
+      JSON.stringify(source.transformer().docToSnapshot(source.store))
+    ) as DocSnapshot;
+    snapshot.meta.id = 'copy';
+    snapshot.blocks.children[0].children[1].children[0].version = 3;
+    const target = open(undefined, setup(importing));
+    const copy = await target.transformer().snapshotToDoc(snapshot);
+    const tree = copy!.spaceDoc.getMap('blocks').toJSON();
+    expect(tree[ids.fallback]['sys:children']).toEqual([ids.id, ids.last]);
+    expect(raw(copy!.spaceDoc)).toEqual({
+      ...original,
+      // A registered schema stamps its own version on the blocks it creates.
+      'sys:version': importing === 'present' ? 1 : 3,
+    });
+    const replaced = await target.transformer().snapshotToDoc(
+      { ...snapshot, meta: { ...snapshot.meta, id: 'other' } },
+      {
+        replaceExisting: true,
+      }
+    );
+    expect(replaced?.spaceDoc.getMap('blocks').toJSON()).toEqual(tree);
+  }
+);
+
+test('an import keeps the text after a block it cannot create', async () => {
+  const { update: saved, ids } = create();
+  const { store, transformer } = open(saved);
+  const snapshot = transformer().docToSnapshot(store)!;
+  snapshot.meta.id = 'copy';
+  snapshot.blocks.children[0].children[1].flavour = 'affine:gone';
+  const target = open().transformer();
+  const copy = await target.snapshotToDoc(snapshot);
+  expect(
+    copy?.getModelById(ids.parent)?.children.map(child => child.id)
+  ).toEqual([ids.first, ids.last]);
+  expect([...target.skipped]).toEqual(['affine:gone']);
+});
+
+test('opening an older block under a newer schema writes nothing, so a peer keeps its value', () => {
+  const { update: saved, ids } = create();
+  const next = [...native, card(2, { status: 'ready' })];
+  const { store } = open(saved, next);
+  const model = store.getModelById(ids.id)!;
+  expect((model.props as { status?: string }).status).toBe('ready');
+  const editor = new Y.Doc();
+  Y.applyUpdate(editor, saved);
+  expect(Y.encodeStateVector(store.spaceDoc)).toEqual(
+    Y.encodeStateVector(editor)
+  );
+  // Both client orders: without the fix the higher client ID always wins.
+  for (const clientID of [1, 2 ** 31]) {
+    const peer = new Y.Doc();
+    peer.clientID = clientID;
+    Y.applyUpdate(peer, saved);
+    (peer.getMap('blocks').get(ids.id) as YBlock).set('prop:status', 'done');
+    const opened = open(saved, next).store;
+    opened.updateBlock(ids.id, { count: 8 });
+    Y.applyUpdate(opened.spaceDoc, update(peer));
+    const merged = opened.getModelById(ids.id)!;
+    expect(merged.props).toMatchObject({ status: 'done', count: 8 });
+  }
+  // A lazily supplied value can still be set, also to the default itself.
+  store.updateBlock(ids.id, { status: 'ready' });
+  expect(
+    (store.spaceDoc.getMap('blocks').get(ids.id) as YBlock).get('prop:status')
+  ).toBe('ready');
+});

@@ -475,7 +475,8 @@ describe('ImportCommitService', () => {
         { parentId: 'folder-1', docId: 'doc-1' },
       ]);
       const invalidSnapshot = docSnapshot('doc-1', 'Invalid');
-      invalidSnapshot.blocks.children![0].flavour = 'unknown:flavour';
+      // A namespaced flavour belongs to an absent plugin and is preserved.
+      invalidSnapshot.blocks.children![0].flavour = 'affine:unknown';
       const rejected = await secondService.commitBatch({
         docs: [{ id: 'doc-1', snapshot: invalidSnapshot }],
         blobs: [],

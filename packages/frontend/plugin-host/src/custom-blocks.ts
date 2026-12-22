@@ -99,10 +99,15 @@ export function customBlockAPI(
       // Reassigning an unchanged Y.Map field would compete with another
       // editor's offline change. Compare the encoded fields, since two
       // versions of a plugin may use different public names for them.
+      // A field the document does not have yet still reads as its default.
       const block = get(id);
+      const spec = contributions.blocks.get(input.flavour);
+      const defaults = spec?.storage?.defaults ?? spec?.defaults;
       const patch: Record<string, unknown> = {};
       for (const [field, value] of Object.entries(values)) {
-        if (!Object.is(block.get('prop:' + field), value)) {
+        if (
+          !Object.is(block.get('prop:' + field) ?? defaults?.[field], value)
+        ) {
           patch[field] = value;
         }
       }

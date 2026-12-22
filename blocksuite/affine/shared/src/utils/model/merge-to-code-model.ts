@@ -21,13 +21,23 @@ export function mergeToCodeModel(models: BlockModel[]) {
     })
     .filter(Boolean)
     .join('\n');
-  models.forEach(model => doc.deleteBlock(model));
-
   const id = doc.addBlock(
     'affine:code',
     { text: new Text(text) },
     parent,
     index
   );
+  if (!doc.getModelById(id)) {
+    return null;
+  }
+  // Code has no children, and nobody can select the block of an absent plugin.
+  // Keep it below the code instead of deleting it with its old parent.
+  models
+    .flatMap(model => model.children.filter(child => child.isUnknown))
+    .reverse()
+    .forEach(child => {
+      doc.moveBlocks([child], parent, doc.getModelById(id), false);
+    });
+  models.forEach(model => doc.deleteBlock(model));
   return id;
 }

@@ -40,6 +40,9 @@ class PluginEditor extends LifeCycleWatcher {
   private replay?: () => void;
 
   private blocks(ids: Iterable<string>) {
+    if (!host) {
+      return;
+    }
     const flavours = new Set<string>();
     const blocks = this.std.store.spaceDoc.getMap('blocks');
     for (const id of ids) {
@@ -87,9 +90,9 @@ function bridge(
 
 export class PluginViewBridge extends ViewExtensionProvider {
   override setup(context: ViewExtensionContext) {
-    if (host) {
-      context.register(PluginEditor);
-    }
+    // Copied blocks carry their plugin data in safe mode too. Without a host
+    // this does nothing else.
+    context.register(PluginEditor);
     if (host?.entries.size && !context.scope.startsWith('preview')) {
       context.register({ setup: di => editor?.setup(di) });
     }

@@ -32,6 +32,9 @@ export function runQuery(query: Query, block: Block) {
 }
 
 function getBlockViewType(query: Query, block: Block): BlockViewType {
+  // No view can exist for the block of an absent plugin.
+  if (block.model.isUnknown) return 'hidden';
+
   const flavour = block.model.flavour;
   const id = block.model.id;
   const queryMode = query.mode;

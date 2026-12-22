@@ -1,8 +1,17 @@
 import { I18n } from '@affine/i18n';
-import type { BlockSnapshot, DocSnapshot } from '@blocksuite/affine/store';
+import {
+  type BlockSnapshot,
+  type DocSnapshot,
+  isPluginFlavour,
+} from '@blocksuite/affine/store';
 
-function hasMetadata(block: BlockSnapshot): boolean {
-  return 'pluginData' in block || block.children.some(hasMetadata);
+// Older readers drop both the metadata and every block of a plugin.
+function needsPlugin(block: BlockSnapshot): boolean {
+  return (
+    'pluginData' in block ||
+    isPluginFlavour(block.flavour) ||
+    block.children.some(needsPlugin)
+  );
 }
 
 // Pre-plugin readers ignore unknown block fields. Include one readable
@@ -11,7 +20,7 @@ export function archiveNotice(
   docs: readonly DocSnapshot[],
   generateId: () => string
 ): DocSnapshot | undefined {
-  if (!docs.some(doc => hasMetadata(doc.blocks))) {
+  if (!docs.some(doc => needsPlugin(doc.blocks))) {
     return;
   }
   const title = I18n['com.affine.plugins.archive-title']();

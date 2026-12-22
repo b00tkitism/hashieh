@@ -19,7 +19,8 @@ import { matchModels } from './checker.js';
  *  - paragraph <- when invoked here, the traverse order will be above
  * ```
  *
- * NOTE: this method will just return blocks with `content` role
+ * NOTE: this method will just return blocks with `content` role, and skips
+ * blocks of absent plugins because they have no view
  */
 export function getPrevContentBlock(
   editorHost: EditorHost,
@@ -46,6 +47,7 @@ export function getPrevContentBlock(
       while (prev.children.length > 0) {
         prev = prev.children[prev.children.length - 1];
       }
+      // `iterate` continues from a hidden block to the one before it.
       return prev;
     }
 
@@ -74,7 +76,11 @@ export function getPrevContentBlock(
 
     const prev = getPrev(model);
     if (prev) {
-      if (prev.role === 'content' && !matchModels(prev, [FrameBlockModel])) {
+      if (
+        prev.role === 'content' &&
+        !prev.isUnknown &&
+        !matchModels(prev, [FrameBlockModel])
+      ) {
         return prev;
       }
 
@@ -100,7 +106,7 @@ export function getPrevContentBlock(
  *   - paragraph <- 4
  * ```
  *
- * NOTE: this method will skip the `affine:note` block
+ * NOTE: this method will skip the `affine:note` block and blocks of absent plugins
  */
 export function getNextContentBlock(
   editorHost: EditorHost,
@@ -114,8 +120,9 @@ export function getNextContentBlock(
   map[model.id] = true;
 
   const doc = model.store;
-  if (model.children.length) {
-    return model.children[0];
+  const firstChild = model.firstChild();
+  if (firstChild) {
+    return firstChild;
   }
   let currentBlock: typeof model | null = model;
   while (currentBlock) {

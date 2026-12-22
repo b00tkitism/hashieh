@@ -37,6 +37,12 @@ export class SyncController {
 
   private readonly _observeYBlockChanges = () => {
     this.yBlock.observe(event => {
+      if (this.model.isUnknown) {
+        // Without a schema, only the document says which props exist.
+        this.model.keys = [...this.yBlock.keys()]
+          .filter(key => key.startsWith('prop:'))
+          .map(key => key.replace('prop:', ''));
+      }
       event.keysChanged.forEach(key => {
         const type = event.changes.keys.get(key);
         if (!type) {
@@ -128,7 +134,7 @@ export class SyncController {
 
   private _createModel(props: UnRecord) {
     const _mutex = this._mutex;
-    const schema = this.schema.flavourSchemaMap.get(this.flavour);
+    const schema = this.schema.resolve(this.flavour);
     if (!schema) {
       throw new BlockSuiteError(
         ErrorCode.ModelCRUDError,
@@ -292,7 +298,7 @@ export class SyncController {
       );
     }
 
-    const schema = this.schema.flavourSchemaMap.get(flavour);
+    const schema = this.schema.resolve(flavour);
     if (!schema) {
       throw new BlockSuiteError(
         ErrorCode.ModelCRUDError,
@@ -306,13 +312,14 @@ export class SyncController {
       version = schema.version;
     }
 
-    // Set default props if not exists
+    // Set default props if not exists. Building a model must not write to the
+    // document when the schema supplies its defaults on read.
     if (defaultProps) {
       Object.entries(defaultProps).forEach(([key, value]) => {
         if (key in props) return;
 
         const yValue = native2Y(value);
-        if (value !== undefined) {
+        if (value !== undefined && !schema.model.lazyDefaults) {
           this.yBlock.set(`prop:${key}`, yValue);
         }
         props[key] = this._getPropsProxy(key, yValue);

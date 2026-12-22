@@ -39,7 +39,7 @@ export const splitParagraphCommand: Command<
   // In this case, we should not split the block.
   if (model.props.text.yText.length < splitIndex + splitLength) return;
 
-  if (model.children.length > 0 && splitIndex > 0) {
+  if (model.firstChild() && splitIndex > 0) {
     store.captureSync();
     const right = model.props.text.split(splitIndex, splitLength);
     const id = store.addBlock(
@@ -72,7 +72,8 @@ export const splitParagraphCommand: Command<
   );
   const newModel = store.getBlock(id)?.model;
   if (newModel) {
-    store.moveBlocks(model.children, newModel);
+    // After the start only blocks without a view remain here. They stay put.
+    if (splitIndex === 0) store.moveBlocks(model.children, newModel);
   } else {
     console.error('Failed to find the new model split from the paragraph');
   }

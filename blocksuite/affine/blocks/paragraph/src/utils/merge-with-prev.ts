@@ -69,6 +69,13 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
       parent.role === 'content'
     )
       return false;
+    // The deletion below would be refused after the text had been copied.
+    if (
+      !model.children.every(child =>
+        doc.schema.isValid(child.flavour, parent.flavour)
+      )
+    )
+      return false;
 
     const lengthBeforeJoin = prevBlock.props.text?.length ?? 0;
     prevBlock.props.text.join(model.text as Text);
@@ -172,7 +179,7 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
         textLength = text.length;
         title.join(text);
       }
-      if (model.children.length > 0 || doc.getNext(model)) {
+      if (model.firstChild() || doc.getNext(model)) {
         doc.deleteBlock(model, {
           bringChildrenTo: parent,
         });
@@ -186,10 +193,7 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
     }
 
     // Preserve at least one block to be able to focus on container click
-    if (
-      text?.length === 0 &&
-      (model.children.length > 0 || doc.getNext(model))
-    ) {
+    if (text?.length === 0 && (model.firstChild() || doc.getNext(model))) {
       doc.deleteBlock(model, {
         bringChildrenTo: parent,
       });
@@ -201,7 +205,7 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
   if (
     matchModels(parent, [EdgelessTextBlockModel]) &&
     text?.length === 0 &&
-    (model.children.length > 0 || doc.getNext(model))
+    (model.firstChild() || doc.getNext(model))
   ) {
     doc.deleteBlock(model, {
       bringChildrenTo: parent,

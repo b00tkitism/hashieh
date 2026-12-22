@@ -94,7 +94,14 @@ export class ExtensionRegistry {
         editor.registerSchema(
           defineBlockSchema({
             flavour: spec.flavour,
-            metadata: { version: spec.version, role: 'content', children: [] },
+            metadata: {
+              version: spec.version,
+              role: 'content',
+              children: [],
+              // readProperties supplies defaults. Opening a block that
+              // predates a field must not write to the document.
+              lazyDefaults: true,
+            },
             props: internal => ({
               ...(spec.storage?.defaults ?? spec.defaults),
               text: internal.Text(''),

@@ -51,7 +51,7 @@ export class DocCRUD {
     parent?: string | null,
     parentIndex?: number
   ) {
-    const schema = this._schema.flavourSchemaMap.get(flavour);
+    const schema = this._schema.resolve(flavour);
     if (!schema) {
       throw new BlockSuiteError(
         ErrorCode.ModelCRUDError,
@@ -71,7 +71,7 @@ export class DocCRUD {
       ? this._yBlocks.get(parent)?.get('sys:flavour')
       : undefined;
 
-    this._schema.validate(flavour, parentFlavour as string);
+    this._schema.validateExisting(flavour, parentFlavour as string);
 
     const yBlock = new Y.Map() as YBlock;
     this._yBlocks.set(id, yBlock);
@@ -164,6 +164,27 @@ export class DocCRUD {
     const yParentChildren = yParent.get('sys:children') as Y.Array<string>;
     const modelIndex = yParentChildren.toArray().indexOf(id);
 
+    // A transaction does not roll back. Check everything that can be refused
+    // before the first change, or a refusal leaves the children detached.
+    if (bringChildrenTo && yModelChildren.length > 0) {
+      const target = this._yBlocks.get(bringChildrenTo);
+      if (!target) {
+        throw new BlockSuiteError(
+          ErrorCode.ModelCRUDError,
+          `Cannot bring children to missing block: ${bringChildrenTo}`
+        );
+      }
+      const targetFlavour = target.get('sys:flavour');
+      yModelChildren.forEach(child => {
+        const childModel = this._yBlocks.get(child);
+        if (!childModel) return;
+        this._schema.validate(
+          childModel.get('sys:flavour') as string,
+          targetFlavour as string
+        );
+      });
+    }
+
     if (modelIndex > -1) {
       yParentChildren.delete(modelIndex, 1);
     }
@@ -171,25 +192,6 @@ export class DocCRUD {
     const apply = () => {
       if (bringChildrenTo) {
         const bringChildrenToModel = () => {
-          if (!bringChildrenTo) {
-            throw new BlockSuiteError(
-              ErrorCode.ModelCRUDError,
-              'bringChildrenTo is not provided when deleting block'
-            );
-          }
-          const model = this._yBlocks.get(bringChildrenTo);
-          if (!model) return;
-          const bringFlavour = model.get('sys:flavour');
-
-          yModelChildren.forEach(child => {
-            const childModel = this._yBlocks.get(child);
-            if (!childModel) return;
-            this._schema.validate(
-              childModel.get('sys:flavour') as string,
-              bringFlavour as string
-            );
-          });
-
           if (bringChildrenTo === parent) {
             // When bring children to parent, insert children to the original position of model
             yParentChildren.insert(modelIndex, yModelChildren.toArray());
@@ -212,7 +214,8 @@ export class DocCRUD {
       if (deleteChildren) {
         // delete children recursively
         const deleteById = (id: string) => {
-          const yBlock = this._yBlocks.get(id) as YBlock;
+          const yBlock = this._yBlocks.get(id);
+          if (!yBlock) return;
 
           const yChildren = yBlock.get('sys:children') as Y.Array<string>;
           yChildren.forEach(id => deleteById(id));

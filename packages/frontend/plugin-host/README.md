@@ -294,7 +294,10 @@ range in `engines.affine` and use the shared modules provided to
   Keep the original ZIP and import it again with a compatible reader;
   upgrading alone cannot recover the missing data. Current readers skip
   the note.
-  Custom block types still need their schemas to be installed.
+  Custom blocks travel the same way. Without their plugin, the BlockSuite store
+  gives any namespaced flavour a hidden placeholder model (`UnknownBlockModel`)
+  that keeps its props, stored version and position. Editing, copying, duplicating
+  and archives therefore carry the block along until the plugin is back.
 - Search providers send partial results after 60 ms. For the next 10 seconds,
   late text schedules another pass for that document. The indexer rebuilds rows
   containing plugin text on restart so removing a provider or switching

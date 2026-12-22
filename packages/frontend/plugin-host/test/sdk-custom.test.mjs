@@ -113,6 +113,94 @@ test('custom block rename and type conversion retain the old wire schema across 
     /Lossy/
   );
 });
+test('a field the document lacks reads as its default and is never written unasked', async t => {
+  const { Contributions } = await loadModule('../src/contributions.ts');
+  const { blockAPI } = await loadModule('../src/blocks.ts');
+  const doc = new Y.Doc();
+  t.after(() => doc.destroy());
+  const blocks = doc.getMap('blocks');
+  const old = new Y.Map([
+    ['sys:flavour', flavour],
+    ['prop:text', new Y.Text('Readable')],
+    ['prop:target', 'A'],
+  ]);
+  blocks.set('old', old);
+  const contributions = new Contributions();
+  contributions.addBlock(block, { manifest });
+  const writes = [];
+  const store = {
+    getBlock: () => ({ model: { flavour } }),
+    updateBlock: (id, patch) => writes.push(patch),
+  };
+  const api = blockAPI(
+    blocks,
+    () => {},
+    () => ({ store, Text: Y.Text }),
+    contributions
+  );
+  const current = api.customBlock('old');
+  assert.deepEqual(current.props, { target: 'A', count: 0 });
+  // Another client may be setting count. Only the edited field is written.
+  api.updateCustomBlock('old', {
+    ...current,
+    props: { ...current.props, target: 'B' },
+  });
+  api.updateCustomBlock('old', {
+    ...current,
+    props: { target: 'A', count: 1 },
+  });
+  assert.deepEqual(writes, [{ target: 'B' }, { count: 1 }]);
+});
+
+test('an archive with a plugin block carries the recovery note', async () => {
+  const { archiveNotice } = await loadModule('../src/archive-notice.ts');
+  const page = flavour => ({
+    blocks: { flavour: 'affine:page', children: [{ flavour, children: [] }] },
+  });
+  const notice = archiveNotice([page(flavour)], () => 'id');
+  assert.equal(notice.blocks.children[0].flavour, 'affine:note');
+  assert.equal(archiveNotice([page('affine:note')], assert.fail), undefined);
+});
+
+test('copying keeps plugin records in safe mode, when no host exists', async () => {
+  class Provider {
+    setup() {}
+  }
+  class LifeCycleWatcher {
+    constructor(std) {
+      this.std = std;
+    }
+  }
+  const { PluginViewBridge } = await loadModule(
+    '../src/editor-lifecycle.ts',
+    {},
+    {
+      './runtime': {},
+      '@blocksuite/affine/ext-loader': {
+        ViewExtensionProvider: Provider,
+        StoreExtensionProvider: Provider,
+      },
+      '@blocksuite/affine/std': { LifeCycleWatcher },
+    }
+  );
+  const registered = [];
+  new PluginViewBridge().setup({
+    scope: 'page',
+    register: extension => registered.push(extension),
+  });
+  const used = new Set();
+  const spaceDoc = new Y.Doc();
+  const editor = new registered[0]({
+    clipboard: { use: fn => used.add(fn), unuse: fn => used.delete(fn) },
+    store: { spaceDoc, history: {} },
+  });
+  editor.mounted();
+  assert.equal(used.size, 1);
+  editor.unmounted();
+  assert.equal(used.size, 0);
+  spaceDoc.destroy();
+});
+
 const inline = { name, fields: [field], prefix: '[[', suffix: ']]', mount };
 const manifest = {
   sdkVersion: '1.0.0',
@@ -274,6 +362,11 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
   ]);
   await host.start();
   assert.throws(() => retained.registerInline(inline), /during configure/);
+  // A schema that writes defaults would change notes that are only opened.
+  assert.equal(
+    host.extensions.schemas.get(flavour).metadata.lazyDefaults,
+    true
+  );
   const handle = await (await host.activate(id)).docs.current();
   const other = await (await host.activate(dependencyId)).docs.current();
   const card = { flavour, props: { target: 'source' }, text: 'Fallback' };

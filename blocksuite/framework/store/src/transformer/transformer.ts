@@ -67,6 +67,12 @@ export class Transformer {
 
   private readonly _disposables: DisposableGroup = new DisposableGroup();
 
+  /**
+   * Flavours of snapshot blocks that could not be converted. An import leaves
+   * these blocks out, so tell the user about them.
+   */
+  readonly skipped = new Set<string>();
+
   private readonly _slots: TransformerSlots = {
     beforeImport: new Subject<BeforeImportPayload>(),
     afterImport: new Subject<AfterImportPayload>(),
@@ -436,6 +442,8 @@ export class Transformer {
       }
       if (draft) {
         draft.id = flat.snapshot.id;
+      } else {
+        this.skipped.add(flat.snapshot.flavour);
       }
       draftModels.push({
         draft,
@@ -520,7 +528,7 @@ export class Transformer {
   }
 
   private _getSchema(flavour: string) {
-    const schema = this.schema.flavourSchemaMap.get(flavour);
+    const schema = this.schema.resolve(flavour);
     if (!schema) {
       throw new BlockSuiteError(
         ErrorCode.TransformerError,
@@ -551,7 +559,14 @@ export class Transformer {
 
       const actualIndex =
         startIndex !== undefined ? startIndex + index : undefined;
-      doc.addBlock(flavour, { id, ...props }, parentId, actualIndex);
+      doc.transact(() => {
+        doc.addBlock(flavour, { id, ...props }, parentId, actualIndex);
+        // Only the absent plugin can say which version its fields have.
+        const { version } = node.snapshot;
+        if (version !== undefined && doc.schema.isUnknown(flavour)) {
+          doc.doc.yBlocks.get(id)?.set('sys:version', version);
+        }
+      });
 
       const model = doc.getBlock(id)?.model;
       if (!model) {
@@ -614,6 +629,11 @@ export class Transformer {
       }
     });
 
+    // A child that failed to convert leaves a hole at its index.
+    nodeMap.forEach(node => {
+      node.children = node.children.filter(Boolean);
+    });
+
     if (!root) {
       throw new Error('No root node found in the tree');
     }
@@ -649,7 +669,7 @@ export class Transformer {
         );
       }
       for (const { snapshot, parentId } of flatSnapshots) {
-        this.schema.validate(
+        this.schema.validateExisting(
           snapshot.flavour,
           parentId ? flavours.get(parentId) : undefined
         );

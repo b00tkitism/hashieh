@@ -114,7 +114,11 @@ export const splitListCommand: Command<{
 
   let newListId: string | null = null;
 
-  if (model.children.length > 0 && !model.props.collapsed) {
+  // A block of an absent plugin has no view. It follows the text it belongs to,
+  // but must not make the new line look indented.
+  const hasChildren =
+    inlineIndex === 0 ? model.children.length > 0 : !!model.firstChild();
+  if (hasChildren && !model.props.collapsed) {
     const afterText = model.props.text.split(inlineIndex);
     if (inlineIndex === 0) {
       /**

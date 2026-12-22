@@ -22,6 +22,8 @@ export function syncBlockProps(
     model.props[key] = value;
   });
 
+  if (schema.model.lazyDefaults) return;
+
   // set default value
   Object.entries(defaultProps).forEach(([key, value]) => {
     const notExists =

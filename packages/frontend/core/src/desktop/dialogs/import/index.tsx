@@ -397,11 +397,26 @@ const importConfigs: Record<ImportType, ImportConfig> = {
       if (!file) {
         throw new Error('Expected a single zip file for snapshot import');
       }
+      const warnings: ImportWarning[] = [];
       const docIds = (
         await ZipTransformer.importDocs(
           docCollection,
           getAFFiNEWorkspaceSchema(),
-          await snapshotFile(file)
+          await snapshotFile(file),
+          (flavours, docs) => {
+            if (flavours.length) {
+              warnings.push({
+                code: 'skipped_block',
+                message: `Skipped unsupported blocks: ${flavours.join(', ')}`,
+              });
+            }
+            if (docs) {
+              warnings.push({
+                code: 'skipped_doc',
+                message: `Skipped ${docs} document snapshot(s) that could not be imported`,
+              });
+            }
+          }
         )
       )
         .filter((doc): doc is NonNullable<typeof doc> => doc !== undefined)
@@ -409,6 +424,7 @@ const importConfigs: Record<ImportType, ImportConfig> = {
 
       return {
         docIds,
+        warnings,
       };
     },
   },

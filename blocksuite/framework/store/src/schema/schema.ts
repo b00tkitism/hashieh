@@ -1,6 +1,10 @@
 import { minimatch } from 'minimatch';
 
 import { SCHEMA_NOT_FOUND_MESSAGE } from '../consts.js';
+import {
+  isPluginFlavour,
+  unknownBlockSchema,
+} from '../model/block/unknown-block.js';
 import { BlockSchema, type BlockSchemaType } from '../model/block/zod.js';
 import { SchemaValidateError } from './error.js';
 
@@ -13,6 +17,8 @@ export class Schema {
    * A map storing block flavour names to their corresponding schema definitions.
    */
   readonly flavourSchemaMap = new Map<string, BlockSchemaType>();
+
+  private readonly _unknownSchemas = new Map<string, BlockSchemaType>();
 
   /**
    * Safely validates the schema relationship for a given flavour, parent, and children.
@@ -47,6 +53,32 @@ export class Schema {
   }
 
   /**
+   * Whether a flavour belongs to a plugin that registered no schema here. Its
+   * real parent and child rules are not known, so existing content that uses
+   * it must be accepted as it is.
+   */
+  isUnknown(flavour: string) {
+    return !this.flavourSchemaMap.has(flavour) && isPluginFlavour(flavour);
+  }
+
+  /**
+   * Retrieves the registered schema, or a passive placeholder for the block of
+   * an absent plugin. Use `get` to ask whether a flavour is registered.
+   */
+  resolve(flavour: string) {
+    const schema = this.flavourSchemaMap.get(flavour);
+    if (schema || !isPluginFlavour(flavour)) {
+      return schema;
+    }
+    let unknown = this._unknownSchemas.get(flavour);
+    if (!unknown) {
+      unknown = unknownBlockSchema(flavour);
+      this._unknownSchemas.set(flavour, unknown);
+    }
+    return unknown;
+  }
+
+  /**
    * Validates the schema relationship for a given flavour, parent, and children.
    * Throws SchemaValidateError if invalid.
    *
@@ -60,14 +92,14 @@ export class Schema {
     parentFlavour?: string,
     childFlavours?: string[]
   ): void => {
-    const schema = this.flavourSchemaMap.get(flavour);
+    const schema = this.resolve(flavour);
     if (!schema) {
       throw new SchemaValidateError(flavour, SCHEMA_NOT_FOUND_MESSAGE);
     }
 
     const validateChildren = () => {
       childFlavours?.forEach(childFlavour => {
-        const childSchema = this.flavourSchemaMap.get(childFlavour);
+        const childSchema = this.resolve(childFlavour);
         if (!childSchema) {
           throw new SchemaValidateError(childFlavour, SCHEMA_NOT_FOUND_MESSAGE);
         }
@@ -94,13 +126,28 @@ export class Schema {
       );
     }
 
-    const parentSchema = this.flavourSchemaMap.get(parentFlavour);
+    const parentSchema = this.resolve(parentFlavour);
     if (!parentSchema) {
       throw new SchemaValidateError(parentFlavour, SCHEMA_NOT_FOUND_MESSAGE);
     }
     this.validateSchema(schema, parentSchema);
     validateChildren();
   };
+
+  /**
+   * Validates content that already exists somewhere, such as an imported or
+   * pasted block. Only the absent plugin knows where its blocks may go, so
+   * their recorded position is accepted. Editor commands use {@link validate}.
+   */
+  validateExisting(flavour: string, parentFlavour?: string) {
+    if (
+      parentFlavour &&
+      (this.isUnknown(flavour) || this.isUnknown(parentFlavour))
+    ) {
+      return;
+    }
+    this.validate(flavour, parentFlavour);
+  }
 
   /**
    * Returns an object mapping each registered flavour to its version number.
@@ -255,8 +302,8 @@ export class Schema {
    * @returns True if the relationship is valid, false otherwise.
    */
   isValid(child: string, parent: string) {
-    const childSchema = this.flavourSchemaMap.get(child);
-    const parentSchema = this.flavourSchemaMap.get(parent);
+    const childSchema = this.resolve(child);
+    const parentSchema = this.resolve(parent);
     if (!childSchema || !parentSchema) {
       return false;
     }

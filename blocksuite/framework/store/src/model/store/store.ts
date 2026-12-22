@@ -913,7 +913,7 @@ export class Store {
         );
       }
 
-      const schema = this.schema.flavourSchemaMap.get(model.flavour);
+      const schema = this.schema.resolve(model.flavour);
       if (!schema) {
         throw new BlockSuiteError(
           ErrorCode.ModelCRUDError,
@@ -1060,7 +1060,7 @@ export class Store {
   }
 
   /**
-   * Get the previous sibling block of a given block
+   * Get the previous sibling block of a given block, skipping blocks of absent plugins
    * @param block - Block model or block ID to find previous sibling for
    * @returns The previous sibling block model if found, null otherwise
    *
@@ -1069,7 +1069,9 @@ export class Store {
   getPrev(block: BlockModel | string) {
     return this._getSiblings(
       block,
-      (parent, index) => parent.children[index - 1] ?? null
+      (parent, index) =>
+        parent.children.slice(0, index).findLast(child => !child.isUnknown) ??
+        null
     );
   }
 
@@ -1089,7 +1091,7 @@ export class Store {
   }
 
   /**
-   * Get the next sibling block of a given block
+   * Get the next sibling block of a given block, skipping blocks of absent plugins
    * @param block - Block model or block ID to find next sibling for
    * @returns The next sibling block model if found, null otherwise
    *
@@ -1098,7 +1100,8 @@ export class Store {
   getNext(block: BlockModel | string) {
     return this._getSiblings(
       block,
-      (parent, index) => parent.children[index + 1] ?? null
+      (parent, index) =>
+        parent.children.slice(index + 1).find(child => !child.isUnknown) ?? null
     );
   }
 

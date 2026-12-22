@@ -53,6 +53,11 @@ export class BlockModel<Props extends object = object> {
     return this.children.length === 0;
   }
 
+  /** Whether this block's plugin is absent. See `UnknownBlockModel`. */
+  get isUnknown() {
+    return false;
+  }
+
   keys!: string[];
 
   // This is used to avoid https://stackoverflow.com/questions/55886792/infer-typescript-generic-class-type
@@ -140,15 +145,16 @@ export class BlockModel<Props extends object = object> {
     this.propsUpdated.complete();
   }
 
+  /** The first child a user can see. Blocks of an absent plugin are skipped. */
   firstChild(): BlockModel | null {
-    return this.children[0] || null;
+    return this.children.find(child => !child.isUnknown) ?? null;
   }
 
+  /** The last descendant a user can see. See {@link firstChild}. */
   lastChild(): BlockModel | null {
-    if (!this.children.length) {
-      return this;
-    }
-    return this.children[this.children.length - 1].lastChild();
+    return (
+      this.children.findLast(child => !child.isUnknown)?.lastChild() ?? this
+    );
   }
 
   [Symbol.dispose]() {

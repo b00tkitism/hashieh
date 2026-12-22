@@ -30,6 +30,7 @@ export const BlockSchema = z.object({
     parent: ParentSchema,
     children: ContentSchema,
     isFlatData: z.boolean().optional(),
+    lazyDefaults: z.boolean().optional(),
     props: z
       .function()
       .args(z.custom<InternalPrimitives>())
@@ -60,6 +61,12 @@ export function defineBlockSchema<
     parent?: string[];
     children?: string[];
     isFlatData?: boolean;
+    /**
+     * Supply missing props from the defaults on read, and never write them to
+     * the document. Without this, opening a block that predates a prop writes
+     * its default, which can replace the value another client has set.
+     */
+    lazyDefaults?: boolean;
   }>,
   Model extends BlockModel<Props>,
   Transformer extends BaseBlockTransformer<Props>,
@@ -92,6 +99,7 @@ export function defineBlockSchema({
     parent?: string[];
     children?: string[];
     isFlatData?: boolean;
+    lazyDefaults?: boolean;
   };
   props?: (internalPrimitives: InternalPrimitives) => Record<string, unknown>;
   toModel?: () => BlockModel;
@@ -109,6 +117,7 @@ export function defineBlockSchema({
       props,
       toModel,
       isFlatData: metadata.isFlatData,
+      lazyDefaults: metadata.lazyDefaults,
     },
     transformer,
   } satisfies z.infer<typeof BlockSchema>;
