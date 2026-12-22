@@ -1,5 +1,5 @@
 import { affineWorkspace } from './affine-workspace';
-import type { Options } from './plugin';
+import type { Options, SearchHit } from './plugin';
 import type { WorkspaceBinding } from './workspace';
 
 export function documentSearch(
@@ -15,7 +15,7 @@ export function documentSearch(
       (options as { prefer?: string } | undefined)?.prefer === 'remote'
         ? 'remote'
         : 'local';
-    const results = await firstValueFrom(
+    const results: SearchHit[] = await firstValueFrom(
       workspace.scope.get(DocsSearchService).search$(text, prefer)
     );
     return JSON.parse(JSON.stringify(results));
