@@ -84,10 +84,15 @@ export class AIChatRuntime {
     const prepared = this.captureSend(action);
     const { onAccepted, onCompleted } = action;
     let consumed = false;
-    return async (attachmentPreviews?: string[]) => {
+    return async (
+      attachmentPreviews?: string[],
+      /** Current documents of the captured tags and collections. */
+      expanded?: ReadonlyMap<AIChatScopeSelector, readonly string[]>
+    ) => {
       if (consumed) return;
       consumed = true;
       if (!isCurrent()) return;
+      if (expanded) prepared.selectedDocIds = prepared.expandDocIds(expanded);
       if (attachmentPreviews)
         prepared.options.attachmentPreviews = [...attachmentPreviews];
       await this.send(
@@ -549,18 +554,23 @@ export class AIChatRuntime {
     const focusSelectors = focusItems
       .map(item => this.selectorInput(item))
       .filter(selector => selector !== null);
-    const selectedDocIds = [...scopeItems, ...focusItems].flatMap(item => {
-      switch (item.kind) {
-        case 'doc':
-          return [item.docId];
-        case 'tag':
-        case 'collection':
-          return [...item.docIds];
-        default:
-          return [];
-      }
-    });
-    selectedDocIds.push(...(options.selectedSources?.docIds ?? []));
+    const selectedSourceIds = [...(options.selectedSources?.docIds ?? [])];
+    const expandDocIds = (
+      expanded?: ReadonlyMap<AIChatScopeSelector, readonly string[]>
+    ) => [
+      ...[...scopeItems, ...focusItems].flatMap(item => {
+        switch (item.kind) {
+          case 'doc':
+            return [item.docId];
+          case 'tag':
+          case 'collection':
+            return [...(expanded?.get(item) ?? item.docIds)];
+          default:
+            return [];
+        }
+      }),
+      ...selectedSourceIds,
+    ];
     return {
       composer,
       isolated,
@@ -573,7 +583,8 @@ export class AIChatRuntime {
       isPersisted: false,
       scopeSelectors,
       focusSelectors,
-      selectedDocIds,
+      selectedDocIds: expandDocIds(),
+      expandDocIds,
       options: {
         input: content,
         contexts,

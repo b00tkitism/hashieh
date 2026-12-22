@@ -390,7 +390,7 @@ test('a future record version is never downgraded by an older draft writer', asy
   const database = await openDB(databaseName);
   try {
     const [key] = await database.getAllKeys('drafts');
-    const record = { ...(await database.get('drafts', key)), version: 3 };
+    const record = { ...(await database.get('drafts', key)), version: 4 };
     await database.put('drafts', record, key);
     await expect(create().getDraft()).rejects.toThrow();
     await expect(service.setDraft({ input: 'downgrade' })).rejects.toThrow();
@@ -988,4 +988,179 @@ test('legacy export preserves missing-file metadata and never reads unrelated ca
     exported.attachments.every((file: { missing: boolean }) => file.missing)
   ).toBe(true);
   expect(read).toHaveBeenCalledExactlyOnceWith('AIDraftFile:missing');
+});
+
+const sourceFile = (text = 'source bytes', id = 'file-a') => {
+  const file = new File([text], 'source.pdf', { type: 'application/pdf' });
+  return {
+    kind: 'file' as const,
+    id,
+    name: file.name,
+    size: file.size,
+    type: file.type,
+    file,
+  };
+};
+const document = (id = 'doc-x') => ({ kind: 'doc' as const, id, name: 'Plan' });
+const inspect = async (name: string) => {
+  const database = await openDB(name);
+  try {
+    const [key] = await database.getAllKeys('drafts');
+    return {
+      record: await database.get('drafts', key),
+      files: await database.count('files'),
+    };
+  } finally {
+    database.close();
+  }
+};
+
+test('only a draft with sources uses the version that older clients refuse to replace', async () => {
+  const { service, databaseName } = setup();
+  await service.setDraft({ input: 'text' });
+  expect((await inspect(databaseName)).record.version).toBe(2);
+  await service.setDraft({ sources: [document(), sourceFile()] });
+  await service.setDraft({ input: 'more text' });
+  const saved = await inspect(databaseName);
+  expect(saved.record).toMatchObject({
+    version: 3,
+    input: 'more text',
+    sources: [document(), { kind: 'file', id: 'file-a', size: 12 }],
+  });
+  expect(saved.record.sources[1]).not.toHaveProperty('file');
+  await service.setDraft({ sources: [] });
+  const cleared = await inspect(databaseName);
+  expect(cleared.record.version).toBe(2);
+  expect(cleared.record).not.toHaveProperty('sources');
+  expect(cleared.files).toBe(0);
+});
+
+test('images and source files do not remove the bytes of each other', async () => {
+  const { service, create } = setup();
+  await service.setDraft({ images: [image('first')], sources: [sourceFile()] });
+  await service.setDraft({ images: [image('second')] });
+  await service.setDraft({ sources: [sourceFile('other', 'file-b')] });
+  expect(await contents(create())).toEqual(['second']);
+  const { sources } = await create().getDraft();
+  expect(sources).toHaveLength(1);
+  const [source] = sources!;
+  expect(await (source as { file: File }).file.text()).toBe('other');
+});
+
+test('a failed or cancelled source save keeps the previous sources and bytes', async () => {
+  const { service, create, databaseName } = setup();
+  await service.setDraft({ input: 'kept', sources: [sourceFile()] });
+  const original = IDBObjectStore.prototype.put;
+  const mutation = vi
+    .spyOn(IDBObjectStore.prototype, 'put')
+    .mockImplementation(function (this: IDBObjectStore, value, key) {
+      if (this.name === 'files')
+        throw new DOMException('Quota', 'QuotaExceededError');
+      return original.call(this, value, key);
+    });
+  await expect(
+    service.setDraft({ sources: [sourceFile('new', 'file-b')] })
+  ).rejects.toBeDefined();
+  mutation.mockRestore();
+  expect(service.issue.value).toBe('storage');
+  const { sources, input } = await create().getDraft();
+  expect(input).toBe('kept');
+  expect(sources).toMatchObject([{ id: 'file-a' }]);
+  expect(await (sources![0] as { file: File }).file.text()).toBe(
+    'source bytes'
+  );
+  expect((await inspect(databaseName)).files).toBe(1);
+});
+
+test('an account change while a source file is read saves it for nobody', async () => {
+  const { service, account, create } = setup();
+  await service.setDraft({ sources: [document()] });
+  const reading = Promise.withResolvers<ArrayBuffer>();
+  const source = sourceFile();
+  vi.spyOn(source.file, 'arrayBuffer').mockReturnValue(reading.promise);
+  const saving = service.setDraft({ sources: [document(), source] });
+  await vi.waitFor(() => expect(source.file.arrayBuffer).toHaveBeenCalled());
+  account.next({ id: 'account-b' });
+  reading.resolve(new ArrayBuffer(source.size));
+  await expect(saving).rejects.toMatchObject({ name: 'AbortError' });
+  expect((await create().getDraft()).sources).toBeUndefined();
+  account.next({ id: 'account-a' });
+  expect((await create().getDraft()).sources).toEqual([document()]);
+});
+
+test.each([
+  [[{ kind: 'doc', id: '', name: '' }]],
+  [[{ kind: 'unknown', id: 'a', name: '' }]],
+  [[document(), document()]],
+  [[{ ...document(), name: 'x'.repeat(1025) }]],
+  [Array.from({ length: 257 }, (_, index) => document(`doc-${index}`))],
+  [[{ ...sourceFile(), size: 50 * 1024 * 1024 + 1 }]],
+  [[{ ...sourceFile(), size: 1 }]],
+  [[null]],
+  ['sources'],
+])('invalid sources are refused without changing the draft', async sources => {
+  const { service, create } = setup();
+  await service.setDraft({ input: 'kept', sources: [document('kept')] });
+  await expect(
+    service.setDraft({ input: 'wrong', sources } as never)
+  ).rejects.toThrow();
+  expect(await create().getDraft()).toMatchObject({
+    input: 'kept',
+    sources: [document('kept')],
+  });
+});
+
+test('a recovery without sources clears the saved ones and their bytes', async () => {
+  const { service, databaseName } = setup();
+  await service.setDraft({ sources: [document(), sourceFile()] });
+  const review = await service.prepareRecovery(
+    await service.exportDraft({
+      input: 'only text',
+      quote: '',
+      markdown: '',
+      images: [],
+    })
+  );
+  expect(review.before.sources).toHaveLength(2);
+  expect(review.after.sources).toBeUndefined();
+  expect((await service.applyRecovery(review)).sources).toEqual([]);
+  expect((await service.getDraft()).sources).toBeUndefined();
+  expect((await inspect(databaseName)).files).toBe(0);
+});
+
+test('a source added elsewhere during the review expires it', async () => {
+  const { service, create } = setup();
+  const other = create();
+  const review = await service.prepareRecovery(
+    await service.exportDraft({
+      input: 'recovered',
+      quote: '',
+      markdown: '',
+      images: [],
+      sources: [sourceFile()],
+    })
+  );
+  await other.setDraft({ sources: [document()] });
+  await expect(service.applyRecovery(review)).rejects.toBeInstanceOf(
+    AIDraftConflictError
+  );
+  expect((await create().getDraft()).sources).toEqual([document()]);
+});
+
+test('a pending request refuses composer sources instead of dropping them', async () => {
+  const { service } = setup();
+  await expect(
+    (async () =>
+      service.pending.retain(
+        { id: crypto.randomUUID(), createdAt: Date.now() },
+        {
+          input: 'question',
+          quote: '',
+          markdown: '',
+          images: [],
+          sources: [document()],
+        }
+      ))()
+  ).rejects.toThrow('selected sources');
+  expect(await service.pending.list()).toEqual([]);
 });

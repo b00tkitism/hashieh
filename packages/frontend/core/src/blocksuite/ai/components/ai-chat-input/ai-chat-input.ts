@@ -8,6 +8,7 @@ import {
   copyDraftContext,
   emptyDraftContext,
 } from '@affine/core/modules/ai-button/services/ai-draft-context';
+import { summarizeDraftSources } from '@affine/core/modules/ai-button/services/ai-draft-recovery';
 import { AIDraftConflictError } from '@affine/core/modules/ai-button/services/ai-draft-storage';
 import type {
   ServerService,
@@ -50,6 +51,10 @@ import { readBlobAsURL } from '../../utils/image';
 import type { SearchMenuConfig } from '../ai-chat-add-context';
 import { addFilesToChat } from '../ai-chat-chips/attachment-utils';
 import type { ChatChip, DocDisplayConfig } from '../ai-chat-chips/type';
+import type {
+  CapturedSources,
+  ComposerSources,
+} from '../ai-chat-composer/composer-sources';
 import type {
   ChatContextCapture,
   ChatImageChange,
@@ -488,6 +493,9 @@ export class AIChatInput extends SignalWatcher(
 
   @property({ attribute: false })
   accessor chips: ChatChip[] = [];
+
+  @property({ attribute: false })
+  accessor sources: ComposerSources | undefined;
 
   @property({ attribute: false })
   accessor updateContext!: (context: Partial<AIChatInputContext>) => void;
@@ -971,6 +979,7 @@ export class AIChatInput extends SignalWatcher(
             </div>`
           : nothing
       }
+      ${this.renderSourceNotice()}
       ${
         draft?.hasLegacyDraft()
           ? html`<div class="chat-draft-notice" role="status">
@@ -1132,12 +1141,45 @@ export class AIChatInput extends SignalWatcher(
       </div>`;
   }
 
+  private renderSourceNotice() {
+    const { sources } = this;
+    if (!sources?.blocked) return nothing;
+    return html`<div
+      class="chat-draft-notice"
+      role="alert"
+      data-testid="chat-sources-unavailable"
+    >
+      <p>${I18n['com.affine.ai.chat-panel.sources-unavailable']()}</p>
+      <button type="button" @click=${this.recheckSources}>
+        ${I18n['com.affine.ai.chat-panel.sources-check']()}
+      </button>
+      <button type="button" @click=${sources.removeUnavailable}>
+        ${I18n['com.affine.ai.chat-panel.sources-remove']()}
+      </button>
+    </div>`;
+  }
+
+  private readonly recheckSources = () => {
+    const { sources } = this;
+    sources?.recheck().catch(() => {
+      if (this.isConnected && this.sources === sources)
+        this.reportSourceCheckFailure();
+    });
+  };
+
+  private reportSourceCheckFailure() {
+    this.notificationService.toast(
+      I18n['com.affine.ai.chat-panel.sources-check-failed']()
+    );
+  }
+
   private get isSendDisabled() {
     if (
       (this.isContextCurrent && !this.isContextCurrent()) ||
       this.isPreparing ||
       this.isInputEmpty ||
       this.draftActionPending ||
+      this.sources?.blocked ||
       (this.aiDraftService &&
         (!this.aiDraftService.isCurrent() ||
           !this.aiDraftService.ready.value ||
@@ -1336,7 +1378,9 @@ export class AIChatInput extends SignalWatcher(
       host,
       runtime,
       serverService,
+      sources,
     } = this;
+    const selectedSources = sources?.list();
     const controller = new AbortController();
     const inputValue = this.textarea.value;
     const lifetime = AbortSignal.any([controller.signal, draft.signal]);
@@ -1355,6 +1399,8 @@ export class AIChatInput extends SignalWatcher(
       this.host === host &&
       this.runtime === runtime &&
       this.serverService === serverService &&
+      this.sources === sources &&
+      sources?.list() === selectedSources &&
       (!capturedRuntime || capturedRuntime());
     const actionScope = { controller, isCurrent };
     this.draftAction = actionScope;
@@ -1393,6 +1439,9 @@ export class AIChatInput extends SignalWatcher(
               size: file.size,
               missing: false,
             })),
+            ...(selectedSources?.length
+              ? { sources: summarizeDraftSources(selectedSources) }
+              : {}),
           })) ||
           !isCurrent()
         )
@@ -1434,7 +1483,10 @@ export class AIChatInput extends SignalWatcher(
         const blob =
           action === 'export'
             ? await draft.exportLegacyDraft({ signal: lifetime })
-            : await draft.exportDraft(visibleDraft, { signal: lifetime });
+            : await draft.exportDraft(
+                { ...visibleDraft, sources: [...(selectedSources ?? [])] },
+                { signal: lifetime }
+              );
         if (isCurrent())
           await downloadBlob(blob, 'affine-ai-draft-recovery.json');
       } else if (action === 'reload') {
@@ -1483,6 +1535,7 @@ export class AIChatInput extends SignalWatcher(
       (isContextCurrent && !isContextCurrent()) ||
       this.draftActionPending ||
       pending?.signal.aborted ||
+      (!pending && this.sources?.blocked) ||
       (draft &&
         (!draft.isCurrent() ||
           (!pending && (!draft.ready.value || draft.issue.value))))
@@ -1525,6 +1578,8 @@ export class AIChatInput extends SignalWatcher(
       ? AbortSignal.any([preparation.controller.signal, pending.signal])
       : preparation.controller.signal;
     let activePendingRequest: (() => boolean) | undefined;
+    const sources = pending ? undefined : this.sources?.capture();
+    let expanded: Awaited<ReturnType<CapturedSources['resolve']>>;
     let imageAttachments: string[];
     let submit: ReturnType<typeof runtime.prepareSend>;
     try {
@@ -1551,6 +1606,7 @@ export class AIChatInput extends SignalWatcher(
             (isContextCurrent && !isContextCurrent())
           )
             return;
+          sources?.consume();
           if (context.consume()) onPersisted?.();
         },
         input: text,
@@ -1579,6 +1635,17 @@ export class AIChatInput extends SignalWatcher(
         images.map(image => readBlobAsURL(image, preparationSignal))
       );
       preparationSignal.throwIfAborted();
+      if (sources) {
+        try {
+          expanded = await sources.resolve(preparationSignal);
+        } catch {
+          preparationSignal.throwIfAborted();
+          this.reportSourceCheckFailure();
+        }
+        // Nothing was sent. The text and every source are still here.
+        if (!expanded) return;
+        preparationSignal.throwIfAborted();
+      }
     } catch (error) {
       if (preparationSignal.aborted) return;
       throw error;
@@ -1608,7 +1675,7 @@ export class AIChatInput extends SignalWatcher(
     };
     pending?.signal.addEventListener('abort', abortPending, { once: true });
     try {
-      await submit(imageAttachments);
+      await submit(imageAttachments, expanded);
     } finally {
       pending?.signal.removeEventListener('abort', abortPending);
     }

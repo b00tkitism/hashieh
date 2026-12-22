@@ -162,10 +162,11 @@ export class ChatPanelChips extends SignalWatcher(
             ></chat-panel-attachment-chip>`;
           }
           if (isTagChip(chip)) {
-            const tag = this._tags.value.find(tag => tag.id === chip.tagId);
-            if (!tag) {
-              return null;
-            }
+            const tag = this._tags.value.find(tag => tag.id === chip.tagId) ?? {
+              id: chip.tagId,
+              name: chip.savedName ?? '',
+              color: '',
+            };
             return html`<chat-panel-tag-chip
               .chip=${chip}
               .tag=${tag}
@@ -175,10 +176,7 @@ export class ChatPanelChips extends SignalWatcher(
           if (isCollectionChip(chip)) {
             const collection = this._collections.value.find(
               collection => collection.id === chip.collectionId
-            );
-            if (!collection) {
-              return null;
-            }
+            ) ?? { id: chip.collectionId, name: chip.savedName ?? '' };
             return html`<chat-panel-collection-chip
               .chip=${chip}
               .collection=${collection}

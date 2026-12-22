@@ -17,7 +17,12 @@ export interface BaseChip {
   createdAt?: number | null;
 }
 
-export interface DocChip extends BaseChip {
+/** The name it was selected under, shown when the source is gone. */
+interface NamedSourceChip extends BaseChip {
+  savedName?: string;
+}
+
+export interface DocChip extends NamedSourceChip {
   docId: string;
 }
 
@@ -27,11 +32,11 @@ export interface FileChip extends BaseChip {
   blobId?: string | null;
 }
 
-export interface TagChip extends BaseChip {
+export interface TagChip extends NamedSourceChip {
   tagId: string;
 }
 
-export interface CollectionChip extends BaseChip {
+export interface CollectionChip extends NamedSourceChip {
   collectionId: string;
 }
 
@@ -86,4 +91,9 @@ export interface DocDisplayConfig {
   };
   getCollectionTitle: (collectionId: string) => string;
   getCollectionPageIds: (collectionId: string) => string[];
+  /** Rejects when the answer is unknown, for example without a connection. */
+  isSourceAvailable: (
+    source: { kind: 'doc' | 'tag' | 'collection'; id: string },
+    signal: AbortSignal
+  ) => Promise<boolean>;
 }

@@ -33,7 +33,7 @@ export class ChatPanelTagChip extends SignalWatcher(
   accessor removeChip!: (chip: TagChip) => void;
 
   @property({ attribute: false })
-  accessor tag!: TagMeta;
+  accessor tag!: Pick<TagMeta, 'id' | 'name' | 'color'>;
 
   override render() {
     const { state } = this.chip;

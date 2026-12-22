@@ -7,12 +7,17 @@ import type {
 import { withDraftAbort } from './ai-draft-async';
 import {
   type AIDraftContext,
+  type AIDraftFileSource,
+  type AIDraftSource,
   copyDraftContext,
+  copyDraftSourceRecords,
+  copyDraftSources,
   DRAFT_CONTEXT_LIMITS,
 } from './ai-draft-context';
 
 export const DRAFT_RECOVERY_LIMITS = Object.freeze({
   fileBytes: 64 * 1024 * 1024,
+  /** Shared by images and selected files. */
   imageBytes: 32 * 1024 * 1024,
   textCharacters: DRAFT_CONTEXT_LIMITS.textCharacters,
   images: 64,
@@ -22,6 +27,15 @@ export interface DraftRecoveryImage {
   readonly name: string;
   readonly size: number;
   readonly type: string;
+  readonly missing: boolean;
+}
+
+export interface DraftRecoverySource {
+  readonly kind: AIDraftSource['kind'];
+  readonly name: string;
+  /** Identifies a document, tag or collection. Files have none to compare. */
+  readonly id?: string;
+  readonly size?: number;
   readonly missing: boolean;
 }
 
@@ -38,6 +52,7 @@ export interface DraftRecoverySummary extends Pick<
     sourceId: string;
     name: string;
   }>[];
+  readonly sources?: readonly DraftRecoverySource[];
 }
 
 export interface DraftRecoveryReview {
@@ -112,6 +127,38 @@ export function encodeDraftBytes(bytes: ArrayBuffer) {
   return btoa(binary);
 }
 
+/** Null when the bytes cannot be read anymore. */
+async function encodeFile(file: File, signal: AbortSignal) {
+  let data: ArrayBuffer | undefined;
+  try {
+    data = await withDraftAbort(file.arrayBuffer(), signal);
+  } catch {
+    signal.throwIfAborted();
+  }
+  signal.throwIfAborted();
+  return data && data.byteLength === file.size ? encodeDraftBytes(data) : null;
+}
+
+function decodeFile(data: unknown, size: number) {
+  if (
+    typeof data !== 'string' ||
+    data.length !== Math.ceil(size / 3) * 4 ||
+    !/^[A-Za-z0-9+/]*={0,2}$/.test(data)
+  )
+    invalid();
+  let binary: string;
+  try {
+    binary = atob(data);
+  } catch {
+    invalid();
+  }
+  if (binary.length !== size || btoa(binary) !== data) invalid();
+  const bytes = new Uint8Array(binary.length);
+  for (let offset = 0; offset < binary.length; offset++)
+    bytes[offset] = binary.charCodeAt(offset);
+  return bytes;
+}
+
 export async function exportDraftRecovery(
   state: AIDraftState,
   missing: readonly CacheFile[],
@@ -120,6 +167,7 @@ export async function exportDraftRecovery(
   signal.throwIfAborted();
   const fields = text(state);
   const images = [...state.images];
+  const sources = copyDraftSources(state.sources ?? []);
   const missingImages = missing.map(image => ({ ...image }));
   if (images.length + missingImages.length > DRAFT_RECOVERY_LIMITS.images)
     invalid();
@@ -134,15 +182,7 @@ export async function exportDraftRecovery(
       type: file.type,
       cacheKey: `recovery:${index}`,
     });
-    let data: ArrayBuffer | undefined;
-    try {
-      data = await withDraftAbort(file.arrayBuffer(), signal);
-    } catch {
-      signal.throwIfAborted();
-    }
-    signal.throwIfAborted();
-    const encoded =
-      data && data.byteLength === file.size ? encodeDraftBytes(data) : null;
+    const encoded = await encodeFile(file, signal);
     attachments.push({
       ...image,
       data: encoded,
@@ -156,6 +196,18 @@ export async function exportDraftRecovery(
       missing: true,
     });
   }
+  const exportedSources = [];
+  for (const source of sources) {
+    if (source.kind !== 'file') {
+      exportedSources.push(source);
+      continue;
+    }
+    const { file, id: _id, ...record } = source;
+    if (file) bytes += file.size;
+    if (bytes > DRAFT_RECOVERY_LIMITS.imageBytes) invalid();
+    const data = file ? await encodeFile(file, signal) : null;
+    exportedSources.push({ ...record, data, missing: data === null });
+  }
   signal.throwIfAborted();
   const draft: AIDraftGlobal = {
     ...fields,
@@ -167,10 +219,12 @@ export async function exportDraftRecovery(
     [
       JSON.stringify({
         format: 'affine-ai-draft-recovery',
-        version: 2,
+        // Clients that would drop the sources without a word reject version 3.
+        version: exportedSources.length ? 3 : 2,
         owner: null,
         draft,
         attachments,
+        ...(exportedSources.length ? { sources: exportedSources } : {}),
       }),
     ],
     { type: 'application/json' }
@@ -204,7 +258,9 @@ export async function parseDraftRecovery(
   const envelope = object(parsed);
   if (
     envelope.format !== 'affine-ai-draft-recovery' ||
-    (envelope.version !== 1 && envelope.version !== 2) ||
+    (envelope.version !== 1 &&
+      envelope.version !== 2 &&
+      envelope.version !== 3) ||
     envelope.owner !== null
   )
     invalid();
@@ -230,35 +286,78 @@ export async function parseDraftRecovery(
       missingImages.push(image);
       continue;
     }
-    if (
-      attachment.missing !== false ||
-      typeof attachment.data !== 'string' ||
-      attachment.data.length !== Math.ceil(image.size / 3) * 4 ||
-      !/^[A-Za-z0-9+/]*={0,2}$/.test(attachment.data)
-    )
-      invalid();
+    if (attachment.missing !== false) invalid();
     totalBytes += image.size;
     if (totalBytes > DRAFT_RECOVERY_LIMITS.imageBytes) invalid();
-    let binary: string;
-    try {
-      binary = atob(attachment.data);
-    } catch {
-      invalid();
+    images.push(
+      new File([decodeFile(attachment.data, image.size)], image.name, {
+        type: image.type,
+      })
+    );
+  }
+  const sources: AIDraftSource[] = [];
+  if (envelope.version === 3) {
+    if (!Array.isArray(envelope.sources)) invalid();
+    // A saved id belongs to one draft, so recovered files get their own.
+    const values = envelope.sources.map(object).map(value => ({
+      ...value,
+      id: value.kind === 'file' ? crypto.randomUUID() : value.id,
+    }));
+    for (const [index, source] of copyDraftSourceRecords(values).entries()) {
+      signal.throwIfAborted();
+      if (source.kind !== 'file') {
+        sources.push(source);
+        continue;
+      }
+      const { data, missing } = object(envelope.sources[index]);
+      if (missing === true && data === null) {
+        sources.push(source);
+        continue;
+      }
+      if (missing !== false) invalid();
+      totalBytes += source.size;
+      if (totalBytes > DRAFT_RECOVERY_LIMITS.imageBytes) invalid();
+      const { name, size, type } = source;
+      const recovered: AIDraftFileSource = {
+        ...source,
+        file: new File([decodeFile(data, size)], name, { type }),
+      };
+      sources.push(recovered);
     }
-    if (binary.length !== image.size || btoa(binary) !== attachment.data)
-      invalid();
-    const bytes = new Uint8Array(binary.length);
-    for (let offset = 0; offset < binary.length; offset++)
-      bytes[offset] = binary.charCodeAt(offset);
-    images.push(new File([bytes], image.name, { type: image.type }));
   }
   signal.throwIfAborted();
-  return { ...fields, images, missingImages };
+  return {
+    ...fields,
+    images,
+    missingImages,
+    ...(sources.length ? { sources } : {}),
+  };
+}
+
+export function summarizeDraftSources(
+  sources: readonly AIDraftSource[] = []
+): DraftRecoverySource[] {
+  return sources.map(source =>
+    source.kind === 'file'
+      ? {
+          kind: source.kind,
+          name: source.name,
+          size: source.size,
+          missing: !source.file,
+        }
+      : {
+          kind: source.kind,
+          name: source.name,
+          id: source.id,
+          missing: false,
+        }
+  );
 }
 
 export function summarizeDraftRecovery(
   state: Pick<AIDraftSnapshot, 'input' | 'quote' | 'markdown'> & AIDraftContext,
-  images: readonly DraftRecoveryImage[]
+  images: readonly DraftRecoveryImage[],
+  sources: readonly DraftRecoverySource[] = []
 ): DraftRecoverySummary {
   const context = copyDraftContext(state);
   return Object.freeze({
@@ -284,5 +383,12 @@ export function summarizeDraftRecovery(
         })
       )
     ),
+    ...(sources.length
+      ? {
+          sources: Object.freeze(
+            sources.map(source => Object.freeze({ ...source }))
+          ),
+        }
+      : {}),
   });
 }

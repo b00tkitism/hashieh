@@ -62,7 +62,7 @@ type StoredImage = {
   bytes: ArrayBuffer;
 };
 
-type PayloadText = Omit<AIDraftState, 'images'>;
+type PayloadText = Omit<AIDraftState, 'images' | 'sources'>;
 
 type StoredPayload = PayloadText & {
   images: StoredImage[];
@@ -333,6 +333,9 @@ function detach(input: AIDraftState) {
     quote: input.quote,
     markdown: input.markdown,
   };
+  // Composer selections stay in the draft. Refuse them rather than lose them.
+  if (input.sources?.length)
+    throw new Error('Pending AI requests cannot carry selected sources');
   if (!Array.isArray(input.images))
     throw new Error('Invalid pending AI request images');
   const images = [...input.images];

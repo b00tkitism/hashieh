@@ -66,20 +66,18 @@ export class ChatPanelDocChip extends SignalWatcher(
   };
 
   override render() {
-    const { state, docId } = this.chip;
+    const { state, docId, savedName } = this.chip;
+    const name =
+      state === 'failed' && savedName ? savedName : this.chipName.value;
     const isLoading = state === 'processing';
     const getIcon = this.docDisplayConfig.getIcon(docId);
     const docIcon = typeof getIcon === 'function' ? getIcon() : getIcon;
     const icon = getChipIcon(state, docIcon);
-    const tooltip = getChipTooltip(
-      state,
-      this.chipName.value,
-      this.chip.tooltip
-    );
+    const tooltip = getChipTooltip(state, name, this.chip.tooltip);
 
     return html`<chat-panel-chip
       .state=${state}
-      .name=${this.chipName.value}
+      .name=${name}
       .tooltip=${tooltip}
       .icon=${icon}
       .closeable=${!isLoading}

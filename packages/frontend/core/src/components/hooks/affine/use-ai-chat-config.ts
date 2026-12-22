@@ -5,6 +5,7 @@ import { CollectionService } from '@affine/core/modules/collection';
 import { DocsService } from '@affine/core/modules/doc';
 import { DocDisplayMetaService } from '@affine/core/modules/doc-display-meta';
 import { DocsSearchService } from '@affine/core/modules/docs-search';
+import { GuardService } from '@affine/core/modules/permissions';
 import {
   type SearchCollectionMenuAction,
   type SearchDocMenuAction,
@@ -15,6 +16,8 @@ import { TagService } from '@affine/core/modules/tag';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { createSignalFromObservable } from '@blocksuite/affine/shared/utils';
 import { useFramework } from '@toeverything/infra';
+
+import { createSourceAvailability } from './ai-source-availability';
 
 export function useAIChatConfig() {
   const framework = useFramework();
@@ -28,6 +31,7 @@ export function useAIChatConfig() {
   const tagService = framework.get(TagService);
   const collectionService = framework.get(CollectionService);
   const docsService = framework.get(DocsService);
+  const guardService = framework.get(GuardService);
 
   const reasoningConfig = {
     enabled: reasoningService.enabled,
@@ -94,6 +98,12 @@ export function useAIChatConfig() {
       // TODO: lack of documents that meet the collection rules
       return collection$?.value?.info$.value.allowList ?? [];
     },
+    isSourceAvailable: createSourceAvailability({
+      docsService,
+      tagService,
+      collectionService,
+      guardService,
+    }),
   };
 
   const searchMenuConfig = {

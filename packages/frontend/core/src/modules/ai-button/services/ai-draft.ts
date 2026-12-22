@@ -9,7 +9,10 @@ import type { CacheStorage, GlobalStateService } from '../../storage';
 import { withDraftAbort } from './ai-draft-async';
 import {
   type AIDraftContext,
+  type AIDraftSource,
+  type AIDraftSourceRecord,
   copyDraftContext,
+  copyDraftSources,
   DRAFT_FIELDS,
   emptyDraftContext,
 } from './ai-draft-context';
@@ -19,11 +22,13 @@ import {
   exportDraftRecovery,
   parseDraftRecovery,
   summarizeDraftRecovery,
+  summarizeDraftSources,
 } from './ai-draft-recovery';
 import {
   AIDraftConflictError,
   type AIDraftRecord,
   type AIDraftStorage,
+  type PreparedSource,
 } from './ai-draft-storage';
 import { AIPendingInbox } from './ai-pending-inbox';
 import type { AIPendingStorage } from './ai-pending-storage';
@@ -40,6 +45,8 @@ export interface AIDraftState extends AIDraftContext {
   quote: string;
   markdown: string;
   images: File[];
+  /** Documents, tags, collections and files the user added by hand. */
+  sources?: AIDraftSource[];
 }
 
 export interface AIDraftGlobal extends AIDraftContext {
@@ -47,6 +54,7 @@ export interface AIDraftGlobal extends AIDraftContext {
   quote: string;
   markdown: string;
   images: CacheFile[];
+  sources?: AIDraftSourceRecord[];
 }
 
 export interface AIDraftSnapshot extends AIDraftState {
@@ -80,6 +88,29 @@ export interface AIDraft {
   ): Promise<AIDraftSnapshot>;
   hasLegacyDraft(): boolean;
   exportLegacyDraft(options?: { signal?: AbortSignal }): Promise<Blob>;
+}
+
+/** Reads the files whose bytes are not saved yet. */
+function prepareSources(
+  sources: readonly AIDraftSource[],
+  saved: readonly AIDraftSourceRecord[],
+  signal: AbortSignal
+): Promise<PreparedSource[]> {
+  const ids = new Set(
+    saved.flatMap(({ kind, id }) => (kind === 'file' ? [id] : []))
+  );
+  return Promise.all(
+    sources.map(async value => {
+      if (value.kind !== 'file') return { source: value };
+      const { file, ...source } = value;
+      return file && !ids.has(source.id)
+        ? {
+            source,
+            bytes: await withDraftAbort(file.arrayBuffer(), signal),
+          }
+        : { source };
+    })
+  );
 }
 
 export class AIDraftService extends Service {
@@ -239,12 +270,20 @@ export class AIDraftService extends Service {
           ...copyDraftContext(state),
           images: [...state.images],
           missingImages: state.missingImages.map(image => ({ ...image })),
+          ...(state.sources
+            ? { sources: copyDraftSources(state.sources) }
+            : {}),
         }));
       },
       setDraft: (data, options) => {
-        let context: AIDraftContext;
+        let context: Pick<AIDraftState, 'sources'> & AIDraftContext;
         try {
-          context = copyDraftContext(data);
+          context = {
+            ...copyDraftContext(data),
+            ...(data.sources
+              ? { sources: copyDraftSources(data.sources) }
+              : {}),
+          };
         } catch (error) {
           return enqueue(
             async () => {
@@ -282,13 +321,20 @@ export class AIDraftService extends Service {
                   }))
                 )
               : undefined;
+            const sources = patch.sources
+              ? await prepareSources(
+                  patch.sources,
+                  baseline.sources ?? [],
+                  operationSignal
+                )
+              : undefined;
             assertCurrent();
             const previous = baseline;
             const retainedMissing =
               patch.images && options?.discardMissing ? [] : missingImages;
             baseline = await this.storage.write(
               key,
-              { ...patch, images, missingImages: retainedMissing },
+              { ...patch, images, sources, missingImages: retainedMissing },
               baseline,
               operationSignal
             );
@@ -351,20 +397,25 @@ export class AIDraftService extends Service {
                   missing: target.state.missingImages.some(
                     missing => missing.cacheKey === image.cacheKey
                   ),
-                }))
+                })),
+                summarizeDraftSources(target.state.sources)
               ),
-              after: summarizeDraftRecovery(state, [
-                ...state.images.map(image => ({
-                  name: image.name,
-                  size: image.size,
-                  type: image.type,
-                  missing: false,
-                })),
-                ...state.missingImages.map(image => ({
-                  ...image,
-                  missing: true,
-                })),
-              ]),
+              after: summarizeDraftRecovery(
+                state,
+                [
+                  ...state.images.map(image => ({
+                    name: image.name,
+                    size: image.size,
+                    type: image.type,
+                    missing: false,
+                  })),
+                  ...state.missingImages.map(image => ({
+                    ...image,
+                    missing: true,
+                  })),
+                ],
+                summarizeDraftSources(state.sources)
+              ),
             });
             reviews.set(review, {
               state,
@@ -409,10 +460,12 @@ export class AIDraftService extends Service {
               ...image,
               cacheKey: `${key}\0${crypto.randomUUID()}`,
             }));
+            const sources = copyDraftSources(state.sources ?? []);
             const next = await this.storage.write(
               key,
               {
                 ...context,
+                sources: await prepareSources(sources, [], operationSignal),
                 input: state.input,
                 quote: state.quote,
                 markdown: state.markdown,
@@ -437,6 +490,7 @@ export class AIDraftService extends Service {
               markdown: state.markdown,
               images: [...state.images],
               missingImages: missing.map(image => ({ ...image })),
+              sources,
             };
           },
           'export',

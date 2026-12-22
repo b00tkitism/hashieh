@@ -1052,7 +1052,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-export-current"](): string;
     /**
-      * `Download the draft currently visible here, including unsaved text, available images and known missing attachments? The file may contain private content. Nothing is changed or sent to AI.`
+      * `Download the draft currently visible here, including unsaved text, available images, selected sources with their files and known missing attachments? The file may contain private content. Nothing is changed or sent to AI.`
       */
     ["com.affine.ai.chat-panel.draft-export-current-confirm"](): string;
     /**
@@ -1126,6 +1126,46 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-field-images"](): string;
     /**
+      * `Selected sources`
+      */
+    ["com.affine.ai.chat-panel.draft-field-sources"](): string;
+    /**
+      * `Document`
+      */
+    ["com.affine.ai.chat-panel.draft-source-doc"](): string;
+    /**
+      * `Tag`
+      */
+    ["com.affine.ai.chat-panel.draft-source-tag"](): string;
+    /**
+      * `Collection`
+      */
+    ["com.affine.ai.chat-panel.draft-source-collection"](): string;
+    /**
+      * `File`
+      */
+    ["com.affine.ai.chat-panel.draft-source-file"](): string;
+    /**
+      * `Some selected sources no longer exist or you can no longer read them. Remove them or check again before sending.`
+      */
+    ["com.affine.ai.chat-panel.sources-unavailable"](): string;
+    /**
+      * `Check again`
+      */
+    ["com.affine.ai.chat-panel.sources-check"](): string;
+    /**
+      * `Remove unavailable sources`
+      */
+    ["com.affine.ai.chat-panel.sources-remove"](): string;
+    /**
+      * `Unavailable. Remove it or check again before sending.`
+      */
+    ["com.affine.ai.chat-panel.source-unavailable"](): string;
+    /**
+      * `The selected sources could not be checked. Nothing was sent and your message is still here. Check your connection and try again.`
+      */
+    ["com.affine.ai.chat-panel.sources-check-failed"](): string;
+    /**
       * `Unavailable`
       */
     ["com.affine.ai.chat-panel.draft-image-unavailable"](): string;
@@ -1150,7 +1190,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-import-stale"](): string;
     /**
-      * `The recovery operation could not complete. The saved draft was not replaced. Use a valid recovery file up to 64 MiB with at most 64 images, 32 MiB of image data and 8 million text characters, then review it again.`
+      * `The recovery operation could not complete. The saved draft was not replaced. Use a valid recovery file up to 64 MiB with at most 64 images, 32 MiB of image and file data and 8 million text characters, then review it again.`
       */
     ["com.affine.ai.chat-panel.draft-recovery-failed"](): string;
     /**

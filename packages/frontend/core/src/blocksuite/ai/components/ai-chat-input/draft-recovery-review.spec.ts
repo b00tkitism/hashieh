@@ -158,3 +158,33 @@ test.each(['select', 'cancel', 'abort'] as const)(
     expect(input.isConnected).toBe(false);
   }
 );
+
+test('review lists every selected source as inert text and marks missing files', async () => {
+  const controller = new AbortController();
+  const reviewing = reviewDraftRecovery(
+    {
+      before: summary,
+      after: {
+        ...summary,
+        sources: [
+          { kind: 'doc', id: 'doc-a', name: '<b>Plan</b>', missing: false },
+          { kind: 'tag', id: 'tag-a', name: '', missing: false },
+          { kind: 'file', name: 'lost.pdf', size: 7, missing: true },
+        ],
+      },
+    },
+    'Target account',
+    controller.signal
+  );
+  const lists = document.querySelectorAll('[aria-label="Selected sources"]');
+  expect(lists).toHaveLength(1);
+  expect(
+    [...lists[0].querySelectorAll('li')].map(item => item.textContent)
+  ).toEqual([
+    'Document: <b>Plan</b>',
+    'Tag: tag-a',
+    'File: lost.pdf — 7 bytes — Unavailable',
+  ]);
+  controller.abort();
+  expect(await reviewing).toBe(false);
+});

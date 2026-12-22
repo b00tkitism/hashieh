@@ -6,6 +6,32 @@ export interface AIDraftContext {
   attachments?: { sourceId: string; name: string }[];
 }
 
+export interface AIDraftFileSource {
+  kind: 'file';
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  /** Absent when the saved bytes are gone. The user decides what happens. */
+  file?: File;
+}
+
+/** Something the user added to the message by hand, in its own identity. */
+export type AIDraftSource =
+  | { kind: 'doc' | 'tag' | 'collection'; id: string; name: string }
+  | AIDraftFileSource;
+
+/** The same source without its bytes, as saved, exported and reviewed. */
+export type AIDraftSourceRecord =
+  | Exclude<AIDraftSource, AIDraftFileSource>
+  | Omit<AIDraftFileSource, 'file'>;
+
+export const DRAFT_SOURCE_LIMITS = Object.freeze({
+  sources: 256,
+  fileBytes: 50 * 1024 * 1024,
+  typeCharacters: 1024,
+});
+
 export const DRAFT_CONTEXT_LIMITS = Object.freeze({
   textCharacters: 8 * 1024 * 1024,
   references: 256,
@@ -27,6 +53,7 @@ export const DRAFT_FIELDS = [
   'markdown',
   'images',
   ...DRAFT_CONTEXT_FIELDS,
+  'sources',
 ] as const;
 
 export const emptyDraftContext = (): Required<AIDraftContext> => ({
@@ -108,4 +135,57 @@ export function copyDraftContext(value: unknown): AIDraftContext {
   }
   if (characters > DRAFT_CONTEXT_LIMITS.textCharacters) invalid();
   return context;
+}
+
+function copySourceRecord(value: unknown): AIDraftSourceRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
+  const { kind, name, size, type, ...record } = value as Record<
+    string,
+    unknown
+  >;
+  const id = identifier(record.id);
+  if (
+    typeof name !== 'string' ||
+    name.length > DRAFT_CONTEXT_LIMITS.nameCharacters
+  )
+    invalid();
+  if (kind === 'doc' || kind === 'tag' || kind === 'collection')
+    return { kind, id, name };
+  if (
+    kind !== 'file' ||
+    typeof type !== 'string' ||
+    type.length > DRAFT_SOURCE_LIMITS.typeCharacters ||
+    typeof size !== 'number' ||
+    !Number.isSafeInteger(size) ||
+    size < 0 ||
+    size > DRAFT_SOURCE_LIMITS.fileBytes
+  )
+    invalid();
+  return { kind, id, name, size, type };
+}
+
+/** Copies and checks what is known about each source, without its bytes. */
+export function copyDraftSourceRecords(value: unknown): AIDraftSourceRecord[] {
+  if (!Array.isArray(value) || value.length > DRAFT_SOURCE_LIMITS.sources)
+    invalid();
+  const sources = Array.from(value, copySourceRecord);
+  if (
+    new Set(sources.map(({ kind, id }) => `${kind}:${id}`)).size !==
+    sources.length
+  )
+    invalid();
+  return sources;
+}
+
+/** Copies the sources together with the files that are available. */
+export function copyDraftSources(
+  value: readonly AIDraftSource[]
+): AIDraftSource[] {
+  return copyDraftSourceRecords(value).map((source, index) => {
+    const original = value[index];
+    if (source.kind !== 'file' || original.kind !== 'file' || !original.file)
+      return source;
+    if (original.file.size !== source.size) invalid();
+    return { ...source, file: original.file };
+  });
 }

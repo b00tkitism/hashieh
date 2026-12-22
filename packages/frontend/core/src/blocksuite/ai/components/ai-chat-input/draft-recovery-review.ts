@@ -120,6 +120,35 @@ export function reviewDraftRecovery(
         images.append(item);
       }
       container.append(images);
+      if (summary.sources?.length) {
+        const sources = document.createElement('ul');
+        const label = I18n['com.affine.ai.chat-panel.draft-field-sources']();
+        sources.setAttribute('aria-label', label);
+        const kinds = {
+          doc: I18n['com.affine.ai.chat-panel.draft-source-doc'](),
+          tag: I18n['com.affine.ai.chat-panel.draft-source-tag'](),
+          collection:
+            I18n['com.affine.ai.chat-panel.draft-source-collection'](),
+          file: I18n['com.affine.ai.chat-panel.draft-source-file'](),
+        };
+        for (const source of summary.sources) {
+          const item = document.createElement('li');
+          item.dir = 'auto';
+          item.textContent = [
+            `${kinds[source.kind]}: ${source.name || source.id}`,
+            source.size === undefined ? '' : `${source.size} bytes`,
+            source.missing
+              ? I18n['com.affine.ai.chat-panel.draft-image-unavailable']()
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' — ');
+          sources.append(item);
+        }
+        const heading = document.createElement('p');
+        heading.textContent = label;
+        container.append(heading, sources);
+      }
       return container;
     };
     if (visible && JSON.stringify(visible) !== JSON.stringify(review.before))

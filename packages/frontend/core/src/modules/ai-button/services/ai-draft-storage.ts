@@ -13,16 +13,32 @@ import type {
   CacheFile,
 } from './ai-draft';
 import { withDraftAbort } from './ai-draft-async';
-import { copyDraftContext, DRAFT_FIELDS } from './ai-draft-context';
+import {
+  type AIDraftSource,
+  type AIDraftSourceRecord,
+  copyDraftContext,
+  copyDraftSourceRecords,
+  DRAFT_FIELDS,
+} from './ai-draft-context';
 
 export interface AIDraftRecord extends AIDraftGlobal {
-  version: 1 | 2;
+  /**
+   * Version 3 has sources. Clients that do not know them reject the record, so
+   * they cannot save over it and lose what the user selected.
+   */
+  version: 1 | 2 | 3;
   revision: number;
 }
 
 type PreparedImage = CacheFile & { bytes: ArrayBuffer };
-type DraftPatch = Omit<Partial<AIDraftState>, 'images'> & {
+/** Files without bytes keep the ones already saved under the same id. */
+export type PreparedSource = {
+  source: AIDraftSourceRecord;
+  bytes?: ArrayBuffer;
+};
+type DraftPatch = Omit<Partial<AIDraftState>, 'images' | 'sources'> & {
   images?: PreparedImage[];
+  sources?: PreparedSource[];
   missingImages?: CacheFile[];
   reviewRevision?: number;
 };
@@ -54,7 +70,7 @@ function validFileSize(value: unknown): value is number {
 
 function validateRecord(record: AIDraftRecord, key: string) {
   if (
-    (record.version !== 1 && record.version !== 2) ||
+    ![1, 2, 3].includes(record.version) ||
     !Number.isSafeInteger(record.revision) ||
     record.revision < 0 ||
     !['input', 'quote', 'markdown'].every(
@@ -74,8 +90,11 @@ function validateRecord(record: AIDraftRecord, key: string) {
     throw new Error('AI draft metadata is invalid');
   }
   copyDraftContext(record);
+  if (record.sources !== undefined) copyDraftSourceRecords(record.sources);
   return record;
 }
+
+const sourceFileKey = (key: string, id: string) => `${key}\0source\0${id}`;
 
 export class AIDraftStorage extends Service {
   private database?: Promise<IDBPDatabase<DraftDatabase>>;
@@ -154,8 +173,27 @@ export class AIDraftStorage extends Service {
           missingImages.push({ ...image });
         }
       }
+      const sources: AIDraftSource[] = [];
+      for (const source of copyDraftSourceRecords(record.sources ?? [])) {
+        if (source.kind !== 'file') {
+          sources.push(source);
+          continue;
+        }
+        const bytes = await transaction
+          .objectStore('files')
+          .get(sourceFileKey(key, source.id));
+        sources.push(
+          bytes instanceof ArrayBuffer && bytes.byteLength === source.size
+            ? {
+                ...source,
+                file: new File([bytes], source.name, { type: source.type }),
+              }
+            : source
+        );
+      }
       const state: AIDraftSnapshot = {
         ...copyDraftContext(record),
+        ...(sources.length ? { sources } : {}),
         input: record.input,
         quote: record.quote,
         markdown: record.markdown,
@@ -193,6 +231,9 @@ export class AIDraftStorage extends Service {
           throw new AIDraftConflictError();
         }
       }
+      const sources = patch.sources
+        ? copyDraftSourceRecords(patch.sources.map(({ source }) => source))
+        : previous.sources;
       const next: AIDraftRecord = {
         ...copyDraftContext({
           ...previous,
@@ -200,7 +241,7 @@ export class AIDraftStorage extends Service {
             Object.entries(patch).filter(([, value]) => value !== undefined)
           ),
         }),
-        version: 2,
+        version: sources?.length ? 3 : 2,
         revision: previous.revision + 1,
         input: patch.input ?? previous.input,
         quote: patch.quote ?? previous.quote,
@@ -211,6 +252,7 @@ export class AIDraftStorage extends Service {
               ...(patch.missingImages ?? []),
             ]
           : previous.images,
+        ...(sources?.length ? { sources } : {}),
       };
       validateRecord(next, key);
       if (patch.images) {
@@ -225,6 +267,23 @@ export class AIDraftStorage extends Service {
         const retained = new Set(next.images.map(image => image.cacheKey));
         for (const image of previous.images) {
           if (!retained.has(image.cacheKey)) await files.delete(image.cacheKey);
+        }
+      }
+      if (patch.sources) {
+        for (const { source, bytes } of patch.sources) {
+          if (!bytes) continue;
+          if (
+            source.kind !== 'file' ||
+            !(bytes instanceof ArrayBuffer) ||
+            bytes.byteLength !== source.size
+          )
+            throw new Error('AI draft source file is invalid');
+          await files.put(bytes, sourceFileKey(key, source.id));
+        }
+        const retained = new Set(sources?.map(({ kind, id }) => kind + id));
+        for (const { kind, id } of previous.sources ?? []) {
+          if (kind === 'file' && !retained.has(kind + id))
+            await files.delete(sourceFileKey(key, id));
         }
       }
       await drafts.put(next, key);

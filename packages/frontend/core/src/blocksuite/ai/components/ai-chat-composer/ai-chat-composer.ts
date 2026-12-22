@@ -15,6 +15,7 @@ import type {
 } from '@affine/core/modules/cloud';
 import type { WorkspaceDialogService } from '@affine/core/modules/dialogs';
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
+import { I18n } from '@affine/i18n';
 import { SignalWatcher, WithDisposable } from '@blocksuite/affine/global/lit';
 import type { EditorHost } from '@blocksuite/affine/std';
 import { ShadowlessElement } from '@blocksuite/affine/std';
@@ -56,6 +57,7 @@ import type {
   ChatImageChange,
 } from '../ai-chat-content/context-ownership';
 import type { AIChatInputContext, AIReasoningConfig } from '../ai-chat-input';
+import { ComposerSources } from './composer-sources';
 
 export class AIChatComposer extends SignalWatcher(
   WithDisposable(ShadowlessElement)
@@ -163,10 +165,12 @@ export class AIChatComposer extends SignalWatcher(
 
   private lifetime:
     | {
+        continues: (draft: AIDraft | undefined) => boolean;
         matches: () => boolean;
         isCurrent: () => boolean;
         dispose: () => void;
         signal: AbortSignal;
+        sources: ComposerSources | undefined;
       }
     | undefined;
 
@@ -229,6 +233,7 @@ export class AIChatComposer extends SignalWatcher(
         .isContextCurrent=${isCurrent}
         .contextSignal=${this.lifetime?.signal}
         .chips=${this.chips}
+        .sources=${this.lifetime?.sources}
         .addChip=${addChip}
         .addImages=${addImages}
         .chatContextValue=${this.chatContextValue}
@@ -243,7 +248,12 @@ export class AIChatComposer extends SignalWatcher(
         .serverService=${this.serverService}
         .affineFeatureFlagService=${this.affineFeatureFlagService}
         .aiDraftService=${this.aiDraftService}
-        .onDraftRestored=${this.onDraftRestored}
+        .onDraftRestored=${(
+          draft: Awaited<ReturnType<AIDraft['getDraft']>>
+        ) => {
+          if (isCurrent()) this.lifetime?.sources?.replace(draft.sources ?? []);
+          this.onDraftRestored?.(draft);
+        }}
         .aiToolsConfigService=${this.aiToolsConfigService}
         .aiModelService=${this.aiModelService}
         .notificationService=${this.notificationService}
@@ -308,7 +318,8 @@ export class AIChatComposer extends SignalWatcher(
 
   private bindLifetime() {
     if (!this.isConnected || this.lifetime?.matches()) return;
-    this.lifetime?.dispose();
+    const previous = this.lifetime;
+    previous?.dispose();
     this.clearChips();
     const { runtime, host, workspaceId, docId, serverService, aiDraftService } =
       this;
@@ -377,7 +388,27 @@ export class AIChatComposer extends SignalWatcher(
       this.clearChips();
       this.requestUpdate();
     };
-    this.lifetime = { matches, isCurrent, dispose, signal: controller.signal };
+    const sources = runtime
+      ? new ComposerSources({
+          runtime,
+          draft: aiDraftService,
+          config: () => this.docDisplayConfig,
+          isCurrent,
+          signal: controller.signal,
+          onChange: this.syncChipsFromRuntimeSnapshot,
+        })
+      : undefined;
+    this.lifetime = {
+      continues: draft =>
+        draft === aiDraftService &&
+        this.workspaceId === workspaceId &&
+        this.docId === docId,
+      matches,
+      isCurrent,
+      dispose,
+      signal: controller.signal,
+      sources,
+    };
     const subscription = server?.account$.subscribe(() => {
       if (!matches()) invalidate();
     });
@@ -386,7 +417,10 @@ export class AIChatComposer extends SignalWatcher(
       cleanups.push(
         runtime.subscribe(() => {
           if (!matches()) invalidate();
-          else this.syncChipsFromRuntimeSnapshot();
+          else {
+            this.syncChipsFromRuntimeSnapshot();
+            sources?.sync();
+          }
         })
       );
     }
@@ -399,6 +433,13 @@ export class AIChatComposer extends SignalWatcher(
       );
     }
     this.syncChipsFromRuntimeSnapshot();
+    sources
+      ?.restore(
+        previous?.continues(aiDraftService)
+          ? previous.sources?.carried
+          : undefined
+      )
+      .catch(() => {});
   }
 
   private readonly beforeChatSourceSend = (
@@ -431,10 +472,23 @@ export class AIChatComposer extends SignalWatcher(
   private readonly runtimeItemToChip = (
     item: AIChatSnapshot['composer']['scopeSelection']['items'][number]
   ): ChatChip => {
+    const chip = this.projectRuntimeItem(item);
+    if (!this.lifetime?.sources?.isUnavailable(item)) return chip;
+    return {
+      ...chip,
+      state: 'failed',
+      tooltip: I18n['com.affine.ai.chat-panel.source-unavailable'](),
+    };
+  };
+
+  private readonly projectRuntimeItem = (
+    item: AIChatSnapshot['composer']['scopeSelection']['items'][number]
+  ): ChatChip => {
     switch (item.kind) {
       case 'doc':
         return {
           docId: item.docId,
+          savedName: item.name,
           state: this.toChipState(item.state),
           createdAt: item.createdAt,
           tooltip: item.tooltip,
@@ -451,6 +505,7 @@ export class AIChatComposer extends SignalWatcher(
       case 'tag':
         return {
           tagId: item.tagId,
+          savedName: item.name,
           state: this.toChipState(item.state),
           createdAt: item.createdAt,
           tooltip: item.tooltip,
@@ -458,6 +513,7 @@ export class AIChatComposer extends SignalWatcher(
       case 'collection':
         return {
           collectionId: item.collectionId,
+          savedName: item.name,
           state: this.toChipState(item.state),
           createdAt: item.createdAt,
           tooltip: item.tooltip,
@@ -490,6 +546,13 @@ export class AIChatComposer extends SignalWatcher(
     );
     this.updateChips([
       ...context.items.map(this.runtimeItemToChip),
+      ...(this.lifetime.sources?.missingFiles ?? []).map(
+        ({ placeholder }): ChatChip => ({
+          file: placeholder,
+          state: 'failed',
+          tooltip: I18n['com.affine.ai.chat-panel.source-unavailable'](),
+        })
+      ),
       ...selectedChips,
     ]);
   };
@@ -613,6 +676,14 @@ export class AIChatComposer extends SignalWatcher(
       this.syncSelectedContext();
       return;
     }
+    const { sources } = this.lifetime;
+    if (
+      isFileChip(chip) &&
+      sources?.missingFiles.some(({ placeholder }) => placeholder === chip.file)
+    ) {
+      sources.removeMissing(chip.file);
+      return;
+    }
     const chips = omitChip(this.chips, chip);
     this.updateChips(chips);
     await this.removeSource(chip);
@@ -691,6 +762,7 @@ export class AIChatComposer extends SignalWatcher(
     try {
       const item = this.chipToContextItem(chip);
       if (!item || !isCurrent()) return;
+      this.lifetime?.sources?.noteRemoval(item);
       await runtime?.dispatch({ type: 'removeScopeSelector', item });
       if (isCurrent()) this.syncChipsFromRuntimeSnapshot();
     } catch {
