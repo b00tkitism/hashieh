@@ -75,8 +75,15 @@ export class AIChatRequestChannel<
   }
 
   override next(value: Request | null) {
+    this.publish(value);
+  }
+
+  /** Returns the published copy, or undefined if the source is unavailable. */
+  publish(value: Request | null): Readonly<Request> | undefined {
     const pending = this.begin(value);
-    if (pending) super.next(pending.request);
+    if (!pending) return;
+    super.next(pending.request);
+    return pending.request;
   }
 
   prepare(value: Request) {

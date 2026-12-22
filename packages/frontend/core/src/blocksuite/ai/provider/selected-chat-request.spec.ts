@@ -2,15 +2,32 @@
  * @vitest-environment happy-dom
  */
 import type { EditorHost } from '@blocksuite/affine/std';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { setAIRequestService } from '../runtime/request/provider';
 import type { AIRequestService } from '../runtime/request/service';
 import { extractSelectedContent } from '../utils/extract';
 import { AIAppEvents } from './ai-app-events';
+import { continuePanelInChat } from './continue-in-chat';
+import { AIErrorType } from './error';
+import { retainPendingChatRequest } from './pending-chat-requests';
 import { requestSelectedChat } from './selected-chat-request';
 
 vi.mock('../utils/extract', () => ({ extractSelectedContent: vi.fn() }));
+vi.mock('./pending-chat-requests', () => ({
+  retainPendingChatRequest: vi.fn(),
+}));
+
+const retention = (captured: Promise<void>) => {
+  captured.catch(() => {});
+  return { captured, saved: new Promise<never>(() => {}) };
+};
+
+beforeEach(() => {
+  vi.mocked(retainPendingChatRequest)
+    .mockReset()
+    .mockImplementation(() => retention(Promise.resolve()));
+});
 
 function setup() {
   setAIRequestService({} as AIRequestService, 'workspace-a');
@@ -164,4 +181,71 @@ test('a replaced publisher cannot start or finish extraction', async () => {
   await requesting;
   expect(AIAppEvents.requestSendWithChat.value).toBeNull();
   expect(AIAppEvents.requestOpenWithChat.value).toBeNull();
+});
+
+test('a send reports success as soon as it is captured, without waiting to be saved', async () => {
+  const { params } = setup();
+  vi.mocked(extractSelectedContent).mockResolvedValueOnce({ quote: 'quote' });
+  await expect(requestSelectedChat({ kind: 'send', params })).resolves.toBe(
+    true
+  );
+  expect(retainPendingChatRequest).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      input: 'original',
+      context: { quote: 'quote' },
+      pendingRequest: expect.objectContaining({ id: expect.any(String) }),
+    })
+  );
+});
+
+test.each(['refused capture', 'failed extraction', 'edited source'] as const)(
+  'a %s keeps the typed text in its panel and can be retried',
+  async reason => {
+    const { params } = setup();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    if (reason === 'refused capture') {
+      vi.mocked(extractSelectedContent).mockResolvedValueOnce({});
+      vi.mocked(retainPendingChatRequest).mockReturnValueOnce(
+        retention(Promise.reject(new Error('memory is full')))
+      );
+    } else
+      vi.mocked(extractSelectedContent).mockRejectedValueOnce(
+        reason === 'edited source'
+          ? new DOMException('selection changed', 'AbortError')
+          : new Error('exporter failed')
+      );
+    const panel = { hide: vi.fn() };
+    const finish = vi.fn();
+    const generation = { finish, signal: new AbortController().signal };
+    await continuePanelInChat(panel, 'send', params, generation);
+    expect(panel.hide).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      'error',
+      expect.objectContaining({ type: AIErrorType.RequestNotKept })
+    );
+    vi.mocked(extractSelectedContent).mockResolvedValueOnce({});
+    await continuePanelInChat(panel, 'send', params, generation);
+    expect(finish).toHaveBeenLastCalledWith('success');
+    expect(panel.hide).toHaveBeenCalledOnce();
+  }
+);
+
+test('stopping a panel cancels its request without reporting into a later generation', async () => {
+  const { params } = setup();
+  const pending =
+    Promise.withResolvers<Awaited<ReturnType<typeof extractSelectedContent>>>();
+  vi.mocked(extractSelectedContent).mockReturnValueOnce(pending.promise);
+  const panel = { hide: vi.fn() };
+  const finish = vi.fn();
+  const controller = new AbortController();
+  const continuing = continuePanelInChat(panel, 'send', params, {
+    finish,
+    signal: controller.signal,
+  });
+  controller.abort();
+  pending.resolve({});
+  await continuing;
+  expect(retainPendingChatRequest).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
+  expect(panel.hide).not.toHaveBeenCalled();
 });

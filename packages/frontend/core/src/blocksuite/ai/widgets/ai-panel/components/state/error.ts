@@ -128,7 +128,11 @@ export class AIPanelError extends WithDisposable(LitElement) {
   private readonly _getResponseGroup = () => {
     let responseGroup: AIItemGroupConfig[] = [];
     const errorType = this.config.error?.type;
-    if (errorType && errorType !== AIErrorType.GeneralNetworkError) {
+    if (
+      errorType &&
+      errorType !== AIErrorType.GeneralNetworkError &&
+      errorType !== AIErrorType.RequestNotKept
+    ) {
       return responseGroup;
     }
 
@@ -176,6 +180,13 @@ export class AIPanelError extends WithDisposable(LitElement) {
                   <span>Upgrade</span>
                 </div>
               </div>`,
+        ],
+        [
+          AIErrorType.RequestNotKept,
+          () =>
+            html`<div class="error-info" role="alert">
+              ${this.config.error?.message}
+            </div>`,
         ],
       ],
       // default error handler

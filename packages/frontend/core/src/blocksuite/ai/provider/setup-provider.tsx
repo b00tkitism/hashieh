@@ -82,8 +82,12 @@ export function setupAIProvider(
     drafts,
     workspaceId,
     requestService,
-    () => {
-      toast(I18n['com.affine.ai.chat-panel.pending-save-failed']());
+    failure => {
+      toast(
+        failure === 'unsaved'
+          ? I18n['com.affine.ai.chat-panel.pending-save-failed']()
+          : I18n['com.affine.ai.chat-panel.pending-refused']()
+      );
     }
   );
 

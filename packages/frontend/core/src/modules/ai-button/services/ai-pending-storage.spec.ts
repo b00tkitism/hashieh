@@ -11,6 +11,8 @@ import type { AIDraftState } from './ai-draft';
 import { emptyDraftContext } from './ai-draft-context';
 import {
   AI_PENDING_LIMITS,
+  AI_PENDING_MEMORY_LIMITS,
+  AIPendingCapacityError,
   AIPendingConflictError,
   AIPendingExpiredError,
   type AIPendingIdentity,
@@ -69,6 +71,22 @@ async function alterRecord(databaseName: string, change: (record: any) => any) {
     database.close();
   }
 }
+
+/** Makes the next saves fail inside IndexedDB until the result is called. */
+function failWrites() {
+  const add = vi
+    .spyOn(IDBObjectStore.prototype, 'add')
+    .mockImplementation(() => {
+      throw new DOMException('storage is full', 'QuotaExceededError');
+    });
+  return () => add.mockRestore();
+}
+
+const image = (contents = 'image') =>
+  new File([contents], 'image.png', { type: 'image/png', lastModified: 1 });
+
+const unloadIsBlocked = () =>
+  !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
 
 afterEach(async () => {
   for (const service of services) service.dispose();
@@ -632,4 +650,271 @@ test('disposal during notification stops later callbacks without undoing committ
   expect(await reopened.enqueue(owner, request, payload(), signal())).toBe(
     false
   );
+});
+
+test('a failed save keeps a detached copy until one retry saves it exactly once', async () => {
+  const { storage, databaseName } = connection();
+  const repair = failWrites();
+  const request = identity();
+  const source = {
+    ...payload('original'),
+    docs: ['source'],
+    images: [image()],
+  };
+  const saving = storage.retain(owner, request, source, signal());
+  source.input = 'changed later';
+  source.docs.push('later');
+  source.images.length = 0;
+  await expect(saving).rejects.toThrow('storage is full');
+  expect(storage.retained(owner)).toMatchObject([
+    {
+      ...request,
+      input: 'original',
+      images: 1,
+      documents: 1,
+      saved: false,
+      saving: false,
+      failure: 'storage',
+    },
+  ]);
+  expect(unloadIsBlocked()).toBe(true);
+  repair();
+  await Promise.all([
+    storage.save(owner, request.id, signal()),
+    storage.save(owner, request.id, signal()),
+  ]);
+  expect(storage.retained(owner)).toEqual([]);
+  expect(unloadIsBlocked()).toBe(false);
+  expect(await rawRecords(databaseName)).toMatchObject([
+    { ...request, revision: 1, status: 'pending' },
+  ]);
+  const saved = await storage.read(owner, request.id, signal());
+  expect(saved!.payload).toMatchObject({ input: 'original', docs: ['source'] });
+  expect(await saved!.payload.images[0].text()).toBe('image');
+});
+
+test('memory is bounded per owner and in total, and a refusal keeps nothing', async () => {
+  const { storage } = connection();
+  failWrites();
+  const attempt = (target: AIPendingOwner, input = payload()) =>
+    storage.retain(target, identity(), input, signal()).catch(() => {});
+  for (
+    let index = 0;
+    index < AI_PENDING_MEMORY_LIMITS.requestsPerOwner;
+    index++
+  )
+    await attempt(owner);
+  expect(() => attempt(owner)).toThrow(AIPendingCapacityError);
+  expect(storage.retained(owner)).toHaveLength(
+    AI_PENDING_MEMORY_LIMITS.requestsPerOwner
+  );
+  const other = { ...owner, docId: 'document-b' };
+  const large = () => ({
+    ...payload(),
+    images: [new File([new Uint8Array(31 * 1024 * 1024)], 'large.png')],
+  });
+  await attempt(other, large());
+  await attempt(other, large());
+  expect(() => attempt(other, large())).toThrow(AIPendingCapacityError);
+  expect(storage.retained(other)).toHaveLength(2);
+  const [first] = storage.retained(other);
+  await storage.discard(other, first.id, first.revision, signal());
+  await attempt(other, large());
+  expect(storage.retained(other)).toHaveLength(2);
+});
+
+test('copies in memory are visible only to their exact owner', async () => {
+  const { storage } = connection();
+  const repair = failWrites();
+  const request = identity();
+  await storage
+    .retain(owner, request, payload('private'), signal())
+    .catch(() => {});
+  repair();
+  for (const [other, elsewhere] of [
+    [{ ...owner, serverId: 'server-b' }, 0],
+    [{ ...owner, baseUrl: 'https://b.example.invalid' }, 0],
+    [{ ...owner, accountId: 'account-b' }, 0],
+    [{ ...owner, accountId: null }, 0],
+    [{ ...owner, workspaceId: 'workspace-b' }, 0],
+    [{ ...owner, docId: 'document-b' }, 1],
+    [{ ...owner, docId: undefined }, 1],
+  ] as const) {
+    expect(storage.retained(other)).toEqual([]);
+    expect(storage.retainedElsewhere(other)).toBe(elsewhere);
+    expect(await storage.read(other, request.id, signal())).toBeUndefined();
+    await storage.save(other, request.id, signal());
+    await expect(
+      storage.discard(other, request.id, 0, signal())
+    ).rejects.toBeInstanceOf(AIPendingConflictError);
+    await expect(
+      storage.claim(other, request.id, 0, signal())
+    ).rejects.toBeInstanceOf(AIPendingConflictError);
+  }
+  expect(storage.retained(owner)).toHaveLength(1);
+  expect(storage.retainedElsewhere(owner)).toBe(0);
+});
+
+test('an unreadable image keeps the text, stays exportable and can be read again', async () => {
+  const { storage } = connection();
+  const request = identity();
+  const broken = Object.assign(image(), {
+    bytes: () => Promise.reject(new Error('gone')),
+  });
+  const reading = vi
+    .spyOn(broken, 'arrayBuffer')
+    .mockRejectedValue(new DOMException('gone', 'NotReadableError'));
+  await expect(
+    storage.retain(
+      owner,
+      request,
+      { ...payload('kept text'), images: [broken] },
+      signal()
+    )
+  ).rejects.toThrow('could not be read');
+  expect(storage.retained(owner)).toMatchObject([
+    { failure: 'source', images: 1, input: 'kept text' },
+  ]);
+  await expect(
+    storage.claim(owner, request.id, 0, signal())
+  ).rejects.toBeInstanceOf(AIPendingConflictError);
+  const copy = await storage.read(owner, request.id, signal());
+  expect(copy!.payload).toMatchObject({ input: 'kept text', images: [broken] });
+  reading.mockRestore();
+  await storage.save(owner, request.id, signal());
+  const saved = await storage.read(owner, request.id, signal());
+  expect(await saved!.payload.images[0].text()).toBe('image');
+});
+
+test('a full inbox keeps the new request in memory until there is room', async () => {
+  const { storage } = connection();
+  const ids: string[] = [];
+  for (let index = 0; index < AI_PENDING_LIMITS.requests; index++) {
+    const request = identity();
+    ids.push(request.id);
+    await storage.enqueue(owner, request, payload(), signal());
+  }
+  const extra = identity();
+  await expect(
+    storage.retain(owner, extra, payload('one too many'), signal())
+  ).rejects.toThrow('full');
+  expect(storage.retained(owner)).toMatchObject([{ failure: 'full' }]);
+  await storage.discard(owner, ids[0], 1, signal());
+  await storage.save(owner, extra.id, signal());
+  expect(storage.retained(owner)).toEqual([]);
+  expect((await storage.list(owner, signal())).map(item => item.id)).toContain(
+    extra.id
+  );
+});
+
+test('a request older than the receipt history can be exported but not sent', async () => {
+  const { storage, databaseName } = connection();
+  await storage.list(owner, signal());
+  const now = Date.now();
+  const request = identity('late', now - 1);
+  await storage.enqueue(owner, identity('seed', now), payload(), signal());
+  const [{ owner: ownerId }] = await rawRecords(databaseName);
+  const database = await openDB(databaseName);
+  await database.put('owners', { receiptFloor: now }, ownerId);
+  database.close();
+  await expect(
+    storage.retain(owner, request, payload('late text'), signal())
+  ).rejects.toBeInstanceOf(AIPendingExpiredError);
+  expect(storage.retained(owner)).toMatchObject([{ failure: 'expired' }]);
+  await expect(
+    storage.claim(owner, 'late', 0, signal())
+  ).rejects.toBeInstanceOf(AIPendingConflictError);
+  expect((await storage.read(owner, 'late', signal()))!.payload.input).toBe(
+    'late text'
+  );
+});
+
+test('a cancelled save that had committed does not leave a second sendable copy', async () => {
+  const { storage, databaseName } = connection();
+  const controller = new AbortController();
+  const request = identity();
+  // Saving starts with one notification. The next one follows the commit.
+  let notifications = 0;
+  const stop = storage.watch(() => {
+    if (++notifications === 2) controller.abort();
+  });
+  await storage.retain(owner, request, payload(), controller.signal).then(
+    () => expect.unreachable('the save should have been cancelled'),
+    () => {}
+  );
+  stop();
+  expect(await rawRecords(databaseName)).toHaveLength(1);
+  expect(storage.retained(owner)).toHaveLength(1);
+  const list = await storage.list(owner, signal());
+  expect(list).toMatchObject([{ ...request, saved: true }]);
+  expect(storage.retained(owner)).toEqual([]);
+});
+
+test.each(['discard', 'acknowledge'] as const)(
+  'a stale saved copy is not offered again after %s in memory',
+  async action => {
+    const { storage, databaseName } = connection();
+    const repair = failWrites();
+    const request = identity();
+    await storage.retain(owner, request, payload(), signal()).catch(() => {});
+    const claim =
+      action === 'acknowledge'
+        ? await storage.claim(owner, request.id, 0, signal())
+        : undefined;
+    repair();
+    // An earlier attempt whose result was lost reaches storage after all.
+    await connection(databaseName).storage.enqueue(
+      owner,
+      request,
+      payload(),
+      signal()
+    );
+    if (claim) await storage.acknowledge(owner, claim, signal());
+    else await storage.discard(owner, request.id, 0, signal());
+    expect(await storage.list(owner, signal())).toEqual([]);
+    await vi.waitFor(async () =>
+      expect(await rawRecords(databaseName)).toMatchObject([
+        { id: request.id, status: 'acknowledged' },
+      ])
+    );
+    await storage.retain(owner, request, payload(), signal());
+    expect(storage.retained(owner)).toEqual([]);
+  }
+);
+
+test('releasing an unsent memory claim allows one later claim', async () => {
+  const { storage } = connection();
+  const repair = failWrites();
+  const request = identity();
+  await storage.retain(owner, request, payload(), signal()).catch(() => {});
+  const first = await storage.claim(owner, request.id, 0, signal());
+  await expect(
+    storage.claim(owner, request.id, first.revision, signal())
+  ).rejects.toBeInstanceOf(AIPendingConflictError);
+  await storage.releaseUnsent(owner, first, signal());
+  await expect(
+    storage.acknowledge(owner, first, signal())
+  ).rejects.toBeInstanceOf(AIPendingConflictError);
+  repair();
+  const [item] = storage.retained(owner);
+  const second = await storage.claim(
+    owner,
+    request.id,
+    item.revision,
+    signal()
+  );
+  expect(second.revision).toBe(2);
+  expect(storage.retained(owner)).toEqual([]);
+  await storage.acknowledge(owner, second, signal());
+  expect(await storage.list(owner, signal())).toEqual([]);
+});
+
+test('disposal releases every copy and the reload warning', async () => {
+  const { storage } = connection();
+  failWrites();
+  await storage.retain(owner, identity(), payload(), signal()).catch(() => {});
+  expect(unloadIsBlocked()).toBe(true);
+  storage.dispose();
+  expect(storage.retained(owner)).toEqual([]);
+  expect(unloadIsBlocked()).toBe(false);
 });

@@ -7,7 +7,7 @@ import {
 import { html } from 'lit';
 
 import type { AIItemGroupConfig } from '../../components/ai-item/types';
-import { requestSelectedChat } from '../../provider/selected-chat-request';
+import { continuePanelInChat } from '../../provider/continue-in-chat';
 import { getAIPanelWidget } from '../../utils/ai-widgets';
 import { getEdgelessCopilotWidget } from '../../utils/edgeless';
 import type { EdgelessCopilotWidget } from '../../widgets/edgeless-copilot';
@@ -51,15 +51,13 @@ export function edgelessToolbarAIEntryConfig(): ToolbarModuleConfig {
           const handler = () => {
             const aiPanel = getAIPanelWidget(host);
             if (aiPanel.config) {
-              aiPanel.config.generateAnswer = ({ finish, input }) => {
-                requestSelectedChat({
-                  kind: 'auto',
-                  params: { host, input },
-                }).catch(() =>
-                  console.warn('AI chat selection could not be prepared.')
-                );
-                finish('success');
-                aiPanel.hide();
+              aiPanel.config.generateAnswer = ({ input, ...generation }) => {
+                continuePanelInChat(
+                  aiPanel,
+                  'auto',
+                  { host, input },
+                  generation
+                ).catch(console.error);
               };
               aiPanel.config.inputCallback = text => {
                 const copilotWidget = getEdgelessCopilotWidget(host);

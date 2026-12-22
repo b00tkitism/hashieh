@@ -958,7 +958,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.pending-export"](): string;
     /**
-      * `Reload pending requests`
+      * `Try again`
       */
     ["com.affine.ai.chat-panel.pending-retry"](): string;
     /**
@@ -966,17 +966,55 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.pending-uncertain"](): string;
     /**
-      * `The request could not be completed. Reload the inbox and check its delivery status before retrying. Your current draft was not replaced.`
+      * `The request could not be completed. Try again to reload the inbox, and check the delivery status before you send anything twice. Your current draft was not replaced.`
       */
     ["com.affine.ai.chat-panel.pending-operation-failed"](): string;
     /**
-      * `This AI request could not be saved for review. Your source document has not changed. Check storage availability and try again.`
+      * `This AI request could not be saved. It is kept in this tab only. Open AI chat to save or export it before you reload.`
       */
     ["com.affine.ai.chat-panel.pending-save-failed"](): string;
     /**
       * `Preparing pending request…`
       */
     ["com.affine.ai.chat-panel.pending-busy"](): string;
+    /**
+      * `This AI request could not be kept, and nothing was sent. Your text is still where you typed it, so you can try again.`
+      */
+    ["com.affine.ai.chat-panel.pending-refused"](): string;
+    /**
+      * `Saving request…`
+      */
+    ["com.affine.ai.chat-panel.pending-saving"](): string;
+    /**
+      * `Sending request…`
+      */
+    ["com.affine.ai.chat-panel.pending-sending"](): string;
+    /**
+      * `Not saved. Only this tab has this request, and reloading or closing the tab will lose it. Try again or export it.`
+      */
+    ["com.affine.ai.chat-panel.pending-unsaved"](): string;
+    /**
+      * `Not saved, because too many requests are already waiting for this document. Only this tab has this request. Send or discard another one and try again, or export it.`
+      */
+    ["com.affine.ai.chat-panel.pending-unsaved-full"](): string;
+    /**
+      * `This request is older than the delivery history kept on this device, so it can't be saved or sent safely. Only this tab has it. Export it to keep it.`
+      */
+    ["com.affine.ai.chat-panel.pending-unsaved-expired"](): string;
+    /**
+      * `A different version of this request is already saved. Only this tab has this version. Export it to keep it.`
+      */
+    ["com.affine.ai.chat-panel.pending-unsaved-conflict"](): string;
+    /**
+      * `An image in this request could not be read, so it was not saved. Only this tab has this request. Try again, or export the text and the images that can be read.`
+      */
+    ["com.affine.ai.chat-panel.pending-unsaved-source"](): string;
+    /**
+      * `Unsaved requests for other documents in this workspace: {{count}}. Open those documents to save or export them before you reload.`
+      */
+    ["com.affine.ai.chat-panel.pending-elsewhere"](options: {
+        readonly count: string;
+    }): string;
     /**
       * `Export this draft`
       */

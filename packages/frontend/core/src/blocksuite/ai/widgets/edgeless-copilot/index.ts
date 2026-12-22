@@ -27,7 +27,7 @@ import { styleMap } from 'lit/directives/style-map.js';
 import { literal, unsafeStatic } from 'lit/static-html.js';
 
 import type { AIItemGroupConfig } from '../../components/ai-item/types.js';
-import { requestSelectedChat } from '../../provider/selected-chat-request.js';
+import { continuePanelInChat } from '../../provider/continue-in-chat.js';
 import {
   AFFINE_AI_PANEL_WIDGET,
   AffineAIPanelWidget,
@@ -102,17 +102,16 @@ export class EdgelessCopilotWidget extends WidgetComponent<RootBlockModel> {
         if (aiPanel.config && !aiPanel.config.generateAnswer) {
           const host = this.host;
           const store = host.store;
-          aiPanel.config.generateAnswer = ({ finish, input }) => {
+          aiPanel.config.generateAnswer = ({ input, ...generation }) => {
             if (this.host !== host || host.store !== store || !host.isConnected)
               return;
-            requestSelectedChat(
-              { kind: 'send', params: { host, input } },
+            continuePanelInChat(
+              aiPanel,
+              'send',
+              { host, input },
+              generation,
               () => this.host === host
-            ).catch(() =>
-              console.warn('AI chat selection could not be prepared.')
-            );
-            finish('success');
-            aiPanel.hide();
+            ).catch(console.error);
           };
           aiPanel.config.inputCallback = text => {
             const panel = this.shadowRoot?.querySelector(

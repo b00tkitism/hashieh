@@ -21,16 +21,25 @@ import { extractSelectedContent } from '../utils/extract';
 import { AIAppEvents } from './ai-app-events';
 import type { AIChatParams } from './ai-provider';
 
+export type PendingChatRetention = {
+  /** Settles once this tab holds a detached copy. A rejection kept nothing. */
+  readonly captured: Promise<void>;
+  /** Settles once the request is saved. A captured request survives failure. */
+  readonly saved: Promise<AIPendingIdentity>;
+};
+
+export type PendingChatFailure = 'unsaved' | 'refused';
+
 type Binding = {
   readonly drafts: AIDraftService;
   readonly workspaceId: string;
   readonly requestService: AIRequestService;
   readonly controller: AbortController;
-  readonly writes: WeakMap<AIChatParams, Promise<AIPendingIdentity>>;
+  readonly writes: WeakMap<AIChatParams, PendingChatRetention>;
 };
 
 let binding: Binding | undefined;
-const active = new Set<Promise<AIPendingIdentity>>();
+const capturing = new Set<Promise<void>>();
 
 function current(owner: Binding) {
   return (
@@ -41,7 +50,7 @@ function current(owner: Binding) {
   );
 }
 
-async function retain(owner: Binding, request: AIChatParams) {
+async function capture(owner: Binding, request: AIChatParams) {
   const { host, input, pendingRequest } = request;
   const store = host.store;
   const workspaceId = store?.workspace?.id;
@@ -90,40 +99,55 @@ async function retain(owner: Binding, request: AIChatParams) {
   ) {
     throw new DOMException('Pending AI request owner changed', 'AbortError');
   }
-  await inbox.enqueue(pendingRequest, payload);
-  return pendingRequest;
+  // Throws before the first await when this tab cannot hold another request.
+  const saving = inbox.retain(pendingRequest, payload);
+  return { saved: saving.then(() => pendingRequest) };
 }
 
-export function retainPendingChatRequest(request: AIChatParams) {
+function refused(error: Error): PendingChatRetention {
+  const captured = Promise.reject(error);
+  captured.catch(() => {});
+  const saved = Promise.reject(error);
+  saved.catch(() => {});
+  return { captured, saved };
+}
+
+export function retainPendingChatRequest(
+  request: AIChatParams
+): PendingChatRetention {
   const owner = binding;
   if (!owner || !current(owner))
-    return Promise.reject(
-      new Error('Pending AI request storage is unavailable')
-    );
+    return refused(new Error('Pending AI request storage is unavailable'));
   const existing = owner.writes.get(request);
   if (existing) return existing;
-  if (active.size >= AI_PENDING_LIMITS.requests)
-    return Promise.reject(new Error('Pending AI request preparation is full'));
-  const writing = retain(owner, request);
-  owner.writes.set(request, writing);
-  active.add(writing);
-  writing.then(
+  if (capturing.size >= AI_PENDING_LIMITS.requests)
+    return refused(new Error('Pending AI request preparation is full'));
+  const retaining = capture(owner, request);
+  const captured = retaining.then(() => undefined);
+  const retention: PendingChatRetention = {
+    captured,
+    saved: retaining.then(({ saved }) => saved),
+  };
+  retention.saved.catch(() => {});
+  owner.writes.set(request, retention);
+  capturing.add(captured);
+  captured.then(
     () => {
-      active.delete(writing);
+      capturing.delete(captured);
     },
     () => {
-      active.delete(writing);
-      if (owner.writes.get(request) === writing) owner.writes.delete(request);
+      capturing.delete(captured);
+      if (owner.writes.get(request) === retention) owner.writes.delete(request);
     }
   );
-  return writing;
+  return retention;
 }
 
 export function bindPendingChatRequests(
   drafts: AIDraftService,
   workspaceId: string,
   requestService: AIRequestService,
-  onFailure: () => void
+  onFailure: (failure: PendingChatFailure) => void
 ) {
   const owner: Binding = {
     drafts,
@@ -137,13 +161,18 @@ export function bindPendingChatRequests(
   const subscription = AIAppEvents.requestSendWithChat.subscribe(request => {
     if (!request || !current(owner)) return;
     const accountId = AIAppEvents.userInfo.value?.id ?? null;
-    retainPendingChatRequest(request).catch(() => {
+    const retention = retainPendingChatRequest(request);
+    const report = (failure: PendingChatFailure) => {
       if (
         current(owner) &&
         (AIAppEvents.userInfo.value?.id ?? null) === accountId
       )
-        onFailure();
-    });
+        onFailure(failure);
+    };
+    retention.captured.then(
+      () => retention.saved.catch(() => report('unsaved')),
+      () => report('refused')
+    );
   });
   return () => {
     subscription.unsubscribe();

@@ -11,6 +11,7 @@ export enum AIErrorType {
   SelectedSourcesFailed = 'SelectedSourcesFailed',
   SelectedSourcesUnavailable = 'SelectedSourcesUnavailable',
   SelectedSourcesLimitExceeded = 'SelectedSourcesLimitExceeded',
+  RequestNotKept = 'RequestNotKept',
 }
 
 export class UnauthorizedError extends BaseAIError {
@@ -80,6 +81,15 @@ export class SelectedSourcesLimitExceededError extends BaseAIError {
   }
 }
 
+// the request never left the place where it was typed
+export class RequestNotKeptError extends BaseAIError {
+  readonly type = AIErrorType.RequestNotKept;
+
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 export type AIError =
   | UnauthorizedError
   | PaymentRequiredError
@@ -88,4 +98,5 @@ export type AIError =
   | SelectedSourcesProcessingError
   | SelectedSourcesFailedError
   | SelectedSourcesUnavailableError
-  | SelectedSourcesLimitExceededError;
+  | SelectedSourcesLimitExceededError
+  | RequestNotKeptError;

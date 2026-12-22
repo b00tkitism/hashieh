@@ -51,6 +51,30 @@ export class AIPendingInbox {
     );
   }
 
+  /** Throws synchronously when nothing was kept. See `AIPendingStorage.retain`. */
+  retain(identity: AIPendingIdentity, payload: AIDraftState): Promise<void> {
+    this.assertCurrent();
+    return this.storage.retain(this.owner, identity, payload, this.signal);
+  }
+
+  save(id: string, signal?: AbortSignal) {
+    return this.run(
+      lifetime => this.storage.save(this.owner, id, lifetime),
+      signal
+    );
+  }
+
+  /** Requests held only in this tab. Available even when storage is not. */
+  retained() {
+    if (this.signal.aborted || !this.isCurrent()) return [];
+    return this.storage.retained(this.owner);
+  }
+
+  retainedElsewhere() {
+    if (this.signal.aborted || !this.isCurrent()) return 0;
+    return this.storage.retainedElsewhere(this.owner);
+  }
+
   list(signal?: AbortSignal) {
     return this.run(
       lifetime => this.storage.list(this.owner, lifetime),

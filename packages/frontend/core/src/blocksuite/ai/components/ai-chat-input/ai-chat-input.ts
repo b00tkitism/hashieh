@@ -673,17 +673,16 @@ export class AIChatInput extends SignalWatcher(
     if (send) {
       const binding = this.getPendingBinding();
       if (!binding) return;
-      retainPendingChatRequest(params)
-        .then(() => {
-          if (!binding.isCurrent()) return;
-          AIAppEvents.requestSendWithChat.consume(params);
-          this.pendingRequests
-            .refresh()
-            .catch(() => this.pendingRequests.reportFailure());
-        })
-        .catch(() => {
+      // The inbox shows unsaved copies, so only a refused capture is reported.
+      retainPendingChatRequest(params).captured.then(
+        () => {
+          if (binding.isCurrent())
+            AIAppEvents.requestSendWithChat.consume(params);
+        },
+        () => {
           if (binding.isCurrent()) this.pendingRequests.reportFailure();
-        });
+        }
+      );
       return;
     }
     const channel = AIAppEvents.requestOpenWithChat;

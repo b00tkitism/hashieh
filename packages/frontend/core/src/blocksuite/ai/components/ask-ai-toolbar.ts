@@ -9,7 +9,7 @@ import { flip, offset } from '@floating-ui/dom';
 import { css, html, LitElement } from 'lit';
 import { property } from 'lit/decorators.js';
 
-import { requestSelectedChat } from '../provider/selected-chat-request';
+import { continuePanelInChat } from '../provider/continue-in-chat';
 import { getAIPanelWidget } from '../utils/ai-widgets';
 import type { AffineAIPanelWidgetConfig } from '../widgets/ai-panel/type';
 import type { AIItemGroupConfig } from './ai-item/types';
@@ -68,15 +68,15 @@ export class AskAIToolbarButton extends WithDisposable(LitElement) {
   };
 
   private readonly _generateAnswer: AffineAIPanelWidgetConfig['generateAnswer'] =
-    ({ finish, input }) => {
+    ({ input, ...generation }) => {
       const host = this.host;
-      const aiPanel = getAIPanelWidget(host);
-      requestSelectedChat(
-        { kind: 'send', params: { host, input } },
+      continuePanelInChat(
+        getAIPanelWidget(host),
+        'send',
+        { host, input },
+        generation,
         () => this.host === host
-      ).catch(() => console.warn('AI chat selection could not be prepared.'));
-      finish('success');
-      aiPanel.hide();
+      ).catch(console.error);
     };
 
   private readonly _onClick = () => {

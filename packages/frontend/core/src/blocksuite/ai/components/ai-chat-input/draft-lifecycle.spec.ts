@@ -23,11 +23,13 @@ import {
   reviewDraftRecovery,
 } from './draft-recovery-review';
 
+const retainedRequest = vi.hoisted(() => () => ({
+  captured: Promise.resolve(),
+  saved: Promise.resolve({ id: 'retained', createdAt: 0 }),
+}));
 vi.mock('../../utils/extract', () => ({ extractSelectedContent: vi.fn() }));
 vi.mock('../../provider/pending-chat-requests', () => ({
-  retainPendingChatRequest: vi
-    .fn()
-    .mockResolvedValue({ id: 'retained', createdAt: 0 }),
+  retainPendingChatRequest: vi.fn(retainedRequest),
 }));
 vi.mock('./draft-recovery-review', () => ({
   pickDraftRecovery: vi.fn(),
@@ -152,7 +154,7 @@ afterEach(() => {
   vi.mocked(reviewDraftRecovery).mockReset();
   vi.mocked(retainPendingChatRequest)
     .mockReset()
-    .mockResolvedValue({ id: 'retained', createdAt: 0 });
+    .mockImplementation(retainedRequest);
 });
 
 const selectedDraftContext = () => ({

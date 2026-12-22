@@ -191,7 +191,7 @@ async function setup() {
     return {
       published,
       identity: published.pendingRequest!,
-      saved: retainPendingChatRequest(published),
+      ...retainPendingChatRequest(published),
     };
   };
   const mount = async () => {
@@ -245,7 +245,26 @@ async function showReview(input: PendingInput) {
   return document.querySelector('dialog')!;
 }
 
+/** Fails at the IndexedDB boundary, leaving the typed draft's database usable. */
+function breakStorage(storage: AIPendingStorage) {
+  const open = indexedDB.open.bind(indexedDB);
+  let broken = true;
+  vi.spyOn(indexedDB, 'open').mockImplementation((name, version) => {
+    if (broken && !name.endsWith('-draft'))
+      throw new DOMException('storage is full', 'QuotaExceededError');
+    return open(name, version);
+  });
+  storage['database'] = undefined;
+  return () => {
+    broken = false;
+  };
+}
+
+const unloadIsBlocked = () =>
+  !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
 afterEach(async () => {
+  vi.useRealTimers();
   document.body.replaceChildren();
   for (const cleanup of cleanups.splice(0)) cleanup();
   AIAppEvents.requestSendWithChat.next(null);
@@ -413,24 +432,38 @@ test('discard requires separate review and keeps the current draft unchanged', a
   });
 });
 
-test('an account transition aborts retention without notifying or writing into the next owner', async () => {
+test('an account transition keeps a captured request for its original owner only', async () => {
   const { source, publish, account, drafts, failure } = await setup();
-  vi.spyOn(source.images[0], 'arrayBuffer').mockReturnValue(
-    new Promise(() => {})
-  );
+  const reading = vi
+    .spyOn(source.images[0], 'arrayBuffer')
+    .mockReturnValue(new Promise(() => {}));
   const retained = publish();
-  account.next({ id: 'account-b' });
-  AIAppEvents.userInfo.next({
-    id: 'account-b',
-    name: 'Other',
-    email: 'other@example.invalid',
-    avatarUrl: null,
-  });
+  const switchAccount = (id: string) => {
+    account.next({ id });
+    AIAppEvents.userInfo.next({
+      id,
+      name: 'Other',
+      email: 'other@example.invalid',
+      avatarUrl: null,
+    });
+  };
+  await retained.captured;
+  switchAccount('account-b');
   await expect(retained.saved).rejects.toMatchObject({ name: 'AbortError' });
   expect(failure).not.toHaveBeenCalled();
-  expect(
-    await drafts.createDraft('workspace-a', 'doc-a').pending.list()
-  ).toEqual([]);
+  const other = drafts.createDraft('workspace-a', 'doc-a').pending;
+  expect(await other.list()).toEqual([]);
+  expect(other.retained()).toEqual([]);
+  expect(other.retainedElsewhere()).toBe(0);
+  await other.save(retained.identity.id);
+  expect(await other.list()).toEqual([]);
+  switchAccount('account-a');
+  reading.mockRestore();
+  const original = drafts.createDraft('workspace-a', 'doc-a').pending;
+  expect(original.retained()).toMatchObject([retained.identity]);
+  await original.save(retained.identity.id);
+  expect(original.retained()).toEqual([]);
+  expect(await original.list()).toMatchObject([retained.identity]);
 });
 
 test('captured requests survive provider handoff within the same account', async () => {
@@ -447,23 +480,182 @@ test('captured requests survive provider handoff within the same account', async
   ]);
 });
 
-test('a failed retention is not consumed and can be retried without changing the current draft', async () => {
-  const { publish, draft, input, mount, storage, failure } = await setup();
+test.each(['30 seconds', 'a newer request', 'closing the chat'] as const)(
+  'a failed first save is still recoverable after %s',
+  async reason => {
+    const {
+      publish,
+      draft,
+      input,
+      mount,
+      source,
+      request,
+      storage,
+      failure,
+      runtime,
+    } = await setup();
+    await mount();
+    const composer = runtime.getSnapshot().composer;
+    const repair = breakStorage(storage);
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+    const original = publish('original request');
+    await expect(original.saved).rejects.toThrow('storage is full');
+    await original.captured;
+    expect(failure).toHaveBeenCalledWith('unsaved');
+    if (reason === '30 seconds') await vi.advanceTimersByTimeAsync(30_001);
+    else if (reason === 'a newer request')
+      await expect(publish('newer request').saved).rejects.toThrow();
+    vi.useRealTimers();
+    if (reason === 'closing the chat') {
+      input.remove();
+      await mount();
+    }
+    expect(AIAppEvents.requestSendWithChat.value).not.toBe(original.published);
+    await vi.waitFor(() =>
+      expect(input.textContent).toContain('Only this tab has this request')
+    );
+    expect(unloadIsBlocked()).toBe(true);
+    repair();
+    button(input, 'Try again').click();
+    await vi.waitFor(async () =>
+      expect(
+        (await draft.pending.list()).filter(
+          item => item.id === original.identity.id
+        )
+      ).toMatchObject([
+        { ...original.identity, revision: 1, saved: true, status: 'pending' },
+      ])
+    );
+    await vi.waitFor(() => expect(draft.pending.retained()).toEqual([]));
+    expect(unloadIsBlocked()).toBe(false);
+    const saved = await draft.pending.read(original.identity.id);
+    expect(await saved!.payload.images[0].text()).toBe('image');
+    expect(saved!.payload).toMatchObject({
+      input: 'original request',
+      quote: source.quote,
+      docs: source.docs,
+      attachments: source.attachments,
+      html: source.html,
+    });
+    expect(request.executeAction).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().composer).toEqual(composer);
+    expect(input.textarea.value).toBe('unrelated typed draft');
+    expect(await draft.getDraft()).toMatchObject({
+      input: 'unrelated typed draft',
+      docs: ['unrelated-doc'],
+    });
+  }
+);
+
+test('an unsaved request can be reviewed and sent once while storage is unavailable', async () => {
+  const { publish, draft, request, input, mount, storage, source } =
+    await setup();
   await mount();
-  const writing = vi
-    .spyOn(storage, 'enqueue')
-    .mockRejectedValueOnce(new Error('storage unavailable'));
-  const retained = publish();
-  await expect(retained.saved).rejects.toThrow('storage unavailable');
-  await vi.waitFor(() => expect(failure).toHaveBeenCalledOnce());
-  expect(AIAppEvents.requestSendWithChat.value).toBe(retained.published);
+  const repair = breakStorage(storage);
+  const original = publish();
+  await expect(original.saved).rejects.toThrow('storage is full');
+  const dialog = await showReview(input);
+  button(dialog, 'Send reviewed request').click();
+  await vi.waitFor(() => expect(request.executeAction).toHaveBeenCalledOnce());
+  expect(request.executeAction).toHaveBeenCalledWith(
+    'chat',
+    expect.objectContaining({
+      input: 'retained request',
+      attachments: [expect.any(File), 'selected-blob'],
+    })
+  );
+  const sent = vi.mocked(request.executeAction).mock.calls[0][1] as any;
+  expect(await sent.attachments[0].text()).toBe('image');
+  expect(sent.attachments[0].name).toBe(source.images[0].name);
+  await vi.waitFor(() => expect(draft.pending.retained()).toEqual([]));
+  expect(unloadIsBlocked()).toBe(false);
+  repair();
+  // The same event can be delivered again by a view that mounts later.
+  await draft.pending.retain(original.identity, {
+    ...emptyDraftContext(),
+    input: 'retained request',
+    quote: '',
+    markdown: '',
+    images: [],
+  });
+  expect(draft.pending.retained()).toEqual([]);
   expect(await draft.pending.list()).toEqual([]);
-  writing.mockRestore();
-  await retainPendingChatRequest(retained.published);
-  expect(await draft.pending.list()).toMatchObject([
-    { id: retained.identity.id, input: 'retained request' },
+  expect(request.executeAction).toHaveBeenCalledOnce();
+});
+
+test('an unknown delivery held in memory stays exportable, is never sent again and can be saved', async () => {
+  const { publish, draft, request, input, mount, storage } = await setup();
+  vi.mocked(request.executeAction).mockRejectedValue(
+    new Error('transport failed')
+  );
+  await mount();
+  const repair = breakStorage(storage);
+  const original = publish();
+  await expect(original.saved).rejects.toThrow('storage is full');
+  button(await showReview(input), 'Send reviewed request').click();
+  await vi.waitFor(() =>
+    expect(input.textContent).toContain('Delivery status is unknown')
+  );
+  expect(draft.pending.retained()).toMatchObject([
+    { ...original.identity, status: 'uncertain', saved: false },
   ]);
-  expect(input.textarea.value).toBe('unrelated typed draft');
+  expect(
+    [...input.querySelectorAll('[data-pending-id] button')].map(item =>
+      item.textContent?.trim()
+    )
+  ).toEqual(['Export request']);
+  expect(unloadIsBlocked()).toBe(true);
+  repair();
+  await vi.waitFor(() =>
+    expect(button(input, 'Try again').hasAttribute('disabled')).toBe(false)
+  );
+  button(input, 'Try again').click();
+  await vi.waitFor(async () =>
+    expect(await draft.pending.list()).toMatchObject([
+      { ...original.identity, status: 'uncertain', saved: true },
+    ])
+  );
+  await vi.waitFor(() => expect(draft.pending.retained()).toEqual([]));
+  expect(request.executeAction).toHaveBeenCalledOnce();
+});
+
+test('a copy saved while it is being sent is still acknowledged exactly once', async () => {
+  const { publish, draft, request, input, mount, storage } = await setup();
+  const sending = Promise.withResolvers<void>();
+  vi.mocked(request.executeAction).mockImplementation((async (
+    _action: string,
+    options: any
+  ) => {
+    await sending.promise;
+    options.onMessageCreated?.('saved-message');
+    return (async function* () {
+      yield 'answer';
+    })();
+  }) as never);
+  await mount();
+  const repair = breakStorage(storage);
+  const original = publish();
+  await expect(original.saved).rejects.toThrow('storage is full');
+  button(await showReview(input), 'Send reviewed request').click();
+  await vi.waitFor(() => expect(request.executeAction).toHaveBeenCalledOnce());
+  expect(input.textContent).toContain('Sending request');
+  repair();
+  await draft.pending.save(original.identity.id);
+  expect(await draft.pending.list()).toMatchObject([{ status: 'uncertain' }]);
+  sending.resolve();
+  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
+  expect(request.executeAction).toHaveBeenCalledOnce();
+});
+
+test('an unavailable binding refuses the request and tells its producer', async () => {
+  const { publish, unbind, draft, failure } = await setup();
+  unbind();
+  const retained = publish();
+  await expect(retained.captured).rejects.toThrow('unavailable');
+  await expect(retained.saved).rejects.toThrow('unavailable');
+  expect(draft.pending.retained()).toEqual([]);
+  expect(unloadIsBlocked()).toBe(false);
+  expect(failure).not.toHaveBeenCalled();
 });
 
 test('preparation concurrency is bounded before additional image bytes are read', async () => {
@@ -473,7 +665,9 @@ test('preparation concurrency is bounded before additional image bytes are read'
     .mockReturnValue(new Promise(() => {}));
   for (let index = 0; index < 16; index++)
     publish(`request-${index}`).saved.catch(() => {});
-  await expect(publish('overflow').saved).rejects.toThrow('full');
+  const overflow = publish('overflow');
+  await expect(overflow.captured).rejects.toThrow('full');
+  await expect(overflow.saved).rejects.toThrow('full');
   expect(reading).toHaveBeenCalledTimes(16);
 });
 
