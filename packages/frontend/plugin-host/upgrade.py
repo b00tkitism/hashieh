@@ -1,0 +1,186 @@
+"""Rehearse the three fork commits in isolation. Never switch, push or deploy."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parents[3]
+UPSTREAM = "https://github.com/toeverything/AFFiNE.git"
+HOST = "packages/frontend/plugin-host/"
+WORKSPACE = {"yarn.lock", "tools/utils/src/workspace.gen.ts"}
+PROJECT = "packages/frontend/apps/ios/App/App.xcodeproj/project.pbxproj"
+STAGES = {"host": None, "seams": "seams", "distribution": "shift"}
+SHA = re.compile("[0-9a-f]{40}")
+
+
+def git(repo, *args, check=True):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"] = "b00tkitism"
+        env[f"GIT_{role}_EMAIL"] = "alom4hdi@gmail.com"
+    result = subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "rerere.enabled=false",
+         "-c", "commit.gpgSign=false", *args],
+        cwd=repo, text=True, env=env, capture_output=True, timeout=300,
+    )
+    if result.returncode:
+        if check:
+            raise RuntimeError(result.stderr.strip() or result.stdout.strip() or
+                               f"{args[0]} failed: {result.returncode}")
+        return None
+    return result.stdout.rstrip("\n")
+
+
+def resolve(repo, target):
+    if SHA.fullmatch(target):
+        if not git(repo, "rev-parse", "--verify", "-q", target + "^{commit}", check=False):
+            git(repo, "fetch", "--no-tags", UPSTREAM, target)
+        return git(repo, "rev-parse", "--verify", target + "^{commit}")
+    ref = target if target.startswith("refs/tags/") else "refs/heads/" + target
+    git(repo, "check-ref-format", ref)
+    rows = git(repo, "ls-remote", "--refs", "--exit-code", UPSTREAM, ref)
+    matches = [sha for sha, name in map(str.split, rows.splitlines()) if name == ref]
+    if len(matches) != 1 or not SHA.fullmatch(matches[0]):
+        raise RuntimeError("Cannot pin the requested upstream ref")
+    pinned = matches[0]
+    if not git(repo, "rev-parse", "--verify", "-q", pinned + "^{commit}", check=False):
+        git(repo, "fetch", "--no-tags", UPSTREAM, ref)
+        # Compare the advertised object before peeling an annotated tag.
+        # A forced update may have removed the advertised object altogether.
+        if git(repo, "rev-parse", "--verify", "FETCH_HEAD") != pinned:
+            raise RuntimeError("Upstream changed during fetch. Retry with a consistent base.")
+    return git(repo, "rev-parse", pinned + "^{commit}")
+
+
+def paths(repo, before, after):
+    names = git(repo, "diff", "--no-renames", "--name-only", "-z", before, after)
+    return set(filter(None, names.split("\0")))
+
+
+def reconcile_versions(repo):
+    # Accept only disjoint numeric version and branding edits. Compare the
+    # original bytes, including line endings, and refuse mode changes.
+    path = repo / PROJECT
+    if path.is_symlink() or not path.is_file():
+        return False
+    modes = git(repo, "ls-files", "-u", "--", PROJECT).splitlines()
+    if len(modes) != 3 or any(not row.startswith("100644 ") for row in modes):
+        return False
+    version = re.compile(rb"\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION) = \d+(?:\.\d+)*;")
+    brand = re.compile(rb"\s*(DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER) = [^;]+;")
+    lines = [
+        subprocess.check_output(["git", "show", f":{stage}:{PROJECT}"], cwd=repo)
+        .splitlines(keepends=True)
+        for stage in (1, 2, 3)
+    ]
+    if len(set(map(len, lines))) != 1:
+        return False
+    merged = []
+    counts = [0, 0]
+    for old, new, fork in zip(*lines, strict=True):
+        if old != new and old != fork:
+            return False
+        for i, (other, pattern) in enumerate(((new, version), (fork, brand))):
+            if old != other:
+                a, b = pattern.fullmatch(old.rstrip()), pattern.fullmatch(other.rstrip())
+                if not a or not b or a[1] != b[1]:
+                    return False
+                counts[i] += 1
+        merged.append(new if old == fork else fork)
+    if not all(counts):
+        return False
+    path.write_bytes(b"".join(merged))
+    git(repo, "add", "--", PROJECT)
+    git(repo, "commit", "-C", "CHERRY_PICK_HEAD")
+    return True
+
+
+def replay(repo, release, target):
+    base = git(repo, "rev-parse", release + "~3")
+    series = git(repo, "rev-list", "--reverse", "--parents", base + ".." + release)
+    commits = [line.split() for line in series.splitlines()]
+    if len(commits) != 3 or any(len(row) != 2 for row in commits):
+        raise RuntimeError("Expected three linear commits: host, seams, distribution")
+    upstream = paths(repo, base, target)
+    print("Release", release, "base", base, "target", target, flush=True)
+    git(repo, "switch", "--detach", target)
+    stages = []
+    for (stage, test), (commit, parent) in zip(STAGES.items(), commits, strict=True):
+        files = paths(repo, parent, commit)
+        host_files = {name for name in files if name.startswith(HOST)}
+        if stage == "host":
+            valid = HOST + "package.json" in files and files - host_files <= WORKSPACE
+        else:
+            valid = host_files == {HOST + "test/" + test + ".test.mjs"}
+        if not valid:
+            raise RuntimeError(f"Unexpected {stage} boundary in {commit}")
+        overlap = sorted(files & upstream)
+        print(stage, commit, "review:", ", ".join(overlap) or "no overlapping files")
+        reconciled = False
+        try:
+            git(repo, "cherry-pick", commit)
+        except RuntimeError as error:
+            conflicts = git(repo, "diff", "--name-only", "--diff-filter=U")
+            if stage != "distribution" or conflicts != PROJECT or not reconcile_versions(repo):
+                raise RuntimeError(f"Stopped at {stage} {commit}: {conflicts or error}") from None
+            reconciled = True
+        if paths(repo, "HEAD^", "HEAD") != files:
+            raise RuntimeError(f"Review changed path set in {stage}")
+        stages.append(dict(stage=stage, source=commit, review=overlap,
+                           reconciled_versions=reconciled, tree=git(repo, "rev-parse", "HEAD^{tree}")))
+    git(repo, "diff", "--check", target, "HEAD")
+    if git(repo, "rev-parse", "HEAD~3") != target or git(repo, "status", "--porcelain"):
+        raise RuntimeError("Unexpected base or uncommitted changes")
+    tree = stages[-1]["tree"]
+    if target == base and tree != git(repo, "rev-parse", release + "^{tree}"):
+        raise RuntimeError("Replay changed the release tree on its original base")
+    return dict(release=release, base=base, target=target, tree=tree, stages=stages)
+
+
+def rehearse(source, target, branch=None, allow_divergent=False):
+    release = git(source, "rev-parse", "HEAD")
+    if git(source, "status", "--porcelain", "--untracked-files=no"):
+        raise RuntimeError("Commit or stash tracked changes before rehearsing")
+    if branch:
+        if not re.fullmatch(r"ext-upgrade-[a-zA-Z0-9._-]+", branch):
+            raise RuntimeError("Use a new branch named ext-upgrade-<name>")
+        ref = "refs/heads/" + branch
+        git(source, "check-ref-format", ref)
+        if git(source, "show-ref", "--verify", "--quiet", ref, check=False) is not None:
+            raise RuntimeError("Branch already exists; choose a fresh name")
+    with TemporaryDirectory(prefix="affine-upgrade-") as directory:
+        repo = Path(directory)
+        git(source, "clone", "--shared", "--no-checkout", str(source), str(repo))
+        pinned = resolve(repo, target)
+        if not allow_divergent and git(repo, "merge-base", "--is-ancestor", release + "~3",
+                                      pinned, check=False) is None:
+            raise RuntimeError("Target is not a descendant of the current upstream base")
+        result = replay(repo, release, pinned)
+        if branch:
+            candidate = git(repo, "rev-parse", "HEAD")
+            git(source, "fetch", "--no-tags", "--no-write-fetch-head", str(repo), "HEAD")
+            if (git(source, "rev-parse", "HEAD") != release or
+                    git(source, "status", "--porcelain", "--untracked-files=no")):
+                raise RuntimeError("Source changed during rehearsal")
+            git(source, "update-ref", ref, candidate, "0" * 40)
+            result.update(branch=branch, candidate=candidate)
+        return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", nargs="?", default="canary",
+                        help="Upstream branch, refs/tags/<name>, or full commit ID")
+    parser.add_argument("--branch", help="Save a new local ext-upgrade-* branch for full CI")
+    parser.add_argument("--allow-divergent", action="store_true",
+                        help="Permit a historical or unrelated upstream rehearsal")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(rehearse(ROOT, args.target, args.branch, args.allow_divergent)))
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        parser.exit(1, f"Upgrade stopped: {error}\n")
