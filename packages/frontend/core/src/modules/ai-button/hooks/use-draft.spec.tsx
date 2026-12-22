@@ -9,6 +9,7 @@ import { expect, test } from 'vitest';
 
 import { AIDraftService } from '../services/ai-draft';
 import { AIDraftStorage } from '../services/ai-draft-storage';
+import { AIPendingStorage } from '../services/ai-pending-storage';
 import { useAIDraft } from './use-draft';
 
 function setup() {
@@ -20,6 +21,10 @@ function setup() {
   framework.service(
     AIDraftStorage,
     () => new AIDraftStorage(`hook-draft-${crypto.randomUUID()}`)
+  );
+  framework.service(
+    AIPendingStorage,
+    () => new AIPendingStorage(`hook-pending-${crypto.randomUUID()}`)
   );
   framework.service(
     AIDraftService,
@@ -34,7 +39,8 @@ function setup() {
           },
         } as never,
         { globalState } as never,
-        {} as never
+        {} as never,
+        container.get(AIPendingStorage)
       )
   );
   const provider = framework.provider();

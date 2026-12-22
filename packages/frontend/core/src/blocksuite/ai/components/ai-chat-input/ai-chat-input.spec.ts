@@ -16,6 +16,7 @@ import {
   AIDraftService,
 } from '../../../../modules/ai-button/services/ai-draft';
 import { AIDraftStorage } from '../../../../modules/ai-button/services/ai-draft-storage';
+import { AIPendingStorage } from '../../../../modules/ai-button/services/ai-pending-storage';
 import {
   CacheStorage,
   GlobalState,
@@ -42,7 +43,7 @@ customElements.define('ai-chat-add-context', AIChatAddContext);
 customElements.define('chat-panel-chips', ChatPanelChips);
 customElements.define('chat-input-preference', ChatInputPreference);
 
-const services = new Set<AIDraftService | AIDraftStorage>();
+const services = new Set<AIDraftService | AIDraftStorage | AIPendingStorage>();
 const databases = new Set<string>();
 
 async function createInput() {
@@ -87,11 +88,16 @@ async function createInput() {
   const framework = new Framework();
   const databaseName = `ai-input-draft-${crypto.randomUUID()}`;
   databases.add(databaseName);
+  databases.add(`${databaseName}-pending`);
   framework
     .impl(GlobalState, globalState)
     .impl(CacheStorage, cache)
     .service(GlobalStateService, [GlobalState])
     .service(AIDraftStorage, () => new AIDraftStorage(databaseName))
+    .service(
+      AIPendingStorage,
+      () => new AIPendingStorage(`${databaseName}-pending`)
+    )
     .service(
       AIDraftService,
       container =>
@@ -105,7 +111,8 @@ async function createInput() {
             },
           } as never,
           container.get(GlobalStateService),
-          cache
+          cache,
+          container.get(AIPendingStorage)
         )
     );
   const provider = framework.provider();
@@ -113,6 +120,7 @@ async function createInput() {
   const storage = provider.get(AIDraftStorage);
   services.add(manager);
   services.add(storage);
+  services.add(provider.get(AIPendingStorage));
   input.aiDraftService = manager.createDraft('workspace-1', 'doc-1');
   await input.aiDraftService.setDraft({
     input: textarea.value,

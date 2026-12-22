@@ -11,6 +11,7 @@ import {
 import { useRegisterFindInPageCommands } from '@affine/core/components/hooks/affine/use-register-find-in-page-commands';
 import { useRegisterWorkspaceCommands } from '@affine/core/components/hooks/use-register-workspace-commands';
 import { OverCapacityNotification } from '@affine/core/components/over-capacity';
+import { AIDraftService } from '@affine/core/modules/ai-button';
 import {
   AuthService,
   EventSourceService,
@@ -143,6 +144,7 @@ export const WorkspaceSideEffects = () => {
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);
   const authService = useService(AuthService);
+  const drafts = useService(AIDraftService);
   const serverRealtimeService = useService(ServerRealtimeService);
   const realtimeConnectionError = useLiveData(
     useService(RealtimeService).connectionError$
@@ -185,7 +187,8 @@ export const WorkspaceSideEffects = () => {
       ),
       globalDialogService,
       authService,
-      currentWorkspace.id
+      currentWorkspace.id,
+      drafts
     );
     return () => {
       dispose();
@@ -198,6 +201,7 @@ export const WorkspaceSideEffects = () => {
     graphqlService,
     globalDialogService,
     authService,
+    drafts,
   ]);
 
   useRegisterWorkspaceCommands();

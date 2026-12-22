@@ -82,6 +82,21 @@ fn server_config_uses_one_explicit_path() {
 }
 
 #[test]
+fn copilot_generation_limits_are_projected_to_node() {
+  let directory = tempfile::tempdir().unwrap();
+  let config_path = directory.path().join("config.json");
+  let limits = serde_json::json!({"maxOutputTokens":2048,"maxToolSteps":4});
+  fs::write(
+    &config_path,
+    serde_json::json!({"deployment":{"type":"selfhosted"},"copilot":{"generationLimits":limits}}).to_string(),
+  )
+  .unwrap();
+  let config = ServerConfig::open(&config_path, None).unwrap();
+  assert_eq!(config.node_owned()["copilot"]["generationLimits"], limits);
+  assert!(config.public_native_baseline()["copilot"]["generationLimits"].is_null());
+}
+
+#[test]
 fn blank_database_urls_are_ignored() {
   assert_eq!(non_empty_string("".to_string()), None);
   assert_eq!(non_empty_string("   ".to_string()), None);

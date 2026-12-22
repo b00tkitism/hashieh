@@ -4,7 +4,10 @@ import type {
   AIToolsConfigService,
 } from '@affine/core/modules/ai-button';
 import { withDraftAbort } from '@affine/core/modules/ai-button/services/ai-draft-async';
-import { copyDraftContext } from '@affine/core/modules/ai-button/services/ai-draft-context';
+import {
+  copyDraftContext,
+  emptyDraftContext,
+} from '@affine/core/modules/ai-button/services/ai-draft-context';
 import { AIDraftConflictError } from '@affine/core/modules/ai-button/services/ai-draft-storage';
 import type {
   ServerService,
@@ -36,6 +39,7 @@ import {
   bindChatRequestScope,
   refreshChatRequestTargets,
 } from '../../provider/chat-request-target';
+import { retainPendingChatRequest } from '../../provider/pending-chat-requests';
 import type {
   AIChatRuntime,
   AIChatSendOptions,
@@ -54,6 +58,11 @@ import {
   pickDraftRecovery,
   reviewDraftRecovery,
 } from './draft-recovery-review';
+import {
+  type PendingBinding,
+  PendingRequestsController,
+  type PendingSend,
+} from './pending-requests';
 import type { AIChatInputContext, AIReasoningConfig } from './type';
 
 function getFirstTwoLines(text: string) {
@@ -428,6 +437,9 @@ export class AIChatInput extends SignalWatcher(
   }
   private connectionVersion = 0;
   private boundDraft: AIDraft | undefined;
+  private readonly pendingRequests = new PendingRequestsController(this, () =>
+    this.getPendingBinding()
+  );
   private readonly deferredChatRequests = new Map<
     AbortController,
     () => boolean
@@ -656,11 +668,25 @@ export class AIChatInput extends SignalWatcher(
   }
 
   private receiveChatRequest(params: AIChatParams, send: boolean) {
-    const { host, input, context } = params;
+    const { host, input } = params;
     if (this.host !== host) return;
-    const channel = send
-      ? AIAppEvents.requestSendWithChat
-      : AIAppEvents.requestOpenWithChat;
+    if (send) {
+      const binding = this.getPendingBinding();
+      if (!binding) return;
+      retainPendingChatRequest(params)
+        .then(() => {
+          if (!binding.isCurrent()) return;
+          AIAppEvents.requestSendWithChat.consume(params);
+          this.pendingRequests
+            .refresh()
+            .catch(() => this.pendingRequests.reportFailure());
+        })
+        .catch(() => {
+          if (binding.isCurrent()) this.pendingRequests.reportFailure();
+        });
+      return;
+    }
+    const channel = AIAppEvents.requestOpenWithChat;
     const scope = channel.capture(params);
     if (!scope) return;
     const {
@@ -691,21 +717,46 @@ export class AIChatInput extends SignalWatcher(
       server?.account$.value?.id === accountId &&
       (!captured || captured());
     if (!channel.consume(params) || !isCurrent()) return;
-    if (send && context) this.updateContext(context);
     if (input === undefined) return;
-    this.deferChatRequest(scope, isCurrent, async signal => {
+    this.deferChatRequest(scope, isCurrent, async () => {
       captured ??= runtime?.captureRequest();
-      if (send) {
-        if (draft && !draft.ready.value)
-          await withDraftAbort(draft.getDraft(), signal);
-        if (isCurrent()) await this.send(input);
-      } else if (isCurrent() && this._inputVersion === inputVersion) {
+      if (isCurrent() && this._inputVersion === inputVersion) {
         this._inputVersion++;
         this.cancelDraftAction();
         this.restoreInput(input);
         await draft?.setDraft({ input });
       }
     });
+  }
+
+  private getPendingBinding(): PendingBinding | undefined {
+    const {
+      aiDraftService: draft,
+      runtime,
+      host,
+      workspaceId,
+      docId,
+      connectionVersion,
+    } = this;
+    if (!draft?.pending || !draft.isCurrent()) return;
+    const isCurrent = () =>
+      this.isConnected &&
+      this.aiDraftService === draft &&
+      draft.isCurrent() &&
+      this.runtime === runtime &&
+      this.host === host &&
+      this.workspaceId === workspaceId &&
+      this.docId === docId &&
+      this.connectionVersion === connectionVersion &&
+      (!this.isContextCurrent || this.isContextCurrent());
+    if (!isCurrent()) return;
+    return {
+      inbox: draft.pending,
+      scope: runtime,
+      host,
+      isCurrent,
+      send: request => this.send(request.payload.input, undefined, request),
+    };
   }
 
   private deferChatRequest(
@@ -892,7 +943,8 @@ export class AIChatInput extends SignalWatcher(
 
     const draft = this.aiDraftService;
     const issue = draft?.issue.value;
-    return html` ${
+    return html` ${this.pendingRequests.render()}
+      ${
         issue
           ? html`<div class="chat-draft-notice" role="alert">
               <p>
@@ -1408,7 +1460,11 @@ export class AIChatInput extends SignalWatcher(
     }
   };
 
-  send = async (text: string, onPersisted?: () => void) => {
+  send = async (
+    text: string,
+    onPersisted?: () => void,
+    pending?: PendingSend
+  ) => {
     const runtime = this.runtime;
     const draft = this.aiDraftService;
     const connectionVersion = this.connectionVersion;
@@ -1416,15 +1472,29 @@ export class AIChatInput extends SignalWatcher(
     if (
       (isContextCurrent && !isContextCurrent()) ||
       this.draftActionPending ||
-      (draft && (!draft.isCurrent() || !draft.ready.value || draft.issue.value))
+      pending?.signal.aborted ||
+      (draft &&
+        (!draft.isCurrent() ||
+          (!pending && (!draft.ready.value || draft.issue.value))))
     )
       return;
     if (!runtime || this.isPreparing || !runtime.getSnapshot().uiPolicy.canSend)
       return;
 
     const isCurrent = runtime.captureRequest();
-    const onCompleted = this.onChatSuccess;
-    const context = this.captureSendContext();
+    const onCompleted = pending ? undefined : this.onChatSuccess;
+    const context = pending
+      ? {
+          value: {
+            ...this.chatContextValue,
+            ...emptyDraftContext(),
+            ...pending.payload,
+          },
+          isCurrent: () =>
+            !pending.signal.aborted && (!draft || draft.isCurrent()),
+          consume: () => true,
+        }
+      : this.captureSendContext();
     if (!context?.isCurrent()) return;
     const images = [...context.value.images];
     const preparation = {
@@ -1441,14 +1511,26 @@ export class AIChatInput extends SignalWatcher(
         this.cancelPreparation();
     });
     this.isPreparing = true;
+    const preparationSignal = pending
+      ? AbortSignal.any([preparation.controller.signal, pending.signal])
+      : preparation.controller.signal;
+    let activePendingRequest: (() => boolean) | undefined;
     let imageAttachments: string[];
     let submit: ReturnType<typeof runtime.prepareSend>;
     try {
       const userInfo = AIAppEvents.userInfo.value;
       submit = runtime.prepareSend({
         type: 'send',
+        contextMode: pending ? 'isolated' : 'composer',
+        onAccepted: pending
+          ? () => {
+              activePendingRequest = runtime.captureRequest();
+              pending.onAccepted();
+            }
+          : undefined,
         onCompleted,
         onPersisted: () => {
+          if (pending) return pending.onPersisted();
           if (
             this.connectionVersion !== connectionVersion ||
             this.runtime !== runtime ||
@@ -1458,9 +1540,10 @@ export class AIChatInput extends SignalWatcher(
           )
             return;
           if (context.consume()) onPersisted?.();
+          return;
         },
         input: text,
-        contexts: this._getMatchedContexts(context.value),
+        contexts: this._getMatchedContexts(context.value, !pending),
         attachments: images,
         selectedSources: {
           docIds: [...(context.value.docs ?? [])],
@@ -1480,13 +1563,13 @@ export class AIChatInput extends SignalWatcher(
           avatarUrl: userInfo?.avatarUrl ?? undefined,
         },
       });
-      preparation.controller.signal.throwIfAborted();
+      preparationSignal.throwIfAborted();
       imageAttachments = await Promise.all(
-        images.map(image => readBlobAsURL(image, preparation.controller.signal))
+        images.map(image => readBlobAsURL(image, preparationSignal))
       );
-      preparation.controller.signal.throwIfAborted();
+      preparationSignal.throwIfAborted();
     } catch (error) {
-      if (preparation.controller.signal.aborted) return;
+      if (preparationSignal.aborted) return;
       throw error;
     } finally {
       preparation.unsubscribe();
@@ -1505,16 +1588,30 @@ export class AIChatInput extends SignalWatcher(
       (draft && !draft.isCurrent())
     )
       return;
-    await submit(imageAttachments);
+    const abortPending = () => {
+      if (activePendingRequest?.()) {
+        runtime.dispatch({ type: 'stop' }).catch(() => {
+          console.warn('AI chat stop could not complete.');
+        });
+      }
+    };
+    pending?.signal.addEventListener('abort', abortPending, { once: true });
+    try {
+      await submit(imageAttachments);
+    } finally {
+      pending?.signal.removeEventListener('abort', abortPending);
+    }
   };
 
   private _getMatchedContexts(
-    context = this.chatContextValue
+    context = this.chatContextValue,
+    includeComposer = true
   ): NonNullable<AIChatSendOptions['contexts']> {
     const docIds = new Set([
       ...(context.docs ?? []),
-      ...(
-        this.runtime?.getSnapshot().composer.scopeSelection.items ?? []
+      ...(includeComposer
+        ? (this.runtime?.getSnapshot().composer.scopeSelection.items ?? [])
+        : []
       ).flatMap(item => (item.kind === 'doc' ? [item.docId] : [])),
     ]);
 

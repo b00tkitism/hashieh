@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 
+import { Config } from '../../../base/config';
 import { CopilotPromptInvalid } from '../../../base/error/errors.gen';
 import { BackendRuntimeProvider } from '../../../core/backend-runtime';
 import { DocReader } from '../../../core/doc';
@@ -22,6 +23,7 @@ import {
 import { assertCopilotEnabled } from '../availability';
 import { ByokEntitlementPolicy } from '../byok/policy';
 import type { ByokFeatureKind } from '../byok/types';
+import { CopilotGenerationLimitsSchema } from '../config';
 import { ConversationPolicy } from '../conversation/policy';
 import { ValidatedStructuredValueSchema } from '../core/types';
 import {
@@ -84,8 +86,24 @@ export class CapabilityRuntime {
     private readonly tools: ToolRuntime,
     private readonly events: CopilotRuntimeEventConsumer,
     private readonly attachments: AttachmentAdmissionHost,
-    private readonly docReader: DocReader
+    private readonly docReader: DocReader,
+    private readonly config: Config
   ) {}
+
+  private get generationLimits() {
+    return CopilotGenerationLimitsSchema.parse(
+      this.config.copilot.generationLimits
+    );
+  }
+
+  private generationOptions<T extends RuntimeOptions>(options: T): T {
+    const limit = this.generationLimits.maxOutputTokens;
+    if (limit === null) return options;
+    return {
+      ...options,
+      maxOutputTokens: Math.min(options.maxOutputTokens ?? limit, limit),
+    };
+  }
 
   private async documentFootnotes(documents: DocSource[]) {
     const aliases = new Map(
@@ -228,7 +246,7 @@ export class CapabilityRuntime {
     const { request } = await buildCanonicalNativeRequest({
       model: 'route-selected',
       messages: await this.prepareMessages(messages, options),
-      options,
+      options: this.generationOptions(options),
       toolContracts: buildToolContracts(toolSet),
       attachmentCapability,
       include: options.reasoning ? ['reasoning'] : undefined,
@@ -270,7 +288,10 @@ export class CapabilityRuntime {
           })
         );
       },
-      { maxSteps: 20, signal: options.signal }
+      {
+        maxSteps: this.generationLimits.maxToolSteps,
+        signal: options.signal,
+      }
     );
     const runtimeEvents = this.events;
     const eventContext = this.eventContext(options);
@@ -345,7 +366,7 @@ export class CapabilityRuntime {
     const { request } = await buildCanonicalNativeStructuredRequest({
       model: 'route-selected',
       messages: await this.prepareMessages(messages, options),
-      options,
+      options: this.generationOptions(options),
       responseContract: contract,
       attachmentCapability,
     });

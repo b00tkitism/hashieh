@@ -928,6 +928,56 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-cancel"](): string;
     /**
+      * `Pending AI requests ({{count}})`
+      */
+    ["com.affine.ai.chat-panel.pending-title"](options: {
+        readonly count: string;
+    }): string;
+    /**
+      * `Review request`
+      */
+    ["com.affine.ai.chat-panel.pending-review"](): string;
+    /**
+      * `Only the request and sources shown here will be sent. Your current typed draft and selected sources will be kept. Nothing is sent until you confirm.`
+      */
+    ["com.affine.ai.chat-panel.pending-explanation"](): string;
+    /**
+      * `Send reviewed request`
+      */
+    ["com.affine.ai.chat-panel.pending-send"](): string;
+    /**
+      * `Discard request`
+      */
+    ["com.affine.ai.chat-panel.pending-discard"](): string;
+    /**
+      * `Discard this retained request? Your document and current draft will not change.`
+      */
+    ["com.affine.ai.chat-panel.pending-discard-explanation"](): string;
+    /**
+      * `Export request`
+      */
+    ["com.affine.ai.chat-panel.pending-export"](): string;
+    /**
+      * `Reload pending requests`
+      */
+    ["com.affine.ai.chat-panel.pending-retry"](): string;
+    /**
+      * `Delivery status is unknown. Check the conversation before sending again. This request is retained and will not be retried automatically.`
+      */
+    ["com.affine.ai.chat-panel.pending-uncertain"](): string;
+    /**
+      * `The request could not be completed. Reload the inbox and check its delivery status before retrying. Your current draft was not replaced.`
+      */
+    ["com.affine.ai.chat-panel.pending-operation-failed"](): string;
+    /**
+      * `This AI request could not be saved for review. Your source document has not changed. Check storage availability and try again.`
+      */
+    ["com.affine.ai.chat-panel.pending-save-failed"](): string;
+    /**
+      * `Preparing pending request…`
+      */
+    ["com.affine.ai.chat-panel.pending-busy"](): string;
+    /**
       * `Export this draft`
       */
     ["com.affine.ai.chat-panel.draft-export-current"](): string;
@@ -981,10 +1031,25 @@ export function useAFFiNEI18N(): {
       * `Selected Markdown`
       */
     ["com.affine.ai.chat-panel.draft-field-markdown"](): string;
+    /**
+      * `Selection snapshot`
+      */
     ["com.affine.ai.chat-panel.draft-field-snapshot"](): string;
+    /**
+      * `Selected elements Markdown`
+      */
     ["com.affine.ai.chat-panel.draft-field-elements"](): string;
+    /**
+      * `Selected HTML (text only)`
+      */
     ["com.affine.ai.chat-panel.draft-field-html"](): string;
+    /**
+      * `Document references`
+      */
     ["com.affine.ai.chat-panel.draft-field-docs"](): string;
+    /**
+      * `Attachment references (not file contents)`
+      */
     ["com.affine.ai.chat-panel.draft-field-references"](): string;
     /**
       * `Attachments`

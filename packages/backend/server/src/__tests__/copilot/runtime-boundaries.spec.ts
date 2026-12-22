@@ -2334,6 +2334,7 @@ test('plugin generation disables every tool and emits completion only after succ
   );
   t.deepEqual(controller.pluginCapabilities({ id: 'user' } as never), {
     generation: 1,
+    routeCheck: 1,
   });
   const execute = async () =>
     firstValueFrom(

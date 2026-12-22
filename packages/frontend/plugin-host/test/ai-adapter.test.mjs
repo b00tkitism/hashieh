@@ -26,6 +26,8 @@ async function setup() {
   class FetchService {}
   class GraphQLService {}
   class AIModelService {}
+  class DefaultServerService {}
+  class WorkspaceServerService {}
   const events = new EventTarget();
   const network = { onLine: true };
   const changes = new Set();
@@ -39,6 +41,8 @@ async function setup() {
     ready: true,
     routes: [{ id: 'chosen', available: true }],
     preferred: 'chosen',
+    availability: { available: true },
+    availabilityStatus: 200,
   };
   const gql = async options => {
     requests.push(options);
@@ -64,6 +68,11 @@ async function setup() {
         fetch: async (url, options) => {
           requests.push({ url, options });
           if (state.fetchError) throw state.fetchError;
+          if (url.startsWith('/api/copilot/plugins/availability?')) {
+            return new Response(JSON.stringify(state.availability), {
+              status: state.availabilityStatus,
+            });
+          }
           return new Response(JSON.stringify(state.capabilities));
         },
       },
@@ -71,9 +80,26 @@ async function setup() {
     [GraphQLService, { gql }],
     [AIModelService, { getModel: () => state.preferred }],
   ]);
+  const server = { scope: { get: key => services.get(key) } };
+  const boundServer = value(server);
+  state.defaultServer = server;
   const workspace = {
     id: 'workspace',
-    scope: { get: key => services.get(key) },
+    flavour: 'affine',
+    scope: {
+      get: key => {
+        if (key === WorkspaceServerService)
+          return {
+            get server() {
+              return boundServer.value;
+            },
+            server$: boundServer,
+          };
+        if (key === DefaultServerService)
+          return { server: state.defaultServer };
+        throw new Error('Server services do not belong to the workspace scope');
+      },
+    },
     featureFlagService: {
       flags: {
         enable_ai: {
@@ -97,6 +123,9 @@ async function setup() {
     },
     {
       '@affine/graphql': { getCopilotRouteOptionsQuery: 'route-options' },
+      [core + 'blocksuite/ai/runtime/request/byok-local-lease']: {
+        createWorkspaceByokLocalLease: async () => state.byokLeaseId,
+      },
       [core + 'blocksuite/ai/runtime/request/provider']: {
         hasAIRequestService: () => state.ready,
         getAIRequestService: () => state.request,
@@ -108,8 +137,14 @@ async function setup() {
       },
       [core + 'modules/ai-button/services/models']: { AIModelService },
       [core + 'modules/cloud/services/auth']: { AuthService },
+      [core + 'modules/cloud/services/default-server']: {
+        DefaultServerService,
+      },
       [core + 'modules/cloud/services/fetch']: { FetchService },
       [core + 'modules/cloud/services/graphql']: { GraphQLService },
+      [core + 'modules/cloud/services/workspace-server']: {
+        WorkspaceServerService,
+      },
     }
   );
   const adapter = affineAI(() => workspace);
@@ -132,6 +167,8 @@ async function setup() {
     network,
     events,
     changes,
+    boundServer,
+    workspace,
   };
 }
 
@@ -162,6 +199,95 @@ test('the AI adapter negotiates support before sending explicit context through 
   assert.equal(fixture.account.listeners.size, 0);
   assert.equal(fixture.enabled.listeners.size, 0);
   assert.equal(fixture.changes.size, 0);
+  assert.equal(fixture.boundServer.listeners.size, 0);
+});
+
+test('workspace server binding is required except for a local workspace using its default server', async () => {
+  const fixture = await setup();
+  fixture.boundServer.set(null);
+  assert.deepEqual(
+    await fixture.adapter.availability(
+      fixture.scope,
+      new AbortController().signal
+    ),
+    {
+      available: false,
+      reason: 'unavailable',
+    }
+  );
+  fixture.workspace.flavour = 'local';
+  assert.deepEqual(
+    await fixture.adapter.availability(
+      fixture.scope,
+      new AbortController().signal
+    ),
+    { available: true }
+  );
+});
+
+test('rebinding a workspace server aborts an active plugin stream', async () => {
+  const fixture = await setup();
+  const signal = new AbortController().signal;
+  assert.deepEqual(await fixture.adapter.availability(fixture.scope, signal), {
+    available: true,
+  });
+  const iterator = fixture.adapter
+    .stream(fixture.input, fixture.scope, signal)
+    [Symbol.asyncIterator]();
+  assert.equal((await iterator.next()).value.text, 'draft');
+  fixture.boundServer.set(null);
+  await assert.rejects(iterator.next(), { code: 'unavailable' });
+  assert.equal(fixture.boundServer.listeners.size, 0);
+});
+
+test('self-hosted plugin availability uses authorized BYOK route checks without cloud models', async () => {
+  const fixture = await setup();
+  fixture.state.routes = [];
+  fixture.state.capabilities.routeCheck = 1;
+  fixture.state.byokLeaseId = 'local-lease';
+  const signal = new AbortController().signal;
+  assert.deepEqual(await fixture.adapter.availability(fixture.scope, signal), {
+    available: true,
+  });
+  const checked = fixture.requests.find(request =>
+    request.url?.startsWith('/api/copilot/plugins/availability?')
+  );
+  const url = new URL(checked.url, 'https://candidate.test');
+  assert.equal(url.searchParams.get('workspaceId'), 'workspace');
+  assert.equal(url.searchParams.get('byokLeaseId'), 'local-lease');
+  assert.equal(url.searchParams.has('routeTargetId'), false);
+  const output = [];
+  for await (const event of fixture.adapter.stream(
+    fixture.input,
+    fixture.scope,
+    signal
+  ))
+    output.push(event);
+  assert.equal(output.at(-1).type, 'complete');
+  assert.equal(fixture.calls[0].routeTargetId, undefined);
+});
+
+test('workspace route checks reject denial, missing configuration and malformed responses', async () => {
+  for (const [status, response, reason] of [
+    [403, {}, 'permission_denied'],
+    [429, {}, 'quota'],
+    [200, { available: false }, 'unavailable'],
+    [200, {}, 'unavailable'],
+    [200, { available: true, extra: 'x'.repeat(1024) }, 'unavailable'],
+  ]) {
+    const fixture = await setup();
+    fixture.state.capabilities.routeCheck = 1;
+    fixture.state.availabilityStatus = status;
+    fixture.state.availability = response;
+    assert.deepEqual(
+      await fixture.adapter.availability(
+        fixture.scope,
+        new AbortController().signal
+      ),
+      { available: false, reason }
+    );
+    assert.equal(fixture.calls.length, 0);
+  }
 });
 
 test('the AI adapter fails closed for old servers, missing providers, flags, accounts and offline state', async () => {

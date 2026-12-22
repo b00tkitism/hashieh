@@ -1,3 +1,4 @@
+import { createWorkspaceByokLocalLease } from '../../core/src/blocksuite/ai/runtime/request/byok-local-lease';
 import { pluginAIError } from '../../core/src/blocksuite/ai/runtime/request/plugin-stream';
 import {
   getAIRequestService,
@@ -7,8 +8,10 @@ import {
 } from '../../core/src/blocksuite/ai/runtime/request/provider';
 import { AIModelService } from '../../core/src/modules/ai-button/services/models';
 import { AuthService } from '../../core/src/modules/cloud/services/auth';
+import { DefaultServerService } from '../../core/src/modules/cloud/services/default-server';
 import { FetchService } from '../../core/src/modules/cloud/services/fetch';
 import { GraphQLService } from '../../core/src/modules/cloud/services/graphql';
+import { WorkspaceServerService } from '../../core/src/modules/cloud/services/workspace-server';
 import type { Workspace } from '../../core/src/modules/workspace';
 import { type AIAdapter, AIError, type AIScope } from './ai';
 
@@ -33,21 +36,28 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
     ) {
       throw new AIError('unavailable');
     }
-    const auth = workspace.scope.get(AuthService);
+    const binding = workspace.scope.get(WorkspaceServerService);
+    const server =
+      binding.server ??
+      (workspace.flavour === 'local'
+        ? workspace.scope.get(DefaultServerService).server
+        : null);
+    if (!server) throw new AIError('unavailable');
+    const auth = server.scope.get(AuthService);
     const request = getAIRequestService();
     if (
       auth.session.account$.value?.id !== scope.account ||
-      request.client.gql !== workspace.scope.get(GraphQLService).gql
+      request.client.gql !== server.scope.get(GraphQLService).gql
     ) {
       throw new AIError('permission_denied');
     }
-    return { workspace, request, auth };
+    return { workspace, request, auth, server, binding };
   }
 
   async function resolve(scope: AIScope, signal: AbortSignal) {
     signal.throwIfAborted();
     const context = current(scope);
-    const response = await context.workspace.scope
+    const response = await context.server.scope
       .get(FetchService)
       .fetch('/api/copilot/plugins/capabilities', { signal, timeout: 5000 });
     const text = await response.text();
@@ -64,19 +74,56 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
       throw new AIError('unavailable');
     }
     const routes = await context.request.getPluginRoutes(signal);
-    if (!routes?.choices.some(choice => choice.available)) {
-      throw new AIError('unavailable');
-    }
-    const preferred = context.workspace.scope
+    const preferred = context.server.scope
       .get(AIModelService)
       .getModel(scope.workspaceId, promptName);
-    const routeTargetId = routes.choices.some(
+    const routeTargetId = routes?.choices.some(
       choice => choice.id === preferred && choice.available
     )
       ? preferred
       : undefined;
+    if ('routeCheck' in capabilities && capabilities.routeCheck === 1) {
+      const byokLeaseId = await createWorkspaceByokLocalLease(
+        context.request.client,
+        scope.workspaceId,
+        signal
+      );
+      const parameters = new URLSearchParams({
+        workspaceId: scope.workspaceId,
+      });
+      if (byokLeaseId) parameters.set('byokLeaseId', byokLeaseId);
+      if (routeTargetId) parameters.set('routeTargetId', routeTargetId);
+      const availability = await context.server.scope
+        .get(FetchService)
+        .fetch(`/api/copilot/plugins/availability?${parameters}`, {
+          signal,
+          timeout: 5000,
+        });
+      if (!availability.ok) {
+        throw Object.assign(new Error('Plugin route is unavailable'), {
+          status: availability.status,
+        });
+      }
+      const body = await availability.text();
+      if (body.length > 1024) throw new AIError('unavailable');
+      const result: unknown = JSON.parse(body);
+      if (
+        !result ||
+        typeof result !== 'object' ||
+        !('available' in result) ||
+        result.available !== true
+      ) {
+        throw new AIError('unavailable');
+      }
+    } else if (!routes?.choices.some(choice => choice.available)) {
+      throw new AIError('unavailable');
+    }
     signal.throwIfAborted();
-    if (current(scope).request !== context.request) {
+    const refreshed = current(scope);
+    if (
+      refreshed.request !== context.request ||
+      refreshed.server !== context.server
+    ) {
       throw new AIError('stale_context');
     }
     return { ...context, routeTargetId };
@@ -106,7 +153,11 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
       const combined = AbortSignal.any([signal, controller.signal]);
       const check = () => {
         try {
-          if (current(scope).request !== context.request) {
+          const refreshed = current(scope);
+          if (
+            refreshed.request !== context.request ||
+            refreshed.server !== context.server
+          ) {
             throw new AIError('stale_context');
           }
         } catch (error) {
@@ -119,6 +170,7 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
       const feature =
         context.workspace.featureFlagService.flags.enable_ai.$.subscribe(check);
       const provider = watchAIRequestService(check);
+      const binding = context.binding.server$.subscribe(check);
       globalThis.addEventListener('offline', check);
       try {
         check();
@@ -149,6 +201,7 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
         account.unsubscribe();
         feature.unsubscribe();
         provider();
+        binding.unsubscribe();
         globalThis.removeEventListener('offline', check);
       }
     },

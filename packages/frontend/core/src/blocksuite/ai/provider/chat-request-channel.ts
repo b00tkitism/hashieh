@@ -99,7 +99,15 @@ export class AIChatRequestChannel<
     const accountId = this.account.value?.id ?? null;
     const provider = hasAIRequestService() ? getAIRequestService() : null;
     const workspaceId = getAIRequestWorkspaceId();
-    const request = value ? copyRequest(value) : null;
+    const request = value
+      ? copyRequest({
+          ...value,
+          pendingRequest: Object.freeze({
+            id: crypto.randomUUID(),
+            createdAt: Date.now(),
+          }),
+        })
+      : null;
     const host = request ? captureHost(request.host) : undefined;
     if (
       host &&

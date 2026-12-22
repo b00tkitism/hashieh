@@ -1,6 +1,265 @@
 # BetterAFFiNE handoff — 22 December 2026
 
-## Start here: requested push checkpoint
+## Start here: pending-review UI checkpoint, not release acceptance
+
+This section supersedes all historical status, blocker, process and commit-count
+statements below. The full requested goal remains active: finish this handoff,
+repeat review/fix/hardening, and qualify the complete plugin platform, AI,
+upgrades and release operations. No claim of complete release acceptance is made.
+
+### Publication and working copies
+
+- The user requests all current work pushed and the newest handoff. They explicitly
+  no longer require a particular commit count. Append normal commits to existing
+  `ext-sdk-ai-candidate` and `sdk-ai-candidate`; never force-push or rewrite history.
+- Fork: `/dev/shm/ba-ai/affine`, personal remote `hashieh`, repository
+  `b00tkitism/hashieh`. Never push to upstream `origin`.
+- SDK/plugins/evidence: `/dev/shm/ba-ai/extensions`, remote `origin`, repository
+  `b00tkitism/hashieh-extensions`. Publish the SDK first and pin that exact revision
+  in the fork's `.github/workflows/extensions.yml`.
+- Durable workspace: `/home/null/projects/betteraffine`; its root is not a Git
+  repository. The original `affine`, `extensions` and `affine-pr` checkouts remain
+  baseline worktrees, not the current development copies.
+- Upgrade comparison: `/dev/shm/ba-ai-upgrade.VGeBCx70/latest-source`, upstream
+  `75496a57da74114dd7f56b5d783bfd2df2f10b8c`. Its staged overlay is intentional;
+  do not reset it. All 40 product files in the latest source snapshot match the
+  original-base candidate byte for byte.
+- The pre-publication source snapshot is
+  `verification/ai/source-20261222T173535Z.tar.gz`, over fork
+  `3dd98c05dc1f04969d5330abf16ddc108459f173`, with SHA-256
+  `ecad24d4375d15b975eaeb05dbd9e54c5026dfbde247e7e0e820ca6868705a62`.
+  It contains 40 product files, not documentation or the later SDK pin update.
+  The archive stays local; its JSON and per-file manifest accompany the SDK evidence.
+
+### Implemented and verified
+
+- The supplied community verification input fixes the missing native build input.
+  Normal verification validates the unchanged signed community baseline and enables
+  BYOK. No entitlement bypass, forged grant or purchase is required by the evidence.
+- `candidate-ai-roundtrip-02.log` passes a real browser prompt, live DeepSeek
+  streaming, approved Blockindex tool discovery/invocation and the rendered result.
+  This is actual model-to-plugin execution, not just a connection probe.
+- Plugin availability fixes resolve server services from the correct scope and
+  check the authorized native plugin route without requiring cloud model choices.
+  The live Flashcards denial/no-mutation path passes; successful Flashcards
+  generation/review/save is still unqualified.
+- The pending-request store, immutable owner binding, workspace-wide capture,
+  stable request identity, explicit review/send/discard/export UI and isolated
+  runtime send are implemented on both source bases. The composer no longer
+  automatically adopts or sends external requests. Saved requests survive reload
+  without overwriting unrelated typed drafts or selected sources.
+- Review/send claims the exact stored revision. Never-accepted attempts are
+  released; persisted messages acknowledge their own original inbox; uncertain
+  accepted attempts remain retained/exportable and never auto-replay.
+- Review found and fixed provider-handoff loss, cross-binding preparation limits
+  and narrow-screen action-row overlap. Earlier notification/teardown fixes remain.
+- Final `pending-ui-full-01.log` and `upgraded-pending-ui-full-01.log` each pass
+  **938 tests / 45 files**. These are AI/mobile/native-file suites, not every test
+  in the monorepo. Core source typechecks pass on both bases; changed-file lint
+  passes. `pending-ui-host-tests-01.log` passes **267 host tests** and
+  `pending-ui-harness-tests-02.log` passes **42 harness tests**. Prior SDK checks
+  pass **162 tests** and SDK typechecks; distinguish their revision from new runs.
+- `pending-review-browser-03.log` passes Chromium 145.0.7632.6 and WebKit 26.0:
+  actual IndexedDB, cross-tab ownership/claims, exact retained sources, real review
+  controls, explicit send, persisted removal, uncertainty retention and zero page
+  errors. These newest UI runs use **synthetic chat transport**, not a live server
+  or another paid DeepSeek request. The compiled fixture SHA-256 is
+  `050c38c21b9272f906582a8b6cb90daa11cbf5340bc60c01a548b299bfeb65b5`.
+- Failed browser runs remain evidence: run 01 exposed a harness field mismatch
+  and product layout overlap; run 02 passed Chromium but blocked WebKit's local
+  blob-image requests. The final harness permits only same-origin blob images;
+  unrelated network requests remain blocked. No TLS or authorization check was
+  disabled to make the test pass.
+
+### Immediate unfinished work
+
+1. **Failed admission recovery:** if persistence fails, the original request still
+   depends on a 30-second volatile channel. UI Retry currently refreshes stored
+   records; it does not retry saving the failed original payload. Add explicit
+   retry/export, owner-scoped detached payload retention and clear memory-only
+   versus durable status. Bound resources and provide producer backpressure at
+   capacity; merely removing expiry or keeping EditorHost objects is not a fix.
+2. **Uncertain delivery:** add explicit reconciliation and server-side request
+   idempotency before offering safe retry of an unknown server outcome.
+3. **Complete recovery:** finish source permission/availability checks, scope,
+   focus, tags, collections, arbitrary attachment bytes, owner transfer and
+   eviction handling. Attachment references alone are not file backups.
+4. **Append-only upgrade tooling:** `plugin-host/upgrade.py` and the extension
+   workflow still assume exactly three commits and use `HEAD~3`. The user has
+   waived commit count; the helper must discover/pin the real upstream base and
+   replay the complete series without weakening conflict checks. This checkpoint
+   is not upgrade-CI acceptance. Do not run `assemble-checkpoint.py` to rewrite
+   the published candidate. Preserve architectural host/core/SDK boundaries.
+5. Continue every AI, SDK, client, collaboration, accessibility, performance,
+   backup, rollback and release gate in sections 4–7 below. Rebuild all final
+   clients and backend together; no frontend may depend on an unshipped backend.
+
+No renderer was rebuilt for the new pending-review UI: web remains aiwork046,
+mobile aiwork044, Android/Electron aiwork029. Upgraded-source unit/type checks
+are not upgraded-browser or native-app qualification. Rust regression source
+exists but the Rust unit regression has not been run. Physical Android and native
+Windows/macOS coverage remain unavailable/unqualified.
+
+### Safe resumption
+
+- Read `verification/ai/PENDING-INBOX.md`, `BROWSER-ROUNDTRIP.md`,
+  `PLUGIN-AVAILABILITY.md` and `GENERATION-LIMITS.md` in the external SDK checkout.
+  Local `verification/ai/PLAN.md` retains the longer historical investigation.
+- Use Node 22.24.0: `export PATH=/tmp/opencode/ba-ai-runtime-v1:$PATH`.
+  Recheck process handles before reusing or restarting any test. All recorded
+  pending-UI, core, host and browser qualification runners are terminal.
+- The previous DeepSeek ledger records 500 reserved cents / 45 request slots,
+  not a confirmed $5 invoice. The user now permits more DeepSeek use if needed,
+  but has not specified a new total ceiling. Reconcile reservations and establish
+  the spending limit before additional paid runs; do not reset the ledger.
+  No paid request is needed to continue the remaining local implementation.
+- Do not touch Cortex, production, DNS, SSL, Nginx Proxy Manager, global trust,
+  signing credentials, historical downloads or unrelated resources. No deployment
+  is authorized by the push request. Production remains the previous V11 release;
+  it was not requalified or changed during this publication task.
+- Keep keys, cookies, database dumps, private state and compiled artifacts out of
+  Git. Selected synthetic test evidence and reproduction code belong in the SDK
+  repository. This handoff is a development checkpoint, not an accepted release.
+
+## Historical continuation: pending-request foundation before UI integration
+
+The separate durable request store, immutable owner-bound `AIDraft.pending`
+facade and isolated runtime send mode are implemented on both original and
+upgraded sources. Storage retains exact text, context and image bytes; claims
+are atomic across tabs; uncertain attempts survive reload; acknowledged payloads
+become bounded receipts with a durable replay floor. It does not replace or
+migrate the existing draft database. Full details and remaining integration are
+in `verification/ai/PENDING-INBOX.md`.
+
+The first review passes 277 targeted tests. A further review reproduces three
+reentrant notification/teardown defects, fixes them, and passes all 95 storage/
+draft tests. Strict changed-file lint and formatting pass. The original-base
+browser fixture passes actual Chromium/WebKit IndexedDB reopen, exact images,
+cross-tab notification/claim races, account isolation and receipt replay checks,
+with unchanged typed drafts and zero page errors. This is not a pending-message
+UI or live-provider acceptance test. Final original and upgraded AI/mobile/native-
+file regression suites each pass **923 tests / 44 files**, with core source
+typechecks passing on both. All 267 host tests, 162 SDK tests, SDK typechecks and
+39 harness tests also pass. All runners are terminal; browser fixtures are closed.
+
+**Still next:** wire stable request IDs/timestamps through creation and transfer,
+persist before consuming external send events, remove the external-send path's
+mutation of unrelated composer context, provide explicit accessible review, then
+claim/send/acknowledge through the isolated runtime path. Preserve uncertain
+outcomes rather than silently retrying. Until that is integrated and exercised
+through the actual chat UI, the pending-send data-loss issue remains open.
+
+Current durable source is `verification/ai/source-20261222T171749Z.tar.gz`,
+24 unpublished product files over `3dd98c05dc1f04969d5330abf16ddc108459f173`,
+SHA-256 `837a271edc71bd6e48ea5e9a841342cdf5d7449e1ca4026ad047da1062846510`.
+The per-file manifest matches both source trees. No client renderer was rebuilt:
+web remains aiwork046, mobile aiwork044, Android/Electron aiwork029. No additional
+provider calls, commit, push, deployment, DNS/SSL change or Cortex operation.
+The full goal and all release gates below remain active; the $5 ledger remains
+fully reserved, not an assertion that $5 was invoiced.
+
+## Latest continuation: real browser AI/plugin round trip passes
+
+The supplied community verification input successfully repairs the native build.
+The ordinary resolver validates the unchanged signed community baseline, grants
+BYOK and restores the declared quotas. The actual candidate HTTP server and
+browser now expose unlocked BYOK settings without grants or verification changes.
+No purchase is established as necessary. Production, DNS/SSL and Cortex remain
+untouched. The real browser now completes DeepSeek streaming, approved Block index
+tool discovery/invocation and the rendered final answer. This update supersedes
+the older missing-input blocker below; it does not certify the full release.
+
+- Active native addon: `/tmp/opencode/ba-ai-runtime-v1/server-native-ai-limits-20261222.node`,
+  SHA-256 `a343ec46d7d014af280decf4cdb8c0c5393bcbdb2f173a14df1ea31ffa1e851c`.
+  Normal baseline validation and all 64 prompt-export checks pass. The original
+  candidate binding and harness pin now select this addon; older addons remain.
+- Evidence: `community-native-build-complete-01.log`,
+  `community-native-baseline-01.log`, `community-native-prompts-01.log` and
+  `candidate-byok-live-01.log` under `verification/ai/`. The browser settings
+  screenshot was visually inspected: Add key is available, no locked panel.
+- The isolated frontend/catalog now uses localhost HTTPS with certificate trust
+  limited to a disposable Chromium process. Two harness tests pass. No production
+  certificate, DNS entry or system trust store was changed.
+- Browser runs 01–03 fail on UI locator details before any provider call, not on
+  entitlement. **Run 04 passes** real UI key entry, DeepSeek chat/tool-calling
+  probes, encrypted profile save and consented Block index plugin installation
+  from the actual HTTPS catalog. Quotas are ten members/100 GiB, with zero page
+  errors and no entitlement grants. All owned browser/server/database fixtures
+  are stopped and cleaned up. Streaming and model/plugin invocation remain open;
+  a successful connection test or plugin installation is not that round trip.
+  **Later run `candidate-ai-roundtrip-02.log` passes the complete chat round trip**:
+  actual UI prompt, real DeepSeek stream, both delegated plugin tools, a matching
+  read-only backlink result and the visible final answer. The screenshot was
+  inspected. See `verification/ai/BROWSER-ROUNDTRIP.md` for identities and limits.
+- Six product files have new generation-limit changes beyond the published
+  checkpoint: native config projection/test, Node config type, Copilot descriptor,
+  capability runtime and its tests. The default remains null token cap/20 steps;
+  configured caps cover chat/text/structured generation. All 14 capability tests,
+  full server source typechecking and repository formatting pass. See
+  `verification/ai/GENERATION-LIMITS.md`; actual native projection and live request
+  limits now pass. These changes are not pushed.
+- Generation-limit rebuild `w6yIK4xF` on builder149 completed with exit 0 in
+  12m24s. The copied addon passes normal entitlement, all 64 prompt exports and
+  actual `nodeOwnedJson()` generation-limit projection checks. Evidence:
+  `generation-limits-{native-complete,baseline,prompts,native-projection}-01.log`.
+  Both native builds are terminal; neither should be restarted.
+- Browser round-trip run 01 is terminal exit 1 during server startup; no provider
+  request was reserved. The new startup observer records safe phases and explicit
+  timeout/exit codes, uses a five-minute absolute ceiling and preserves diagnostics
+  only in the private fixture. All ten startup/guard/parser tests pass. A no-spend
+  normal-server smoke test passes, and run 02 is terminal exit 0. Both owned test
+  containers and all browser/server processes are stopped. The guard allowed two
+  real native entries with 2048 output tokens/four steps each; no authentication,
+  entitlements, tool results or provider responses were replaced.
+- The six generation-limit source changes are ported to the upgraded base.
+  Its 14 capability tests, 38 combined capability/boundary tests and full server
+  source typecheck pass. The initial one-minute AVA run timed out during imports;
+  the preserved failure is not counted as a pass. The five-minute run passes.
+  Upgraded native build `/dev/shm/ba-ai-native.Cjoxejst` on builder149 completed
+  with exit 0 in 14m49s. Its selected addon is
+  `/tmp/opencode/ba-ai-runtime-v1/server-native-ai-upstream-limits-20261222.node`,
+  SHA-256 `d1ef448c83910ae3598b1486eb59116aa1e0c88596b6b32501a66f13c985a4f1`.
+  Baseline, 64 prompt exports and actual generation-limit projection pass.
+  The first local inspection used an unsupported temporary filename extension;
+  that failure is preserved and the corrected `.node` inspection passes.
+- Flashcards' no-provider browser preflight passes real installation, slash-menu
+  activation, source preview and discard without card/schedule changes. The live
+  generation attempt then exposes two separate implementation bugs: the adapter
+  looks up server-scoped services from a workspace scope, and plugin
+  availability requires an available cloud model choice, but the normal native
+  self-hosted route-options API deliberately returns no cloud choices. The UI
+  reports unavailable before any generation dispatch. The failure is preserved;
+  do not call plugin-initiated generation successful.
+- A workspace-authorized native route-check endpoint and matching adapter fixes
+  are implemented on both original and upgraded sources. Eight adapter tests and
+  267 full host tests pass on each base; 27 backend tests and source typechecks also
+  pass. Server-scoped services now resolve through the workspace's bound server,
+  with a default-server fallback only for local workspaces and rebinding cancellation.
+  Real HTTP checks pass anonymous rejection, invalid input, no-provider rejection,
+  and BYOK availability with zero cloud choices and zero usage rows. See
+  `verification/ai/PLUGIN-AVAILABILITY.md`. The web renderer is now `aiwork046`;
+  mobile remains `aiwork044`, Android/Electron `aiwork029`. Browser budget-denial
+  run 06 passes actual plugin availability, real plugin-stream submission and
+  fail-closed rejection: no provider entry, usage, card, schedule or source mutation.
+  Its screenshot is inspected. Positive Flashcards generation remains unqualified.
+- Current unpublished product changes are durably archived in
+  `verification/ai/source-20261222T170035Z.tar.gz` (13 files over the published
+  checkpoint), SHA-256 `cc80b81099e6a2bfc418380ad469a8599ecc55a622f055213515dff3c28ccc4e`.
+  All native builds, browser/server fixtures and local source checks are terminal.
+  No new commit, push or deployment has occurred in this continuation.
+
+The full release scope below remains open, including the durable pending-send
+inbox, upgraded-base propagation, all client/SDK/CI/accessibility/performance and
+backup/rollback gates. One passing chat/tool round trip is not the full AI failure
+matrix or plugin-initiated generation acceptance. The private $5 ledger is now
+500 reserved cents / 45 request slots;
+this is a conservative reservation, not the actual invoice. Do not reset it.
+The last 65-cent generation reservation was made before the Flashcards availability
+failure; no generation dispatch was observed. It remains reserved. No further paid
+provider request is authorized by the current ledger without audited reconciliation
+or a new user budget. Continue no-provider testing and the remaining product work.
+
+## Published checkpoint reference
 
 This is a **development handoff, not release acceptance**. The user requested
 publication of the current work and a handoff. Preserve the full requirements in

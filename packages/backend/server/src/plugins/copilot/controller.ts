@@ -135,7 +135,7 @@ export class CopilotController implements BeforeApplicationShutdown {
 
   @Get('/plugins/capabilities')
   pluginCapabilities(@CurrentUser() _user: CurrentUser) {
-    return { generation: 1 };
+    return { generation: 1, routeCheck: 1 };
   }
 
   @Sse('/chat/:sessionId/plugin-stream')

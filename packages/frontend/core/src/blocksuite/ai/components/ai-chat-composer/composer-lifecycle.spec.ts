@@ -594,12 +594,12 @@ test('chip render keys distinguish kinds, attachments and same-named File object
 });
 
 test.each(['documents', 'clear'] as const)(
-  'an explicit %s event cannot reuse the previous selected payload',
+  'an explicit open %s event cannot reuse the previous selected payload',
   async kind => {
     const { element } = await setup();
     element.chips = [selection];
     element.chatContextValue = { ...element.chatContextValue, ...selection };
-    AIAppEvents.requestSendWithChat.next({
+    AIAppEvents.requestOpenWithChat.next({
       host: element.host!,
       input: 'prompt',
       context:
@@ -610,6 +610,21 @@ test.each(['documents', 'clear'] as const)(
     expect(element.chips).toHaveLength(kind === 'documents' ? 1 : 0);
   }
 );
+
+test('external send requests do not replace the current selected payload', async () => {
+  const { element } = await setup();
+  element.chips = [selection];
+  element.chatContextValue = { ...element.chatContextValue, ...selection };
+  const before = element.chatContextValue;
+  AIAppEvents.requestSendWithChat.next({
+    host: element.host!,
+    input: 'pending prompt',
+    context: { docs: ['new-doc'], snapshot: null },
+  });
+  await element.updateComplete;
+  expect(element.chatContextValue).toEqual(before);
+  expect(element.chips.some(chip => 'snapshot' in chip)).toBe(true);
+});
 
 test('a late successful add cannot overwrite a failure in a replacement scope', async () => {
   const { element } = await setup();

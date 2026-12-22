@@ -1,6 +1,9 @@
+import { toast } from '@affine/component';
 import { toggleGeneralAIOnboarding } from '@affine/core/components/affine/ai-onboarding/apis';
+import type { AIDraftService } from '@affine/core/modules/ai-button';
 import type { AuthAccountInfo, AuthService } from '@affine/core/modules/cloud';
 import type { GlobalDialogService } from '@affine/core/modules/dialogs';
+import { I18n } from '@affine/i18n';
 
 import type { AIRequestService } from '../runtime/request';
 import {
@@ -10,6 +13,7 @@ import {
 } from '../runtime/request';
 import { AIAppEvents } from './ai-app-events';
 import { AIProvider } from './ai-provider';
+import { bindPendingChatRequests } from './pending-chat-requests';
 import { setupTracker } from './tracker';
 
 function toAIUserInfo(account: AuthAccountInfo | null) {
@@ -26,7 +30,8 @@ export function setupAIProvider(
   requestService: AIRequestService,
   globalDialogService: GlobalDialogService,
   authService: AuthService,
-  workspaceId: string
+  workspaceId: string,
+  drafts: AIDraftService
 ) {
   setAIRequestService(requestService, workspaceId);
 
@@ -73,8 +78,17 @@ export function setupAIProvider(
   });
 
   const trackerDisposer = setupTracker(requestService);
+  const disposePendingRequests = bindPendingChatRequests(
+    drafts,
+    workspaceId,
+    requestService,
+    () => {
+      toast(I18n['com.affine.ai.chat-panel.pending-save-failed']());
+    }
+  );
 
   return () => {
+    disposePendingRequests();
     if (hasAIRequestService() && getAIRequestService() === requestService) {
       setAIRequestService(null);
     }

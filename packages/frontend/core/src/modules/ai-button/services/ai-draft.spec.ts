@@ -12,8 +12,9 @@ import type { CacheStorage } from '../../storage';
 import { type AIDraft, AIDraftService } from './ai-draft';
 import { exportDraftRecovery, parseDraftRecovery } from './ai-draft-recovery';
 import { AIDraftConflictError, AIDraftStorage } from './ai-draft-storage';
+import { AIPendingStorage } from './ai-pending-storage';
 
-const services = new Set<AIDraftService | AIDraftStorage>();
+const services = new Set<AIDraftService | AIDraftStorage | AIPendingStorage>();
 const databases = new Set<string>();
 const image = (text: string) =>
   new File([text], 'same-name.png', { type: 'image/png' });
@@ -39,10 +40,18 @@ function setup() {
   };
   const databaseName = `ai-draft-test-${crypto.randomUUID()}`;
   databases.add(databaseName);
+  const pendingDatabaseName = `${databaseName}-pending`;
+  databases.add(pendingDatabaseName);
   const framework = new Framework();
   framework.service(AIDraftStorage, () => new AIDraftStorage(databaseName));
+  framework.service(
+    AIPendingStorage,
+    () => new AIPendingStorage(pendingDatabaseName)
+  );
   const storage = framework.provider().get(AIDraftStorage);
+  const pendingStorage = framework.provider().get(AIPendingStorage);
   services.add(storage);
+  services.add(pendingStorage);
   const createManager = (
     serverId = 'server-a',
     baseUrl = 'https://a.example.invalid',
@@ -64,7 +73,8 @@ function setup() {
           connection,
           { server: { id: serverId, baseUrl, account$: account } } as never,
           { globalState } as never,
-          cache
+          cache,
+          pendingStorage
         )
     );
     const manager = framework.provider().get(AIDraftService);
@@ -80,6 +90,7 @@ function setup() {
     manager,
     account,
     storage,
+    pendingStorage,
     createManager,
     databaseName,
     globalState,
@@ -104,6 +115,141 @@ test('equal image names and sizes retain independent bytes after reopening', asy
   expect(await contents(create())).toEqual(['first', 'other']);
   await service.setDraft({ images: [image('third')] });
   expect(await contents(create())).toEqual(['third']);
+});
+
+test('pending requests remain separate from the current typed and selected draft', async () => {
+  const { service, create } = setup();
+  await service.setDraft({
+    input: 'unrelated draft',
+    docs: ['typed-document'],
+    images: [image('draft')],
+  });
+  const request = { id: 'external-request', createdAt: Date.now() };
+  await service.pending.enqueue(request, {
+    input: 'external question',
+    quote: 'selected quote',
+    markdown: '',
+    docs: ['selected-document'],
+    images: [image('request')],
+  });
+  const reopened = create();
+  expect(await reopened.getDraft()).toMatchObject({
+    input: 'unrelated draft',
+    docs: ['typed-document'],
+  });
+  expect(await contents(reopened)).toEqual(['draft']);
+  const retained = await reopened.pending.read(request.id);
+  expect(retained?.payload).toMatchObject({
+    input: 'external question',
+    docs: ['selected-document'],
+  });
+  expect(await retained?.payload.images[0].text()).toBe('request');
+});
+
+test('pending handles are immutable and account transitions never retarget old requests', async () => {
+  const { service, create, account } = setup();
+  const request = { id: 'owned-request', createdAt: Date.now() };
+  await service.pending.enqueue(request, {
+    input: 'account-a only',
+    quote: '',
+    markdown: '',
+    images: [],
+  });
+  expect(Object.isFrozen(service.pending.owner)).toBe(true);
+  account.next({ id: 'account-b' });
+  await expect(service.pending.list()).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(await create().pending.list()).toEqual([]);
+  account.next({ id: 'account-a' });
+  await expect(service.pending.read(request.id)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(await create().pending.list()).toMatchObject([
+    { id: request.id, input: 'account-a only' },
+  ]);
+});
+
+test('pending inbox ownership includes server, endpoint, workspace, document and signed-out state', async () => {
+  const { service, create, createManager, account } = setup();
+  const request = { id: 'isolated-request', createdAt: Date.now() };
+  await service.pending.enqueue(request, {
+    input: 'private',
+    quote: '',
+    markdown: '',
+    images: [],
+  });
+  const otherServer = createManager('server-b').manager.createDraft(
+    'workspace-a',
+    'doc-a'
+  );
+  const otherEndpoint = createManager(
+    'server-a',
+    'https://other.example.invalid'
+  ).manager.createDraft('workspace-a', 'doc-a');
+  for (const other of [
+    create('workspace-b'),
+    create('workspace-a', 'doc-b'),
+    otherServer,
+    otherEndpoint,
+  ]) {
+    expect(await other.pending.list()).toEqual([]);
+  }
+  account.next(null);
+  expect(await create().pending.list()).toEqual([]);
+});
+
+test('pending watchers detach on account change and never add account subscriptions per handle', async () => {
+  const { service, create, account, pendingStorage } = setup();
+  const unwatch = vi.fn();
+  vi.spyOn(pendingStorage, 'watch').mockReturnValue(unwatch);
+  const callback = vi.fn();
+  const stop = service.pending.watch(callback);
+  const handles = Array.from({ length: 100 }, () => create().pending);
+  expect(handles.every(handle => handle.isCurrent())).toBe(true);
+  expect(account.observers).toHaveLength(1);
+  account.next({ id: 'account-b' });
+  stop();
+  expect(unwatch).toHaveBeenCalledOnce();
+  expect(callback).not.toHaveBeenCalled();
+  service.pending.watch(callback);
+  expect(pendingStorage.watch).toHaveBeenCalledOnce();
+});
+
+test('owner changes abort a pending attachment read before it can persist', async () => {
+  const { service, create, account } = setup();
+  const attachment = image('private');
+  vi.spyOn(attachment, 'arrayBuffer').mockReturnValue(new Promise(() => {}));
+  const writing = service.pending.enqueue(
+    { id: 'interrupted-request', createdAt: Date.now() },
+    { input: 'private', quote: '', markdown: '', images: [attachment] }
+  );
+  account.next({ id: 'account-b' });
+  await expect(writing).rejects.toMatchObject({ name: 'AbortError' });
+  expect(await create().pending.list()).toEqual([]);
+  account.next({ id: 'account-a' });
+  expect(await create().pending.list()).toEqual([]);
+});
+
+test('bound inbox dispatch operations preserve revision and cancellation checks', async () => {
+  const { service } = setup();
+  const request = { id: 'send-request', createdAt: Date.now() };
+  await service.pending.enqueue(request, {
+    input: 'question',
+    quote: '',
+    markdown: '',
+    images: [],
+  });
+  const claim = await service.pending.claim(request.id, 1);
+  await service.pending.releaseUnsent(claim);
+  const controller = new AbortController();
+  controller.abort();
+  await expect(
+    service.pending.discard(request.id, 3, controller.signal)
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  const next = await service.pending.claim(request.id, 3);
+  await service.pending.acknowledge(next);
+  expect(await service.pending.list()).toEqual([]);
 });
 
 const completeContext = () => ({

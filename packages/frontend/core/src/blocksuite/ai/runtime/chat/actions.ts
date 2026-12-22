@@ -4,6 +4,7 @@ import type { AIChatScope, AIChatScopeSelector } from './state';
 
 export type AIChatSendOptions = {
   input?: string;
+  contextMode?: 'composer' | 'isolated';
   onPersisted?: () => void | Promise<void>;
   contexts?: Partial<NonNullable<BlockSuitePresets.ChatOptions['contexts']>>;
   attachments?: (string | Blob | File)[];

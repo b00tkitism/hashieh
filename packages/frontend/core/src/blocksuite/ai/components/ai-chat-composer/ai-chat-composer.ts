@@ -270,9 +270,6 @@ export class AIChatComposer extends SignalWatcher(
     this._disposables.add(
       AIAppEvents.requestOpenWithChat.subscribe(this.beforeChatSourceSend)
     );
-    this._disposables.add(
-      AIAppEvents.requestSendWithChat.subscribe(this.beforeChatSourceSend)
-    );
   }
 
   override disconnectedCallback() {

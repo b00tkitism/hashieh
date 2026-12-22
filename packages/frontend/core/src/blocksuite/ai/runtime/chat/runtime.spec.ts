@@ -87,6 +87,164 @@ function createRuntime(request = createRequest()) {
 }
 
 describe('AIChatRuntime', () => {
+  test('isolated requests send only their reviewed sources and leave the current composer unchanged', async () => {
+    const request = createRequest({
+      activateEditor: vi.fn(),
+      executeAction: vi.fn(async (_action, options) => {
+        options.onMessageCreated?.('saved');
+        return stream(['answer']);
+      }),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    await runtime.dispatch({
+      type: 'setComposerText',
+      text: 'unrelated typed draft',
+    });
+    await runtime.dispatch({
+      type: 'addAttachment',
+      attachment: 'unrelated-file',
+    });
+    await runtime.dispatch({
+      type: 'addScopeSelector',
+      item: { kind: 'doc', docId: 'unrelated-document' },
+    });
+    await runtime.dispatch({
+      type: 'addFocusSelector',
+      item: { kind: 'tag', tagId: 'unrelated-tag', docIds: ['tag-document'] },
+    });
+    const before = runtime.getSnapshot().composer;
+    const persisted = vi.fn();
+    const accepted = vi.fn();
+    await runtime.dispatch({
+      type: 'send',
+      contextMode: 'isolated',
+      input: 'reviewed pending request',
+      contexts: { selectedMarkdown: 'reviewed selection' },
+      attachments: ['reviewed-image'],
+      selectedSources: {
+        docIds: ['reviewed-document'],
+        blobIds: ['reviewed-file'],
+      },
+      onAccepted: accepted,
+      onPersisted: persisted,
+    });
+    expect(request.executeAction).toHaveBeenCalledWith(
+      'chat',
+      expect.objectContaining({
+        input: 'reviewed pending request',
+        contexts: { selectedMarkdown: 'reviewed selection' },
+        attachments: ['reviewed-image', 'reviewed-file'],
+        scopeSelectors: [{ kind: 'document', id: 'reviewed-document' }],
+        focusSelectors: [],
+        liveEditorContext: undefined,
+      })
+    );
+    expect(request.waitForSelectedSources).toHaveBeenCalledWith(
+      ['reviewed-document'],
+      expect.any(AbortSignal)
+    );
+    expect(request.activateEditor).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().composer).toEqual(before);
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(persisted).toHaveBeenCalledOnce();
+    runtime.dispose();
+  });
+
+  test('an isolated request never falls back to unrelated typed content', async () => {
+    const request = createRequest();
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    await runtime.dispatch({ type: 'setComposerText', text: 'must not send' });
+    const accepted = vi.fn();
+    await runtime.dispatch({
+      type: 'send',
+      contextMode: 'isolated',
+      onAccepted: accepted,
+    });
+    expect(request.executeAction).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().composer.text).toBe('must not send');
+    runtime.dispose();
+  });
+
+  test('isolated source failure and retry preserve unrelated selection state', async () => {
+    const request = createRequest({
+      waitForSelectedSources: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('source unavailable'))
+        .mockResolvedValue(undefined),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    await runtime.dispatch({ type: 'setComposerText', text: 'other draft' });
+    await runtime.dispatch({
+      type: 'addScopeSelector',
+      item: { kind: 'doc', docId: 'other-document' },
+    });
+    const before = runtime.getSnapshot().composer;
+    await runtime.dispatch({
+      type: 'send',
+      contextMode: 'isolated',
+      input: 'pending',
+      selectedSources: { docIds: ['pending-document'], blobIds: [] },
+    });
+    expect(request.executeAction).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().status).toBe('error');
+    expect(runtime.getSnapshot().composer).toEqual(before);
+    await runtime.dispatch({ type: 'retry', messageId: '' });
+    expect(request.executeAction).toHaveBeenCalledWith(
+      'chat',
+      expect.objectContaining({
+        input: 'pending',
+        scopeSelectors: [{ kind: 'document', id: 'pending-document' }],
+        focusSelectors: [],
+        attachments: [],
+      })
+    );
+    expect(runtime.getSnapshot().composer).toEqual(before);
+    runtime.dispose();
+  });
+
+  test('prepared isolated requests retain their explicit selection across later composer edits', async () => {
+    const request = createRequest();
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    const contexts = { selectedMarkdown: 'reviewed selection' };
+    const selectedSources = {
+      docIds: ['reviewed-document'],
+      blobIds: ['reviewed-file'],
+    };
+    const submit = runtime.prepareSend({
+      type: 'send',
+      contextMode: 'isolated',
+      input: 'pending',
+      contexts,
+      selectedSources,
+    });
+    contexts.selectedMarkdown = 'changed selection';
+    selectedSources.docIds[0] = 'changed-document';
+    await runtime.dispatch({ type: 'setComposerText', text: 'later draft' });
+    await runtime.dispatch({ type: 'addAttachment', attachment: 'later-file' });
+    await runtime.dispatch({
+      type: 'addFocusSelector',
+      item: { kind: 'doc', docId: 'later-focus' },
+    });
+    const before = runtime.getSnapshot().composer;
+    await submit();
+    expect(request.executeAction).toHaveBeenCalledWith(
+      'chat',
+      expect.objectContaining({
+        contexts: { selectedMarkdown: 'reviewed selection' },
+        scopeSelectors: [{ kind: 'document', id: 'reviewed-document' }],
+        focusSelectors: [],
+        attachments: ['reviewed-file'],
+      })
+    );
+    expect(runtime.getSnapshot().composer).toEqual(before);
+    runtime.dispose();
+  });
+
   test('prepared recovered sources join normal validation and retain their original identities', async () => {
     const request = createRequest();
     const runtime = createRuntime(request);

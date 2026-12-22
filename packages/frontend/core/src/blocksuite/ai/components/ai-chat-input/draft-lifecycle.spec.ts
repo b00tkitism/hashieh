@@ -11,6 +11,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 import type { AIDraftState } from '../../../../modules/ai-button/services/ai-draft';
 import { AIAppEvents } from '../../provider/ai-app-events';
+import { retainPendingChatRequest } from '../../provider/pending-chat-requests';
 import { requestSelectedChat } from '../../provider/selected-chat-request';
 import { AIChatRuntime, DocAIChatSessionStrategy } from '../../runtime/chat';
 import type { AIRequestService } from '../../runtime/request';
@@ -23,6 +24,11 @@ import {
 } from './draft-recovery-review';
 
 vi.mock('../../utils/extract', () => ({ extractSelectedContent: vi.fn() }));
+vi.mock('../../provider/pending-chat-requests', () => ({
+  retainPendingChatRequest: vi
+    .fn()
+    .mockResolvedValue({ id: 'retained', createdAt: 0 }),
+}));
 vi.mock('./draft-recovery-review', () => ({
   pickDraftRecovery: vi.fn(),
   reviewDraftRecovery: vi.fn(),
@@ -103,6 +109,10 @@ async function setup(
     hasLegacyDraft: () => false,
     getDraft: vi.fn(() => pending.promise),
     setDraft: vi.fn().mockResolvedValue(undefined),
+    pending: {
+      list: vi.fn().mockResolvedValue([]),
+      watch: vi.fn(() => () => {}),
+    },
   };
   element.aiDraftService = service as unknown as AIChatInput['aiDraftService'];
   element.serverService = {
@@ -140,6 +150,9 @@ afterEach(() => {
   vi.mocked(downloadBlob).mockReset();
   vi.mocked(pickDraftRecovery).mockReset();
   vi.mocked(reviewDraftRecovery).mockReset();
+  vi.mocked(retainPendingChatRequest)
+    .mockReset()
+    .mockResolvedValue({ id: 'retained', createdAt: 0 });
 });
 
 const selectedDraftContext = () => ({
@@ -246,8 +259,11 @@ test('an unrelated mounted input cannot consume a target send request', async ()
   });
   pending.resolve(saved);
   await vi.waitFor(() =>
-    expect((element as DraftInput).send).toHaveBeenCalledWith('target send')
+    expect(retainPendingChatRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ input: 'target send', host: element.host })
+    )
   );
+  expect((element as DraftInput).send).not.toHaveBeenCalled();
   expect(AIAppEvents.requestSendWithChat.value).toBeNull();
 });
 
@@ -267,7 +283,7 @@ test('provided open context does not require the from-answer flag', async () => 
   expect(extractSelectedContent).not.toHaveBeenCalled();
 });
 
-test('a newer open request cancels a send waiting for draft readiness', async () => {
+test('a newer open request does not automatically send a retained request', async () => {
   const { element, pending, service } = await setup('input');
   const input = element as DraftInput;
   const send = vi.spyOn(input, 'send').mockResolvedValue(undefined);
@@ -276,7 +292,7 @@ test('a newer open request cancels a send waiting for draft readiness', async ()
     host: input.host!,
     input: 'obsolete send',
   });
-  await vi.waitFor(() => expect(service.getDraft).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(retainPendingChatRequest).toHaveBeenCalled());
   AIAppEvents.requestOpenWithChat.next({
     host: input.host!,
     input: 'new prompt',
@@ -426,11 +442,15 @@ test('an unrelated chat destination cannot cancel selection preparation', async 
   extraction.resolve({ quote: 'original selection' });
   await requesting;
   await vi.waitFor(() =>
-    expect(send).toHaveBeenCalledExactlyOnceWith('correct destination')
+    expect(retainPendingChatRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: 'correct destination',
+        context: { quote: 'original selection' },
+      })
+    )
   );
-  expect(input.updateContext).toHaveBeenCalledWith({
-    quote: 'original selection',
-  });
+  expect(send).not.toHaveBeenCalled();
+  expect(input.updateContext).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(input['deferredChatRequests'].size).toBe(0));
 });
 
@@ -809,7 +829,7 @@ test.each(['account', 'disconnect', 'replace', 'document', 'runtime'] as const)(
   }
 );
 
-test('a rejected send event is consumed rather than replayed into a later owner', async () => {
+test('an invalid owner cannot consume an unpersisted send event or send it later', async () => {
   const { element, pending, service } = await setup('input');
   const input = element as DraftInput;
   pending.resolve(saved);
@@ -820,13 +840,13 @@ test('a rejected send event is consumed rather than replayed into a later owner'
     host: input.host!,
     input: 'rejected input',
   });
-  expect(AIAppEvents.requestSendWithChat.value).toBeNull();
+  expect(AIAppEvents.requestSendWithChat.value?.input).toBe('rejected input');
   service.isCurrent = () => true;
   await new Promise(resolve => setTimeout(resolve, 20));
   expect(send).not.toHaveBeenCalled();
 });
 
-test('a current deferred send waits for the owned draft instead of dropping the request during startup', async () => {
+test('external requests are retained independently of draft readiness without automatic sending', async () => {
   const { element, pending, service } = await setup('input');
   const input = element as DraftInput;
   service.ready.value = false;
@@ -840,8 +860,11 @@ test('a current deferred send waits for the owned draft instead of dropping the 
   service.ready.value = true;
   pending.resolve(saved);
   await vi.waitFor(() =>
-    expect(send).toHaveBeenCalledExactlyOnceWith('requested input')
+    expect(retainPendingChatRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ input: 'requested input' })
+    )
   );
+  expect(send).not.toHaveBeenCalled();
 });
 
 test.each(['cancel', 'account', 'disconnect', 'replace', 'accept'] as const)(

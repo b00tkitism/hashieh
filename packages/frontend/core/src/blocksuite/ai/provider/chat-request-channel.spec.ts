@@ -110,6 +110,19 @@ test('one target consumes replay without invalidating the in-flight delivery sco
   subscriber.unsubscribe();
 });
 
+test('request identity is immutable and survives transfer and adoption', () => {
+  const { channel, request, host, params } = setup();
+  const identity = request.pendingRequest;
+  expect(identity?.id).toBeTypeOf('string');
+  expect(Object.isFrozen(identity)).toBe(true);
+  expect(channel.transfer(request, {})).toBe(true);
+  expect(channel.value?.pendingRequest).toBe(identity);
+  expect(channel.adopt(channel.value!, { ...host } as never)).toBe(true);
+  expect(channel.value?.pendingRequest).toBe(identity);
+  channel.next(params);
+  expect(channel.value?.pendingRequest?.id).not.toBe(identity?.id);
+});
+
 test('preparation revokes the old request without exposing incomplete context', () => {
   const { channel, params, scope, account } = setup();
   const delivered: (AIChatParams | null)[] = [];

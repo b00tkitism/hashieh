@@ -22,6 +22,7 @@ import { AIButtonProvider } from './provider/ai-button';
 import { AIButtonService } from './services/ai-button';
 import { AIDraftService } from './services/ai-draft';
 import { AIDraftStorage } from './services/ai-draft-storage';
+import { AIPendingStorage } from './services/ai-pending-storage';
 import { AIModelService } from './services/models';
 import { AIPlaygroundService } from './services/playground';
 import { AIReasoningService } from './services/reasoning';
@@ -43,6 +44,7 @@ export function configureAIPlaygroundModule(framework: Framework) {
 
 export function configureAIDraftModule(framework: Framework) {
   framework.service(AIDraftStorage, () => new AIDraftStorage());
+  framework.service(AIPendingStorage, () => new AIPendingStorage());
   framework
     .scope(ServerScope)
     .service(AIDraftService, [
@@ -50,6 +52,7 @@ export function configureAIDraftModule(framework: Framework) {
       ServerService,
       GlobalStateService,
       CacheStorage,
+      AIPendingStorage,
     ]);
 }
 

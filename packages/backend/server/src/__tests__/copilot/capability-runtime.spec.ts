@@ -4,12 +4,16 @@ import ava from 'ava';
 import Sinon from 'sinon';
 import { z } from 'zod';
 
-import { CopilotQuotaExceeded } from '../../base';
+import { type Config, CopilotQuotaExceeded } from '../../base';
 import type { BackendRuntimeProvider } from '../../core/backend-runtime';
 import type { DocReader } from '../../core/doc';
 import { StorageRuntimeProvider } from '../../core/storage-runtime';
 import type { Models } from '../../models';
 import type { ByokEntitlementPolicy } from '../../plugins/copilot/byok';
+import {
+  type CopilotGenerationLimits,
+  CopilotGenerationLimitsSchema,
+} from '../../plugins/copilot/config';
 import type { ConversationPolicy } from '../../plugins/copilot/conversation/policy';
 import { CapabilityRuntime } from '../../plugins/copilot/runtime/capability-runtime';
 import { CopilotRuntimeEventConsumer } from '../../plugins/copilot/runtime/copilot-runtime-event-consumer';
@@ -27,12 +31,20 @@ async function collect<T>(source: AsyncIterable<T>) {
   return values;
 }
 
-function runtimeFixture(streamError?: string, enabled = true) {
+function runtimeFixture(
+  streamError?: string,
+  enabled = true,
+  limits: CopilotGenerationLimits = {
+    maxOutputTokens: null,
+    maxToolSteps: 20,
+  }
+) {
   const calls: Array<{
     slot: string;
     request?: unknown;
     targetOverride?: { profileId: string; modelId: string };
   }> = [];
+  const streamLimits: number[] = [];
   const backend = {
     copilotEnabled: () => enabled,
     executeCopilot: async (input: {
@@ -68,12 +80,17 @@ function runtimeFixture(streamError?: string, enabled = true) {
       }
       throw new Error(`unexpected slot ${input.slot}`);
     },
-    streamCopilot: (input: {
-      slot: string;
-      request: unknown;
-      targetOverride?: { profileId: string; modelId: string };
-    }) => {
+    streamCopilot: (
+      input: {
+        slot: string;
+        request: unknown;
+        targetOverride?: { profileId: string; modelId: string };
+      },
+      _callback: unknown,
+      options: { maxSteps: number }
+    ) => {
       calls.push(input);
+      streamLimits.push(options.maxSteps);
       async function* events() {
         if (streamError) {
           yield { type: 'error', message: streamError };
@@ -117,6 +134,7 @@ function runtimeFixture(streamError?: string, enabled = true) {
   });
   return {
     calls,
+    streamLimits,
     storageRuntime,
     storage,
     materializer,
@@ -127,10 +145,104 @@ function runtimeFixture(streamError?: string, enabled = true) {
       tools,
       consumer,
       new AttachmentAdmissionHost(materializer, storage),
-      { getDocIdAliases: async () => new Map() } as unknown as DocReader
+      { getDocIdAliases: async () => new Map() } as unknown as DocReader,
+      {
+        copilot: { generationLimits: limits },
+      } as unknown as Config
     ),
   };
 }
+
+test('generation limits validate finite positive token and bounded tool-step caps', assertion => {
+  for (const maxOutputTokens of [0, -1, 1.5, Infinity, NaN, 1_000_001]) {
+    assertion.false(
+      CopilotGenerationLimitsSchema.safeParse({
+        maxOutputTokens,
+        maxToolSteps: 4,
+      }).success
+    );
+  }
+  for (const maxToolSteps of [0, -1, 1.5, 21, Infinity, NaN]) {
+    assertion.false(
+      CopilotGenerationLimitsSchema.safeParse({
+        maxOutputTokens: 1024,
+        maxToolSteps,
+      }).success
+    );
+  }
+  assertion.true(
+    CopilotGenerationLimitsSchema.safeParse({
+      maxOutputTokens: null,
+      maxToolSteps: 20,
+    }).success
+  );
+});
+
+test('configured output caps and tool-step limits reach the native chat request without mutating caller options', async assertion => {
+  const { runtime, calls, streamLimits } = runtimeFixture(undefined, true, {
+    maxOutputTokens: 2048,
+    maxToolSteps: 4,
+  });
+  for (const maxOutputTokens of [undefined, null, 4096, 128]) {
+    const options = Object.freeze({ maxOutputTokens });
+    await collect(
+      runtime.streamText({}, [{ role: 'user', content: 'hello' }], options)
+    );
+    assertion.like(calls.at(-1)?.request, {
+      maxTokens: maxOutputTokens === 128 ? 128 : 2048,
+    });
+    assertion.is(options.maxOutputTokens, maxOutputTokens);
+  }
+  assertion.deepEqual(streamLimits, [4, 4, 4, 4]);
+});
+
+test('default generation limits preserve prompt output limits and twenty tool steps', async assertion => {
+  const { runtime, calls, streamLimits } = runtimeFixture();
+  await collect(
+    runtime.streamText({}, [{ role: 'user', content: 'hello' }], {
+      maxOutputTokens: 128,
+    })
+  );
+  assertion.like(calls[0].request, { maxTokens: 128 });
+  assertion.deepEqual(streamLimits, [20]);
+});
+
+test('configured output caps apply to structured generation', async assertion => {
+  const { runtime, calls } = runtimeFixture(undefined, true, {
+    maxOutputTokens: 1024,
+    maxToolSteps: 4,
+  });
+  await runtime.generateStructured(
+    {},
+    [{ role: 'user', content: 'hello' }],
+    { maxOutputTokens: 4096 },
+    undefined,
+    {
+      responseSchemaJson: {
+        type: 'object',
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+      },
+      schemaHash: 'test',
+    }
+  );
+  assertion.like(calls[0].request, { maxTokens: 1024 });
+});
+
+test('invalid configured generation limits fail before provider execution', async assertion => {
+  const { runtime, calls } = runtimeFixture(undefined, true, {
+    maxOutputTokens: -1,
+    maxToolSteps: 4,
+  });
+  await assertion.throwsAsync(
+    async () =>
+      await collect(
+        runtime.streamText({}, [{ role: 'user', content: 'hello' }])
+      ),
+    { instanceOf: z.ZodError }
+  );
+  assertion.deepEqual(calls, []);
+});
 
 test('disabled copilot rejects native execution before route access', async t => {
   const { runtime, calls, materializer } = runtimeFixture(undefined, false);

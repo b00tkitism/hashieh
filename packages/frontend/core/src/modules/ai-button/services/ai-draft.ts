@@ -25,6 +25,8 @@ import {
   type AIDraftRecord,
   type AIDraftStorage,
 } from './ai-draft-storage';
+import { AIPendingInbox } from './ai-pending-inbox';
+import type { AIPendingStorage } from './ai-pending-storage';
 
 export interface CacheFile {
   name: string;
@@ -53,6 +55,7 @@ export interface AIDraftSnapshot extends AIDraftState {
 
 export interface AIDraft {
   readonly signal: AbortSignal;
+  readonly pending: AIPendingInbox;
   readonly issue: ReadonlySignal<
     'storage' | 'conflict' | 'missing' | undefined
   >;
@@ -90,7 +93,8 @@ export class AIDraftService extends Service {
     private readonly storage: AIDraftStorage,
     private readonly serverService: ServerService,
     private readonly globalStateService: GlobalStateService,
-    private readonly cacheStorage: CacheStorage
+    private readonly cacheStorage: CacheStorage,
+    private readonly pendingStorage: AIPendingStorage
   ) {
     super();
     const subscription = this.account$.subscribe(() => this.syncAccount());
@@ -192,6 +196,18 @@ export class AIDraftService extends Service {
     };
     return {
       signal,
+      pending: new AIPendingInbox(
+        this.pendingStorage,
+        {
+          serverId: server.id,
+          baseUrl: server.baseUrl,
+          accountId: expectedAccountId,
+          workspaceId,
+          docId,
+        },
+        signal,
+        isCurrent
+      ),
       issue,
       ready,
       isCurrent,

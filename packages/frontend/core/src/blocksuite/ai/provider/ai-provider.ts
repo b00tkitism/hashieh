@@ -1,3 +1,4 @@
+import type { AIPendingIdentity } from '@affine/core/modules/ai-button/services/ai-pending-storage';
 import type { EditorHost } from '@blocksuite/affine/std';
 
 import type { ChatContextValue } from '../components/ai-chat-content';
@@ -11,6 +12,7 @@ export interface AIUserInfo {
 
 export interface AIChatParams {
   host: EditorHost;
+  readonly pendingRequest?: AIPendingIdentity;
   input?: string;
   mode?: 'page' | 'edgeless';
   // Auto select and append selection to input via `Continue in AI Chat` action.
@@ -21,6 +23,7 @@ export interface AIChatParams {
 
 export interface AISendParams {
   host: EditorHost;
+  readonly pendingRequest?: AIPendingIdentity;
   input: string;
   context?: Partial<ChatContextValue | null>;
 }

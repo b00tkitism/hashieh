@@ -510,12 +510,15 @@ export class AIChatRuntime {
 
   private captureSend(options: AIChatSendOptions) {
     const composer = this.snapshot.composer;
-    const content = options.input ?? composer.text;
+    const isolated = options.contextMode === 'isolated';
+    const scopeItems = isolated ? [] : composer.scopeSelection.items;
+    const focusItems = isolated ? [] : composer.focus.items;
+    const content = options.input ?? (isolated ? '' : composer.text);
     const contexts = options.contexts
       ? structuredClone(options.contexts)
       : undefined;
     const attachments = [
-      ...composer.attachments,
+      ...(isolated ? [] : composer.attachments),
       ...(options.attachments ?? []),
     ];
     for (const blobId of options.selectedSources?.blobIds ?? []) {
@@ -526,7 +529,7 @@ export class AIChatRuntime {
       options.toolsConfig ?? composer.toolsConfig
     );
     const routeTargetId = options.routeTargetId ?? composer.routeTargetId;
-    const scopeSelectors = composer.scopeSelection.items
+    const scopeSelectors = scopeItems
       .map(item => this.selectorInput(item))
       .filter(selector => selector !== null);
     for (const docId of options.selectedSources?.docIds ?? []) {
@@ -537,13 +540,10 @@ export class AIChatRuntime {
       )
         scopeSelectors.push({ kind: 'document', id: docId, name: undefined });
     }
-    const focusSelectors = composer.focus.items
+    const focusSelectors = focusItems
       .map(item => this.selectorInput(item))
       .filter(selector => selector !== null);
-    const selectedDocIds = [
-      ...composer.scopeSelection.items,
-      ...composer.focus.items,
-    ].flatMap(item => {
+    const selectedDocIds = [...scopeItems, ...focusItems].flatMap(item => {
       switch (item.kind) {
         case 'doc':
           return [item.docId];
@@ -557,6 +557,7 @@ export class AIChatRuntime {
     selectedDocIds.push(...(options.selectedSources?.docIds ?? []));
     return {
       composer,
+      isolated,
       composerTextRevision: this.composerTextRevision,
       composerAttachments: this.composerAttachments,
       content,
@@ -655,20 +656,20 @@ export class AIChatRuntime {
       if (!this.snapshot.activeSessionId) {
         this.openSessionObject(session, true);
       }
-      const liveEditorContext = await this.activateEditorContext(
-        session.sessionId,
-        signal
-      );
+      const liveEditorContext = prepared.isolated
+        ? undefined
+        : await this.activateEditorContext(session.sessionId, signal);
       if (seq !== this.requestSeq) return;
       if (scopeSelectors.length || focusSelectors.length) {
-        this.updateScopeSelection({ syncing: true, error: null });
+        if (!prepared.isolated)
+          this.updateScopeSelection({ syncing: true, error: null });
         signal.throwIfAborted();
         await this.options.request.waitForSelectedSources(
           [...new Set(selectedDocIds)],
           signal
         );
         if (seq !== this.requestSeq) return;
-        this.updateScopeSelection({ syncing: false });
+        if (!prepared.isolated) this.updateScopeSelection({ syncing: false });
       }
 
       signal.throwIfAborted();
@@ -709,29 +710,34 @@ export class AIChatRuntime {
       if (seq !== this.requestSeq) return;
       if (this.getRetrySend() === retryState) this.retrySend = undefined;
       const clearText =
+        !prepared.isolated &&
         this.composerTextRevision === prepared.composerTextRevision;
       if (clearText) this.composerTextRevision++;
-      this.composerAttachments = this.composerAttachments.filter(
-        attachment => !prepared.composerAttachments.includes(attachment)
-      );
+      if (!prepared.isolated) {
+        this.composerAttachments = this.composerAttachments.filter(
+          attachment => !prepared.composerAttachments.includes(attachment)
+        );
+      }
       this.commit({
         status: 'success',
         tabs: this.markActiveTabHasMessages(this.snapshot.tabs),
-        composer: {
-          ...this.snapshot.composer,
-          text: clearText ? '' : this.snapshot.composer.text,
-          attachments: this.composerAttachments.map(
-            attachment => attachment.value
-          ),
-          scopeSelection: {
-            ...this.snapshot.composer.scopeSelection,
-            items: this.snapshot.composer.scopeSelection.items.filter(
-              item => !composer.scopeSelection.items.includes(item)
-            ),
-            syncing: false,
-            error: null,
-          },
-        },
+        composer: prepared.isolated
+          ? this.snapshot.composer
+          : {
+              ...this.snapshot.composer,
+              text: clearText ? '' : this.snapshot.composer.text,
+              attachments: this.composerAttachments.map(
+                attachment => attachment.value
+              ),
+              scopeSelection: {
+                ...this.snapshot.composer.scopeSelection,
+                items: this.snapshot.composer.scopeSelection.items.filter(
+                  item => !composer.scopeSelection.items.includes(item)
+                ),
+                syncing: false,
+                error: null,
+              },
+            },
       });
       await this.refreshLastMessageId(session.sessionId, signal).catch(() => {
         if (!signal.aborted)
@@ -746,7 +752,8 @@ export class AIChatRuntime {
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
-      this.updateScopeSelection({ syncing: false, error: resolved });
+      if (!prepared.isolated)
+        this.updateScopeSelection({ syncing: false, error: resolved });
       if (seq !== this.requestSeq) return;
       this.commit({ status: 'error', error: resolved });
     }
