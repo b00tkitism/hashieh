@@ -156,8 +156,13 @@ export function localStorageAPI(
         tx.oncomplete = () => resolve();
         tx.onabort = () =>
           reject(
-            tx.error ??
-              new PluginError('unavailable', 'Local transaction aborted')
+            // An AbortError here is the browser closing the database. To a
+            // plugin that name means cancelled work.
+            tx.error && tx.error.name !== 'AbortError'
+              ? tx.error
+              : new PluginError('unavailable', 'Local transaction aborted', {
+                  cause: tx.error ?? undefined,
+                })
           );
       });
       try {
@@ -197,13 +202,18 @@ export function localStorageAPI(
         validate();
         return result;
       } catch (error) {
+        let failure = error;
         try {
           tx.abort();
         } catch {
-          // Native quota and clone failures may already have aborted it.
+          // The transaction already finished. If a failed write ended it,
+          // later requests reported only the abort. Report the cause.
+          await done.catch(cause => {
+            failure = cause;
+          });
         }
         await done.catch(() => undefined);
-        throw storageError(error);
+        throw storageError(failure);
       }
     }
     async function commit(changes: Change[], accepted = false) {

@@ -62,3 +62,11 @@ export function storageError(error: unknown) {
     ? new PluginError('quota', error.message, { cause: error })
     : error;
 }
+
+export async function stored<T>(write: Promise<T>) {
+  try {
+    return await write;
+  } catch (error) {
+    throw storageError(error);
+  }
+}

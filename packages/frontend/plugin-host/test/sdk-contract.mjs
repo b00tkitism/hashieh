@@ -73,6 +73,71 @@ const checker = program.getTypeChecker();
         getNewLine: () => '\n',
       })
   );
+  assert.deepEqual(untyped(signatures, source, root), [
+    // The caller chooses the result type of a service.
+    'context.plugins.call()<Promise>',
+    // TypeScript's own default for what an iterator returns when it ends.
+    'context.ai.stream()<AsyncIterableIterator>',
+  ]);
+}
+
+// An inferred 'any' satisfies every published type, so the comparison above
+// cannot see it. List the members where the host has one.
+function untyped(program, source, root) {
+  const checker = program.getTypeChecker();
+  const seen = new Set();
+  const found = new Set();
+  const typeOf = symbol => checker.getTypeOfSymbolAtLocation(symbol, source);
+  function visit(type, path) {
+    if (type.flags & ts.TypeFlags.Any) {
+      found.add(path);
+    }
+    if (type.isUnionOrIntersection()) {
+      if (!seen.has(type)) {
+        seen.add(type);
+        type.types.forEach(item => visit(item, path));
+      }
+      return;
+    }
+    if (!(type.flags & ts.TypeFlags.Object)) {
+      return;
+    }
+    // Library and upstream types are not the host's to declare, but their
+    // arguments are, as in Promise<any>.
+    const file = type.symbol?.declarations?.[0].getSourceFile().fileName;
+    if (file && !file.startsWith(root + '/')) {
+      for (const argument of checker.getTypeArguments(type)) {
+        visit(argument, `${path}<${type.symbol.name}>`);
+      }
+      return;
+    }
+    if (seen.has(type)) {
+      return;
+    }
+    seen.add(type);
+    for (const item of checker.getTypeArguments(type)) {
+      visit(item, `${path}<>`);
+    }
+    for (const { type: item } of checker.getIndexInfosOfType(type)) {
+      visit(item, `${path}[]`);
+    }
+    for (const signature of type.getCallSignatures()) {
+      visit(signature.getReturnType(), `${path}()`);
+      for (const parameter of signature.getParameters()) {
+        visit(typeOf(parameter), `${path}(${parameter.name})`);
+      }
+    }
+    for (const member of checker.getPropertiesOfType(type)) {
+      visit(typeOf(member), `${path}.${member.name}`);
+    }
+  }
+  const contract = source.statements.find(
+    node => ts.isFunctionDeclaration(node) && node.name.text === 'contract'
+  );
+  for (const parameter of contract.parameters) {
+    visit(checker.getTypeAtLocation(parameter), parameter.name.getText());
+  }
+  return [...found];
 }
 
 function declaration(file, name) {

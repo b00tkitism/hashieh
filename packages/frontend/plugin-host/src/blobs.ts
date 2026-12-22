@@ -1,6 +1,6 @@
 import { sha } from '@blocksuite/global/utils';
 
-import { PluginError } from './errors';
+import { PluginError, stored } from './errors';
 import { copy } from './json';
 import type { Lifetime } from './lifetime';
 import type { BlobState, WorkspaceBinding } from './workspace';
@@ -78,11 +78,13 @@ export function workspaceBlobs(
       if (binding.writable() !== workspace) {
         throw new PluginError('closed', 'Closed workspace');
       }
-      await workspace.engine.blob.set({
-        key,
-        data: new Uint8Array(bytes),
-        mime: blob.type,
-      });
+      await stored(
+        workspace.engine.blob.set({
+          key,
+          data: new Uint8Array(bytes),
+          mime: blob.type,
+        })
+      );
       check('workspace.write');
       if (binding.workspace !== workspace) {
         throw new PluginError('closed', 'Closed workspace');

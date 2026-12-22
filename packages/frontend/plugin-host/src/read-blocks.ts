@@ -1,20 +1,31 @@
 import * as Y from 'yjs';
 
-import { copy } from './json';
+import { copy, type Json } from './json';
 import type { Lifetime } from './lifetime';
 import type { WorkspaceBinding, WorkspaceInfo } from './workspace';
 
+export type TextRun = { insert: Json; attributes?: Record<string, Json> };
+type Block = {
+  id: string;
+  flavour: string;
+  children: string[];
+  text: string;
+  textRuns?: TextRun[];
+  props: Record<string, Json>;
+};
+
+// Yjs types its JSON as any, which would satisfy any published type.
 export function snapshot(
   id: string,
   block: Y.Map<unknown>,
   includeRuns = false
 ) {
-  const raw = block.toJSON();
+  const raw: Record<string, Json> = block.toJSON();
   const text = includeRuns && block.get('prop:text');
-  return copy({
+  return copy<Block>({
     id,
-    flavour: raw['sys:flavour'],
-    children: raw['sys:children'] ?? [],
+    flavour: raw['sys:flavour'] as string,
+    children: (raw['sys:children'] ?? []) as string[],
     text: String(raw['prop:text'] ?? raw['prop:title'] ?? ''),
     ...(includeRuns
       ? { textRuns: text instanceof Y.Text ? text.toDelta() : [] }

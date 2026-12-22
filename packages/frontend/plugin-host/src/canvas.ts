@@ -3,7 +3,7 @@ import type { GfxController } from '@blocksuite/affine/std/gfx';
 import type * as Y from 'yjs';
 
 import { canvasElements, reserveIndex } from './canvas-elements';
-import { PluginError } from './errors';
+import { PluginError, stored } from './errors';
 import type { Json } from './json';
 import { invoke, Lifetime, Signal } from './lifetime';
 import type { WorkspaceBinding } from './workspace';
@@ -402,7 +402,7 @@ function attach(
       // Drawings exported in an iframe have that frame's Blob prototype.
       // The Web API brand check accepts them and rejects lookalike objects.
       const image = Blob.prototype.slice.call(blob, 0, blob.size, blob.type);
-      const key = await store.blobSync.set(image);
+      const key = await stored(store.blobSync.set(image));
       write(doc, undefined, false);
       return key;
     },

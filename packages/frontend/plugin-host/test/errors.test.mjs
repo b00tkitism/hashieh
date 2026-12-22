@@ -268,6 +268,92 @@ test('local storage failures separate conflicts, versions, a full disk and close
   fails(() => ctx.storage.device.set('b', 1), 'quota', /Disk full/);
 });
 
+test('a failed local transaction reports its cause, not the abort that followed', async t => {
+  const { limited } = await setup(t, ['storage']);
+  const items = await limited.storage.local.open('aborted');
+  const kept = await limited.storage.local.open('kept', { history: 2 });
+  await kept.commit([{ key: 'a', value: 1 }]);
+  const { put } = IDBObjectStore.prototype;
+  t.after(() => {
+    IDBObjectStore.prototype.put = put;
+  });
+  // Browsers fail the request later and then abort everything queued after it.
+  const failLater = error => {
+    IDBObjectStore.prototype.put = function () {
+      return this.transaction._execRequestAsync({
+        source: this,
+        operation() {
+          throw error;
+        },
+      });
+    };
+  };
+  const batch = [
+    { key: 'a', expected: null, value: 1 },
+    { key: 'b', expected: null, value: 2 },
+  ];
+  const full = new DOMException('Disk full', 'QuotaExceededError');
+  failLater(full);
+  await rejects(items.commit(batch.slice(0, 1)), 'quota', /^/);
+  await rejects(items.commit(batch), 'quota', /^/);
+  await rejects(
+    kept.commit([
+      { key: 'a', value: 2 },
+      { key: 'b', value: 2 },
+    ]),
+    'quota',
+    /^/
+  );
+  // Clearing site data ends a transaction with an AbortError. Nobody
+  // cancelled this save, so it must not look like cancelled work.
+  failLater(new DOMException('Connection closed', 'AbortError'));
+  await rejects(items.commit(batch.slice(0, 1)), 'unavailable', /aborted/);
+  await rejects(items.commit(batch), 'unavailable', /aborted/);
+
+  IDBObjectStore.prototype.put = put;
+  assert.deepEqual(await items.keys(), []);
+  assert.equal((await kept.get('a')).value, 1);
+  await items.commit(batch);
+  assert.deepEqual(await items.keys(), ['a', 'b']);
+});
+
+test('storing a file or drawing on a full device reports quota', async t => {
+  const { ctx, doc, store, blocks, workspace } = await setup(t);
+  const canvas = await ctx.canvas.open();
+  const png = new Blob(['png'], { type: 'image/png' });
+  // The storage worker's client rebuilds a DOMException as a named Error.
+  for (const full of [
+    new DOMException('Disk full', 'QuotaExceededError'),
+    Object.assign(new Error('Disk full'), {
+      name: 'QuotaExceededError',
+      code: 22,
+    }),
+  ]) {
+    const set = async () => {
+      throw full;
+    };
+    workspace.engine.blob = { set };
+    store.blobSync.set = set;
+    for (const save of [
+      () => ctx.storage.blobs.put(png),
+      () => canvas.storeImage(doc, png),
+    ]) {
+      await assert.rejects(save(), error => {
+        failure('quota', /Disk full/)(error);
+        assert.equal(error.cause, full);
+        return true;
+      });
+    }
+  }
+  const offline = new Error('Worker stopped');
+  workspace.engine.blob.set = store.blobSync.set = async () => {
+    throw offline;
+  };
+  await assert.rejects(ctx.storage.blobs.put(png), error => error === offline);
+  await assert.rejects(canvas.storeImage(doc, png), error => error === offline);
+  assert.deepEqual([...blocks.keys()], ['text']);
+});
+
 test('a full task queue asks the plugin to retry, and activation timeouts are typed', async t => {
   const { ctx } = await setup(t);
   const stop = new AbortController();

@@ -5,6 +5,7 @@ import { type ActiveEditor, blockAccess, range } from './block-access';
 import type { Contributions } from './contributions';
 import { customBlockAPI } from './custom-blocks';
 import { parse, PluginError } from './errors';
+import type { TextRun } from './read-blocks';
 
 // Keep this list deliberately narrower than the schema registry. Unknown
 // flavours, geometry, references and structured props need a native adapter.
@@ -117,10 +118,11 @@ export function blockAPI(
         }
       }
     },
-    textRuns(id: string) {
+    textRuns(id: string): TextRun[] {
       guard();
+      const runs: TextRun[] = text(id).toDelta();
       // Do not hand out Yjs attribute objects or inline models.
-      return JSON.parse(JSON.stringify(text(id).toDelta()));
+      return JSON.parse(JSON.stringify(runs));
     },
     replaceText(id: string, start: number, length: number, value: string) {
       guard(true);
