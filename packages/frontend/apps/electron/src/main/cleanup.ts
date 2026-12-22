@@ -3,6 +3,7 @@ import { app } from 'electron';
 
 import { logger } from './logger';
 import { globalStateStorage } from './shared-storage/storage';
+import { confirmDiscardUnsavedWork } from './windows-manager/unsaved-work';
 
 const beforeAppQuitRegistry: (() => void)[] = [];
 const beforeTabCloseRegistry: ((tabId: string) => void)[] = [];
@@ -15,7 +16,12 @@ export function beforeTabClose(fn: (tabId: string) => void) {
   beforeTabCloseRegistry.push(fn);
 }
 
-app.on('before-quit', () => {
+app.on('before-quit', event => {
+  // Cleanup cannot be undone, so ask before any of it runs.
+  if (!confirmDiscardUnsavedWork()) {
+    event.preventDefault();
+    return;
+  }
   beforeAppQuitRegistry.forEach(fn => {
     // some cleanup functions might throw on quit and crash the app
     try {

@@ -16,6 +16,7 @@ import {
   ServerService,
   SubscriptionService,
 } from '../cloud';
+import { DesktopApiService } from '../desktop-api';
 import { FeatureFlagService } from '../feature-flag';
 import { CacheStorage, GlobalStateService } from '../storage';
 import { AIButtonProvider } from './provider/ai-button';
@@ -44,7 +45,18 @@ export function configureAIPlaygroundModule(framework: Framework) {
 
 export function configureAIDraftModule(framework: Framework) {
   framework.service(AIDraftStorage, () => new AIDraftStorage());
-  framework.service(AIPendingStorage, () => new AIPendingStorage());
+  framework.service(AIPendingStorage, container => {
+    // Closing a desktop window or quitting never raises `beforeunload`.
+    const desktop = container.getOptional(DesktopApiService);
+    return new AIPendingStorage(
+      undefined,
+      desktop
+        ? unsaved => {
+            desktop.handler.ui.setUnsavedWork(unsaved).catch(console.error);
+          }
+        : undefined
+    );
+  });
   framework
     .scope(ServerScope)
     .service(AIDraftService, [

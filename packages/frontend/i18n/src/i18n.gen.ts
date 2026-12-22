@@ -1016,6 +1016,22 @@ export function useAFFiNEI18N(): {
         readonly count: string;
     }): string;
     /**
+      * `Discard unsaved AI requests?`
+      */
+    ["com.affine.ai.unsaved-requests.title"](): string;
+    /**
+      * `Some AI requests could not be saved and exist only in this tab. If you continue, they will be lost. To keep them, open AI chat and save or export them first.`
+      */
+    ["com.affine.ai.unsaved-requests.message"](): string;
+    /**
+      * `Keep open`
+      */
+    ["com.affine.ai.unsaved-requests.keep"](): string;
+    /**
+      * `Discard and continue`
+      */
+    ["com.affine.ai.unsaved-requests.discard"](): string;
+    /**
       * `Export this draft`
       */
     ["com.affine.ai.chat-panel.draft-export-current"](): string;

@@ -406,10 +406,14 @@ export class AIPendingStorage extends Service {
   private readonly controller = new AbortController();
   private readonly listeners = new Set<() => void>();
   private channel?: BroadcastChannel;
-  private readonly memory = new AIPendingMemory<PayloadText, StoredPayload>();
+  private readonly memory: AIPendingMemory<PayloadText, StoredPayload>;
 
-  constructor(private readonly databaseName = 'affine-ai-pending-requests') {
+  constructor(
+    private readonly databaseName = 'affine-ai-pending-requests',
+    onUnsavedChange?: (unsaved: boolean) => void
+  ) {
     super();
+    this.memory = new AIPendingMemory(onUnsavedChange);
   }
 
   watch(callback: () => void) {

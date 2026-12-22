@@ -918,3 +918,26 @@ test('disposal releases every copy and the reload warning', async () => {
   expect(storage.retained(owner)).toEqual([]);
   expect(unloadIsBlocked()).toBe(false);
 });
+
+test('the desktop shell learns about unsaved work once per change', async () => {
+  const databaseName = `ai-pending-test-${crypto.randomUUID()}`;
+  databases.add(databaseName);
+  const changed = vi.fn();
+  const framework = new Framework();
+  framework.service(
+    AIPendingStorage,
+    () => new AIPendingStorage(databaseName, changed)
+  );
+  const storage = framework.provider().get(AIPendingStorage);
+  services.add(storage);
+  const repair = failWrites();
+  const requests = [identity(), identity()];
+  for (const request of requests)
+    await storage.retain(owner, request, payload(), signal()).catch(() => {});
+  expect(changed.mock.calls).toEqual([[true]]);
+  repair();
+  await storage.save(owner, requests[0].id, signal());
+  expect(changed.mock.calls).toEqual([[true]]);
+  await storage.save(owner, requests[1].id, signal());
+  expect(changed.mock.calls).toEqual([[true], [false]]);
+});

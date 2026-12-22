@@ -30,6 +30,8 @@ export class AIPendingMemory<Text, Payload> {
   private bytes = 0;
   private guarded = false;
 
+  constructor(private readonly onUnsavedChange?: (unsaved: boolean) => void) {}
+
   private readonly warnBeforeUnload = (event: BeforeUnloadEvent) => {
     event.preventDefault();
     // Older engines only show the prompt when returnValue is set.
@@ -99,10 +101,11 @@ export class AIPendingMemory<Text, Payload> {
   }
 
   private updateGuard() {
-    if (typeof window === 'undefined') return;
     const needed = this.entries.size > 0;
     if (needed === this.guarded) return;
     this.guarded = needed;
+    this.onUnsavedChange?.(needed);
+    if (typeof window === 'undefined') return;
     if (needed) window.addEventListener('beforeunload', this.warnBeforeUnload);
     else window.removeEventListener('beforeunload', this.warnBeforeUnload);
   }

@@ -14,6 +14,7 @@ import { MenubarStateKey, MenubarStateSchema } from '../shared-state-schema';
 import { globalStateStorage } from '../shared-storage/storage';
 import { uiSubjects } from '../ui/subject';
 import { buildWebPreferences } from '../web-preferences';
+import { confirmDiscardUnsavedWork } from './unsaved-work';
 
 const IS_DEV: boolean =
   process.env.NODE_ENV === 'development' && !process.env.CI;
@@ -238,7 +239,7 @@ export class MainWindowManager {
           TraySettingsState.value.closeToTray
         ) {
           mainWindow.hide();
-        } else {
+        } else if (confirmDiscardUnsavedWork()) {
           closeAllWindows();
           this.mainWindowReady = undefined;
           this.mainWindow$.next(undefined);
