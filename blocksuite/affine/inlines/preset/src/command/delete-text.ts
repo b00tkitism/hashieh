@@ -59,11 +59,17 @@ export const deleteTextCommand: Command<{
 
   selectedElements
     .filter(el => el.model.id !== fromElement.model.id)
+    // Delete from lowest to highest. Children still left in a block were not
+    // selected, such as a hidden block of an absent plugin, so keep them.
+    .reverse()
     .forEach(el => {
-      ctx.std.store.deleteBlock(el.model, {
-        bringChildrenTo:
-          el.model.id === toElement.model.id ? fromElement.model : undefined,
-      });
+      const { store } = ctx.std;
+      const target =
+        el.model.id === toElement.model.id
+          ? fromElement.model
+          : store.getParent(el.model);
+      if (!target) return;
+      store.deleteBlock(el.model, { bringChildrenTo: target });
     });
 
   ctx.std.selection.setGroup('note', [

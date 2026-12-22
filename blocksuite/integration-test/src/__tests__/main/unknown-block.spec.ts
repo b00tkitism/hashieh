@@ -1,4 +1,5 @@
 import { snapshotMiddleware } from '@affine-ext/host/snapshot';
+import { deleteTextCommand } from '@blocksuite/affine/inlines/preset';
 import { AffineSchemas } from '@blocksuite/affine/schemas';
 import { ZipTransformer } from '@blocksuite/affine/widgets/linked-doc';
 import { updateBlockType } from '@blocksuite/affine-block-note';
@@ -257,6 +258,25 @@ describe('the block of an absent plugin', () => {
     await caret(fallback, 0);
     await press('{Shift>}{Tab}{/Shift}');
     expect(doc.getParent(fallback)?.id).toBe(note.id);
+    expect(cards()).toEqual([saved]);
+  });
+
+  test('deleting text across the fallback line keeps the card reachable', async () => {
+    await caret(first, 2);
+    const { selection, command } = editor.host!;
+    const range = selection.create(TextSelection, {
+      from: { blockId: first, index: 2, length: 3 },
+      to: { blockId: last, index: 0, length: 2 },
+    });
+    selection.setGroup('note', [range]);
+    await wait(50);
+    doc.captureSync();
+    command.exec(deleteTextCommand, { textSelection: range });
+    expect(doc.getModelById(first)!.text?.toString()).toBe('fist');
+    expect(doc.getModelById(fallback)).toBeNull();
+    expect(cards()).toEqual([{ ...saved, parent: undefined }]);
+    doc.undo();
+    expect(lines()).toEqual(['first', 'Front', 'last']);
     expect(cards()).toEqual([saved]);
   });
 
