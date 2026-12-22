@@ -9,9 +9,8 @@ import { flip, offset } from '@floating-ui/dom';
 import { css, html, LitElement } from 'lit';
 import { property } from 'lit/decorators.js';
 
-import { AIAppEvents } from '../provider';
+import { requestSelectedChat } from '../provider/selected-chat-request';
 import { getAIPanelWidget } from '../utils/ai-widgets';
-import { extractSelectedContent } from '../utils/extract';
 import type { AffineAIPanelWidgetConfig } from '../widgets/ai-panel/type';
 import type { AIItemGroupConfig } from './ai-item/types';
 
@@ -70,24 +69,25 @@ export class AskAIToolbarButton extends WithDisposable(LitElement) {
 
   private readonly _generateAnswer: AffineAIPanelWidgetConfig['generateAnswer'] =
     ({ finish, input }) => {
+      const host = this.host;
+      const aiPanel = getAIPanelWidget(host);
+      requestSelectedChat(
+        { kind: 'send', params: { host, input } },
+        () => this.host === host
+      ).catch(() => console.warn('AI chat selection could not be prepared.'));
       finish('success');
-      const aiPanel = getAIPanelWidget(this.host);
       aiPanel.hide();
-      extractSelectedContent(this.host)
-        .then(context => {
-          AIAppEvents.requestSendWithChat.next({
-            input,
-            context,
-            host: this.host,
-          });
-        })
-        .catch(console.error);
     };
 
   private readonly _onClick = () => {
     const aiPanel = getAIPanelWidget(this.host);
     if (!aiPanel.config) return;
-    aiPanel.config.generateAnswer = this._generateAnswer;
+    const host = this.host;
+    const store = host.store;
+    aiPanel.config.generateAnswer = params => {
+      if (this.host === host && host.store === store && host.isConnected)
+        this._generateAnswer?.(params);
+    };
     aiPanel.config.inputCallback = text => {
       if (!this._panelRoot) return;
       this._panelRoot.style.visibility = text ? 'hidden' : 'visible';

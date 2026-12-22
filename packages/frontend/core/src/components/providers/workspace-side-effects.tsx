@@ -175,16 +175,17 @@ export const WorkspaceSideEffects = () => {
         graphqlService.gql,
         eventSourceService.eventSource,
         serverRealtimeService,
-        async docIds => {
+        async (docIds, signal) => {
           await Promise.all(
             [currentWorkspace.id, 'db$docProperties', ...docIds].map(docId =>
-              currentWorkspace.engine.doc.waitForSynced(docId)
+              currentWorkspace.engine.doc.waitForSynced(docId, signal)
             )
           );
         }
       ),
       globalDialogService,
-      authService
+      authService,
+      currentWorkspace.id
     );
     return () => {
       dispose();

@@ -57,6 +57,9 @@ export function getTools(
   tools?: PromptTools | null,
   toolsConfig?: ToolsConfig
 ) {
+  if (toolsConfig?.enabled === false) {
+    return [];
+  }
   if (!tools || !toolsConfig) {
     return tools;
   }
@@ -81,6 +84,8 @@ export function getTools(
               'frontendReadSelection',
               'frontendReadNodes',
               'frontendSnapshotDocument',
+              'frontendListPluginTools',
+              'frontendInvokePluginTool',
             ].includes(tool);
           });
         }

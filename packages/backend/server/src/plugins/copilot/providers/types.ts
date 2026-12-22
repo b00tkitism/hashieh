@@ -43,6 +43,8 @@ export const PromptToolsSchema = z
     'frontendReadSelection',
     'frontendReadNodes',
     'frontendSnapshotDocument',
+    'frontendListPluginTools',
+    'frontendInvokePluginTool',
     // work with exa/model internal tools
     'webSearch',
     // artifact tools

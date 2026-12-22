@@ -1,6 +1,7 @@
 import type { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import type { PeekViewService } from '@affine/core/modules/peek-view';
 import { I18n } from '@affine/i18n';
+import { getPluginAI } from '@affine-ext/host/ai';
 import { SignalWatcher, WithDisposable } from '@blocksuite/affine/global/lit';
 import type { ColorScheme } from '@blocksuite/affine/model';
 import { ImageProxyService } from '@blocksuite/affine/shared/adapters';
@@ -32,6 +33,10 @@ const frontendReadTools = new Set([
   'frontend_read_selection',
   'frontend_read_nodes',
   'frontend_snapshot_document',
+]);
+const pluginTools = new Set([
+  'frontend_list_plugin_tools',
+  'frontend_invoke_plugin_tool',
 ]);
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -156,6 +161,11 @@ function groupStreamObjects(answer: StreamObject[]): StreamGroup[] {
 export class ChatContentStreamObjects extends SignalWatcher(
   WithDisposable(ShadowlessElement)
 ) {
+  override connectedCallback() {
+    super.connectedCallback();
+    const unsubscribe = getPluginAI()?.subscribe(() => this.requestUpdate());
+    if (unsubscribe) this._disposables.add(unsubscribe);
+  }
   static override styles = css`
     .reasoning-wrapper {
       padding: 16px 20px;
@@ -432,9 +442,103 @@ export class ChatContentStreamObjects extends SignalWatcher(
     ></tool-result-card>`;
   }
 
+  private renderPluginTool(streamObject: ToolStreamObject) {
+    const discovering = streamObject.toolName === 'frontend_list_plugin_tools';
+    if (streamObject.type === 'tool-call') {
+      const label = discovering
+        ? I18n['com.affine.ai.chat-panel.tool.plugin.discovering']()
+        : I18n['com.affine.ai.chat-panel.tool.plugin.running']();
+      return html`<div role="status" aria-live="polite">
+        <tool-call-card
+          .name=${label}
+          .icon=${ToolIcon()}
+          .width=${this.width}
+        ></tool-call-card>
+      </div>`;
+    }
+    const result = object(streamObject.result);
+    if (!result || result.error || result.type === 'error') {
+      return html`<div role="status" aria-live="polite">
+        <tool-call-failed
+          .name=${I18n['com.affine.ai.chat-panel.tool.plugin.failed']()}
+          .icon=${ToolIcon()}
+        ></tool-call-failed>
+      </div>`;
+    }
+    const tools = Array.isArray(result.tools) ? result.tools.slice(0, 64) : [];
+    const proposal = object(result.result);
+    const bridge = getPluginAI();
+    if (
+      !discovering &&
+      proposal?.type === 'proposal' &&
+      typeof proposal.proposalId === 'string'
+    ) {
+      const state = bridge?.proposal(proposal.proposalId);
+      const label = state
+        ? I18n[`com.affine.plugins.ai.status.${state.status}`]()
+        : I18n['com.affine.plugins.ai.status.expired']();
+      return html`<div role="status" aria-live="polite">
+        <p>${label}</p>
+        ${
+          state?.status === 'pending'
+            ? html`<button
+                type="button"
+                @click=${() => bridge?.review(state.id)}
+              >
+                ${I18n['com.affine.plugins.ai.review']()}
+              </button>`
+            : nothing
+        }
+      </div>`;
+    }
+    const label = discovering
+      ? I18n['com.affine.ai.chat-panel.tool.plugin.discovered']({
+          count: String(tools.length),
+        })
+      : I18n['com.affine.ai.chat-panel.tool.plugin.returned']();
+    const results = discovering
+      ? tools.slice(0, 4).map(value => {
+          const descriptor = object(value);
+          return {
+            title:
+              typeof descriptor?.id === 'string'
+                ? descriptor.id.slice(0, 225)
+                : label,
+            content:
+              typeof descriptor?.description === 'string'
+                ? descriptor.description.slice(0, 400)
+                : undefined,
+          };
+        })
+      : [
+          {
+            title:
+              typeof result.tool_id === 'string'
+                ? result.tool_id.slice(0, 225)
+                : label,
+            content: JSON.stringify(result.result ?? null, null, 2).slice(
+              0,
+              2000
+            ),
+          },
+        ];
+    return html`<div role="status" aria-live="polite">
+      <tool-result-card
+        .name=${label}
+        .icon=${ToolIcon()}
+        .width=${this.width}
+        .results=${results}
+      ></tool-result-card>
+    </div>`;
+  }
+
   private renderToolCall(streamObject: StreamObject) {
     if (streamObject.type !== 'tool-call') {
       return nothing;
+    }
+
+    if (pluginTools.has(streamObject.toolName)) {
+      return this.renderPluginTool(streamObject);
     }
 
     if (frontendReadTools.has(streamObject.toolName)) {
@@ -539,6 +643,10 @@ export class ChatContentStreamObjects extends SignalWatcher(
   private renderToolResult(streamObject: StreamObject) {
     if (streamObject.type !== 'tool-result') {
       return nothing;
+    }
+
+    if (pluginTools.has(streamObject.toolName)) {
+      return this.renderPluginTool(streamObject);
     }
 
     if (frontendReadTools.has(streamObject.toolName)) {

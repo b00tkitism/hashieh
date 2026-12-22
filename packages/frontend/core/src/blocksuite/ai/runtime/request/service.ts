@@ -2,6 +2,7 @@ import type { NbstoreService } from '@affine/core/modules/storage';
 import {
   type CopilotChatHistoryFragment,
   type getCopilotHistoriesQuery,
+  getCopilotRouteOptionsQuery,
   type GraphQLQuery,
   type QueryChatSessionsInput,
   type QueryOptions,
@@ -18,11 +19,14 @@ import {
   getActionDefinition,
   resolveDefinitionValue,
 } from './action-definitions';
+import { createWorkspaceByokLocalLease } from './byok-local-lease';
 import {
   CopilotClient,
   type CopilotClient as CopilotClientType,
+  Endpoint,
 } from './copilot-client';
 import { textToText, toImage } from './message-transport';
+import { pluginAIError, pluginTextStream } from './plugin-stream';
 
 type CreateSessionOptions = BlockSuitePresets.AICreateSessionOptions;
 
@@ -32,51 +36,102 @@ export type AIRequestActionEvent = {
   event: ActionEventType;
 };
 
+function withAbort<T>(
+  signal: AbortSignal | undefined,
+  run: () => Promise<T>
+): Promise<T> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  if (!signal) return run();
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener('abort', abort);
+    const abort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      run().then(
+        value => {
+          cleanup();
+          resolve(value);
+        },
+        error => {
+          cleanup();
+          reject(error);
+        }
+      );
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 export class AIRequestService {
   private activeEditorFactory?: (sessionId: string) => {
     start(): Promise<void>;
     sync(): Promise<void>;
     dispose(): void;
     context(): string;
+    cancelWork?(): void;
   };
   private activeEditor?: {
     sessionId: string;
     sync(): Promise<void>;
     dispose(): void;
     context(): string;
+    cancelWork?(): void;
   };
   private activeEditorGeneration = 0;
+  private pendingEditor?: { dispose(): void };
   private activeEditorActivation = Promise.resolve();
   private lastActionSessionId = '';
   private readonly actionHistory: {
     action: AIActionId;
     options: AIActionOptions;
   }[] = [];
-  readonly actionEvents$ = new Subject<AIRequestActionEvent>();
 
   constructor(
     readonly client: CopilotClientType,
-    private readonly syncSelectedSources?: (docIds: string[]) => Promise<void>
+    private readonly syncSelectedSources?: (
+      docIds: string[],
+      signal?: AbortSignal
+    ) => Promise<void>,
+    readonly actionEvents$ = new Subject<AIRequestActionEvent>()
   ) {}
 
-  async waitForSelectedSources(docIds: string[]) {
-    if (!this.syncSelectedSources) {
+  createScopedService() {
+    return new AIRequestService(
+      this.client,
+      this.syncSelectedSources,
+      this.actionEvents$
+    );
+  }
+
+  async waitForSelectedSources(docIds: string[], signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const synchronize = this.syncSelectedSources;
+    if (!synchronize) {
       throw new Error('Selected sources cannot be synchronized');
     }
-    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal?.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    const timeout = setTimeout(
+      () =>
+        controller.abort(
+          new Error('Selected source synchronization timed out')
+        ),
+      15000
+    );
     try {
-      await Promise.race([
-        this.syncSelectedSources(docIds),
-        new Promise<never>((_, reject) => {
-          timeout = setTimeout(
-            () =>
-              reject(new Error('Selected source synchronization timed out')),
-            15000
-          );
-        }),
-      ]);
+      await withAbort(controller.signal, () =>
+        synchronize(docIds, controller.signal)
+      );
     } finally {
-      if (timeout) clearTimeout(timeout);
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', abort);
+      controller.abort();
     }
   }
 
@@ -87,54 +142,90 @@ export class AIRequestService {
           sync(): Promise<void>;
           dispose(): void;
           context(): string;
+          cancelWork?(): void;
         })
       | undefined
   ) {
-    this.activeEditorGeneration++;
-    this.activeEditor?.dispose();
-    this.activeEditor = undefined;
+    this.cancelActiveEditorWork();
     this.activeEditorFactory = factory;
   }
 
-  activateEditor(sessionId: string) {
-    const activation = this.activeEditorActivation.then(() =>
-      this.activateEditorNow(sessionId)
+  activateEditor(sessionId: string, signal?: AbortSignal) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const generation = this.activeEditorGeneration;
+    const abort = () => {
+      if (generation === this.activeEditorGeneration)
+        this.cancelActiveEditorWork();
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    const previous = this.activeEditorActivation;
+    const activation = withAbort(signal, () =>
+      previous.then(() => {
+        if (generation !== this.activeEditorGeneration) return;
+        return this.activateEditorNow(sessionId, generation);
+      })
     );
     this.activeEditorActivation = activation.catch(() => {});
-    return activation;
+    return activation.finally(() =>
+      signal?.removeEventListener('abort', abort)
+    );
   }
 
   getActiveEditorContext() {
     return this.activeEditor?.context();
   }
 
-  private async activateEditorNow(sessionId: string) {
+  cancelActiveEditorWork() {
+    this.activeEditorGeneration++;
+    const active = this.activeEditor;
+    const pending = this.pendingEditor;
+    this.activeEditor = undefined;
+    this.pendingEditor = undefined;
+    this.activeEditorActivation = Promise.resolve();
+    active?.dispose();
+    pending?.dispose();
+  }
+
+  private async activateEditorNow(sessionId: string, generation: number) {
     if (this.activeEditor?.sessionId === sessionId) {
-      await this.activeEditor.sync();
+      const active = this.activeEditor;
+      try {
+        await active.sync();
+      } catch (error) {
+        if (this.activeEditor === active) {
+          this.activeEditor = undefined;
+          active.dispose();
+        }
+        throw error;
+      }
       return;
     }
     this.activeEditor?.dispose();
     this.activeEditor = undefined;
-    const generation = this.activeEditorGeneration;
     const host = this.activeEditorFactory?.(sessionId);
     if (!host) {
       return;
     }
+    this.pendingEditor = host;
     try {
       await host.start();
     } catch (error) {
-      host.dispose();
+      if (this.pendingEditor === host) {
+        this.pendingEditor = undefined;
+        host.dispose();
+      }
       throw error;
     }
     if (generation !== this.activeEditorGeneration) {
-      host.dispose();
       return;
     }
+    this.pendingEditor = undefined;
     this.activeEditor = {
       sessionId,
       sync: () => host.sync(),
       dispose: () => host.dispose(),
       context: () => host.context(),
+      cancelWork: () => host.cancelWork?.(),
     };
   }
 
@@ -142,42 +233,131 @@ export class AIRequestService {
     return true;
   }
 
-  async createSession(options: CreateSessionOptions) {
-    if (options.sessionId) return options.sessionId;
-    if (options.retry) return this.lastActionSessionId;
-    return this.client.createSession({
-      workspaceId: options.workspaceId,
-      docId: options.docId,
-      promptName: options.promptName,
-      pinned: options.pinned,
-      reuseLatestChat: options.reuseLatestChat,
+  async getPluginRoutes(signal: AbortSignal) {
+    const result = await this.client.gql({
+      query: getCopilotRouteOptionsQuery,
+      variables: { promptName: 'Chat With AFFiNE AI' },
+      signal,
     });
+    return result.currentUser?.copilot?.routeOptions;
   }
 
-  async createSessionWithHistory(options: CreateSessionOptions) {
-    if (!options.sessionId && !options.retry) {
-      return this.client.createSessionWithHistory({
+  async *generatePluginText(options: {
+    workspaceId: string;
+    content: string;
+    signal: AbortSignal;
+    maxOutputChars: number;
+    routeTargetId?: string;
+  }) {
+    const { workspaceId, content, signal, maxOutputChars, routeTargetId } =
+      options;
+    let sessionId: string | undefined;
+    try {
+      signal.throwIfAborted();
+      sessionId = await this.client.createSession(
+        {
+          workspaceId,
+          promptName: 'Chat With AFFiNE AI',
+          pinned: false,
+          reuseLatestChat: false,
+        },
+        { signal }
+      );
+      signal.throwIfAborted();
+      const messageId = await this.client.createMessage(
+        { sessionId, content },
+        { signal }
+      );
+      signal.throwIfAborted();
+      const byokLeaseId = await createWorkspaceByokLocalLease(
+        this.client,
+        workspaceId,
+        signal
+      );
+      signal.throwIfAborted();
+      const source = this.client.chatTextStream(
+        {
+          sessionId,
+          messageId,
+          byokLeaseId,
+          routeTargetId,
+          reasoning: false,
+        },
+        Endpoint.PluginText
+      );
+      yield* pluginTextStream(source, signal, maxOutputChars);
+    } catch (error) {
+      throw pluginAIError(error);
+    } finally {
+      if (sessionId) {
+        void this.client
+          .cleanupSessions(
+            { workspaceId, docId: undefined, sessionIds: [sessionId] },
+            { timeout: 2000 }
+          )
+          .catch(() => {});
+      }
+    }
+  }
+
+  async createSession(options: CreateSessionOptions, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (options.sessionId) return options.sessionId;
+    if (options.retry) return this.lastActionSessionId;
+    const sessionId = await this.client.createSession(
+      {
         workspaceId: options.workspaceId,
         docId: options.docId,
         promptName: options.promptName,
         pinned: options.pinned,
         reuseLatestChat: options.reuseLatestChat,
-      });
-    }
-
-    const sessionId = await this.createSession(options);
-    if (!sessionId) return undefined;
-    return this.getSession(options.workspaceId, sessionId);
+      },
+      { signal }
+    );
+    signal?.throwIfAborted();
+    return sessionId;
   }
 
-  getSession(workspaceId: string, sessionId: string) {
+  async createSessionWithHistory(
+    options: CreateSessionOptions,
+    signal?: AbortSignal
+  ) {
+    signal?.throwIfAborted();
+    if (!options.sessionId && !options.retry) {
+      const session = await this.client.createSessionWithHistory(
+        {
+          workspaceId: options.workspaceId,
+          docId: options.docId,
+          promptName: options.promptName,
+          pinned: options.pinned,
+          reuseLatestChat: options.reuseLatestChat,
+        },
+        signal
+      );
+      signal?.throwIfAborted();
+      return session;
+    }
+
+    const sessionId = await this.createSession(options, signal);
+    signal?.throwIfAborted();
+    if (!sessionId) return undefined;
+    return this.getSession(options.workspaceId, sessionId, signal);
+  }
+
+  getSession(workspaceId: string, sessionId: string, signal?: AbortSignal) {
     return this.client
-      .getHistories(workspaceId, {}, undefined, {
-        sessionId,
-        withMessages: true,
-      } as RequestOptions<
-        typeof getCopilotHistoriesQuery
-      >['variables']['options'])
+      .getHistories(
+        workspaceId,
+        {},
+        undefined,
+        {
+          sessionId,
+          withMessages: true,
+        } as RequestOptions<
+          typeof getCopilotHistoriesQuery
+        >['variables']['options'],
+        signal
+      )
       .then(
         histories =>
           (histories?.[0] ?? null) as CopilotChatHistoryFragment | null
@@ -199,7 +379,12 @@ export class AIRequestService {
     );
   }
 
-  getRecentSessions(workspaceId: string, limit?: number, offset?: number) {
+  getRecentSessions(
+    workspaceId: string,
+    limit?: number,
+    offset?: number,
+    signal?: AbortSignal
+  ) {
     return this.client.getHistories(
       workspaceId,
       { first: limit, offset },
@@ -211,20 +396,26 @@ export class AIRequestService {
         withMessages: true,
       } as RequestOptions<
         typeof getCopilotHistoriesQuery
-      >['variables']['options']
+      >['variables']['options'],
+      signal
     );
   }
 
-  updateSession(options: UpdateChatSessionInput) {
-    return this.client.updateSession(options);
+  async updateSession(options: UpdateChatSessionInput, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    return this.client.updateSession(options, signal);
   }
 
-  cleanupSessions(input: {
-    workspaceId: string;
-    docId: string | undefined;
-    sessionIds: string[];
-  }) {
-    return this.client.cleanupSessions(input);
+  async cleanupSessions(
+    input: {
+      workspaceId: string;
+      docId: string | undefined;
+      sessionIds: string[];
+    },
+    signal?: AbortSignal
+  ) {
+    signal?.throwIfAborted();
+    return this.client.cleanupSessions(input, { signal });
   }
 
   histories = {
@@ -243,14 +434,24 @@ export class AIRequestService {
     chats: async (
       workspaceId: string,
       sessionId: string,
-      docId?: string
+      docId?: string,
+      signal?: AbortSignal
     ): Promise<BlockSuitePresets.AIHistory[]> => {
-      return ((await this.client.getHistories(workspaceId, {}, docId, {
-        sessionId,
-        withMessages: true,
-      } as RequestOptions<
-        typeof getCopilotHistoriesQuery
-      >['variables']['options'])) ?? []) as BlockSuitePresets.AIHistory[];
+      signal?.throwIfAborted();
+      const histories = await this.client.getHistories(
+        workspaceId,
+        {},
+        docId,
+        {
+          sessionId,
+          withMessages: true,
+        } as RequestOptions<
+          typeof getCopilotHistoriesQuery
+        >['variables']['options'],
+        signal
+      );
+      signal?.throwIfAborted();
+      return (histories ?? []) as BlockSuitePresets.AIHistory[];
     },
     cleanup: async (
       workspaceId: string,
@@ -264,19 +465,28 @@ export class AIRequestService {
       docId?: string,
       options?: RequestOptions<
         typeof getCopilotHistoriesQuery
-      >['variables']['options']
+      >['variables']['options'],
+      signal?: AbortSignal
     ): Promise<BlockSuitePresets.AIHistoryIds[]> => {
+      signal?.throwIfAborted();
       return (await this.client.getHistoryIds(
         workspaceId,
         {},
         docId,
-        options
+        options,
+        signal
       )) as unknown as BlockSuitePresets.AIHistoryIds[];
     },
   };
 
-  forkChat(options: BlockSuitePresets.AIForkChatSessionOptions) {
-    return this.client.forkSession(options);
+  async forkChat(
+    options: BlockSuitePresets.AIForkChatSessionOptions,
+    signal?: AbortSignal
+  ) {
+    signal?.throwIfAborted();
+    const sessionId = await this.client.forkSession(options, signal);
+    signal?.throwIfAborted();
+    return sessionId;
   }
 
   reportLastAction(event: ActionEventType, host?: unknown) {
@@ -311,21 +521,32 @@ export class AIRequestService {
   }
 
   async executeAction(id: AIActionId, options: AIActionOptions) {
-    this.actionHistory.push({ action: id, options });
+    options.signal?.throwIfAborted();
+    const recordedOptions = { ...options };
+    delete recordedOptions.onMessageCreated;
+    this.actionHistory.push({ action: id, options: recordedOptions });
     if (this.actionHistory.length > 10) {
       this.actionHistory.shift();
     }
-    this.actionEvents$.next({ action: id, options, event: 'started' });
+    this.actionEvents$.next({
+      action: id,
+      options: recordedOptions,
+      event: 'started',
+    });
     const definition = getActionDefinition(id);
     definition.validate?.(options);
     const promptName = resolveDefinitionValue(
       definition.promptName,
       options
     ) as CreateSessionOptions['promptName'];
-    const sessionId = await this.createSession({
-      promptName,
-      ...options,
-    } as CreateSessionOptions);
+    const sessionId = await this.createSession(
+      {
+        promptName,
+        ...options,
+      } as CreateSessionOptions,
+      options.signal
+    );
+    options.signal?.throwIfAborted();
     this.lastActionSessionId = sessionId;
 
     const actionId = resolveDefinitionValue(definition.actionId, options);
@@ -349,7 +570,11 @@ export class AIRequestService {
       definition.responseType === 'image'
         ? toImage(transportOptions)
         : textToText(transportOptions);
-    return this.wrapTextStream(stream as AsyncIterable<string>, id, options);
+    return this.wrapTextStream(
+      stream as AsyncIterable<string>,
+      id,
+      recordedOptions
+    );
   }
 }
 
@@ -362,7 +587,10 @@ export function createAIRequestService(
     eventSourceInitDict?: EventSourceInit
   ) => EventSource,
   realtime: Pick<NbstoreService['realtime'], 'request'>,
-  syncSelectedSources?: (docIds: string[]) => Promise<void>
+  syncSelectedSources?: (
+    docIds: string[],
+    signal?: AbortSignal
+  ) => Promise<void>
 ) {
   return new AIRequestService(
     new CopilotClient(gql, eventSource, realtime),

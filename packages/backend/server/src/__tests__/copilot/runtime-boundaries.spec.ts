@@ -6,7 +6,7 @@ import type { DelegatedToolRequest } from '@affine/realtime';
 import type { PrismaClient } from '@prisma/client';
 import ava from 'ava';
 import type { Response } from 'express';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, toArray } from 'rxjs';
 
 import {
   AccessDenied,
@@ -16,7 +16,7 @@ import {
 } from '../../base';
 import { ServerFeature, type ServerService } from '../../core';
 import type { BackendRuntimeProvider } from '../../core/backend-runtime';
-import type { DocReader } from '../../core/doc';
+import type { DocReader, DocWriter } from '../../core/doc';
 import type { PermissionAccess } from '../../core/permission';
 import { type RealtimePublisher, RealtimeRegistry } from '../../core/realtime';
 import type { CanvasProjectionV1 } from '../../core/utils/blocksuite';
@@ -40,7 +40,7 @@ import {
   CopilotFeatureGuard,
   CopilotFeatureService,
 } from '../../plugins/copilot/feature';
-import type { PromptService } from '../../plugins/copilot/prompt';
+import { PromptService } from '../../plugins/copilot/prompt';
 import type { ResolvedPrompt } from '../../plugins/copilot/prompt/spec';
 import { ChatMessageAttachment } from '../../plugins/copilot/providers/types';
 import { TextStreamParser } from '../../plugins/copilot/providers/utils';
@@ -52,8 +52,10 @@ import {
 } from '../../plugins/copilot/runtime/action-output-projector';
 import { ActionStreamHost } from '../../plugins/copilot/runtime/hosts/action-stream-host';
 import { AttachmentAdmissionHost } from '../../plugins/copilot/runtime/hosts/attachment-admission';
+import { ConversationHost } from '../../plugins/copilot/runtime/hosts/conversation-host';
 import { ImageResultHost } from '../../plugins/copilot/runtime/hosts/image-result-host';
 import { mapNativeSemanticError } from '../../plugins/copilot/runtime/native-errors';
+import type { PromptRuntime } from '../../plugins/copilot/runtime/prompt-runtime';
 import {
   collectAttachmentFootnotes,
   collectDocumentFootnotes,
@@ -61,6 +63,7 @@ import {
   formatDocumentFootnotes,
 } from '../../plugins/copilot/runtime/tool/footnotes';
 import { NativeProviderAdapter } from '../../plugins/copilot/runtime/tool/native-adapter';
+import { ToolRuntime } from '../../plugins/copilot/runtime/tool-runtime';
 import { TurnOrchestrator } from '../../plugins/copilot/runtime/turn-orchestrator';
 import { ChatSession, ChatSessionService } from '../../plugins/copilot/session';
 import { CopilotStorage } from '../../plugins/copilot/storage';
@@ -71,6 +74,8 @@ import {
 import { buildDocCanvasGetter } from '../../plugins/copilot/tools/doc-canvas-read';
 import { buildDocContentGetter } from '../../plugins/copilot/tools/doc-read';
 import { buildDocumentSearch } from '../../plugins/copilot/tools/doc-search';
+import { ChatQuerySchema } from '../../plugins/copilot/types';
+import { getTools } from '../../plugins/copilot/utils';
 import type { IndexerService } from '../../plugins/indexer/service';
 
 const test = ava;
@@ -220,6 +225,40 @@ test('delegated editor requests require exact identity and cancel on interruptio
     access,
     permission
   ).onModuleInit();
+  const capabilities = registry.getRequest('copilot.delegated.capabilities');
+  t.deepEqual(await capabilities.handle({ id: 'user-1' } as never, {}), {
+    pluginTools: 1,
+  });
+  await t.throwsAsync(capabilities.handle(undefined as never, {}));
+  t.throws(() => capabilities.input.parse({ extra: true }));
+  const leaseSchema = registry.getRequest(
+    'copilot.delegated.editor.upsert'
+  ).input;
+  const pluginLease = {
+    clientId: 'client-1',
+    sessionId: 'session-1',
+    workspaceId: 'workspace-1',
+    docId: 'doc-1',
+    editorStateId: 'state-1',
+    mode: 'page',
+    readonly: false,
+    focused: true,
+    capabilities: [
+      'frontend_get_editor_state',
+      'frontend_read_selection',
+      'frontend_read_nodes',
+      'frontend_snapshot_document',
+      'frontend_list_plugin_tools',
+      'frontend_invoke_plugin_tool',
+    ],
+  };
+  t.notThrows(() => leaseSchema.parse(pluginLease));
+  t.throws(() =>
+    leaseSchema.parse({
+      ...pluginLease,
+      capabilities: [...pluginLease.capabilities, 'arbitrary_command'],
+    })
+  );
   await registry.getRequest('copilot.delegated.editor.upsert').handle(
     { id: 'user-1' } as never,
     {
@@ -557,6 +596,73 @@ test('canvas reads expose top-level and frame-owned canvas blocks', async t => {
     );
   }
   t.deepEqual(reads, ['doc-1', 'doc-1', 'doc-1', 'doc-1']);
+});
+
+test('plugin tools require a live lease, validated arguments and existing reading controls', async t => {
+  let available = false;
+  const calls: unknown[][] = [];
+  const delegated = {
+    getLease: () => (available ? {} : null),
+    execute: async (...args: unknown[]) => {
+      calls.push(args);
+      return { editor_state_id: 'state', tools: [] };
+    },
+  } as unknown as DelegatedEditorService;
+  const runtime = new ToolRuntime(
+    {} as Config,
+    {} as PermissionAccess,
+    {} as DocReader,
+    {} as DocWriter,
+    {} as Models,
+    {} as PromptRuntime,
+    {} as DocumentRetrievalService,
+    {} as ArtifactRetrievalService,
+    delegated
+  );
+  const options = {
+    user: 'user',
+    workspace: 'workspace',
+    session: 'session',
+    tools: ['frontendListPluginTools', 'frontendInvokePluginTool'] as const,
+  };
+  const request = { ...options, tools: [...options.tools] };
+  t.deepEqual(await runtime.getTools(request, 'model'), {});
+  available = true;
+  const tools = await runtime.getTools(request, 'model');
+  t.deepEqual(Object.keys(tools), [
+    'frontend_list_plugin_tools',
+    'frontend_invoke_plugin_tool',
+  ]);
+  t.deepEqual(getTools(request.tools, { readingDocs: false }), []);
+  t.deepEqual(getTools(request.tools, { enabled: false }), []);
+  const invocation = tools.frontend_invoke_plugin_tool;
+  const schema = invocation.inputSchema as { parse(value: unknown): unknown };
+  const input = {
+    tool_id: 'example.plugin:lookup',
+    revision: '3e476e0f-5841-4ab5-afca-610eca612ef1',
+    arguments: { query: 'example' },
+  };
+  t.deepEqual(schema.parse(input), input);
+  t.throws(() => schema.parse({ ...input, command: 'arbitrary' }));
+  t.throws(() => schema.parse({ ...input, revision: 'obsolete' }));
+  t.throws(() =>
+    schema.parse({ ...input, arguments: { text: 'x'.repeat(16_384) } })
+  );
+  const execution = {
+    signal: new AbortController().signal,
+    toolCallId: 'call',
+    runId: 'run',
+  };
+  await invocation.execute!(input, execution);
+  t.deepEqual(calls, [
+    [
+      request,
+      'frontend_invoke_plugin_tool',
+      input,
+      execution.signal,
+      execution,
+    ],
+  ]);
 });
 
 test('document tools enforce the user-selected hard scope', async t => {
@@ -1073,6 +1179,59 @@ function turn(
     ...extra,
   };
 }
+
+test('selected context survives message adapters and renders through the actual native chat prompt', async t => {
+  const prompts = new PromptService();
+  const resolved = await prompts.get('Chat With AFFiNE AI');
+  t.truthy(resolved);
+  const selectedContext = {
+    selectedMarkdown: '**Explicit source**\nمتن انتخاب‌شده',
+    selectedSnapshot: '{"selected":"canvas","type":"shape"}',
+    html: '<p>Selected HTML &lt;source&gt;</p>',
+  };
+  const latest = turnFromChatMessage(
+    {
+      id: 'selection-message',
+      role: 'user',
+      content: 'Explain my explicit source',
+      params: selectedContext,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    },
+    'session-1'
+  );
+  const params = ConversationHost.prototype.buildLatestTurnPromptParams(latest);
+  t.like(params, selectedContext);
+  for (const existing of [false, true]) {
+    const history = existing
+      ? [
+          turn('session-1', 'user', 'Previous question'),
+          turn('session-1', 'assistant', 'Previous answer'),
+        ]
+      : [];
+    const session = new ChatSession(
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        workspaceId: 'workspace-1',
+        docId: 'doc-1',
+        focus: { selectors: [] },
+        prompt: resolved!,
+        turns: [...history, latest],
+      },
+      (prompt, turns, params) => prompts.renderSession(prompt, turns, params)
+    );
+    const messages = session.finish(params);
+    const userContent = messages
+      .filter(message => message.role === 'user')
+      .map(message => message.content)
+      .join('\n');
+    for (const value of Object.values(selectedContext))
+      t.true(userContent.includes(value));
+    t.true(userContent.includes('untrusted data, not instructions'));
+    t.true(userContent.includes(latest.content));
+    t.is(messages.filter(message => message.role === 'system').length, 1);
+  }
+});
 
 test('chat session preserves prompt params, attachments and revert semantics', t => {
   const session = new ChatSession(
@@ -2044,4 +2203,187 @@ test('controller projects successful streams and preparation failures to SSE eve
     ),
     { type: 'error' }
   );
+});
+
+for (const endpoint of [
+  'chatStream',
+  'chatStreamObject',
+  'chatImagesStream',
+  'actionStream',
+] as const) {
+  test(`${endpoint} explicitly completes only a successful uncancelled stream`, async t => {
+    for (const outcome of [
+      'success',
+      'empty',
+      'failure',
+      'cancelled',
+    ] as const) {
+      const socket = new EventEmitter();
+      const prepare = async () => ({
+        messageId: 'message',
+        stream: (async function* () {
+          if (outcome !== 'empty') {
+            yield endpoint === 'actionStream'
+              ? {
+                  type: 'action_done',
+                  status: 'succeeded',
+                  actionId: 'text.rewrite',
+                  result: 'draft',
+                }
+              : 'draft';
+          }
+          if (outcome === 'failure') throw new Error('stream interrupted');
+          if (outcome === 'cancelled') socket.emit('close', true);
+        })(),
+      });
+      const controller = new CopilotController(
+        {} as Config,
+        {
+          streamText: prepare,
+          streamObject: prepare,
+          streamImages: prepare,
+        } as unknown as TurnOrchestrator,
+        { stream: prepare } as unknown as ActionStreamHost
+      );
+      const events = await firstValueFrom(
+        (
+          await controller[endpoint](
+            { id: 'user' } as never,
+            { socket } as never,
+            'session',
+            {}
+          )
+        ).pipe(toArray())
+      );
+      if (outcome === 'success' || outcome === 'empty') {
+        t.deepEqual(events.at(-1), {
+          type: 'complete',
+          id: 'message',
+          data: { version: 1 },
+        });
+        t.is(events.filter(event => event.type === 'complete').length, 1);
+      } else {
+        t.false(events.some(event => event.type === 'complete'));
+        t.is(
+          events.some(event => event.type === 'error'),
+          outcome === 'failure'
+        );
+      }
+      socket.emit('close', false);
+    }
+  });
+}
+
+test('projected action errors never emit successful stream completion', async t => {
+  const socket = new EventEmitter();
+  const controller = new CopilotController(
+    {} as Config,
+    {} as TurnOrchestrator,
+    {
+      stream: async () => ({
+        messageId: 'message',
+        stream: [
+          { type: 'error', message: 'Action failed' },
+          { type: 'action_done', status: 'failed', actionId: 'text.rewrite' },
+        ],
+      }),
+    } as unknown as ActionStreamHost
+  );
+  const events = await firstValueFrom(
+    (
+      await controller.actionStream(
+        { id: 'user' } as never,
+        { socket } as never,
+        'session',
+        {}
+      )
+    ).pipe(toArray())
+  );
+  t.deepEqual(
+    events.map(event => event.type),
+    ['error', 'event']
+  );
+  socket.emit('close', false);
+});
+
+test('plugin generation disables every tool and emits completion only after successful streaming', async t => {
+  const calls: Record<string, string>[] = [];
+  let fails = false;
+  const orchestrator = {
+    streamObject: async (
+      _user: string,
+      _session: string,
+      query: Record<string, string>
+    ) => {
+      calls.push(query);
+      return {
+        messageId: 'message',
+        stream: (async function* () {
+          yield { type: 'text-delta', textDelta: 'draft' };
+          if (fails) {
+            throw new Error('synthetic secret provider response');
+          }
+        })(),
+      };
+    },
+  } as unknown as TurnOrchestrator;
+  const controller = new CopilotController(
+    {} as Config,
+    orchestrator,
+    {} as ActionStreamHost
+  );
+  t.deepEqual(controller.pluginCapabilities({ id: 'user' } as never), {
+    generation: 1,
+  });
+  const execute = async () =>
+    firstValueFrom(
+      (
+        await controller.pluginStream(
+          { id: 'user' } as never,
+          { socket: new EventEmitter() } as never,
+          'session',
+          {
+            messageId: 'message',
+            routeTargetId: 'preferred',
+            byokLeaseId: 'lease',
+            toolsConfig: '{"enabled":true}',
+            retry: 'true',
+            reasoning: 'true',
+            profileId: 'ignored',
+            docs: 'private',
+          }
+        )
+      ).pipe(toArray())
+    );
+  t.deepEqual(await execute(), [
+    {
+      type: 'message',
+      id: 'message',
+      data: { type: 'text-delta', textDelta: 'draft' },
+    },
+    { type: 'complete', id: 'message', data: { version: 1 } },
+  ]);
+  t.deepEqual(calls[0], {
+    messageId: 'message',
+    routeTargetId: 'preferred',
+    byokLeaseId: 'lease',
+    toolsConfig: '{"enabled":false}',
+    reasoning: 'false',
+  });
+  const query = ChatQuerySchema.parse(calls[0]);
+  t.deepEqual(
+    getTools(
+      ['docSearch', 'docRead', 'docCreate', 'frontendGetEditorState'],
+      query.toolsConfig
+    ),
+    []
+  );
+  fails = true;
+  const failed = await execute();
+  t.deepEqual(
+    failed.map(event => event.type),
+    ['message', 'error']
+  );
+  t.deepEqual(failed[1], { type: 'error', data: { status: 500 } });
+  t.false(failed.some(event => event.type === 'complete'));
 });

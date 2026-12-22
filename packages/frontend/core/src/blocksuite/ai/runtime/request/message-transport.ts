@@ -28,6 +28,7 @@ export type TextToTextOptions = {
   modelId?: string;
   routeTargetId?: string;
   toolsConfig?: AIToolsConfig;
+  onMessageCreated?: (messageId: string) => void;
 };
 
 export type ToImageOptions = TextToTextOptions & {
@@ -154,8 +155,17 @@ export function textToText({
   modelId,
   routeTargetId,
   toolsConfig,
+  onMessageCreated,
 }: TextToTextOptions) {
   let messageId: string | undefined;
+  const acknowledgeMessage = () => {
+    if (!messageId) return;
+    try {
+      onMessageCreated?.(messageId);
+    } catch {
+      console.warn('AI chat message acknowledgement failed.');
+    }
+  };
 
   if (stream) {
     return {
@@ -170,6 +180,7 @@ export function textToText({
             timeout,
             signal,
           });
+          acknowledgeMessage();
         }
         if (signal?.aborted) {
           return;
@@ -240,6 +251,7 @@ export function textToText({
           timeout,
           signal,
         });
+        acknowledgeMessage();
       }
       if (signal?.aborted) {
         return '';

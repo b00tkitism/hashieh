@@ -100,6 +100,8 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
       }
       .action-button {
         cursor: pointer;
+        min-width: 44px;
+        min-height: 44px;
         color: ${unsafeCSSVarV2('text/primary')};
         background: ${unsafeCSSVarV2('button/secondary')};
         border-radius: 8px;
@@ -161,7 +163,8 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
       ${
         this.showAction
           ? html`<div class="action">
-              <span
+              <button
+                type="button"
                 class="action-button"
                 @click=${this.onClick}
                 data-testid="ai-error-action-button"
@@ -174,7 +177,7 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
                       </affine-tooltip>`
                     : nothing
                 }
-              </span>
+              </button>
             </div>`
           : nothing
       }
@@ -289,9 +292,15 @@ export function AIChatErrorRenderer(
       showAction: false,
     });
   } else {
-    return GeneralErrorRenderer({
-      errorMessage: error.message,
-    });
+    return GeneralErrorRenderer(
+      retry
+        ? {
+            actionText: I18n['com.affine.ai.error.retry'](),
+            actionTooltip: '',
+            onClick: retry,
+          }
+        : {}
+    );
   }
 }
 

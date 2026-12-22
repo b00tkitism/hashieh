@@ -1,9 +1,30 @@
-import { Service } from '@toeverything/infra';
+import {
+  type ReadonlySignal,
+  signal as createSignal,
+} from '@preact/signals-core';
+import { LiveData, Service } from '@toeverything/infra';
 
+import type { ServerService } from '../../cloud';
 import type { CacheStorage, GlobalStateService } from '../../storage';
-
-const AI_DRAFTS_KEY = 'AIDrafts';
-const AI_DRAFT_FILES_PREFIX = 'AIDraftFile:';
+import { withDraftAbort } from './ai-draft-async';
+import {
+  type AIDraftContext,
+  copyDraftContext,
+  DRAFT_FIELDS,
+  emptyDraftContext,
+} from './ai-draft-context';
+import {
+  type DraftRecoveryReview,
+  encodeDraftBytes,
+  exportDraftRecovery,
+  parseDraftRecovery,
+  summarizeDraftRecovery,
+} from './ai-draft-recovery';
+import {
+  AIDraftConflictError,
+  type AIDraftRecord,
+  type AIDraftStorage,
+} from './ai-draft-storage';
 
 export interface CacheFile {
   name: string;
@@ -12,153 +33,458 @@ export interface CacheFile {
   cacheKey: string;
 }
 
-export interface AIDraftState {
+export interface AIDraftState extends AIDraftContext {
   input: string;
   quote: string;
   markdown: string;
   images: File[];
 }
 
-export interface AIDraftGlobal {
+export interface AIDraftGlobal extends AIDraftContext {
   input: string;
   quote: string;
   markdown: string;
   images: CacheFile[];
 }
 
-const DEFAULT_VALUE = {
-  input: '',
-  quote: '',
-  markdown: '',
-  images: [],
-};
+export interface AIDraftSnapshot extends AIDraftState {
+  missingImages: CacheFile[];
+}
+
+export interface AIDraft {
+  readonly signal: AbortSignal;
+  readonly issue: ReadonlySignal<
+    'storage' | 'conflict' | 'missing' | undefined
+  >;
+  readonly ready: ReadonlySignal<boolean>;
+  isCurrent(): boolean;
+  getDraft(): Promise<AIDraftSnapshot>;
+  setDraft(
+    data: Partial<AIDraftState>,
+    options?: { discardMissing?: boolean; signal?: AbortSignal }
+  ): Promise<void>;
+  exportDraft(
+    data: AIDraftState,
+    options?: { signal?: AbortSignal }
+  ): Promise<Blob>;
+  prepareRecovery(
+    file: Blob,
+    options?: { signal?: AbortSignal }
+  ): Promise<DraftRecoveryReview>;
+  applyRecovery(
+    review: DraftRecoveryReview,
+    options?: { signal?: AbortSignal }
+  ): Promise<AIDraftSnapshot>;
+  hasLegacyDraft(): boolean;
+  exportLegacyDraft(options?: { signal?: AbortSignal }): Promise<Blob>;
+}
 
 export class AIDraftService extends Service {
-  private state: AIDraftState | null = null;
-  private loadingState: Promise<void> | null = null;
-  private writes = Promise.resolve();
+  readonly account$ = this.serverService.server.account$;
+  private accountId = this.account$.value?.id ?? null;
+  readonly owner$ = new LiveData({ accountId: this.accountId, revision: 0 });
+  private controller = new AbortController();
+  private disposed = false;
 
   constructor(
+    private readonly storage: AIDraftStorage,
+    private readonly serverService: ServerService,
     private readonly globalStateService: GlobalStateService,
     private readonly cacheStorage: CacheStorage
   ) {
     super();
+    const subscription = this.account$.subscribe(() => this.syncAccount());
+    this.disposables.push(() => subscription.unsubscribe());
   }
 
-  setDraft = (data: Partial<AIDraftState>) => {
-    const write = this.writes.then(async () => {
-      const state = await this.getState();
-      const newState = { ...state, ...data };
-      this.state = newState;
-      await this.saveDraft(newState);
-    });
-    this.writes = write.catch(() => undefined);
-    return write;
-  };
+  private syncAccount() {
+    if (this.disposed) return;
+    const accountId = this.account$.value?.id ?? null;
+    if (accountId === this.accountId) return;
+    this.accountId = accountId;
+    const previous = this.controller;
+    this.controller = new AbortController();
+    this.owner$.next({ accountId, revision: this.owner$.value.revision + 1 });
+    previous.abort();
+  }
 
-  getDraft = async () => {
-    await this.writes;
-    return await this.getState();
-  };
-
-  private readonly saveDraft = async (state: AIDraftState) => {
-    const draft =
-      this.globalStateService.globalState.get<AIDraftGlobal>(AI_DRAFTS_KEY) ||
-      DEFAULT_VALUE;
-
-    const addedImages = state.images.filter(image => {
-      return !draft.images.some(cacheImage => {
-        return cacheImage.cacheKey === this.getCacheKey(image);
-      });
-    });
-    const removedImages = draft.images.filter(cacheImage => {
-      return !state.images.some(image => {
-        return cacheImage.cacheKey === this.getCacheKey(image);
-      });
-    });
-
-    const cacheKeys = removedImages.map(image => image.cacheKey);
-    await this.removeFilesFromCache(cacheKeys);
-    await this.addFilesToCache(addedImages);
-
-    this.globalStateService.globalState.set<AIDraftGlobal>(AI_DRAFTS_KEY, {
-      input: state.input,
-      quote: state.quote,
-      markdown: state.markdown,
-      images: state.images.map(image => {
-        return {
-          name: image.name,
-          size: image.size,
-          type: image.type,
-          cacheKey: this.getCacheKey(image),
-        };
-      }),
-    });
-  };
-
-  private readonly initState = async () => {
-    const draft =
-      this.globalStateService.globalState.get<AIDraftGlobal>(AI_DRAFTS_KEY);
-    if (draft) {
-      const images = await this.restoreFilesFromData(draft.images);
-      this.state = {
-        input: draft.input,
-        quote: draft.quote,
-        markdown: draft.markdown,
-        images,
+  createDraft(
+    workspaceId: string,
+    docId?: string,
+    expectedAccountId = this.account$.value?.id ?? null
+  ): AIDraft {
+    if (!workspaceId) throw new Error('AI draft workspace is required');
+    this.syncAccount();
+    const { server } = this.serverService;
+    const key = JSON.stringify([
+      server.baseUrl,
+      server.id,
+      expectedAccountId,
+      workspaceId,
+      docId ?? null,
+    ]);
+    const { signal } = this.controller;
+    const isCurrent = () =>
+      !this.disposed &&
+      !signal.aborted &&
+      expectedAccountId === (this.account$.value?.id ?? null);
+    const assertCurrent = () => {
+      if (!isCurrent())
+        throw new DOMException('AI draft owner changed', 'AbortError');
+    };
+    let queue = Promise.resolve();
+    let baseline: AIDraftRecord | undefined;
+    let missingImages: CacheFile[] = [];
+    const reviews = new WeakMap<
+      DraftRecoveryReview,
+      { state: AIDraftSnapshot; baseline: AIDraftRecord; expires: number }
+    >();
+    let reading: Promise<AIDraftSnapshot> | undefined;
+    const issue = createSignal<'storage' | 'conflict' | 'missing' | undefined>(
+      undefined
+    );
+    const ready = createSignal(false);
+    const fields = DRAFT_FIELDS;
+    const failedFields = new Set<keyof AIDraftState>();
+    let needsReload = false;
+    const enqueue = <Value>(
+      operation: (operationSignal: AbortSignal) => Promise<Value>,
+      changed: 'read' | 'export' | readonly (keyof AIDraftState)[] = 'read',
+      externalSignal?: AbortSignal
+    ) => {
+      const operationSignal = externalSignal
+        ? AbortSignal.any([signal, externalSignal])
+        : signal;
+      let pending: typeof operation | undefined = operation;
+      const release = () => {
+        pending = undefined;
+        operationSignal.removeEventListener('abort', release);
       };
-    } else {
-      this.state = DEFAULT_VALUE;
-    }
-  };
-
-  private readonly getState = async () => {
-    if (!this.state) {
-      this.loadingState ??= this.initState().finally(() => {
-        this.loadingState = null;
-      });
-      await this.loadingState;
-    }
-    return this.state as AIDraftState;
-  };
-
-  private readonly getCacheKey = (file: File) => {
-    return AI_DRAFT_FILES_PREFIX + file.name + file.size;
-  };
-
-  private readonly addFilesToCache = async (files: File[]) => {
-    for (const file of files) {
-      const arrayBuffer = await file.arrayBuffer();
-      const cacheKey = this.getCacheKey(file);
-      await this.cacheStorage.set(cacheKey, arrayBuffer);
-    }
-  };
-
-  private readonly removeFilesFromCache = async (cacheKeys: string[]) => {
-    for (const cacheKey of cacheKeys) {
-      await this.cacheStorage.del(cacheKey);
-    }
-  };
-
-  private readonly restoreFilesFromData = async (
-    cacheFiles: CacheFile[]
-  ): Promise<File[]> => {
-    const files: File[] = [];
-    for (const cacheFile of cacheFiles) {
-      try {
-        const arrayBuffer = await this.cacheStorage.get<ArrayBuffer>(
-          cacheFile.cacheKey
-        );
-        if (arrayBuffer) {
-          const file = new File([arrayBuffer], cacheFile.name, {
-            type: cacheFile.type,
+      if (operationSignal.aborted) release();
+      else operationSignal.addEventListener('abort', release, { once: true });
+      const result = queue
+        .then(() => {
+          const run = pending;
+          release();
+          assertCurrent();
+          operationSignal.throwIfAborted();
+          if (!run)
+            throw new DOMException(
+              'AI draft operation was cancelled',
+              'AbortError'
+            );
+          return run(operationSignal);
+        })
+        .catch(error => {
+          if (isCurrent() && changed !== 'export' && !operationSignal.aborted) {
+            if (changed === 'read') needsReload = true;
+            else changed.forEach(field => failedFields.add(field));
+            issue.value =
+              error instanceof AIDraftConflictError ? 'conflict' : 'storage';
+          }
+          throw error;
+        });
+      queue = result.then(
+        () => undefined,
+        () => undefined
+      );
+      return withDraftAbort(result, operationSignal);
+    };
+    return {
+      signal,
+      issue,
+      ready,
+      isCurrent,
+      getDraft: () => {
+        if (!reading) {
+          ready.value = false;
+          reading = enqueue(async operationSignal => {
+            const loaded = await this.storage.read(key, operationSignal);
+            assertCurrent();
+            baseline = loaded.record;
+            missingImages = loaded.state.missingImages.map(image => ({
+              ...image,
+            }));
+            needsReload = false;
+            failedFields.clear();
+            issue.value = loaded.state.missingImages.length
+              ? 'missing'
+              : undefined;
+            ready.value = true;
+            return loaded.state;
           });
-          files.push(file);
+          const clear = () => {
+            reading = undefined;
+          };
+          reading.then(clear, clear);
         }
-      } catch (error) {
-        console.warn(`Failed to restore file ${cacheFile.name}:`, error);
-      }
-    }
-    return files;
-  };
+        return reading.then(state => ({
+          ...state,
+          ...copyDraftContext(state),
+          images: [...state.images],
+          missingImages: state.missingImages.map(image => ({ ...image })),
+        }));
+      },
+      setDraft: (data, options) => {
+        let context: AIDraftContext;
+        try {
+          context = copyDraftContext(data);
+        } catch (error) {
+          return enqueue(
+            async () => {
+              throw error;
+            },
+            fields.filter(field => data[field] !== undefined),
+            options?.signal
+          );
+        }
+        const patch = {
+          ...data,
+          ...context,
+          ...(data.images ? { images: [...data.images] } : {}),
+        };
+        return enqueue(
+          async operationSignal => {
+            if (!baseline) {
+              const loaded = await this.storage.read(key, operationSignal);
+              baseline = loaded.record;
+              missingImages = loaded.state.missingImages.map(image => ({
+                ...image,
+              }));
+            }
+            const images = patch.images
+              ? await Promise.all(
+                  patch.images.map(async file => ({
+                    name: file.name,
+                    size: file.size,
+                    type: file.type,
+                    cacheKey: `${key}\0${crypto.randomUUID()}`,
+                    bytes: await withDraftAbort(
+                      file.arrayBuffer(),
+                      operationSignal
+                    ),
+                  }))
+                )
+              : undefined;
+            assertCurrent();
+            const previous = baseline;
+            const retainedMissing =
+              patch.images && options?.discardMissing ? [] : missingImages;
+            baseline = await this.storage.write(
+              key,
+              { ...patch, images, missingImages: retainedMissing },
+              baseline,
+              operationSignal
+            );
+            assertCurrent();
+            missingImages = retainedMissing;
+            const changed = fields.filter(field => patch[field] !== undefined);
+            changed.forEach(field => failedFields.delete(field));
+            if (
+              fields.some(
+                field =>
+                  patch[field] === undefined &&
+                  JSON.stringify(previous[field]) !==
+                    JSON.stringify(baseline?.[field])
+              )
+            ) {
+              needsReload = true;
+              issue.value = 'conflict';
+            } else if (
+              !needsReload &&
+              !failedFields.size &&
+              (patch.images || issue.value !== 'missing')
+            ) {
+              issue.value = missingImages.length ? 'missing' : undefined;
+            }
+            if (ready.value || patch.images || !baseline.images.length)
+              ready.value = true;
+          },
+          fields.filter(field => patch[field] !== undefined),
+          options?.signal
+        );
+      },
+      exportDraft: async (data, options) => {
+        assertCurrent();
+        const operationSignal = options?.signal
+          ? AbortSignal.any([signal, options.signal])
+          : signal;
+        const exported = await exportDraftRecovery(
+          { ...data, images: [...data.images] },
+          missingImages,
+          operationSignal
+        );
+        assertCurrent();
+        return exported;
+      },
+      prepareRecovery: async (file, options) => {
+        assertCurrent();
+        const operationSignal = options?.signal
+          ? AbortSignal.any([signal, options.signal])
+          : signal;
+        const state = await parseDraftRecovery(file, operationSignal);
+        return enqueue(
+          async operationSignal => {
+            const target = await this.storage.read(key, operationSignal);
+            assertCurrent();
+            const review = Object.freeze({
+              before: summarizeDraftRecovery(
+                target.record,
+                target.record.images.map(image => ({
+                  ...image,
+                  missing: target.state.missingImages.some(
+                    missing => missing.cacheKey === image.cacheKey
+                  ),
+                }))
+              ),
+              after: summarizeDraftRecovery(state, [
+                ...state.images.map(image => ({
+                  name: image.name,
+                  size: image.size,
+                  type: image.type,
+                  missing: false,
+                })),
+                ...state.missingImages.map(image => ({
+                  ...image,
+                  missing: true,
+                })),
+              ]),
+            });
+            reviews.set(review, {
+              state,
+              baseline: target.record,
+              expires: performance.now() + 5 * 60 * 1000,
+            });
+            return review;
+          },
+          'export',
+          options?.signal
+        );
+      },
+      applyRecovery: (review, options) => {
+        const approved = reviews.get(review);
+        reviews.delete(review);
+        if (!approved || approved.expires <= performance.now())
+          return Promise.reject(
+            new Error('AI draft recovery review is no longer valid')
+          );
+        return enqueue(
+          async operationSignal => {
+            if (approved.expires <= performance.now())
+              throw new Error('AI draft recovery review is no longer valid');
+            const { state } = approved;
+            const context = {
+              ...emptyDraftContext(),
+              ...copyDraftContext(state),
+            };
+            const images = await Promise.all(
+              state.images.map(async file => ({
+                name: file.name,
+                size: file.size,
+                type: file.type,
+                cacheKey: `${key}\0${crypto.randomUUID()}`,
+                bytes: await withDraftAbort(
+                  file.arrayBuffer(),
+                  operationSignal
+                ),
+              }))
+            );
+            const missing = state.missingImages.map(image => ({
+              ...image,
+              cacheKey: `${key}\0${crypto.randomUUID()}`,
+            }));
+            const next = await this.storage.write(
+              key,
+              {
+                ...context,
+                input: state.input,
+                quote: state.quote,
+                markdown: state.markdown,
+                images,
+                missingImages: missing,
+                reviewRevision: approved.baseline.revision,
+              },
+              approved.baseline,
+              operationSignal
+            );
+            assertCurrent();
+            baseline = next;
+            missingImages = missing;
+            failedFields.clear();
+            needsReload = false;
+            issue.value = missing.length ? 'missing' : undefined;
+            ready.value = true;
+            return {
+              ...copyDraftContext(context),
+              input: state.input,
+              quote: state.quote,
+              markdown: state.markdown,
+              images: [...state.images],
+              missingImages: missing.map(image => ({ ...image })),
+            };
+          },
+          'export',
+          options?.signal
+        );
+      },
+      hasLegacyDraft: () =>
+        isCurrent() &&
+        this.globalStateService.globalState.keys().includes('AIDrafts'),
+      exportLegacyDraft: async options => {
+        assertCurrent();
+        const operationSignal = options?.signal
+          ? AbortSignal.any([signal, options.signal])
+          : signal;
+        operationSignal.throwIfAborted();
+        const legacy =
+          this.globalStateService.globalState.get<AIDraftGlobal>('AIDrafts');
+        if (!legacy || !Array.isArray(legacy.images))
+          throw new Error('Legacy AI draft is unavailable');
+        const attachments = [];
+        for (const file of legacy.images) {
+          assertCurrent();
+          let bytes: ArrayBuffer | undefined;
+          if (
+            typeof file.cacheKey === 'string' &&
+            file.cacheKey.startsWith('AIDraftFile:')
+          ) {
+            bytes = await withDraftAbort(
+              this.cacheStorage.get<ArrayBuffer>(file.cacheKey),
+              operationSignal
+            ).catch(() => {
+              operationSignal.throwIfAborted();
+              return undefined;
+            });
+          }
+          assertCurrent();
+          let data: string | null = null;
+          if (bytes instanceof ArrayBuffer) {
+            data = encodeDraftBytes(bytes);
+          }
+          attachments.push({ ...file, data, missing: data === null });
+        }
+        assertCurrent();
+        operationSignal.throwIfAborted();
+        return new Blob(
+          [
+            JSON.stringify({
+              format: 'affine-ai-draft-recovery',
+              version: 1,
+              owner: null,
+              draft: legacy,
+              attachments,
+            }),
+          ],
+          { type: 'application/json' }
+        );
+      },
+    };
+  }
+
+  override dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.controller.abort();
+    super.dispose();
+  }
 }

@@ -1,6 +1,8 @@
 /**
  * @vitest-environment happy-dom
  */
+import { I18n } from '@affine/i18n';
+import type { PluginAIBridge } from '@affine-ext/host/ai';
 import { ImageProxyService } from '@blocksuite/affine/shared/adapters';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -8,6 +10,11 @@ import { ChatContentStreamObjects } from '../../ai-message-content/stream-object
 import { ToolResultCard } from '../tool-result-card';
 import { WebCrawlTool } from '../web-crawl';
 import { WebSearchTool } from '../web-search';
+
+const plugins = vi.hoisted(() => ({
+  bridge: undefined as PluginAIBridge | undefined,
+}));
+vi.mock('@affine-ext/host/ai', () => ({ getPluginAI: () => plugins.bridge }));
 
 function defineOnce(name: string, ctor: CustomElementConstructor) {
   if (!customElements.get(name)) {
@@ -17,6 +24,7 @@ function defineOnce(name: string, ctor: CustomElementConstructor) {
 
 describe('AI tool result image proxy', () => {
   beforeEach(() => {
+    plugins.bridge = undefined;
     vi.unstubAllGlobals();
   });
 
@@ -140,5 +148,160 @@ describe('AI tool result image proxy', () => {
     expect(searchFallback.style.display).toBe('none');
 
     stream.remove();
+  });
+
+  test('plugin result cards render bounded untrusted text without interpreting markup', async () => {
+    defineOnce('tool-result-card', ToolResultCard);
+    defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
+    const stream = document.createElement(
+      'chat-content-stream-objects'
+    ) as ChatContentStreamObjects;
+    const payload = '<img src=x onerror=alert(1)>';
+    stream.answer = [
+      {
+        type: 'tool-result',
+        toolCallId: 'discover',
+        toolName: 'frontend_list_plugin_tools',
+        args: {},
+        result: {
+          tools: Array.from({ length: 10 }, (_, index) => ({
+            id: `example.plugin:tool-${index}`,
+            description: payload + 'x'.repeat(500),
+          })),
+        },
+      },
+      {
+        type: 'tool-result',
+        toolCallId: 'invoke',
+        toolName: 'frontend_invoke_plugin_tool',
+        args: {},
+        result: {
+          tool_id: 'example.plugin:tool-0',
+          result: { text: payload + 'x'.repeat(4000) },
+        },
+      },
+    ];
+    document.body.append(stream);
+    try {
+      await stream.updateComplete;
+      const cards = [
+        ...stream.querySelectorAll<ToolResultCard>('tool-result-card'),
+      ];
+      await Promise.all(cards.map(card => card.updateComplete));
+      expect(cards).toHaveLength(2);
+      expect(cards[0].name).toBe(
+        I18n['com.affine.ai.chat-panel.tool.plugin.discovered']({ count: '10' })
+      );
+      expect(cards[0].results).toHaveLength(4);
+      expect(cards[0].results[0].content).toHaveLength(400);
+      expect(cards[1].name).toBe(
+        I18n['com.affine.ai.chat-panel.tool.plugin.returned']()
+      );
+      expect(cards[1].results[0].content).toHaveLength(2000);
+      expect(stream.textContent).toContain(payload);
+      expect(stream.querySelector('img')).toBeNull();
+      expect(
+        stream.querySelectorAll('[role="status"][aria-live="polite"]')
+      ).toHaveLength(2);
+    } finally {
+      stream.remove();
+    }
+  });
+
+  test('plugin failures never display raw transport or handler errors', async () => {
+    defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
+    const stream = document.createElement(
+      'chat-content-stream-objects'
+    ) as ChatContentStreamObjects;
+    stream.answer = [
+      {
+        type: 'tool-result',
+        toolCallId: 'invoke',
+        toolName: 'frontend_invoke_plugin_tool',
+        args: {},
+        result: {
+          error: { code: 'FAILED', message: 'private server response' },
+        },
+      },
+    ];
+    document.body.append(stream);
+    try {
+      await stream.updateComplete;
+      expect(stream.querySelector('tool-call-failed')).toHaveProperty(
+        'name',
+        I18n['com.affine.ai.chat-panel.tool.plugin.failed']()
+      );
+      expect(stream.innerHTML).not.toContain('private server response');
+      expect(stream.querySelector('tool-result-card')).toBeNull();
+    } finally {
+      stream.remove();
+    }
+  });
+
+  test('proposal cards use live host state, never a provider claim of approval', async () => {
+    defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
+    let update: (() => void) | undefined;
+    let status: 'pending' | 'applied' = 'pending';
+    const unsubscribe = vi.fn();
+    const review = vi.fn();
+    plugins.bridge = {
+      accountId: () => 'account',
+      list: () => [],
+      invoke: async () => ({}),
+      subscribe: listener => {
+        update = listener;
+        return unsubscribe;
+      },
+      proposal: () => ({
+        id: 'proposal',
+        status,
+        owner: { id: 'plugin', name: 'Plugin', version: '1.0.0' },
+        summary: 'Change',
+        document: { id: 'doc', title: 'Document' },
+        expiresAt: Date.now() + 5000,
+      }),
+      review,
+      cancel: vi.fn(),
+    };
+    const stream = document.createElement(
+      'chat-content-stream-objects'
+    ) as ChatContentStreamObjects;
+    stream.answer = [
+      {
+        type: 'tool-result',
+        toolCallId: 'invoke',
+        toolName: 'frontend_invoke_plugin_tool',
+        args: {},
+        result: {
+          result: {
+            type: 'proposal',
+            proposalId: 'proposal',
+            status: 'applied',
+          },
+        },
+      },
+    ];
+    document.body.append(stream);
+    try {
+      await stream.updateComplete;
+      expect(stream.textContent).toContain(
+        I18n['com.affine.plugins.ai.status.pending']()
+      );
+      expect(stream.textContent).not.toContain(
+        I18n['com.affine.plugins.ai.status.applied']()
+      );
+      stream.querySelector('button')!.click();
+      expect(review).toHaveBeenCalledWith('proposal');
+      status = 'applied';
+      update!();
+      await stream.updateComplete;
+      expect(stream.textContent).toContain(
+        I18n['com.affine.plugins.ai.status.applied']()
+      );
+      expect(stream.querySelector('button')).toBeNull();
+    } finally {
+      stream.remove();
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce();
   });
 });

@@ -23,25 +23,34 @@ import { createRef, type Ref, ref } from 'lit/directives/ref.js';
 import { throttle } from 'lodash-es';
 
 import type { AppSidebarConfig } from '../../chat-panel/chat-config';
-import { AIAppEvents, type AIError } from '../../provider';
+import { type AIError } from '../../provider';
 import {
   AIChatRuntime,
   type AIChatSnapshot,
   PlaygroundAIChatSessionStrategy,
 } from '../../runtime/chat';
-import { getAIRequestService } from '../../runtime/request';
+import {
+  type AIChatRequestScope,
+  AIChatScopeController,
+} from '../../runtime/chat/scope-controller';
 import { HISTORY_IMAGE_ACTIONS } from '../../utils/history-image-actions';
 import type { SearchMenuConfig } from '../ai-chat-add-context';
 import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { ChatContextValue } from '../ai-chat-content';
+import {
+  type ChatContextCapture,
+  ChatContextOwnership,
+  type ChatImageChange,
+} from '../ai-chat-content/context-ownership';
 import type { AIPlaygroundConfig, AIReasoningConfig } from '../ai-chat-input';
+import { MAX_IMAGE_COUNT } from '../ai-chat-input/const';
 import {
   type AIChatMessages,
   type HistoryMessage,
   isChatMessage,
 } from '../ai-chat-messages';
 
-const DEFAULT_CHAT_CONTEXT_VALUE: ChatContextValue = {
+const createInitialChatContext = (): ChatContextValue => ({
   quote: '',
   images: [],
   abortController: null,
@@ -54,7 +63,7 @@ const DEFAULT_CHAT_CONTEXT_VALUE: ChatContextValue = {
   combinedElementsMarkdown: null,
   docs: [],
   html: null,
-};
+});
 
 export class PlaygroundChat extends SignalWatcher(
   WithDisposable(ShadowlessElement)
@@ -202,7 +211,10 @@ export class PlaygroundChat extends SignalWatcher(
   accessor isLoading = false;
 
   @state()
-  accessor chatContextValue: ChatContextValue = DEFAULT_CHAT_CONTEXT_VALUE;
+  accessor chatContextValue: ChatContextValue = createInitialChatContext();
+
+  @state()
+  private accessor loadedSession: CopilotChatHistoryFragment | null = null;
 
   @state()
   accessor runtimeSnapshot: AIChatSnapshot | null = null;
@@ -211,8 +223,50 @@ export class PlaygroundChat extends SignalWatcher(
     createRef<AIChatMessages>();
 
   private runtime: AIChatRuntime | null = null;
+  private readonly contextOwnership = new ChatContextOwnership();
 
   private disposeRuntime: (() => void) | null = null;
+
+  private scrollTimer?: ReturnType<typeof setTimeout>;
+
+  private readonly scopeController = new AIChatScopeController(
+    this,
+    () =>
+      this.doc && this.host
+        ? [
+            this.doc,
+            this.host,
+            this.doc.workspace.id,
+            this.doc.id,
+            this.session?.sessionId,
+          ]
+        : undefined,
+    scope => {
+      this.clearRuntime();
+      if (scope?.accountId)
+        this._initPanel(scope).catch(() => {
+          if (scope.isCurrent())
+            console.warn('AI playground chat could not be loaded.');
+        });
+    }
+  );
+
+  private clearRuntime() {
+    this.disposeRuntime?.();
+    const runtime = this.runtime;
+    this.runtime = null;
+    this.disposeRuntime = null;
+    this.runtimeSnapshot = null;
+    this.loadedSession = null;
+    this.chatContextValue.abortController?.abort();
+    this.chatContextValue = this.contextOwnership.reset(
+      createInitialChatContext()
+    );
+    this.isLoading = false;
+    clearTimeout(this.scrollTimer);
+    this._throttledScrollToEnd.cancel();
+    runtime?.dispose();
+  }
 
   get messages() {
     const messages =
@@ -232,33 +286,55 @@ export class PlaygroundChat extends SignalWatcher(
     return false;
   }
 
-  private readonly _initPanel = async () => {
-    const userId = AIAppEvents.userInfo.value?.id;
-    if (!userId) return;
-
-    this.ensureRuntime();
+  private readonly _initPanel = async (scope: AIChatRequestScope) => {
+    if (!scope.isCurrent() || !this.session) return;
+    const doc = this.doc;
+    const sessionId = this.session.sessionId;
+    this.isLoading = true;
+    try {
+      const session = await scope.request.getSession(
+        doc.workspace.id,
+        sessionId,
+        scope.signal
+      );
+      if (
+        !scope.isCurrent() ||
+        !session ||
+        session.sessionId !== sessionId ||
+        session.workspaceId !== doc.workspace.id ||
+        (session.docId && session.docId !== doc.id)
+      )
+        return;
+      this.loadedSession = session;
+      this.ensureRuntime(scope);
+    } finally {
+      if (scope.isCurrent()) this.isLoading = false;
+    }
   };
 
   private readonly syncContextFromRuntime = () => {
     const snapshot = this.runtimeSnapshot;
     if (!snapshot) return;
-    this.chatContextValue = {
-      ...this.chatContextValue,
-      messages: snapshot.messages as HistoryMessage[],
-      status: snapshot.status,
-      error: snapshot.error as AIError | null,
-    };
+    this.chatContextValue = this.contextOwnership.update(
+      this.chatContextValue,
+      {
+        messages: snapshot.messages as HistoryMessage[],
+        status: snapshot.status,
+        error: snapshot.error as AIError | null,
+      }
+    );
   };
 
-  private readonly ensureRuntime = () => {
-    if (!this.session || this.runtime) return;
+  private readonly ensureRuntime = (scope: AIChatRequestScope) => {
+    if (!scope.isCurrent() || !this.loadedSession || this.runtime) return;
     this.runtime = new AIChatRuntime({
-      request: getAIRequestService(),
+      request: scope.request,
       scope: {
         kind: 'fork',
         workspaceId: this.doc.workspace.id,
         docId: this.doc.id,
-        parentSessionId: this.session.parentSessionId ?? this.session.sessionId,
+        parentSessionId:
+          this.loadedSession.parentSessionId ?? this.loadedSession.sessionId,
       },
       strategy: new PlaygroundAIChatSessionStrategy(),
     });
@@ -270,50 +346,82 @@ export class PlaygroundChat extends SignalWatcher(
     this.runtime
       .dispatch({
         type: 'openSessionObject',
-        session: this.session,
+        session: this.loadedSession,
       })
-      .catch(console.error);
+      .catch(() => {
+        if (scope.isCurrent())
+          console.warn('AI playground session could not be opened.');
+      });
   };
 
   private readonly updateContext = (context: Partial<ChatContextValue>) => {
-    this.chatContextValue = { ...this.chatContextValue, ...context };
+    if (!this.scopeController.capture()?.accountId) return;
+    this.chatContextValue = this.contextOwnership.update(
+      this.chatContextValue,
+      context
+    );
+  };
+
+  private readonly updateImages = (change: ChatImageChange) => {
+    if (!this.scopeController.capture()?.accountId) return;
+    const update = this.contextOwnership.updateImages(
+      this.chatContextValue,
+      change
+    );
+    if (!update) return;
+    this.chatContextValue = update.value;
+    if (update.limited)
+      this.notificationService.toast(
+        `You can only upload up to ${MAX_IMAGE_COUNT} images`
+      );
+  };
+
+  private readonly captureSendContext = (): ChatContextCapture | undefined => {
+    const scope = this.scopeController.capture();
+    const runtime = this.runtime;
+    if (!scope?.accountId || !runtime) return;
+    const isScopeCurrent = runtime.captureScope();
+    const isCurrent = () =>
+      scope.isCurrent() && this.runtime === runtime && isScopeCurrent();
+    const captured = this.contextOwnership.capture(this.chatContextValue);
+    return {
+      value: captured.value,
+      isCurrent,
+      isUnchanged: () =>
+        isCurrent() && captured.isUnchanged(this.chatContextValue),
+      consume: () => {
+        if (!isCurrent()) return false;
+        const update = captured.consume(this.chatContextValue);
+        if (!update) return false;
+        this.chatContextValue = update.value;
+        return true;
+      },
+    };
   };
 
   private readonly _scrollToEnd = () => {
-    this._chatMessagesRef.value?.scrollToEnd();
+    if (this.isConnected) this._chatMessagesRef.value?.scrollToEnd();
   };
 
   private readonly _throttledScrollToEnd = throttle(this._scrollToEnd, 600);
 
-  override connectedCallback() {
-    super.connectedCallback();
-    this._initPanel().catch(console.error);
-  }
-
   override disconnectedCallback() {
     super.disconnectedCallback();
-    this.disposeRuntime?.();
-    this.runtime?.dispose();
-    this.runtime = null;
-    this.disposeRuntime = null;
+    clearTimeout(this.scrollTimer);
+    this._throttledScrollToEnd.cancel();
   }
 
   protected override updated(_changedProperties: PropertyValues) {
-    if (_changedProperties.has('session')) {
-      this.disposeRuntime?.();
-      this.runtime?.dispose();
-      this.runtime = null;
-      this.disposeRuntime = null;
-      this.ensureRuntime();
-    }
-
+    if (!this.isConnected) return;
     if (
       _changedProperties.has('chatContextValue') &&
       (this.chatContextValue.status === 'loading' ||
         this.chatContextValue.status === 'error' ||
         this.chatContextValue.status === 'success')
     ) {
-      setTimeout(this._scrollToEnd, 500);
+      clearTimeout(this.scrollTimer);
+      if (this.isConnected)
+        this.scrollTimer = setTimeout(this._scrollToEnd, 500);
     }
 
     if (
@@ -344,8 +452,9 @@ export class PlaygroundChat extends SignalWatcher(
           <affine-tooltip>Add chat</affine-tooltip>
         </div>
         <ai-history-clear
+          .runtime=${this.runtime}
           .doc=${this.doc}
-          .session=${this.session}
+          .session=${this.loadedSession}
           .notificationService=${this.notificationService}
           .onClearHistory=${async (sessionIds: string[]) => {
             for (const sessionId of sessionIds) {
@@ -356,13 +465,15 @@ export class PlaygroundChat extends SignalWatcher(
             }
           }}
           .onHistoryCleared=${() =>
-            this.session
+            this.loadedSession
               ? this.runtime
                   ?.dispatch({
                     type: 'openSessionObject',
-                    session: this.session,
+                    session: { ...this.loadedSession, messages: [] },
                   })
-                  .catch(console.error)
+                  .catch(() =>
+                    console.warn('AI playground history could not be cleared.')
+                  )
               : undefined}
           .chatContextValue=${this.chatContextValue}
         ></ai-history-clear>
@@ -375,7 +486,7 @@ export class PlaygroundChat extends SignalWatcher(
         .docId=${this.doc.id}
         .isHistoryLoading=${this.isLoading}
         .chatContextValue=${this.chatContextValue}
-        .session=${this.session}
+        .session=${this.loadedSession}
         .runtime=${this.runtime}
         .runtimeSnapshot=${this.runtimeSnapshot}
         .updateContext=${this.updateContext}
@@ -391,12 +502,14 @@ export class PlaygroundChat extends SignalWatcher(
         .host=${this.host}
         .workspaceId=${this.doc.workspace.id}
         .docId=${this.doc.id}
-        .session=${this.session}
+        .session=${this.loadedSession}
         .runtime=${this.runtime}
         .runtimeSnapshot=${this.runtimeSnapshot}
         .chatContextValue=${this.chatContextValue}
         .updateContext=${this.updateContext}
         .reasoningConfig=${this.reasoningConfig}
+        .updateImages=${this.updateImages}
+        .captureSendContext=${this.captureSendContext}
         .playgroundConfig=${this.playgroundConfig}
         .docDisplayConfig=${this.docDisplayConfig}
         .searchMenuConfig=${this.searchMenuConfig}

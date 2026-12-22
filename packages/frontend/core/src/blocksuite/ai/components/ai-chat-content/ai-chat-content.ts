@@ -1,9 +1,14 @@
 import type {
-  AIDraftService,
+  AIDraft,
   AIModelService,
   AIToolsConfigService,
 } from '@affine/core/modules/ai-button';
 import type { AIDraftState } from '@affine/core/modules/ai-button/services/ai-draft';
+import {
+  copyDraftContext,
+  DRAFT_CONTEXT_FIELDS,
+  emptyDraftContext,
+} from '@affine/core/modules/ai-button/services/ai-draft-context';
 import type {
   ServerService,
   SubscriptionService,
@@ -33,14 +38,20 @@ import { HISTORY_IMAGE_ACTIONS } from '../../utils/history-image-actions';
 import type { SearchMenuConfig } from '../ai-chat-add-context';
 import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { AIReasoningConfig } from '../ai-chat-input';
+import { MAX_IMAGE_COUNT } from '../ai-chat-input/const';
 import {
   type AIChatMessages,
   type HistoryMessage,
   isChatMessage,
 } from '../ai-chat-messages';
+import {
+  type ChatContextCapture,
+  ChatContextOwnership,
+  type ChatImageChange,
+} from './context-ownership';
 import type { ChatContextValue } from './type';
 
-const DEFAULT_CHAT_CONTEXT_VALUE: ChatContextValue = {
+const createChatContextValue = (): ChatContextValue => ({
   quote: '',
   images: [],
   abortController: null,
@@ -53,7 +64,7 @@ const DEFAULT_CHAT_CONTEXT_VALUE: ChatContextValue = {
   combinedElementsMarkdown: null,
   docs: [],
   html: null,
-};
+});
 
 export class AIChatContent extends SignalWatcher(
   WithDisposable(ShadowlessElement)
@@ -162,7 +173,7 @@ export class AIChatContent extends SignalWatcher(
   accessor notificationService!: NotificationService;
 
   @property({ attribute: false })
-  accessor aiDraftService: AIDraftService | undefined;
+  accessor aiDraftService: AIDraft | undefined;
 
   @property({ attribute: false })
   accessor aiToolsConfigService!: AIToolsConfigService;
@@ -186,7 +197,7 @@ export class AIChatContent extends SignalWatcher(
   accessor onAISubscribe!: () => Promise<void>;
 
   @state()
-  accessor chatContextValue: ChatContextValue = DEFAULT_CHAT_CONTEXT_VALUE;
+  accessor chatContextValue: ChatContextValue = createChatContextValue();
 
   @state()
   private accessor showPreviewPanel = false;
@@ -198,6 +209,11 @@ export class AIChatContent extends SignalWatcher(
     createRef<AIChatMessages>();
 
   private lastScrollTop: number | undefined;
+  private connectionVersion = 0;
+  private contextVersion = 0;
+  private scrollTarget: AIChatMessages | undefined;
+  private boundDraft: AIDraft | undefined;
+  private readonly contextOwnership = new ChatContextOwnership();
 
   get messages() {
     const messages =
@@ -225,9 +241,99 @@ export class AIChatContent extends SignalWatcher(
   }
 
   private readonly updateContext = (context: Partial<ChatContextValue>) => {
-    this.chatContextValue = { ...this.chatContextValue, ...context };
-    this.updateDraft(context).catch(console.error);
+    if (this.aiDraftService && !this.aiDraftService.isCurrent()) return;
+    this.contextVersion++;
+    this.chatContextValue = this.contextOwnership.update(
+      this.chatContextValue,
+      context
+    );
+    this.updateDraft(context).catch(() => {
+      console.warn('AI draft could not be saved.');
+    });
   };
+
+  private readonly updateImages = (change: ChatImageChange) => {
+    if (this.aiDraftService && !this.aiDraftService.isCurrent()) return;
+    const update = this.contextOwnership.updateImages(
+      this.chatContextValue,
+      change
+    );
+    if (!update) return;
+    this.contextVersion++;
+    this.chatContextValue = update.value;
+    this.updateDraft(update.patch).catch(() => {
+      console.warn('AI draft could not be saved.');
+    });
+    if (update.limited)
+      this.notificationService.toast(
+        `You can only upload up to ${MAX_IMAGE_COUNT} images`
+      );
+  };
+
+  private readonly captureSendContext = (): ChatContextCapture | undefined => {
+    const isCurrent = this.captureOwner();
+    if (!isCurrent()) return;
+    const captured = this.contextOwnership.capture(this.chatContextValue);
+    return {
+      value: captured.value,
+      isCurrent,
+      isUnchanged: () =>
+        isCurrent() && captured.isUnchanged(this.chatContextValue),
+      consume: () => {
+        if (!isCurrent()) return false;
+        const update = captured.consume(this.chatContextValue);
+        if (!update) return false;
+        if (update.value !== this.chatContextValue) {
+          this.contextVersion++;
+          this.chatContextValue = update.value;
+          this.updateDraft(update.patch).catch(() => {
+            console.warn('AI draft could not be saved.');
+          });
+        }
+        return true;
+      },
+    };
+  };
+
+  private captureOwner() {
+    const {
+      connectionVersion,
+      aiDraftService,
+      runtime,
+      host,
+      workspaceId,
+      docId,
+      serverService,
+    } = this;
+    const connected = this.isConnected;
+    const isCurrentScope = runtime?.captureScope();
+    const server = serverService?.server;
+    const accountId = serverService?.server.account$.value?.id;
+    return () =>
+      this.isConnected === connected &&
+      this.connectionVersion === connectionVersion &&
+      this.aiDraftService === aiDraftService &&
+      (!aiDraftService || aiDraftService.isCurrent()) &&
+      this.runtime === runtime &&
+      this.host === host &&
+      this.workspaceId === workspaceId &&
+      this.docId === docId &&
+      this.serverService === serverService &&
+      serverService?.server === server &&
+      serverService?.server.account$.value?.id === accountId &&
+      (!isCurrentScope || isCurrentScope());
+  }
+
+  private captureContext() {
+    const isOwnerCurrent = this.captureOwner();
+    const contextVersion = this.contextVersion;
+    const isCurrentRequest = this.runtime?.captureRequest();
+    return () =>
+      this.isConnected &&
+      isOwnerCurrent() &&
+      this.contextVersion === contextVersion &&
+      (!isCurrentRequest || isCurrentRequest());
+  }
 
   private readonly updateDraft = async (context: Partial<ChatContextValue>) => {
     if (!this.aiDraftService) {
@@ -237,6 +343,7 @@ export class AIChatContent extends SignalWatcher(
       'quote',
       'images',
       'markdown',
+      ...DRAFT_CONTEXT_FIELDS,
     ]);
     if (!Object.keys(draft).length) {
       return;
@@ -244,39 +351,34 @@ export class AIChatContent extends SignalWatcher(
     await this.aiDraftService.setDraft(draft);
   };
 
-  private readonly initChatContent = async () => {
-    this._initializeScrollListeners();
+  private readonly onScrollEnd = () => {
+    this.lastScrollTop = this.scrollTarget?.scrollTop;
   };
 
-  protected override firstUpdated(): void {}
-
-  private _scrollListenersInitialized = false;
   private _initializeScrollListeners() {
     const chatMessages = this.chatMessagesRef.value;
+    if (this.scrollTarget === chatMessages) return;
+    this.scrollTarget?.removeEventListener('scrollend', this.onScrollEnd);
+    this.scrollTarget = chatMessages;
     if (chatMessages) {
+      const connectionVersion = this.connectionVersion;
       chatMessages.updateComplete
         .then(() => {
-          chatMessages.addEventListener('scrollend', () => {
-            this.lastScrollTop = chatMessages.scrollTop;
-          });
-          this._scrollListenersInitialized = true;
+          if (
+            !this.isConnected ||
+            this.connectionVersion !== connectionVersion ||
+            this.scrollTarget !== chatMessages
+          )
+            return;
+          chatMessages.addEventListener('scrollend', this.onScrollEnd);
         })
-        .catch(console.error);
+        .catch(() => {
+          console.warn('AI chat scroll state could not be initialized.');
+        });
     }
   }
 
   protected override updated(changedProperties: PropertyValues) {
-    const historySourceChanged =
-      (changedProperties.has('session') &&
-        changedProperties.get('session') !== undefined) ||
-      (changedProperties.has('docId') &&
-        changedProperties.get('docId') !== undefined) ||
-      (changedProperties.has('workspaceId') &&
-        changedProperties.get('workspaceId') !== undefined);
-    if (historySourceChanged) {
-      this.initChatContent().catch(console.error);
-    }
-
     // restore pinned chat scroll position
     if (
       changedProperties.has('host') &&
@@ -286,9 +388,45 @@ export class AIChatContent extends SignalWatcher(
       this.chatMessagesRef.value?.scrollToPos(this.lastScrollTop);
     }
 
-    if (!this._scrollListenersInitialized) {
-      this._initializeScrollListeners();
-    }
+    this._initializeScrollListeners();
+  }
+
+  protected override willUpdate() {
+    this.restoreDraftOwnership();
+  }
+
+  private readonly restoreDraftContext = (draft: AIDraftState) => {
+    this.contextVersion++;
+    this.chatContextValue = this.contextOwnership.update(
+      this.chatContextValue,
+      {
+        ...emptyDraftContext(),
+        ...copyDraftContext(draft),
+        quote: draft.quote,
+        markdown: draft.markdown,
+        images: [...draft.images],
+      }
+    );
+  };
+
+  private restoreDraftOwnership() {
+    if (!this.isConnected) return;
+    if (this.boundDraft === this.aiDraftService) return;
+    this.boundDraft = this.aiDraftService;
+    this.contextVersion++;
+    this.chatContextValue = this.contextOwnership.reset(
+      createChatContextValue()
+    );
+    if (!this.boundDraft) return;
+    const isCurrent = this.captureContext();
+    this.boundDraft
+      .getDraft()
+      .then(draft => {
+        if (isCurrent()) this.restoreDraftContext(draft);
+      })
+      .catch(() => {
+        if (isCurrent()) console.warn('AI draft could not be restored.');
+      });
   }
 
   public openPreviewPanel(content?: TemplateResult<1>) {
@@ -308,21 +446,12 @@ export class AIChatContent extends SignalWatcher(
   }
 
   override connectedCallback() {
+    this.connectionVersion++;
     super.connectedCallback();
 
-    this.initChatContent().catch(console.error);
+    this._initializeScrollListeners();
 
-    if (this.aiDraftService) {
-      this.aiDraftService
-        .getDraft()
-        .then(draft => {
-          this.chatContextValue = {
-            ...this.chatContextValue,
-            ...draft,
-          };
-        })
-        .catch(console.error);
-    }
+    this.restoreDraftOwnership();
 
     // revalidate subscription to get the latest status
     this.subscriptionService.subscription.revalidate();
@@ -333,22 +462,39 @@ export class AIChatContent extends SignalWatcher(
           if (!params) {
             return;
           }
+          const request = AIAppEvents.requestOpenWithChat.capture(params);
+          if (!request) return;
           if (this.host === params.host) {
-            if (params.fromAnswer && params.context) {
+            if (params.context) {
               this.updateContext(params.context);
             } else {
-              extractSelectedContent(params.host)
+              this.contextVersion++;
+              const isCurrent = this.captureContext();
+              extractSelectedContent(params.host, request.signal)
                 .then(context => {
-                  if (!context) return;
+                  if (!context || !isCurrent() || !request.isCurrent()) return;
                   this.updateContext(context);
                 })
-                .catch(console.error);
+                .catch(() => {
+                  if (isCurrent() && request.isCurrent())
+                    console.warn('AI chat selection could not be prepared.');
+                });
             }
           }
-          AIAppEvents.requestOpenWithChat.next(null);
         }
       )
     );
+  }
+
+  override disconnectedCallback() {
+    this.connectionVersion++;
+    this.boundDraft = undefined;
+    this.chatContextValue = this.contextOwnership.reset(
+      createChatContextValue()
+    );
+    this.scrollTarget?.removeEventListener('scrollend', this.onScrollEnd);
+    this.scrollTarget = undefined;
+    super.disconnectedCallback();
   }
 
   override render() {
@@ -397,12 +543,15 @@ export class AIChatContent extends SignalWatcher(
         .chatContextValue=${this.chatContextValue}
         .updateContext=${this.updateContext}
         .reasoningConfig=${this.reasoningConfig}
+        .updateImages=${this.updateImages}
+        .captureSendContext=${this.captureSendContext}
         .docDisplayConfig=${this.docDisplayConfig}
         .searchMenuConfig=${this.searchMenuConfig}
         .serverService=${this.serverService}
         .affineWorkspaceDialogService=${this.affineWorkspaceDialogService}
         .notificationService=${this.notificationService}
         .aiDraftService=${this.aiDraftService}
+        .onDraftRestored=${this.restoreDraftContext}
         .aiToolsConfigService=${this.aiToolsConfigService}
         .aiModelService=${this.aiModelService}
         .subscriptionService=${this.subscriptionService}

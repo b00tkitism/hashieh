@@ -35,6 +35,7 @@ import {
 export enum Endpoint {
   Action = 'action',
   StreamObject = 'stream-object',
+  PluginText = 'plugin-stream',
   Images = 'images',
 }
 
@@ -107,7 +108,11 @@ export class CopilotClient {
   ) {}
 
   async createSession(
-    options: OptionsField<typeof createCopilotSessionMutation>
+    options: OptionsField<typeof createCopilotSessionMutation>,
+    requestOptions?: Pick<
+      RequestOptions<typeof createCopilotSessionMutation>,
+      'signal' | 'timeout'
+    >
   ) {
     try {
       const res = await this.gql({
@@ -115,6 +120,8 @@ export class CopilotClient {
         variables: {
           options,
         },
+        signal: requestOptions?.signal,
+        timeout: requestOptions?.timeout,
       });
       return res.createCopilotSession;
     } catch (err) {
@@ -123,12 +130,14 @@ export class CopilotClient {
   }
 
   async createSessionWithHistory(
-    options: OptionsField<typeof createCopilotSessionWithHistoryMutation>
+    options: OptionsField<typeof createCopilotSessionWithHistoryMutation>,
+    signal?: AbortSignal
   ) {
     try {
       const res = await this.gql({
         query: createCopilotSessionWithHistoryMutation,
         variables: { options },
+        signal,
       });
       return res.createCopilotSessionWithHistory;
     } catch (err) {
@@ -137,7 +146,8 @@ export class CopilotClient {
   }
 
   async updateSession(
-    options: OptionsField<typeof updateCopilotSessionMutation>
+    options: OptionsField<typeof updateCopilotSessionMutation>,
+    signal?: AbortSignal
   ) {
     try {
       const res = await this.gql({
@@ -145,6 +155,7 @@ export class CopilotClient {
         variables: {
           options,
         },
+        signal,
       });
       return res.updateCopilotSession;
     } catch (err) {
@@ -152,13 +163,17 @@ export class CopilotClient {
     }
   }
 
-  async forkSession(options: OptionsField<typeof forkCopilotSessionMutation>) {
+  async forkSession(
+    options: OptionsField<typeof forkCopilotSessionMutation>,
+    signal?: AbortSignal
+  ) {
     try {
       const res = await this.gql({
         query: forkCopilotSessionMutation,
         variables: {
           options,
         },
+        signal,
       });
       return res.forkCopilotSession;
     } catch (err) {
@@ -173,6 +188,7 @@ export class CopilotClient {
       'timeout' | 'signal'
     >
   ) {
+    let messageId: unknown;
     try {
       const res = await this.gql({
         query: createCopilotMessageMutation,
@@ -182,10 +198,14 @@ export class CopilotClient {
         timeout: requestOptions?.timeout,
         signal: requestOptions?.signal,
       });
-      return res.createCopilotMessage;
+      messageId = res?.createCopilotMessage;
     } catch (err) {
       throw resolveError(err);
     }
+    if (typeof messageId !== 'string' || !messageId.trim()) {
+      throw new GeneralNetworkError('AI message could not be saved.');
+    }
+    return messageId;
   }
 
   async getSession(workspaceId: string, sessionId: string) {
@@ -223,7 +243,7 @@ export class CopilotClient {
       return res.currentUser?.copilot?.chats.edges.map(e => e.node);
     } catch (err) {
       const parsed = toUserFriendlyError(err);
-      if (isAbortError(parsed)) {
+      if (isAbortError(parsed) && signal?.aborted) {
         return [];
       }
       throw resolveError(parsed);
@@ -260,7 +280,8 @@ export class CopilotClient {
     docId?: string,
     options?: RequestOptions<
       typeof getCopilotHistoriesQuery
-    >['variables']['options']
+    >['variables']['options'],
+    signal?: AbortSignal
   ) {
     try {
       const res = await this.gql({
@@ -271,12 +292,13 @@ export class CopilotClient {
           docId,
           options,
         },
+        signal,
       });
 
       return res.currentUser?.copilot?.chats.edges.map(e => e.node);
     } catch (err) {
       const parsed = toUserFriendlyError(err);
-      if (isAbortError(parsed)) {
+      if (isAbortError(parsed) && signal?.aborted) {
         return [];
       }
       throw resolveError(parsed);
@@ -289,7 +311,8 @@ export class CopilotClient {
     docId?: string,
     options?: RequestOptions<
       typeof getCopilotHistoryIdsQuery
-    >['variables']['options']
+    >['variables']['options'],
+    signal?: AbortSignal
   ) {
     try {
       const res = await this.gql({
@@ -300,29 +323,38 @@ export class CopilotClient {
           docId,
           options,
         },
+        signal,
       });
 
       return res.currentUser?.copilot?.chats.edges.map(e => e.node);
     } catch (err) {
       const parsed = toUserFriendlyError(err);
-      if (isAbortError(parsed)) {
+      if (isAbortError(parsed) && signal?.aborted) {
         return [];
       }
       throw resolveError(parsed);
     }
   }
 
-  async cleanupSessions(input: {
-    workspaceId: string;
-    docId: string | undefined;
-    sessionIds: string[];
-  }) {
+  async cleanupSessions(
+    input: {
+      workspaceId: string;
+      docId: string | undefined;
+      sessionIds: string[];
+    },
+    requestOptions?: Pick<
+      RequestOptions<typeof cleanupCopilotSessionMutation>,
+      'signal' | 'timeout'
+    >
+  ) {
     try {
       const res = await this.gql({
         query: cleanupCopilotSessionMutation,
         variables: {
           input,
         },
+        signal: requestOptions?.signal,
+        timeout: requestOptions?.timeout,
       });
       return res.cleanupCopilotSession;
     } catch (err) {

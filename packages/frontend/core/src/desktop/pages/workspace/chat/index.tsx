@@ -18,9 +18,9 @@ import { useAIChatConfig } from '@affine/core/components/hooks/affine/use-ai-cha
 import { useAISpecs } from '@affine/core/components/hooks/affine/use-ai-specs';
 import { useAISubscribe } from '@affine/core/components/hooks/affine/use-ai-subscribe';
 import {
-  AIDraftService,
   AIModelService,
   AIToolsConfigService,
+  useAIDraft,
 } from '@affine/core/modules/ai-button';
 import {
   EventSourceService,
@@ -69,10 +69,10 @@ function useAIRequestService() {
         graphqlService.gql,
         eventSourceService.eventSource,
         serverRealtimeService,
-        async docIds => {
+        async (docIds, signal) => {
           await Promise.all(
             [workspace.id, 'db$docProperties', ...docIds].map(docId =>
-              workspace.engine.doc.waitForSynced(docId)
+              workspace.engine.doc.waitForSynced(docId, signal)
             )
           );
         }
@@ -122,6 +122,7 @@ export const Component = () => {
   const workbench = useService(WorkbenchService).workbench;
 
   const workspaceId = useService(WorkspaceService).workspace.id;
+  const aiDraft = useAIDraft(workspaceId);
 
   const runtime = useMemo(
     () =>
@@ -172,17 +173,19 @@ export const Component = () => {
 
   const deleteSession = useCallback(
     async (sessionToDelete: BlockSuitePresets.AIRecentSession) => {
+      const isScopeCurrent = runtime.captureScope();
       const confirm = await notificationService.confirm({
         title: t['com.affine.ai.chat-panel.session.delete.confirm.title'](),
         message: t['com.affine.ai.chat-panel.session.delete.confirm.message'](),
         confirmText: t['Delete'](),
         cancelText: t['Cancel'](),
       });
-      if (!confirm) return;
+      if (!confirm || !isScopeCurrent()) return;
       await runtime.dispatch({
         type: 'deleteSession',
         sessionId: sessionToDelete.sessionId,
       });
+      if (!isScopeCurrent()) return;
       notificationService.toast(
         t['com.affine.ai.chat-panel.session.delete.toast.success'](),
         {}
@@ -213,7 +216,7 @@ export const Component = () => {
       content.peekViewService = framework.get(PeekViewService);
       content.affineThemeService = framework.get(AppThemeService);
       content.notificationService = notificationService;
-      content.aiDraftService = framework.get(AIDraftService);
+      content.aiDraftService = aiDraft;
       content.aiToolsConfigService = framework.get(AIToolsConfigService);
       content.aiModelService = framework.get(AIModelService);
       content.serverService = framework.get(ServerService);
@@ -245,7 +248,9 @@ export const Component = () => {
         onSessionDelete: (
           sessionToDelete: BlockSuitePresets.AIRecentSession
         ) => {
-          deleteSession(sessionToDelete).catch(console.error);
+          deleteSession(sessionToDelete).catch(() => {
+            console.warn('AI chat session could not be deleted.');
+          });
         },
       });
     },

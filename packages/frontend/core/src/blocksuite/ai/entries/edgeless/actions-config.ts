@@ -49,13 +49,12 @@ import {
   translateLangs,
 } from '../../actions/types';
 import type { AIItemGroupConfig } from '../../components/ai-item/types';
-import { AIAppEvents } from '../../provider';
+import { requestSelectedChat } from '../../provider/selected-chat-request';
 import { getAIPanelWidget } from '../../utils/ai-widgets';
 import {
   getEdgelessCopilotWidget,
   mindMapToMarkdown,
 } from '../../utils/edgeless';
-import { extractSelectedContent } from '../../utils/extract';
 import { canvasToBlob, randomSeed } from '../../utils/image';
 import {
   getCopilotSelectedElems,
@@ -119,16 +118,12 @@ const othersGroup: AIItemGroupConfig = {
       handler: host => {
         const panel = getAIPanelWidget(host);
         const edgelessCopilot = getEdgelessCopilotWidget(host);
-        extractSelectedContent(host)
-          .then(context => {
-            AIAppEvents.requestOpenWithChat.next({
-              host,
-              mode: 'edgeless',
-              autoSelect: true,
-              context,
-            });
-          })
-          .catch(console.error);
+        requestSelectedChat({
+          kind: 'open',
+          params: { host, mode: 'edgeless', autoSelect: true },
+        }).catch(() =>
+          console.warn('AI chat selection could not be prepared.')
+        );
         edgelessCopilot.hideCopilotPanel();
         panel.hide();
       },

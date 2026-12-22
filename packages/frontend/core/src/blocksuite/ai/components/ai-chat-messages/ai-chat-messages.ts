@@ -2,6 +2,7 @@ import type { AIToolsConfigService } from '@affine/core/modules/ai-button';
 import type { PeekViewService } from '@affine/core/modules/peek-view';
 import type { AppThemeService } from '@affine/core/modules/theme';
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
+import { I18n } from '@affine/i18n';
 import { WithDisposable } from '@blocksuite/affine/global/lit';
 import {
   DocModeProvider,
@@ -39,6 +40,16 @@ import { type HistoryMessage, isChatAction, isChatMessage } from './type';
 
 export class AIChatMessages extends WithDisposable(ShadowlessElement) {
   static override styles = css`
+    .chat-history-retry {
+      min-height: 44px;
+      padding: 8px 16px;
+      border: 1px solid var(--affine-border-color);
+      border-radius: 8px;
+      background: var(--affine-background-primary-color);
+      color: var(--affine-text-primary-color);
+      cursor: pointer;
+    }
+
     ai-chat-messages {
       position: relative;
     }
@@ -69,19 +80,16 @@ export class AIChatMessages extends WithDisposable(ShadowlessElement) {
 
     .messages-placeholder {
       width: 100%;
-      position: absolute;
+      position: relative;
       z-index: 1;
-      top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
+      margin-block: auto;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 12px;
     }
     .independent-mode .messages-placeholder {
-      position: static;
-      transform: none;
+      margin-block: 0;
     }
 
     .messages-placeholder-title {
@@ -326,6 +334,7 @@ export class AIChatMessages extends WithDisposable(ShadowlessElement) {
     const error = this.chatError;
     const { isHistoryLoading } = this;
     const filteredItems = this.messages;
+    const historyError = !isHistoryLoading && status === 'error' && !!error;
 
     const showDownIndicator = this.canScrollDown && filteredItems.length > 0;
 
@@ -353,16 +362,40 @@ export class AIChatMessages extends WithDisposable(ShadowlessElement) {
                   data-loading=${isHistoryLoading}
                 >
                   ${
-                    this.isHistoryLoading
-                      ? html`<span data-testid="chat-panel-loading-state"
-                          >AFFiNE AI is loading history...</span
+                    historyError
+                      ? html`<span
+                          dir="auto"
+                          role="alert"
+                          data-testid="chat-panel-history-error"
+                          >${I18n[
+                            'com.affine.ai.chat-panel.history-unavailable'
+                          ]()}</span
                         >`
-                      : html`<span data-testid="chat-panel-empty-state"
-                          >What can I help you with?</span
-                        >`
+                      : this.isHistoryLoading
+                        ? html`<span data-testid="chat-panel-loading-state"
+                            >AFFiNE AI is loading history...</span
+                          >`
+                        : html`<span data-testid="chat-panel-empty-state"
+                            >What can I help you with?</span
+                          >`
                   }
                 </div>
-                ${this.independentMode ? nothing : this._renderAIOnboarding()}
+                ${
+                  historyError
+                    ? html`<button
+                        type="button"
+                        class="chat-history-retry"
+                        @click=${() =>
+                          this.runtime
+                            ?.dispatch({ type: 'initialize' })
+                            .catch(console.error)}
+                      >
+                        ${I18n['com.affine.ai.error.retry']()}
+                      </button>`
+                    : this.independentMode
+                      ? nothing
+                      : this._renderAIOnboarding()
+                }
               </div> `
             : repeat(
                 filteredItems,

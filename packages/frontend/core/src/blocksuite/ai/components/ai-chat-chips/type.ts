@@ -5,6 +5,7 @@ import type { Signal } from '@preact/signals-core';
 export type ChipState = 'candidate' | 'processing' | 'finished' | 'failed';
 
 export interface BaseChip {
+  origin?: 'selection';
   /**
    * candidate: the chip is a candidate for the chat
    * processing: the chip is processing

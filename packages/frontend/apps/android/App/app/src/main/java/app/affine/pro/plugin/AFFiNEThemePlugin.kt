@@ -25,7 +25,9 @@ class AFFiNEThemePlugin : Plugin() {
 
     @PluginMethod
     fun getSystemNavBarHeight(call: PluginCall) {
-        val height = (bridge.activity as? Callback)?.getSystemNavBarHeight() ?: 0
-        call.resolve(JSObject().put("height", height))
+        bridge.executeOnMainThread {
+            val height = (bridge.activity as? Callback)?.getSystemNavBarHeight() ?: 0
+            call.resolve(JSObject().put("height", height))
+        }
     }
 }

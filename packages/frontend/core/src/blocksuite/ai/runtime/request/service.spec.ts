@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { DelegatedEditorHost } from '../frontend/delegated-editor-host';
 import { readNodes } from '../frontend/live-projection';
-import { type CopilotClient, Endpoint } from './copilot-client';
+import { CopilotClient, Endpoint } from './copilot-client';
 import { textToText, toImage } from './message-transport';
 import { AIRequestService } from './service';
 
@@ -65,15 +65,23 @@ vi.mock('@affine/graphql', () => ({
     Tag: 'tag',
     Collection: 'collection',
   },
+  createCopilotMessageMutation: Symbol('createCopilotMessageMutation'),
   createWorkspaceByokLocalLeaseMutation,
 }));
 
-function createClosedEventSource(): EventSource {
-  return {
-    readyState: EventSource.CLOSED,
-    addEventListener: vi.fn(),
-    close: vi.fn(),
-  } as unknown as EventSource;
+function createCompletedEventSource(): EventSource {
+  const source = Object.assign(new EventTarget(), {
+    readyState: 1,
+    close: vi.fn(() => {
+      source.readyState = EventSource.CLOSED;
+    }),
+  });
+  queueMicrotask(() => {
+    source.dispatchEvent(
+      new MessageEvent('complete', { data: JSON.stringify({ version: 1 }) })
+    );
+  });
+  return source as unknown as EventSource;
 }
 
 function createClient(
@@ -82,7 +90,9 @@ function createClient(
       CopilotClient,
       | 'gql'
       | 'createSession'
+      | 'createSessionWithHistory'
       | 'createMessage'
+      | 'cleanupSessions'
       | 'getSessions'
       | 'getHistories'
       | 'chatTextStream'
@@ -98,10 +108,11 @@ function createClient(
       return `session:${options.promptName}`;
     }),
     createMessage: vi.fn().mockResolvedValue('message-1'),
+    cleanupSessions: vi.fn().mockResolvedValue([]),
     getSessions: vi.fn().mockResolvedValue([]),
     getHistories: vi.fn().mockResolvedValue([]),
-    chatTextStream: vi.fn(() => createClosedEventSource()),
-    imagesStream: vi.fn(() => createClosedEventSource()),
+    chatTextStream: vi.fn(() => createCompletedEventSource()),
+    imagesStream: vi.fn(() => createCompletedEventSource()),
     ...overrides,
   } as unknown as CopilotClient;
 }
@@ -121,6 +132,284 @@ async function drainActionResult(
 }
 
 describe('runtime request transport preparation and cancellation', () => {
+  test.each(['streamed', 'collected', 'image'] as const)(
+    '%s transport requires completion and preserves queued final output',
+    async mode => {
+      for (const completed of [true, false]) {
+        const source = Object.assign(new EventTarget(), {
+          readyState: 1,
+          close: vi.fn(() => {
+            source.readyState = EventSource.CLOSED;
+          }),
+        });
+        const open = vi.fn(() => source as unknown as EventSource);
+        const client = createClient({
+          chatTextStream: open,
+          imagesStream: open,
+        });
+        const options = { client, sessionId: 'session', content: 'question' };
+        const collect = async (stream: AsyncIterable<unknown>) => {
+          const output = [];
+          for await (const chunk of stream) output.push(chunk);
+          return output;
+        };
+        const output =
+          mode === 'image'
+            ? collect(toImage(options))
+            : mode === 'streamed'
+              ? collect(
+                  textToText({
+                    ...options,
+                    stream: true,
+                  }) as AsyncIterable<unknown>
+                )
+              : textToText({ ...options, stream: false });
+        await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+        for (const data of ['first', 'last']) {
+          source.dispatchEvent(
+            new MessageEvent(mode === 'image' ? 'attachment' : 'message', {
+              data,
+            })
+          );
+        }
+        if (completed) {
+          source.dispatchEvent(
+            new MessageEvent('complete', {
+              data: JSON.stringify({ version: 1 }),
+            })
+          );
+        }
+        source.dispatchEvent(new Event('error'));
+        if (completed) {
+          expect(await output).toEqual(
+            mode === 'collected' ? 'firstlast' : ['first', 'last']
+          );
+        } else {
+          await expect(output).rejects.toMatchObject({
+            type: 'GeneralNetworkError',
+          });
+        }
+        expect(source.readyState).toBe(EventSource.CLOSED);
+      }
+    }
+  );
+
+  test.each(['streamed', 'collected', 'image', 'plugin'] as const)(
+    '%s generation rejects malformed message acknowledgements before starting transport',
+    async mode => {
+      for (const acknowledgement of [undefined, null, '', ' \n ', 1, {}, []]) {
+        const persistence = new CopilotClient(
+          vi.fn().mockResolvedValue({ createCopilotMessage: acknowledgement }),
+          vi.fn()
+        );
+        const client = createClient({
+          createMessage: persistence.createMessage.bind(persistence),
+        });
+        const persisted = vi.fn();
+        const options = {
+          client,
+          sessionId: 'session-1',
+          workspaceId: 'workspace-1',
+          content: 'Keep my question',
+          onMessageCreated: persisted,
+        };
+        const result =
+          mode === 'plugin'
+            ? drain(
+                new AIRequestService(client).generatePluginText({
+                  workspaceId: 'workspace-1',
+                  content: 'Keep my question',
+                  signal: new AbortController().signal,
+                  maxOutputChars: 100,
+                })
+              )
+            : mode === 'image'
+              ? drain(toImage(options))
+              : mode === 'streamed'
+                ? drain(
+                    textToText({
+                      ...options,
+                      stream: true,
+                    }) as AsyncIterable<unknown>
+                  )
+                : textToText({ ...options, stream: false });
+        await expect(result).rejects.toMatchObject(
+          mode === 'plugin'
+            ? {
+                code: 'transport',
+                message: 'AI request could not be completed.',
+              }
+            : {
+                type: 'GeneralNetworkError',
+                message: 'AI message could not be saved.',
+              }
+        );
+        expect(persisted).not.toHaveBeenCalled();
+        expect(client.gql).not.toHaveBeenCalled();
+        expect(client.chatTextStream).not.toHaveBeenCalled();
+        expect(client.imagesStream).not.toHaveBeenCalled();
+        if (mode === 'plugin')
+          expect(client.cleanupSessions).toHaveBeenCalledOnce();
+      }
+    }
+  );
+
+  test('a message acknowledgement can cancel before transport starts, and callback errors stay private', async () => {
+    const client = createClient();
+    const service = new AIRequestService(client);
+    const controller = new AbortController();
+    await drainActionResult(
+      await service.executeAction('chat', {
+        workspaceId: 'workspace-1',
+        input: 'question',
+        stream: true,
+        signal: controller.signal,
+        onMessageCreated: () => controller.abort(),
+      })
+    );
+    expect(client.createMessage).toHaveBeenCalledOnce();
+    expect(client.chatTextStream).not.toHaveBeenCalled();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await drainActionResult(
+        await service.executeAction('chat', {
+          workspaceId: 'workspace-1',
+          input: 'second question',
+          stream: true,
+          onMessageCreated: () => {
+            throw new Error('Private callback payload');
+          },
+        })
+      );
+      expect(client.chatTextStream).toHaveBeenCalledOnce();
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        'AI chat message acknowledgement failed.'
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  test('message creation is acknowledged before generation and never on failed persistence', async () => {
+    const client = createClient();
+    const service = new AIRequestService(client);
+    const accepted = vi.fn();
+    await drainActionResult(
+      await service.executeAction('chat', {
+        workspaceId: 'workspace-1',
+        input: 'question',
+        stream: true,
+        onMessageCreated: accepted,
+      })
+    );
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(
+      service['actionHistory'].at(-1)?.options.onMessageCreated
+    ).toBeUndefined();
+    expect(accepted.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(client.chatTextStream).mock.invocationCallOrder[0]
+    );
+    accepted.mockClear();
+    vi.mocked(client.createMessage).mockRejectedValueOnce(
+      new Error('Persistence unavailable')
+    );
+    const rejected = await service.executeAction('chat', {
+      workspaceId: 'workspace-1',
+      input: 'second question',
+      stream: true,
+      onMessageCreated: accepted,
+    });
+    await expect(drainActionResult(rejected)).rejects.toThrow(
+      'Persistence unavailable'
+    );
+    expect(accepted).not.toHaveBeenCalled();
+  });
+
+  test('chat transports explicitly selected context with the original user request', async () => {
+    const client = createClient();
+    const service = new AIRequestService(client);
+    const contexts = {
+      docs: [],
+      files: [],
+      selectedMarkdown: '**Selected markdown**',
+      selectedSnapshot: '{"selected":"canvas"}',
+      html: '<p>Selected HTML</p>',
+    };
+    await drainActionResult(
+      await service.executeAction('chat', {
+        workspaceId: 'workspace-1',
+        input: 'Explain my selection',
+        contexts,
+        stream: true,
+      })
+    );
+    expect(client.createMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: 'Explain my selection',
+        params: expect.objectContaining(contexts),
+      }),
+      expect.any(Object)
+    );
+  });
+
+  test('scoped services share transport and tracking but not editor or retry state', async () => {
+    const client = createClient();
+    const synchronize = vi.fn().mockResolvedValue(undefined);
+    const provider = new AIRequestService(client, synchronize);
+    const host = {
+      start: vi.fn().mockResolvedValue(undefined),
+      sync: vi.fn(),
+      dispose: vi.fn(),
+      context: () => 'provider-editor',
+    };
+    provider.setActiveEditorFactory(() => host);
+    await provider.activateEditor('provider-session');
+    const scoped = provider.createScopedService();
+    expect(scoped.client).toBe(client);
+    expect(scoped.actionEvents$).toBe(provider.actionEvents$);
+    expect(scoped.getActiveEditorContext()).toBeUndefined();
+    scoped.cancelActiveEditorWork();
+    expect(host.dispose).not.toHaveBeenCalled();
+    expect(provider.getActiveEditorContext()).toBe('provider-editor');
+    expect(scoped['actionHistory']).not.toBe(provider['actionHistory']);
+    await scoped.waitForSelectedSources(['selected-doc']);
+    expect(synchronize).toHaveBeenCalledWith(
+      ['selected-doc'],
+      expect.any(AbortSignal)
+    );
+    provider.cancelActiveEditorWork();
+  });
+
+  test('branch-history reads forward cancellation and reject late results', async () => {
+    const pending = Promise.withResolvers<never[]>();
+    const client = createClient({
+      getHistories: vi.fn().mockReturnValue(pending.promise),
+    });
+    const service = new AIRequestService(client);
+    const controller = new AbortController();
+    const reading = service.histories.chats(
+      'workspace',
+      'session',
+      'doc',
+      controller.signal
+    );
+    const rejected = expect(reading).rejects.toBeDefined();
+    expect(client.getHistories).toHaveBeenCalledWith(
+      'workspace',
+      {},
+      'doc',
+      { sessionId: 'session', withMessages: true },
+      controller.signal
+    );
+    controller.abort();
+    pending.resolve([]);
+    await rejected;
+    await expect(
+      service.histories.chats('workspace', 'session', 'doc', controller.signal)
+    ).rejects.toBeDefined();
+    expect(client.getHistories).toHaveBeenCalledOnce();
+  });
+
   beforeEach(() => {
     vi.stubGlobal('BUILD_CONFIG', { isElectron: true });
     electronApis.byokStorage = {
@@ -245,6 +534,170 @@ describe('AIRequestService action definitions', () => {
     electronApis.byokStorage = undefined;
   });
 
+  test.each(['abort', 'timeout'] as const)(
+    'selected-source synchronization releases its %s transport and timer',
+    async reason => {
+      vi.useFakeTimers();
+      const pending = Promise.withResolvers<void>();
+      const synchronize = vi
+        .fn<(docIds: string[], signal?: AbortSignal) => Promise<void>>()
+        .mockReturnValue(pending.promise);
+      const service = new AIRequestService(createClient(), synchronize);
+      const controller = new AbortController();
+      try {
+        const completion = service.waitForSelectedSources(
+          ['doc-1'],
+          controller.signal
+        );
+        const rejected = expect(completion).rejects.toBeDefined();
+        const signal = synchronize.mock.calls[0][1];
+        expect(signal?.aborted).toBe(false);
+        if (reason === 'abort') controller.abort();
+        else await vi.advanceTimersByTimeAsync(15000);
+        await rejected;
+        expect(signal?.aborted).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+        pending.resolve();
+        await Promise.resolve();
+      } finally {
+        pending.resolve();
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  test('already canceled source synchronization never starts', async () => {
+    const synchronize = vi.fn().mockResolvedValue(undefined);
+    const service = new AIRequestService(createClient(), synchronize);
+    await expect(
+      service.waitForSelectedSources(['doc-1'], AbortSignal.abort())
+    ).rejects.toBeDefined();
+    expect(synchronize).not.toHaveBeenCalled();
+  });
+
+  test('canceling an editor activation releases its host without blocking or replacing the next host', async () => {
+    const pending = Promise.withResolvers<void>();
+    const oldHost = {
+      start: vi.fn().mockReturnValue(pending.promise),
+      sync: vi.fn().mockResolvedValue(undefined),
+      dispose: vi.fn(),
+      context: () => 'old',
+    };
+    const newHost = {
+      start: vi.fn().mockResolvedValue(undefined),
+      sync: vi.fn().mockResolvedValue(undefined),
+      dispose: vi.fn(),
+      context: () => 'new',
+    };
+    const service = new AIRequestService(createClient());
+    const factory = vi
+      .fn()
+      .mockReturnValueOnce(oldHost)
+      .mockReturnValueOnce(newHost);
+    service.setActiveEditorFactory(factory);
+    const controller = new AbortController();
+    const completion = service.activateEditor('old-session', controller.signal);
+    const rejected = expect(completion).rejects.toBeDefined();
+    await vi.waitFor(() => expect(oldHost.start).toHaveBeenCalledOnce());
+    controller.abort();
+    await rejected;
+    expect(oldHost.dispose).toHaveBeenCalledOnce();
+    expect(service.getActiveEditorContext()).toBeUndefined();
+    await service.activateEditor('new-session');
+    expect(service.getActiveEditorContext()).toBe('new');
+    pending.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(service.getActiveEditorContext()).toBe('new');
+    expect(oldHost.dispose).toHaveBeenCalledOnce();
+    service.cancelActiveEditorWork();
+    expect(newHost.dispose).toHaveBeenCalledOnce();
+    expect(service.getActiveEditorContext()).toBeUndefined();
+  });
+
+  test('canceling queued editor work prevents its factory from being called', async () => {
+    const service = new AIRequestService(createClient());
+    const factory = vi.fn();
+    service.setActiveEditorFactory(factory);
+    const queued = service.activateEditor('old-session');
+    service.cancelActiveEditorWork();
+    await queued;
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  test('canceled session creation cannot start generation or replace the retry session', async () => {
+    const pending = Promise.withResolvers<string>();
+    const client = createClient({
+      createSession: vi.fn().mockReturnValue(pending.promise),
+    });
+    const service = new AIRequestService(client);
+    const controller = new AbortController();
+    const completion = service.executeAction('chat', {
+      workspaceId: 'workspace-1',
+      input: 'question',
+      signal: controller.signal,
+    });
+    const rejected = expect(completion).rejects.toBeDefined();
+    expect(vi.mocked(client.createSession).mock.calls[0][1]?.signal).toBe(
+      controller.signal
+    );
+    controller.abort();
+    pending.resolve('canceled-session');
+    await rejected;
+    expect(client.chatTextStream).not.toHaveBeenCalled();
+    expect(
+      await service.createSession({
+        workspaceId: 'workspace-1',
+        promptName: 'Chat With AFFiNE AI',
+        retry: true,
+      })
+    ).toBe('');
+  });
+
+  test('create-with-history forwards cancellation and refuses a late response', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const client = createClient({
+      createSessionWithHistory: vi.fn().mockReturnValue(pending.promise),
+    });
+    const service = new AIRequestService(client);
+    const controller = new AbortController();
+    const completion = service.createSessionWithHistory(
+      { workspaceId: 'workspace-1', promptName: 'Chat With AFFiNE AI' },
+      controller.signal
+    );
+    const rejected = expect(completion).rejects.toBeDefined();
+    expect(vi.mocked(client.createSessionWithHistory).mock.calls[0][1]).toBe(
+      controller.signal
+    );
+    controller.abort();
+    pending.resolve({ sessionId: 'canceled-session' });
+    await rejected;
+    expect(client.getHistories).not.toHaveBeenCalled();
+  });
+
+  test('recreates a failed delegated editor on the next activation attempt', async () => {
+    const service = new AIRequestService(createClient());
+    const dispose = vi.fn();
+    const factory = vi.fn(() => ({
+      start: vi.fn().mockResolvedValue(undefined),
+      sync: vi.fn().mockRejectedValue(new Error('Connection unavailable')),
+      dispose,
+      context: () => 'synthetic context',
+    }));
+    service.setActiveEditorFactory(factory);
+    await service.activateEditor('session-1');
+    await expect(service.activateEditor('session-1')).rejects.toThrow(
+      'Connection unavailable'
+    );
+    expect(service.getActiveEditorContext()).toBeUndefined();
+    expect(dispose).toHaveBeenCalledOnce();
+    await service.activateEditor('session-1');
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(service.getActiveEditorContext()).toBe('synthetic context');
+    service.setActiveEditorFactory(undefined);
+    expect(dispose).toHaveBeenCalledTimes(2);
+  });
+
   test('manages the active delegated editor and its live projection contract', async () => {
     const service = new AIRequestService(createClient());
     const started: string[] = [];
@@ -307,6 +760,7 @@ describe('AIRequestService action definitions', () => {
             slots: Object.fromEntries([['blockUpdated', blockUpdated$]]),
           },
           selection: {
+            find: () => undefined,
             slots: Object.fromEntries([['changed', selectionChanged$]]),
           },
           std: {
@@ -520,13 +974,16 @@ describe('AIRequestService action definitions', () => {
     );
 
     expect(client.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ promptName: 'mindmap.generate' })
+      expect.objectContaining({ promptName: 'mindmap.generate' }),
+      { signal: undefined }
     );
     expect(client.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ promptName: 'slides.outline' })
+      expect.objectContaining({ promptName: 'slides.outline' }),
+      { signal: undefined }
     );
     expect(client.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ promptName: 'image.filter.sketch' })
+      expect.objectContaining({ promptName: 'image.filter.sketch' }),
+      { signal: undefined }
     );
     expect(client.chatTextStream).toHaveBeenCalledWith(
       expect.objectContaining({ actionId: 'mindmap.generate' }),
@@ -626,7 +1083,12 @@ describe('AIRequestService action definitions', () => {
     });
     const service = new AIRequestService(client);
 
-    const session = await service.getSession('workspace-1', 'session-1');
+    const controller = new AbortController();
+    const session = await service.getSession(
+      'workspace-1',
+      'session-1',
+      controller.signal
+    );
 
     expect(client.getHistories).toHaveBeenCalledWith(
       'workspace-1',
@@ -635,7 +1097,8 @@ describe('AIRequestService action definitions', () => {
       expect.objectContaining({
         sessionId: 'session-1',
         withMessages: true,
-      })
+      }),
+      controller.signal
     );
     expect(session?.messages).toEqual(history.messages);
   });
@@ -643,12 +1106,18 @@ describe('AIRequestService action definitions', () => {
   test('loads chat history lists with messages for title derivation', async () => {
     const client = createClient();
     const service = new AIRequestService(client);
+    const controller = new AbortController();
 
-    await service.getSessions('workspace-1', 'doc-1', {
-      action: false,
-      fork: false,
-    });
-    await service.getRecentSessions('workspace-1', 10, 20);
+    await service.getSessions(
+      'workspace-1',
+      'doc-1',
+      {
+        action: false,
+        fork: false,
+      },
+      controller.signal
+    );
+    await service.getRecentSessions('workspace-1', 10, 20, controller.signal);
 
     expect(client.getSessions).toHaveBeenCalledWith(
       'workspace-1',
@@ -659,7 +1128,7 @@ describe('AIRequestService action definitions', () => {
         fork: false,
         withMessages: true,
       }),
-      undefined
+      controller.signal
     );
     expect(client.getHistories).toHaveBeenCalledWith(
       'workspace-1',
@@ -670,7 +1139,8 @@ describe('AIRequestService action definitions', () => {
         fork: false,
         sessionOrder: 'desc',
         withMessages: true,
-      })
+      }),
+      controller.signal
     );
   });
 });

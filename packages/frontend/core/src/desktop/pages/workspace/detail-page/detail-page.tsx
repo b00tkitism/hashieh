@@ -1,6 +1,6 @@
 import { Scrollable } from '@affine/component';
 import { PageDetailLoading } from '@affine/component/page-detail-skeleton';
-import { AIAppEvents, type AIChatParams } from '@affine/core/blocksuite/ai';
+import { bindChatRequestTarget } from '@affine/core/blocksuite/ai/provider/chat-request-routing';
 import type { AffineEditorContainer } from '@affine/core/blocksuite/block-suite-editor';
 import { EditorOutlineViewer } from '@affine/core/blocksuite/outline-viewer';
 import { AffineErrorBoundary } from '@affine/core/components/affine/affine-error-boundary';
@@ -36,6 +36,7 @@ import { WorkspaceService } from '@affine/core/modules/workspace';
 import { isNewTabTrigger } from '@affine/core/utils';
 import { ServerFeature } from '@affine/graphql';
 import track from '@affine/track';
+import { PluginDocument, PluginSlot, usePluginSlot } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { focusBlockEnd } from '@blocksuite/affine/shared/commands';
@@ -46,6 +47,7 @@ import {
   CommentIcon,
   ExportIcon,
   FrameIcon,
+  PluginIcon,
   PropertyIcon,
   TocIcon,
   TodayIcon,
@@ -60,7 +62,6 @@ import clsx from 'clsx';
 import { nanoid } from 'nanoid';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import type { Subscription } from 'rxjs';
 
 import { PageNotFound } from '../../404';
 import * as styles from './detail-page.css';
@@ -93,11 +94,11 @@ const DetailPageImpl = memo(function DetailPageImpl() {
   const editor = editorService.editor;
   const view = viewService.view;
   const workspace = workspaceService.workspace;
+  const showPlugins = usePluginSlot('doc.sidebar');
   const globalContext = globalContextService.globalContext;
   const doc = docService.doc;
 
   const mode = useLiveData(editor.mode$);
-  const activeSidebarTab = useLiveData(view.activeSidebarTab$);
 
   const isInTrash = useLiveData(doc.meta$.map(meta => meta.trash));
   const editorContainer = useLiveData(editor.editorContainer$);
@@ -136,18 +137,25 @@ const DetailPageImpl = memo(function DetailPageImpl() {
   }, [editorContainer, isActiveView, setActiveBlockSuiteEditor]);
 
   useEffect(() => {
-    const disposables: Subscription[] = [];
-    const openHandler = (params: AIChatParams | null) => {
-      if (!params) {
-        return;
-      }
-      workbench.openSidebar();
-      view.activeSidebarTab('chat');
-    };
-    disposables.push(AIAppEvents.requestOpenWithChat.subscribe(openHandler));
-    disposables.push(AIAppEvents.requestSendWithChat.subscribe(openHandler));
-    return () => disposables.forEach(d => d.unsubscribe());
-  }, [activeSidebarTab, view, workbench]);
+    if (!isActiveView || !enableAI || isInTrash) return;
+    return bindChatRequestTarget(
+      () => editorContainer?.host,
+      () => {
+        workbench.openSidebar();
+        view.activeSidebarTab('chat');
+      },
+      editorContainer?.updateComplete
+    );
+  }, [
+    doc.id,
+    editorContainer,
+    enableAI,
+    isActiveView,
+    isInTrash,
+    mode,
+    view,
+    workbench,
+  ]);
 
   useEffect(() => {
     if (isActiveView) {
@@ -336,6 +344,13 @@ const DetailPageImpl = memo(function DetailPageImpl() {
         />
       </ViewHeader>
       <ViewBody>
+        {isActiveView && (
+          <PluginDocument
+            workspace={workspace}
+            id={doc.id}
+            readonly={readonly}
+          />
+        )}
         <div
           className={styles.mainContainer}
           data-dynamic-top-border={BUILD_CONFIG.isElectron}
@@ -392,6 +407,15 @@ const DetailPageImpl = memo(function DetailPageImpl() {
           <Scrollable.Scrollbar />
         </Scrollable.Root>
       </ViewSidebarTab>
+      {showPlugins && (
+        <ViewSidebarTab tabId="plugins" icon={<PluginIcon />}>
+          <PluginSlot
+            id="doc.sidebar"
+            docId={doc.id}
+            workspaceId={workspace.id}
+          />
+        </ViewSidebarTab>
+      )}
 
       <ViewSidebarTab tabId="journal" icon={<TodayIcon />}>
         <Scrollable.Root className={styles.sidebarScrollArea}>

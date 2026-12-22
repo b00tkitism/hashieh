@@ -12,6 +12,9 @@ import type { Request, Response } from 'express';
 import {
   BehaviorSubject,
   catchError,
+  concatWith,
+  defer,
+  EMPTY,
   filter,
   finalize,
   from,
@@ -20,9 +23,11 @@ import {
   map,
   merge,
   Observable,
-  Subject,
+  of,
+  ReplaySubject,
   take,
   takeUntil,
+  tap,
 } from 'rxjs';
 
 import {
@@ -42,7 +47,7 @@ import { TurnOrchestrator } from './runtime/turn-orchestrator';
 import { getSignal } from './utils';
 
 export interface ChatEvent {
-  type: 'event' | 'attachment' | 'message' | 'error' | 'ping';
+  type: 'event' | 'attachment' | 'message' | 'error' | 'ping' | 'complete';
   id?: string;
   data: string | object;
 }
@@ -71,16 +76,39 @@ export class CopilotController implements BeforeApplicationShutdown {
   }
 
   private mergePingStream(
-    messageId: string,
-    source$: Observable<ChatEvent>
+    messageId: string | undefined,
+    source$: Observable<ChatEvent>,
+    signal: AbortSignal
   ): Observable<ChatEvent> {
-    const subject$ = new Subject();
-    const ping$ = interval(PING_INTERVAL).pipe(
-      map(() => ({ type: 'ping' as const, id: messageId, data: '' })),
-      takeUntil(subject$)
-    );
-
-    return merge(source$.pipe(finalize(() => subject$.next(null))), ping$);
+    return defer(() => {
+      let failed = false;
+      const ended$ = new ReplaySubject<void>(1);
+      const ping$ = interval(PING_INTERVAL).pipe(
+        map(() => ({ type: 'ping' as const, id: messageId, data: '' })),
+        takeUntil(ended$)
+      );
+      const messages$ = source$.pipe(
+        tap(event => {
+          if (event.type === 'error') failed = true;
+        }),
+        concatWith(
+          defer(() =>
+            failed || signal.aborted
+              ? EMPTY
+              : of<ChatEvent>({
+                  type: 'complete',
+                  id: messageId,
+                  data: { version: 1 },
+                })
+          )
+        ),
+        finalize(() => {
+          ended$.next();
+          ended$.complete();
+        })
+      );
+      return merge(messages$, ping$);
+    });
   }
 
   private toMessageEvent(messageId: string | undefined, data: string | object) {
@@ -89,6 +117,48 @@ export class CopilotController implements BeforeApplicationShutdown {
 
   private toAttachmentEvent(messageId: string | undefined, data: string) {
     return { type: 'attachment' as const, id: messageId, data };
+  }
+
+  private pluginError(error: unknown): Observable<ChatEvent> {
+    const status =
+      error &&
+      typeof error === 'object' &&
+      'status' in error &&
+      typeof error.status === 'number' &&
+      [400, 401, 402, 403, 404, 408, 429, 500, 501, 503, 504].includes(
+        error.status
+      )
+        ? error.status
+        : 500;
+    return of({ type: 'error', data: { status } });
+  }
+
+  @Get('/plugins/capabilities')
+  pluginCapabilities(@CurrentUser() _user: CurrentUser) {
+    return { generation: 1 };
+  }
+
+  @Sse('/chat/:sessionId/plugin-stream')
+  async pluginStream(
+    @CurrentUser() user: CurrentUser,
+    @Req() req: Request,
+    @Param('sessionId') sessionId: string,
+    @Query() query: Record<string, string>
+  ): Promise<Observable<ChatEvent>> {
+    const { messageId, routeTargetId, byokLeaseId } = query;
+    return this.streamObjects(
+      user,
+      req,
+      sessionId,
+      {
+        ...(messageId ? { messageId } : {}),
+        ...(routeTargetId ? { routeTargetId } : {}),
+        ...(byokLeaseId ? { byokLeaseId } : {}),
+        toolsConfig: JSON.stringify({ enabled: false }),
+        reasoning: 'false',
+      },
+      true
+    );
   }
 
   @Sse('/chat/:sessionId/stream')
@@ -130,7 +200,7 @@ export class CopilotController implements BeforeApplicationShutdown {
         })
       );
 
-      return this.mergePingStream(prepared.messageId || '', source$);
+      return this.mergePingStream(prepared.messageId, source$, signal);
     } catch (err) {
       metrics.ai.counter('chat_stream_errors').add(1, { stage: 'prepare' });
       return mapSseError(err, { endpoint: 'chat', stage: 'prepare' });
@@ -144,6 +214,16 @@ export class CopilotController implements BeforeApplicationShutdown {
     @Req() req: Request,
     @Param('sessionId') sessionId: string,
     @Query() query: Record<string, string>
+  ): Promise<Observable<ChatEvent>> {
+    return this.streamObjects(user, req, sessionId, query, false);
+  }
+
+  private async streamObjects(
+    user: CurrentUser,
+    req: Request,
+    sessionId: string,
+    query: Record<string, string>,
+    plugin: boolean
   ): Promise<Observable<ChatEvent>> {
     try {
       const { signal, onConnectionClosed } = getSignal(req);
@@ -171,6 +251,9 @@ export class CopilotController implements BeforeApplicationShutdown {
           metrics.ai
             .counter('chat_object_stream_errors')
             .add(1, { stage: 'stream' });
+          if (plugin) {
+            return this.pluginError(e);
+          }
           return mapSseError(e, {
             endpoint: 'chat_object',
             stage: 'stream',
@@ -181,11 +264,14 @@ export class CopilotController implements BeforeApplicationShutdown {
         })
       );
 
-      return this.mergePingStream(prepared.messageId || '', source$);
+      return this.mergePingStream(prepared.messageId, source$, signal);
     } catch (err) {
       metrics.ai
         .counter('chat_object_stream_errors')
         .add(1, { stage: 'prepare' });
+      if (plugin) {
+        return this.pluginError(err);
+      }
       return mapSseError(err, {
         endpoint: 'chat_object',
         stage: 'prepare',
@@ -226,7 +312,7 @@ export class CopilotController implements BeforeApplicationShutdown {
         )
       );
 
-      return this.mergePingStream(prepared.messageId || '', source$);
+      return this.mergePingStream(prepared.messageId, source$, signal);
     } catch (err) {
       metrics.ai.counter('action_stream_errors').add(1, { stage: 'prepare' });
       return mapSseError(err, { endpoint: 'action', stage: 'prepare' });
@@ -275,7 +361,7 @@ export class CopilotController implements BeforeApplicationShutdown {
         )
       );
 
-      return this.mergePingStream(prepared.messageId || '', source$);
+      return this.mergePingStream(prepared.messageId, source$, signal);
     } catch (err) {
       metrics.ai.counter('images_stream_errors').add(1, { stage: 'prepare' });
       return mapSseError(err, { endpoint: 'images', stage: 'prepare' });

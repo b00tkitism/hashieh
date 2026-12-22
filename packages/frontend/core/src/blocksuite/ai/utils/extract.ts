@@ -1,3 +1,4 @@
+import { withDraftAbort } from '@affine/core/modules/ai-button/services/ai-draft-async';
 import { WorkspaceImpl } from '@affine/core/modules/workspace/impls/workspace';
 import { getSurfaceBlock } from '@blocksuite/affine/blocks/surface';
 import {
@@ -13,10 +14,6 @@ import {
   MarkdownAdapter,
   titleMiddleware,
 } from '@blocksuite/affine/shared/adapters';
-import {
-  getImageSelectionsCommand,
-  getSelectedBlocksCommand,
-} from '@blocksuite/affine/shared/commands';
 import { DocModeProvider } from '@blocksuite/affine/shared/services';
 import {
   getBlockProps,
@@ -38,159 +35,200 @@ import type { ChatContextValue } from '../components/ai-chat-content';
 import { isAttachment } from './attachment';
 import { isImage } from './image';
 import {
+  elementsToCanvas,
   getSelectedAttachments,
   getSelectedImagesAsBlobs,
   getSelectedTextContent,
-  selectedToCanvas,
 } from './selection-utils';
 
 export async function extractSelectedContent(
-  host: EditorHost
+  host: EditorHost,
+  signal?: AbortSignal
 ): Promise<Partial<ChatContextValue> | null> {
-  const docModeService = host.std.get(DocModeProvider);
+  signal?.throwIfAborted();
+  const store = host.store;
+  const std = host.std;
+  const document = store.spaceDoc;
+  const docId = store.id;
+  const workspace = store.workspace;
+  const workspaceId = workspace.id;
+  const docModeService = std.get(DocModeProvider);
   const mode = docModeService.getEditorMode() || 'page';
-  if (mode === 'edgeless') {
-    return await extractEdgelessSelected(host);
-  } else {
-    return await extractPageSelected(host);
+  const controller = new AbortController();
+  const operationSignal = signal
+    ? AbortSignal.any([signal, controller.signal])
+    : controller.signal;
+  const invalidate = () =>
+    controller.abort(
+      new DOMException('AI selection changed during preparation', 'AbortError')
+    );
+  const isCurrent = () =>
+    host.isConnected !== false &&
+    host.store === store &&
+    host.std === std &&
+    store.id === docId &&
+    store.workspace === workspace &&
+    workspace.id === workspaceId &&
+    !document.isDestroyed &&
+    (docModeService.getEditorMode() || 'page') === mode;
+  if (!isCurrent()) invalidate();
+  operationSignal.throwIfAborted();
+  document.on('update', invalidate);
+  document.on('destroy', invalidate);
+  try {
+    const result = await withDraftAbort(
+      mode === 'edgeless'
+        ? extractEdgelessSelected(host, operationSignal)
+        : extractPageSelected(host),
+      operationSignal
+    );
+    if (!isCurrent()) invalidate();
+    operationSignal.throwIfAborted();
+    return result;
+  } finally {
+    document.off('update', invalidate);
+    document.off('destroy', invalidate);
+    controller.abort();
   }
 }
 
 async function extractEdgelessSelected(
-  host: EditorHost
+  host: EditorHost,
+  signal: AbortSignal
 ): Promise<Partial<ChatContextValue> | null> {
   if (!isInsideEdgelessEditor(host)) return null;
   const gfx = host.std.get(GfxControllerIdentifier);
-  const selectedElements = gfx.selection.selectedElements;
+  const selectedElements = [...gfx.selection.selectedElements];
+  if (!selectedElements.length) return null;
 
   let snapshot: DocSnapshot | null = null;
-  let markdown = '';
   const attachments: ChatContextValue['attachments'] = [];
-  const images: File[] = [];
+  const imageSources: string[] = [];
   const docs: ChatContextValue['docs'] = [];
 
-  if (selectedElements.length) {
-    const transformer = host.store.getTransformer();
-    const markdownAdapter = new MarkdownAdapter(
-      transformer,
-      host.store.provider
-    );
-    const collection = new WorkspaceImpl({
-      id: 'AI_EXTRACT',
-      rootDoc: new YDoc({ guid: 'AI_EXTRACT' }),
-    });
+  const store = host.store;
+  const transformer = store.getTransformer();
+  const markdownAdapter = new MarkdownAdapter(transformer, host.store.provider);
+  const collection = new WorkspaceImpl({
+    id: 'AI_EXTRACT',
+    rootDoc: new YDoc({ guid: 'AI_EXTRACT' }),
+  });
+  let needSnapshot = false;
+  let needMarkdown = false;
+  try {
     collection.meta.initialize();
+    const fragmentDoc = collection.createDoc();
+    const fragment = fragmentDoc.getStore();
+    fragmentDoc.load();
 
-    let needSnapshot = false;
-    let needMarkdown = false;
-    try {
-      const fragmentDoc = collection.createDoc();
-      const fragment = fragmentDoc.getStore();
-      fragmentDoc.load();
-
-      const rootId = fragment.addBlock('affine:page');
-      fragment.addBlock('affine:surface', {}, rootId);
-      const noteId = fragment.addBlock('affine:note', {}, rootId);
-      const surface = getSurfaceBlock(fragment);
-      if (!surface) {
-        throw new Error('Failed to get surface block');
-      }
-
-      for (const element of selectedElements) {
-        if (element instanceof NoteBlockModel) {
-          needMarkdown = true;
-          for (const child of element.children) {
-            const props = getBlockProps(child);
-            fragment.addBlock(child.flavour, props, noteId);
-          }
-        } else if (isAttachment(element)) {
-          const { name, sourceId } = element.props;
-          if (name && sourceId) {
-            attachments.push({ name, sourceId });
-          }
-        } else if (isImage(element)) {
-          const { sourceId } = element.props;
-          if (sourceId) {
-            const blob = await host.store.blobSync.get(sourceId);
-            if (blob) {
-              images.push(new File([blob], sourceId, { type: blob.type }));
-            }
-          }
-        } else if (element instanceof GfxPrimitiveElementModel) {
-          needSnapshot = true;
-          const props = getElementProps(element, new Map());
-          surface.addElement(props);
-        } else if (
-          element instanceof EmbedSyncedDocModel ||
-          element instanceof EmbedLinkedDocModel
-        ) {
-          const docId = element.props.pageId;
-          docs.push(docId);
-        }
-      }
-
-      if (needSnapshot) {
-        snapshot = transformer.docToSnapshot(fragment) ?? null;
-      }
-      if (needMarkdown) {
-        markdown = (await markdownAdapter.fromDoc(fragment))?.file ?? '';
-      }
-    } finally {
-      collection.dispose();
+    const rootId = fragment.addBlock('affine:page');
+    fragment.addBlock('affine:surface', {}, rootId);
+    const noteId = fragment.addBlock('affine:note', {}, rootId);
+    const surface = getSurfaceBlock(fragment);
+    if (!surface) {
+      throw new Error('Failed to get surface block');
     }
+
+    for (const element of selectedElements) {
+      if (element instanceof NoteBlockModel) {
+        needMarkdown = true;
+        for (const child of element.children) {
+          const props = getBlockProps(child);
+          fragment.addBlock(child.flavour, props, noteId);
+        }
+      } else if (isAttachment(element)) {
+        const { name, sourceId } = element.props;
+        if (name && sourceId) {
+          attachments.push({ name, sourceId });
+        }
+      } else if (isImage(element)) {
+        const { sourceId } = element.props;
+        if (sourceId) {
+          imageSources.push(sourceId);
+        }
+      } else if (element instanceof GfxPrimitiveElementModel) {
+        needSnapshot = true;
+        const props = getElementProps(element, new Map());
+        surface.addElement(props);
+      } else if (
+        element instanceof EmbedSyncedDocModel ||
+        element instanceof EmbedLinkedDocModel
+      ) {
+        const docId = element.props.pageId;
+        docs.push(docId);
+      }
+    }
+
+    if (needSnapshot) {
+      snapshot = transformer.docToSnapshot(fragment) ?? null;
+    }
+    const [content, images, canvas] = await withDraftAbort(
+      Promise.all([
+        needMarkdown ? markdownAdapter.fromDoc(fragment) : undefined,
+        Promise.all(
+          imageSources.map(async sourceId => {
+            signal.throwIfAborted();
+            const blob = await withDraftAbort(
+              store.blobSync.get(sourceId),
+              signal
+            );
+            return blob
+              ? new File([blob], sourceId, { type: blob.type })
+              : null;
+          })
+        ),
+        elementsToCanvas(host, selectedElements),
+      ]),
+      signal
+    );
+    if (!canvas) return null;
+    const blob = await withDraftAbort(
+      new Promise<Blob | null>(resolve => canvas.toBlob(resolve)),
+      signal
+    );
+    if (!blob) return null;
+    return {
+      images: [
+        new File([blob], 'selected.png', { type: blob.type }),
+        ...images.filter((image): image is File => !!image),
+      ],
+      snapshot: snapshot ? JSON.stringify(snapshot) : null,
+      combinedElementsMarkdown: content?.file || null,
+      attachments,
+      docs,
+    };
+  } finally {
+    collection.dispose();
   }
-
-  const canvas = await selectedToCanvas(host);
-  if (!canvas) return null;
-
-  const blob: Blob | null = await new Promise(resolve =>
-    canvas.toBlob(resolve)
-  );
-  if (!blob) return null;
-
-  return {
-    images: [new File([blob], 'selected.png', { type: blob.type }), ...images],
-    snapshot: snapshot ? JSON.stringify(snapshot) : null,
-    combinedElementsMarkdown: markdown.length ? markdown : null,
-    attachments,
-    docs,
-  };
 }
 
 async function extractPageSelected(
   host: EditorHost
 ): Promise<Partial<ChatContextValue> | null> {
-  const text = await getSelectedTextContent(host, 'plain-text');
-  const images = await getSelectedImagesAsBlobs(host);
-  const attachments = await getSelectedAttachments(host);
+  const [text, markdown, images, attachments] = await Promise.all([
+    getSelectedTextContent(host, 'plain-text'),
+    getSelectedTextContent(host, 'markdown'),
+    getSelectedImagesAsBlobs(host),
+    getSelectedAttachments(host),
+  ]);
   const hasText = text.length > 0;
   const hasImages = images.length > 0;
 
   if (hasText && !hasImages) {
-    const markdown = await getSelectedTextContent(host, 'markdown');
     return {
       quote: text,
       markdown: markdown,
       attachments,
     };
   } else if (!hasText && hasImages && images.length === 1) {
-    host.command
-      .chain()
-      .tryAll(chain => [chain.pipe(getImageSelectionsCommand)])
-      .pipe(getSelectedBlocksCommand, {
-        types: ['image'],
-      })
-      .run();
     return {
       attachments,
       images,
     };
   } else {
-    const markdown =
-      (await getSelectedTextContent(host, 'markdown')).trim() || '';
     return {
       quote: text,
-      markdown,
+      markdown: markdown.trim(),
       images,
       attachments,
     };

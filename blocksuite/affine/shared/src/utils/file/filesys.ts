@@ -252,11 +252,88 @@ function isNotReadableError(error: unknown) {
   return error instanceof Error && error.name === 'NotReadableError';
 }
 
+function awaitFilePicker<Value>(
+  operation: Promise<Value>,
+  signal?: AbortSignal
+): Promise<Value> {
+  if (!signal) return operation;
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener('abort', abort);
+    const abort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    operation.then(
+      value => {
+        cleanup();
+        if (signal.aborted) abort();
+        else resolve(value);
+      },
+      error => {
+        cleanup();
+        reject(signal.aborted ? signal.reason : error);
+      }
+    );
+  });
+}
+
+function pickWithInput(
+  input: HTMLInputElement,
+  signal?: AbortSignal
+): Promise<File[] | null> {
+  input.classList.add('affine-upload-input');
+  input.style.display = 'none';
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      input.removeEventListener('click', activate);
+      input.removeEventListener('change', change);
+      input.removeEventListener('cancel', cancel);
+      signal?.removeEventListener('abort', abort);
+      input.remove();
+    };
+    const activate = (event: MouseEvent) => event.stopPropagation();
+    const change = () => {
+      const files = input.files ? Array.from(input.files) : null;
+      cleanup();
+      resolve(files);
+    };
+    const cancel = () => {
+      cleanup();
+      resolve(null);
+    };
+    const abort = () => {
+      cleanup();
+      reject(signal?.reason);
+    };
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    input.addEventListener('change', change);
+    input.addEventListener('click', activate);
+    input.addEventListener('cancel', cancel);
+    signal?.addEventListener('abort', abort, { once: true });
+    document.body.append(input);
+    try {
+      // WebKit can expose showPicker() without opening a file chooser.
+      // Activate the input synchronously within the user's gesture.
+      input.click();
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 export async function openFilesWith(
   acceptType: AcceptTypes = 'Any',
   multiple: boolean = true,
-  options?: OpenFileOptions
+  options?: OpenFileOptions & { signal?: AbortSignal }
 ): Promise<File[] | null> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
   const supportsFileSystemAccess =
     options?.fileSystemAccess !== false &&
     canUseFileSystemAccessAPI('showOpenFilePicker');
@@ -275,49 +352,38 @@ export async function openFilesWith(
         multiple,
       } satisfies OpenFilePickerOptions;
       // Show the file picker, optionally allowing multiple files.
-      const handles = await window.showOpenFilePicker(pickerOpts);
+      const handles = await awaitFilePicker(
+        window.showOpenFilePicker(pickerOpts),
+        signal
+      );
+      signal?.throwIfAborted();
 
-      return await Promise.all(handles.map(handle => handle.getFile()));
+      return await awaitFilePicker(
+        Promise.all(
+          handles.map(async handle => {
+            signal?.throwIfAborted();
+            return handle.getFile();
+          })
+        ),
+        signal
+      );
     } catch (err) {
-      console.error(err);
+      signal?.throwIfAborted();
+      if (!(err instanceof DOMException && err.name === 'AbortError'))
+        console.warn('File selection could not be completed.');
       return null;
     }
   }
 
-  // Fallback if the File System Access API is not supported.
-  return new Promise(resolve => {
-    // Append a new `<input type="file" multiple? />` and hide it.
-    const input = document.createElement('input');
-    input.classList.add('affine-upload-input');
-    input.style.display = 'none';
-    input.type = 'file';
-    input.multiple = multiple;
-
-    if (acceptType !== 'Any') {
-      // For example, `accept="image/*"` or `accept="video/*,audio/*"`.
-      input.accept = Object.keys(
-        FileTypes.find(i => i.description === acceptType)?.accept ?? ''
-      ).join(',');
-    }
-    document.body.append(input);
-    // The `change` event fires when the user interacts with the dialog.
-    input.addEventListener('change', () => {
-      // Remove the `<input type="file" multiple? />` again from the DOM.
-      input.remove();
-      resolve(input.files ? Array.from(input.files) : null);
-    });
-    // The `cancel` event fires when the user cancels the dialog.
-    input.addEventListener('cancel', () => {
-      input.remove();
-      resolve(null);
-    });
-    // Show the picker.
-    if ('showPicker' in HTMLInputElement.prototype) {
-      input.showPicker();
-    } else {
-      input.click();
-    }
-  });
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.multiple = multiple;
+  if (acceptType !== 'Any') {
+    input.accept = Object.keys(
+      FileTypes.find(i => i.description === acceptType)?.accept ?? {}
+    ).join(',');
+  }
+  return pickWithInput(input, signal);
 }
 
 export async function openDirectory(
@@ -369,33 +435,11 @@ export async function openDirectory(
     }
   }
 
-  return new Promise(resolve => {
-    const input = document.createElement('input');
-    input.classList.add('affine-upload-input');
-    input.style.display = 'none';
-    input.type = 'file';
-
-    input.setAttribute('webkitdirectory', '');
-    input.setAttribute('directory', '');
-
-    document.body.append(input);
-
-    input.addEventListener('change', () => {
-      input.remove();
-      resolve(input.files ? Array.from(input.files) : null);
-    });
-
-    input.addEventListener('cancel', () => {
-      input.remove();
-      resolve(null);
-    });
-
-    if ('showPicker' in HTMLInputElement.prototype) {
-      input.showPicker();
-    } else {
-      input.click();
-    }
-  });
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.setAttribute('webkitdirectory', '');
+  input.setAttribute('directory', '');
+  return pickWithInput(input);
 }
 
 export async function openSingleFileWith(

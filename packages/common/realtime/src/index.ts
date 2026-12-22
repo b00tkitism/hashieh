@@ -4,6 +4,10 @@ export type RealtimeTopicName = keyof RealtimeTopicMap;
 export const WORKSPACE_MEMBERS_REQUEST_TAKE_MAX = 100;
 
 export interface RealtimeRequestMap {
+  'copilot.delegated.capabilities': {
+    input: Record<string, never>;
+    output: { pluginTools: 1 };
+  };
   'copilot.delegated.editor.upsert': {
     input: DelegatedEditorLeaseInput;
     output: { ok: true; expiresAt: number };
@@ -332,7 +336,9 @@ export type DelegatedToolName =
   | 'frontend_get_editor_state'
   | 'frontend_read_selection'
   | 'frontend_read_nodes'
-  | 'frontend_snapshot_document';
+  | 'frontend_snapshot_document'
+  | 'frontend_list_plugin_tools'
+  | 'frontend_invoke_plugin_tool';
 
 export interface DelegatedEditorLeaseInput {
   clientId: string;

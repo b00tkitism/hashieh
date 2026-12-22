@@ -15,6 +15,7 @@ internal class AffineInputConnection(
     private var composingText = ""
     private var isComposingTextActive = false
     private var isConsumingDeleteKeyEvent = false
+    private var editorHandlingActive = state.editorFocused
 
     private val replay = ImeReplayController(
         deleteBefore = { length -> super.deleteSurroundingText(length, 0) },
@@ -23,6 +24,7 @@ internal class AffineInputConnection(
     )
 
     override fun setComposingRegion(start: Int, end: Int): Boolean {
+        if (!useEditorHandling()) return super.setComposingRegion(start, end)
         consumeClearRequest()
         val regionText = getTextForRegion(start, end)
 
@@ -42,6 +44,7 @@ internal class AffineInputConnection(
     }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        if (!useEditorHandling()) return super.setComposingText(text, newCursorPosition)
         consumeClearRequest()
         val nextText = text?.toString() ?: ""
 
@@ -65,6 +68,7 @@ internal class AffineInputConnection(
     }
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        if (!useEditorHandling()) return super.commitText(text, newCursorPosition)
         consumeClearRequest()
         val committedText = text?.toString() ?: ""
 
@@ -112,6 +116,7 @@ internal class AffineInputConnection(
     }
 
     override fun finishComposingText(): Boolean {
+        if (!useEditorHandling()) return super.finishComposingText()
         consumeClearRequest()
         resetComposingText()
         replay.clearExternalRegion()
@@ -119,6 +124,7 @@ internal class AffineInputConnection(
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+        if (!useEditorHandling()) return super.deleteSurroundingText(beforeLength, afterLength)
         consumeClearRequest()
         recordDeleteIntent(beforeLength, afterLength)
         if (replay.shouldDropNativeDeleteAfterSyntheticExternalDelete(beforeLength, afterLength)) {
@@ -137,6 +143,9 @@ internal class AffineInputConnection(
         beforeLength: Int,
         afterLength: Int,
     ): Boolean {
+        if (!useEditorHandling()) {
+            return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+        }
         consumeClearRequest()
         recordDeleteIntent(beforeLength, afterLength)
         if (replay.shouldDropNativeDeleteAfterSyntheticExternalDelete(beforeLength, afterLength)) {
@@ -170,6 +179,7 @@ internal class AffineInputConnection(
     }
 
     override fun setSelection(start: Int, end: Int): Boolean {
+        if (!useEditorHandling()) return super.setSelection(start, end)
         consumeClearRequest()
         replay.clearExternalRegion()
         resetComposingText()
@@ -177,6 +187,7 @@ internal class AffineInputConnection(
     }
 
     override fun performEditorAction(editorAction: Int): Boolean {
+        if (!useEditorHandling()) return super.performEditorAction(editorAction)
         consumeClearRequest()
         resetComposingText()
         replay.clearExternalRegion()
@@ -184,6 +195,7 @@ internal class AffineInputConnection(
     }
 
     override fun sendKeyEvent(event: KeyEvent): Boolean {
+        if (!useEditorHandling()) return super.sendKeyEvent(event)
         val isDeleteActionDown =
             event.action == KeyEvent.ACTION_DOWN &&
                 (event.keyCode == KeyEvent.KEYCODE_DEL ||
@@ -231,6 +243,19 @@ internal class AffineInputConnection(
             replay.clearExternalRegion()
         }
         return super.sendKeyEvent(event)
+    }
+
+    private fun useEditorHandling(): Boolean {
+        val focused = state.editorFocused
+        if (focused != editorHandlingActive) {
+            editorHandlingActive = focused
+            resetComposingText()
+            replay.reset()
+            isConsumingDeleteKeyEvent = false
+            handledClearRequestGeneration = state.clearRequestGeneration
+            state.lastDeleteIntentAtMs = 0L
+        }
+        return focused
     }
 
     private fun applyComposingText(nextText: String): Boolean {

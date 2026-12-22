@@ -1,0 +1,443 @@
+import type { DelegatedToolRequest } from '@affine/realtime';
+import type { PluginAIBridge } from '@affine-ext/host/ai';
+import { Subject } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+import { DelegatedEditorHost } from './delegated-editor-host';
+
+vi.mock('@blocksuite/affine/std/gfx', () => ({
+  GfxControllerIdentifier: Symbol('gfx'),
+}));
+vi.mock('@blocksuite/affine/std', () => ({
+  TextSelection: class {
+    static type = 'text';
+  },
+  SurfaceSelection: class {
+    static type = 'surface';
+  },
+}));
+vi.mock('./live-projection', () => ({
+  getLiveEditorMode: () => 'page',
+  getLiveSelectionIds: () => [],
+  lightEditorContext: (_host: unknown, state: string) => ({
+    editor_state_id: state,
+  }),
+  readEditorState: (_host: unknown, state: string) => ({
+    editor_state_id: state,
+  }),
+  readNodes: vi.fn(),
+  readSelection: vi.fn(),
+  snapshotDocument: vi.fn(),
+}));
+
+const hosts = new Set<DelegatedEditorHost>();
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal(
+    'document',
+    Object.assign(new EventTarget(), {
+      visibilityState: 'visible',
+      hasFocus: vi.fn(() => true),
+    })
+  );
+});
+
+afterEach(async () => {
+  for (const host of hosts) host.dispose();
+  hosts.clear();
+  await vi.advanceTimersByTimeAsync(0);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function setup({
+  enabled = true,
+  available = true,
+  supported = true,
+  autostart = true,
+} = {}) {
+  const events = new Subject<unknown>();
+  const changes = new Subject<void>();
+  const blockUpdated = new Subject<void>();
+  const selectionChanged = new Subject<void>();
+  let selectionStart = 0;
+  let surfaceEditing = false;
+  const requests: Array<{ op: string; input: Record<string, unknown> }> = [];
+  const descriptor = {
+    id: 'test.plugin:search',
+    revision: crypto.randomUUID(),
+    kind: 'read',
+  };
+  const plugins = {
+    accountId: vi.fn(() => 'account'),
+    list: vi.fn<PluginAIBridge['list']>(() => (available ? [descriptor] : [])),
+    invoke: vi.fn<PluginAIBridge['invoke']>(async () => ({ text: 'answer' })),
+    proposal: vi.fn(() => undefined),
+    review: vi.fn(),
+    cancel: vi.fn(),
+    subscribe: vi.fn((listener: () => void) => {
+      const subscription = changes.subscribe(listener);
+      return () => subscription.unsubscribe();
+    }),
+  };
+  const realtime = {
+    subscribe: vi.fn(() => events),
+    request: vi.fn(async (op: string, input: Record<string, unknown>) => {
+      requests.push({ op, input });
+      if (op === 'copilot.delegated.capabilities') {
+        if (!supported) throw new Error('Unsupported request');
+        return { pluginTools: 1 };
+      }
+      return { ok: true };
+    }),
+  };
+  const host = new DelegatedEditorHost({
+    realtime: realtime as never,
+    host: {
+      store: { readonly$: { value: false }, slots: { blockUpdated } },
+      selection: {
+        find: (kind: { type: string }) =>
+          kind.type === 'surface'
+            ? {
+                blockId: 'surface',
+                elements: [],
+                editing: surfaceEditing,
+                inoperable: false,
+              }
+            : {
+                from: { blockId: 'block', index: selectionStart, length: 2 },
+                to: null,
+                reverse: false,
+              },
+        slots: { changed: selectionChanged },
+      },
+      std: {
+        get: () => ({
+          viewport: {
+            viewportUpdated: new Subject<void>(),
+            sizeUpdated: new Subject<void>(),
+          },
+        }),
+      },
+    } as never,
+    workspaceId: 'workspace',
+    docId: 'doc',
+    sessionId: 'session',
+    plugins: enabled ? plugins : undefined,
+  });
+  hosts.add(host);
+  if (autostart) await host.start();
+  const upsert = () =>
+    requests.findLast(item => item.op.endsWith('.upsert'))!.input;
+  const responses = () =>
+    requests
+      .filter(item => item.op.endsWith('.respond'))
+      .map(item => item.input);
+  const request = (
+    tool: DelegatedToolRequest['tool'] = 'frontend_invoke_plugin_tool'
+  ): DelegatedToolRequest => ({
+    type: 'request',
+    requestId: crypto.randomUUID(),
+    runId: crypto.randomUUID(),
+    toolCallId: 'call',
+    sessionId: 'session',
+    workspaceId: 'workspace',
+    docId: 'doc',
+    clientId: host.clientId,
+    editorStateId: String(upsert().editorStateId),
+    deadlineAt: Date.now() + 15_000,
+    tool,
+    args:
+      tool === 'frontend_invoke_plugin_tool'
+        ? {
+            tool_id: descriptor.id,
+            revision: descriptor.revision,
+            arguments: { query: 'hello' },
+          }
+        : {},
+  });
+  return {
+    editSurface: () => {
+      surfaceEditing = true;
+      selectionChanged.next();
+    },
+    select: (start: number) => {
+      selectionStart = start;
+      selectionChanged.next();
+    },
+    host,
+    plugins,
+    changes,
+    events,
+    blockUpdated,
+    requests,
+    upsert,
+    responses,
+    request,
+    descriptor,
+    realtime,
+  };
+}
+
+describe('delegated plugin tool integration', () => {
+  test('a rejected response aborts the proposal scope after tool execution', async () => {
+    const state = await setup();
+    state.realtime.request.mockResolvedValue({ accepted: false } as never);
+    state.events.next(state.request());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.plugins.invoke).toHaveBeenCalledOnce();
+    expect(state.plugins.invoke.mock.calls[0][0].signal.aborted).toBe(true);
+  });
+
+  test('response delivery failure aborts the proposal scope and reports no raw error', async () => {
+    const state = await setup();
+    state.realtime.request.mockRejectedValueOnce(
+      new Error('private response body')
+    );
+    state.events.next(state.request());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.plugins.invoke.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(state.responses()[0].error).toMatchObject({
+      code: 'PLUGIN_TOOL_FAILED',
+      retryable: false,
+    });
+    expect(JSON.stringify(state.responses())).not.toContain(
+      'private response body'
+    );
+  });
+  test('Stop cancels matching pending proposals without disposing the editor lease', async () => {
+    const state = await setup();
+    state.host.cancelWork();
+    expect(state.plugins.cancel).toHaveBeenCalledWith(
+      state.host.clientId,
+      'session'
+    );
+    expect(state.events.observed).toBe(true);
+    expect(state.requests.some(item => item.op.endsWith('.release'))).toBe(
+      false
+    );
+  });
+  test.each([{ enabled: false }, { available: false }])(
+    'does not negotiate without approved tools: %j',
+    async options => {
+      const state = await setup(options);
+      expect(
+        state.requests.some(item => item.op.endsWith('.capabilities'))
+      ).toBe(false);
+      expect(state.upsert().capabilities).toHaveLength(4);
+      state.events.next(state.request());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.plugins.invoke).not.toHaveBeenCalled();
+      expect(state.responses()[0].error).toMatchObject({
+        code: 'PLUGIN_TOOL_UNAVAILABLE',
+      });
+    }
+  );
+
+  test('older servers retain four existing reads and cache negotiation failure', async () => {
+    const state = await setup({ supported: false });
+    expect(state.upsert().capabilities).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(
+      state.requests.filter(item => item.op.endsWith('.capabilities'))
+    ).toHaveLength(1);
+    state.events.next(state.request('frontend_get_editor_state'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()[0].result).toEqual({
+      editor_state_id: state.upsert().editorStateId,
+    });
+  });
+
+  test('discovers and invokes only through the revision-bound bridge', async () => {
+    const state = await setup();
+    expect(state.upsert().capabilities).toHaveLength(6);
+    state.events.next(state.request('frontend_list_plugin_tools'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()[0].result).toEqual({
+      editor_state_id: state.upsert().editorStateId,
+      tools: [state.descriptor],
+    });
+    const request = state.request();
+    state.events.next(request);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.plugins.invoke).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account: 'account',
+        workspaceId: 'workspace',
+        docId: 'doc',
+        sessionId: 'session',
+        clientId: state.host.clientId,
+        editorStateId: request.editorStateId,
+        requestId: request.requestId,
+      }),
+      state.descriptor.id,
+      state.descriptor.revision,
+      { query: 'hello' }
+    );
+    expect(state.plugins.invoke.mock.calls[0][0].current()).toBe(true);
+    expect(state.responses()[1].result).toEqual({
+      editor_state_id: request.editorStateId,
+      tool_id: state.descriptor.id,
+      revision: state.descriptor.revision,
+      result: { text: 'answer' },
+    });
+  });
+
+  test('ignores duplicate in-flight delivery without replacing cancellation identity', async () => {
+    const state = await setup();
+    const pending = Promise.withResolvers<unknown>();
+    state.plugins.invoke.mockReturnValue(pending.promise);
+    const request = state.request();
+    state.events.next(request);
+    state.events.next(request);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.plugins.invoke).toHaveBeenCalledTimes(1);
+    pending.resolve({ text: 'answer' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()).toHaveLength(1);
+  });
+
+  test('revocation removes advertisements and rejects stale discovery', async () => {
+    const state = await setup();
+    const request = state.request('frontend_list_plugin_tools');
+    state.plugins.list.mockReturnValue([]);
+    state.changes.next();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(state.upsert().capabilities).toHaveLength(4);
+    state.events.next(request);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()[0].error).toMatchObject({
+      code: 'EDITOR_STATE_CHANGED',
+    });
+    expect(state.plugins.invoke).not.toHaveBeenCalled();
+  });
+
+  test.each(['account', 'document', 'focus', 'range', 'surface'])(
+    'discards late results after %s changes',
+    async change => {
+      const state = await setup();
+      const pending = Promise.withResolvers<unknown>();
+      state.plugins.invoke.mockReturnValue(pending.promise);
+      state.events.next(state.request());
+      await vi.advanceTimersByTimeAsync(0);
+      if (change === 'account') {
+        state.plugins.accountId.mockReturnValue('different');
+        state.changes.next();
+      } else if (change === 'document') {
+        state.blockUpdated.next();
+      } else if (change === 'range') {
+        state.select(3);
+      } else if (change === 'surface') {
+        state.editSurface();
+      } else {
+        vi.mocked(document.hasFocus).mockReturnValue(false);
+      }
+      expect(state.plugins.invoke.mock.calls[0][0].current()).toBe(false);
+      pending.resolve({ text: 'must not escape' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.responses()[0].error).toMatchObject({
+        code: 'EDITOR_STATE_CHANGED',
+      });
+      expect(JSON.stringify(state.responses())).not.toContain(
+        'must not escape'
+      );
+    }
+  );
+
+  test('only matching cancellation aborts pending invocation and suppresses late response', async () => {
+    const state = await setup();
+    const pending = Promise.withResolvers<unknown>();
+    state.plugins.invoke.mockReturnValue(pending.promise);
+    const request = state.request();
+    state.events.next(request);
+    await vi.advanceTimersByTimeAsync(0);
+    const signal = state.plugins.invoke.mock.calls[0][0].signal;
+    state.events.next({ ...request, type: 'cancel', runId: 'different' });
+    expect(signal.aborted).toBe(false);
+    state.events.next({ ...request, type: 'cancel' });
+    expect(signal.aborted).toBe(true);
+    pending.resolve({ text: 'late' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()).toEqual([]);
+  });
+
+  test('deadlines abort handlers and return a non-retryable bounded failure', async () => {
+    const state = await setup();
+    state.plugins.invoke.mockImplementation(
+      ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new Error('private handler failure')),
+            { once: true }
+          );
+        })
+    );
+    state.events.next({ ...state.request(), deadlineAt: Date.now() + 500 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state.responses()[0].error).toMatchObject({
+      code: 'FRONTEND_TIMEOUT',
+      retryable: false,
+    });
+    expect(JSON.stringify(state.responses())).not.toContain(
+      'private handler failure'
+    );
+  });
+
+  test('disposal aborts pending handlers, unsubscribes and prevents late responses', async () => {
+    const state = await setup();
+    const pending = Promise.withResolvers<unknown>();
+    state.plugins.invoke.mockReturnValue(pending.promise);
+    state.events.next(state.request());
+    await vi.advanceTimersByTimeAsync(0);
+    state.host.dispose();
+    hosts.delete(state.host);
+    expect(state.plugins.invoke.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(state.changes.observed).toBe(false);
+    expect(state.events.observed).toBe(false);
+    pending.resolve({ text: 'late' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()).toEqual([]);
+  });
+
+  test('an initially failed subscription rejects activation without leaving editor listeners', async () => {
+    const state = await setup({ autostart: false });
+    state.events.error(new Error('Private authentication detail'));
+    await expect(state.host.start()).rejects.toThrow(
+      'The editor connection is unavailable'
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.events.observed).toBe(false);
+    expect(state.changes.observed).toBe(false);
+    expect(state.blockUpdated.observed).toBe(false);
+    expect(state.requests.some(request => request.op.endsWith('.upsert'))).toBe(
+      false
+    );
+  });
+
+  test('subscription failure cancels tools and stops leases without an unhandled error', async () => {
+    const state = await setup();
+    const pending = Promise.withResolvers<unknown>();
+    state.plugins.invoke.mockReturnValue(pending.promise);
+    state.events.next(state.request());
+    await vi.advanceTimersByTimeAsync(0);
+    state.events.error(new Error('Private authentication detail'));
+    expect(state.plugins.invoke.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(state.changes.observed).toBe(false);
+    expect(state.blockUpdated.observed).toBe(false);
+    const upserts = state.requests.filter(request =>
+      request.op.endsWith('.upsert')
+    ).length;
+    pending.resolve({ text: 'late' });
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(
+      state.requests.filter(request => request.op.endsWith('.upsert'))
+    ).toHaveLength(upserts);
+    expect(state.responses()).toEqual([]);
+    await expect(state.host.sync()).rejects.toThrow(
+      'The editor connection is unavailable'
+    );
+  });
+});

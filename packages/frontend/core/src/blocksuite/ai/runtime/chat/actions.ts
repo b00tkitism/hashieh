@@ -4,11 +4,13 @@ import type { AIChatScope, AIChatScopeSelector } from './state';
 
 export type AIChatSendOptions = {
   input?: string;
-  contexts?: {
-    docs?: unknown;
-    files?: unknown;
-  };
+  onPersisted?: () => void | Promise<void>;
+  contexts?: Partial<NonNullable<BlockSuitePresets.ChatOptions['contexts']>>;
   attachments?: (string | Blob | File)[];
+  selectedSources?: {
+    docIds: readonly string[];
+    blobIds: readonly string[];
+  };
   attachmentPreviews?: string[];
   isRootSession?: boolean;
   where?: BlockSuitePresets.TrackerWhere;
@@ -26,7 +28,7 @@ export type AIChatSendOptions = {
 export type AIChatAction =
   | { type: 'initialize'; scope?: AIChatScope }
   | { type: 'setScope'; scope: AIChatScope }
-  | { type: 'refreshHistory' }
+  | { type: 'refreshHistory'; signal?: AbortSignal }
   | {
       type: 'openSession';
       sessionId: string;
@@ -49,6 +51,14 @@ export type AIChatAction =
   | { type: 'removeScopeSelector'; item: AIChatScopeSelector }
   | { type: 'addFocusSelector'; item: AIChatScopeSelector }
   | { type: 'removeFocusSelector'; item: AIChatScopeSelector }
-  | ({ type: 'send'; onAccepted?: () => void } & AIChatSendOptions)
-  | { type: 'retry'; messageId: string }
+  | ({
+      type: 'send';
+      onAccepted?: () => void;
+      onCompleted?: () => void | Promise<void>;
+    } & AIChatSendOptions)
+  | {
+      type: 'retry';
+      messageId: string;
+      onCompleted?: () => void | Promise<void>;
+    }
   | { type: 'stop' };

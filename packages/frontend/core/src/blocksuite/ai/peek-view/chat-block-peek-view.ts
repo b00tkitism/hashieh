@@ -28,16 +28,22 @@ import { property, query, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { throttle } from 'lodash-es';
+import type { Subscription } from 'rxjs';
 
 import {
   ChatBlockPeekViewActions,
   constructUserInfoWithMessages,
-  queryHistoryMessages,
 } from '../_common/chat-actions-handle';
 import { type AIChatBlockModel } from '../blocks';
 import type { SearchMenuConfig } from '../components/ai-chat-add-context';
 import type { DocDisplayConfig } from '../components/ai-chat-chips';
+import {
+  type ChatContextCapture,
+  ChatContextOwnership,
+  type ChatImageChange,
+} from '../components/ai-chat-content/context-ownership';
 import type { AIReasoningConfig } from '../components/ai-chat-input';
+import { MAX_IMAGE_COUNT } from '../components/ai-chat-input/const';
 import type { ChatMessage } from '../components/ai-chat-messages';
 import { ChatMessagesSchema } from '../components/ai-chat-messages';
 import type { TextRendererOptions } from '../components/text-renderer';
@@ -45,10 +51,14 @@ import { AIChatErrorRenderer } from '../messages/error';
 import { AIAppEvents, type AIError } from '../provider';
 import {
   AIChatRuntime,
+  type AIChatScope,
   type AIChatSnapshot,
   ChatBlockAIChatSessionStrategy,
 } from '../runtime/chat';
-import { getAIRequestService } from '../runtime/request';
+import {
+  type AIChatRequestScope,
+  AIChatScopeController,
+} from '../runtime/chat/scope-controller';
 import { mergeStreamContent } from '../utils/stream-objects';
 import { PeekViewStyles } from './styles';
 import type { ChatContext } from './types';
@@ -86,8 +96,75 @@ export class AIChatBlockPeekView extends LitElement {
   private _forkBlockId: string | undefined = undefined;
 
   private runtime: AIChatRuntime | null = null;
+  private readonly contextOwnership = new ChatContextOwnership<ChatContext>();
+
+  private modelSubscription?: Subscription;
+  private branchWriteSequence = 0;
+  private scrollTimer?: ReturnType<typeof setTimeout>;
+  private scrollFrame?: number;
+
+  private readonly scopeController = new AIChatScopeController(
+    this,
+    () =>
+      this.host && this.blockModel
+        ? [
+            this.host,
+            this.host.store,
+            this.blockModel,
+            this.rootWorkspaceId,
+            this.rootDocId,
+            this._sessionId,
+            this.historyMessagesString,
+          ]
+        : undefined,
+    scope => this.resetScope(scope)
+  );
 
   private disposeRuntime: (() => void) | null = null;
+
+  private resetScope(scope: AIChatRequestScope | undefined) {
+    this.branchWriteSequence++;
+    this.modelSubscription?.unsubscribe();
+    this.modelSubscription = undefined;
+    this.disposeRuntime?.();
+    const runtime = this.runtime;
+    this.disposeRuntime = null;
+    this.runtime = null;
+    this.runtimeSnapshot = null;
+    this.session = undefined;
+    this.forkSession = undefined;
+    this._resetContext();
+    this._historyMessages = this.blockModel
+      ? this._deserializeHistoryChatMessages(this.historyMessagesString)
+      : [];
+    runtime?.dispose();
+    this.observeBlock();
+    if (!scope?.isCurrent()) return;
+    this.initSession(scope).catch(() => {
+      if (scope.isCurrent())
+        console.error('Failed to initialize chat block view');
+    });
+  }
+
+  private observeBlock() {
+    this.modelSubscription?.unsubscribe();
+    this.modelSubscription = undefined;
+    if (!this.isConnected || !this.blockModel) return;
+    this.modelSubscription = this.blockModel.propsUpdated.subscribe(
+      ({ key }) => {
+        if (
+          !['sessionId', 'rootWorkspaceId', 'rootDocId', 'messages'].includes(
+            key
+          )
+        )
+          return;
+        this._historyMessages = this._deserializeHistoryChatMessages(
+          this.historyMessagesString
+        );
+        this.scopeController.refresh();
+      }
+    );
+  }
 
   private readonly _deserializeHistoryChatMessages = (
     historyMessagesString: string
@@ -107,16 +184,26 @@ export class AIChatBlockPeekView extends LitElement {
   };
 
   private readonly _constructBranchChatBlockMessages = async (
+    scope: AIChatRequestScope,
     rootWorkspaceId: string,
     forkSessionId: string,
     docId?: string
   ) => {
     const currentUserInfo = AIAppEvents.userInfo.value;
-    const forkMessages = (await queryHistoryMessages(
-      rootWorkspaceId,
-      forkSessionId,
-      docId
-    )) as ChatMessage[];
+    let histories: BlockSuitePresets.AIHistory[];
+    try {
+      histories = await scope.request.histories.chats(
+        rootWorkspaceId,
+        forkSessionId,
+        docId,
+        scope.signal
+      );
+    } catch (error) {
+      if (!scope.isCurrent()) return [];
+      throw error;
+    }
+    if (!scope.isCurrent()) return [];
+    const forkMessages = (histories?.[0]?.messages ?? []) as ChatMessage[];
     const forkLength = forkMessages.length;
     const historyLength = this._historyMessages.length;
 
@@ -146,44 +233,87 @@ export class AIChatBlockPeekView extends LitElement {
       abortController.abort();
     }
 
-    this.updateContext({
+    this.chatContext = this.contextOwnership.reset({
       status: 'idle',
       error: null,
       images: [],
       abortController: null,
       messages: [],
+      quote: '',
+      markdown: '',
+      snapshot: null,
+      combinedElementsMarkdown: null,
+      html: null,
+      docs: [],
+      attachments: [],
     });
     this._forkBlockId = undefined;
   };
 
-  private createRuntime() {
+  private get sessionScope(): Extract<AIChatScope, { kind: 'chat-block' }> {
+    return {
+      kind: 'chat-block',
+      workspaceId: this.rootWorkspaceId,
+      docId: this.rootDocId,
+      blockId: this.blockId,
+      parentSessionId: this._sessionId,
+      latestMessageId: this._historyMessages.at(-1)?.id,
+    };
+  }
+
+  private createRuntime(scope: AIChatRequestScope) {
     return new AIChatRuntime({
-      request: getAIRequestService(),
-      scope: {
-        kind: 'chat-block',
-        workspaceId: this.rootWorkspaceId,
-        docId: this.rootDocId,
-        blockId: this.blockId,
-        parentSessionId: this._sessionId,
-        latestMessageId: this._historyMessages.at(-1)?.id,
-      },
+      request: scope.request,
+      scope: this.sessionScope,
       strategy: new ChatBlockAIChatSessionStrategy(),
     });
   }
 
-  private readonly initSession = async () => {
-    const runtime = this.createRuntime();
+  private readonly initSession = async (lifetime: AIChatRequestScope) => {
+    const blockModel = this.blockModel;
+    const scope = this.sessionScope;
     try {
-      this.session = (await runtime.loadInitialSession()) ?? null;
-    } finally {
-      runtime.dispose();
+      const session =
+        await new ChatBlockAIChatSessionStrategy().loadInitialSession(
+          scope,
+          lifetime.request,
+          lifetime.signal
+        );
+      if (
+        !lifetime.isCurrent() ||
+        !this.isConnected ||
+        this.blockModel !== blockModel ||
+        this._sessionId !== scope.parentSessionId ||
+        this.rootWorkspaceId !== scope.workspaceId ||
+        this.rootDocId !== scope.docId
+      )
+        return;
+      if (
+        session &&
+        (session.sessionId !== scope.parentSessionId ||
+          session.workspaceId !== scope.workspaceId ||
+          (session.docId && session.docId !== scope.docId))
+      )
+        return;
+      this.session = session ?? undefined;
+      this._historyMessages = this._historyMessages.map((message, index) => ({
+        ...message,
+        attachments: session?.messages?.[index]?.attachments ?? [],
+      }));
+      this.ensureRuntime();
+    } catch {
+      if (lifetime.isCurrent())
+        console.error('Failed to load chat block history');
     }
   };
 
   private readonly _onChatSuccess = async () => {
+    const scope = this.scopeController.capture();
+    if (!scope) return;
     if (!this._forkBlockId) {
       await this._createForkChatBlock();
     }
+    if (!scope.isCurrent()) return;
     // Update new chat block messages if there are contents returned from AI
     await this.updateChatBlockMessages();
   };
@@ -192,6 +322,9 @@ export class AIChatBlockPeekView extends LitElement {
    * Create a new AI chat block based on the current session and history messages
    */
   private readonly _createForkChatBlock = async () => {
+    const scope = this.scopeController.capture();
+    if (!scope || this.host.store.readonly || this.blockModel.isLocked())
+      return;
     // Only create AI chat block in edgeless mode
     const mode = this._modeService.getEditorMode();
     if (mode !== 'edgeless') {
@@ -220,12 +353,25 @@ export class AIChatBlockPeekView extends LitElement {
 
     // Get fork session messages
     const { rootWorkspaceId, rootDocId } = this;
+    const sequence = ++this.branchWriteSequence;
     const messages = await this._constructBranchChatBlockMessages(
+      scope,
       rootWorkspaceId,
       forkSessionId,
       rootDocId
     );
-    if (!messages.length) {
+    if (
+      !messages.length ||
+      !scope.isCurrent() ||
+      sequence !== this.branchWriteSequence ||
+      this._forkBlockId ||
+      this.forkSession?.sessionId !== forkSessionId ||
+      store.readonly ||
+      this._modeService.getEditorMode() !== 'edgeless' ||
+      this.blockModel.isLocked() ||
+      !store.getBlock(this.blockId) ||
+      !store.getBlock(surfaceBlock.id)
+    ) {
       return;
     }
 
@@ -272,6 +418,9 @@ export class AIChatBlockPeekView extends LitElement {
    * Update the current chat messages with the new message
    */
   updateChatBlockMessages = async () => {
+    const scope = this.scopeController.capture();
+    if (!scope || this.host.store.readonly || this.blockModel.isLocked())
+      return;
     const forkSessionId = this.forkSession?.sessionId;
     if (!this._forkBlockId || !forkSessionId) {
       return;
@@ -279,16 +428,30 @@ export class AIChatBlockPeekView extends LitElement {
 
     const { store } = this.host;
     const chatBlock = store.getBlock(this._forkBlockId);
-    if (!chatBlock) return;
+    if (!chatBlock || chatBlock.model.flavour !== 'affine:embed-ai-chat')
+      return;
+    const target = chatBlock.model as AIChatBlockModel;
+    if (target.isLocked()) return;
 
     // Get fork session messages
     const { rootWorkspaceId, rootDocId } = this;
+    const sequence = ++this.branchWriteSequence;
     const messages = await this._constructBranchChatBlockMessages(
+      scope,
       rootWorkspaceId,
       forkSessionId,
       rootDocId
     );
-    if (!messages.length) {
+    if (
+      !messages.length ||
+      !scope.isCurrent() ||
+      sequence !== this.branchWriteSequence ||
+      store.readonly ||
+      this.blockModel.isLocked() ||
+      target.isLocked() ||
+      this.forkSession?.sessionId !== forkSessionId ||
+      store.getBlock(this._forkBlockId)?.model !== chatBlock.model
+    ) {
       return;
     }
     store.updateBlock(chatBlock.model, {
@@ -297,7 +460,41 @@ export class AIChatBlockPeekView extends LitElement {
   };
 
   updateContext = (context: Partial<ChatContext>) => {
-    this.chatContext = { ...this.chatContext, ...context };
+    if (!this.scopeController.capture()?.accountId) return;
+    this.chatContext = this.contextOwnership.update(this.chatContext, context);
+  };
+
+  private readonly updateImages = (change: ChatImageChange) => {
+    if (!this.scopeController.capture()?.accountId) return;
+    const update = this.contextOwnership.updateImages(this.chatContext, change);
+    if (!update) return;
+    this.chatContext = update.value;
+    if (update.limited)
+      this.host.std
+        .get(NotificationProvider)
+        .toast(`You can only upload up to ${MAX_IMAGE_COUNT} images`);
+  };
+
+  private readonly captureSendContext = (): ChatContextCapture | undefined => {
+    const scope = this.scopeController.capture();
+    const runtime = this.runtime;
+    if (!scope?.accountId || !runtime) return;
+    const isScopeCurrent = runtime.captureScope();
+    const isCurrent = () =>
+      scope.isCurrent() && this.runtime === runtime && isScopeCurrent();
+    const captured = this.contextOwnership.capture(this.chatContext);
+    return {
+      value: captured.value,
+      isCurrent,
+      isUnchanged: () => isCurrent() && captured.isUnchanged(this.chatContext),
+      consume: () => {
+        if (!isCurrent()) return false;
+        const update = captured.consume(this.chatContext);
+        if (!update) return false;
+        this.chatContext = update.value;
+        return true;
+      },
+    };
   };
 
   private readonly syncContextFromRuntime = () => {
@@ -306,18 +503,25 @@ export class AIChatBlockPeekView extends LitElement {
     const activeSession = snapshot.sessions.find(
       session => session.sessionId === snapshot.activeSessionId
     );
-    this.forkSession = activeSession ?? this.forkSession;
-    this.chatContext = {
-      ...this.chatContext,
+    this.forkSession = activeSession;
+    this.chatContext = this.contextOwnership.update(this.chatContext, {
       messages: snapshot.messages as ChatMessage[],
       status: snapshot.status,
       error: snapshot.error as AIError | null,
-    };
+    });
   };
 
   private readonly ensureRuntime = () => {
-    if (this.runtime || !this.session || !this._historyMessages.length) return;
-    this.runtime = this.createRuntime();
+    const scope = this.scopeController.capture();
+    if (
+      !scope ||
+      !this.isConnected ||
+      this.runtime ||
+      !this.session ||
+      !this._historyMessages.length
+    )
+      return;
+    this.runtime = this.createRuntime(scope);
     this.disposeRuntime = this.runtime.subscribe(() => {
       this.runtimeSnapshot = this.runtime?.getSnapshot() ?? null;
       this.syncContextFromRuntime();
@@ -329,7 +533,10 @@ export class AIChatBlockPeekView extends LitElement {
           type: 'openSessionObject',
           session: this.forkSession,
         })
-        .catch(console.error);
+        .catch(() => {
+          if (scope.isCurrent())
+            console.warn('AI chat session could not be opened.');
+        });
     }
   };
 
@@ -337,6 +544,13 @@ export class AIChatBlockPeekView extends LitElement {
    * Clean current chat messages and delete the newly created AI chat block
    */
   private readonly _onHistoryCleared = async () => {
+    if (
+      !this.scopeController.capture() ||
+      this.host.store.readonly ||
+      this.blockModel.isLocked()
+    )
+      return;
+    this.branchWriteSequence++;
     const { _forkBlockId, host } = this;
     if (_forkBlockId) {
       const surface = getSurfaceBlock(host.store);
@@ -358,8 +572,11 @@ export class AIChatBlockPeekView extends LitElement {
   };
 
   private readonly _scrollToEnd = () => {
-    requestAnimationFrame(() => {
-      if (!this._chatMessagesContainer) return;
+    if (!this.isConnected) return;
+    if (this.scrollFrame !== undefined) cancelAnimationFrame(this.scrollFrame);
+    this.scrollFrame = requestAnimationFrame(() => {
+      this.scrollFrame = undefined;
+      if (!this.isConnected || !this._chatMessagesContainer) return;
       this._chatMessagesContainer.scrollTo({
         top: this._chatMessagesContainer.scrollHeight,
         behavior: 'smooth',
@@ -373,15 +590,17 @@ export class AIChatBlockPeekView extends LitElement {
    * Retry the last chat message
    */
   retry = async () => {
-    if (this.runtime) {
+    const scope = this.scopeController.capture();
+    if (scope && this.runtime) {
       const lastAssistantMessage = this.chatContext.messages.findLast(
         message => message.role === 'assistant'
       );
       await this.runtime.dispatch({
         type: 'retry',
         messageId: lastAssistantMessage?.id ?? '',
+        onCompleted: () =>
+          scope.isCurrent() ? this.updateChatBlockMessages() : undefined,
       });
-      await this.updateChatBlockMessages();
       return;
     }
   };
@@ -467,7 +686,6 @@ export class AIChatBlockPeekView extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
-    this.initSession().catch(console.error);
     const extensions = this.host.std
       .get(ViewExtensionManagerIdentifier)
       .get('preview-page');
@@ -479,28 +697,17 @@ export class AIChatBlockPeekView extends LitElement {
     this._historyMessages = this._deserializeHistoryChatMessages(
       this.historyMessagesString
     );
-    const { rootWorkspaceId, _sessionId } = this;
-    queryHistoryMessages(rootWorkspaceId, _sessionId)
-      .then(messages => {
-        this._historyMessages = this._historyMessages.map((message, idx) => {
-          return {
-            ...message,
-            attachments: messages[idx]?.attachments ?? [],
-          };
-        });
-        this.ensureRuntime();
-      })
-      .catch((err: Error) => {
-        console.error('Query history messages failed', err);
-      });
+    this.observeBlock();
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    this.disposeRuntime?.();
-    this.runtime?.dispose();
-    this.disposeRuntime = null;
-    this.runtime = null;
+    this.modelSubscription?.unsubscribe();
+    this.modelSubscription = undefined;
+    clearTimeout(this.scrollTimer);
+    if (this.scrollFrame !== undefined) cancelAnimationFrame(this.scrollFrame);
+    this.scrollFrame = undefined;
+    this._throttledScrollToEnd.cancel();
   }
 
   override firstUpdated() {
@@ -508,6 +715,14 @@ export class AIChatBlockPeekView extends LitElement {
   }
 
   protected override updated(changedProperties: PropertyValues) {
+    if (!this.isConnected) return;
+    if (changedProperties.has('blockModel')) {
+      this.observeBlock();
+      if (!this.scopeController.capture())
+        this._historyMessages = this._deserializeHistoryChatMessages(
+          this.historyMessagesString
+        );
+    }
     if (
       changedProperties.has('session') ||
       changedProperties.has('_historyMessages')
@@ -521,7 +736,9 @@ export class AIChatBlockPeekView extends LitElement {
         this.chatContext.status === 'error' ||
         this.chatContext.status === 'success')
     ) {
-      setTimeout(this._scrollToEnd, 500);
+      clearTimeout(this.scrollTimer);
+      if (this.isConnected)
+        this.scrollTimer = setTimeout(this._scrollToEnd, 500);
     }
 
     if (
@@ -548,6 +765,7 @@ export class AIChatBlockPeekView extends LitElement {
     return html`<div class="ai-chat-block-peek-view-container">
       <div class="history-clear-container">
         <ai-history-clear
+          .runtime=${this.runtime}
           .doc=${this.host.store}
           .session=${this.forkSession}
           .onClearHistory=${async (sessionIds: string[]) => {
@@ -583,6 +801,8 @@ export class AIChatBlockPeekView extends LitElement {
         .runtimeSnapshot=${this.runtimeSnapshot}
         .chatContextValue=${chatContext}
         .updateContext=${updateContext}
+        .updateImages=${this.updateImages}
+        .captureSendContext=${this.captureSendContext}
         .docDisplayConfig=${this.docDisplayConfig}
         .searchMenuConfig=${this.searchMenuConfig}
         .affineWorkspaceDialogService=${this.affineWorkspaceDialogService}
@@ -651,6 +871,13 @@ export class AIChatBlockPeekView extends LitElement {
 
   @state()
   accessor chatContext: ChatContext = {
+    quote: '',
+    markdown: '',
+    snapshot: null,
+    combinedElementsMarkdown: null,
+    html: null,
+    docs: [],
+    attachments: [],
     status: 'idle',
     error: null,
     images: [],
