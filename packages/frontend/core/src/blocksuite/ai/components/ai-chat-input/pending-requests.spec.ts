@@ -542,6 +542,39 @@ test('an older server never causes a second send, and the copy can still be remo
   expect(request.executeAction).toHaveBeenCalledOnce();
 });
 
+test('a finished send never offers the request again from an outdated list', async () => {
+  const { publish, draft, request, input, mount } = await setup();
+  const server = serveMessages(request, 'the first answer');
+  server.check = async () => 'unsupported';
+  await mount();
+  await publish().saved;
+  const review = await showReview(input);
+  const { list } = draft.pending;
+  vi.spyOn(draft.pending, 'list').mockImplementation(async signal => {
+    const items = await list.call(draft.pending, signal);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    return items;
+  });
+  const offered: boolean[] = [];
+  const observer = new MutationObserver(() =>
+    offered.push(
+      !!input.textContent?.includes('This server cannot confirm') &&
+        actions(input).includes('Review request')
+    )
+  );
+  observer.observe(input, { childList: true, subtree: true });
+  button(review, 'Send reviewed request').click();
+  await vi.waitFor(() => {
+    expect(input.textContent).toContain('This server cannot confirm');
+    expect(button(input, 'Check delivery').hasAttribute('disabled')).toBe(
+      false
+    );
+  });
+  observer.disconnect();
+  expect(offered.length).toBeGreaterThan(0);
+  expect(offered).not.toContain(true);
+});
+
 test('retrying from chat sends the request that went back to the inbox once', async () => {
   const { publish, draft, request, input, mount, runtime } = await setup();
   const server = serveMessages(request, 'the question');

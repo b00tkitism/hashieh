@@ -73,6 +73,7 @@ export class PendingRequestsController implements ReactiveController {
   private unwatch?: () => void;
   private items: AIPendingSummary[] = [];
   private sequence = 0;
+  private loading?: Promise<void>;
   private busy = false;
   private sending?: string;
   private failed = false;
@@ -129,7 +130,19 @@ export class PendingRequestsController implements ReactiveController {
     this.host.requestUpdate();
   }
 
+  /** Resolves once the newest list is shown, even if this read was replaced. */
   async refresh(clearFailure = true) {
+    const binding = this.binding;
+    let loading: Promise<void> | undefined;
+    this.loading = loading = this.load(clearFailure);
+    await loading;
+    while (this.binding === binding && this.loading !== loading) {
+      loading = this.loading;
+      await loading;
+    }
+  }
+
+  private async load(clearFailure: boolean) {
     const binding = this.binding;
     if (!binding?.isCurrent()) return;
     const sequence = ++this.sequence;
@@ -227,10 +240,12 @@ export class PendingRequestsController implements ReactiveController {
       if (isCurrent()) this.reportFailure();
     } finally {
       controller.abort();
+      // The old list can still offer a request that was just sent.
+      if (this.binding === binding) await this.refresh(false);
       if (this.binding === binding) {
         this.busy = false;
+        this.sending = undefined;
         this.host.requestUpdate();
-        await this.refresh(false);
       }
     }
   }
@@ -279,7 +294,6 @@ export class PendingRequestsController implements ReactiveController {
       });
       if (!accepted) throw new Error('Pending request was not accepted');
     } finally {
-      if (this.binding === binding) this.sending = undefined;
       if (!delivered && inbox.isCurrent()) {
         returned = delivery
           ? this.check(binding, id, delivery)
