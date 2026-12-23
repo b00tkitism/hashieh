@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from upgrade import COUNTS, HOST, PROJECT, RESOURCES, git, rehearse, replay, translation_counts
+from upgrade import (COUNTS, GENERATED, HOST, PROJECT, RESOURCES, git, rehearse, replay,
+                     translation_counts)
 
 
 VERSION = "  MARKETING_VERSION = 1.0;\n"
@@ -106,6 +107,13 @@ class UpgradeTest(unittest.TestCase):
         target = self.upstream({"chat": "fix\n"})
         with self.assertRaisesRegex(RuntimeError, "changed path set in follow-up"):
             rehearse(self.repo, target)
+
+    def test_only_the_generated_translations_may_end_lines_with_spaces(self):
+        self.release = self.commit({GENERATED: "/**\n \n */\n"})
+        rehearse(self.repo, None)
+        self.release = self.commit({"chat": "fix \n"})
+        with self.assertRaisesRegex(RuntimeError, "chat:1: trailing whitespace"):
+            rehearse(self.repo, None)
 
     def test_history_without_one_clear_base_is_refused(self):
         def attempt(message, target=None):
