@@ -114,6 +114,7 @@ export type BrokenDependent = {
 
 /** What else is saved about the decisions that end with a removal. */
 const removedKeys = [
+  'publisher',
   'pin',
   'hold',
   'rollback',
@@ -147,7 +148,6 @@ export class Host {
   needsReload = false;
   readonly providers = new Set<IndexProvider>();
   readonly providerUpdates = new Signal<void>();
-  'publisher',
   /** Notes whose plugin text the index has to ask for again, or all. */
   readonly staleText = new Signal<string[] | undefined>();
   /** The user changed an approval in this window. */
@@ -1626,6 +1626,11 @@ export class Host {
       }
       if (source.revoked) {
         failures.set(id, I18n['com.affine.plugins.update.revoked']());
+      } else if (source.publisherIssue) {
+        failures.set(
+          id,
+          I18n[`com.affine.plugins.publisher.${source.publisherIssue}`]()
+        );
       }
     }
     return failures;
@@ -1846,11 +1851,6 @@ export class Host {
           visit(manifest, false);
         }
       }
-      } else if (source.publisherIssue) {
-        failures.set(
-          id,
-          I18n[`com.affine.plugins.publisher.${source.publisherIssue}`]()
-        );
     };
     for (const { manifest } of targets) {
       visit(manifest, true);
@@ -2277,7 +2277,7 @@ export class Host {
     this.preferences.clearDeviceData(id);
     this.guard.forget(id);
   }
-}
+
   /**
    * The user accepts that a new release is not from the publisher of the one
    * they approved: it is signed with another key, or not at all. This approves
@@ -2307,4 +2307,4 @@ export class Host {
   publisherKey(id: string) {
     return this.options.storage.getItem(publisherStorageKey(id)) || undefined;
   }
-
+}
