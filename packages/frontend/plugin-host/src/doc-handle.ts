@@ -456,9 +456,11 @@ export function documentHandle(
           );
         }
       };
-      // Undo, Redo and other devices can bring a deleted block back.
+      // Undo, Redo and other devices can bring a deleted block back. If the
+      // deletion arrives along with it, the block is updated.
       const returned: Parameters<typeof blocks.observe>[0] = event => {
-        if (event.changes.keys.get(blockId)?.action === 'add') {
+        const action = event.changes.keys.get(blockId)?.action;
+        if (action === 'add' || action === 'update') {
           emit([], event.transaction, true);
         }
       };

@@ -277,6 +277,32 @@ test('record events distinguish remote keys, local writes and snapshot restores;
   remote.destroy();
 });
 
+test('records of a block that others deleted and restored at once are reset', async t => {
+  const { doc, spaceDoc } = await setup(t);
+  doc.transact(() => doc.records('a').set('one', 1));
+  const peer = new Y.Doc();
+  t.after(() => peer.destroy());
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(spaceDoc));
+  const events = [];
+  doc.watchRecords('a', event => events.push(event));
+  const theirs = peer.getMap('blocks');
+  const records = peer.getMap(`ext:${id}:a`);
+  const history = new Y.UndoManager([theirs, records]);
+  peer.transact(() => {
+    theirs.delete('a');
+    records.clear();
+  });
+  history.undo();
+  records.set('one', 2);
+  Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(peer));
+  assert.equal(doc.records('a').get('one'), 2);
+  const remote = { local: false, source: 'remote', self: false };
+  assert.deepEqual(events.splice(0), [{ keys: [], reset: true, ...remote }]);
+  records.set('one', 3);
+  Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(peer));
+  assert.deepEqual(events, [{ keys: ['one'], reset: false, ...remote }]);
+});
+
 test('register each new record root only once while retaining Undo and Redo', async t => {
   const { runtime, blocks, spaceDoc } = await setup(t);
   const undo = new Y.UndoManager(blocks);
