@@ -185,6 +185,7 @@ export function MobilePluginSheet({
             onClick={() => dialog.current?.close()}
           >
             {t['com.affine.plugins.close']()}
+            <Glyph path="M6 6l12 12M18 6 6 18" />
           </button>
         </div>
         {!!workspaceId &&

@@ -13,6 +13,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       import { Lifetime } from './lifetime';
+      import { markerStyle } from './marker-style';
       import { platformUI } from './platform-ui';
       import { settingsStyle } from './settings-style';
       import { ui } from './ui';
@@ -21,6 +22,7 @@ const { outputFiles } = await build({
         lifetime,
         ui: { ...ui(lifetime), ...platformUI(lifetime) },
         settingsStyle,
+        markerStyle,
       });
     `,
     resolveDir: resolve(import.meta.dirname, '../src'),
@@ -73,7 +75,8 @@ async function check(name, run, options = {}) {
     await page.route('**/*', route =>
       route.fulfill({
         contentType: 'text/html',
-        body: '<!doctype html><html data-theme="light"><meta charset="utf-8"><body></body>',
+        // Without the second, a phone lays the page out 980 pixels wide.
+        body: '<!doctype html><html data-theme="light"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body></body>',
       })
     );
     await page.goto('http://localhost/');
@@ -391,6 +394,108 @@ await check(
     assert.deepEqual(now, inner);
   }
 );
+
+const touch = {
+  viewport: { width: 390, height: 740 },
+  hasTouch: true,
+  isMobile: true,
+};
+const atLeast44 = async (locator, name) => {
+  const box = await locator.boundingBox();
+  assert(
+    Math.round(box.width) >= 44 && Math.round(box.height) >= 44,
+    `${name} is ${box.width} by ${box.height}`
+  );
+};
+await check(
+  'the buttons of host panels are 44 pixels for touch',
+  async page => {
+    await page.evaluate(() => {
+      ui.openPanel('Panel', el => {
+        const plain = document.createElement('button');
+        plain.textContent = 'Mine';
+        el.append(plain);
+        return { dispose() {} };
+      });
+    });
+    await page.waitForTimeout(300);
+    await atLeast44(page.getByRole('button', { name: 'close' }), 'Close');
+    const mine = await page.getByRole('button', { name: 'Mine' }).boundingBox();
+    assert(Math.round(mine.height) >= 44, `button is ${mine.height}`);
+  },
+  touch
+);
+for (const [name, options] of [
+  ['a phone', touch],
+  ['a tablet', { viewport: { width: 1000, height: 700 }, hasTouch: true }],
+]) {
+  await check(
+    `markers beside a block are 44 pixels and apart on ${name}`,
+    async page => {
+      await page.evaluate(() => {
+        const style = document.createElement('style');
+        style.textContent = markerStyle;
+        document.head.append(style);
+        document.body.innerHTML =
+          '<div style="margin:40px 100px;width:200px"><div class="affine-block-component" style="position:relative;--affine-ext-marker-count:2">text' +
+          [0, 1]
+            .map(
+              index =>
+                `<button class="affine-ext-marker" aria-label="m${index}" style="--marker-index:${index}"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg></button>`
+            )
+            .join('') +
+          '</div></div>';
+      });
+      const [first, second] = [0, 1].map(index =>
+        page.getByRole('button', { name: `m${index}` })
+      );
+      const coarse = await page.evaluate(
+        () => matchMedia('(pointer: coarse)').matches
+      );
+      if (!coarse) {
+        return console.log('  no coarse pointer in this engine at this size');
+      }
+      await atLeast44(first, 'the first marker');
+      await atLeast44(second, 'the second marker');
+      const [a, b] = [await first.boundingBox(), await second.boundingBox()];
+      assert(Math.abs(a.x - b.x) >= 43.5, `markers overlap: ${a.x} ${b.x}`);
+    },
+    options
+  );
+}
+if (!isWebKit) {
+  await check('the Close icon shows in forced colours', async page => {
+    await page.emulateMedia({ forcedColors: 'active' });
+    await page.evaluate(() => {
+      ui.openPanel('Panel', el => {
+        el.append(document.createElement('button'));
+        return { dispose() {} };
+      });
+      document.activeElement.blur();
+    });
+    await page.waitForTimeout(300);
+    const close = page.getByRole('button', { name: 'close' });
+    const shot = (await close.screenshot()).toString('base64');
+    // The number of pixels that differ from the background of the button.
+    const drawn = await page.evaluate(async shot => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + shot;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.abs(data[i] - data[0]) > 80) count++;
+      }
+      return count;
+    }, shot);
+    assert(drawn > 12, `only ${drawn} pixels are drawn`);
+  });
+}
 
 await browser.close();
 console.log(failures.length ? `${failures.length} failed` : 'All passed');

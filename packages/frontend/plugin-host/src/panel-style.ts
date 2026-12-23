@@ -149,7 +149,9 @@ dialog.affine-ext-panel.ext-fullscreen {
   outline-offset: -2px;
 }
 .affine-ext-panel .ext-close {
-  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   width: 28px;
   min-height: 28px;
@@ -157,20 +159,10 @@ dialog.affine-ext-panel.ext-fullscreen {
   font-size: 0;
   color: var(--affine-v2-icon-primary, #777);
 }
-.affine-ext-panel .ext-close::before,
-.affine-ext-panel .ext-close::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  width: 15px;
-  height: 1.5px;
-  background: currentColor;
-  border-radius: 1px;
-  transform: rotate(45deg);
-}
-.affine-ext-panel .ext-close::after {
-  transform: rotate(-45deg);
+/* A drawing keeps its colour in forced colours. A coloured box does not. */
+.affine-ext-panel .ext-close svg {
+  width: 18px;
+  height: 18px;
 }
 .affine-ext-panel .ext-options {
   overflow: auto;
@@ -369,11 +361,11 @@ button.ext-launcher[hidden] {
     padding-inline: 16px;
   }
   .affine-ext-panel button${notControls} {
-    min-height: 42px;
+    min-height: 44px;
   }
   .affine-ext-panel .ext-close {
-    width: 36px;
-    min-height: 36px;
+    width: 44px;
+    min-height: 44px;
   }
 }
 `;

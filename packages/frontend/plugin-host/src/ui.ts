@@ -11,6 +11,7 @@ import {
   invoke,
   type Lifetime,
 } from './lifetime';
+import { drawIcon } from './menus';
 import { panelStyle } from './panel-style';
 import { type CloseReason, follow, type Layer, openLayer } from './popover';
 import {
@@ -318,7 +319,9 @@ export function ui(
     heading.textContent = title;
     close.type = 'button';
     close.className = 'ext-close';
+    // The text names the button. The drawing is what shows.
     close.textContent = I18n['com.affine.plugins.close']();
+    close.append(drawIcon('M6 6l12 12M18 6 6 18'));
     header.append(heading, close);
     dialog.append(style, header, body);
     // Everything outside a modal dialog is inert, so a popover joins it.

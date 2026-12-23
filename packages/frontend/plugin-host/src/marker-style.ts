@@ -34,4 +34,23 @@ button.affine-ext-marker:hover {
     padding-inline-end: calc(var(--affine-ext-marker-count, 1) * 30px - 12px);
   }
 }
+/* A finger needs 44 pixels. Each marker keeps that to itself. */
+@media (pointer: coarse) {
+  button.affine-ext-marker {
+    inset-inline-end: calc(-44px - var(--marker-index) * 44px);
+    top: -10px;
+    width: 44px;
+    height: 44px;
+    padding: 11px;
+    touch-action: manipulation;
+  }
+}
+@media (pointer: coarse) and (max-width: 640px) {
+  button.affine-ext-marker {
+    inset-inline-end: calc(-16px + var(--marker-index) * 44px);
+  }
+  .affine-block-component:has(> .affine-ext-marker) {
+    padding-inline-end: calc(var(--affine-ext-marker-count, 1) * 44px - 16px);
+  }
+}
 `;
