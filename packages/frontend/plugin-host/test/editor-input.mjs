@@ -513,6 +513,24 @@ await check('an old answer is never shown', async page => {
 });
 
 if (!isWebKit) {
+  await check('Android gets every quick input', async page => {
+    await page.evaluate(() => {
+      window.AffineAndroidIME = { getProtocolVersion: () => 1 };
+    });
+    await single(page);
+    await page.evaluate(() => {
+      ctx.editor.registerInputRule({ match: /--/, replace: () => '—' });
+      ctx.editor.registerInputRule({ match: /->/, replace: () => '→' });
+    });
+    await line(page, 'left').click();
+    await page.keyboard.press('End');
+    // The editor puts them into the text one after the other.
+    for (const text of ['→', '→—', '→—→', '→—→—']) {
+      await page.keyboard.type(text.endsWith('→') ? '->' : '--');
+      await waitForText(page, 0, `first line${text}`);
+    }
+  });
+
   await check('a word that Android composes finds suggestions', async page => {
     await page.evaluate(() => {
       window.AffineAndroidIME = { getProtocolVersion: () => 1 };

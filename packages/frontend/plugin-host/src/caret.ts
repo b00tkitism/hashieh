@@ -137,25 +137,34 @@ export function isPlainText(
  */
 export function onceTyped(
   editor: EditorHost,
-  target: EventTarget | null,
+  { target, data }: InputEvent | CompositionEvent,
   typed: () => void
 ) {
   const inline =
     inlineEditorAt(editor, editor.std.range.value?.startContainer) ??
     inlineEditorAt(editor, target instanceof Node ? target : null);
   let stopped = false;
-  const finish = () => {
+  // Android draws the text anew for each input, and the caret comes back later.
+  const drawn = async () => {
+    await inline?.waitForUpdate();
+    for (let i = 0; i < 10 && !stopped; i++) {
+      await new Promise(requestAnimationFrame);
+      if (caretOf(editor)) {
+        break;
+      }
+    }
     if (!stopped) {
       typed();
     }
   };
-  const subscription = inline?.slots.inputting.subscribe(() => {
-    subscription?.unsubscribe();
-    if (isAndroid()) {
-      // The text was drawn anew for this input, so the caret comes later.
-      inline.waitForUpdate().then(finish).catch(console.error);
-    } else {
-      finish();
+  const subscription = inline?.slots.inputting.subscribe(value => {
+    if (!isAndroid()) {
+      subscription?.unsubscribe();
+      typed();
+    } else if (value === (data ?? '')) {
+      // Inputs wait for each other there, so this can still be an earlier one
+      // with the same text. Go on until the next input.
+      drawn().catch(console.error);
     }
   });
   return () => {

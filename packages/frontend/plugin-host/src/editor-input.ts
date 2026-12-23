@@ -216,13 +216,17 @@ export class EditorInput {
     }
   };
 
-  private wait(note: EditorHost, event: Event, typed: boolean) {
+  private wait(
+    note: EditorHost,
+    event: InputEvent | CompositionEvent,
+    typed: boolean
+  ) {
     this.stopWaiting?.();
     this.stopWaiting = undefined;
     if (!this.rules.any && !this.completions.any) {
       return;
     }
-    this.stopWaiting = onceTyped(note, event.target, () => {
+    this.stopWaiting = onceTyped(note, event, () => {
       if (typed) {
         this.rules.typed(note);
       }
