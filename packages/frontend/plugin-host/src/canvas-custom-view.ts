@@ -1,4 +1,12 @@
-import type { Container } from '@blocksuite/affine/global/di';
+import type {
+  Container,
+  ServiceIdentifier,
+} from '@blocksuite/affine/global/di';
+import type {
+  ToolbarAction,
+  ToolbarContext,
+  ToolbarModule,
+} from '@blocksuite/affine/shared/services';
 import {
   type GfxViewInteractionConfig,
   GfxViewInteractionIdentifier,
@@ -22,8 +30,42 @@ export function customElementOf({ id, store }: Model) {
     : undefined;
 }
 
+// These give a note another size: the height of its text, or another scale.
+const sizeActions = new Set(['f.auto-height', 'g.scale']);
+
+/** A view of a plugin has no text to follow, and only its handles resize it. */
+function setupToolbar(di: Container) {
+  const key = {
+    identifierName: 'AffineToolbarModuleIdentifier',
+    variant: 'affine:surface:note',
+  } as ServiceIdentifier<ToolbarModule>;
+  const original = di.getFactory(key);
+  if (!original) {
+    return;
+  }
+  di.override(key, provider => {
+    const { config, ...module } = original(provider);
+    const actions = config.actions.map((action: ToolbarAction) => {
+      if (!sizeActions.has(action.id)) {
+        return action;
+      }
+      const { when } = action;
+      return {
+        ...action,
+        when: (context: ToolbarContext) =>
+          !context
+            .getSurfaceModels()
+            .some(({ id }) => customElementOf({ id, store: context.store })) &&
+          (typeof when === 'function' ? when(context) : (when ?? true)),
+      };
+    });
+    return { ...module, config: { ...config, actions } };
+  });
+}
+
 /** Let the plugin's block decide how the note around it can be resized. */
 export function setupCustomElements(di: Container) {
+  setupToolbar(di);
   const key = GfxViewInteractionIdentifier('affine:note');
   const original = di.getFactory(key);
   if (!original) {

@@ -298,6 +298,75 @@ await check('the user moves, resizes and uses it', async page => {
   assert.equal(await page.locator('.uml').count(), 0);
 });
 
+await check('only its handles give it another size', async page => {
+  await setup(page);
+  await open(page);
+  await insert(page);
+  await settle(page);
+  const click = async (x, y) => {
+    await page.waitForTimeout(500);
+    await page.mouse.click(...(await client(page, [x, y])));
+  };
+  const sizes = async () => {
+    await page.waitForTimeout(500);
+    const toolbar = page.locator('editor-toolbar');
+    assert(await toolbar.locator('edgeless-note-style-panel').count());
+    return toolbar
+      .locator('[data-testid=auto-height], affine-size-dropdown-menu')
+      .count();
+  };
+  await page.evaluate(() =>
+    edit(doc =>
+      canvas.insertElement(doc, {
+        kind: 'note',
+        text: 'Plain',
+        bounds: [-150, 100, 200, 120],
+      })
+    )
+  );
+  await settle(page);
+  await click(0, 104);
+  assert.equal(await sizes(), 2, 'a note keeps both');
+  await click(200, 190);
+  assert.equal(await sizes(), 0);
+  await page.keyboard.down('Shift');
+  await click(0, 104);
+  await page.keyboard.up('Shift');
+  assert.equal(await page.evaluate(() => canvas.selection().length), 2);
+  assert.equal(await sizes(), 0);
+  // Someone without the plugin can still make the note follow its text.
+  const bounds = () => page.evaluate(() => canvas.element(el).bounds);
+  const view = async () => {
+    const { width, height } = await page.locator('.uml').boundingBox();
+    return [width, height];
+  };
+  await page.evaluate(() =>
+    gfx.selection.set({ elements: [el], editing: false })
+  );
+  await page.evaluate(() => {
+    const note = store.getBlock(el).model;
+    store.updateBlock(note, () => (note.props.edgeless.collapse = false));
+  });
+  await settle(page);
+  assert.deepEqual(await bounds(), [100, 100, 200, 120]);
+  near(await view(), [200, 120], 'view');
+  const corner = await client(page, [300, 220]);
+  await drag(page, corner, [corner[0] + 60, corner[1] + 40]);
+  near(await bounds(), [100, 100, 260, 160], 'resized', 4);
+  near(await view(), (await bounds()).slice(2), 'view');
+  await page.evaluate(() =>
+    edit(doc =>
+      canvas.updateElement(doc, el, {
+        kind: 'custom',
+        bounds: [100, 100, 150, 90],
+      })
+    )
+  );
+  await settle(page);
+  assert.deepEqual(await bounds(), [100, 100, 150, 90]);
+  near(await view(), [150, 90], 'view');
+});
+
 await check('each kind has its own handles and ends', async page => {
   await setup(page);
   await open(page);

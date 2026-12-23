@@ -171,6 +171,13 @@ export function defineViews(shared: Modules) {
         if (isElement) {
           this.canvasNote = note as NoteBlockModel;
           this.canvasNote.connectable = spec.canvas.connectable !== false;
+          // Without the plugin, a note can be set to follow its text. The view
+          // has no height of its own, and the note would shrink for everybody.
+          const { xywh, props } = this.canvasNote;
+          const height = JSON.parse(xywh)[3] / (props.edgeless.scale ?? 1);
+          this.closest<HTMLElement>(
+            '[data-testid="edgeless-note-container"]'
+          )?.style.setProperty('--ext-canvas-height', `${height}px`);
         }
       }
 
@@ -734,6 +741,7 @@ export const fallbackStyle = `
   .affine-block-children-container:has(> [data-ext-mirror]:only-child) { padding-inline-start:0 !important }
   .affine-block-children-container:has(> [data-ext-mirror]:not(:only-child)) > [data-ext-mirror] { margin-inline-start:-24px }
   [data-testid='edgeless-note-container']:has([data-ext-canvas]) { padding:0 !important }
+  [data-testid='edgeless-note-container'][data-collapse='false']:has([data-ext-canvas]) { height:var(--ext-canvas-height) !important }
   [data-testid='edgeless-note-container'] :has([data-ext-canvas]) { position:static !important; transform:none !important }
   affine-edgeless-note:has([data-ext-canvas]) [data-testid='edgeless-note-collapse-button'] { display:none !important }
   [data-ext-canvas] { position:absolute !important; inset:0; margin:0 !important; padding:0 !important }
