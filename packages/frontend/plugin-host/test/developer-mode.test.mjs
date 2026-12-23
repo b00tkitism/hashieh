@@ -826,6 +826,76 @@ test('a plugin left unticked in a load is not refused', async () => {
   await until(() => runs(next, '2.1.0'));
 });
 
+/** A pending build that asks for more, and the user's way to approve it. */
+async function pending() {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  context.dev.publish('2.1.0', { capabilities: ['storage'] });
+  return context;
+}
+
+test('approving in Settings withdraws the notice', async () => {
+  const context = await pending();
+  const started = await context.start();
+  const { reloads } = watch(context, started);
+  await until(() => offered(context));
+
+  await started.host.enable(id, true);
+  await until(() => !offered(context));
+  assert.ok(runs(started, '2.1.0'));
+  assert.equal(reloads(), 0);
+});
+
+test('a refusal from an older dialog does not undo an approval', async () => {
+  const context = await pending();
+  const started = await context.start();
+  const { reloads } = watch(context, started);
+  const review = /developer\.review$|^Review$/;
+  await until(() => button(context, review));
+  button(context, review).click();
+  await until(() => button(context, decline));
+  // Approved elsewhere, such as in another window, while the dialog is open.
+  await started.host.enable(id, true);
+  button(context, decline).click();
+  context.dev.publish('2.1.1', { capabilities: ['storage'] });
+  await until(() => runs(started, '2.1.1'));
+  await pause();
+  assert.equal(reloads(), 0);
+  watchers.pop().dispose();
+  clear(context);
+
+  const next = await context.start();
+  assert.ok(runs(next, '2.1.1'));
+  assert.equal(next.entry.source.development, true);
+});
+
+test('refusing a build that waited at the start brings the installed version back', async () => {
+  const context = await pending();
+  const started = await context.start();
+  assert.equal(started.entry.status, 'disabled');
+  const { answer, reloads } = watch(context, started);
+  answer.keep = true;
+  await answerNotice(context, decline);
+  await until(() => reloads() === 1);
+  await pause();
+  // Asked once. The next build asks again.
+  assert.equal(reloads(), 1);
+  answer.keep = false;
+  context.dev.publish('2.1.1', { capabilities: ['storage'] });
+  await until(() => reloads() === 2);
+  watchers.pop().dispose();
+  clear(context);
+
+  const next = await context.start();
+  assert.ok(runs(next, '1.0.0'));
+  const after = watch(context, next);
+  await pause();
+  assert.equal(after.reloads(), 0);
+  assert.equal(offered(context), false);
+});
+
 const blocks = {
   contributes: { blockFlavours: [`${other}:card`] },
 };

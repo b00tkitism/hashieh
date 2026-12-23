@@ -190,9 +190,11 @@ choose **Connect** and confirm.
   not offered again until you connect again. For an approved plugin, **Don't ask
   again** refuses the access that it asked for, until a build asks for something
   else. The approved build runs until the page loads again. After that the
-  installed version runs, or the plugin is off if there is none. Closing the
-  dialog, or loading other plugins without it, decides nothing about an approved
-  plugin, so it is asked for again.
+  installed version runs, or the plugin is off if there is none. If the refused
+  build was already waiting when the page loaded, the page reloads at once to
+  bring the installed version back. Closing the dialog, or loading other plugins
+  without it, decides nothing about an approved plugin, so it is asked for
+  again.
 - A developer build that was loaded replaces the installed plugin with the same
   ID and uses its settings, secrets and local data. Until then, or if it was
   left out or refused, the installed version keeps running. The normal approval, saved files and

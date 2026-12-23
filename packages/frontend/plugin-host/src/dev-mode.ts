@@ -306,7 +306,12 @@ export async function withDeveloper<T extends Discovery>(
       ...sources.filter(source => loaded.has(idOf(source))),
     ],
     withdrawn: found.withdrawn?.filter(source => !loaded.has(idOf(source))),
-    developer: { root, build, failed: !sources.length },
+    developer: {
+      root,
+      build,
+      failed: !sources.length,
+      displaced: new Set([...loaded].filter(id => installed.has(id))),
+    },
   };
 }
 
@@ -314,12 +319,20 @@ function idOf({ manifest }: Source) {
   return (manifest as Manifest).id;
 }
 
-/** Whether the user refused for good what this build asks for. */
+/**
+ * Whether the user refused for good what this build asks for. An approval of it
+ * wins, such as one given while a dialog with the refusal was still open.
+ */
 function refused(
   decision: Developer['plugins'][string] | undefined,
   { manifest }: Source
 ) {
-  return sameAccess(decision?.declined, accessOf(manifest as Manifest));
+  const wanted = accessOf(manifest as Manifest);
+  return (
+    !!decision &&
+    sameAccess(decision.declined, wanted) &&
+    !covers(decision.access, wanted)
+  );
 }
 
 const bannerStyle = `
@@ -420,14 +433,23 @@ export function watchDeveloper(
     root,
     build,
     failed,
-  }: { root: string; build?: number | null; failed: boolean },
+    displaced,
+  }: {
+    root: string;
+    build?: number | null;
+    failed: boolean;
+    /** The installed plugins that developer builds replaced at the start. */
+    displaced?: ReadonlySet<string>;
+  },
   { interval = 1000 } = {}
 ) {
   const { origin } = new URL(root);
   const controller = new AbortController();
   const { signal } = controller;
   let last = build;
-  let answered = false;
+  // The answers that were last applied. They change here, in Settings and in
+  // other windows.
+  let applied = storage.getItem(key);
   // The start itself may hold back a build that needs a review.
   let unoffered = !failed;
   let notice: ReturnType<typeof notify> | undefined;
@@ -480,11 +502,24 @@ export function watchDeveloper(
 
   async function replace(sources: Source[]) {
     let stuck = false;
+    const decisions = readDeveloper(storage)?.plugins;
     for (const source of sources) {
       if (signal.aborted) {
         return;
       }
-      const current = host.entries.get(idOf(source))?.source;
+      const id = idOf(source);
+      const current = host.entries.get(id)?.source;
+      // Refused while it keeps the installed version out, which only a new page
+      // brings back.
+      if (
+        displaced?.has(id) &&
+        current?.development &&
+        !current.installed &&
+        refused(decisions?.[id], source)
+      ) {
+        stuck = true;
+        continue;
+      }
       if (
         // The same build, and no new answer about it.
         (current?.approval === source.approval &&
@@ -503,11 +538,10 @@ export function watchDeveloper(
   }
 
   async function review(sources: Source[]) {
+    // The next round applies it to the server's builds, which may be newer then.
     const answer = (chosen: string[], refuse?: boolean) => {
       if (!signal.aborted) {
         decideAll(storage, sources, chosen, refuse);
-        // The next round reads the server again, which may be newer by now.
-        answered = true;
       }
     };
     // Closing the dialog answers nothing, so the next build asks again.
@@ -582,7 +616,9 @@ export function watchDeveloper(
       return unreachable();
     }
     connected();
-    if (current === last && !answered) {
+    const answers = storage.getItem(key);
+    // With nothing loaded, only a new build is worth a new page.
+    if (current === last && (failed || answers === applied)) {
       if (unoffered) {
         offer(unanswered(await listedNow()));
         unoffered = false;
@@ -595,14 +631,8 @@ export function watchDeveloper(
       await reload();
       return;
     }
-    const unapplied = answered;
-    answered = false;
-    try {
-      await apply();
-    } catch (error) {
-      answered ||= unapplied;
-      throw error;
-    }
+    await apply();
+    applied = answers;
     unoffered = false;
     last = current;
   }
