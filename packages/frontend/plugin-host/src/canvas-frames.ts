@@ -340,7 +340,11 @@ export function canvasFrames(
               Number(data.get('rotate') ?? 0)
             )) ??
           (blocks.has(key) &&
-            tools().shape('rect', String(blocks.get(key)?.get('prop:xywh'))))
+            tools().shape(
+              'rect',
+              String(blocks.get(key)?.get('prop:xywh')),
+              Number(blocks.get(key)?.get('prop:rotate') ?? 0)
+            ))
         );
       };
       return tools().route({ mode, source, target }, end, model);
@@ -514,6 +518,13 @@ export function canvasFrames(
       state.added.set(id, block);
       state.moved.add(id);
       place([id]);
+    },
+    /** Models do not know yet which mind map new nodes belong to. */
+    hold(map: string, nodes: Iterable<string>) {
+      const { parents } = draft();
+      for (const id of nodes) {
+        parents.set(id, map);
+      }
     },
     /** The label of a new connector needs a place on its route. */
     label(id: string) {

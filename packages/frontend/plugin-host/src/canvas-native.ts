@@ -76,13 +76,18 @@ export const canvasTools = {
     Object.create(group, {
       xywh: { value: new Bound(x, y, w, h).serialize() },
     }),
-  // Stands in for a shape that has data but no model yet. It answers only what
-  // route asks about an endpoint with a fixed position.
+  // Stands in for an element that has data but no model yet. It answers what
+  // route asks about an endpoint.
   shape(type: string, xywh: string, rotate = 0) {
+    const { x, y, w, h } = Bound.deserialize(xywh);
     const methods =
       shapeMethods[type as keyof typeof shapeMethods] ?? shapeMethods.rect;
     type Like = Parameters<typeof methods.getRelativePointLocation>[1];
     const element = {
+      x,
+      y,
+      w,
+      h,
       xywh,
       rotate,
       getRelativePointLocation: (point: [number, number]) =>
@@ -122,17 +127,24 @@ export const canvasTools = {
   layoutMindmap(map: object, [x, y]: readonly number[]) {
     const model = map as MindmapElementModel;
     model.buildTree();
-    const root = model.tree?.element;
-    if (!root) {
+    if (!model.tree?.element) {
       return;
     }
+    // If one person deletes a node while another moves it, its entry stays
+    // without a shape. The layout of the editor stops at such a node.
+    const nodes = [...model.nodeMap.values()].filter(node => !!node.element);
+    for (const list of [
+      ...nodes.map(node => node.children),
+      model.tree.left,
+      model.tree.right,
+    ]) {
+      list?.splice(0, list.length, ...list.filter(node => !!node.element));
+    }
     handleLayout(model, model.tree, true, model.layoutType);
-    const boxes = [...model.nodeMap.values()].map(({ element }) =>
-      Bound.deserialize(element.xywh)
-    );
+    const boxes = nodes.map(({ element }) => Bound.deserialize(element.xywh));
     const left = Math.min(...boxes.map(box => box.x));
     const top = Math.min(...boxes.map(box => box.y));
-    for (const { element } of model.nodeMap.values()) {
+    for (const { element } of nodes) {
       const box = Bound.deserialize(element.xywh);
       const moved = new Bound(box.x + x - left, box.y + y - top, box.w, box.h);
       if (moved.serialize() !== element.xywh) {

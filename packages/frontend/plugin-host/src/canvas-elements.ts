@@ -247,16 +247,11 @@ export function canvasElements(
       }
     }
   }
-  const childIds = (id: string): string[] => {
-    const model = primitiveModel(id);
-    return blocks.get(id)?.get('sys:flavour') === 'affine:frame'
+  const childIds = (id: string): string[] =>
+    // The model of a group only gets its list after the transaction.
+    blocks.get(id)?.get('sys:flavour') === 'affine:frame'
       ? layout.children(id)
-      : model && 'childIds' in model
-        ? (model.childIds as string[]).filter(
-            child => present(child) || blocks.has(child)
-          )
-        : [];
-  };
+      : layout.members(id);
   function contents(...holders: string[]) {
     const found = new Set<string>();
     const visit = (id: string) => {
@@ -655,6 +650,7 @@ export function canvasElements(
     const changed = root && !same(root, current.root);
     if (changed) {
       setTree(id, current.root, root);
+      layout.hold(id, contents(id));
     }
     set(id, props);
     const [left, top] = bounds ?? [x, y];
@@ -943,6 +939,7 @@ export function canvasElements(
     if (parsed.kind === 'text') {
       fitText(id, parsed.bounds);
     } else if (parsed.kind === 'mindmap') {
+      layout.hold(id, contents(id));
       editor().canvas.layoutMindmap(
         primitiveModel(id) as object,
         parsed.bounds
@@ -1057,11 +1054,11 @@ export function canvasElements(
       if (patch.shape && patch.shape !== known.shape) {
         props.shapeType = patch.shape;
       }
+      // A shape without a fill still has a colour, which can be this one.
+      const fill = patch.style?.fill;
       const filled =
         patch.filled ??
-        (props.fillColor === undefined
-          ? undefined
-          : props.fillColor !== 'transparent');
+        (fill === undefined ? undefined : fill !== 'transparent');
       if (filled !== undefined && filled !== known.filled) {
         props.filled = filled;
       }

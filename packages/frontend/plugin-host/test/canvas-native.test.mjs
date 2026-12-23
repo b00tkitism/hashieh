@@ -2138,3 +2138,254 @@ test('the drawing order holds what is there, once', async t => {
   });
   await check();
 });
+
+test('a diagram of new blocks has its labels in one Undo step', async t => {
+  const note = await setup(t);
+  const { doc, canvas, surface } = note;
+  note.draw(-100, -100, 2000, 2000);
+  const parts = {
+    shape: x => canvas.insertElement(doc, shape(x, 0)),
+    note: x =>
+      canvas.insertElement(doc, { kind: 'note', bounds: [x, 90, 300, 100] }),
+    image: x => canvas.insertImage(doc, picture([x, 200, 80, 80])),
+    turned: x => {
+      const id = canvas.insertImage(doc, picture([x, 300, 90, 40]));
+      canvas.updateElement(doc, id, { kind: 'unsupported', rotate: 30 });
+      return id;
+    },
+    frame: x => canvas.insertElement(doc, frame(x, 400, 200, 80)),
+    free: x => ({ at: [x, 700] }),
+  };
+  const end = value => (typeof value === 'string' ? { id: value } : value);
+  let count = 0;
+  for (const mode of ['straight', 'orthogonal', 'curve']) {
+    for (const [from, to] of [
+      ['shape', 'note'],
+      ['shape', 'image'],
+      ['turned', 'shape'],
+      ['shape', 'frame'],
+      ['free', 'note'],
+      ['note', 'image'],
+    ]) {
+      for (const label of ['yes', undefined]) {
+        const what = `${from} to ${to}, ${mode}, ${label}`;
+        const ids = await oneStep(note, () =>
+          note.edit(() => {
+            const ends = [parts[from](0), parts[to](600)].map(end);
+            const [source, target] = ends;
+            const edge = canvas.insertElement(doc, {
+              kind: 'connector',
+              source,
+              target,
+              mode,
+              label,
+            });
+            return [...ends.flatMap(({ id }) => id ?? []), edge];
+          })
+        ).catch(error => {
+          throw new Error(what, { cause: error });
+        });
+        const edge = surface.getElementById(ids.at(-1));
+        if (label) {
+          const [x, y, w, h] = edge.labelXYWH;
+          const [left, top] = edge.getPointByOffsetDistance(0.5);
+          assert(
+            Math.hypot(x + w / 2 - left, y + h / 2 - top) < 0.01,
+            `${what}: off its connector`
+          );
+        }
+        await note.edit(() =>
+          canvas.removeElements(doc, ids, {
+            connectors: 'remove',
+            contents: 'keep',
+          })
+        );
+        count++;
+      }
+    }
+  }
+  assert.equal(count, 36);
+});
+
+const nodesOf = ({ id, text, children = [] }) => ({
+  [text]: id,
+  ...Object.assign({}, ...children.map(nodesOf)),
+});
+
+test('a mind map that lost a node to another person can still be changed', async t => {
+  for (const lost of ['Leaf', 'Middle', 'Last']) {
+    const left = await setup(t);
+    const [id] = await left.insert({
+      kind: 'mindmap',
+      bounds: [0, 0, 100, 100],
+      root: {
+        text: 'Root',
+        children: [
+          { text: 'Middle', children: [{ text: 'Leaf' }] },
+          { text: 'Last' },
+        ],
+      },
+    });
+    const right = await setup(t, Y.encodeStateAsUpdate(left.store.spaceDoc));
+    const { root } = left.canvas.element(id);
+    const nodes = nodesOf(root);
+    const without = ({ children = [], ...node }) => ({
+      ...node,
+      children: children.filter(({ text }) => text !== lost).map(without),
+    });
+    // One deletes the node while the other moves it.
+    await left.edit(() =>
+      left.canvas.updateElement(left.doc, id, {
+        kind: 'mindmap',
+        root: without(root),
+      })
+    );
+    const map = right.surface.getElementById(id);
+    right.store.transact(() => {
+      const detail = map.children.get(nodes[lost]);
+      map.children.set(nodes[lost], { ...detail, index: 'a5' });
+      if (lost === 'Last') {
+        // And adds one below it, which stays without a place in the tree.
+        const text = new Y.Text('Late');
+        const late = right.surface.addElement({ type: 'shape', text });
+        map.children.set(late, { index: 'a0', parent: nodes[lost] });
+      }
+    });
+    await settled();
+    sync(left, right);
+    await settled();
+    const peers = [left, right];
+    peers.push(await setup(t, Y.encodeStateAsUpdate(left.store.spaceDoc)));
+    for (const { surface } of peers) {
+      const { children } = surface.getElementById(id);
+      assert(children.has(nodes[lost]), 'the entry of the node is back');
+      assert.equal(surface.getElementById(nodes[lost]), null);
+    }
+    for (const [i, peer] of peers.entries()) {
+      const { canvas, doc } = peer;
+      const change = async patch => {
+        await oneStep(peer, () =>
+          peer.edit(() =>
+            canvas.updateElement(doc, id, { kind: 'mindmap', ...patch })
+          )
+        );
+        return canvas.element(id);
+      };
+      const now = canvas.element(id).root;
+      assert.equal(nodesOf(now)[lost], undefined);
+      assert.equal((await change({ theme: 3 })).theme, 3, `${lost} ${i}`);
+      for (const layout of ['left', 'balance']) {
+        assert.equal((await change({ layout })).layout, layout);
+      }
+      const added = { ...now, text: 'New', children: [{ text: 'More' }] };
+      const { root: next } = await change({ root: added });
+      assert.equal(next.text, 'New');
+      assert.deepEqual(
+        next.children.map(({ text }) => text),
+        ['More']
+      );
+    }
+  }
+});
+
+test('nodes made in the running transaction belong to their mind map', async t => {
+  const note = await setup(t);
+  const { doc, canvas } = note;
+  const refuse = node => {
+    for (const change of [
+      () => canvas.removeElement(doc, node),
+      () => canvas.arrange(doc, [node], { order: 'front' }),
+      () =>
+        canvas.updateElement(doc, node, {
+          kind: 'shape',
+          bounds: [900, 900, 10, 10],
+        }),
+    ]) {
+      assert.throws(change, { code: 'conflict', message: /mind map/ });
+    }
+  };
+  const id = await oneStep(note, () =>
+    note.edit(() => {
+      const id = canvas.insertElement(doc, {
+        kind: 'mindmap',
+        bounds: [0, 0, 100, 100],
+        root: { text: 'Root', children: [{ text: 'A' }] },
+      });
+      const { root } = canvas.element(id);
+      for (const node of Object.values(nodesOf(root))) {
+        assert.equal(canvas.element(node).parent, id);
+        refuse(node);
+      }
+      return id;
+    })
+  );
+  await oneStep(note, () =>
+    note.edit(() => {
+      const { root } = canvas.element(id);
+      const more = [...root.children, { text: 'B' }];
+      canvas.updateElement(doc, id, {
+        kind: 'mindmap',
+        root: { ...root, children: more },
+      });
+      const { B } = nodesOf(canvas.element(id).root);
+      assert.equal(canvas.element(B).parent, id);
+      refuse(B);
+      canvas.updateElement(doc, id, { kind: 'mindmap', theme: 3 });
+      // A new frame takes in the map, not its nodes.
+      const { bounds } = canvas.element(id);
+      const [x, y, w, h] = bounds;
+      const around = frame(x - 50, y - 50, w + 100, h + 100);
+      const holder = canvas.insertElement(doc, around);
+      assert.deepEqual(canvas.element(holder).children, [id]);
+    })
+  );
+  // A whole map can still go where it was made.
+  const before = note.data();
+  await note.edit(() => {
+    const id = canvas.insertElement(doc, {
+      kind: 'mindmap',
+      bounds: [3000, 3000, 100, 100],
+      root: { text: 'Root', children: [{ text: 'A' }] },
+    });
+    canvas.removeElement(doc, id);
+  });
+  assert.deepEqual(note.data(), before);
+});
+
+test('a group moves and goes in the transaction that made it', async t => {
+  const note = await setup(t);
+  const { doc, canvas } = note;
+  const make = () => {
+    const ids = [shape(0, 0), shape(200, 0)].map(input =>
+      canvas.insertElement(doc, input)
+    );
+    return [canvas.insertElement(doc, { kind: 'group', children: ids }), ids];
+  };
+  const [group, ids] = await oneStep(note, () =>
+    note.edit(() => {
+      const [group, ids] = make();
+      const bounds = [50, 70, 300, 60];
+      canvas.updateElement(doc, group, { kind: 'group', bounds });
+      assert.deepEqual(canvas.element(group).bounds, bounds);
+      return [group, ids];
+    })
+  );
+  assert.deepEqual(
+    ids.map(id => canvas.element(id).bounds.slice(0, 2)),
+    [
+      [50, 70],
+      [250, 70],
+    ]
+  );
+  assert.deepEqual(note.children(group), ids.toSorted());
+  const before = note.data();
+  await note.edit(() => {
+    const [group, ids] = make();
+    canvas.removeElement(doc, group);
+    assert.deepEqual(
+      ids.map(id => canvas.element(id)),
+      [undefined, undefined]
+    );
+  });
+  assert.deepEqual(note.data(), before);
+});
