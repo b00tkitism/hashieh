@@ -94,6 +94,7 @@ async function setup(connect = true) {
       isCurrent: () => !controller.signal.aborted,
       isUnchanged: () =>
         captured.isUnchanged(element.chatContextValue as ChatContextValue),
+      holds: captured.holds,
       consume: () => {
         const update = captured.consume(
           element.chatContextValue as ChatContextValue

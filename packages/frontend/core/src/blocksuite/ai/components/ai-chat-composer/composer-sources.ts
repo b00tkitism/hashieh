@@ -8,7 +8,7 @@ import {
 import type {
   AIChatRuntime,
   AIChatScopeSelector,
-  AIChatSourcePlan,
+  AIChatSourceCheck,
 } from '../../runtime/chat';
 import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { LibrarySource } from '../ai-chat-chips/type';
@@ -28,9 +28,6 @@ import {
 
 const NO_ITEMS: readonly AIChatScopeSelector[] = [];
 const NO_SOURCES: readonly AIDraftSource[] = [];
-
-/** Selections the server already has. They are not part of the draft anymore. */
-const delivered = new WeakSet<AIChatScopeSelector>();
 
 const signature = (sources: readonly AIDraftSource[]) =>
   JSON.stringify(sources.map(({ kind, id, name }) => [kind, id, name]));
@@ -96,12 +93,6 @@ export type BlockingSource = {
   readonly remove: () => void;
 };
 
-export type CapturedSources = {
-  readonly items: readonly AIChatScopeSelector[];
-  /** The server has these sources, so the draft must not offer them again. */
-  consume(message: MessageSources, sent: AIChatSourcePlan | undefined): void;
-};
-
 /**
  * Keeps the sources selected in the composer in the saved draft. The runtime
  * stays the owner of the selection; this follows it and never uploads or sends.
@@ -117,7 +108,7 @@ export class ComposerSources {
   };
   private observed?: {
     items: readonly AIChatScopeSelector[];
-    generating: boolean;
+    sentItems: readonly AIChatScopeSelector[] | undefined;
     error: Error | null;
   };
   private missing: MissingFile[] = [];
@@ -142,6 +133,8 @@ export class ComposerSources {
       config: () => DocDisplayConfig;
       /** Documents that belong to the draft without being selected by hand. */
       references: () => readonly string[];
+      /** The keys of everything selected without being an item of the runtime. */
+      contextKeys: () => ReadonlySet<string>;
       removeReferences: (docIds: readonly string[]) => void;
       isCurrent: () => boolean;
       signal: AbortSignal;
@@ -157,11 +150,6 @@ export class ComposerSources {
   private get items() {
     if (!this.options.isCurrent()) return NO_ITEMS;
     return this.options.runtime.getSnapshot().composer.scopeSelection.items;
-  }
-
-  private get generating() {
-    const { status } = this.options.runtime.getSnapshot();
-    return status === 'loading' || status === 'transmitting';
   }
 
   get missingFiles(): readonly MissingFile[] {
@@ -225,14 +213,10 @@ export class ComposerSources {
   /** The selection as the user sees it. Stable while it does not change. */
   list(): readonly AIDraftSource[] {
     if (!this.options.isCurrent()) return NO_SOURCES;
-    const { generating } = this;
+    // The server has these, so the draft must not offer them again.
+    const { sentItems } = this.options.runtime.getSnapshot();
     const sources = this.items
-      .filter(item => {
-        if (generating) return !delivered.has(item);
-        // It stayed selected after the answer, so it is for the next message.
-        delivered.delete(item);
-        return true;
-      })
+      .filter(item => !sentItems?.includes(item))
       .map(toSource)
       .filter(source => source !== undefined);
     sources.push(...this.missing.map(({ source }) => source));
@@ -244,15 +228,15 @@ export class ComposerSources {
   /** Follows the runtime. Called for every chunk, so it returns early. */
   readonly sync = () => {
     if (!this.options.isCurrent()) return;
-    const { items, generating, observed } = this;
-    const { error } = this.options.runtime.getSnapshot();
+    const { items, observed } = this;
+    const { error, sentItems } = this.options.runtime.getSnapshot();
     if (
       observed?.items === items &&
-      observed.generating === generating &&
+      observed.sentItems === sentItems &&
       observed.error === error
     )
       return;
-    this.observed = { items, generating, error };
+    this.observed = { items, sentItems, error };
     this.forgetRemoved();
     this.persist();
     if (error !== observed?.error && error instanceof SourcesUnavailableError)
@@ -432,29 +416,44 @@ export class ComposerSources {
   }
 
   /**
-   * The user added or removed these sources. Only this changes a message that
-   * was already sent; replacing the whole selection is about the next one.
+   * Makes a change of the user, who adds or removes these sources. Only this
+   * changes a message without an answer: it loses what the composer held of it,
+   * and gets back what is added again. Replacing the whole selection is about
+   * the next message, and so is removing what was selected for that one.
    */
-  noteChoice(keys: readonly string[]) {
-    if (!this.options.isCurrent()) return;
-    const items = new Map(this.items.map(item => [itemKey(item), item]));
-    const references = new Set(
-      this.references.map(id => sourceKey({ kind: 'doc', id }))
+  change<Result>(keys: readonly string[], apply: () => Result): Result {
+    const { isCurrent, runtime, contextKeys } = this.options;
+    if (!isCurrent()) return apply();
+    const { preparing } = this;
+    const question = runtime.getComposerQuestion();
+    const messages = [preparing, question].filter(
+      message => message !== undefined
     );
-    for (const key of keys) {
-      const item = items.get(key);
-      const isIncluded = !!item || references.has(key);
-      this.preparing?.setIncluded(key, isIncluded, item);
-      this.options.runtime
-        .dispatch({
-          type: 'setRetrySource',
-          key,
-          isIncluded,
-          item,
-          fromComposer: true,
-        })
-        .catch(() => {});
+    const listHeld = (message: AIChatSourceCheck) =>
+      new Set(
+        keys.filter(key => message.isHeld(key, this.items, contextKeys()))
+      );
+    const previousItems = new Set(this.items);
+    const previouslyHeld = messages.map(listHeld);
+    const result = apply();
+    if (!isCurrent()) return result;
+    for (const [index, message] of messages.entries()) {
+      const held = listHeld(message);
+      for (const key of keys) {
+        const added = this.items.find(
+          item => !previousItems.has(item) && itemKey(item) === key
+        );
+        const isTaken = previouslyHeld[index].has(key) && !held.has(key);
+        if (!added && !isTaken) continue;
+        const isIncluded = !!added;
+        if (message === preparing) message.setIncluded(key, isIncluded, added);
+        else
+          runtime
+            .dispatch({ type: 'setRetrySource', key, isIncluded, item: added })
+            .catch(() => {});
+      }
     }
+    return result;
   }
 
   removeMissing(placeholder: File) {
@@ -468,16 +467,17 @@ export class ComposerSources {
   private removeSources(sources: readonly LibrarySource[]) {
     if (!this.options.isCurrent()) return;
     const keys = new Set(sources.map(sourceKey));
-    for (const item of this.items) {
-      const source = toLibrarySource(item);
-      if (source && keys.has(sourceKey(source)))
-        this.dispatch('removeScopeSelector', item);
-    }
-    const removed = this.references.filter(id =>
-      keys.has(sourceKey({ kind: 'doc', id }))
-    );
-    if (removed.length) this.options.removeReferences(removed);
-    this.noteChoice([...keys]);
+    this.change([...keys], () => {
+      for (const item of this.items) {
+        const source = toLibrarySource(item);
+        if (source && keys.has(sourceKey(source)))
+          this.dispatch('removeScopeSelector', item);
+      }
+      const removed = this.references.filter(id =>
+        keys.has(sourceKey({ kind: 'doc', id }))
+      );
+      if (removed.length) this.options.removeReferences(removed);
+    });
     this.forgetRemoved();
     this.options.onChange();
     this.persist();
@@ -565,17 +565,7 @@ export class ComposerSources {
   }
 
   /** Returns undefined while the selection does not belong to this view. */
-  capture(): CapturedSources | undefined {
-    if (!this.options.isCurrent()) return;
-    const { items } = this;
-    return {
-      items,
-      consume: (message, sent) => {
-        // What was removed and added again since is another item by now.
-        for (const item of this.items)
-          if (sent && message.isSent(item, sent)) delivered.add(item);
-        this.persist();
-      },
-    };
+  capture(): readonly AIChatScopeSelector[] | undefined {
+    return this.options.isCurrent() ? this.items : undefined;
   }
 }

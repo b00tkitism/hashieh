@@ -16,6 +16,11 @@ export type ChatContextCapture = {
   readonly value: ChatContextValue;
   readonly isCurrent: () => boolean;
   readonly isUnchanged: () => boolean;
+  /**
+   * Whether the documents or attachments are still the captured ones, apart from
+   * removed ones. False once they were sent or something else was selected.
+   */
+  readonly holds: (field: 'docs' | 'attachments') => boolean;
   /** Keeps the documents and attachments that were not sent, if it is known. */
   readonly consume: (sent?: AIChatSourcePlan) => boolean;
 };
@@ -141,6 +146,8 @@ export class ChatContextOwnership<
     const sourceOwners = new Map(this.sourceOwners);
     const images = new Set(this.images);
     let consumed = false;
+    const owns = (field: (typeof sourceFields)[number]) =>
+      this.sourceOwners.get(field) === sourceOwners.get(field);
     return {
       value: {
         ...value,
@@ -154,6 +161,7 @@ export class ChatContextOwnership<
         this.synchronize(current);
         return !consumed && this.selectionOwner === selectionOwner;
       },
+      holds: (field: 'docs' | 'attachments') => !consumed && owns(field),
       consume: (
         current: Context,
         sent?: Pick<AIChatSourcePlan, 'docIds' | 'blobIds'>
@@ -170,8 +178,6 @@ export class ChatContextOwnership<
           this.markdownOwner = {};
           patch.markdown = '';
         }
-        const owns = (field: (typeof sourceFields)[number]) =>
-          this.sourceOwners.get(field) === sourceOwners.get(field);
         if (owns('snapshot') && current.snapshot != null) patch.snapshot = null;
         if (
           owns('combinedElementsMarkdown') &&

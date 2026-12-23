@@ -1805,6 +1805,7 @@ export class AIChatInput extends SignalWatcher(
           },
           isCurrent: () =>
             !pending.signal.aborted && (!draft || draft.isCurrent()),
+          holds: () => false,
           consume: () => true,
         }
       : this.captureSendContext();
@@ -1832,9 +1833,10 @@ export class AIChatInput extends SignalWatcher(
     const docIds = [...new Set(context.value.docs ?? [])];
     const messageSources = new MessageSources({
       config: () => this.docDisplayConfig,
-      items: captured?.items ?? [],
+      items: captured ?? [],
       docIds,
       attachments: context.value.attachments ?? [],
+      holdsContext: context.holds,
       observe: checked =>
         pending ? undefined : this.sources?.observe(checked),
     });
@@ -1869,7 +1871,6 @@ export class AIChatInput extends SignalWatcher(
             (isContextCurrent && !isContextCurrent())
           )
             return;
-          captured?.consume(messageSources, sent);
           if (context.consume(sent)) onPersisted?.();
         },
         input: text,

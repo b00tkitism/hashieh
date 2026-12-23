@@ -209,6 +209,8 @@ export class MessageSources implements AIChatSourceCheck {
       items: readonly AIChatScopeSelector[];
       docIds: readonly string[];
       attachments: readonly { sourceId: string; name: string }[];
+      /** Whether these context sources are still the ones of this message. */
+      holdsContext?: (field: 'docs' | 'attachments') => boolean;
       observe?: (
         sources: readonly LibrarySource[]
       ) => SourceObserver | undefined;
@@ -241,14 +243,35 @@ export class MessageSources implements AIChatSourceCheck {
     return JSON.stringify(this.list().map(({ key }) => key));
   }
 
+  /** The kind of context source with this key that the message was sent with. */
+  private contextField(key: string) {
+    const { docIds, attachments } = this.options;
+    if (docIds.some(id => sourceKey({ kind: 'doc', id }) === key))
+      return 'docs';
+    if (attachments.some(({ sourceId }) => attachmentKey(sourceId) === key))
+      return 'attachments';
+    return undefined;
+  }
+
+  isHeld(
+    key: string,
+    items: readonly AIChatScopeSelector[],
+    contextKeys: ReadonlySet<string>
+  ) {
+    if (items.some(item => this.selected.has(item) && itemKey(item) === key))
+      return true;
+    const field = this.contextField(key);
+    return (
+      !!field && contextKeys.has(key) && !!this.options.holdsContext?.(field)
+    );
+  }
+
   setIncluded(key: string, isIncluded: boolean, item?: AIChatScopeSelector) {
-    const { items, docIds, attachments } = this.options;
     if (
       this.removed.has(key) !== isIncluded ||
       !(
-        items.some(item => itemKey(item) === key) ||
-        docIds.some(id => sourceKey({ kind: 'doc', id }) === key) ||
-        attachments.some(({ sourceId }) => attachmentKey(sourceId) === key)
+        this.options.items.some(item => itemKey(item) === key) ||
+        this.contextField(key)
       )
     )
       return false;

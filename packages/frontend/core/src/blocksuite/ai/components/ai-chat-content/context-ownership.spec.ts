@@ -321,3 +321,19 @@ test('what remains after a removal still belongs to the message, a new selection
   const selected = owner.update(owner.reset(removed), rest);
   expect(second.consume(selected, sent)!.value).toMatchObject(rest);
 });
+
+test('a capture holds its sources until they are sent or something else is selected', () => {
+  const { owner, value } = setup();
+  const current = owner.update(value, {
+    docs: ['one', 'two'],
+    attachments: [{ sourceId: 'file', name: 'file.pdf' }],
+  });
+  const captured = owner.capture(current);
+  const removed = owner.update(current, { docs: ['two'] }, 'remove');
+  expect(captured.holds('docs')).toBe(true);
+  const selected = owner.update(removed, { docs: ['two'] });
+  expect(captured.holds('docs')).toBe(false);
+  expect(captured.holds('attachments')).toBe(true);
+  captured.consume(selected, { docIds: [], blobIds: ['file'] });
+  expect(captured.holds('attachments')).toBe(false);
+});

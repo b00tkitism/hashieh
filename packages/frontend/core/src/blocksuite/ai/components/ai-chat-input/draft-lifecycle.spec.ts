@@ -840,6 +840,7 @@ test.each(['before', 'during', 'current'] as const)(
       value: new DraftContent().chatContextValue,
       isCurrent: () => current,
       isUnchanged: () => current,
+      holds: () => current,
       consume: vi.fn(() => current),
     });
     input.chips = [];

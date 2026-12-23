@@ -203,6 +203,7 @@ function device() {
         isCurrent: () => draft.isCurrent(),
         isUnchanged: () =>
           captured.isUnchanged(element.chatContextValue as ChatContextValue),
+        holds: captured.holds,
         consume: sent => {
           const update = captured.consume(
             element.chatContextValue as ChatContextValue,
@@ -2544,4 +2545,195 @@ test('a source added back too late to be sent stays for the next question', asyn
   expect(sent(user).docs).toEqual(['doc-two']);
   expect(labels(page)).toEqual(['doc:doc-one']);
   expect(await savedNames(page)).toEqual(['Plan']);
+});
+
+/** Like `answer`, but the page can be closed before the answer is complete. */
+const holdAnswer = (user: ReturnType<typeof device>) => {
+  const answering = Promise.withResolvers<void>();
+  user.executeAction.mockImplementationOnce(async (_action, options) => {
+    // Like the real request, this only reports a message that it created.
+    const { retry, messageId } = options as {
+      retry?: boolean;
+      messageId?: string;
+    };
+    if (!retry && !messageId) options.onMessageCreated?.('message');
+    return (async function* () {
+      yield 'partial';
+      await answering.promise;
+    })();
+  });
+  return answering;
+};
+
+test.each([
+  ['accepted', 'before it started', false],
+  ['accepted', 'after it started', false],
+  ['withdrawn', 'before it started', false],
+  ['unsupported', 'before it started', false],
+  ['unsupported', 'before it started', true],
+] as const)(
+  'closing the page while a question is answered again keeps none of its sources (%s, failed %s, as new: %s)',
+  async (result, moment, asNew) => {
+    const user = device();
+    const page = await user.open();
+    await settled(page.draft);
+    outcome(page, result);
+    await add(page, doc('doc-one'), { file: pdf(), state: 'finished' });
+    await type(page, 'question');
+    if (moment === 'before it started') failAfterCreation(user);
+    else interruptAnswer(user);
+    await send(page);
+    expect(await savedNames(page)).toEqual(['Plan', 'report.pdf']);
+    await add(page, doc('doc-two'));
+    const answering = holdAnswer(user);
+    const retrying = page.runtime.dispatch({
+      type: 'retry',
+      messageId: '',
+      asNew,
+    });
+    await vi.waitFor(() =>
+      expect(page.runtime.getSnapshot().status).toBe('transmitting')
+    );
+    // What was selected for the next question stays.
+    expect(await savedNames(page)).toEqual(['Notes']);
+    page.close();
+    answering.resolve();
+    await retrying;
+    const next = await user.open();
+    await vi.waitFor(() => expect(labels(next)).toEqual(['doc:doc-two']));
+    await next.element['removeChip'](next.element.chips[0]);
+    await type(next, 'unrelated question');
+    await send(next);
+    expect(sent(user)).toMatchObject({ docs: [], files: [] });
+  }
+);
+
+test('sources of a question that is answered again are saved until the server has it', async () => {
+  const user = device();
+  const page = await user.open();
+  await settled(page.draft);
+  const deciding = Promise.withResolvers<string>();
+  outcome(page, 'withdrawn').mockReturnValue(deciding.promise);
+  await add(page, doc('doc-one'));
+  await type(page, 'question');
+  failAfterCreation(user);
+  await send(page);
+  const retrying = retry(page);
+  expect(page.runtime.getSnapshot().status).toBe('loading');
+  expect(await savedNames(page)).toEqual(['Plan']);
+  loseConnection(user);
+  deciding.resolve('withdrawn');
+  await retrying;
+  expect(page.runtime.getSnapshot().status).toBe('error');
+  expect(await savedNames(page)).toEqual(['Plan']);
+  // The answer stops again, so the sources are still selected and saved.
+  interruptAnswer(user);
+  await retry(page);
+  expect(labels(page)).toEqual(['doc:doc-one']);
+  expect(await savedNames(page)).toEqual(['Plan']);
+});
+
+test.each(['withdrawn', 'accepted', 'unsupported'] as const)(
+  'a source added for the next question and removed again stays in the unanswered one (%s)',
+  async result => {
+    const user = device();
+    const page = await user.open();
+    await settled(page.draft);
+    outcome(page, result);
+    page.element.updateContext({
+      docs: ['doc-one', 'doc-two'],
+      attachments: [{ sourceId: 'blob-one', name: 'scan.pdf' }],
+    });
+    await page.element.updateComplete;
+    await type(page, 'question');
+    failAfterCreation(user);
+    await send(page);
+    await page.element.updateComplete;
+    expect(labels(page)).toEqual([]);
+    const question = ['Document: Plan', 'Document: Notes', 'File: scan.pdf'];
+    const removeAll = async () => {
+      while (page.element.chips.length)
+        await page.element['removeChip'](page.element.chips[0]);
+      await page.input.updateComplete;
+    };
+    await add(page, doc('doc-one'));
+    await removeAll();
+    expect(retrySources(page)).toEqual(question);
+    // The same for another selection that has the same sources.
+    page.element.updateContext({
+      docs: ['doc-one'],
+      attachments: [{ sourceId: 'blob-one', name: 'scan.pdf' }],
+    });
+    await page.element.updateComplete;
+    await removeAll();
+    expect(retrySources(page)).toEqual(question);
+    // Also where the composer names what cannot be used.
+    delete user.library.docs['doc-one'];
+    await add(page, doc('doc-one'));
+    page.input.sources!.markUnavailable([{ kind: 'doc', id: 'doc-one' }]);
+    page.input.sources!.removeUnavailable();
+    user.library.docs['doc-one'] = 'Plan';
+    await page.input.updateComplete;
+    expect(labels(page)).toEqual([]);
+    expect(retrySources(page)).toEqual(question);
+    user.executeAction.mockClear();
+    await retry(page);
+    expect(page.runtime.getSnapshot()).toMatchObject({
+      status: 'success',
+      error: null,
+    });
+    expect(user.executeAction).toHaveBeenCalledOnce();
+    if (result === 'accepted') expect(regenerated(user)).toHaveLength(1);
+    else
+      expect(sent(user)).toMatchObject({
+        docs: ['doc-one', 'doc-two'],
+        files: ['blob-one'],
+      });
+  }
+);
+
+test('removing a source of another selection does not change a question that was never received', async () => {
+  const user = device();
+  const page = await user.open();
+  await settled(page.draft);
+  await add(page, doc('doc-two'));
+  page.element.updateContext({ docs: ['doc-one'] });
+  await page.element.updateComplete;
+  await type(page, 'question');
+  loseConnection(user);
+  await send(page);
+  page.element.updateContext({ docs: ['doc-one', 'doc-two'] });
+  await page.element.updateComplete;
+  const remove = (name: string, origin?: 'selection') =>
+    page.element['removeChip'](
+      page.element.chips.find(
+        chip => chip.origin === origin && label(chip) === name
+      )!
+    );
+  await remove('doc:doc-one', 'selection');
+  await page.input.updateComplete;
+  expect(retrySources(page)).toEqual(['Document: Notes', 'Document: Plan']);
+  // This chip is the one the question was sent with.
+  await remove('doc:doc-two');
+  await page.input.updateComplete;
+  expect(retrySources(page)).toEqual(['Document: Plan']);
+  await retry(page);
+  expect(sent(user).docs).toEqual(['doc-one']);
+  expect(labels(page)).toEqual(['doc:doc-two']);
+});
+
+test('a context document removed after the view was bound again leaves the unanswered question', async () => {
+  const user = device();
+  const page = await user.open();
+  await settled(page.draft);
+  page.element.updateContext({ docs: ['doc-one', 'doc-two'] });
+  await page.element.updateComplete;
+  await type(page, 'question');
+  loseConnection(user);
+  await send(page);
+  page.element.host = {} as AIChatComposer['host'];
+  await page.element.updateComplete;
+  await page.element['removeChip'](page.element.chips[0]);
+  await retry(page);
+  expect(sent(user).docs).toEqual(['doc-two']);
 });

@@ -38,6 +38,15 @@ export interface AIChatSourceCheck {
     item?: AIChatScopeSelector
   ): boolean;
   /**
+   * Whether the composer still holds this source as part of the message. An equal
+   * source that was selected for the next message does not count.
+   */
+  isHeld(
+    key: string,
+    items: readonly AIChatScopeSelector[],
+    contextKeys: ReadonlySet<string>
+  ): boolean;
+  /**
    * Whether the plan sent what the composer holds as this item. An equal source
    * that was selected for the next message is another item.
    */
@@ -130,7 +139,5 @@ export type AIChatAction =
       isIncluded: boolean;
       /** What the composer holds of it now. */
       item?: AIChatScopeSelector;
-      /** The change was made in the composer, not where Retry lists it. */
-      fromComposer?: boolean;
     }
   | { type: 'stop' };

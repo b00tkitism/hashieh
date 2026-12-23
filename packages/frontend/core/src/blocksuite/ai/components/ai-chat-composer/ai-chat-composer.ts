@@ -404,6 +404,7 @@ export class AIChatComposer extends SignalWatcher(
           draft: aiDraftService,
           config: () => this.docDisplayConfig,
           references: () => this.contextDocIds,
+          contextKeys: () => this.contextKeys,
           removeReferences: this.removeContextDocs,
           previous: previous?.continues(aiDraftService)
             ? previous.sources?.state
@@ -514,6 +515,18 @@ export class AIChatComposer extends SignalWatcher(
   private get contextDocIds() {
     return (this.selectedContext?.chips ?? []).flatMap(chip =>
       isDocChip(chip) ? [chip.docId] : []
+    );
+  }
+
+  private get contextKeys() {
+    return new Set(
+      (this.selectedContext?.chips ?? []).flatMap(chip =>
+        isDocChip(chip)
+          ? [sourceKey({ kind: 'doc', id: chip.docId })]
+          : isAttachmentChip(chip)
+            ? [attachmentKey(chip.sourceId)]
+            : []
+      )
     );
   }
 
@@ -714,20 +727,22 @@ export class AIChatComposer extends SignalWatcher(
       )
         return;
       const context = selected.capture?.value ?? selected.value;
-      const { sources } = this.lifetime;
       if (isDocChip(chip)) {
-        this.removeContextDocs([chip.docId]);
-        sources?.noteChoice([sourceKey({ kind: 'doc', id: chip.docId })]);
-      } else if (isAttachmentChip(chip)) {
-        this.updateContext(
-          {
-            attachments: context.attachments.filter(
-              attachment => attachment.sourceId !== chip.sourceId
-            ),
-          },
-          'remove'
+        this.changeSource(sourceKey({ kind: 'doc', id: chip.docId }), () =>
+          this.removeContextDocs([chip.docId])
         );
-        sources?.noteChoice([attachmentKey(chip.sourceId)]);
+      } else if (isAttachmentChip(chip)) {
+        this.changeSource(attachmentKey(chip.sourceId), () => {
+          this.updateContext(
+            {
+              attachments: context.attachments.filter(
+                attachment => attachment.sourceId !== chip.sourceId
+              ),
+            },
+            'remove'
+          );
+          this.syncSelectedContext();
+        });
       } else if (isSelectedContextChip(chip))
         this.updateContext({
           snapshot: null,
@@ -796,6 +811,12 @@ export class AIChatComposer extends SignalWatcher(
     this.lifetime.sources?.syncReferences();
   };
 
+  /** Without a runtime there is no message that the change could be about. */
+  private changeSource<Result>(key: string, apply: () => Result) {
+    const sources = this.lifetime?.sources;
+    return sources ? sources.change([key], apply) : apply();
+  }
+
   private readonly addSource = async (chip: ChatChip) => {
     const isCurrent = this.captureLifetime();
     const runtime = this.runtime;
@@ -804,9 +825,10 @@ export class AIChatComposer extends SignalWatcher(
       const item = this.chipToContextItem(chip);
       if (!item || !isCurrent()) return;
       if (!runtime) throw new Error('AI chat is unavailable.');
-      await runtime.dispatch({ type: 'addScopeSelector', item });
+      await this.changeSource(itemKey(item), () =>
+        runtime.dispatch({ type: 'addScopeSelector', item })
+      );
       if (!isCurrent()) return;
-      this.lifetime?.sources?.noteChoice([itemKey(item)]);
       this.syncChipsFromRuntimeSnapshot();
     } catch {
       if (isCurrent() && this.chips.includes(chip)) {
@@ -830,11 +852,10 @@ export class AIChatComposer extends SignalWatcher(
     try {
       const item = this.chipToContextItem(chip);
       if (!item || !isCurrent()) return;
-      const sources = this.lifetime?.sources;
-      sources?.noteRemoval(item);
-      const removing = runtime?.dispatch({ type: 'removeScopeSelector', item });
-      sources?.noteChoice([itemKey(item)]);
-      await removing;
+      this.lifetime?.sources?.noteRemoval(item);
+      await this.changeSource(itemKey(item), () =>
+        runtime?.dispatch({ type: 'removeScopeSelector', item })
+      );
       if (isCurrent()) this.syncChipsFromRuntimeSnapshot();
     } catch {
       if (isCurrent()) {

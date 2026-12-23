@@ -495,6 +495,7 @@ export class AIChatBlockPeekView extends LitElement {
       value: captured.value,
       isCurrent,
       isUnchanged: () => isCurrent() && captured.isUnchanged(this.chatContext),
+      holds: captured.holds,
       consume: sent => {
         if (!isCurrent()) return false;
         const update = captured.consume(this.chatContext, sent);

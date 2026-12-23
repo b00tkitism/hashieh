@@ -189,6 +189,11 @@ export type AIChatSnapshot = {
   navigationRequest: AIChatNavigationRequest | null;
   /** Undefined when no question waits for Retry with its own sources. */
   retrySources?: readonly AIChatRetrySource[];
+  /**
+   * What the composer still holds of the question the server is answering now.
+   * The next question must not get it, unless this answer fails.
+   */
+  sentItems?: readonly AIChatScopeSelector[];
   uiPolicy: {
     showDraftTab: boolean;
     canCreateNewSession: boolean;

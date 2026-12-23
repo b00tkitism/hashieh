@@ -1353,7 +1353,6 @@ test('a document that was sent leaves the saved draft although another one was r
     type: 'setRetrySource',
     key: 'doc:removed',
     isIncluded: false,
-    fromComposer: true,
   });
   await settleDrafts();
   expect(await input.aiDraftService!.getDraft()).toMatchObject({
