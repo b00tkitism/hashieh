@@ -25,6 +25,7 @@ import app.affine.pro.plugin.FileSaverPlugin
 import app.affine.pro.plugin.HashCashPlugin
 import app.affine.pro.plugin.NbStorePlugin
 import app.affine.pro.plugin.MobileBackPlugin
+import app.affine.pro.plugin.PluginHttpPlugin
 import app.affine.pro.plugin.PluginSecretsPlugin
 import app.affine.pro.plugin.PreviewPlugin
 import app.affine.pro.service.GraphQLService
@@ -65,6 +66,7 @@ class MainActivity : BridgeActivity(), AIButtonPlugin.Callback, AFFiNEThemePlugi
                 MobileBackPlugin::class.java,
                 PreviewPlugin::class.java,
                 PluginSecretsPlugin::class.java,
+                PluginHttpPlugin::class.java,
             )
         )
     }

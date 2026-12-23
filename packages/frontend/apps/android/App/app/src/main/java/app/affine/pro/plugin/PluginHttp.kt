@@ -1,0 +1,174 @@
+package app.affine.pro.plugin
+
+import app.affine.pro.utils.LocalNetwork
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.CookieJar
+import okhttp3.Dispatcher
+import okhttp3.Headers
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.Buffer
+import okio.Pipe
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * The requests of editor plugins, over a client without cookies, AFFiNE headers or logs. It
+ * follows no redirect: the page checks each server first. A body arrives and leaves in parts,
+ * so its size does not count against the memory of the app.
+ */
+internal class PluginHttp(
+    private val uploads: File,
+    private val client: OkHttpClient = CLIENT,
+    private val now: () -> Long = System::nanoTime,
+) {
+    class Answer(val status: Int, val statusText: String, val headers: Headers)
+
+    private inner class Exchange {
+        /** The request body, until it is sent. */
+        val upload = File(uploads, UUID.randomUUID().toString())
+        val response = Pipe(PART_SIZE)
+
+        @Volatile var call: Call? = null
+        @Volatile var failure: IOException? = null
+        @Volatile var reading = false
+        @Volatile var used = now()
+
+        fun close() {
+            call?.cancel()
+            response.cancel()
+            upload.delete()
+        }
+    }
+
+    private val exchanges = ConcurrentHashMap<String, Exchange>()
+
+    init {
+        // Bodies that a stopped app left behind.
+        uploads.deleteRecursively()
+    }
+
+    fun write(id: String, data: ByteArray) {
+        val exchange = exchange(id)
+        uploads.mkdirs()
+        exchange.upload.appendBytes(data)
+        exchange.used = now()
+    }
+
+    /** Throws if the request is not valid, and otherwise calls [done] once. */
+    fun open(
+        id: String,
+        url: String,
+        method: String,
+        headers: List<Pair<String, String>>,
+        done: (Result<Answer>) -> Unit,
+    ) {
+        val exchange = exchange(id)
+        val call = try {
+            val request = Request.Builder().url(url).method(method, exchange.body(method))
+            headers.forEach { (name, value) -> request.addHeader(name, value) }
+            client.newCall(request.build())
+        } catch (error: IllegalArgumentException) {
+            close(id)
+            throw error
+        }
+        exchange.call = call
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                close(id)
+                done(Result.failure(e))
+            }
+
+            override fun onResponse(call: Call, response: Response) = response.use {
+                exchange.upload.delete()
+                exchange.used = now()
+                done(Result.success(Answer(it.code, it.message, it.headers)))
+                try {
+                    val source = it.body!!.source()
+                    val part = Buffer()
+                    // Passes on each part at once. Waits while the pipe is full, so a slow
+                    // reader holds the server back.
+                    while (source.read(part, PART_SIZE) != -1L) {
+                        exchange.response.sink.write(part, part.size)
+                    }
+                } catch (error: IOException) {
+                    exchange.failure = error
+                }
+                try {
+                    exchange.response.sink.close()
+                } catch (_: IOException) {
+                    // The page closed the response first.
+                }
+            }
+        })
+    }
+
+    /** Waits for the next part of the response and takes all that has arrived. Null at the end. */
+    fun read(id: String): ByteArray? {
+        val exchange = exchanges[id] ?: throw IOException("Response closed")
+        exchange.reading = true
+        try {
+            val part = Buffer()
+            if (exchange.response.source.read(part, PART_SIZE) != -1L) {
+                return part.readByteArray()
+            }
+            // A response that broke off must not look complete.
+            exchange.failure?.let { throw it }
+            close(id)
+            return null
+        } catch (error: IOException) {
+            close(id)
+            throw error
+        } finally {
+            exchange.used = now()
+            exchange.reading = false
+        }
+    }
+
+    fun close(id: String) {
+        exchanges.remove(id)?.close()
+    }
+
+    fun closeAll() = exchanges.keys.forEach(::close)
+
+    private fun exchange(id: String) = exchanges[id] ?: run {
+        // A page that drops a response does not say so.
+        exchanges.forEach { (key, value) ->
+            if (!value.reading && now() - value.used > IDLE_NANOS) close(key)
+        }
+        Exchange().also { exchanges[id] = it }
+    }
+
+    private fun Exchange.body(method: String): RequestBody? = when {
+        upload.exists() -> upload.asRequestBody()
+        method in setOf("POST", "PUT", "PATCH") -> ByteArray(0).toRequestBody()
+        else -> null
+    }
+
+    private companion object {
+        const val PART_SIZE = 1024L * 1024
+        val IDLE_NANOS: Long = TimeUnit.MINUTES.toNanos(5)
+
+        val CLIENT: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .cookieJar(CookieJar.NO_COOKIES)
+                .addInterceptor(LocalNetwork.cleartextGuard)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                // A server may hold a request until it has news.
+                .readTimeout(5, TimeUnit.MINUTES)
+                .writeTimeout(1, TimeUnit.MINUTES)
+                // An open stream counts as a request until it ends.
+                .dispatcher(Dispatcher().apply { maxRequestsPerHost = 32 })
+                .build()
+        }
+    }
+}
