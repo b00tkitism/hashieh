@@ -56,6 +56,9 @@ const prefix = 'comment-';
 const mostText = 10_000;
 // One page has 100. More would keep a plugin waiting for a very long time.
 const mostPages = 100;
+// The waits before an ended subscription is made again. Each is twice the last.
+const firstRetry = 1000;
+const longestRetry = 5 * 60_000;
 
 // The app's mark for a change that the models of open editors must take over.
 const force = { force: true };
@@ -595,12 +598,58 @@ export function commentsAPI(context: DataContext) {
             running = false;
           });
       };
-      const refresh = () => {
+      const pull = () => {
         stale = true;
         run();
       };
+      // A subscription that the server refuses, or that the app shuts down,
+      // hears nothing more. It takes a new one.
+      let unsubscribe: (() => void) | undefined;
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      let delay = firstRetry;
+      let deaf = false;
+      const listen = () => {
+        if (!active || unsubscribe) {
+          return;
+        }
+        clearTimeout(retry);
+        let ended = false;
+        const end = (error?: unknown) => {
+          if (ended || !active) {
+            return;
+          }
+          ended = true;
+          unsubscribe?.();
+          unsubscribe = undefined;
+          retry = setTimeout(listen, delay);
+          delay = Math.min(delay * 2, longestRetry);
+          // Once for each time it stops hearing, not for every attempt.
+          if (error !== undefined && !deaf) {
+            deaf = true;
+            failed(error);
+          }
+        };
+        const stop = opened.core.comments.subscribe(
+          docId,
+          () => {
+            delay = firstRetry;
+            deaf = false;
+            pull();
+          },
+          end,
+          () => end()
+        );
+        if (ended) {
+          stop();
+        } else {
+          unsubscribe = stop;
+        }
+      };
+      const refresh = () => {
+        listen();
+        pull();
+      };
       const stops = [
-        opened.core.comments.subscribe(docId, refresh, failed),
         writtenBy(opened.core).subscribe(changed => {
           if (changed === docId) {
             refresh();
@@ -619,6 +668,8 @@ export function commentsAPI(context: DataContext) {
       binding.watchStorage(opened.workspace);
       const subscription = lifetime.add(() => {
         active = false;
+        clearTimeout(retry);
+        unsubscribe?.();
         stops.forEach(stop => stop());
       }, 'event:comments');
       refresh();

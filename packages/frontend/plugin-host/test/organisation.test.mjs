@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { BehaviorSubject, Subject } from 'rxjs';
+import { BehaviorSubject, Observable, Subject } from 'rxjs';
 
 import { app, openWorkspace, sync } from './documents-fixture.mjs';
 import { Y } from './load-module.mjs';
@@ -724,6 +724,115 @@ test('comments reject what cannot be done', async t => {
   await settle();
   host.binding.set();
   await assert.rejects(pending, code('closed'));
+});
+
+/**
+ * As the realtime manager: it says when a subscription is ready, and one that
+ * the server refuses ends with an error and hears nothing more.
+ */
+function liveServer() {
+  const server = fakeServer();
+  const live = new Set();
+  server.live = live;
+  server.subscriptions = 0;
+  server.refusal = undefined;
+  server.realtime.subscribe = () =>
+    new Observable(subscriber => {
+      server.subscriptions++;
+      live.add(subscriber);
+      setImmediate(() => {
+        if (server.refusal) {
+          subscriber.error(server.refusal);
+        } else {
+          subscriber.next({ type: 'ready' });
+        }
+      });
+      return () => live.delete(subscriber);
+    });
+  /** What someone else does, and the event if anyone still hears it. */
+  server.another = () => {
+    server.comments.push({
+      ...server.comments[0],
+      id: `other${server.comments.length}`,
+      replies: [],
+    });
+    live.forEach(subscriber => subscriber.next({}));
+  };
+  return server;
+}
+
+test('a comment watch subscribes again after the server ends it', async t => {
+  const server = liveServer();
+  const { ctx, ws } = await cloud(t, server);
+  const id = await ctx.docs.create(ws, { title: 'Note' });
+  await ctx.comments.create(ws, id, { text: 'First' });
+  const seen = [];
+  const errors = [];
+  const watch = ctx.comments.watch(
+    ws,
+    id,
+    list => seen.push(list.length),
+    error => errors.push(error.code)
+  );
+  await until(() => seen.at(-1) === 1, 'the first list');
+
+  // Nothing else happens in this client, so only the watch itself can notice.
+  server.live.forEach(subscriber => subscriber.error(new Error('restarting')));
+  server.another();
+  await until(() => seen.at(-1) === 2, 'what was missed');
+  assert.equal(server.live.size, 1);
+  server.another();
+  await until(() => seen.at(-1) === 3, 'the next comment');
+  assert.deepEqual(errors, ['unavailable']);
+
+  // The manager completes every subscription when it is shut down.
+  server.live.forEach(subscriber => subscriber.complete());
+  server.another();
+  await until(() => seen.at(-1) === 4, 'after completion');
+  assert.deepEqual(errors, ['unavailable']);
+
+  // A disposed watch does not come back.
+  const made = server.subscriptions;
+  server.live.forEach(subscriber => subscriber.error(new Error('again')));
+  watch.dispose();
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.equal(server.subscriptions, made);
+  assert.equal(server.live.size, 0);
+});
+
+test('a refused comment watch is reported once and tries again', async t => {
+  const server = liveServer();
+  server.refusal = new Error('no');
+  const { ctx, ws } = await cloud(t, server);
+  const id = await ctx.docs.create(ws, { title: 'Note' });
+  const seen = [];
+  const errors = [];
+  ctx.comments.watch(
+    ws,
+    id,
+    list => seen.push(list.length),
+    error => errors.push(error.code)
+  );
+  await until(() => errors.length > 0 && seen.length > 0, 'the refusal');
+  assert.equal(server.subscriptions, 1);
+
+  // The next change does not wait for the delay.
+  await ctx.comments.create(ws, id, { text: 'Still refused' });
+  await until(() => seen.at(-1) === 1, 'the own comment');
+  assert.equal(server.subscriptions, 2);
+  assert.equal(server.live.size, 0);
+  assert.deepEqual(errors, ['unavailable']);
+
+  server.refusal = undefined;
+  await ctx.comments.create(ws, id, { text: 'Allowed again' });
+  await until(() => seen.at(-1) === 2, 'the second comment');
+  server.another();
+  await until(() => seen.at(-1) === 3, 'another person');
+  assert.equal(server.live.size, 1);
+
+  // A new outage is news.
+  server.live.forEach(subscriber => subscriber.error(new Error('gone')));
+  assert.deepEqual(errors, ['unavailable', 'unavailable']);
 });
 
 /** The models of an open editor on the note. */

@@ -223,11 +223,12 @@ export function coreOrganisation(source: Workspace) {
       subscribe(
         docId: string,
         next: () => void,
-        error: (error: unknown) => void
+        error: (error: unknown) => void,
+        complete: () => void
       ) {
         const subscription = commentStore(docId)
           .subscribeCommentChanged()
-          .subscribe({ next, error });
+          .subscribe({ next, error, complete });
         return () => subscription.unsubscribe();
       },
       /** The format of the comment editor, one paragraph for each line. */
