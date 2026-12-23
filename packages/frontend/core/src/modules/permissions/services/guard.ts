@@ -9,6 +9,7 @@ import {
 import {
   combineLatest,
   exhaustMap,
+  filter,
   groupBy,
   map,
   mergeMap,
@@ -43,6 +44,7 @@ export class GuardService extends Service {
   >({});
 
   private lastRole: boolean | null = null;
+  private lastAnswer?: { readonly rights: string | null };
 
   // Questions to the server are numbered, because replies can arrive in any
   // order. Undefined stands for the workspace.
@@ -68,24 +70,38 @@ export class GuardService extends Service {
   readonly answered$ = new Subject<string | undefined>();
 
   /**
-   * Emits after the role of the user was fetched again, changed or not. The
-   * known permissions may be out of date from then on.
+   * Emits after the role of the user was fetched again. True if it changed, so
+   * that the known permissions are out of date. False is common: the server
+   * also announces every change of the storage in use this way.
    */
-  readonly roleChecked$ = new Subject<void>();
+  readonly roleChecked$ = new Subject<boolean>();
 
   // Subscribe before anything else can, so that `can$` never combines the
   // new role with permissions from before it.
   private readonly roleSubscription = this.isAdmin$.subscribe(isAdmin => {
+    const { answer } = this.workspacePermissionService.permission;
     const previous = this.lastRole;
+    const previousAnswer = this.lastAnswer;
     this.lastRole = isAdmin;
+    this.lastAnswer = answer;
     if (previous && !isAdmin) {
       // These were loaded before the user became an admin.
       this.workspacePermissions$.next({});
       this.docPermissions$.next({});
     }
-    if (previous !== null) {
+    if (previous === null) {
+      return;
+    }
+    if (
+      isAdmin !== previous ||
+      (previousAnswer && answer?.rights !== previousAnswer.rights)
+    ) {
       this.outdatedUpTo = this.asked;
-      this.roleChecked$.next();
+      this.roleChecked$.next(true);
+    } else if (previousAnswer && answer !== previousAnswer) {
+      // Not the first answer, nor the same one again. Replies on their way
+      // stay valid: during uploads this happens more often than they arrive.
+      this.roleChecked$.next(false);
     }
   });
 
@@ -109,10 +125,14 @@ export class GuardService extends Service {
 
   /**
    * Emits when the server reports that the rights to this one doc changed. Ask
-   * again then. Ends without an error if the server does not tell this user.
+   * again then. If the server does not tell this user, it is asked again after
+   * every answer that allows reading the doc.
    */
   watchDoc(docId: string): Observable<unknown> {
-    return this.guardStore.watchDocPermissions(docId).pipe(
+    const readable$ = this.answered$.pipe(
+      filter(id => id === docId && this.known('Doc_Read', docId) === true)
+    );
+    return this.guardStore.watchDocPermissions(docId, readable$).pipe(
       tap(() => {
         this.docOutdatedUpTo.set(docId, this.asked);
       })
@@ -201,6 +221,29 @@ export class GuardService extends Service {
       : (permissions[action as keyof typeof permissions] ?? false);
   }
 
+  /**
+   * Like `can`, but always asks the server, even for an admin. The saved role
+   * can be out of date. Only for cloud workspaces.
+   */
+  async confirm(action: DocPermissionActions, docId: string): Promise<boolean> {
+    const permissions = await this.loadDocPermission(docId);
+    if (permissions !== false && permissions[action]) {
+      return true;
+    }
+    if (this.isAdmin$.value) {
+      const { permission } = this.workspacePermissionService;
+      permission.revalidate();
+      // It starts a moment later, so waitForRevalidation would return at once.
+      await permission.isRevalidating$.waitFor(running => running);
+      await permission.isRevalidating$.waitFor(running => !running);
+      if (!this.isAdmin$.value) {
+        // The answer was dropped together with the role.
+        return this.confirm(action, docId);
+      }
+    }
+    return false;
+  }
+
   revalidateCan<T extends WorkspacePermissionActions | DocPermissionActions>(
     _action: T,
     ...args: T extends DocPermissionActions ? [string] : []
@@ -260,7 +303,14 @@ export class GuardService extends Service {
       undefined,
       () => this.guardStore.getWorkspacePermissions(),
       () => this.workspacePermissions$.value,
-      permissions => this.workspacePermissions$.next(permissions)
+      permissions => {
+        const returned = !this.workspacePermissions$.value && permissions;
+        this.workspacePermissions$.next(permissions);
+        if (returned) {
+          // Added again. Nothing was announced to someone outside.
+          this.workspacePermissionService.permission.revalidate();
+        }
+      }
     );
   };
 

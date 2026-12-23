@@ -4,7 +4,7 @@ import {
   getDocRolePermissionsQuery,
 } from '@affine/graphql';
 import { Store } from '@toeverything/infra';
-import { catchError, EMPTY, filter, merge, type Observable } from 'rxjs';
+import { EMPTY, filter, merge, type Observable, retry } from 'rxjs';
 
 import type { WorkspaceServerService } from '../../cloud';
 import type { WorkspaceService } from '../../workspace';
@@ -76,9 +76,13 @@ export class GuardStore extends Store {
 
   /**
    * Emits when someone changes who may use this one doc. The server only tells
-   * users who can read it. Never fails, but ends if the server refuses.
+   * users who can read it, and about grants only those who may see them. Never
+   * fails, but tries again what the server refused whenever `retry$` emits.
    */
-  watchDocPermissions(docId: string): Observable<unknown> {
+  watchDocPermissions(
+    docId: string,
+    retry$: Observable<unknown>
+  ): Observable<unknown> {
     const { server } = this.workspaceServerService;
     if (!server) {
       return EMPTY;
@@ -87,7 +91,9 @@ export class GuardStore extends Store {
     const topics = ['doc.grants.changed', 'doc.share-state.changed'] as const;
     return merge(
       ...topics.map(topic =>
-        server.realtime.subscribe(topic, input).pipe(catchError(() => EMPTY))
+        server.realtime
+          .subscribe(topic, input)
+          .pipe(retry({ delay: () => retry$ }))
       )
     ).pipe(filter(event => !('type' in event)));
   }

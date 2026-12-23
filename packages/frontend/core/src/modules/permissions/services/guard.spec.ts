@@ -1,6 +1,6 @@
 import { UserFriendlyError } from '@affine/error';
 import { Framework, LiveData } from '@toeverything/infra';
-import { Subject, throwError } from 'rxjs';
+import { defer, type Observable, Subject, throwError } from 'rxjs';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { WorkspaceService } from '../../workspace';
@@ -68,6 +68,7 @@ function setup(cached: Role | undefined = owner) {
                 permissions: {
                   Workspace_Delete: server.role.isOwner,
                   Workspace_Settings_Update: server.role.isAdmin,
+                  ...server.workspace,
                 },
                 team: false,
               },
@@ -181,9 +182,16 @@ test('known answers come with a notice and never ask the server', async () => {
   await guard.can('Workspace_Properties_Update');
   expect(guard.known('Doc_Read', 'doc')).toBe(false);
   expect(answered).toEqual(['doc', undefined]);
+  // The first answer in a session is nothing new.
+  await setRole({ ...member });
+  await vi.waitFor(() => expect(guard['lastAnswer']).toBeDefined());
+  expect(roles).not.toHaveBeenCalled();
   // The same role again still means that other permissions may have changed.
   await setRole({ ...member });
-  await vi.waitFor(() => expect(roles).toHaveBeenCalled());
+  await vi.waitFor(() => expect(roles.mock.calls).toEqual([[false]]));
+  server.workspace = { Workspace_Properties_Update: true };
+  await setRole({ ...member });
+  await vi.waitFor(() => expect(roles.mock.calls).toEqual([[false], [true]]));
   expect(guard.known('Doc_Read', 'doc')).toBe(false);
 });
 
@@ -214,14 +222,47 @@ test('a reply from before a role change is asked for again', async () => {
   const { guard, setRole, getDocPermissions } = setup(member);
   const send = holdReply(getDocPermissions, writable);
   const pending = guard.can('Doc_Update', 'doc');
-  const checked = vi.fn();
-  guard.roleChecked$.subscribe(checked);
-  await setRole({ ...member });
-  await vi.waitFor(() => expect(checked).toHaveBeenCalled());
+  await setRole(owner);
+  await setRole(member);
   send();
   expect(await pending).toBe(false);
   expect(guard.known('Doc_Update', 'doc')).toBe(false);
   expect(getDocPermissions).toHaveBeenCalledTimes(2);
+});
+
+test('a reply on its way counts if the role was fetched again unchanged', async () => {
+  const { guard, setRole, getDocPermissions } = setup(member);
+  await setRole({ ...member });
+  const send = holdReply(getDocPermissions, writable);
+  const pending = guard.can('Doc_Update', 'doc');
+  const checked = vi.fn();
+  guard.roleChecked$.subscribe(checked);
+  for (let i = 1; i <= 3; i++) {
+    await setRole({ ...member });
+    await vi.waitFor(() => expect(checked).toHaveBeenCalledTimes(i));
+  }
+  send();
+  expect(await pending).toBe(true);
+  expect(getDocPermissions).toHaveBeenCalledTimes(1);
+});
+
+test('confirm asks the server for an admin and notices a lost role', async () => {
+  const { guard, server, cache$, getDocPermissions } = setup();
+  server.doc = writable;
+  expect(await guard.can('Doc_Read', 'doc')).toBe(true);
+  expect(getDocPermissions).not.toHaveBeenCalled();
+  expect(await guard.confirm('Doc_Read', 'doc')).toBe(true);
+  expect(getDocPermissions).toHaveBeenCalledTimes(1);
+  getDocPermissions.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  await expect(guard.confirm('Doc_Read', 'doc')).rejects.toThrow('fetch');
+  // One doc can be refused without any change to the role.
+  server.doc = false;
+  expect(await guard.confirm('Doc_Read', 'doc')).toBe(false);
+  expect(cache$.value).toEqual(owner);
+  server.removed = true;
+  expect(await guard.confirm('Doc_Read', 'doc')).toBe(false);
+  expect(cache$.value?.isOwner).toBe(false);
+  expect(guard.known('Doc_Read', 'doc')).toBe(false);
 });
 
 test('a reply from before a notice about the doc is asked for again', async () => {
@@ -246,13 +287,14 @@ test('replies in the wrong order leave the answer to the latest question', async
   expect(getDocPermissions).toHaveBeenCalledTimes(2);
 });
 
-test('the store tells a refusal from a failure and survives a refused topic', async () => {
+test('the store tells a refusal from a failure and tries a refused topic again', async () => {
   const gql = vi.fn();
   const request = vi.fn();
-  const topics = {
+  const topics: Record<string, Observable<object>> = {
     'doc.grants.changed': throwError(() => socketError('DOC_ACTION_DENIED')),
-    'doc.share-state.changed': new Subject<object>(),
   };
+  const shareState$ = new Subject<object>();
+  topics['doc.share-state.changed'] = shareState$;
   const framework = new Framework();
   framework.store(
     GuardStore,
@@ -264,7 +306,7 @@ test('the store tells a refusal from a failure and survives a refused topic', as
             gql,
             realtime: {
               request,
-              subscribe: (topic: keyof typeof topics) => topics[topic],
+              subscribe: (topic: string) => defer(() => topics[topic]),
             },
           },
         } as never
@@ -291,8 +333,21 @@ test('the store tells a refusal from a failure and survives a refused topic', as
   await expect(store.getWorkspacePermissions()).rejects.toThrow('Timeout');
 
   const seen: unknown[] = [];
-  store.watchDocPermissions('doc').subscribe(event => seen.push(event));
-  topics['doc.share-state.changed'].next({ type: 'ready' });
-  topics['doc.share-state.changed'].next({ changed: true });
+  const retry$ = new Subject<void>();
+  const subscription = store
+    .watchDocPermissions('doc', retry$)
+    .subscribe(event => seen.push(event));
+  shareState$.next({ type: 'ready' });
+  shareState$.next({ changed: true });
   expect(seen).toEqual([{ changed: true }]);
+  retry$.next();
+  const grants$ = new Subject<object>();
+  topics['doc.grants.changed'] = grants$;
+  grants$.next({ changed: 'missed' });
+  retry$.next();
+  retry$.next();
+  grants$.next({ changed: 'heard' });
+  expect(seen).toEqual([{ changed: true }, { changed: 'heard' }]);
+  subscription.unsubscribe();
+  expect([grants$.observed, shareState$.observed]).toEqual([false, false]);
 });

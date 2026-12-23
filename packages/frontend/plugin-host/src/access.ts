@@ -27,7 +27,7 @@ class AccessTracker {
   >();
   /** To ask one after the other. A question without an answer stays here. */
   private readonly queue = new Set<string | undefined>();
-  /** The notes that plugins have used in this session. */
+  /** The notes that plugins have used or anyone has asked about. */
   private readonly used = new Set<string>();
   /** Answers from before the user got a different role. */
   private readonly outdated = new Set<string>();
@@ -38,9 +38,11 @@ class AccessTracker {
   private readonly subscriptions: { unsubscribe(): void }[];
   private retryIn = firstRetry;
   private timer?: ReturnType<typeof setTimeout>;
+  private recheckIn = firstRetry;
+  private recheckTimer?: ReturnType<typeof setTimeout>;
+  private recheckAgain = false;
   private round = 0;
   private rights?: string;
-  private asking = false;
   private draining = false;
   private disposed = false;
 
@@ -66,9 +68,20 @@ class AccessTracker {
     };
   }
 
+  /** What is known, for a caller who relies on it. */
+  use(id: string) {
+    const access = this.known(id);
+    // Callers stop at a refusal, and nothing tells them that a grant ended.
+    // The rights of an admin come from the role.
+    if (access.read !== 'unknown' && !this.isAdmin()) {
+      this.refresh(id);
+    }
+    return access;
+  }
+
   /** Always asks, and rejects if there is no answer. */
   canRead(id: string) {
-    return this.guard.can('Doc_Read', id);
+    return this.guard.confirm('Doc_Read', id);
   }
 
   /** Ask in the background, unless the answer is recent or on its way. */
@@ -124,6 +137,7 @@ class AccessTracker {
   dispose() {
     this.disposed = true;
     clearTimeout(this.timer);
+    clearTimeout(this.recheckTimer);
     globalThis.removeEventListener?.('online', this.reconnected);
     for (const subscription of [
       ...this.subscriptions,
@@ -134,8 +148,8 @@ class AccessTracker {
     this.notices.clear();
   }
 
-  // The server refuses this for a note that the user cannot read, so try with
-  // every answer. The rights of an admin come from the role.
+  // The server refuses this for a note that the user cannot read. The rights
+  // of an admin come from the role.
   private listen(id: string) {
     if (
       !this.watched.has(id) ||
@@ -270,39 +284,70 @@ class AccessTracker {
     if (id === undefined) {
       this.compareRights();
     } else {
+      this.used.add(id);
       this.updateDenied(id);
       this.listen(id);
+      if (
+        this.known(id).read === 'allowed' &&
+        this.guard.known('Workspace_Read') === false
+      ) {
+        // The user can be back in the workspace. Nothing announces that.
+        this.refresh(undefined);
+      }
     }
     this.changed();
   };
 
-  private readonly roleChecked = () => {
+  private readonly roleChecked = (changed: boolean) => {
+    if (!changed) {
+      this.recheck();
+      return;
+    }
     this.round++;
-    this.checked.clear();
     for (const id of this.denied) {
       this.updateDenied(id);
     }
-    // This also happens when only the storage in use changed. Other notes are
-    // checked on their next use, or if the role turns out to be new.
-    for (const id of [...this.watched.keys(), ...this.denied]) {
-      this.queue.add(id);
-    }
-    // First, so that a demoted user cannot write while the server is asked.
+    clearTimeout(this.recheckTimer);
+    this.recheckTimer = undefined;
+    this.recheckIn = firstRetry;
+    this.recheck();
+    // Before the server answers, so that a demoted user cannot write.
     this.changed();
-    if (this.asking) {
+  };
+
+  // Uploads by anyone in the workspace cause a stream of notices, so wait
+  // longer and longer between two rounds until it ends.
+  private recheck() {
+    if (this.recheckTimer !== undefined) {
+      this.recheckAgain = true;
       return;
     }
-    this.asking = true;
+    // Other notes are checked on their next use, or if the role is new.
+    const ids = [...this.watched.keys(), ...this.denied];
+    // A question on its way can be from before the notice.
+    this.recheckAgain = ids.some(id => this.pending.has(id));
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = undefined;
+      if (this.recheckAgain) {
+        this.recheckIn = Math.min(this.recheckIn * 2, slowestRetry);
+        this.recheck();
+      } else {
+        this.recheckIn = firstRetry;
+      }
+    }, this.recheckIn);
+    this.checked.clear();
+    for (const id of ids) {
+      this.queue.add(id);
+    }
     // One change of role can arrive in two steps.
     queueMicrotask(() => {
-      this.asking = false;
       if (this.disposed) {
         return;
       }
       this.request(undefined);
       this.drain().catch(console.warn);
     });
-  };
+  }
 
   // Nothing says which role a user has below admin, or that it changed. What
   // the user may do in the workspace shows it. Rights to notes follow from it.
@@ -320,7 +365,11 @@ class AccessTracker {
       this.outdated.clear();
       return;
     }
-    if (previous === undefined || previous === this.rights) {
+    // The first answer is no change, unless the user was just removed.
+    if (
+      previous === this.rights ||
+      (previous === undefined && this.guard.known('Workspace_Read') !== false)
+    ) {
       return;
     }
     for (const id of this.used) {
@@ -424,12 +473,10 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
     known(workspace, id) {
       const tracker =
         session?.workspace === workspace ? session.tracker : undefined;
-      const access = fixed(workspace) ?? tracker?.known(id);
-      if (access?.read === 'denied') {
-        // Callers stop here, so nothing else would notice a new grant.
-        tracker?.refresh(id);
-      }
-      return access ?? { read: 'unknown', write: 'unknown' };
+      return (
+        fixed(workspace) ??
+        tracker?.use(id) ?? { read: 'unknown', write: 'unknown' }
+      );
     },
     refresh: id => background(tracker => tracker.refresh(id)),
     watch(id) {
