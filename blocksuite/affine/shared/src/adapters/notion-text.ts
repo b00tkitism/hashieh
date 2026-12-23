@@ -63,15 +63,8 @@ export class NotionTextAdapter extends BaseAdapter<NotionText> {
   override fromSliceSnapshot():
     | FromSliceSnapshotResult<NotionText>
     | Promise<FromSliceSnapshotResult<NotionText>> {
-    return {
-      file: JSON.stringify({
-        blockType: 'text',
-        editing: [
-          ['Notion Text is not supported to be exported from BlockSuite', []],
-        ],
-      }),
-      assetsIds: [],
-    };
+    // Not supported. A text that says so would be pasted if the blocks fail.
+    return { file: '', assetsIds: [] };
   }
 
   override toBlockSnapshot(): Promise<BlockSnapshot> | BlockSnapshot {

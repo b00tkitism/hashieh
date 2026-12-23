@@ -34,6 +34,7 @@ import * as Y from 'yjs';
 import { REFERENCE_NODE } from '../../consts';
 import { ImageSelection } from '../../selection';
 import {
+  NotificationProvider,
   ParseDocUrlProvider,
   type ParseDocUrlService,
   TelemetryProvider,
@@ -345,7 +346,9 @@ class PasteTr {
     const cursorBlock =
       this.pointState.model.flavour === 'affine:code' || !this.lastSnapshot
         ? this.std.store.getBlock(this.pointState.model.id)
-        : this.std.store.getBlock(this.lastSnapshot.id);
+        : // It may have been left out.
+          (this.std.store.getBlock(this.lastSnapshot.id) ??
+          this.std.store.getBlock(this.pointState.model.id));
     if (!cursorBlock) {
       return;
     }
@@ -675,6 +678,11 @@ export const pasteMiddleware = (
       }
     });
     const afterImportSubscription = slots.afterImport.subscribe(payload => {
+      if (payload.type === 'slice' && payload.skipped.length) {
+        std
+          .getOptional(NotificationProvider)
+          ?.toast('Some blocks cannot be added here and were left out.');
+      }
       if (tr && payload.type === 'slice') {
         tr.pasted();
         if (kept === undefined) {

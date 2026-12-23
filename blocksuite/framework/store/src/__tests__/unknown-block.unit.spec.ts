@@ -559,12 +559,24 @@ test('what fits only in a line is imported in one', async () => {
   const block = (name: string) => ({
     type: 'block' as const,
     id: `${name}-${store.workspace.idGenerator()}`,
-    flavour: name === 'line' ? 'affine:paragraph' : `org.example.raw:${name}`,
+    flavour:
+      { line: 'affine:paragraph', page: 'affine:page' }[name] ??
+      `org.example.raw:${name}`,
     props: {},
     children: [],
   });
-  const paste = (...names: string[]) =>
-    transformer().snapshotToSlice(
+  const skipped: string[][] = [];
+  const paste = (...names: string[]) => {
+    const job = store.getTransformer([
+      ({ slots }) => {
+        slots.afterImport.subscribe(event => {
+          if (event.type === 'slice' && event.skipped.length) {
+            skipped.push(event.skipped);
+          }
+        });
+      },
+    ]);
+    return job.snapshotToSlice(
       {
         type: 'slice',
         workspaceId: 'test',
@@ -575,6 +587,7 @@ test('what fits only in a line is imported in one', async () => {
       parent,
       0
     );
+  };
   const tree = () =>
     store
       .getModelById(parent)!
@@ -603,11 +616,19 @@ test('what fits only in a line is imported in one', async () => {
   expect(model?.id).toBe(single.id);
   expect(tree()).toEqual([...pasted, 'paragraph', 'list > check']);
 
-  // Nothing is left of this one, so the import fails.
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-  expect(await paste('item')).toBeUndefined();
-  error.mockRestore();
+  // Nothing is left of this one. A failure would paste a text instead of it.
+  expect((await paste('item'))?.data.content).toEqual([]);
   expect(tree()).toHaveLength(6);
+  expect(skipped).toEqual([['org.example.raw:item'], ['org.example.raw:item']]);
+
+  // A native block alone fails, so that its text can be pasted.
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(await paste('page')).toBeUndefined();
+  error.mockRestore();
+  expect(await paste('page', 'line')).toBeDefined();
+  expect(tree()).toHaveLength(7);
+  expect(skipped).toHaveLength(3);
+  expect(skipped[2]).toEqual(['affine:page']);
 });
 
 test('a block with flat data survives an import without its plugin', async () => {

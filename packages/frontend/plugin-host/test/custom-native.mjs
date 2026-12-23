@@ -855,6 +855,9 @@ const openShelf = page =>
       },
     });
   });
+/** The messages that the user got since the last call. */
+const toasts = page => page.evaluate(() => window.toasts.splice(0));
+const leftOut = 'Some blocks cannot be added here and were left out.';
 
 const attached = [
   'attachment: ',
@@ -1064,13 +1067,132 @@ if (!isWebKit) {
   });
 
   await check('lines come without a block that fits nowhere', async page => {
-    await openShelf(page);
-    await caret(page, 'above');
-    await page.evaluate(() => selectBlock(item, below));
-    await press(page, `${mod}+x`);
-    await caret(page, 'end');
-    await press(page, `${mod}+v`);
-    assert.deepEqual(await tree(page), ['above', 'shelf: ', 'end', 'below']);
+    // The blocks to cut, where they are pasted, and the note after that.
+    for (const [cut, to, pasted] of [
+      [['item', 'below'], 'end', ['above', 'shelf: ', 'end', 'below']],
+      [['above', 'item'], 'end', ['shelf: ', 'below', 'endabove']],
+      [['item'], 'end', ['above', 'shelf: ', 'below', 'end']],
+      [['item'], '', ['above', 'shelf: ', 'below', '']],
+    ]) {
+      const about = `${cut} to '${to}'`;
+      await openShelf(page);
+      await caret(page, 'end');
+      if (!to) {
+        await press(page, ...Array.from('end', () => 'Backspace'));
+        await caret(page, 'above');
+      }
+      const before = await tree(page);
+      await page.evaluate(cut => {
+        store.captureSync();
+        selectBlock(...cut.map(name => window[name]));
+      }, cut);
+      await press(page, `${mod}+x`);
+      assert.deepEqual(await toasts(page), [], about);
+      if (to) await caret(page, to);
+      else {
+        await page.evaluate(() => {
+          const { id } = store.getModelById(note).children.at(-1);
+          std.selection.setGroup('note', [
+            std.selection.create(TextSelection, {
+              from: { blockId: id, index: 0, length: 0 },
+              to: null,
+            }),
+          ]);
+        });
+        await settle(page);
+      }
+      await press(page, `${mod}+v`);
+      assert.deepEqual(await tree(page), pasted, about);
+      assert.deepEqual(await toasts(page), [leftOut], about);
+      // The caret is behind what came.
+      await page.keyboard.type('x');
+      await settle(page);
+      assert.equal((await tree(page)).at(-1), `${pasted.at(-1)}x`, about);
+      for (let i = 0; i < 4 && (await tree(page)).length < 5; i++) {
+        await undo(page);
+      }
+      assert.deepEqual(await tree(page), before, about);
+    }
+  });
+
+  await check('a cut item comes back in a block of its plugin', async page => {
+    for (const more of [[], ['below']]) {
+      await openShelf(page);
+      await caret(page, 'above');
+      await page.evaluate(more => {
+        window.other = store.addBlock(
+          'ext.raw:item',
+          {},
+          store.getParent(item).id
+        );
+        selectBlock(item, ...more.map(name => window[name]));
+      }, more);
+      await press(page, `${mod}+x`);
+      await page.evaluate(() => selectBlock(other));
+      await press(page, `${mod}+v`);
+      const left = more.length ? [] : ['below'];
+      assert.deepEqual(await tree(page), [
+        'above',
+        'shelf: ',
+        '  item: ',
+        '  item: ',
+        ...left,
+        'end',
+      ]);
+      // The shelf takes no line.
+      assert.deepEqual(await toasts(page), more.length ? [leftOut] : []);
+    }
+  });
+
+  await check(
+    'a copy of several blocks says what it leaves out',
+    async page => {
+      await openShelf(page);
+      await caret(page, 'above');
+      await page.evaluate(() => {
+        selectBlock(item, below);
+        const models = [item, below].map(id => store.getModelById(id));
+        std.command.exec(duplicate, { selectedModels: models });
+      });
+      await settle(page);
+      assert.deepEqual(await tree(page), [
+        'above',
+        'shelf: ',
+        '  item: ',
+        'below',
+        'below',
+        'end',
+      ]);
+      assert.deepEqual(await toasts(page), [leftOut]);
+    }
+  );
+
+  await check('a table that a callout refuses comes as text', async page => {
+    for (const more of [false, true]) {
+      await openParts(page);
+      await caret(page, 'below');
+      await page.evaluate(more => {
+        const callout = store.addBlock('affine:callout', {}, note);
+        window.inner = store.addBlock(
+          'affine:paragraph',
+          { text: new YText('inner') },
+          callout
+        );
+        selectBlock(table, ...(more ? [below] : []));
+      }, more);
+      await settle(page);
+      await press(page, `${mod}+c`);
+      await caret(page, 'inner');
+      await press(page, `${mod}+v`);
+      // The line of a row has its text. Beside other lines, the user is told.
+      assert.deepEqual(
+        (await tree(page)).slice(-3),
+        more
+          ? ['callout: ', '  inner', '  below']
+          : ['callout: ', '  innerrow', '  nested']
+      );
+      assert.deepEqual(await toasts(page), more ? [leftOut] : []);
+    }
   });
 }
 

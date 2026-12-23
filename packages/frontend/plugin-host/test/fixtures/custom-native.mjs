@@ -3,10 +3,12 @@
 import './mounts-styles.mjs';
 
 import { AffineSchemas } from '@blocksuite/affine/schemas';
+import { duplicateSelectedModelsCommand } from '@blocksuite/affine/shared/commands';
 import {
   DocModeExtension,
   EditorSettingExtension,
   GeneralSettingSchema,
+  NotificationExtension,
   VirtualKeyboardProvider,
 } from '@blocksuite/affine/shared/services';
 import {
@@ -269,6 +271,14 @@ const addKeyboard = di =>
     show() {},
     hide() {},
   });
+/** The messages of the app, and the title that it asks for a new note. */
+window.toasts = [];
+const notifications = NotificationExtension({
+  toast: message => window.toasts.push(message),
+  notify() {},
+  confirm: async () => true,
+  prompt: async ({ autofill }) => autofill ?? '',
+});
 let count = 0;
 /** Open a note in an editor, new or with the content of another client. */
 window.openNote = async ({
@@ -315,6 +325,7 @@ window.openNote = async ({
     ...getTestViewManager().get(scope),
     through(PluginViewBridge, scope),
     modeOf(mode),
+    notifications,
     ...(isRawShown ? rawViews : []),
     EditorSettingExtension({
       setting$: signal(GeneralSettingSchema.parse({})),
@@ -429,6 +440,7 @@ const schemaOf = () =>
 window.stateOf = () => Y.encodeStateAsUpdate(store.spaceDoc);
 // Not as window.Text, which is a class of the browser.
 Object.assign(window, { Y, YText: Text, BlockSelection, TextSelection });
+window.duplicate = duplicateSelectedModelsCommand;
 const style = document.createElement('style');
 style.textContent = markerStyle;
 document.head.append(style);

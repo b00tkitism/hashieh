@@ -327,6 +327,7 @@ export class Transformer {
         type: 'slice',
         snapshot,
         slice,
+        skipped: [...this.skipped],
       });
 
       return slice;
@@ -555,7 +556,8 @@ export class Transformer {
   /**
    * A block can be selected without the line that it is nested in. If it fits
    * only in a line, such as some plugin blocks, it comes in an empty one. If it
-   * fits only in another block of its plugin, the rest comes without it.
+   * fits only in another block of its plugin, the rest comes without it. So
+   * does a native block, but alone it fails: its text may still fit.
    */
   private _holdRejected(
     content: BlockSnapshot[],
@@ -567,6 +569,7 @@ export class Transformer {
     if (!target || (content[0] && doc.hasBlock(content[0].id))) return content;
     const { schema } = doc;
     const held: BlockSnapshot[] = [];
+    const rejected = new Set<string>();
     let holder: BlockSnapshot | undefined;
     for (const block of content) {
       const { flavour } = block;
@@ -587,13 +590,13 @@ export class Transformer {
           children: [block],
         };
         held.push(holder);
-      } else if (isPluginFlavour(flavour)) {
-        this.skipped.add(flavour);
       } else {
-        held.push(block);
+        rejected.add(flavour);
       }
     }
-    return held.length ? held : content;
+    if (!held.length && ![...rejected].every(isPluginFlavour)) return content;
+    rejected.forEach(flavour => this.skipped.add(flavour));
+    return held;
   }
 
   private async _insertBlockTree(
@@ -705,7 +708,7 @@ export class Transformer {
     replaceExisting = false
   ): Promise<BlockModel | null> {
     this._triggerBeforeImportEvent(snapshot, parent, index);
-    const [held] = this._holdRejected([snapshot], doc, parent);
+    const [held = snapshot] = this._holdRejected([snapshot], doc, parent);
 
     const flatSnapshots: FlatSnapshot[] = [];
     this._flattenSnapshot(held, flatSnapshots, parent, index);

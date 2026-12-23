@@ -92,6 +92,8 @@ export type AfterImportPayload =
       snapshot: SliceSnapshot;
       type: 'slice';
       slice: Slice;
+      /** Flavours of the blocks that were left out. */
+      skipped: string[];
     }
   | {
       snapshot: CollectionInfoSnapshot;
