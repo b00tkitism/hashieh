@@ -90,24 +90,24 @@ export async function bootPluginHost(platform: Platform) {
     }
 
     const storage = accountStorage();
+    const native = platform !== 'web' && platform !== 'mobile';
+    if (native) {
+      rememberSharedDevice();
+    }
     const modules: Record<string, unknown> = {};
     let registry: typeof Registry | undefined;
     const runtime = new Host({
       platform,
       version: pkg.version,
       modules,
-    const native = platform !== 'web' && platform !== 'mobile';
-    if (native) {
-      rememberSharedDevice();
-    }
       storage,
+      dataStorage: native ? accountStorage() : undefined,
       ai: lazyAI(() => affineWorkspace(runtime.binding.require())),
       aiEdits: (...args) =>
         prepareAIEdit(runtime.binding, 'affine-ext:ai')(...args),
       aiReview: presentAIReview,
       nativeSave: platform === 'android' ? saveOnAndroid : undefined,
       setEnabled: async (id, value, source) =>
-      dataStorage: native ? accountStorage() : undefined,
         setSourceEnabled(storage, id, value, source),
       service: identifier => (services ?? rootServices)?.get(identifier),
       ...commandPalette(
