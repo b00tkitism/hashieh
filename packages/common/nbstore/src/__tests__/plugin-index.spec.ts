@@ -127,6 +127,7 @@ async function library(
     await docs.pushDocUpdate({ docId: id, bin: encodeStateAsUpdate(doc) });
   }
   const crawled: string[] = [];
+  const extra: Record<string, unknown>[] = [];
   // The native apps answer this without decoding the document in JavaScript.
   const crawler = {
     crawlDocData: async (docId: string) => {
@@ -137,6 +138,7 @@ async function library(
         blocks: [
           { blockId: 'photo', flavour: 'affine:image', content: ['caption'] },
           { blockId: 'text', flavour: 'affine:paragraph', content: ['words'] },
+          ...extra,
         ],
       };
     },
@@ -145,8 +147,11 @@ async function library(
   const rows = new Rows();
   const clocks = new Clocks();
   return {
+    workspace,
     rows,
     clocks,
+    /** More blocks that the native crawler passes on. */
+    native: extra,
     /** The notes read since the last call. */
     crawled: () => crawled.splice(0).sort(),
     async edit(id: string) {
@@ -382,6 +387,57 @@ test.each([
   }
 );
 
+test.each([
+  ['all notes', undefined],
+  ['this note', ['note-2']],
+])(
+  'text withdrawn while clocks are being stored is not current later (%s)',
+  async (_, docIds) => {
+    const notes = await library(['note-0', 'note-1', 'note-2']);
+    let text = 'before';
+    const window = notes.window([provider(() => text)]);
+    // As in the native apps, where all clocks are stored at once, and a
+    // removal can overtake them.
+    Object.assign(notes.clocks, { commitsIndexAtomically: true });
+    Object.assign(notes.rows, { recommendRefreshInterval: 60_000 });
+    const { sync } = notes.start();
+    await settled(sync);
+    expect(notes.clocks.clocks.size).toBe(0);
+    const storing = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const save = notes.clocks.setDocIndexedClocks.bind(notes.clocks);
+    vi.spyOn(notes.clocks, 'setDocIndexedClocks').mockImplementationOnce(
+      async clocks => {
+        storing.resolve();
+        await held.promise;
+        await save(clocks);
+      }
+    );
+    const observer = new BroadcastChannel('affine-ext:index:4');
+    cleanups.push(() => observer.close());
+    let confirmed = 0;
+    observer.onmessage = ({ data }) => {
+      if (data.ack) confirmed++;
+    };
+    // A change of the note list stores all clocks that are pending.
+    await notes.edit(notes.workspace);
+    await storing.promise;
+    text = 'after';
+    window.invalidate(docIds);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const early = confirmed;
+    held.resolve();
+    await settled(sync);
+    expect([early, confirmed]).toEqual([0, 1]);
+    // The new text is not stored yet. If the app ends here, no clock may say
+    // that the stored text is current.
+    const stored = [...notes.clocks.clocks.keys()].sort();
+    expect(stored).toEqual(docIds ? ['note-0', 'note-1'] : []);
+    expect(notes.rows.text('note-2')).toContain('after');
+    expect(notes.rows.text('note-2')).not.toContain('before');
+  }
+);
+
 test('text from the providers of another account goes with that account', async () => {
   const notes = await library(['note']);
   const storage = () => {
@@ -489,4 +545,38 @@ test('a provider is asked for every block type that it names', async () => {
   expect(rows.sort()).toEqual([...types].sort());
   expect([...new Set(asked)].sort()).toEqual(flavours.sort());
   expect(notes.rows.text('note')).toContain('from callout');
+});
+
+test('a block that only the native crawler passes on is not added again', async () => {
+  const flavour = 'affine:embed-iframe';
+  const notes = await library(['note'], () => [
+    ['page', block(flavour, 'page')],
+    ['other', block('affine:callout', 'other')],
+  ]);
+  notes.native.push({ blockId: 'page', flavour, additional: '{"kept":true}' });
+  const asked: string[] = [];
+  notes.window([
+    provider(
+      ({ blockId }) => {
+        asked.push(blockId);
+        return `from ${blockId}`;
+      },
+      { flavours: [flavour, 'affine:callout'] }
+    ),
+  ]);
+  const { sync } = notes.start();
+  await settled(sync);
+  expect(asked.sort()).toEqual(['other', 'page']);
+  const rows = notes.rows.blocks
+    .get('note')!
+    .filter(row => /page|other/.test(String(row.get('blockId'))))
+    .map(row => [
+      row.get('blockId'),
+      row.get('content'),
+      row.get('additional'),
+    ]);
+  expect(rows).toEqual([
+    ['page', 'from page', '{"kept":true}'],
+    ['other', 'from other', undefined],
+  ]);
 });

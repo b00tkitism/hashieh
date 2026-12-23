@@ -390,6 +390,191 @@ test('the local index gives the rows for every matching title, once for each not
   }
 });
 
+/**
+ * A server drops notes only after it has cut a page (query_runtime.rs). For
+ * groups it leaves the page short. For titles it reads on, at most twice.
+ */
+function withholding(local, withheld) {
+  const server = limited(local);
+  const read = found =>
+    new Promise((resolve, reject) =>
+      found.subscribe({ next: resolve, error: reject, complete() {} })
+    );
+  const later = promise => ({
+    subscribe(observer) {
+      promise.then(observer.next, observer.error);
+      return { unsubscribe() {} };
+    },
+  });
+  return {
+    state$: local.state$,
+    search$(table, query, options) {
+      const run = async () => {
+        let { skip = 0, limit } = options.pagination;
+        const nodes = [];
+        let page;
+        for (let i = 0; i < 3 && limit > nodes.length; i++) {
+          const pagination = { skip, limit: limit - nodes.length };
+          page = await read(
+            server.search$(table, query, { ...options, pagination })
+          );
+          skip += pagination.limit;
+          nodes.push(
+            ...page.nodes.filter(({ fields }) => !withheld.has(fields.docId))
+          );
+          if (!page.pagination.hasMore) break;
+        }
+        return { nodes, pagination: page.pagination };
+      };
+      return later(run());
+    },
+    aggregate$(...args) {
+      const run = async () => {
+        const { buckets, pagination } = await read(server.aggregate$(...args));
+        return {
+          buckets: buckets.filter(({ key }) => !withheld.has(key)),
+          pagination,
+        };
+      };
+      return later(run());
+    },
+  };
+}
+
+/** Notes with the text, and rows that link to the notes with the title. */
+function memoryNotes(texts, titles) {
+  const doc = [];
+  const block = [];
+  for (let i = 0; i < texts; i++) {
+    block.push({
+      docId: `n${i}`,
+      blockId: 'p',
+      flavour: 'affine:paragraph',
+      content: 'comet',
+    });
+  }
+  for (let i = 0; i < titles; i++) {
+    doc.push({ docId: `t${i}`, title: `comet ${i}` });
+    for (const docId of [`row${i}`, `next${i - 1}`]) {
+      block.push({
+        docId,
+        blockId: `r${i}`,
+        flavour: 'affine:paragraph',
+        parentFlavour: 'affine:database',
+        refDocId: [`t${i}`],
+      });
+    }
+  }
+  return memoryIndex({ doc, block });
+}
+const everything = { visible: () => true, title: () => 'Note' };
+
+test('notes that a server withholds neither repeat others nor end the results', async () => {
+  const withheld = new Set([
+    'n1',
+    'n2',
+    'n4',
+    'n49',
+    'n119',
+    // Whole pages, at the start of the rows too.
+    ...Array.from({ length: 25 }, (_, i) => `n${60 + i}`),
+    ...Array.from({ length: 12 }, (_, i) => `row${i}`),
+    ...Array.from({ length: 12 }, (_, i) => `next${i - 1}`),
+    'row30',
+    'next50',
+    'row89',
+    // Titles in each group.
+    't3',
+    't20',
+    't21',
+    't45',
+    't70',
+    't71',
+    't95',
+  ]);
+  const titles = 130;
+  const index = withholding(memoryNotes(120, titles), withheld);
+  const { signal } = new AbortController();
+  const search = (text, options) =>
+    searchNotes(index, everything, text, options, signal);
+  const expected = new Set();
+  for (let i = 0; i < 120; i++) expected.add(`n${i}`);
+  for (let i = 0; i < titles; i++) {
+    if (!withheld.has(`t${i}`)) expected.add(`row${i}`).add(`next${i - 1}`);
+  }
+  const visible = [...expected].filter(id => !withheld.has(id)).sort();
+  for (const limit of [1, 5, 7, 10, 50, 200]) {
+    const found = await everyPage(search, { prefer: 'remote', limit });
+    assert.deepEqual(found, visible, `${limit} notes in a page`);
+  }
+  // A cursor still works when the next page has another size.
+  const first = await search('comet', { prefer: 'remote', limit: 48 });
+  const rest = await everyPage(
+    search,
+    { prefer: 'remote', limit: 9 },
+    first.cursor
+  );
+  assert.deepEqual(
+    [...first.items.map(({ docId }) => docId), ...rest].sort(),
+    visible
+  );
+});
+
+test('a remote query with many block types and notes stays within the limits', async () => {
+  const titles = 60;
+  const index = withholding(memoryNotes(60, titles), new Set());
+  const { signal } = new AbortController();
+  const search = (text, options) =>
+    searchNotes(index, everything, text, options, signal);
+  const all = [];
+  for (let i = 0; i < 60; i++) all.push(`n${i}`);
+  for (let i = 0; i < titles; i++) all.push(`row${i}`, `next${i - 1}`);
+  const types = Array.from({ length: 81 }, (_, i) =>
+    i ? `affine:type-${i}` : 'affine:paragraph'
+  );
+  for (const count of [1, 14, 15, 26, 80]) {
+    // Few enough for the query, and more than it can hold.
+    for (const size of [7, 22, 40, 150]) {
+      const docIds = all.slice(-size);
+      const found = await everyPage(search, {
+        prefer: 'remote',
+        limit: 50,
+        // A repeated type is not another one.
+        flavours: [...types.slice(0, count), types[0]],
+        docIds,
+      });
+      assert.deepEqual(found, [...docIds].sort(), `${count} types, ${size}`);
+    }
+  }
+  await assert.rejects(search('comet', { prefer: 'remote', flavours: types }), {
+    code: 'invalid',
+  });
+  const local = await search('comet', { flavours: types });
+  assert.equal(local.items.length, 50);
+});
+
+test('a server is not asked for results beyond its limit', async () => {
+  const index = withholding(memoryNotes(0, 10_050), new Set());
+  // Few titles fit into a query with so many types. Rows would take long.
+  let asked = 0;
+  const search$ = (...args) => {
+    asked = args[2].pagination.skip + args[2].pagination.limit;
+    return index.search$(...args);
+  };
+  const aggregate$ = () =>
+    source({ buckets: [], pagination: { hasMore: false } });
+  const flavours = Array.from({ length: 47 }, (_, i) => `affine:type-${i}`);
+  const page = await searchNotes(
+    { ...index, search$, aggregate$ },
+    everything,
+    'comet',
+    { prefer: 'remote', flavours },
+    new AbortController().signal
+  );
+  assert.deepEqual(page, { items: [], indexing: false });
+  assert.equal(asked, 10_000);
+});
+
 test('a query says that notes are still being indexed, and can be cancelled', async t => {
   const { index, search, references, ready } = await library(t, {
     a: note('Pulsar'),

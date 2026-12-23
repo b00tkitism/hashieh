@@ -445,12 +445,15 @@ to `configure`. See `test/fixtures/matrix.mjs` for a working example.
   window reports new providers, the others have to answer too. After 30 seconds
   without an answer, a window counts as crashed until it reports again. Notes
   that still lack text are read again at the next start.
-- `search.ts` lists the block types that AFFiNE's crawlers pass on. Update
-  `crawledFlavours` when the crawlers change; the block types in it are not
-  read a second time for the providers that name them.
+- `search.ts` lists the block types that both of AFFiNE's crawlers pass on, the
+  JavaScript one and `affine_doc_loader` in the native apps. Update
+  `crawledFlavours` when a crawler changes. For other types that a provider
+  names, the indexer reads the note again and adds the blocks that are missing.
 - `search-query.ts` turns index results into plain text and ranges. Do not pass
   the index's own highlights to plugins: they are note text with tags inserted
   and nothing escaped. Links come from the index's `ref` rows.
+  A server leaves notes out of a page after it has cut the page, so advance by
+  the number of results asked for and stop only when `hasMore` is false.
 - `shared.ts` supplies the exact instances used by AFFiNE. Bundling another
   copy of Yjs, Lit, Signals or the DI runtime can break identity checks.
   `module-versions.ts` lists the version of each module for `env.modules`.

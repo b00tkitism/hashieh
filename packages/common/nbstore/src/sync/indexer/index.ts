@@ -144,6 +144,8 @@ export class IndexerSyncImpl implements IndexerSync {
     string,
     { docId: string; timestamp: Date; indexerVersion: number }
   >();
+  /** Set while clocks are being stored. */
+  private flushing?: Promise<void>;
 
   private lastRefreshed = Date.now();
 
@@ -574,6 +576,10 @@ export class IndexerSyncImpl implements IndexerSync {
               }
             }
 
+            // The native crawler passes on more types than the other one.
+            const crawled = new Set(blocks.map(row => row.id));
+            customBlocks = customBlocks.filter(row => !crawled.has(row.id));
+
             readingDocId = undefined;
             const result = await plugins?.enrich(
               docId,
@@ -662,6 +668,10 @@ export class IndexerSyncImpl implements IndexerSync {
         : [docId];
     for (const id of ids) {
       this.pendingIndexedClocks.delete(id);
+    }
+    // It may be storing these clocks right now. Its caller handles errors.
+    await this.flushing?.catch(() => {});
+    for (const id of ids) {
       await this.indexerSync.clearDocIndexedClock(id);
       if (this.status.docsInWorkspace.has(id)) {
         this.status.scheduleJob(id);
@@ -692,7 +702,12 @@ export class IndexerSyncImpl implements IndexerSync {
   private async flushPendingIndexedClocks() {
     if (this.pendingIndexedClocks.size === 0) return;
     const clocks = [...this.pendingIndexedClocks.values()];
-    await this.indexerSync.setDocIndexedClocks(clocks);
+    this.flushing = this.indexerSync.setDocIndexedClocks(clocks);
+    try {
+      await this.flushing;
+    } finally {
+      this.flushing = undefined;
+    }
     for (const clock of clocks) this.pendingIndexedClocks.delete(clock.docId);
   }
 

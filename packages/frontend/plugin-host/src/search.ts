@@ -74,8 +74,10 @@ const lateReplyWindowMs = 10_000;
 const crashedMs = 30_000;
 
 /**
- * The block types that AFFiNE's crawlers pass on: `readAllBlocksFromDoc` and
- * its native twin. For any other type, the indexer has to read the note again.
+ * The block types that both of AFFiNE's crawlers pass on: `readAllBlocksFromDoc`
+ * and `affine_doc_loader` in the native apps. For any other type the indexer
+ * reads the note again, and adds only blocks that the crawler left out. So a
+ * type that is missing here costs time, but one too many loses text.
  */
 const crawledFlavours = new Set(
   [
@@ -949,7 +951,7 @@ export function createPluginIndex(
       settled.delete(docId);
       return result?.timestamp === timestamp ? result.version : undefined;
     },
-    /** Declared block types that AFFiNE's crawler leaves out. */
+    /** Declared block types that a crawler of AFFiNE may leave out. */
     customFlavours() {
       const flavours = [...(declared?.values() ?? [])].flatMap(
         item => item.flavours ?? []

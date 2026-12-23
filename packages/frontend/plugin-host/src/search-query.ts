@@ -104,9 +104,13 @@ type Index = {
   ): Source<Page<{ buckets: Bucket[] }>>;
 };
 
-// Servers refuse more clauses in one query and results after this position.
-const remoteClauses = 40;
+// Servers refuse results after this position, and queries with more than 100
+// clauses. The largest query here has 6 and one for each block type, and then
+// two lists of notes that share the rest.
 const remoteDepth = 10_000;
+const remoteFlavours = 80;
+const remoteNotes = (flavours: number) =>
+  Math.min(40, Math.floor((100 - 6 - flavours) / 2));
 const localTitles = 500;
 const referenceRows = 200;
 
@@ -255,6 +259,11 @@ function hit(
  * Notes that contain the text, then database rows that link to a note with a
  * matching title. A cursor names the part and the position in it. The second
  * part takes the matching titles in groups that fit into one query.
+ *
+ * A position counts what the index finds. A server afterwards leaves out notes
+ * that this account cannot read or that are being indexed, and does not say
+ * how many. So only `hasMore` tells the end, and a position inside such a page
+ * is where the page starts and how many of its notes were used.
  */
 export async function searchNotes(
   indexer: AffineIndexer,
@@ -265,14 +274,24 @@ export async function searchNotes(
 ): Promise<SearchPage> {
   const index = indexer as unknown as Index;
   const limit = limitOf(options.limit, 200, 50);
-  const start = position(options.cursor, /^(?:c|r(\d{1,6})\.)(\d{1,9})$/);
-  let inContent = start?.[1] === undefined;
+  const start = position(
+    options.cursor,
+    /^(?:c|r(\d{1,6})\.)(\d{1,9})(?:\.(\d{1,3}))?$/
+  );
   let group = Number(start?.[1] ?? 0);
   let skip = Number(start?.[2] ?? 0);
+  let used = Number(start?.[3] ?? 0);
   const prefer = options.prefer === 'remote' ? 'remote' : 'local';
   const remote = prefer === 'remote';
   const docIds = options.docIds && new Set(options.docIds);
-  const { flavours } = options;
+  const flavours = options.flavours && [...new Set(options.flavours)];
+  if (remote && flavours && flavours.length > remoteFlavours) {
+    throw new PluginError(
+      'invalid',
+      `A server takes at most ${remoteFlavours} flavours`
+    );
+  }
+  const groupSize = remote ? remoteNotes(flavours?.length ?? 0) : localTitles;
   const items: SearchHit[] = [];
   const { indexing } = await status(index, signal);
   if (!text.trim() || docIds?.size === 0 || flavours?.length === 0) {
@@ -282,7 +301,7 @@ export async function searchNotes(
   const scope = [
     ...inFlavours,
     // Results outside a longer list are dropped below.
-    ...(docIds && (!remote || docIds.size <= remoteClauses)
+    ...(docIds && (!remote || docIds.size <= groupSize)
       ? [any('docId', docIds)]
       : []),
   ];
@@ -291,23 +310,57 @@ export async function searchNotes(
   const marks = markers();
   const content = match('content', text);
 
-  async function buckets(query: Clause, size: number, hits: object) {
-    const count = remote ? Math.min(size, remoteDepth - skip) : size;
-    if (count <= 0) {
-      return { buckets: [], pagination: { hasMore: false } };
+  /** How many results can be read from here. */
+  const room = (from: number, size: number) =>
+    remote ? Math.min(size, remoteDepth - from) : size;
+
+  /**
+   * Add the notes of a query from the current position on. Returns the next
+   * position if the page is full before the query ends.
+   */
+  async function add(
+    query: Clause,
+    size: number,
+    hits: object,
+    read: (buckets: Bucket[]) => Promise<(SearchHit | undefined)[]>
+  ) {
+    for (let count; (count = room(skip, size)) > 0;) {
+      const { buckets, pagination } = await take(
+        index.aggregate$('block', query, 'docId', {
+          pagination: { limit: count, skip },
+          hits,
+          prefer,
+        }),
+        signal
+      );
+      for (const [i, item] of (await read(buckets)).entries()) {
+        if (i < used) {
+          continue;
+        }
+        if (items.length === limit) {
+          return buckets.length === count ? `${skip + i}` : `${skip}.${i}`;
+        }
+        // The index can change between two requests.
+        if (item && !items.some(({ docId }) => docId === item.docId)) {
+          items.push(item);
+        }
+      }
+      used = Math.max(0, used - buckets.length);
+      skip += count;
+      if (!pagination.hasMore) {
+        break;
+      }
+      if (items.length === limit) {
+        return `${skip}`;
+      }
     }
-    return take(
-      index.aggregate$('block', query, 'docId', {
-        pagination: { limit: count, skip },
-        hits,
-        prefer,
-      }),
-      signal
-    );
+    skip = 0;
+    used = 0;
+    return undefined;
   }
 
-  while (inContent) {
-    const page = await buckets(
+  if (start?.[1] === undefined) {
+    const next = await add(
       all(
         content,
         {
@@ -329,46 +382,43 @@ export async function searchNotes(
         pagination: { limit: 2, skip: 0 },
         fields: ['blockId', 'flavour'],
         highlights: marks.highlight('content'),
-      }
+      },
+      async buckets =>
+        buckets.map(({ key, score, hits }) => {
+          if (!wanted(key)) {
+            return undefined;
+          }
+          const [best, second] = hits.nodes;
+          const read = (row?: Row) => marks.read(row?.highlights?.content?.[0]);
+          const titled = first(best?.fields.flavour) === 'affine:page';
+          const block = titled ? second : best;
+          const whole = notes.title(key);
+          return hit(
+            key,
+            score ?? best?.score,
+            titled
+              ? locate(whole, read(best))
+              : { text: whole ?? '', ranges: [] },
+            first(block?.fields.blockId),
+            block && read(block)
+          );
+        })
     );
-    for (const { key, score, hits } of page.buckets) {
-      if (items.length === limit) {
-        return { items, cursor: `c${skip}`, indexing };
-      }
-      skip++;
-      if (!wanted(key)) {
-        continue;
-      }
-      const [best, second] = hits.nodes;
-      const read = (row?: Row) => marks.read(row?.highlights?.content?.[0]);
-      const titled = first(best?.fields.flavour) === 'affine:page';
-      const block = titled ? second : best;
-      const whole = notes.title(key);
-      items.push(
-        hit(
-          key,
-          score ?? best?.score,
-          titled
-            ? locate(whole, read(best))
-            : { text: whole ?? '', ranges: [] },
-          first(block?.fields.blockId),
-          block && read(block)
-        )
-      );
-    }
-    if (!page.buckets.length || !page.pagination.hasMore) {
-      inContent = false;
-      skip = 0;
-    } else if (items.length === limit) {
-      return { items, cursor: `c${skip}`, indexing };
+    if (next) {
+      return { items, cursor: `c${next}`, indexing };
     }
   }
   if (items.length === limit) {
     return { items, cursor: 'r0.0', indexing };
   }
 
-  const groupSize = remote ? remoteClauses : localTitles;
-  async function readTitles(from: number, count: number) {
+  async function readTitles(group: number) {
+    const titles = new Map<string, Marked>();
+    const from = group * groupSize;
+    const count = room(from, groupSize);
+    if (count <= 0) {
+      return { titles, more: false };
+    }
     const found = await take(
       index.search$('doc', match('title', text), {
         fields: ['docId', 'title'],
@@ -378,7 +428,6 @@ export async function searchNotes(
       }),
       signal
     );
-    const titles = new Map<string, Marked>();
     for (const { fields, highlights } of found.nodes) {
       const id = first(fields.docId);
       if (id && notes.visible(id)) {
@@ -386,16 +435,21 @@ export async function searchNotes(
         titles.set(id, locate(whole, marks.read(highlights?.title?.[0])));
       }
     }
-    const end = from + count;
-    const more = found.pagination.hasMore && (!remote || end < remoteDepth);
-    return { titles, more };
+    return { titles, more: found.pagination.hasMore };
   }
 
   const linksTo = (ids: Iterable<string>) =>
     all(match('parentFlavour', 'affine:database'), any('refDocId', ids));
-  const earlier = group
-    ? [...(await readTitles(0, group * groupSize)).titles.keys()]
-    : [];
+  const earlier: string[] = [];
+  // Group by group, as the pages before did. In the place of titles that a
+  // server leaves out it gives later ones, more of them for a larger request.
+  for (let i = 0; i < group; i++) {
+    const { titles, more } = await readTitles(i);
+    earlier.push(...titles.keys());
+    if (!more) {
+      break;
+    }
+  }
 
   /** Those that contain the text or link to an earlier title. */
   async function alreadyListed(ids: string[]) {
@@ -430,39 +484,35 @@ export async function searchNotes(
   }
 
   while (true) {
-    const { titles, more } = await readTitles(group * groupSize, groupSize);
-    let hasRows = titles.size > 0;
-    while (hasRows) {
-      const page = await buckets(
+    const { titles, more } = await readTitles(group);
+    const next =
+      titles.size &&
+      (await add(
         all(linksTo(titles.keys()), ...scope),
-        remote ? Math.min(limit, remoteClauses) : limit,
-        { pagination: { limit: 1, skip: 0 }, fields: ['blockId', 'refDocId'] }
-      );
-      const listed = await alreadyListed(page.buckets.map(({ key }) => key));
-      for (const { key, score, hits } of page.buckets) {
-        if (items.length === limit) {
-          return { items, cursor: `r${group}.${skip}`, indexing };
+        remote ? Math.min(limit, groupSize) : limit,
+        { pagination: { limit: 1, skip: 0 }, fields: ['blockId', 'refDocId'] },
+        async buckets => {
+          const listed = await alreadyListed(buckets.map(({ key }) => key));
+          return buckets.map(({ key, score, hits }) => {
+            const row = hits.nodes[0];
+            const target = list(row?.fields.refDocId).find(id =>
+              titles.has(id)
+            );
+            if (!row || !target || listed.has(key) || !wanted(key)) {
+              return undefined;
+            }
+            return hit(
+              key,
+              score ?? row.score,
+              { text: notes.title(key) ?? '', ranges: [] },
+              first(row.fields.blockId),
+              titles.get(target)
+            );
+          });
         }
-        skip++;
-        const row = hits.nodes[0];
-        const target = list(row?.fields.refDocId).find(id => titles.has(id));
-        if (!row || !target || listed.has(key) || !wanted(key)) {
-          continue;
-        }
-        items.push(
-          hit(
-            key,
-            score ?? row.score,
-            { text: notes.title(key) ?? '', ranges: [] },
-            first(row.fields.blockId),
-            titles.get(target)
-          )
-        );
-      }
-      hasRows = page.buckets.length > 0 && page.pagination.hasMore;
-      if (hasRows && items.length === limit) {
-        return { items, cursor: `r${group}.${skip}`, indexing };
-      }
+      ));
+    if (next) {
+      return { items, cursor: `r${group}.${next}`, indexing };
     }
     if (!more) {
       return { items, indexing };
@@ -470,6 +520,7 @@ export async function searchNotes(
     earlier.push(...titles.keys());
     group++;
     skip = 0;
+    used = 0;
     if (items.length === limit) {
       return { items, cursor: `r${group}.0`, indexing };
     }
