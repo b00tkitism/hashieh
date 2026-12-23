@@ -55,6 +55,7 @@ import {
   isSafeMode,
   setSourceEnabled,
 } from './startup';
+import { connectUpdates } from './update-notices';
 import type { Workspace } from './workspace';
 
 export let host: Host | undefined;
@@ -149,7 +150,7 @@ async function manageInSafeMode(
       platform,
       storage,
       runtime.errors,
-      { saved: true }
+      { saved: true, version: pkg.version }
     );
     runtime.account = account;
     runtime.server = server;
@@ -276,10 +277,11 @@ export async function bootPluginHost(
     bindPermissions(runtime);
     transferHooks.beforeDelete.add(removeBlockData);
 
-    const { sources, account, server } = await discoverSources(
+    const { sources, withdrawn, account, server } = await discoverSources(
       platform,
       storage,
-      runtime.errors
+      runtime.errors,
+      { version: pkg.version }
     );
     runtime.account = account;
     runtime.server = server;
@@ -306,7 +308,7 @@ export async function bootPluginHost(
       });
       // Loading can take a while. Do not miss what the user decides meanwhile.
       connectWindows(runtime);
-      await runtime.load(sources);
+      await runtime.load(sources, withdrawn);
 
       if (runtime.entries.size) {
         await bindNavigation(
@@ -315,6 +317,11 @@ export async function bootPluginHost(
           () => editor
         );
       }
+    } else if (withdrawn?.length) {
+      // Nothing can run, but Settings can remove them with their data.
+      await connectSecrets(runtime, api?.secrets ?? native.secrets);
+      connectWindows(runtime);
+      await runtime.load([], withdrawn);
     }
   } catch (error) {
     host?.errors.push(errorText(error));
@@ -326,16 +333,30 @@ export function configurePluginHostModule(framework: Framework) {
   host?.extensions.applyFramework(framework);
 }
 
+async function openPluginSettings() {
+  const { WorkspaceDialogService } =
+    await import('../../core/src/modules/dialogs');
+  affineWorkspace(host?.binding.require() as Workspace)
+    .scope.get(WorkspaceDialogService)
+    .open('setting', { activeTab: 'plugin:manage' });
+}
+
 export function PluginStartup() {
   const provider = useFramework();
   useEffect(() => {
     const runtime = host;
-    if (!runtime || (!runtime.entries.size && runtime.account === undefined)) {
+    if (
+      !runtime ||
+      (!runtime.entries.size &&
+        !runtime.withdrawn.size &&
+        runtime.account === undefined)
+    ) {
       return;
     }
     rootServices = provider;
     let active = true;
     let accounts: ReturnType<typeof connectAccounts> | undefined;
+    let updates: ReturnType<typeof connectUpdates> | undefined;
     let list: WorkspacesService['list'] | undefined;
     import('../../core/src/modules/workspace')
       .then(({ WorkspacesService }) => {
@@ -395,10 +416,14 @@ export function PluginStartup() {
         return;
       }
       await runtime.start();
+      if (active) {
+        updates = connectUpdates(runtime, openPluginSettings);
+      }
     };
     start().catch(console.error);
     return () => {
       active = false;
+      updates?.dispose();
       accounts?.dispose();
       rootServices = undefined;
       runtime.binding.listWorkspaces = undefined;
@@ -429,7 +454,7 @@ export function usePluginWorkspace(
     if (!workspace || !host) {
       return;
     }
-    if (!host.entries.size) {
+    if (!host.entries.size && !host.withdrawn.size) {
       // Tell the index that text from plugins removed since has to go.
       const { id } = workspace as Workspace;
       return listen(

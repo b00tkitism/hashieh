@@ -3,18 +3,20 @@ import { useId, useState } from 'react';
 
 import { changelogText } from './changelog';
 import { Glyph } from './glyph';
-import type { Host } from './host';
+import type { Host, PlannedChange } from './host';
 import { shortcutLabel } from './keybindings';
 import {
   changes,
+  newPermissions,
   permissionDescriptions,
   readAccess,
-  requestedAccess,
 } from './permissions';
 import { type Entry, isEnabled } from './plugin';
 import { PluginGrants } from './plugin-grants';
 import type { Perform } from './plugin-install';
 import { PluginProblems } from './plugin-problems';
+import { changeLabel, reviewChanges, reviewPlugins } from './review-dialog';
+import { classifyChange } from './revisions';
 import { SettingsForm } from './settings-form';
 import { PluginSlot } from './slots';
 import { notify } from './ui';
@@ -121,7 +123,6 @@ export function PluginRow({
   const t = useI18n();
   const issueId = useId();
   const { manifest, status, source, reason } = entry;
-  const entries = [...runtime.entries.values()];
   const name = (id: string) => runtime.entries.get(id)?.manifest.name ?? id;
   const enabled = isEnabled(status);
   // One that failed or waits for a reload stays approved and keeps its IDs.
@@ -129,19 +130,34 @@ export function PluginRow({
   const issue = enabled ? undefined : blocked;
   // Enabling the other plugin first also starts this one again.
   const note = status === 'blocked' ? reason : issue;
+  const enabling = source.installed
+    ? { id: manifest.id, update: false, enable: true }
+    : manifest.id;
+  // The review offers to change what this plugin needs as well.
+  const stuck = !!issue && !runtime.canChange(enabling);
   const statusKey = status === 'pending reload' ? 'pending' : status;
-  const toggleLabel = enabled ? t.Disable() : t.Enable();
+  // Both name the plugin. The switch keeps its name, because its state says
+  // whether it is on.
+  const toggleLabel = `${enabled ? t.Disable() : t.Enable()} ${manifest.name}`;
   const dependencies = Object.keys(manifest.dependencies);
   const optional = Object.keys(manifest.optionalDependencies ?? {});
   const difference = changes(source.previousManifest, manifest);
+  const { alternate } = source;
+  const update = alternate?.action === 'Update' ? alternate : undefined;
+  const published = runtime.published.get(manifest.id);
+  // It is approved, but nothing runs until the user decides about an update.
+  const paused = runtime.isPaused(entry);
+  const kind =
+    source.updateFrom && classifyChange(source.updateFrom, manifest.version);
   const changelog = changelogText(manifest, source.updateFrom);
-  const { previousManifest } = source;
-  const before = previousManifest && requestedAccess(previousManifest);
-  const addedPermissions = requestedAccess(manifest).filter(
-    permission => before && !before.includes(permission)
-  );
+  const addedPermissions = newPermissions(source.previousManifest, manifest);
   const stopping = runtime.dependents(manifest.id);
   const dependents = stopping.map(entry => entry.manifest.name);
+  const installLabel = source.recorded
+    ? t['com.affine.plugins.update.update']()
+    : source.removed
+      ? t['com.affine.plugins.reinstall']()
+      : t['com.affine.plugins.install']();
   const reload = async () => {
     await runtime.unsavedWork.reload();
   };
@@ -151,24 +167,37 @@ export function PluginRow({
       [entry, ...stopping].map(({ manifest }) => manifest.id)
     );
 
+  /** Approve this plugin, with everything that has to change with it. */
+  function approve(change: string | PlannedChange, confirmLabel: string) {
+    const id = manifest.id;
+    const version = (update && change === id ? update : { manifest }).manifest
+      .version;
+    perform(async () => {
+      const changes = await reviewChanges(
+        runtime,
+        runtime.proposeChanges([change]),
+        t['com.affine.plugins.trust-install']({
+          name: manifest.name,
+          version,
+          id,
+        }),
+        confirmLabel
+      );
+      if (changes.length) {
+        await runtime.applyChanges(changes);
+        if (runtime.reloadNeeded) {
+          await reload();
+        }
+      }
+    });
+  }
+
   function changeEnabled(enable: boolean) {
     if (enable) {
-      const { name, version, id, tier } = manifest;
-      const message = [
-        source.base,
-        t['com.affine.plugins.trust-install']({ name, version, id }),
-        [tier, readAccess, ...permissionDescriptions(manifest)].join(' · '),
-        ...difference,
-        ...(changelog ? [changelog] : []),
-        t['com.affine.plugins.trust'](),
-        source.approval,
-      ].join('\n');
-      if (!confirm(message)) {
-        return;
-      }
+      approve(enabling, source.installed ? t.Enable() : installLabel);
+      return;
     }
     if (
-      !enable &&
       dependents.length &&
       !confirm(
         t['com.affine.plugins.disable-dependents']({
@@ -179,53 +208,57 @@ export function PluginRow({
     ) {
       return;
     }
-    if (!enable && !mayStop()) {
+    if (!mayStop()) {
       return;
     }
     perform(async () => {
-      await runtime.enable(manifest.id, enable);
-      if (enable && !source.installed) {
-        throw new Error(entry.reason ?? 'Installation failed');
-      }
-      if (
-        source.updateFrom ||
-        entries.some(entry => entry.status === 'pending reload')
-      ) {
+      await runtime.enable(manifest.id, false);
+      if (runtime.reloadNeeded) {
         await reload();
       }
     });
   }
 
-  function changeRevision() {
-    const next = source.alternate;
-    if (!next) {
-      return;
-    }
-    const { name, version, id, tier } = next.manifest;
-    if (
-      !confirm(
-        [
-          `${next.action} · ${manifest.version} → ${version}`,
-          source.base,
-          t['com.affine.plugins.trust-install']({ name, version, id }),
-          [tier, readAccess, ...permissionDescriptions(next.manifest)].join(
-            ' · '
-          ),
-          ...changes(manifest, next.manifest),
-          changelogText(next.manifest, manifest.version),
-          t['com.affine.plugins.trust'](),
-          'Only the plugin code changes. Older versions may not read newer data.',
-          next.approval,
-        ]
-          .filter(Boolean)
-          .join('\n')
-      )
-    ) {
-      return;
-    }
+  function keep() {
     perform(async () => {
-      await runtime.changeRevision(id);
-      await reload();
+      await runtime.keepVersion(manifest.id);
+      if (runtime.reloadNeeded) {
+        await reload();
+      }
+    });
+  }
+
+  function rollBack() {
+    if (!alternate) {
+      return;
+    }
+    const { name, version, id } = alternate.manifest;
+    perform(async () => {
+      const approved = await reviewPlugins({
+        title: t['com.affine.plugins.trust-install']({ name, version, id }),
+        confirmLabel: t['com.affine.plugins.update.roll-back'](),
+        note: t['com.affine.plugins.update.older-data'](),
+        items: [
+          {
+            id,
+            because: 'chosen',
+            manifest: alternate.manifest,
+            approval: alternate.approval,
+            base: source.base,
+            previous: manifest,
+            change: classifyChange(manifest.version, version),
+            off: !source.enabled,
+          },
+        ],
+        check: () => ({
+          issues: runtime.revisionIssues(id, alternate.manifest),
+          warnings: [],
+        }),
+      });
+      if (approved?.length) {
+        await runtime.changeRevision(id);
+        await reload();
+      }
     });
   }
 
@@ -273,10 +306,9 @@ export function PluginRow({
               </small>
             </strong>
             <small>
-              {(source.updateFrom && changelog) ||
-                (manifest.description ??
-                  manifest.contributes.commands[0]?.title ??
-                  manifest.id)}
+              {manifest.description ??
+                manifest.contributes.commands[0]?.title ??
+                manifest.id}
             </small>
           </span>
         </button>
@@ -296,24 +328,21 @@ export function PluginRow({
           </button>
         ) : !source.installed ? (
           <button
-            className={source.updateFrom ? 'ext-update' : undefined}
-            disabled={busy || !!issue}
+            className={source.recorded ? 'ext-update' : undefined}
+            disabled={busy || stuck}
             aria-describedby={issue ? issueId : undefined}
             onClick={() => changeEnabled(true)}
           >
-            {source.updateFrom
-              ? 'Update'
-              : source.removed
-                ? t['com.affine.plugins.reinstall']()
-                : t['com.affine.plugins.install']()}
+            {installLabel}
           </button>
         ) : (
           <button
             className="ext-switch"
-            aria-label={toggleLabel}
-            aria-pressed={enabled}
-            title={`${toggleLabel} ${manifest.name}`}
-            disabled={busy || !!issue}
+            role="switch"
+            aria-label={manifest.name}
+            aria-checked={enabled}
+            title={toggleLabel}
+            disabled={busy || stuck}
             aria-describedby={issue ? issueId : undefined}
             onClick={() => changeEnabled(!enabled)}
           >
@@ -321,23 +350,77 @@ export function PluginRow({
           </button>
         )}
       </div>
-      {addedPermissions.length > 0 && (
+      {paused && kind && (
         <p className="ext-note">
-          New permissions: {addedPermissions.join(', ')}
+          {changeLabel(kind)}{' '}
+          {source.why === 'revoked'
+            ? t['com.affine.plugins.update.revoked-before']({
+                version: source.updateFrom ?? '',
+              })
+            : t['com.affine.plugins.update.paused']({
+                version: source.updateFrom ?? '',
+              })}
         </p>
       )}
-      {source.alternate && (
+      {addedPermissions.length > 0 && (
+        <p className="ext-note">
+          {t['com.affine.plugins.review.new-permissions']()}{' '}
+          {addedPermissions.join(' · ')}
+        </p>
+      )}
+      {source.why === 'held' && (
+        <p className="ext-note">
+          {t['com.affine.plugins.update.held']({ version: manifest.version })}
+        </p>
+      )}
+      {update?.issue && (
+        <p className="ext-note">
+          {t['com.affine.plugins.update.incompatible']({
+            version: update.manifest.version,
+            reason: update.issue,
+          })}
+        </p>
+      )}
+      {published && (
+        <p className="ext-note">
+          {t['com.affine.plugins.update.published']({
+            version: published.version ?? '',
+          })}
+        </p>
+      )}
+      {runtime.unlisted.has(manifest.id) && (
+        <p className="ext-note">{t['com.affine.plugins.update.unlisted']()}</p>
+      )}
+      {alternate && !alternate.issue && (
         <button
           className="ext-revision"
           disabled={busy}
-          onClick={changeRevision}
+          onClick={() =>
+            update
+              ? approve(manifest.id, t['com.affine.plugins.update.update']())
+              : rollBack()
+          }
         >
-          {source.alternate.action} to {source.alternate.manifest.version}
+          {update
+            ? t['com.affine.plugins.update.to']({
+                version: alternate.manifest.version,
+              })
+            : t['com.affine.plugins.update.roll-back-to']({
+                version: alternate.manifest.version,
+              })}
         </button>
       )}
-      {approved && (
+      {source.keep && status !== 'pending reload' && (
+        <button className="ext-revision" disabled={busy} onClick={keep}>
+          {t['com.affine.plugins.update.keep']({
+            version: source.keep.version,
+          })}
+        </button>
+      )}
+      {(approved || paused) && (
         <button
           className="ext-revision"
+          aria-label={`${t.Disable()} ${manifest.name}`}
           disabled={busy}
           onClick={() => changeEnabled(false)}
         >
@@ -362,10 +445,15 @@ export function PluginRow({
           <p>
             SDK {manifest.sdkVersion} · {manifest.platforms.join(', ')}
           </p>
-          {changelog && !source.updateFrom && <p>{changelog}</p>}
+          {changelog && (
+            <div className="ext-diff">
+              <b>{t['com.affine.plugins.review.publisher']()}</b>
+              <p dir="auto">{changelog}</p>
+            </div>
+          )}
           {difference.length > 0 && (
             <div className="ext-diff">
-              <b>Changes to requirements</b>
+              <b>{t['com.affine.plugins.review.requirements']()}</b>
               {difference.map(item => (
                 <p dir="ltr" key={item}>
                   {item}
@@ -379,7 +467,7 @@ export function PluginRow({
             {permissionDescriptions(manifest).join(' · ') ||
               t['com.affine.plugins.none-requested']()}
           </p>
-          <p>{readAccess}</p>
+          <p>{readAccess()}</p>
           {enabled && <PluginGrants runtime={runtime} entry={entry} />}
           {!!dependencies.length && (
             <p>

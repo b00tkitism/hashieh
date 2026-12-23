@@ -297,10 +297,10 @@ export const settingsStyle = `
   background: white;
   box-shadow: 0 1px 3px #0002;
 }
-.ext-settings .ext-switch[aria-pressed='true'] span {
+.ext-settings .ext-switch[aria-checked='true'] span {
   background: var(--accent);
 }
-.ext-settings .ext-switch[aria-pressed='true'] span::before {
+.ext-settings .ext-switch[aria-checked='true'] span::before {
   margin-inline-start: auto;
 }
 .ext-settings .ext-details {

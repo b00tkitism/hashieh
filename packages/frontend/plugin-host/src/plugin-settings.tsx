@@ -3,23 +3,21 @@ import { useMemo, useState } from 'react';
 
 import { errorText } from './errors';
 import { Glyph } from './glyph';
-import { type Entry, isEnabled } from './plugin';
+import { type Entry, hasUpdate, isEnabled } from './plugin';
 import { TrustedServer } from './plugin-install';
 import { PluginRow } from './plugin-row';
+import { reviewChanges } from './review-dialog';
 import { host, safeModeHost, usePluginRevision } from './runtime';
 import { SafeModeSettings } from './safe-mode';
 import { SettingsForm } from './settings-form';
 import { settingsStyle } from './settings-style';
 import { PluginSlot } from './slots';
-
-function hasUpdate({ source }: Entry) {
-  return Boolean(source.updateFrom || source.alternate?.action === 'Update');
-}
+import { countUpdates } from './update-notices';
 
 function matchesStatus(entry: Entry, filter: string, blocked: boolean) {
   switch (filter) {
     case 'updates':
-      return hasUpdate(entry);
+      return hasUpdate(entry.source);
     case 'issues':
       return blocked || !!entry.reason || entry.status === 'failed';
     case 'enabled':
@@ -29,6 +27,12 @@ function matchesStatus(entry: Entry, filter: string, blocked: boolean) {
     default:
       return true;
   }
+}
+
+/** How many plugins have a version that waits for the user. */
+export function usePluginUpdateCount() {
+  usePluginRevision();
+  return host ? countUpdates(host) : 0;
 }
 
 export function usePluginSettingsTabs() {
@@ -61,6 +65,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   const [installing, setInstalling] = useState(false);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
+  const [checked, setChecked] = useState('');
   const runtime = host;
   const issues = useMemo(
     () =>
@@ -100,9 +105,10 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
     entry => installing || !entry.source.removed
   );
   const installed = entries.filter(
-    entry => entry.source.installed || entry.source.updateFrom
+    entry => entry.source.installed || entry.source.recorded
   );
-  const updates = entries.filter(hasUpdate);
+  const updates = entries.filter(entry => hasUpdate(entry.source));
+  const withdrawn = [...runtime.withdrawn.values()];
   const deferred = !runtime.server && runtime.errors.length > 0;
 
   const query = filter.trim().toLowerCase();
@@ -133,6 +139,37 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
 
   const reload = () => perform(async () => void (await unsavedWork.reload()));
 
+  const checkForUpdates = () =>
+    perform(async () => {
+      setChecked('');
+      await runtime.checkForUpdates();
+      setChecked(
+        runtime.published.size
+          ? ''
+          : t['com.affine.plugins.update.none-found']()
+      );
+    });
+
+  const updateAll = () =>
+    perform(async () => {
+      const changes = await reviewChanges(
+        runtime,
+        runtime.proposeChanges(updates.map(({ manifest }) => manifest.id)),
+        t['com.affine.plugins.update.review-all'](),
+        t['com.affine.plugins.update.update']()
+      );
+      if (changes.length) {
+        await runtime.applyChanges(changes);
+        await unsavedWork.reload();
+      }
+    });
+
+  const removeWithdrawn = ({ manifest: { id, name } }: Entry) => {
+    if (confirm(t['com.affine.plugins.remove-confirm']({ name }))) {
+      perform(() => runtime.removeCatalogPlugin(id));
+    }
+  };
+
   const row = (entry: Entry) => {
     const id = entry.manifest.id;
     return (
@@ -148,8 +185,8 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       />
     );
   };
-  const pending = visible.filter(hasUpdate);
-  const other = visible.filter(entry => !hasUpdate(entry));
+  const pending = visible.filter(entry => hasUpdate(entry.source));
+  const other = visible.filter(entry => !hasUpdate(entry.source));
   const ready = other.filter(entry => entry.source.installed);
   const available = other.filter(entry => !entry.source.installed);
   return (
@@ -177,6 +214,28 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
           total: String(installed.length),
         })}
       </p>
+      {runtime.server?.value && (
+        <div className="ext-choices">
+          <button disabled={busy} onClick={checkForUpdates}>
+            {t['com.affine.plugins.update.check']()}
+          </button>
+          <span role="status">{checked}</span>
+        </div>
+      )}
+      {(runtime.published.size > 0 || runtime.reloadNeeded) && (
+        <div className="ext-line">
+          <p role="status">
+            {runtime.published.size > 0
+              ? t['com.affine.plugins.update.found']({
+                  total: String(runtime.published.size),
+                })
+              : t['com.affine.plugins.update.reload']()}
+          </p>
+          <button disabled={busy} onClick={reload}>
+            {t['com.affine.plugins.reload']()}
+          </button>
+        </div>
+      )}
       {runtime.needsReload && (
         <button onClick={reload}>
           {t['com.affine.plugins.reload-editors']()}
@@ -217,7 +276,11 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
           >
             <option value="all">{t['com.affine.plugins.filter.all']()}</option>
             {updates.length > 0 && (
-              <option value="updates">Updates ({updates.length})</option>
+              <option value="updates">
+                {t['com.affine.plugins.update.filter']({
+                  total: String(updates.length),
+                })}
+              </option>
             )}
             <option value="enabled">
               {t['com.affine.plugins.filter.enabled']()}
@@ -239,7 +302,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       {deferred && (
         <button onClick={reload}>{t['com.affine.plugins.reload']()}</button>
       )}
-      {!visible.length && !deferred && (
+      {!visible.length && !withdrawn.length && !deferred && (
         <p className="ext-empty">
           {entries.length
             ? t['com.affine.plugins.no-match']()
@@ -248,11 +311,51 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       )}
 
       {pending.length > 0 && (
-        <h4 role="status">Updates available ({pending.length})</h4>
+        <div className="ext-line">
+          <h4 role="status">
+            {t['com.affine.plugins.update.available']({
+              total: String(pending.length),
+            })}
+          </h4>
+          {updates.length > 1 && (
+            <button disabled={busy} onClick={updateAll}>
+              {t['com.affine.plugins.update.review-all']()}
+            </button>
+          )}
+        </div>
       )}
       {pending.map(row)}
-      {pending.length > 0 && ready.length > 0 && <h4>Installed</h4>}
+      {pending.length > 0 && ready.length > 0 && (
+        <h4>{t['com.affine.plugins.update.installed']()}</h4>
+      )}
       {ready.map(row)}
+      {withdrawn.length > 0 && (
+        <h4>{t['com.affine.plugins.update.withdrawn']()}</h4>
+      )}
+      {withdrawn.map(entry => {
+        const { id, name, version } = entry.manifest;
+        return (
+          <article key={id} data-plugin={id} data-withdrawn>
+            <div className="ext-summary">
+              <span className="ext-info">
+                <strong>
+                  {name}{' '}
+                  {!entry.source.unread && <small dir="ltr">{version}</small>}
+                </strong>
+                <small>{t['com.affine.plugins.update.withdrawn-help']()}</small>
+              </span>
+              <button
+                className="ext-danger"
+                disabled={busy}
+                aria-label={`${t['com.affine.plugins.remove']()} ${name}`}
+                onClick={() => removeWithdrawn(entry)}
+              >
+                {t['com.affine.plugins.remove']()}
+              </button>
+            </div>
+          </article>
+        );
+      })}
       {available.length > 0 && <h4>{t['com.affine.plugins.available']()}</h4>}
       {available.map(row)}
       <div className="ext-help">

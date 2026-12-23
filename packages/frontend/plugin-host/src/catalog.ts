@@ -22,6 +22,11 @@ type CatalogEntry = {
   version?: string;
   sha256?: string;
   files: Record<string, string>;
+  /**
+   * Revisions that must not run anywhere, each as an approval or as the SHA-256
+   * of one of its files, usually its renderer. Older clients ignore this.
+   */
+  revoked?: string[];
 };
 
 const renderer = 'dist/renderer.js';
@@ -67,6 +72,7 @@ function parseSaved(index: SavedIndex['value']) {
 
 type CatalogIndex = {
   list: CatalogEntry[];
+  listing: Listing;
   /** What was read for each manifest key, so that it can be saved again. */
   manifests: Map<string, { blob: Blob; saved: boolean }>;
   /**
@@ -219,6 +225,7 @@ async function readSavedCatalog(root: string) {
   }
   return {
     list: [...list.values()].filter(entry => !!entry),
+    listing: readListing(entries),
     manifests: new Map() as CatalogIndex['manifests'],
     save: async () => true,
   };
@@ -263,16 +270,19 @@ async function readCatalog(root: string, errors: string[]) {
         isNewer(current, fetched, before) ? undefined : { value, fetched }
       );
     }
-    return { list: [], manifests, save: async () => true };
+    const listing = { revoked: new Map() };
+    return { list: [], listing, manifests, save: async () => true };
   }
   if (typeof value === 'number') {
     throw new Error(`Plugin catalog HTTP ${value}`);
   }
-  const list = listedEntries(await parseIndex(value), errors);
+  const entries = await parseIndex(value);
+  const list = listedEntries(entries, errors);
   const save = saved
     ? async () => true
     : indexWriter(root, await value.text(), fetched, before, manifests);
-  return { list, manifests, save };
+  const listing = { ...readListing(entries), fresh: !stale };
+  return { list, listing, manifests, save };
 }
 
 function listedEntries(entries: unknown[], errors: string[] = []) {
@@ -594,6 +604,7 @@ async function readSource(
 
   const source: Source = {
     manifest: definition,
+    hashes: new Set([approval, ...Object.values(entry.files)]),
     enabled: false,
     installed: false,
     approval,
@@ -670,7 +681,7 @@ async function readSource(
   return source;
 }
 
-function descriptorKey(base: string, approval: string) {
+export function descriptorKey(base: string, approval: string) {
   return `${base}#${approval}`;
 }
 
@@ -821,12 +832,8 @@ export async function cachedSource(root: string, id: string, approval: string) {
   return readSource(entry, root);
 }
 
-/**
- * What the server lists for these plugins now, without saving its catalog. The
- * value is undefined if a listed revision cannot be read.
- */
-export async function listedSources(root: string, ids: Set<string>) {
-  const sources = new Map<string, Source | undefined>();
+/** The server's index now, without saving it. Undefined if there is none. */
+async function readServerIndex(root: string) {
   const { value } = await resource(indexURL(root), {
     cache: false,
     limit: limits.index,
@@ -841,15 +848,54 @@ export async function listedSources(root: string, ids: Set<string>) {
     throw error;
   });
   if (value === 404 || value === 410) {
-    return sources;
+    return undefined;
   }
   if (typeof value === 'number') {
     throw new DownloadFailed(`HTTP ${value}`);
   }
-  const list = listedEntries(await parseIndex(value)).filter(({ id }) =>
-    ids.has(id)
-  );
-  const index = { list, manifests: new Map(), save: async () => true };
+  return parseIndex(value);
+}
+
+export type ListedRevision = { approval: string; version?: string };
+
+/**
+ * Which revisions the server lists now. This reads only the index: no manifest,
+ * no code, and nothing is saved.
+ */
+export async function listedRevisions(root: string) {
+  const entries = await readServerIndex(root);
+  const revisions = new Map<string, ListedRevision>();
+  for (const listed of listedEntries(entries ?? [])) {
+    const entry = readEntry(listed);
+    if (entry) {
+      const base = new URL(`${entry.id}/`, root).href;
+      revisions.set(entry.id, {
+        approval: await catalogApproval(base, entry),
+        version: typeof entry.version === 'string' ? entry.version : undefined,
+      });
+    }
+  }
+  const { ids, revoked } = readListing(entries ?? []);
+  return { ids: entries && ids, revoked, revisions };
+}
+
+/**
+ * What the server lists for these plugins now, without saving its catalog. The
+ * value is undefined if a listed revision cannot be read.
+ */
+export async function listedSources(root: string, ids: Set<string>) {
+  const sources = new Map<string, Source | undefined>();
+  const entries = await readServerIndex(root);
+  if (!entries) {
+    return sources;
+  }
+  const list = listedEntries(entries).filter(({ id }) => ids.has(id));
+  const index = {
+    list,
+    listing: readListing([]),
+    manifests: new Map(),
+    save: async () => true,
+  };
   await Promise.all(
     list.map(async entry => {
       const source = await readSource(entry, root, index).catch(error => {
@@ -867,12 +913,46 @@ type Discovery = {
   saved?: boolean;
   /** The installed revision of a plugin whose listed one cannot be read. */
   installed?: (id: string) => Promise<Source | undefined>;
+  /** Called once with what the catalog says, before any manifest is read. */
+  onListing?: (listing: Listing) => void;
 };
+
+export type Listing = {
+  /**
+   * Every plugin that the catalog mentions and has not switched off, even if
+   * its entry cannot be used. Undefined if the server has no catalog.
+   */
+  ids?: ReadonlySet<string>;
+  /** What the server revoked, by plugin. */
+  revoked: ReadonlyMap<string, readonly string[]>;
+  /** The server has just answered with this. */
+  fresh?: boolean;
+};
+
+function readListing(entries: unknown[]): Listing {
+  const ids = new Set<string>();
+  const revoked = new Map<string, string[]>();
+  for (const value of entries as (Partial<CatalogEntry> | null)[]) {
+    if (!value || typeof value.id !== 'string') {
+      continue;
+    }
+    if (value.enabled !== false) {
+      ids.add(value.id);
+    }
+    if (Array.isArray(value.revoked)) {
+      revoked.set(value.id, [
+        ...(revoked.get(value.id) ?? []),
+        ...value.revoked.filter(item => typeof item === 'string'),
+      ]);
+    }
+  }
+  return { ids, revoked };
+}
 
 export async function discover(
   root: string,
   errors: string[],
-  { saved, installed }: Discovery = {}
+  { saved, installed, onListing }: Discovery = {}
 ) {
   const url = new URL(root);
   if (
@@ -887,6 +967,7 @@ export async function discover(
   const index = saved
     ? await readSavedCatalog(root)
     : await readCatalog(root, errors);
+  onListing?.(index.listing);
   const results = await Promise.allSettled(
     index.list.map(entry => readSource(entry, root, index))
   );

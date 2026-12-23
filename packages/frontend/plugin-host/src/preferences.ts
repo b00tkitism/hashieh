@@ -1,3 +1,4 @@
+import { gt, lt, valid } from 'semver';
 import type { YMapEvent } from 'yjs';
 
 import { PluginError, storageError } from './errors';
@@ -11,6 +12,27 @@ type Settings = Record<string, Json>;
 function isSettings(value: unknown): value is Settings {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
+
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The version that saved a plugin's workspace settings is kept next to them. A
+ * plugin ID has no "@", and clients that do not know the key ignore it.
+ */
+const versionKey = (id: string) => `${id}@version`;
+
+export type Activation = {
+  activationReason: 'install' | 'update' | 'rollback' | 'startup';
+  previousVersion?: string;
+};
+
+/** Settings as a plugin sees them. */
+type Read = {
+  settings: Settings;
+  /** Saved values that the current schema rejects, by property. */
+  rejected: Settings;
+};
 
 function parse(raw: string | null): Settings {
   if (raw !== null) {
@@ -33,6 +55,11 @@ export class PluginPreferences {
     workspace: boolean;
   }>();
   private readonly deviceChanged = new Signal<{ id: string; keys: string[] }>();
+
+  private readonly migrated = new WeakMap<
+    Entry,
+    Map<boolean, { from: string; values: Settings }>
+  >();
 
   /** Whether the plugin has workspace.write now. */
   mayShare: (entry: Entry) => boolean = () => false;
@@ -105,6 +132,9 @@ export class PluginPreferences {
       .rootYDoc.getMap<Settings>('plugin-settings');
     const observe = (event: YMapEvent<Settings>) => {
       for (const id of event.keysChanged) {
+        if (id.endsWith('@version')) {
+          continue;
+        }
         const previous = event.changes.keys.get(id)?.oldValue ?? {};
         this.emitChanges(id, previous, settings.get(id) ?? {}, true);
       }
@@ -122,11 +152,13 @@ export class PluginPreferences {
   }
 
   clearDeviceData(id: string) {
-    const key = this.key(id) + 'device';
-    if (this.dataStorage) {
-      this.dataStorage.forget(key);
-    } else {
-      this.storage.removeItem(key);
+    for (const name of ['device', 'activated']) {
+      const key = this.key(id) + name;
+      if (this.dataStorage) {
+        this.dataStorage.forget(key);
+      } else {
+        this.storage.removeItem(key);
+      }
     }
     this.storage.removeItem(this.key(id) + 'failures');
   }
@@ -143,6 +175,41 @@ export class PluginPreferences {
       );
     } catch (err) {
       console.warn(err);
+    }
+  }
+
+  /**
+   * Why the plugin starts, compared with the last revision that started
+   * successfully for this account.
+   */
+  activation({ manifest, source }: Entry): Activation {
+    const last = parse(this.data.getItem(this.key(manifest.id) + 'activated'));
+    const { approval, version } = last;
+    if (typeof version !== 'string' || !valid(version)) {
+      return { activationReason: 'install' };
+    }
+    if (approval === source.approval) {
+      return { activationReason: 'startup' };
+    }
+    return {
+      activationReason: lt(manifest.version, version) ? 'rollback' : 'update',
+      previousVersion: version,
+    };
+  }
+
+  recordActivation({ manifest, source }: Entry) {
+    const key = this.key(manifest.id) + 'activated';
+    const value = JSON.stringify({
+      approval: source.approval,
+      version: manifest.version,
+    });
+    try {
+      if (this.data.getItem(key) !== value) {
+        this.data.setItem(key, value);
+      }
+    } catch (error) {
+      // The next start reports the same reason again.
+      console.warn(error);
     }
   }
 
@@ -165,6 +232,7 @@ export class PluginPreferences {
       set: (key: string, value: Json) => {
         write({ ...read(), [key]: copy(value) });
       },
+      update: (values: Settings) => write({ ...read(), ...copy(values) }),
       delete: (key: string) => {
         const values = read();
         delete values[key];
@@ -174,39 +242,133 @@ export class PluginPreferences {
     };
   }
 
+  /** What is saved, unchanged, and which version of the plugin saved it. */
+  private saved({ manifest: { id } }: Entry, workspace: boolean) {
+    let values: unknown;
+    let version: unknown;
+    if (workspace) {
+      const map = this.binding
+        .require()
+        .rootYDoc.getMap<unknown>('plugin-settings');
+      values = map.get(id);
+      version = map.get(versionKey(id));
+    } else {
+      const device = this.device(id).entries();
+      values = device.settings;
+      version = device.settingsVersion;
+    }
+    return {
+      values: isSettings(values) ? copy(values) : {},
+      // Older hosts did not save the version.
+      version:
+        typeof version === 'string' && valid(version) ? version : '0.0.0',
+    };
+  }
+
+  /**
+   * Let a newer version of the plugin convert what an older one saved. The
+   * saved values stay as they are until the next change, because an older
+   * version, here after a rollback or on another device, may still read them.
+   */
+  private migrate(entry: Entry, workspace: boolean): Settings {
+    const { values, version } = this.saved(entry, workspace);
+    const convert = entry.plugin?.migrateSettings;
+    if (
+      !convert ||
+      !Object.keys(values).length ||
+      !gt(entry.manifest.version, version)
+    ) {
+      return values;
+    }
+    const from = JSON.stringify([version, values]);
+    const cache = this.migrated.get(entry) ?? new Map();
+    this.migrated.set(entry, cache);
+    let last = cache.get(workspace);
+    if (last?.from !== from) {
+      last = { from, values };
+      // Before the call, so that a broken one runs and is reported once.
+      cache.set(workspace, last);
+      try {
+        const result: unknown = convert(copy(values), version);
+        if (!isSettings(result) || typeof result.then === 'function') {
+          throw new PluginError(
+            'invalid',
+            'migrateSettings must return an object of settings'
+          );
+        }
+        last.values = copy(result);
+      } catch (error) {
+        entry.problems.report('migrateSettings', error);
+      }
+    }
+    return copy(last.values);
+  }
+
+  /** A saved value of the wrong type reads as its default. */
+  private read(entry: Entry, workspace: boolean): Read {
+    const settings = this.migrate(entry, workspace);
+    const original = copy(settings);
+    const rejected: Settings = {};
+    const { validate } = entry;
+    if (!validate || validate(settings)) {
+      return { settings, rejected };
+    }
+    for (const { instancePath, keyword, params } of validate.errors ?? []) {
+      const [, path] = instancePath.split('/');
+      const key: unknown =
+        path === undefined
+          ? keyword === 'additionalProperties'
+            ? params.additionalProperty
+            : undefined
+          : path.replace(/~1/g, '/').replace(/~0/g, '~');
+      if (typeof key === 'string' && Object.hasOwn(settings, key)) {
+        delete settings[key];
+        if (Object.hasOwn(original, key)) {
+          rejected[key] = original[key];
+        }
+      }
+    }
+    // Fills in the defaults of what was just removed.
+    validate(settings);
+    return { settings, rejected };
+  }
+
   settings(entry: Entry, workspace: boolean) {
-    const id = entry.manifest.id;
-    const stored = workspace
-      ? this.binding
-          .require()
-          .rootYDoc.getMap<Settings>('plugin-settings')
-          .get(id)
-      : this.device(id).get('settings');
-    const settings = isSettings(stored) ? copy(stored) : {};
-    entry.validate?.(settings);
-    return settings;
+    return this.read(entry, workspace).settings;
   }
 
   save(entry: Entry, values: Settings, workspace: boolean) {
-    const id = entry.manifest.id;
+    const { id, version } = entry.manifest;
     const data = copy(values);
     if (entry.validate && !entry.validate(data)) {
       throw new PluginError('invalid', JSON.stringify(entry.validate.errors));
     }
-    if (workspace) {
-      if (!this.mayShare(entry)) {
-        throw new PluginError('missing_capability', 'Requires workspace.write');
+    if (workspace && !this.mayShare(entry)) {
+      throw new PluginError('missing_capability', 'Requires workspace.write');
+    }
+    const { settings: previous, rejected } = this.read(entry, workspace);
+    const next = copy(data);
+    // Saving another setting must not destroy a value that only this version
+    // cannot read.
+    for (const [key, value] of Object.entries(rejected)) {
+      if (same(next[key], previous[key])) {
+        next[key] = value;
       }
+    }
+    if (workspace) {
       // The Yjs observer publishes changes for local and remote writes.
-      this.binding
-        .writable()
-        .rootYDoc.getMap<Settings>('plugin-settings')
-        .set(id, data);
+      const { rootYDoc } = this.binding.writable();
+      const map = rootYDoc.getMap<Settings | string>('plugin-settings');
+      rootYDoc.transact(() => {
+        map.set(id, next);
+        if (map.get(versionKey(id)) !== version) {
+          map.set(versionKey(id), version);
+        }
+      });
       return;
     }
 
-    const previous = this.settings(entry, false);
-    this.device(id).set('settings', data);
+    this.device(id).update({ settings: next, settingsVersion: version });
     this.emitChanges(id, previous, data, false);
     this.update();
   }
@@ -248,15 +410,25 @@ export class PluginPreferences {
         lifetime.assertActive();
         const workspace = scope === 'workspace';
         const notify = lifetime.timed('event:settings', callback);
+        // A converted setting can depend on saved values with other names.
+        const converts = !!entry.plugin?.migrateSettings;
+        let last: string | undefined;
         return lifetime.add(
           this.changed.subscribe(event => {
             if (
-              event.id === manifest.id &&
-              event.key === key &&
-              event.workspace === workspace
+              event.id !== manifest.id ||
+              event.workspace !== workspace ||
+              !(converts || event.key === key)
             ) {
-              return notify(read(key, workspace));
+              return;
             }
+            const value = read(key, workspace);
+            const text = JSON.stringify(value);
+            if (event.key !== key && text === last) {
+              return;
+            }
+            last = text;
+            return notify(value);
           }),
           'event:settings'
         );

@@ -1,8 +1,11 @@
 import type { Desktop } from '../types/preload';
 import {
   cachedSource,
+  descriptorKey,
   discover,
+  listedRevisions,
   listedSources,
+  type Listing,
   pruneFiles,
   type SavedReferences,
 } from './catalog';
@@ -12,8 +15,15 @@ import {
   whileUsingFiles,
 } from './catalog-lock';
 import { errorText, PluginError } from './errors';
-import { identifier, type Manifest, type Platform } from './manifest';
-import type { Source, StorageWatcher } from './plugin';
+import {
+  hostIssue,
+  identifier,
+  type Manifest,
+  type Platform,
+} from './manifest';
+import type { DownloadOptions, Source, StorageWatcher } from './plugin';
+import { savedKeys } from './resource';
+import { chooseRevision, readDecision } from './revisions';
 import { sdkVersion } from './sdk-version';
 import {
   assertSession,
@@ -69,7 +79,7 @@ function savedReferences(): SavedReferences {
       }
     } else if (key.startsWith(unfinishedKey)) {
       unfinished.add(value);
-    } else if (/^extensions:.+:(enabled|rollback|pin):[^:]+$/.test(key)) {
+    } else if (/^extensions:.+:(enabled|rollback|pin|hold):[^:]+$/.test(key)) {
       for (const [approval] of value.matchAll(/sha256:[a-f\d]{64}/g)) {
         approvals.add(approval);
       }
@@ -102,6 +112,11 @@ function catalogServer(
   return {
     value,
     checkServer,
+    /** What this catalog lists now. Reads its index and nothing else. */
+    async listed() {
+      const root = catalogRoot(value);
+      return root ? listedRevisions(root) : undefined;
+    },
     /** Delete saved revisions that no account needs. */
     pruneFiles: () =>
       catalogTransition(() =>
@@ -272,13 +287,20 @@ export function accountStorage() {
 }
 
 export function setSourceEnabled(
-  storage: Pick<Storage, 'setItem'>,
+  storage: Pick<Storage, 'setItem' | 'removeItem'>,
   id: string,
   enabled: boolean,
   source: Source
 ) {
-  if (enabled && source.previousApproval) {
+  if (
+    source.previousApproval &&
+    // Turning off a plugin whose update waits concerns the approved version.
+    source.previousApproval !== source.approval
+  ) {
     storage.setItem(`rollback:${id}`, source.previousApproval);
+    // The user chose the server's version over the one kept until now.
+    storage.removeItem(`hold:${id}`);
+    storage.removeItem(`pin:${id}`);
   }
   const value = enabled ? source.approval : `disabled:${source.approval}`;
   storage.setItem(`enabled:${id}`, value);
@@ -288,78 +310,173 @@ export function setSourceEnabled(
   }
 }
 
+/** A revision that the server revoked while this device used it. */
+const revokedKey = (id: string) => `revoked:${id}`;
+
+type Selection = {
+  root: string;
+  platform: Platform;
+  version?: string;
+  storage: ReturnType<typeof accountStorage>;
+  server: CatalogServer;
+  listing: Listing;
+};
+
 async function selectRevision(
-  root: string,
   current: Source,
-  storage: ReturnType<typeof accountStorage>,
-  server: CatalogServer,
-  saved: string | null
+  saved: string | null,
+  { root, platform, version, storage, server, listing }: Selection
 ) {
   const { id } = current.manifest as Manifest;
-  const approval = saved?.replace(/^disabled:/, '');
-  if (!approval?.startsWith('sha256:')) {
-    return current;
+  const decision = readDecision(saved);
+  const { approval } = decision;
+  // The saved catalog can be from before the server revoked it.
+  const remembered = approval ? storage.getItem(revokedKey(id)) : null;
+  const revoked = new Set(listing.revoked.get(id));
+  if (remembered && !listing.fresh) {
+    revoked.add(remembered);
+  } else if (remembered) {
+    storage.removeItem(revokedKey(id));
   }
-  const changed = approval !== current.approval;
-  const previous = changed ? approval : storage.getItem(`rollback:${id}`);
-  if (!previous || previous === current.approval) {
-    return current;
+  const describe = (source: Source) => {
+    source.revoked = [...revoked].some(hash => source.hashes?.has(hash));
+    const issue = hostIssue(source.manifest as Manifest, platform, version);
+    return { approval: source.approval, revoked: source.revoked, issue };
+  };
+  const listed = describe(current);
+  const changed = !!approval && approval !== current.approval;
+  const previous =
+    approval && (changed ? approval : storage.getItem(`rollback:${id}`));
+  const cached =
+    previous && previous !== current.approval
+      ? await cachedSource(root, id, previous).catch(() => undefined)
+      : undefined;
+  const { run, why, offer, canHold } = chooseRevision({
+    decision,
+    hold: changed ? storage.getItem(`hold:${id}`) : null,
+    pin: changed ? storage.getItem(`pin:${id}`) : null,
+    listed,
+    saved: cached && describe(cached),
+  });
+  const selected = run === 'saved' && cached ? cached : current;
+  selected.why = why;
+  selected.recorded = !!approval;
+  if (selected === current && changed) {
+    // Known even if its files are gone, so that it can still be switched off.
+    current.previousApproval = approval;
+    if (cached) {
+      current.previousManifest = cached.manifest as Manifest;
+      current.updateFrom = current.previousManifest.version;
+    }
   }
-  const cached = await cachedSource(root, id, previous).catch(() => undefined);
-  if (!cached) {
-    return current;
+  const check = () => {
+    if (
+      storage.getItem(`enabled:${id}`) !== selected.savedApproval ||
+      readDecision(selected.savedApproval).approval !== approval
+    ) {
+      throw new PluginError(
+        'stale',
+        'Plugin approval changed. Reload to retry.'
+      );
+    }
+  };
+  if (cached && canHold) {
+    selected.keep = {
+      version: (cached.manifest as Manifest).version,
+      apply: () =>
+        catalogTransition(async () => {
+          await server.checkInstall();
+          check();
+          storage.setItem(`hold:${id}`, cached.approval);
+        }),
+    };
   }
-  // An old approval is never an implicit pin. A rollback is valid only
-  // while that exact catalog revision still lists the plugin on this server.
-  const pinned =
-    changed &&
-    storage.getItem(`pin:${id}`) === `${previous}:${current.approval}`;
-  if (changed && !pinned) {
-    current.previousManifest = cached.manifest as Manifest;
-    current.updateFrom = (cached.manifest as Manifest).version;
-    current.previousApproval = previous;
-    return current;
+  if (!cached || !offer) {
+    return selected;
   }
-  const selected = pinned ? cached : current;
-  const alternate = pinned ? current : cached;
+  const alternate = offer === 'update' ? current : cached;
+  const save = (enable = !selected.savedApproval?.startsWith('disabled:')) => {
+    storage.removeItem(`hold:${id}`);
+    if (offer === 'update') {
+      storage.removeItem(`pin:${id}`);
+      storage.setItem(`rollback:${id}`, cached.approval);
+    } else {
+      storage.setItem(`pin:${id}`, `${cached.approval}:${current.approval}`);
+    }
+    storage.removeItem(`plugin:${id}:failures`);
+    setSourceEnabled(storage, id, enable, alternate);
+  };
+  const download = async (options?: DownloadOptions) => {
+    await alternate.verifyFiles?.(options);
+  };
   selected.alternate = {
-    action: pinned ? 'Update' : 'Roll back',
+    action: offer === 'update' ? 'Update' : 'Roll back',
     manifest: alternate.manifest as Manifest,
     approval: alternate.approval,
+    issue: alternate.revoked
+      ? 'The server withdrew this version'
+      : offer === 'update'
+        ? listed.issue
+        : undefined,
+    download,
+    check,
+    save,
     async apply(validate, options) {
-      const decision = selected.savedApproval;
-      const save = async () => {
-        await server.checkInstall();
-        options?.signal?.throwIfAborted();
-        validate?.();
-        if (
-          decision !== selected.savedApproval ||
-          storage.getItem(`enabled:${id}`) !== decision ||
-          decision?.replace(/^disabled:/, '') !== selected.approval
-        ) {
-          throw new Error('Plugin approval changed. Reload to retry.');
-        }
-        if (pinned) {
-          storage.removeItem(`pin:${id}`);
-        } else {
-          storage.setItem(`pin:${id}`, `${previous}:${current.approval}`);
-        }
-        storage.removeItem(`plugin:${id}:failures`);
-        setSourceEnabled(
-          storage,
-          id,
-          !decision.startsWith('disabled:'),
-          alternate
-        );
-      };
       await server.checkInstall();
       await whileUsingFiles(async () => {
-        await alternate.verifyFiles?.(options);
-        await catalogTransition(save);
+        await download(options);
+        await catalogTransition(async () => {
+          await server.checkInstall();
+          options?.signal?.throwIfAborted();
+          validate?.();
+          check();
+          save();
+        });
       });
     },
   };
   return selected;
+}
+
+/**
+ * Installed plugins that the catalog of this server no longer lists. Their code
+ * never loads. Settings says so and can remove them with their data.
+ */
+async function findWithdrawn(
+  { root, platform, storage }: Selection,
+  listed: ReadonlySet<string>
+) {
+  const missing = storage.keys().flatMap(key => {
+    const id = key.replace(/^enabled:/, '');
+    const decision = storage.getItem(key);
+    const { approval } = readDecision(decision);
+    return id !== key &&
+      approval &&
+      !listed.has(id) &&
+      identifier.safeParse(id).success
+      ? [{ id, decision, approval }]
+      : [];
+  });
+  const keys = missing.length
+    ? new Set(await savedKeys(root).catch(() => []))
+    : undefined;
+  const withdrawn: Source[] = [];
+  for (const { id, decision, approval } of missing) {
+    // An approval of another server's plugin stays as it is for that server.
+    if (!keys?.has(descriptorKey(new URL(`${id}/`, root).href, approval))) {
+      continue;
+    }
+    // The user kept a version of what the server offers. It offers none now.
+    storage.removeItem(`hold:${id}`);
+    storage.removeItem(`pin:${id}`);
+    const source =
+      (await cachedSource(root, id, approval).catch(() => undefined)) ??
+      unreadSource(root, id, approval, platform);
+    source.savedApproval = decision;
+    source.recorded = true;
+    withdrawn.push(source);
+  }
+  return withdrawn;
 }
 
 /** What can still be switched off when nothing but its approval is left. */
@@ -445,8 +562,15 @@ export async function discoverSources(
   platform: Platform,
   storage: ReturnType<typeof accountStorage>,
   errors: string[],
-  /** Safe mode: use the catalog of the last start and load no plugin files. */
-  { saved = false } = {}
+  {
+    saved = false,
+    version,
+  }: {
+    /** Safe mode: use the catalog of the last start and load no plugin files. */
+    saved?: boolean;
+    /** The version of AFFiNE, to tell which updates cannot run here. */
+    version?: string;
+  } = {}
 ) {
   const web = platform === 'web' || platform === 'mobile';
   // Resolve the account before reading its selected server. Never probe a
@@ -469,9 +593,11 @@ export async function discoverSources(
     return { sources: [], account, server };
   }
   let sources: Source[];
+  let listing: Listing = { revoked: new Map() };
   try {
     sources = await discover(root, errors, {
       saved,
+      onListing: value => (listing = value),
       async installed(id) {
         const approval = storage
           .getItem(`enabled:${id}`)
@@ -496,6 +622,14 @@ export async function discoverSources(
     errors.push('Plugin loading deferred: catalog changed. Reload to retry.');
     return { sources: [] };
   }
+  const selection: Selection = {
+    root,
+    platform,
+    version,
+    storage,
+    server,
+    listing,
+  };
   const select = async (current: Source) => {
     const { id } = current.manifest as Manifest;
     const { base, approval, verifyFiles } = current;
@@ -507,11 +641,10 @@ export async function discoverSources(
       };
     }
     const saved = storage.getItem(`enabled:${id}`);
-    const source = await selectRevision(root, current, storage, server, saved);
-    source.enabled = saved === source.approval;
+    const source = await selectRevision(current, saved, selection);
     source.savedApproval = saved;
-    source.installed =
-      source.enabled || saved === `disabled:${source.approval}`;
+    source.installed = readDecision(saved).approval === source.approval;
+    source.enabled = saved === source.approval && !source.revoked;
     source.removed = saved === `removed:${source.base}`;
     source.checkSession = server.checkInstall;
     source.checkImport = server.checkImport;
@@ -536,5 +669,7 @@ export async function discoverSources(
       ...(await Promise.all(found.map(select))),
     ];
   }
-  return { sources, account, server };
+  const withdrawn =
+    listing.ids && !saved ? await findWithdrawn(selection, listing.ids) : [];
+  return { sources, withdrawn, account, server };
 }

@@ -9,11 +9,13 @@ import type { Page } from './boot-guard';
 import type { createContext } from './context';
 import type { ExtensionRegistry } from './extension-registry';
 import type { PermissionRequest } from './grants';
+import type { Json } from './json';
 import type { Disposable, Lifetime } from './lifetime';
 import type { Manifest, Platform } from './manifest';
 import type { SendRequest } from './net';
 import type { AuthPlatform } from './oauth';
 import type { ErrorLog } from './plugin-errors';
+import type { Choice } from './revisions';
 import type {
   ReferencePage,
   ReferenceQuery,
@@ -43,6 +45,18 @@ export type Source = {
   /** Last observed decision for this account, including an explicit absence. */
   savedApproval?: string | null;
   installed: boolean;
+  /**
+   * The user decided about some revision and has not removed the plugin. It can
+   * then be switched off or removed, whether or not that revision runs here.
+   * `installed` is narrower: the decision was about this very revision.
+   */
+  recorded?: boolean;
+  /** Why this revision was chosen. */
+  why?: Choice['why'];
+  /** The server marked this revision as one that must not run. */
+  revoked?: boolean;
+  /** SHA-256 of each file, and the approval. A server revokes any of these. */
+  hashes?: ReadonlySet<string>;
   /** Removed catalog entries are offered again only under Add plugin. */
   removed?: boolean;
   /** Only the approval is known. The manifest is a stand-in with its ID. */
@@ -76,10 +90,20 @@ export type Source = {
   checkSession?: () => Promise<void>;
   /** The weaker check for loading code, shared by all plugins at startup. */
   checkImport?: () => Promise<void>;
+  /** Keep the version on this device whatever the server lists. */
+  keep?: { version: string; apply: () => Promise<void> };
   alternate?: {
     action: 'Update' | 'Roll back';
     manifest: Manifest;
     approval: string;
+    /** Why this client cannot run it. */
+    issue?: string;
+    /** The three steps of `apply`, for several plugins in one change. */
+    download?: (options?: DownloadOptions) => Promise<void>;
+    /** Throws if the decision changed since this start. */
+    check?: () => void;
+    /** Only within a catalog transition, after `check`. */
+    save?: (enable?: boolean) => void;
     /** Downloads first, then rechecks and saves under the catalog lock. */
     apply: (validate?: () => void, options?: DownloadOptions) => Promise<void>;
   };
@@ -100,6 +124,11 @@ export type Plugin = {
       Partial<ReturnType<ExtensionRegistry['internals']>>
   ) => unknown;
   activate?: (ctx: ReturnType<typeof createContext>) => unknown;
+  /** Convert settings that an older version of the plugin saved. */
+  migrateSettings?: (
+    values: Record<string, Json>,
+    previousVersion: string
+  ) => Record<string, Json>;
 };
 
 export type Entry = {
@@ -224,6 +253,14 @@ export type SlotRegistration = Hook<Mount> & {
 
 export function isEnabled(status: Entry['status']) {
   return status === 'configured' || status === 'active';
+}
+
+/** The server offers a version that this client can change to. */
+export function hasUpdate({ installed, recorded, alternate }: Source) {
+  return (
+    (!installed && !!recorded) ||
+    (alternate?.action === 'Update' && !alternate.issue)
+  );
 }
 
 /** Nothing of it runs, and it can be enabled without a reload. */

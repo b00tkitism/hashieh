@@ -142,7 +142,7 @@ test('AI install/update permission descriptions expose data transfer, quota and 
     // The name alone says nothing to the person approving it.
     assert.match(permissionDescription(key), /^[\w.]+: [A-Z].{20,}\.$/);
   }
-  assert.match(readAccess, /read the notes stored on this device/);
+  assert.match(readAccess(), /read the notes stored on this device/);
 });
 
 test('AI is unavailable without an adapter, account or workspace and non-AI APIs remain usable', async context => {

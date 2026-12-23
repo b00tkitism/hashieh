@@ -1,0 +1,13 @@
+import { useSyncExternalStore } from 'react';
+
+// Stands in for runtime.tsx, which needs the whole app around it.
+export let host;
+export let safeModeHost;
+export function connect(runtime, safe) {
+  host = safe ? undefined : runtime;
+  safeModeHost = safe ? runtime : undefined;
+}
+const runtime = () => host ?? safeModeHost;
+const revision = () => runtime().revision;
+export const usePluginRevision = () =>
+  useSyncExternalStore(runtime().updates.subscribe, revision, revision);

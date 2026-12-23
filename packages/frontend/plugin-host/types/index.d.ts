@@ -54,6 +54,9 @@ export function usePluginSettingsTabs(): {
   testId: string;
 }[];
 
+/** How many plugins have a version that waits for the user. */
+export function usePluginUpdateCount(): number;
+
 /**
  * The button and sheet with everything plugins offer. `hidden` removes the
  * button, not the sheet. Views in it stay alive. `place` closes it on change.

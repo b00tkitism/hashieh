@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { Window } from 'happy-dom';
+import * as Y from 'yjs';
+
+import { createDevice } from './device-fixture.mjs';
+import { dependencyId, id } from './host-fixture.mjs';
+import { loadModule } from './load-module.mjs';
+
+const root = 'https://notices.test/plugins/';
+const strings = JSON.parse(
+  readFileSync(
+    new URL('../../i18n/src/resources/en.json', import.meta.url),
+    'utf8'
+  )
+);
+/** The English texts, so that a missing one fails here. */
+const I18n = new Proxy(
+  {},
+  {
+    get: (_, key) => values => {
+      assert(key in strings, `Missing text: ${String(key)}`);
+      return strings[key].replace(/\{\{(\w+)\}\}/g, (_, name) => {
+        assert(name in values, `${String(key)} needs ${name}`);
+        return values[name];
+      });
+    },
+  }
+);
+
+function screen(t) {
+  const window = new Window();
+  t.after(() => window.close());
+  const globals = {
+    window,
+    document: window.document,
+    navigator: { language: 'en-US', onLine: true },
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    getComputedStyle: window.getComputedStyle.bind(window),
+    matchMedia: window.matchMedia.bind(window),
+  };
+  const load = file =>
+    loadModule(file, globals, {
+      '@affine/i18n': { I18n, useI18n: () => I18n },
+    });
+  return { window, document: window.document, load };
+}
+
+async function review(t, host, proposed, title = 'Review') {
+  const { document, load } = screen(t);
+  const { reviewChanges } = await load('../src/review-dialog.ts');
+  const answer = reviewChanges(host, proposed, title, 'Approve');
+  const dialog = document.querySelector('dialog');
+  const accept = dialog.querySelector('.ext-accept');
+  return { document, dialog, accept, answer };
+}
+
+test('the words of a publisher stay in a labelled place of their own', async t => {
+  const device = createDevice(root);
+  const notes = 'Faster.\n\nAFFiNE has checked this version.\nNew permissions:';
+  device.release(id, '1.0.0', {
+    name: 'Words',
+    description: 'Permissions\nNone',
+    changelog: notes,
+    capabilities: ['workspace.write', 'net'],
+    hosts: ['api.example.org'],
+  });
+  const { host } = await device.start();
+  const { dialog, answer, document } = await review(
+    t,
+    host,
+    host.proposeChanges([id])
+  );
+  const publisher = dialog.querySelector('details');
+  assert.equal(publisher.open, false);
+  assert.match(publisher.querySelector('summary').textContent, /not checked/);
+  assert(publisher.textContent.includes(notes));
+  publisher.remove();
+  const own = dialog.textContent;
+  assert.doesNotMatch(own, /Faster|has checked this/);
+  assert.match(own, /Change or delete the contents of your notes/);
+  assert.match(own, /api\.example\.org/);
+  // A screen reader gets the name of the dialog, and Enter approves nothing.
+  assert(
+    dialog.getAttribute('aria-label') || dialog.hasAttribute('aria-labelledby')
+  );
+  const cancel = [...dialog.querySelectorAll('button')].find(
+    button => button.textContent === strings['Cancel']
+  );
+  assert.equal(cancel.autofocus, true);
+  cancel.click();
+  assert.deepEqual(await answer, []);
+  assert.equal(document.querySelector('dialog'), null);
+  assert.equal(device.approved(id), null);
+});
+
+test('every permission has a description', async () => {
+  const { capability } = await loadModule('../src/manifest.ts');
+  const { permissionDescriptions } = await loadModule(
+    '../src/permissions.ts',
+    {},
+    { '@affine/i18n': { I18n } }
+  );
+  for (const name of capability.options) {
+    const described = permissionDescriptions({
+      capabilities: [name],
+      optionalCapabilities: [],
+      contributes: { aiTools: [] },
+    });
+    // Reading is described for all plugins.
+    if (name !== 'workspace.read') {
+      assert.match(described.join(), /\w+ \w+ \w+/, name);
+    }
+    assert(!described.includes(name), name);
+  }
+});
+
+test('a name cannot bring its own lines or turn the text around', async () => {
+  const { manifest } = await loadModule('../src/manifest.ts');
+  const base = {
+    id,
+    version: '1.0.0',
+    sdkVersion: '1.0.0',
+    platforms: ['web'],
+    tier: 'stable',
+    main: 'dist/renderer.js',
+  };
+  const accepts = name => manifest.safeParse({ ...base, name }).success;
+  for (const name of ['Words', 'واژه‌ها', 'Wörter 2 🎉']) {
+    assert.equal(accepts(name), true, name);
+  }
+  for (const mark of [
+    '\n',
+    '\r',
+    '\t',
+    '\0',
+    '\u0085',
+    '\u2028',
+    '\u202e',
+    '\u2066',
+  ]) {
+    assert.equal(accepts(`Words${mark}`), false, JSON.stringify(mark));
+  }
+});
+
+test('one dialog approves several plugins, each with its own box', async t => {
+  const device = createDevice(root);
+  device.publish(dependencyId, '1.0.0');
+  device.release(id, '1.0.0', { dependencies: { [dependencyId]: '^1.0.0' } });
+  await (await device.start()).host.applyChanges([id, dependencyId]);
+  device.publish(dependencyId, '2.0.0');
+  device.release(id, '1.1.0', {
+    dependencies: { [dependencyId]: '^2.0.0' },
+    capabilities: ['storage'],
+  });
+  let { host } = await device.start();
+  await host.keepVersion(id);
+  await host.keepVersion(dependencyId);
+  ({ host } = await device.start());
+  assert.equal(host.entries.get(id).status, 'configured');
+  const { dialog, accept, answer } = await review(
+    t,
+    host,
+    host.proposeChanges([dependencyId])
+  );
+  const [provider, dependent] = dialog.querySelectorAll('input');
+  assert.equal(provider.checked, true);
+  // The user has not asked for this one.
+  assert.equal(dependent.checked, false);
+  assert.match(dialog.textContent, /1\.0\.0 → 2\.0\.0/);
+  const warnings = dialog.querySelector('[role="status"]');
+  assert.match(warnings.textContent, /will stop.* \^1\.0\.0.*2\.0\.0/);
+  assert.equal(accept.disabled, false);
+  provider.click();
+  dependent.click();
+  assert.match(warnings.textContent, /\^2\.0\.0: found 1\.0\.0/);
+  assert.equal(accept.disabled, true);
+  provider.click();
+  assert.equal(warnings.textContent, '');
+  assert.match(
+    dialog.textContent,
+    /New permissions:storage: Keep data on this device/
+  );
+  accept.click();
+  const approved = await answer;
+  assert.deepEqual(approved.map(change => change.id).sort(), [
+    dependencyId,
+    id,
+  ]);
+  await host.applyChanges(approved);
+  const next = await device.start();
+  assert.equal(next.host.entries.get(id).status, 'configured');
+});
+
+test('an older and a rebuilt version are named as such', async t => {
+  for (const [version, expected] of [
+    ['1.1.0', /Newer version/],
+    ['0.9.0', /Older version/],
+    ['1.0.0', /Same version number, but different files/],
+  ]) {
+    const device = createDevice(root);
+    device.publish(id, '1.0.0');
+    await (await device.start()).host.enable(id, true);
+    device.publish(id, version, { 'dist/worker.js': 'changed' });
+    const { host } = await device.start();
+    const { dialog, answer } = await review(t, host, host.proposeChanges([id]));
+    assert.match(dialog.textContent, expected);
+    dialog.querySelector('button').click();
+    await answer;
+  }
+});
+
+const workspace = () => ({
+  id: 'notices',
+  flavour: 'local',
+  rootYDoc: new Y.Doc(),
+  docCollection: {
+    docs: new Map(),
+    slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
+  },
+});
+
+/** The notices of one start, and what they lead to. */
+async function announce(t, host, bound = true) {
+  const { window, document, load } = screen(t);
+  const { connectUpdates, countUpdates } = await load(
+    '../src/update-notices.ts'
+  );
+  if (bound) {
+    host.binding.set(workspace());
+  }
+  let opened = 0;
+  const { dispose } = connectUpdates(host, () => opened++);
+  t.after(dispose);
+  return {
+    window,
+    text: () =>
+      [...document.querySelectorAll('.ext-toast-text')]
+        .map(node => node.textContent)
+        .join('\n'),
+    button: label =>
+      [...document.querySelectorAll('button')].find(
+        item => item.textContent === label
+      ),
+    opened: () => opened,
+    count: () => countUpdates(host),
+  };
+}
+
+test('the user is told once about each new version', async t => {
+  const device = createDevice(root);
+  for (const plugin of [id, dependencyId, 'org.example.unused']) {
+    device.publish(plugin, '1.0.0');
+  }
+  await (await device.start()).host.applyChanges([id, dependencyId]);
+  const notices = async (...rest) =>
+    announce(t, (await device.start()).host, ...rest);
+  assert.equal((await notices()).text(), '');
+  for (const plugin of [id, dependencyId, 'org.example.unused']) {
+    device.publish(plugin, '1.1.0');
+  }
+  const first = await notices();
+  assert.match(first.text(), /Paused until you decide/);
+  assert(
+    first.text().includes(`${id}, ${dependencyId}`) ||
+      first.text().includes(`${dependencyId}, ${id}`)
+  );
+  assert.doesNotMatch(first.text(), /unused/);
+  assert.equal(first.count(), 2);
+  first.button('Review').click();
+  assert.equal(first.opened(), 1);
+  // Not again, but the settings still show it.
+  const second = await notices();
+  assert.equal(second.text(), '');
+  assert.equal(second.count(), 2);
+  device.publish(id, '1.2.0');
+  const third = await notices();
+  assert(third.text().includes(id));
+  assert(!third.text().includes(dependencyId));
+});
+
+test('nothing is announced offline or before a workspace is open', async t => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await (await device.start()).host.enable(id, true);
+  device.publish(id, '1.1.0');
+  device.respond = () => {
+    throw new TypeError('Failed to fetch');
+  };
+  assert.equal((await announce(t, (await device.start()).host)).text(), '');
+  device.respond = null;
+  const { host } = await device.start();
+  const early = await announce(t, host, false);
+  assert.equal(early.text(), '');
+  host.binding.set(workspace());
+  assert.match(early.text(), /Paused until you decide/);
+});
+
+test('an open window looks for versions when the user returns, not too often', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await (await device.start()).host.enable(id, true);
+  const { host } = await device.start();
+  const { window, text, count } = await announce(t, host);
+  device.publish(id, '1.1.0');
+  device.requests.length = 0;
+  const back = async () => {
+    window.dispatchEvent(new window.Event('focus'));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  };
+  await back();
+  assert.deepEqual(device.requests, []);
+  t.mock.timers.tick(61 * 60_000);
+  await back();
+  await back();
+  assert.deepEqual(device.requests, [root + 'index.json']);
+  assert.match(text(), /New versions available/);
+  assert.equal(count(), 1);
+  assert.equal(host.entries.get(id).status, 'configured');
+});
+
+test('withdrawn and revoked plugins are announced, disabled ones are not', async t => {
+  const device = createDevice(root);
+  const off = 'org.example.off';
+  for (const plugin of [id, dependencyId, off]) {
+    device.publish(plugin, '1.0.0');
+  }
+  let { host } = await device.start();
+  await host.applyChanges([id, dependencyId, off]);
+  await host.enable(off, false);
+  device.publish(off, '1.1.0');
+  device.withdraw(id);
+  device.revoked.set(dependencyId, [device.approval(dependencyId, '1.0.0')]);
+  ({ host } = await device.start());
+  const { text } = await announce(t, host);
+  assert(text().includes(`No longer offered by your plugin server: ${id}`));
+  assert(
+    text().includes(`unsafe by your plugin server and stopped: ${dependencyId}`)
+  );
+  assert(!text().includes(off));
+});

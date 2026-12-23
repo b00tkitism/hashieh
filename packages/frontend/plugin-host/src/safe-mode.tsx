@@ -14,7 +14,7 @@ export function SafeModeSettings({ runtime }: { runtime: Host }) {
   const [issue, setIssue] = useState('');
   const { server, errors } = runtime;
   const entries = [...runtime.entries.values()].filter(
-    ({ source }) => source.installed
+    ({ source }) => source.installed || source.recorded
   );
   const loading = runtime.revision === 0;
 
@@ -75,7 +75,8 @@ export function SafeModeSettings({ runtime }: { runtime: Host }) {
         const { manifest, source, reason } = entry;
         const { id, name, version } = manifest;
         const on = runtime.isOn(entry);
-        const label = on ? t.Disable() : t.Enable();
+        // The switch keeps its name, because its state says whether it is on.
+        const title = `${on ? t.Disable() : t.Enable()} ${name}`;
         return (
           <article key={id} data-plugin={id} data-enabled={on}>
             <div className="ext-summary">
@@ -93,16 +94,20 @@ export function SafeModeSettings({ runtime }: { runtime: Host }) {
               >
                 {t['com.affine.plugins.remove']()}
               </button>
-              <button
-                className="ext-switch"
-                aria-label={label}
-                aria-pressed={on}
-                title={`${label} ${name}`}
-                disabled={busy}
-                onClick={() => toggle(entry)}
-              >
-                <span />
-              </button>
+              {/* With an update waiting, only a normal start can show it. */}
+              {source.installed && (
+                <button
+                  className="ext-switch"
+                  role="switch"
+                  aria-label={name}
+                  aria-checked={on}
+                  title={title}
+                  disabled={busy}
+                  onClick={() => toggle(entry)}
+                >
+                  <span />
+                </button>
+              )}
             </div>
             {source.alternate?.action === 'Roll back' && (
               <button

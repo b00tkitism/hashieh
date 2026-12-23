@@ -50,6 +50,7 @@ const seams = {
   'core/src/desktop/dialogs/setting/general-setting/index.tsx': [
     'PluginSettings',
     'usePluginSettingsTabs',
+    'usePluginUpdateCount',
   ],
   'core/src/desktop/pages/workspace/detail-page/detail-page.tsx': [
     'PluginDocument',

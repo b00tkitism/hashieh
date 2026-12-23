@@ -437,14 +437,20 @@ async function showRows(t, runtime) {
     return el.querySelector(`[data-plugin="${pluginId}"]`);
   };
   const press = async (pluginId, label) => {
+    // Names of actions on a plugin include the plugin.
     const button = [...(await row(pluginId)).querySelectorAll('button')].find(
-      item => (item.getAttribute('aria-label') ?? item.textContent) === label
+      item =>
+        (item.title || item.getAttribute('aria-label') || item.textContent)
+          .split(' ')
+          .at(0) === label
     );
     assert(button, `${pluginId} has no ${label} button`);
     if (button.disabled) {
       return false;
     }
     await act(async () => button.click());
+    // Approving a plugin asks in a dialog of the host.
+    window.document.querySelector('dialog .ext-accept')?.click();
     await operation;
     return true;
   };
@@ -755,7 +761,9 @@ test('the update prompt names servers and optional capabilities', async () => {
 test('plugins cannot share an inline attribute, but views and tools stay separate', async () => {
   const { findConflict, manifest } = await loadModule('../src/manifest.ts');
   const make = (pluginId, contributes) =>
-    manifest.parse(fixture(pluginId, { contributes }).manifest);
+    manifest.parse(
+      fixture(pluginId, { contributes, capabilities: ['ai.tools'] }).manifest
+    );
   const separate = {
     views: [{ id: 'graph.main', title: 'Graph' }],
     slots: [{ id: 'graph.panel', slot: 'settings', title: 'Graph' }],

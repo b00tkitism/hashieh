@@ -3,7 +3,11 @@ import type { SettingTab } from '@affine/core/modules/dialogs/constant';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { MeetingSettingsService } from '@affine/core/modules/media/services/meeting-settings';
 import { useI18n } from '@affine/i18n';
-import { PluginSettings, usePluginSettingsTabs } from '@affine-ext/host';
+import {
+  PluginSettings,
+  usePluginSettingsTabs,
+  usePluginUpdateCount,
+} from '@affine-ext/host';
 import {
   AppearanceIcon,
   ExperimentIcon,
@@ -37,6 +41,7 @@ export type GeneralSettingList = SettingSidebarItem[];
 export const useGeneralSettingList = (): GeneralSettingList => {
   const t = useI18n();
   const pluginTabs = usePluginSettingsTabs();
+  const pluginUpdates = usePluginUpdateCount();
   const {
     authService,
     serverService,
@@ -144,6 +149,14 @@ export const useGeneralSettingList = (): GeneralSettingList => {
           title: t['com.affine.plugins.title'](),
           icon: <PluginIcon />,
           testId: 'plugin-settings',
+          badge: pluginUpdates
+            ? {
+                text: String(pluginUpdates),
+                label: t['com.affine.plugins.update.badge']({
+                  total: String(pluginUpdates),
+                }),
+              }
+            : undefined,
         },
         ...pluginTabs.map(tab => ({ ...tab, icon: <PluginIcon /> }))
       );
@@ -171,6 +184,7 @@ export const useGeneralSettingList = (): GeneralSettingList => {
     meetingSettings?.enabled,
     hasPaymentFeature,
     pluginTabs,
+    pluginUpdates,
   ]);
 };
 

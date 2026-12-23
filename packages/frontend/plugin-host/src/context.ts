@@ -92,7 +92,11 @@ export function createContext(
   );
 
   return {
-    plugin: { id, version: manifest.version },
+    plugin: Object.freeze({
+      id,
+      version: manifest.version,
+      ...preferences.activation(entry),
+    }),
     env: Object.freeze({
       platform: options.platform,
       affineVersion: options.version,

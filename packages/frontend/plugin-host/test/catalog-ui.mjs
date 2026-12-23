@@ -70,6 +70,11 @@ export async function checkCatalog(page, platform, restoreSession) {
   const row = page.locator(`article[data-plugin="${id}"]`);
   const button = (name, scope = page) =>
     scope.getByRole('button', { name, exact: true });
+  // The switch has the name of the plugin, and its state says whether it is on.
+  const toggle = row.getByRole('switch', {
+    name: 'Catalog fixture',
+    exact: true,
+  });
   const add = button('Add plugin');
   const input = page.getByLabel('HTTPS catalog URL');
   const save = button('Save and reload');
@@ -100,13 +105,24 @@ export async function checkCatalog(page, platform, restoreSession) {
     });
     await Promise.all([prompt, control.click()]);
   }
+  /** Approving a plugin asks in a dialog of the host. */
+  async function review(control, accept = true) {
+    await control.click();
+    const dialog = page.locator('dialog').filter({ hasText: approval });
+    await dialog.waitFor();
+    const answer = dialog.locator(
+      accept ? '.ext-accept' : '.ext-footer button'
+    );
+    await answer.first().click();
+    await dialog.waitFor({ state: 'detached' });
+  }
   async function reload(action) {
     await Promise.all([page.waitForEvent('domcontentloaded'), action()]);
     await settings();
     await add.waitFor();
   }
   async function active() {
-    await button('Disable', row).waitFor();
+    await toggle.and(page.locator('[aria-checked="true"]')).waitFor();
     await page.waitForFunction(() => window.catalogFixture);
     assert.deepEqual(await page.evaluate(() => window.catalogFixture), {
       platform,
@@ -137,14 +153,13 @@ export async function checkCatalog(page, platform, restoreSession) {
   await confirmAction(save, address, false);
   assert.deepEqual(requests, []);
   await reload(() => confirmAction(save, address));
-  const enable = button('Enable', row);
   const install = button('Install', row);
   const unsupported = page.locator(`article[data-plugin="${other}"]`);
   await page.getByText('Available from server', { exact: true }).waitFor();
   await page.getByText('0 of 0 enabled', { exact: true }).waitFor();
   assert.equal(await button('Install', unsupported).isDisabled(), true);
   await unsupported.getByText(`Unsupported platform: ${platform}`).waitFor();
-  await confirmAction(install, approval, false);
+  await review(install, false);
   assert.equal(await row.getAttribute('data-installed'), 'false');
   assert.deepEqual(requests.slice().sort(), [
     'index.json',
@@ -152,7 +167,7 @@ export async function checkCatalog(page, platform, restoreSession) {
     `${other}/${metadata}`,
   ]);
   const beforeApproval = requests.length;
-  await confirmAction(install, approval);
+  await review(install);
   await active();
   assert.equal(await row.getAttribute('data-installed'), 'true');
   await page.getByText('1 of 1 enabled', { exact: true }).waitFor();
@@ -170,17 +185,17 @@ export async function checkCatalog(page, platform, restoreSession) {
     platform,
     'catalog unavailable: restored the approved renderer from cache'
   );
-  await button('Disable', row).click();
-  await enable.waitFor();
+  await toggle.click();
+  await toggle.and(page.locator('[aria-checked="false"]')).waitFor();
   assert.equal(await row.getAttribute('data-installed'), 'true');
   assert.equal(await page.evaluate(() => window.catalogFixture), undefined);
-  await confirmAction(enable, approval);
+  await review(toggle);
   await active();
   await button('Catalog fixture details', row).click();
   await reload(() => confirmAction(button('Remove', row), 'Catalog fixture'));
   assert.equal(await row.count(), 0);
   await add.click();
-  await confirmAction(button('Reinstall', row), approval);
+  await review(button('Reinstall', row));
   await active();
   const count = requests.length;
   await reload(() => button('Disconnect and reload').click());

@@ -1,15 +1,17 @@
 import { I18n } from '@affine/i18n';
 import Ajv from 'ajv';
+import { satisfies } from 'semver';
 
 import { Actions } from './actions';
 import { AIProposals } from './ai-proposals';
 import { AITools } from './ai-tools';
 import { BootGuard, maxCrashes } from './boot-guard';
+import type { ListedRevision } from './catalog';
 import { catalogTransition, whileUsingFiles } from './catalog-lock';
 import { createContext } from './context';
 import { Decorations } from './decorations';
 import { DocMenus } from './doc-menus';
-import { errorText, PluginError } from './errors';
+import { errorText, PluginError, storageError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import { Grants } from './grants';
 import type { Json } from './json';
@@ -17,6 +19,7 @@ import { bounded, Lifetime, Signal } from './lifetime';
 import { dropLocal } from './local';
 import {
   findConflict,
+  hostIssue,
   type Manifest,
   manifest as manifestSchema,
   resolvePlugins,
@@ -26,6 +29,7 @@ import {
   type DownloadOptions,
   type Entry,
   type Handler,
+  hasUpdate,
   isEnabled,
   isStopped,
   matchesActivation,
@@ -48,6 +52,36 @@ import { WorkspaceBinding } from './workspace';
 
 const maxStrikes = 3;
 
+/** One plugin in a change that the user approves as a whole. */
+export type PlannedChange = {
+  id: string;
+  /** Change to the version that the server offers, if it offers one. */
+  update: boolean;
+  /** Run it afterwards. */
+  enable: boolean;
+};
+
+export type ProposedChange = PlannedChange & {
+  because: 'chosen' | 'required' | 'dependent' | 'restored';
+};
+
+/** An approved plugin that no longer runs after a change. */
+export type BrokenDependent = {
+  entry: Entry;
+  provider: Manifest;
+  range: string;
+};
+
+/** What else is saved about the decisions that end with a removal. */
+const removedKeys = [
+  'pin',
+  'hold',
+  'rollback',
+  'revoked',
+  'notified',
+  'stopped-with',
+];
+
 /** Phases that every start repeats. An error in another one is no strike. */
 const startPhases = new Set(['load', 'configure', 'setup', 'activate']);
 
@@ -55,6 +89,12 @@ export class Host {
   readonly actions = new Actions();
   readonly decorations = new Decorations();
   readonly entries = new Map<string, Entry>();
+  /** Versions that the server published since this start, by plugin. */
+  published: ReadonlyMap<string, ListedRevision> = new Map();
+  /** Running plugins that it has stopped listing since this start. */
+  unlisted: ReadonlySet<string> = new Set();
+  /** Installed plugins that the catalog no longer lists. None of them loads. */
+  readonly withdrawn = new Map<string, Entry>();
   readonly errors: string[] = [];
   readonly binding = new WorkspaceBinding();
   readonly updates = new Signal<void>();
@@ -327,12 +367,62 @@ export class Host {
     return found;
   }
 
+  /** What to say about a plugin whose update waits for a decision. */
+  private awaitedApproval(entry: Entry) {
+    const { id, name, version } = entry.manifest;
+    return this.isPaused(entry)
+      ? I18n['com.affine.plugins.update.provider']({
+          name: `${name} (${id})`,
+          version,
+        })
+      : undefined;
+  }
+
+  /** The same about the first provider that needs one. */
+  private awaitedProviderApproval({ manifest }: Entry) {
+    for (const id of Object.keys(manifest.dependencies)) {
+      const provider = this.entries.get(id);
+      const reason = provider && this.awaitedApproval(provider);
+      if (reason) {
+        return reason;
+      }
+    }
+    return undefined;
+  }
+
+  /** It is approved, but another version of it waits for a decision. */
+  isPaused({ source }: Entry) {
+    return (
+      !source.installed &&
+      !!source.recorded &&
+      !source.savedApproval?.startsWith('disabled:')
+    );
+  }
+
   /** The host keeps it off after failed or unfinished starts. */
   private isSwitchedOff({ failures, crashes }: Entry) {
     return failures >= maxStrikes || crashes >= maxCrashes;
   }
 
-  async load(sources: Source[]) {
+  private createEntry(source: Source, manifest: Manifest): Entry {
+    const timings = new Timings();
+    const problems = new ErrorLog(manifest.id, manifest.version);
+    return {
+      installation: this.options.storage.getItem(`installation:${manifest.id}`),
+      timings,
+      tasks: new TaskQueue(timings, this.stalledJobs),
+      manifest,
+      source,
+      problems,
+      lifetime: new Lifetime(timings, manifest.id, problems),
+      status: 'discovered',
+      failures: this.preferences.failures(manifest.id),
+      crashes: this.guard.crashes(manifest.id, source.approval),
+      generation: 0,
+    };
+  }
+
+  async load(sources: Source[], withdrawn: Source[] = []) {
     const candidates = new Map<string, Manifest>();
     // Other windows must not take the starts in this one for broken ones.
     const release = await this.guard.stay();
@@ -343,35 +433,20 @@ export class Host {
         if (this.entries.has(manifest.id)) {
           throw new Error(`Duplicate plugin ${manifest.id}`);
         }
-        const failures = this.preferences.failures(manifest.id);
-        const crashes = this.guard.crashes(manifest.id, source.approval);
-        const timings = new Timings();
-        const problems = new ErrorLog(manifest.id, manifest.version);
-        const entry: Entry = {
-          installation: this.options.storage.getItem(
-            `installation:${manifest.id}`
-          ),
-          timings,
-          tasks: new TaskQueue(timings, this.stalledJobs),
-          manifest,
-          source,
-          problems,
-          lifetime: new Lifetime(timings, manifest.id, problems),
-          status: 'discovered',
-          failures,
-          crashes,
-          generation: 0,
-        };
+        const entry = this.createEntry(source, manifest);
         this.entries.set(manifest.id, entry);
         const approved = source.enabled && source.installed;
         if (this.isSwitchedOff(entry)) {
           entry.reason =
-            crashes >= maxCrashes
+            entry.crashes >= maxCrashes
               ? I18n['com.affine.plugins.crashed-starts']()
               : I18n['com.affine.plugins.failed-starts']();
-          if (approved && crashes >= maxCrashes) {
+          if (approved && entry.crashes >= maxCrashes) {
             notify(`${manifest.name}: ${entry.reason}`, { kind: 'warning' });
           }
+        }
+        if (source.revoked && source.installed) {
+          entry.reason = I18n['com.affine.plugins.update.revoked']();
         }
         if (!approved || this.isSwitchedOff(entry)) {
           entry.status = 'disabled';
@@ -380,6 +455,14 @@ export class Host {
         }
       } catch (err) {
         this.errors.push(errorText(err));
+      }
+    }
+    for (const source of withdrawn) {
+      const parsed = manifestSchema.safeParse(source.manifest);
+      if (parsed.success && !this.entries.has(parsed.data.id)) {
+        const entry = this.createEntry(source, parsed.data);
+        entry.status = 'disabled';
+        this.withdrawn.set(parsed.data.id, entry);
       }
     }
     // The approvals were read before the other plugins were looked up.
@@ -405,7 +488,7 @@ export class Host {
       if (provider) {
         this.block(entry, provider);
       } else {
-        this.keepOut(entry, reason);
+        this.keepOut(entry, this.awaitedProviderApproval(entry) ?? reason);
       }
     }
     const pauses = this.guard.plan(
@@ -484,6 +567,11 @@ export class Host {
       throw new Error(`Unknown plugin ${id}`);
     }
     return entry;
+  }
+
+  /** Also finds plugins that the server no longer lists. */
+  private requireKnown(id: string) {
+    return this.withdrawn.get(id) ?? this.requireEntry(id);
   }
 
   private async configure(entry: Entry, phase: 'startup' | 'enable') {
@@ -743,6 +831,11 @@ export class Host {
         entry.status = 'active';
         entry.failures = 0;
         this.preferences.record(entry, 0);
+        // Nothing can be written on a published page, so a plugin that has to
+        // convert its data hears of the update again.
+        if (!this.isShared) {
+          this.preferences.recordActivation(entry);
+        }
         this.update();
         return result;
       })
@@ -892,13 +985,13 @@ export class Host {
     action: 'enable' | 'disable' | 'remove',
     saved?: string | null
   ) {
-    const entry = this.requireEntry(id);
     const stopping = action !== 'enable';
+    const entry = stopping ? this.requireKnown(id) : this.requireEntry(id);
     this.checkRelated(entry.manifest, stopping);
     if (!stopping && this.changedRevisions.has(id)) {
       throw new Error('Plugin changed. Reload to retry.');
     }
-    if (stopping && !entry.source.installed) {
+    if (stopping && !entry.source.installed && !entry.source.recorded) {
       throw new Error('Plugin is not installed');
     }
     try {
@@ -907,8 +1000,14 @@ export class Host {
         this.checkRelated(entry.manifest, true);
         for (const dependent of this.dependents(id)) {
           await this.disable(dependent);
+          // Offered again together with this one.
+          this.options.storage.setItem(
+            `stopped-with:${dependent.manifest.id}`,
+            id
+          );
         }
         await this.disable(entry);
+        this.options.storage.removeItem(`stopped-with:${id}`);
         if (action === 'remove') {
           await dropLocal(
             this.dataAccount,
@@ -926,8 +1025,9 @@ export class Host {
           await this.secrets.clear(id, this.account);
           this.clearDeviceData(id);
           this.grants.clear(id);
-          this.options.storage.removeItem(`pin:${id}`);
-          this.options.storage.removeItem(`rollback:${id}`);
+          for (const key of removedKeys) {
+            this.options.storage.removeItem(`${key}:${id}`);
+          }
           this.options.storage.setItem(
             `enabled:${id}`,
             `removed:${entry.source.base}`
@@ -935,7 +1035,9 @@ export class Host {
           this.remember(entry, `removed:${entry.source.base}`);
           entry.source.removed = true;
           entry.source.installed = false;
+          entry.source.recorded = false;
           entry.source.offlineReady = undefined;
+          this.withdrawn.delete(id);
           await this.server?.removeFiles(entry.source.base).catch(console.warn);
         }
       } else if (isStopped(entry.status)) {
@@ -972,7 +1074,7 @@ export class Host {
     // settings list was rendered. Optional dependencies never block a change.
     const checked = new Set<string>();
     const visit = (id: string) => {
-      const entry = this.entries.get(id);
+      const entry = this.entries.get(id) ?? this.withdrawn.get(id);
       if (!entry || checked.has(id)) {
         return;
       }
@@ -1025,9 +1127,14 @@ export class Host {
     entry.status = this.stoppedStatus(entry);
   }
 
-  /** What the next start runs. The user may not have reloaded the app yet. */
+  /**
+   * What the next start runs. The user may not have reloaded the app yet, or
+   * have decided about the listed update.
+   */
   private approved({ manifest, source }: Entry) {
-    return this.changedRevisions.get(manifest.id)?.approval ?? source.approval;
+    const changed = this.changedRevisions.get(manifest.id)?.approval;
+    const paused = source.installed ? undefined : source.previousApproval;
+    return changed ?? paused ?? source.approval;
   }
 
   /** What this window last knew to be saved about the plugin. */
@@ -1081,7 +1188,10 @@ export class Host {
       if (source.savedApproval === undefined) {
         continue;
       }
-      const approval = this.approved(entry);
+      // Another window can only have approved what this entry shows.
+      const approval = source.installed
+        ? this.approved(entry)
+        : source.approval;
       const saved = this.options.storage.getItem(`enabled:${id}`);
       const reinstalled =
         entry.installation !==
@@ -1165,13 +1275,18 @@ export class Host {
 
   // Resolve the shared catalog once for the whole settings list. A plugin
   // can be compatible but still need a separately approved dependency.
-  enableIssues(replacement?: Manifest) {
+  enableIssues(
+    /** Other versions, as if the user had already changed to them. */
+    replacements: readonly Manifest[] = [],
+    /** Plugins that the user turns on in the same change. */
+    enabling: ReadonlySet<string> = new Set()
+  ) {
     const candidates = new Map<string, Manifest>();
     for (const [key, entry] of this.entries) {
-      candidates.set(
-        key,
-        replacement?.id === key ? replacement : entry.manifest
-      );
+      candidates.set(key, entry.manifest);
+    }
+    for (const manifest of replacements) {
+      candidates.set(manifest.id, manifest);
     }
     const { platform, version } = this.options;
     const running = [...this.entries.values()]
@@ -1184,6 +1299,7 @@ export class Host {
       const entry = this.requireEntry(id);
       const { manifest, source, status } = entry;
       return (
+        enabling.has(id) ||
         this.isOn(entry) ||
         (source.enabled &&
           status !== 'disabled' &&
@@ -1197,17 +1313,36 @@ export class Host {
       claimed
     );
     for (const id of order) {
-      const { dependencies } =
-        replacement?.id === id ? replacement : this.requireEntry(id).manifest;
+      const { dependencies } = candidates.get(id) ?? { dependencies: {} };
       for (const dep of Object.keys(dependencies)) {
         const dependency = this.requireEntry(dep);
-        if (!this.isOn(dependency)) {
-          failures.set(id, `Enable ${dependency.manifest.name} (${dep}) first`);
+        if (!this.isOn(dependency) && !enabling.has(dep)) {
+          failures.set(
+            id,
+            this.awaitedApproval(dependency) ??
+              `Enable ${dependency.manifest.name} (${dep}) first`
+          );
           break;
         }
       }
     }
+    for (const [id, { source }] of this.entries) {
+      if (source.revoked && !replacements.some(next => next.id === id)) {
+        failures.set(id, I18n['com.affine.plugins.update.revoked']());
+      }
+    }
     return failures;
+  }
+
+  /** What a change to this version alone would keep from running. */
+  revisionIssues(id: string, next: Manifest) {
+    const issues = this.enableIssues([next]);
+    return [this.requireEntry(id), ...this.dependents(id)].flatMap(
+      ({ manifest }) => {
+        const reason = issues.get(manifest.id);
+        return reason ? [`${manifest.name}: ${reason}`] : [];
+      }
+    );
   }
 
   async changeRevision(id: string, options?: DownloadOptions) {
@@ -1224,12 +1359,9 @@ export class Host {
         throw new Error('Plugin changed. Reload to retry.');
       }
       this.checkRelated(next.manifest);
-      const issues = this.enableIssues(next.manifest);
-      for (const entry of [target, ...this.dependents(id)]) {
-        const reason = issues.get(entry.manifest.id);
-        if (reason) {
-          throw new Error(`${entry.manifest.name}: ${reason}`);
-        }
+      const [issue] = this.revisionIssues(id, next.manifest);
+      if (issue) {
+        throw new Error(issue);
       }
       return next;
     };
@@ -1240,6 +1372,395 @@ export class Host {
       const wasOff = source.savedApproval?.startsWith('disabled:');
       const decision = (wasOff ? 'disabled:' : '') + approval;
       this.changedRevisions.set(id, { approval, decision });
+    });
+  }
+
+  /** The version that a change leads to. */
+  private target({ id, update }: PlannedChange) {
+    const { manifest, source } = this.requireEntry(id);
+    const { alternate } = source;
+    return update && alternate?.action === 'Update'
+      ? { manifest: alternate.manifest, alternate }
+      : { manifest };
+  }
+
+  private plan(change: string | PlannedChange): PlannedChange {
+    if (typeof change !== 'string') {
+      return change;
+    }
+    const entry = this.requireEntry(change);
+    const { source } = entry;
+    // Of a plugin that runs, only another version can be meant. Asking for one
+    // that cannot run here says why.
+    const update =
+      hasUpdate(source) ||
+      (this.isOn(entry) && source.alternate?.action === 'Update');
+    // An update does not turn on what the user has turned off.
+    const enable = !update || !source.savedApproval?.startsWith('disabled:');
+    return { id: change, update, enable };
+  }
+
+  /**
+   * What belongs to a change of these plugins, for the user to review: the
+   * plugins they require, updates of dependents that need the new version, and
+   * dependents that were turned off together with one of them.
+   */
+  proposeChanges(ids: readonly (string | PlannedChange)[]) {
+    const { storage } = this.options;
+    const found = new Map<string, ProposedChange>();
+    const add = (
+      change: string | PlannedChange,
+      because: ProposedChange['because']
+    ) => {
+      const planned = this.plan(change);
+      if (found.has(planned.id)) {
+        return;
+      }
+      found.set(planned.id, { ...planned, because });
+      for (const [id, range] of Object.entries(
+        this.target(planned).manifest.dependencies
+      )) {
+        const provider = this.entries.get(id);
+        if (!provider) {
+          continue;
+        }
+        const fits = satisfies(provider.manifest.version, range);
+        const next = this.target({ id, update: true, enable: true }).manifest;
+        const update = !fits && satisfies(next.version, range);
+        if (!this.isOn(provider) || update) {
+          add({ id, update, enable: true }, 'required');
+        }
+      }
+    };
+    ids.forEach(change => add(change, 'chosen'));
+    for (const planned of found.values()) {
+      const { id, version } = this.target(planned).manifest;
+      for (const entry of this.dependents(id, true)) {
+        const range = entry.manifest.dependencies[id];
+        if (!range || !hasUpdate(entry.source)) {
+          continue;
+        }
+        const change = this.plan(entry.manifest.id);
+        const next = this.target(change).manifest.dependencies[id];
+        if (next === undefined || satisfies(version, next)) {
+          add(change, 'dependent');
+        }
+      }
+    }
+    for (const [id, { source }] of this.entries) {
+      const provider = storage.getItem(`stopped-with:${id}`);
+      const isUnchanged =
+        source.installed &&
+        storage.getItem(`enabled:${id}`) === `disabled:${source.approval}`;
+      if (provider && isUnchanged && found.get(provider)?.enable) {
+        add({ id, update: false, enable: true }, 'restored');
+      }
+    }
+    return [...found.values()];
+  }
+
+  /** Why these changes cannot be made together, and what they would stop. */
+  checkChanges(changes: readonly (string | PlannedChange)[]) {
+    const plan = changes.map(change => this.plan(change));
+    const targets = plan.map(change => ({ ...change, ...this.target(change) }));
+    const changed = new Set(plan.map(({ id }) => id));
+    const failures = this.enableIssues(
+      targets.flatMap(({ manifest, alternate }) =>
+        alternate ? [manifest] : []
+      ),
+      new Set(plan.filter(({ enable }) => enable).map(({ id }) => id))
+    );
+    const { platform, version } = this.options;
+    const issues = targets.flatMap(({ id, enable, manifest, alternate }) => {
+      const { source } = this.requireEntry(id);
+      const issue =
+        alternate?.issue ??
+        (enable || (!alternate && source.revoked)
+          ? failures.get(id)
+          : hostIssue(manifest, platform, version));
+      return issue ? [`${manifest.name}: ${issue}`] : [];
+    });
+    const broken: BrokenDependent[] = [];
+    const stopped = new Set<string>();
+    const visit = (provider: Manifest, runs: boolean) => {
+      for (const entry of this.entries.values()) {
+        const { source, manifest } = entry;
+        const range = manifest.dependencies[provider.id];
+        if (
+          range &&
+          !changed.has(manifest.id) &&
+          !stopped.has(manifest.id) &&
+          source.installed &&
+          source.enabled &&
+          !(runs && satisfies(provider.version, range))
+        ) {
+          stopped.add(manifest.id);
+          broken.push({ entry, provider, range });
+          visit(manifest, false);
+        }
+      }
+    };
+    for (const { manifest } of targets) {
+      visit(manifest, true);
+    }
+    return { issues, broken };
+  }
+
+  /** Whether this change works together with everything that it needs. */
+  canChange(change: string | PlannedChange) {
+    const needed = this.proposeChanges([change]).filter(
+      ({ because }) => because !== 'dependent'
+    );
+    return !this.checkChanges(needed).issues.length;
+  }
+
+  /**
+   * Approve several plugins at once. An ID stands for the update that is
+   * offered for that plugin, or else for turning it on. Every file is checked
+   * before the first approval changes. If one plugin cannot be changed, none is.
+   * Updates take effect with the next start, so the app reloads once for all of
+   * them: see `reloadNeeded`.
+   */
+  applyChanges(
+    changes: readonly (string | PlannedChange)[],
+    options?: DownloadOptions
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.options.managementOnly) {
+        throw new PluginError('unavailable', 'Plugins are off');
+      }
+      const { storage } = this.options;
+      const planned = new Map(
+        changes.map(change => this.plan(change)).map(item => [item.id, item])
+      );
+      const checkTogether = () => {
+        const { issues } = this.checkChanges([...planned.values()]);
+        if (issues.length) {
+          throw new PluginError('unavailable', issues.join('\n'));
+        }
+      };
+      checkTogether();
+      // Providers first, which is also the order in which they start.
+      const items = [...planned.keys()]
+        .flatMap(id => this.withDependencies(id))
+        .filter((id, index, all) => all.indexOf(id) === index)
+        .flatMap(id => {
+          const change = planned.get(id);
+          return change
+            ? [
+                {
+                  ...change,
+                  ...this.target(change),
+                  entry: this.requireEntry(id),
+                  saved: storage.getItem(`enabled:${id}`),
+                },
+              ]
+            : [];
+        });
+      const check = () => {
+        for (const { id, manifest, alternate, saved } of items) {
+          if (
+            this.changedRevisions.has(id) ||
+            saved !== storage.getItem(`enabled:${id}`)
+          ) {
+            throw new PluginError(
+              'stale',
+              'Plugin approval changed. Reload to retry.'
+            );
+          }
+          this.checkRelated(manifest);
+          alternate?.check?.();
+        }
+        checkTogether();
+      };
+      check();
+      await this.server?.checkInstall();
+      await whileUsingFiles(async () => {
+        for (const { entry, manifest, alternate } of items) {
+          const { source } = entry;
+          options?.signal?.throwIfAborted();
+          try {
+            if (alternate) {
+              await alternate.download?.(options);
+            } else {
+              const saved = await source.verifyFiles?.(options);
+              source.offlineReady = saved?.offlineReady ?? source.offlineReady;
+            }
+          } catch (error) {
+            options?.signal?.throwIfAborted();
+            throw new PluginError(
+              error instanceof PluginError ? error.code : 'unavailable',
+              `${manifest.name}: ${errorText(error)}`,
+              { cause: error }
+            );
+          }
+        }
+        await catalogTransition(async () => {
+          await this.server?.checkInstall();
+          options?.signal?.throwIfAborted();
+          check();
+          await this.saveTogether(items);
+        });
+      });
+      const updates = items.some(
+        ({ entry, alternate }) => alternate || entry.source.previousApproval
+      );
+      const starting: Entry[] = [];
+      for (const { id, entry, alternate, enable } of items) {
+        const wasStopped = isStopped(entry.status);
+        if (alternate) {
+          const { approval } = alternate;
+          const decision = (enable ? '' : 'disabled:') + approval;
+          this.changedRevisions.set(id, { approval, decision });
+          entry.source.alternate = undefined;
+          entry.source.keep = undefined;
+        } else {
+          this.approve(entry, enable);
+        }
+        if (enable && wasStopped) {
+          entry.reason = undefined;
+          if (updates) {
+            this.dispose(entry);
+            entry.status = 'pending reload';
+          } else {
+            starting.push(entry);
+          }
+        }
+      }
+      try {
+        await this.launch(starting);
+      } finally {
+        this.updateReasons();
+        this.update();
+      }
+    });
+  }
+
+  /** Save every approval or, if storage refuses one, none of them. */
+  private async saveTogether(
+    items: (PlannedChange & {
+      entry: Entry;
+      alternate?: Source['alternate'];
+    })[]
+  ) {
+    const { storage } = this.options;
+    const before = items.flatMap(({ id }) =>
+      ['enabled', ...removedKeys].map(key => {
+        const name = `${key}:${id}`;
+        return [name, storage.getItem(name)] as const;
+      })
+    );
+    try {
+      for (const { id, enable, entry, alternate } of items) {
+        if (alternate) {
+          alternate.save?.(enable);
+        } else {
+          await this.options.setEnabled?.(id, enable, entry.source);
+        }
+      }
+    } catch (error) {
+      // Remove everything first, so that the rest fits again.
+      for (const [key] of before) {
+        storage.removeItem(key);
+      }
+      for (const [key, value] of before) {
+        if (value !== null) {
+          storage.setItem(key, value);
+        }
+      }
+      throw storageError(error);
+    }
+  }
+
+  /**
+   * Ask the server what it lists now. This reads the catalog's index and no
+   * plugin files. New versions are offered after a reload; a version that the
+   * server revoked stops at once, and stays off on the next offline start.
+   */
+  async checkForUpdates() {
+    const server = this.server;
+    const listed = await server?.listed();
+    if (!server || !listed) {
+      return;
+    }
+    // Another window may have chosen another server meanwhile.
+    server.checkServer();
+    const published = new Map<string, ListedRevision>();
+    const unlisted = new Set<string>();
+    const stopped: Entry[] = [];
+    for (const [id, entry] of this.entries) {
+      const { source, status } = entry;
+      if (!source.recorded && !source.installed) {
+        continue;
+      }
+      const isRevoked = listed.revoked
+        .get(id)
+        ?.some(hash => source.hashes?.has(hash));
+      if (isRevoked && !source.revoked) {
+        source.revoked = true;
+        if (source.installed && !isStopped(status)) {
+          stopped.push(entry);
+        }
+        try {
+          this.options.storage.setItem(`revoked:${id}`, source.approval);
+        } catch (error) {
+          // Storage is full. It still has to stop here.
+          console.warn(error);
+        }
+      }
+      const revision = listed.revisions.get(id);
+      const known = [
+        source.approval,
+        source.previousApproval,
+        source.alternate?.approval,
+        this.changedRevisions.get(id)?.approval,
+      ];
+      if (revision && !known.includes(revision.approval)) {
+        published.set(id, revision);
+      } else if (listed.ids && !listed.ids.has(id)) {
+        unlisted.add(id);
+      }
+    }
+    this.published = published;
+    this.unlisted = unlisted;
+    for (const entry of stopped) {
+      this.stop(entry, 'pending reload');
+      entry.reason = I18n['com.affine.plugins.update.revoked']();
+    }
+    if (stopped.length) {
+      this.updateReasons();
+    }
+    this.update();
+  }
+
+  /** The user approved another version, which the next start runs. */
+  get reloadNeeded() {
+    return (
+      this.changedRevisions.size > 0 ||
+      [...this.entries.values()].some(
+        ({ status }) => status === 'pending reload'
+      )
+    );
+  }
+
+  /** Keep the version on this device whatever the server lists from now on. */
+  keepVersion(id: string) {
+    return this.enqueue(async () => {
+      const entry = this.requireEntry(id);
+      const { keep } = entry.source;
+      if (!keep) {
+        throw new Error('Plugin changed. Reload to retry.');
+      }
+      this.checkRelated(entry.manifest);
+      await keep.apply();
+      entry.source.keep = undefined;
+      if (entry.source.installed) {
+        entry.source.why = 'held';
+      } else {
+        // The version that the user keeps loads with the next start.
+        entry.status = 'pending reload';
+      }
+      this.update();
     });
   }
 
@@ -1268,21 +1789,38 @@ export class Host {
       this.options.storage.removeItem(`pin:${id}`);
     }
     await this.options.setEnabled?.(id, true, entry.source);
-    if (entry.source.savedApproval !== undefined) {
-      entry.source.savedApproval = entry.source.approval;
+    this.approve(entry);
+    await this.launch([entry]);
+  }
+
+  /** The listed revision of this plugin has just been saved as approved. */
+  private approve(entry: Entry, enabled = true) {
+    const { source, manifest } = entry;
+    if (source.savedApproval !== undefined) {
+      source.savedApproval = (enabled ? '' : 'disabled:') + source.approval;
     }
-    entry.source.installed = true;
-    entry.source.enabled = true;
-    entry.source.removed = false;
+    source.installed = true;
+    source.recorded = true;
+    source.enabled = enabled;
+    source.removed = false;
+    source.keep = undefined;
+    this.options.storage.removeItem(`stopped-with:${manifest.id}`);
     this.preferences.record(entry, 0);
     entry.failures = 0;
-    this.guard.forget(id);
+    this.guard.forget(manifest.id);
     entry.crashes = 0;
-    const started = [entry];
-    await this.restart(entry);
-    // Its approved dependents waited for it. A disabled one stays off.
+  }
+
+  /** Start these in the given order, and everything that waited for them. */
+  private async launch(entries: Entry[]) {
+    const started = [...entries];
+    for (const entry of entries) {
+      await this.restart(entry);
+    }
+    // Their approved dependents waited for them. A disabled one stays off.
     for (
-      let next = this.isOn(entry) && this.nextUnblocked();
+      let next =
+        entries.some(entry => this.isOn(entry)) && this.nextUnblocked();
       next;
       next = this.nextUnblocked()
     ) {
@@ -1360,7 +1898,7 @@ export class Host {
   }
 
   clearDeviceData(id: string) {
-    this.checkDecision(this.requireEntry(id), true);
+    this.checkDecision(this.requireKnown(id), true);
     this.preferences.clearDeviceData(id);
     this.guard.forget(id);
   }

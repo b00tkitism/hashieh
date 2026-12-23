@@ -43,6 +43,12 @@ export function createDevice(root, globals = {}, options = {}) {
       ),
     publish: (id, version, assets) =>
       releases.set(id, contents(id, version, assets)),
+    /** Publish a manifest with other fields than the usual ones. */
+    release: (id, version, changes, assets) =>
+      releases.set(id, contents(id, version, assets, changes)),
+    withdraw: id => releases.delete(id),
+    /** What the catalog marks as unsafe: hashes, by plugin. */
+    revoked: new Map(),
     keys: async base =>
       (await records('readonly', store => store.getAllKeys())).filter(key =>
         key.startsWith(base)
@@ -82,7 +88,10 @@ export function createDevice(root, globals = {}, options = {}) {
       const { pathname } = new URL(url);
       if (pathname.endsWith('/index.json')) {
         return Response.json(
-          Array.from(releases, ([id, files]) => catalogEntry(id, files))
+          Array.from(releases, ([id, files]) => ({
+            ...catalogEntry(id, files),
+            revoked: device.revoked.get(id),
+          }))
         );
       }
       for (const [id, files] of releases) {
@@ -133,10 +142,12 @@ export function createDevice(root, globals = {}, options = {}) {
         api.setSourceEnabled(storage, id, enabled, source),
       ...options,
     });
-    const found = await api.discoverSources('web', storage, host.errors);
+    const found = await api.discoverSources('web', storage, host.errors, {
+      version: '0.27.5',
+    });
     host.account = found.account;
     host.server = found.server;
-    await host.load(found.sources);
+    await host.load(found.sources, found.withdrawn);
     await host.start();
     // Cleanup and repairs continue after startup.
     await host.maintained;
@@ -148,7 +159,7 @@ export function createDevice(root, globals = {}, options = {}) {
   return device;
 }
 
-function contents(id, version, assets = {}) {
+function contents(id, version, assets = {}, changes = {}) {
   return {
     'affine-plugin.json': JSON.stringify({
       id,
@@ -158,6 +169,7 @@ function contents(id, version, assets = {}) {
       tier: 'stable',
       platforms: ['web'],
       main: 'dist/renderer.js',
+      ...changes,
     }),
     'dist/renderer.js': `export const version = '${version}'`,
     ...assets,

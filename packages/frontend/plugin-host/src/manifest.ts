@@ -9,6 +9,11 @@ export const identifier = z
   .regex(/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/)
   .refine(id => id !== 'index.json' && id !== 'revision.json');
 const name = z.string().min(1).max(200);
+// The host puts it into its own sentences. Line breaks, other control
+// characters and changes of the writing direction could imitate those.
+const pluginName = name.regex(
+  /^[^\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]*$/u
+);
 const token = z.string().regex(/^[\w.-]+$/);
 const icon = z
   .string()
@@ -148,7 +153,7 @@ export const manifest = z
   .object({
     $schema: z.string().optional(),
     id: identifier,
-    name,
+    name: pluginName,
     description: z.string().max(400).optional(),
     changelog: changelog.optional(),
     icon: icon.optional(),
@@ -354,6 +359,30 @@ export function findConflict(
   return undefined;
 }
 
+/**
+ * Why a client can never run this version, whatever else is installed. Without
+ * `version`, the required version of AFFiNE is not checked.
+ */
+export function hostIssue(
+  { sdkVersion, engines, platforms }: Manifest,
+  platform: Platform,
+  version?: string
+): string | undefined {
+  if (!supportedSdkVersions.some(supported => supported === sdkVersion)) {
+    return `Requires SDK ${sdkVersion}; host provides ${supportedSdkVersions.join(', ')}`;
+  }
+  if (engines && version && !satisfies(version, engines.affine)) {
+    return `Requires AFFiNE ${engines.affine}`;
+  }
+  if (
+    !platforms.includes(platform) &&
+    !(['ios', 'android'].includes(platform) && platforms.includes('mobile'))
+  ) {
+    return `Unsupported platform: ${platform}`;
+  }
+  return undefined;
+}
+
 export function resolvePlugins(
   plugins: Map<string, Manifest>,
   platform: Platform,
@@ -383,33 +412,22 @@ export function resolvePlugins(
     if (!definition) {
       return false;
     }
-    if (
-      !supportedSdkVersions.some(version => version === definition.sdkVersion)
-    ) {
-      return fail(
-        `Requires SDK ${definition.sdkVersion}; host provides ${supportedSdkVersions.join(', ')}`
-      );
-    }
-    if (definition.engines && !satisfies(version, definition.engines.affine)) {
-      return fail(`Requires AFFiNE ${definition.engines.affine}`);
-    }
-    if (
-      !definition.platforms.includes(platform) &&
-      !(
-        ['ios', 'android'].includes(platform) &&
-        definition.platforms.includes('mobile')
-      )
-    ) {
-      return fail(`Unsupported platform: ${platform}`);
+    const issue = hostIssue(definition, platform, version);
+    if (issue) {
+      return fail(issue);
     }
     visiting.add(id);
     try {
       for (const [dep, range] of Object.entries(definition.dependencies)) {
         const target = plugins.get(dep);
-        if (!target || !satisfies(target.version, range) || !visit(dep)) {
+        const other =
+          target &&
+          !satisfies(target.version, range) &&
+          `found ${target.version}`;
+        if (!target || other || !visit(dep)) {
           return fail(
             failures.get(id) ??
-              `Requires ${dep}@${range}: ${failures.get(dep) ?? 'unavailable'}`
+              `Requires ${dep}@${range}: ${other || (failures.get(dep) ?? 'unavailable')}`
           );
         }
       }

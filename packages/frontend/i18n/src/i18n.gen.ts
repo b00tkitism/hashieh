@@ -6106,6 +6106,291 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.permission.optional"](): string;
     /**
+      * `Every plugin can read the notes stored on this device, including notes that are not open.`
+      */
+    ["com.affine.plugins.permission.read"](): string;
+    /**
+      * `Change or delete the contents of your notes and other data that syncs with your workspaces.`
+      */
+    ["com.affine.plugins.permission.write"](): string;
+    /**
+      * `Keep data on this device and in your workspaces, and read files attached to your notes.`
+      */
+    ["com.affine.plugins.permission.storage"](): string;
+    /**
+      * `Contact servers on the internet. This can send out anything the plugin can read.`
+      */
+    ["com.affine.plugins.permission.net"](): string;
+    /**
+      * `Send explicitly supplied text to AFFiNE AI. May use your AI quota.`
+      */
+    ["com.affine.plugins.permission.ai-generate"](): string;
+    /**
+      * `Let AFFiNE chat use actions of this plugin. Their results go to your AI provider and can contain notes and data that the plugin keeps. Edits require separate confirmation.`
+      */
+    ["com.affine.plugins.permission.ai-tools"](): string;
+    /**
+      * `{{tool}} (contacts servers)`
+      */
+    ["com.affine.plugins.permission.tool-network"](options: {
+        readonly tool: string;
+    }): string;
+    /**
+      * `Servers: {{servers}}.`
+      */
+    ["com.affine.plugins.permission.servers"](options: {
+        readonly servers: string;
+    }): string;
+    /**
+      * `It asks you before it contacts any other server.`
+      */
+    ["com.affine.plugins.permission.other-servers"](): string;
+    /**
+      * `Asks you first: {{permission}}`
+      */
+    ["com.affine.plugins.permission.asks"](options: {
+        readonly permission: string;
+    }): string;
+    /**
+      * `New installation`
+      */
+    ["com.affine.plugins.review.install"](): string;
+    /**
+      * `Turn on again. You have approved this version before.`
+      */
+    ["com.affine.plugins.review.enable"](): string;
+    /**
+      * `Newer version.`
+      */
+    ["com.affine.plugins.review.upgrade"](): string;
+    /**
+      * `Older version. The server offers a version from before the one you approved.`
+      */
+    ["com.affine.plugins.review.downgrade"](): string;
+    /**
+      * `Same version number, but different files.`
+      */
+    ["com.affine.plugins.review.rebuild"](): string;
+    /**
+      * `Needed by another plugin in this list.`
+      */
+    ["com.affine.plugins.review.required"](): string;
+    /**
+      * `Needs one of the other new versions. Tick it to update it as well.`
+      */
+    ["com.affine.plugins.review.dependent"](): string;
+    /**
+      * `Was turned off together with a plugin in this list.`
+      */
+    ["com.affine.plugins.review.restored"](): string;
+    /**
+      * `It stays turned off.`
+      */
+    ["com.affine.plugins.review.stays-off"](): string;
+    /**
+      * `New permissions:`
+      */
+    ["com.affine.plugins.review.new-permissions"](): string;
+    /**
+      * `Permissions`
+      */
+    ["com.affine.plugins.review.permissions"](): string;
+    /**
+      * `Changes to requirements`
+      */
+    ["com.affine.plugins.review.requirements"](): string;
+    /**
+      * `ID`
+      */
+    ["com.affine.plugins.review.id"](): string;
+    /**
+      * `Type`
+      */
+    ["com.affine.plugins.review.tier"](): string;
+    /**
+      * `Source`
+      */
+    ["com.affine.plugins.review.source"](): string;
+    /**
+      * `Fingerprint`
+      */
+    ["com.affine.plugins.review.fingerprint"](): string;
+    /**
+      * `Written by the publisher, not checked by AFFiNE`
+      */
+    ["com.affine.plugins.review.publisher"](): string;
+    /**
+      * `{{name}} will stop: it needs {{provider}} {{range}}, and this change leaves {{version}}.`
+      */
+    ["com.affine.plugins.review.breaks"](options: Readonly<{
+        name: string;
+        provider: string;
+        range: string;
+        version: string;
+    }>): string;
+    /**
+      * `Waits for your decision about {{name}} {{version}}`
+      */
+    ["com.affine.plugins.update.provider"](options: Readonly<{
+        name: string;
+        version: string;
+    }>): string;
+    /**
+      * `Your plugin server marked this version as unsafe, so it does not run.`
+      */
+    ["com.affine.plugins.update.revoked"](): string;
+    /**
+      * `Your plugin server marked version {{version}} as unsafe, so it does not run.`
+      */
+    ["com.affine.plugins.update.revoked-before"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Version {{version}} is paused until you update or keep it.`
+      */
+    ["com.affine.plugins.update.paused"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `You keep version {{version}}. New versions do not replace it until you update.`
+      */
+    ["com.affine.plugins.update.held"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Version {{version}} does not run here: {{reason}}. The version you approved keeps running.`
+      */
+    ["com.affine.plugins.update.incompatible"](options: Readonly<{
+        version: string;
+        reason: string;
+    }>): string;
+    /**
+      * `Version {{version}} is available. Reload to review it.`
+      */
+    ["com.affine.plugins.update.published"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Your plugin server no longer offers this plugin. It stops when AFFiNE reloads.`
+      */
+    ["com.affine.plugins.update.unlisted"](): string;
+    /**
+      * `Update`
+      */
+    ["com.affine.plugins.update.update"](): string;
+    /**
+      * `Update to {{version}}`
+      */
+    ["com.affine.plugins.update.to"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Roll back`
+      */
+    ["com.affine.plugins.update.roll-back"](): string;
+    /**
+      * `Roll back to {{version}}`
+      */
+    ["com.affine.plugins.update.roll-back-to"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Only the plugin’s code changes. Older versions may not read newer data.`
+      */
+    ["com.affine.plugins.update.older-data"](): string;
+    /**
+      * `Keep version {{version}}`
+      */
+    ["com.affine.plugins.update.keep"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Check for updates`
+      */
+    ["com.affine.plugins.update.check"](): string;
+    /**
+      * `No new versions`
+      */
+    ["com.affine.plugins.update.none-found"](): string;
+    /**
+      * `New versions: {{total}}. Reload to review them.`
+      */
+    ["com.affine.plugins.update.found"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Reload to finish your changes.`
+      */
+    ["com.affine.plugins.update.reload"](): string;
+    /**
+      * `Updates ({{total}})`
+      */
+    ["com.affine.plugins.update.filter"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Updates available ({{total}})`
+      */
+    ["com.affine.plugins.update.available"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Review all updates`
+      */
+    ["com.affine.plugins.update.review-all"](): string;
+    /**
+      * `Installed`
+      */
+    ["com.affine.plugins.update.installed"](): string;
+    /**
+      * `No longer offered`
+      */
+    ["com.affine.plugins.update.withdrawn"](): string;
+    /**
+      * `Your plugin server no longer offers this plugin, so it does not run. Its data stays on this device until you remove it.`
+      */
+    ["com.affine.plugins.update.withdrawn-help"](): string;
+    /**
+      * `{{total}} plugin updates`
+      */
+    ["com.affine.plugins.update.badge"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Review`
+      */
+    ["com.affine.plugins.update.review"](): string;
+    /**
+      * `Marked as unsafe by your plugin server and stopped: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.revoked"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `No longer offered by your plugin server: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.withdrawn"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Updates need your approval. Paused until you decide: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.paused"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Updates available: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.available"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `New versions available: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.published"](options: {
+        readonly names: string;
+    }): string;
+    /**
       * `Trust {{name}} {{version}} ({{id}})?`
       */
     ["com.affine.plugins.trust-install"](options: Readonly<{

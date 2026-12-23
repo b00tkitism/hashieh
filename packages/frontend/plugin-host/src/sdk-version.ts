@@ -29,6 +29,7 @@ export const features: ReadonlySet<string> = new Set([
   'change-events',
   'local-collections',
   'unsaved-work',
+  'update-lifecycle',
   'views',
   'doc-menus',
   'published-pages',

@@ -325,15 +325,15 @@ async function checkConsent(page, origin, approval) {
     'undefined'
   );
   for (const accept of [false, true]) {
-    const confirmation = page.waitForEvent('dialog').then(async dialog => {
-      const text = dialog.message();
-      await (accept ? dialog.accept() : dialog.dismiss());
-      assert(text.includes(origin));
-      assert(text.includes(approval));
-      assert(text.includes(matrixId));
-      assert(text.includes('workspace.write'));
-    });
-    await Promise.all([confirmation, enable.click()]);
+    await enable.click();
+    const dialog = page.locator('dialog').filter({ hasText: approval });
+    const text = await dialog.innerText();
+    assert(text.includes(origin));
+    assert(text.includes(matrixId));
+    assert(text.includes('Change or delete the contents of your notes'));
+    const answer = accept ? '.ext-accept' : '.ext-footer button';
+    await dialog.locator(answer).first().click();
+    await dialog.waitFor({ state: 'detached' });
     if (!accept) {
       assert.equal(
         await page.evaluate(() => typeof window.probeHooks),
@@ -418,7 +418,7 @@ async function checkEnabled(page, approval) {
       page
         .locator('article')
         .filter({ hasText: 'Matrix 1.0.0' })
-        .getByRole('button', { name: 'Disable', exact: true })
+        .getByRole('switch', { name: 'Matrix', exact: true })
         .click(),
     ]);
     await page.waitForFunction(() => !window.probe && window.currentWorkspace);

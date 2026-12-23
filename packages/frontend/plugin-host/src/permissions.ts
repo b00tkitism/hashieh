@@ -1,26 +1,23 @@
+import { I18n } from '@affine/i18n';
+
 import { asksForServers, type Permission } from './grants';
 import type { Manifest } from './manifest';
 
 // Reading needs no capability, so it belongs in every approval.
-export const readAccess =
-  'Every plugin can read the notes stored on this device, including notes that are not open.';
+export const readAccess = () => I18n['com.affine.plugins.permission.read']();
 
-const descriptions: Record<Manifest['capabilities'][number], string> = {
-  'workspace.write':
-    'Change or delete the contents of your notes and other data that syncs with your workspaces.',
-  storage:
-    'Keep data on this device and in your workspaces, and read files attached to your notes.',
-  net: 'Contact servers on the internet. This can send out anything the plugin can read.',
-  'ai.generate':
-    'Send explicitly supplied text to AFFiNE AI. May use your AI quota.',
-  'ai.tools':
-    'Expose plugin actions and their results to AFFiNE chat. Edits require separate confirmation.',
+const descriptions: Record<Manifest['capabilities'][number], () => string> = {
+  'workspace.write': () => I18n['com.affine.plugins.permission.write'](),
+  storage: () => I18n['com.affine.plugins.permission.storage'](),
+  net: () => I18n['com.affine.plugins.permission.net'](),
+  'ai.generate': () => I18n['com.affine.plugins.permission.ai-generate'](),
+  'ai.tools': () => I18n['com.affine.plugins.permission.ai-tools'](),
 };
 
 export function permissionDescription(
   capability: Manifest['capabilities'][number]
 ) {
-  return `${capability}: ${descriptions[capability]}`;
+  return `${capability}: ${descriptions[capability]()}`;
 }
 
 /** Which servers `net` means, for people. */
@@ -28,8 +25,12 @@ function serverDescription(manifest: Manifest) {
   const servers = (manifest.hosts ?? []).filter(host => host !== '*');
   const asks = asksForServers(manifest);
   return [
-    servers.length ? `Servers: ${servers.join(', ')}.` : '',
-    asks ? 'It asks you before it contacts any other server.' : '',
+    servers.length
+      ? I18n['com.affine.plugins.permission.servers']({
+          servers: servers.join(', '),
+        })
+      : '',
+    asks ? I18n['com.affine.plugins.permission.other-servers']() : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -46,8 +47,10 @@ const describe = (
 export function permissionDescriptions(manifest: Manifest) {
   return [
     ...manifest.capabilities.map(name => describe(manifest, name)),
-    ...(manifest.optionalCapabilities ?? []).map(
-      name => `Asks you first: ${describe(manifest, name)}`
+    ...(manifest.optionalCapabilities ?? []).map(name =>
+      I18n['com.affine.plugins.permission.asks']({
+        permission: describe(manifest, name),
+      })
     ),
   ];
 }
@@ -55,7 +58,7 @@ export function permissionDescriptions(manifest: Manifest) {
 /** The text of a question that a running plugin causes. */
 export function permissionQuestion(manifest: Manifest, permission: Permission) {
   if (permission.startsWith('net:')) {
-    return `net: ${descriptions.net}`;
+    return permissionDescription('net');
   }
   return describe(manifest, permission as Manifest['capabilities'][number]);
 }
@@ -69,6 +72,29 @@ export function requestedAccess(manifest: Manifest): string[] {
       host === '*' ? 'Servers that you allow' : `Server ${host}`
     ),
   ];
+}
+
+/** What this version may do and the approved one could not. */
+export function newPermissions(previous: Manifest | undefined, next: Manifest) {
+  const before = previous && requestedAccess(previous);
+  return requestedAccess(next).flatMap(access => {
+    if (!before || before.includes(access)) {
+      return [];
+    }
+    const required = next.capabilities.find(name => name === access);
+    const optional = next.optionalCapabilities?.find(
+      name => `${name} (optional)` === access
+    );
+    return required
+      ? [permissionDescription(required)]
+      : optional
+        ? [
+            I18n['com.affine.plugins.permission.asks']({
+              permission: permissionDescription(optional),
+            }),
+          ]
+        : [access];
+  });
 }
 
 function requirements(manifest: Manifest) {
