@@ -70,6 +70,7 @@ test('a plugin learns why it starts, once for each revision that works', async (
   const reason = async (...release) => {
     const { info } = await start(...release);
     assert(Object.isFrozen(info));
+    assert(Object.hasOwn(info, 'previousVersion'));
     return [info.activationReason, info.previousVersion];
   };
   const broken = {
@@ -350,7 +351,10 @@ test('a real update and rollback report their reasons', async () => {
   };
   let { host, entry, reason } = await start();
   await host.enable(id, true);
-  assert.deepEqual(reason(), { activationReason: 'install' });
+  assert.deepEqual(reason(), {
+    activationReason: 'install',
+    previousVersion: undefined,
+  });
   host.preferences.recordActivation(entry);
   device.publish(id, '1.1.0');
   ({ host } = await start());

@@ -24,7 +24,8 @@ const versionKey = (id: string) => `${id}@version`;
 
 export type Activation = {
   activationReason: 'install' | 'update' | 'rollback' | 'startup';
-  previousVersion?: string;
+  /** Always there, so that plugins can look for it. */
+  previousVersion: string | undefined;
 };
 
 /** Settings as a plugin sees them. */
@@ -186,10 +187,10 @@ export class PluginPreferences {
     const last = parse(this.data.getItem(this.key(manifest.id) + 'activated'));
     const { approval, version } = last;
     if (typeof version !== 'string' || !valid(version)) {
-      return { activationReason: 'install' };
+      return { activationReason: 'install', previousVersion: undefined };
     }
     if (approval === source.approval) {
-      return { activationReason: 'startup' };
+      return { activationReason: 'startup', previousVersion: undefined };
     }
     return {
       activationReason: lt(manifest.version, version) ? 'rollback' : 'update',
