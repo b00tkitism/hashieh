@@ -58,7 +58,7 @@ import {
 } from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
-import { PluginStartup } from '@affine-ext/host';
+import { PluginStartup, receivePluginCallback } from '@affine-ext/host';
 import { Container } from '@blocksuite/affine/global/di';
 import {
   docLinkBaseURLMiddleware,
@@ -783,6 +783,9 @@ const handleAuthenticationCallback = async (url: string) => {
 CapacitorApp.addListener('appUrlOpen', ({ url }) => {
   // try to close browser if it's open
   Browser.close().catch(e => console.error('Failed to close browser', e));
+  if (receivePluginCallback(url)) {
+    return;
+  }
   handleAuthenticationCallback(url).catch(error =>
     notifyAuthenticationError(error, 'Failed to handle authentication callback')
   );

@@ -13,8 +13,18 @@ export function pluginSchemas(): import('@blocksuite/affine/store').BlockSchemaT
 export function configurePluginHostModule(framework: import('@toeverything/infra').Framework): void;
 
 export function bootPluginHost(
-  platform: 'web' | 'ios' | 'android' | 'mobile' | 'desktop'
+  platform: 'web' | 'ios' | 'android' | 'mobile' | 'desktop',
+  native?: {
+    /** Encrypted storage. Rejecting or omitting it falls back to the browser. */
+    secrets?: (
+      request: import('./preload').SecretRequest
+    ) => Promise<import('./preload').SecretResponse>;
+    openExternal?: (url: string) => void;
+  }
 ): Promise<void>;
+
+/** Hand over every URL that opened the app. False if no plugin owns it. */
+export function receivePluginCallback(address: string): boolean;
 
 export function PluginStartup(): ReactElement | null;
 

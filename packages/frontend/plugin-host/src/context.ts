@@ -9,6 +9,7 @@ import { abortable } from './lifetime';
 import { localStorageAPI } from './local';
 import { pluginLog } from './log';
 import { networkAPI } from './net';
+import { openExternal } from './oauth';
 import { platformUI } from './platform-ui';
 import type { Entry, Handler, Mount, Options } from './plugin';
 import type { PluginPreferences } from './preferences';
@@ -130,6 +131,16 @@ export function createContext(
         return host.execute(key, ...args);
       },
     },
+    secrets: host.secrets.context(
+      id,
+      lifetime,
+      () => check('storage'),
+      checkInstallation
+    ),
+    auth: host.auth.context(id, manifest.name, lifetime, () => {
+      checkInteractive();
+      check('net');
+    }),
     settings: preferences.context(entry, () => {
       checkInteractive();
       checkInstallation();
@@ -188,6 +199,10 @@ export function createContext(
         host.binding.activeChanged.subscribe
       ),
       ...platformUI(lifetime),
+      openExternal: (url: string) => {
+        checkInteractive();
+        openExternal(url, options.platform, options.openExternal);
+      },
       decorateText: host.decorations.register.bind(host.decorations, lifetime),
       registerBlockMarkers: actions.registerBlockMarkers,
       slots: {

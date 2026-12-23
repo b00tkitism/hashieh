@@ -62,6 +62,10 @@ const seams = {
     'app.sidebar',
   ],
   'apps/electron/src/main/index.ts': ['checkPluginSafeMode'],
+  'apps/electron/src/main/deep-link.ts': [
+    'isPluginAddress',
+    'receivePluginCallback',
+  ],
   'apps/electron/src/main/handlers.ts': ['pluginHandlers'],
   'apps/electron/src/preload/bootstrap.ts': [
     'pluginPreload',
@@ -176,6 +180,9 @@ for (const app of ['web', 'android', 'ios', 'mobile', 'electron-renderer']) {
   const dir = `apps/${app}/src/${app === 'electron-renderer' ? 'app/' : ''}`;
   seams[dir + 'index.tsx'] = ['bootPluginHost'];
   seams[dir + 'app.tsx'] = ['PluginStartup'];
+}
+for (const app of ['android', 'ios']) {
+  seams[`apps/${app}/src/app.tsx`].push('receivePluginCallback');
 }
 for (const [file, symbols] of Object.entries(seams)) {
   test(file, async () => {

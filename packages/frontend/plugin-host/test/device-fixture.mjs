@@ -1,4 +1,4 @@
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 
 import { catalogEntry, savedApproval } from './catalog-fixture.mjs';
 import { loadModule } from './load-module.mjs';
@@ -56,6 +56,7 @@ export function createDevice(root, globals = {}, options = {}) {
   }
   device.globals = {
     indexedDB,
+    IDBKeyRange,
     localStorage,
     URL: TestURL,
     async fetch(url, init) {

@@ -43,6 +43,18 @@
                     android:pathPattern=".*"
                     android:scheme="affine" />
             </intent-filter>
+
+            <!-- Sign-ins that editor plugins start: affine://plugin/ID/callback -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:host="plugin"
+                    android:scheme="affine" />
+            </intent-filter>
         </activity>
 
         <activity

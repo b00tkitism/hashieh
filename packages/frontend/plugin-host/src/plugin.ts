@@ -8,6 +8,7 @@ import type { createContext } from './context';
 import type { ExtensionRegistry } from './extension-registry';
 import type { Disposable, Lifetime } from './lifetime';
 import type { Manifest, Platform } from './manifest';
+import type { AuthPlatform } from './oauth';
 import type { TaskQueue, Timings } from './tasks';
 import type { WorkspaceInfo } from './workspace';
 
@@ -134,6 +135,9 @@ export type Options = {
     /** Remove this key for every account on the device. */
     forget(key: string): void;
   };
+  auth?: AuthPlatform;
+  /** Opens a web page outside the app where a link cannot. */
+  openExternal?: (url: string) => void;
   ai?: AIAdapter;
   aiEdits?: AIEditAdapter;
   aiReview?: AIReview;

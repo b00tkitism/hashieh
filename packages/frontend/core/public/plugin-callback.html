@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- The address holds a one-time code. Load nothing else from here. -->
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex" />
+    <title>Sign-in</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        max-width: 32rem;
+        margin: 20vh auto 0;
+        padding: 0 1.5rem;
+        font: 1rem/1.5 system-ui, sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="message" role="status">Finishing the sign-in…</p>
+    <script>
+      // A plugin's sign-in ends on this page. It passes the answer to the app's
+      // other tabs of this origin; plugin-host/src/oauth.ts is the other side.
+      // Sign-in pages often cut the link to the window that opened them.
+      (() => {
+        const address = location.href;
+        const state =
+          new URLSearchParams(location.search).get('state') ||
+          new URLSearchParams(location.hash.slice(1)).get('state');
+        // Keep the code out of the history and of anything that reads the URL.
+        history.replaceState(null, '', location.pathname);
+        const message = document.getElementById('message');
+        if (!state) {
+          message.textContent =
+            'This page only finishes sign-ins that a plugin has started.';
+          return;
+        }
+        const channel = new BroadcastChannel('affine-plugin-callback');
+        const send = () => channel.postMessage({ type: 'callback', address });
+        const timer = setTimeout(() => {
+          message.textContent =
+            'Open the app in this browser to finish. If nothing happens there, start the sign-in again.';
+        }, 3000);
+        channel.onmessage = ({ data }) => {
+          if (data?.type === 'ready') {
+            send();
+          } else if (data?.type === 'done' && data.state === state) {
+            clearTimeout(timer);
+            channel.close();
+            message.textContent =
+              'You can close this page and return to the app.';
+            window.close();
+          }
+        };
+        send();
+      })();
+    </script>
+  </body>
+</html>

@@ -7,11 +7,12 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { NbStoreNativeDBApis } from './plugins/nbstore';
+import { pluginClient } from './plugins/plugin-client';
 
 bindNativeDBApis(NbStoreNativeDBApis);
 
 async function mountApp() {
-  await bootPluginHost('android');
+  await bootPluginHost('android', pluginClient);
   const { App } = await import('./app');
   // oxlint-disable-next-line no-non-null-assertion
   const root = document.getElementById('app')!;

@@ -41,7 +41,7 @@ import {
 } from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
-import { PluginStartup } from '@affine-ext/host';
+import { PluginStartup, receivePluginCallback } from '@affine-ext/host';
 import { Container } from '@blocksuite/affine/global/di';
 import {
   docLinkBaseURLMiddleware,
@@ -355,6 +355,10 @@ const notifyAuthenticationError = (error: unknown, fallback: string) => {
 CapacitorApp.addListener('appUrlOpen', ({ url }) => {
   // try to close browser if it's open
   InAppBrowser.close().catch(e => console.error('Failed to close browser', e));
+
+  if (receivePluginCallback(url)) {
+    return;
+  }
 
   const urlObj = new URL(url);
 

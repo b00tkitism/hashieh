@@ -4,6 +4,7 @@ export {
   PluginViewBridge,
 } from './editor-lifecycle';
 export { MobilePluginSheet } from './mobile-sheet';
+export { receivePluginCallback } from './oauth';
 export { PluginSettings, usePluginSettingsTabs } from './plugin-settings';
 export {
   bootPluginHost,

@@ -5952,6 +5952,29 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ok"](): string;
     /**
+      * `Sign in to {{host}}`
+      */
+    ["com.affine.plugins.sign-in.title"](options: {
+        readonly host: string;
+    }): string;
+    /**
+      * `Finish signing in on the page that just opened. {{plugin}} continues when you are done.`
+      */
+    ["com.affine.plugins.sign-in.waiting"](options: {
+        readonly plugin: string;
+    }): string;
+    /**
+      * `The browser blocked the sign-in page. {{plugin}} wants to open {{host}}.`
+      */
+    ["com.affine.plugins.sign-in.blocked"](options: Readonly<{
+        plugin: string;
+        host: string;
+    }>): string;
+    /**
+      * `Open sign-in page`
+      */
+    ["com.affine.plugins.sign-in.open"](): string;
+    /**
       * `Trust {{name}} {{version}} ({{id}})?`
       */
     ["com.affine.plugins.trust-install"](options: Readonly<{

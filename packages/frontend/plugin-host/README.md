@@ -16,6 +16,27 @@ note to Trash invalidates its handles and snapshots without deleting the
 note or its plugin data. Restoring it makes it available again through a
 new handle. Both changes emit a document invalidation via `onDidChange`.
 
+## Credentials and sign-in
+
+`ctx.secrets` keeps values by plugin and account, outside settings, exports and
+logs. Desktop encrypts them with Electron `safeStorage` in
+`plugin-secrets.json`, and Android with a Keystore key. Web, iOS and Linux
+without a keyring use an unencrypted IndexedDB database. When the keyring
+returns, the host moves the values into the encrypted file. Removing a plugin
+deletes its secrets. Other plugins run with the same privileges, so this is no
+barrier between them.
+
+The Electron and Capacitor bridges log simple arguments in development. Send
+secrets only as one request object, and never add its value to an error.
+
+`ctx.auth.authorize` adds `state` and PKCE and waits for the provider's answer:
+
+- **Web:** the static page `core/public/plugin-callback.html` passes the answer
+  to the waiting tab over a BroadcastChannel and removes it from the address.
+- **Desktop and mobile:** `<scheme>://plugin/<id>/callback`. The app's link
+  handler gives it to the host and never opens it as a page. The host keeps
+  answers in memory for 15 minutes, for an app or tab that is still starting.
+
 ## AI integration candidate
 
 The unpublished SDK 1.0 contract exposes separately approved generation and
@@ -368,4 +389,6 @@ node packages/frontend/plugin-host/test/e2e.mjs
 node packages/frontend/plugin-host/test/e2e.mjs --desktop
 node packages/frontend/plugin-host/test/mobile.mjs
 node packages/frontend/plugin-host/test/mobile.mjs --webkit
+node packages/frontend/plugin-host/test/credentials-browser.mjs
+node packages/frontend/plugin-host/test/credentials-browser.mjs --webkit
 ```

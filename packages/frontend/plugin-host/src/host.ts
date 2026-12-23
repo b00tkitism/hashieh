@@ -17,6 +17,7 @@ import {
   manifest as manifestSchema,
   resolvePlugins,
 } from './manifest';
+import { PluginAuth } from './oauth';
 import {
   type DownloadOptions,
   type Entry,
@@ -29,6 +30,7 @@ import {
   type Source,
 } from './plugin';
 import { PluginPreferences } from './preferences';
+import { PluginSecrets } from './secrets';
 import type { CatalogServer } from './startup';
 import { TaskQueue, Timings } from './tasks';
 import { notify, ui } from './ui';
@@ -53,6 +55,8 @@ export class Host {
   readonly extensions: ExtensionRegistry;
   readonly ai: AITools;
   readonly proposals?: AIProposals;
+  readonly secrets: PluginSecrets;
+  readonly auth: PluginAuth;
   /**
    * The web session whose catalog, approvals and data this page uses. Native
    * clients leave it undefined: there, approvals belong to the device.
@@ -98,6 +102,9 @@ export class Host {
       this.update,
       options.dataStorage
     );
+    const account = () => this.dataAccount;
+    this.secrets = new PluginSecrets(account);
+    this.auth = new PluginAuth(account, this.secrets, options.auth);
     this.binding.opened.subscribe(() => {
       this.preferences.observeWorkspace();
       this.fire('onWorkspace').catch(console.error);
@@ -121,10 +128,12 @@ export class Host {
   /** Native clients only. Plugins hear which of their values are different. */
   setDataAccount(account: string) {
     if (this.workspaceAccount !== account) {
+      const previous = this.dataAccount;
       this.preferences.switchAccount(this.entries.keys(), () => {
         this.workspaceAccount = account;
         this.options.dataStorage?.setAccount(account);
       });
+      this.secrets.switched(previous);
     }
   }
 
@@ -589,6 +598,7 @@ export class Host {
             this.account === undefined
           );
           this.checkDecision(entry);
+          await this.secrets.clear(id, this.account);
           this.clearDeviceData(id);
           this.options.storage.removeItem(`pin:${id}`);
           this.options.storage.removeItem(`rollback:${id}`);

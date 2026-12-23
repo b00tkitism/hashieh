@@ -12,6 +12,9 @@ export type SdkVersion = (typeof supportedSdkVersions)[number];
 // that a plugin might want to detect, and document it beside its types.
 export const features: ReadonlySet<string> = new Set([
   'errors',
+  'secrets',
+  'auth',
+  'open-external',
   'access',
   'blob-refs',
 ]);

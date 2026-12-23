@@ -1,7 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
-import { app } from 'electron';
+import { app, type IpcMainInvokeEvent } from 'electron';
+
+import type { SecretRequest, SignIn } from '../types/preload';
+import { CallbackInbox } from './callbacks';
+import { desktopSecrets } from './desktop-secrets';
+
+export { isPluginAddress } from './callbacks';
 
 let safe = process.argv.includes('--disable-plugins');
 
@@ -23,6 +29,19 @@ export function checkPluginSafeMode() {
   safe = state.status === 0 && state.stdout?.trim() === 'shift';
 }
 
+// Any tab can have asked, and none may be open yet, so the answers wait here.
+const inbox = new CallbackInbox();
+
+export function receivePluginCallback(address: string) {
+  return inbox.receive(address);
+}
+
 export const pluginHandlers = {
   safeMode: async () => safe,
+  secrets: async (_: IpcMainInvokeEvent, request: SecretRequest) =>
+    desktopSecrets(request),
+  waitForCallback: async (_: IpcMainInvokeEvent, { plugin, state }: SignIn) =>
+    inbox.wait(plugin, state),
+  dropCallback: async (_: IpcMainInvokeEvent, { plugin, state }: SignIn) =>
+    inbox.drop(plugin, state),
 };

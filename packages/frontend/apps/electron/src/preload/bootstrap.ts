@@ -22,7 +22,10 @@ if (currentUrl && isInternalUrl(currentUrl)) {
     appInfo.windowName === 'main' &&
     appInfo.viewId.startsWith('app-')
   ) {
-    contextBridge.exposeInMainWorld('__takePluginHost', pluginPreload(plugins));
+    contextBridge.exposeInMainWorld(
+      '__takePluginHost',
+      pluginPreload(plugins, appInfo.scheme)
+    );
   }
   contextBridge.exposeInMainWorld('__appInfo', appInfo);
   contextBridge.exposeInMainWorld('__apis', publicApis);

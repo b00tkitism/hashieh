@@ -5,6 +5,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import pkg from '../../core/package.json';
 import type * as Registry from '../../core/src/commands/registry';
 import type { WorkspacesService } from '../../core/src/modules/workspace';
+import type { SecretRequest, SecretResponse } from '../types/preload';
 import { bindPermissions } from './access';
 import { connectAccounts } from './accounts';
 import { affineWorkspace } from './affine-workspace';
@@ -20,10 +21,12 @@ import { Host } from './host';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
 import { bindNavigation } from './navigation';
+import { authPlatform } from './oauth';
 import { commandPalette } from './palette';
 import { type Options } from './plugin';
 import { listen } from './search';
 import { documentSearch } from './search-adapter';
+import { nativeSecrets } from './secrets';
 import { rememberSharedDevice } from './shared-data';
 import { offerSharedData } from './shared-data-review';
 import {
@@ -74,7 +77,31 @@ export const useEditorRevision = () =>
     editorRevision
   );
 
-export async function bootPluginHost(platform: Platform) {
+type SendSecret = (request: SecretRequest) => Promise<SecretResponse>;
+
+/** What the Android and iOS apps lend to plugins. */
+export type NativeClient = {
+  secrets?: SendSecret;
+  openExternal?: (url: string) => void;
+};
+
+// Only with plugins, because Linux can ask for the keyring's password here.
+// Before they start, because `ctx.secrets.protection` is synchronous.
+async function connectSecrets(runtime: Host, send?: SendSecret) {
+  if (!send) {
+    return;
+  }
+  const response = await send({ type: 'encrypted' }).catch(() => undefined);
+  runtime.secrets.connect(
+    nativeSecrets(send),
+    !!response?.ok && !!response.encrypted
+  );
+}
+
+export async function bootPluginHost(
+  platform: Platform,
+  native: NativeClient = {}
+) {
   // Preserve block metadata during imports, copies and type changes, even in
   // default builds and safe mode. These hooks only copy data.
   transferHooks.snapshots.add(snapshot);
@@ -96,10 +123,11 @@ export async function bootPluginHost(platform: Platform) {
     }
 
     const storage = accountStorage();
-    const native = platform !== 'web' && platform !== 'mobile';
-    if (native) {
+    const nativeData = platform !== 'web' && platform !== 'mobile';
+    if (nativeData) {
       rememberSharedDevice();
     }
+    const { openExternal } = native;
     const modules: Record<string, unknown> = {};
     let registry: typeof Registry | undefined;
     const runtime = new Host({
@@ -107,7 +135,18 @@ export async function bootPluginHost(platform: Platform) {
       version: pkg.version,
       modules,
       storage,
-      dataStorage: native ? accountStorage() : undefined,
+      dataStorage: nativeData ? accountStorage() : undefined,
+      auth: authPlatform(platform, {
+        scheme: api?.scheme,
+        callbacks: api && {
+          wait: (plugin, state) => api.waitForCallback({ plugin, state }),
+          drop(plugin, state) {
+            api.dropCallback({ plugin, state }).catch(console.warn);
+          },
+        },
+        openExternal,
+      }),
+      openExternal,
       ai: lazyAI(() => affineWorkspace(runtime.binding.require())),
       aiEdits: (...args) =>
         prepareAIEdit(runtime.binding, 'affine-ext:ai')(...args),
@@ -137,7 +176,8 @@ export async function bootPluginHost(platform: Platform) {
     runtime.account = account;
     runtime.server = server;
     if (sources.length) {
-      const [shared, commands] = await Promise.all([
+      const [, shared, commands] = await Promise.all([
+        connectSecrets(runtime, api?.secrets ?? native.secrets),
         import('./shared'),
         import('../../core/src/commands/registry'),
       ]);
