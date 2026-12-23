@@ -103,6 +103,7 @@ export async function openWorkspace(
     modules = {},
     from,
     openOptions = {},
+    configure,
   } = {}
 ) {
   const doc = openStore(t, name);
@@ -130,6 +131,7 @@ export async function openWorkspace(
       ...engine,
     },
   });
+  configure?.(framework);
   const root = framework.provider();
   const metadata = { id: name, flavour: 'local' };
   const scope = root.createScope(app.WorkspaceScope, {

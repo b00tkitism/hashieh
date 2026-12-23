@@ -6162,7 +6162,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.permission.optional"](): string;
     /**
-      * `Every plugin can read the notes stored on this device, including notes that are not open.`
+      * `Every plugin can read the notes stored on this device, including notes that are not open, and see your name, account ID and picture.`
       */
     ["com.affine.plugins.permission.read"](): string;
     /**
@@ -6189,6 +6189,18 @@ export function useAFFiNEI18N(): {
       * `Let AFFiNE chat use actions that contact servers. The AI chooses what they send, and text in a note can influence it.`
       */
     ["com.affine.plugins.permission.ai-tools-network"](): string;
+    /**
+      * `See the names and pictures of the other members of your workspaces.`
+      */
+    ["com.affine.plugins.permission.members-read"](): string;
+    /**
+      * `Read the comments on your notes, with the names of those who wrote them.`
+      */
+    ["com.affine.plugins.permission.comments-read"](): string;
+    /**
+      * `Add, change, resolve and remove comments in your name.`
+      */
+    ["com.affine.plugins.permission.comments-write"](): string;
     /**
       * `{{tool}} (contacts servers)`
       */

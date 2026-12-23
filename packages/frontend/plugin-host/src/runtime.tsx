@@ -312,15 +312,18 @@ export async function bootPluginHost(
       await runtime.load(sources, withdrawn);
 
       if (runtime.entries.size) {
-        const [{ documentServices }] = await Promise.all([
-          import('./core-documents'),
-          bindNavigation(
-            runtime,
-            () => views?.current?.provider,
-            () => editor
-          ),
-        ]);
+        const [{ documentServices }, { organisationServices }] =
+          await Promise.all([
+            import('./core-documents'),
+            import('./core-organisation'),
+            bindNavigation(
+              runtime,
+              () => views?.current?.provider,
+              () => editor
+            ),
+          ]);
         runtime.binding.documents = documentServices();
+        runtime.binding.organisation = organisationServices();
       }
     } else if (withdrawn?.length) {
       // Nothing can run, but Settings can remove them with their data.

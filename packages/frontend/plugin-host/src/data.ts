@@ -5,6 +5,7 @@ import { metadataAPI } from './doc-metadata';
 import { docsAPI, workspacesAPI } from './docs-api';
 import { PluginError } from './errors';
 import type { Lifetime } from './lifetime';
+import { organisationAPI } from './organisation';
 import type { WorkspaceBinding } from './workspace';
 import { workspaceStorage } from './workspace-storage';
 
@@ -59,6 +60,7 @@ export function dataAPI(
       check
     ),
     workspaces: workspacesAPI(context),
+    ...organisationAPI(context),
     storage: workspaceStorage(context, docs.get),
   };
 }

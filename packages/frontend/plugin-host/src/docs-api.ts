@@ -5,6 +5,7 @@ import { PluginError } from './errors';
 import { copy } from './json';
 import type { Signal } from './lifetime';
 import { deliver } from './observe';
+import { membersAPI } from './people';
 import {
   readNote,
   type ReadOptions,
@@ -82,6 +83,8 @@ export function workspacesAPI(context: DataContext) {
       check();
       return list();
     },
+    /** Who else belongs to a workspace. Needs `members.read`. */
+    members: membersAPI(context),
     onDidOpen: (callback: (ws: ReturnType<typeof describe>) => void) =>
       subscribe('workspaces.open', binding.opened, ws =>
         callback(describe(ws))

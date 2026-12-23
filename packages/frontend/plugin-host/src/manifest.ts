@@ -50,6 +50,9 @@ export const capability = z.enum([
   'net',
   'ai.generate',
   'ai.tools',
+  'members.read',
+  'comments.read',
+  'comments.write',
 ]);
 
 // Keep these rules equal to packages/cli/manifest.mjs in the SDK. Unknown

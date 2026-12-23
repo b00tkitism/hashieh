@@ -42,4 +42,10 @@ export const features: ReadonlySet<string> = new Set([
   'doc-reads',
   'workspace-info',
   'ai-tool-context',
+  'journals',
+  'folders',
+  'collections',
+  'current-user',
+  'members',
+  'comments',
 ]);

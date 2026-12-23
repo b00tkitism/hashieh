@@ -13,6 +13,10 @@ const descriptions: Record<Manifest['capabilities'][number], () => string> = {
   net: () => I18n['com.affine.plugins.permission.net'](),
   'ai.generate': () => I18n['com.affine.plugins.permission.ai-generate'](),
   'ai.tools': () => I18n['com.affine.plugins.permission.ai-tools'](),
+  'members.read': () => I18n['com.affine.plugins.permission.members-read'](),
+  'comments.read': () => I18n['com.affine.plugins.permission.comments-read'](),
+  'comments.write': () =>
+    I18n['com.affine.plugins.permission.comments-write'](),
 };
 
 export function permissionDescription(

@@ -4,6 +4,7 @@ import type * as Y from 'yjs';
 
 import type { blockAPI } from './blocks';
 import type { CoreDocuments } from './core-documents';
+import type { CoreOrganisation } from './core-organisation';
 import { rememberWrites } from './delivery';
 import { PluginError } from './errors';
 import { Lifetime, Signal } from './lifetime';
@@ -184,6 +185,8 @@ export class WorkspaceBinding {
   openDoc?: (docId: string, target?: OpenTarget) => void;
   /** The app's services for notes, tags and properties. */
   documents?: (workspace: Workspace) => CoreDocuments;
+  /** The app's services for journals, folders, people and comments. */
+  organisation?: (workspace: Workspace) => CoreOrganisation;
   activeChanged = new Signal<WorkspaceInfo | undefined>();
   listWorkspaces?: () => KnownWorkspace[];
   /** A workspace was added, removed or renamed. */
