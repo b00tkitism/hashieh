@@ -3,6 +3,7 @@ import type {
   DelegatedToolCancel,
   DelegatedToolName,
   DelegatedToolRequest,
+  DelegatedToolResponse,
 } from '@affine/realtime';
 import type {
   PluginAIBridge,
@@ -91,6 +92,22 @@ function pluginError(error: unknown) {
     retryable: pluginErrors[code],
     message: error.message.trim().slice(0, 500),
   };
+}
+
+/**
+ * Replaces lone surrogates, which are left when text is cut in the middle of an
+ * emoji. The server's JSON parser refuses them and ends the whole chat answer.
+ */
+function wellFormed(value: unknown): unknown {
+  if (typeof value === 'string') return value.toWellFormed();
+  if (Array.isArray(value)) return value.map(wellFormed);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key.toWellFormed(),
+      wellFormed(item),
+    ])
+  );
 }
 
 const reportConnectionFailure = () => {
@@ -524,19 +541,10 @@ export class DelegatedEditorHost {
       }
       const resultError = this.resultError(result);
       if (resultError) {
-        await this.options.realtime.request('copilot.delegated.tool.respond', {
-          ...this.identity(request),
-          error: resultError,
-        });
+        await this.sendAnswer(request, { error: resultError });
         return;
       }
-      const response = await this.options.realtime.request(
-        'copilot.delegated.tool.respond',
-        {
-          ...this.identity(request),
-          result,
-        }
-      );
+      const response = await this.sendAnswer(request, { result });
       if (response.accepted === false) abort.abort();
     } catch (error) {
       const cancelled = abort.signal.aborted;
@@ -676,13 +684,16 @@ export class DelegatedEditorHost {
     retryable = true,
     message = 'The requested editor operation could not complete.'
   ) {
+    return this.sendAnswer(request, { error: { code, message, retryable } });
+  }
+
+  private sendAnswer(
+    request: DelegatedToolRequest,
+    answer: Pick<DelegatedToolResponse, 'result' | 'error'>
+  ) {
     return this.options.realtime.request('copilot.delegated.tool.respond', {
       ...this.identity(request),
-      error: {
-        code,
-        message,
-        retryable,
-      },
+      ...(wellFormed(answer) as typeof answer),
     });
   }
 

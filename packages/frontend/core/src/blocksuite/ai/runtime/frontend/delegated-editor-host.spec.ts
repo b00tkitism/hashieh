@@ -4,6 +4,7 @@ import { Subject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { DelegatedEditorHost } from './delegated-editor-host';
+import { readNodes } from './live-projection';
 
 vi.mock('@blocksuite/affine/std/gfx', () => ({
   GfxControllerIdentifier: Symbol('gfx'),
@@ -290,6 +291,48 @@ describe('delegated plugin tool integration', () => {
       tool_id: state.descriptor.id,
       revision: state.descriptor.revision,
       result: { text: 'answer' },
+    });
+  });
+
+  // The server's JSON parser refuses a lone surrogate, which ends the answer.
+  test('text cut in the middle of an emoji is well-formed in every answer', async () => {
+    const state = await setup();
+    const cut = 'ab😀'.slice(0, 3);
+    const answer = async (tool?: DelegatedToolRequest['tool']) => {
+      state.events.next(state.request(tool));
+      await vi.advanceTimersByTimeAsync(0);
+      return state.responses().at(-1)!;
+    };
+
+    state.plugins.invoke.mockResolvedValueOnce([cut, { [cut]: cut, n: 1 }]);
+    expect((await answer()).result).toMatchObject({
+      result: ['ab\ufffd', { 'ab\ufffd': 'ab\ufffd', n: 1 }],
+    });
+
+    state.plugins.invoke.mockResolvedValueOnce(['a😀', null, true]);
+    expect((await answer()).result).toMatchObject({
+      result: ['a😀', null, true],
+    });
+
+    state.plugins.invoke.mockRejectedValueOnce(
+      aiError('invalid_request', `${'x'.repeat(499)}😀`)
+    );
+    expect((await answer()).error).toMatchObject({
+      message: `${'x'.repeat(499)}\ufffd`,
+    });
+
+    state.plugins.list.mockReturnValue([
+      { ...state.descriptor, description: cut },
+    ]);
+    expect((await answer('frontend_list_plugin_tools')).result).toMatchObject({
+      tools: [{ description: 'ab\ufffd' }],
+    });
+
+    vi.mocked(readNodes).mockResolvedValueOnce({
+      blocks: [{ text: { content: cut, truncated: true } }],
+    } as never);
+    expect((await answer('frontend_read_nodes')).result).toEqual({
+      blocks: [{ text: { content: 'ab\ufffd', truncated: true } }],
     });
   });
 
