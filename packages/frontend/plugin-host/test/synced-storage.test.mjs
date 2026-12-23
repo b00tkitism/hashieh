@@ -63,6 +63,36 @@ const exchange = (a, b) => {
   Y.applyUpdate(b, one);
 };
 
+const reversed = value =>
+  Array.isArray(value)
+    ? value.map(reversed)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(
+          Object.entries(value)
+            .reverse()
+            .map(([key, item]) => [key, reversed(item)])
+        )
+      : value;
+
+/**
+ * What a device gets from the sync server. It merges with y-octo, which writes
+ * the keys of objects back in any order.
+ */
+function fromServer(...docs) {
+  const merged = new Y.Doc();
+  docs.forEach(doc => Y.applyUpdate(merged, Y.encodeStateAsUpdate(doc)));
+  for (const structs of merged.store.clients.values()) {
+    for (const { content } of structs) {
+      if (content instanceof Y.ContentAny) {
+        content.arr = content.arr.map(reversed);
+      }
+    }
+  }
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(merged));
+  return doc;
+}
+
 const keys = Array.from({ length: 50 }, (_, index) => `key-${index}`);
 
 test('50 changes in one transaction are one event and one update at the peer', async () => {
@@ -194,6 +224,137 @@ test('two members who change different settings while apart both keep their chan
   }
   assert.deepEqual(seen, [20, 'blue']);
 });
+
+const nested = {
+  type: 'object',
+  properties: {
+    ...schema.properties,
+    font: {
+      type: 'object',
+      default: { family: 'sans', style: { weight: 400, italic: false } },
+    },
+  },
+};
+
+test('changes made at the same time survive the merge on the server', async () => {
+  const a = await open({ settings: nested });
+  const b = await open({ settings: nested });
+  a.ctx.settings.set('name', 'Notes', 'workspace');
+  exchange(a.doc, b.doc);
+  a.ctx.settings.set('color', 'blue', 'workspace');
+  b.ctx.settings.set('size', 20, 'workspace');
+  const doc = fromServer(a.doc, b.doc);
+  const c = await open({ doc, settings: nested });
+  const expected = nested.properties.font.default;
+  assert.deepEqual(c.host.settings(id, true), {
+    color: 'blue',
+    size: 20,
+    name: 'Notes',
+    font: expected,
+  });
+  // The next change there takes nothing away from the others.
+  const seen = [];
+  c.ctx.settings.onDidChange('font', v => seen.push(v), 'workspace');
+  c.ctx.settings.set('name', 'Mine', 'workspace');
+  for (const member of [a, b]) {
+    exchange(c.doc, member.doc);
+  }
+  for (const { host } of [a, b, c]) {
+    assert.deepEqual(host.settings(id, true), {
+      color: 'blue',
+      size: 20,
+      name: 'Mine',
+      font: expected,
+    });
+  }
+  // Nor is an equal object with other keys first a change.
+  c.ctx.settings.set('font', reversed(expected), 'workspace');
+  assert.deepEqual(seen, []);
+});
+
+for (const winner of ['older', 'newer'])
+  test(`members with two versions of a plugin both keep their change (${winner} object wins)`, async () => {
+    const member = async (version, clientID, migrateSettings) => {
+      const doc = new Y.Doc();
+      doc.clientID = clientID;
+      return open({ doc, manifest: { version }, plugin: { migrateSettings } });
+    };
+    const old = await member('1.0.0', winner === 'older' ? 9 : 1, v => v);
+    const current = await member('2.0.0', 5, v => v);
+    old.ctx.settings.set('name', 'Notes', 'workspace');
+    exchange(old.doc, current.doc);
+    old.ctx.settings.set('color', 'blue', 'workspace');
+    current.ctx.settings.set('size', 20, 'workspace');
+    exchange(old.doc, current.doc);
+    const map = current.doc.getMap('plugin-settings');
+    assert.equal(
+      map.get(`${id}@version`),
+      winner === 'older' ? '1.0.0' : '2.0.0'
+    );
+    const expected = { color: 'blue', size: 20, name: 'Notes' };
+    for (const { host } of [old, current]) {
+      assert.deepEqual(host.settings(id, true), expected);
+    }
+    // Removed settings too, and the next change keeps all of it.
+    const { name: _, ...rest } = expected;
+    old.host.save(id, rest, true);
+    current.ctx.settings.set('size', 30, 'workspace');
+    exchange(old.doc, current.doc);
+    current.ctx.settings.set('color', 'green', 'workspace');
+    exchange(old.doc, current.doc);
+    for (const { host } of [old, current]) {
+      assert.deepEqual(host.settings(id, true), { color: 'green', size: 30 });
+    }
+    assert.deepEqual(
+      [...map.keys()].filter(key => key.includes('@values:')),
+      [`${id}@values:2.0.0`]
+    );
+  });
+
+for (const winner of ['older', 'newer'])
+  test(`a conversion gets complete settings for a change made meanwhile (${winner} object wins)`, async () => {
+    const properties = names =>
+      Object.fromEntries(names.map(name => [name, { type: 'string' }]));
+    const first = {
+      type: 'object',
+      properties: properties(['family', 'weight', 'colour', 'mode']),
+    };
+    const second = {
+      type: 'object',
+      properties: properties(['font', 'color', 'mode']),
+    };
+    const migrateSettings = ({ family, weight, colour, mode }) => {
+      // Throws if a setting is missing.
+      const font = `${family.toLowerCase()} ${weight.toLowerCase()}`;
+      return { font, color: colour, mode };
+    };
+    const doc = clientID => Object.assign(new Y.Doc(), { clientID });
+    const old = await open({
+      doc: doc(winner === 'older' ? 9 : 1),
+      manifest: { version: '1.0.0' },
+      settings: first,
+    });
+    const current = await open({
+      doc: doc(5),
+      manifest: { version: '2.0.0' },
+      settings: second,
+      plugin: { migrateSettings },
+    });
+    const shared = { family: 'Sans', weight: 'Bold', colour: 'red', mode: 'a' };
+    old.host.save(id, shared, true);
+    exchange(old.doc, current.doc);
+    const converted = { font: 'sans bold', color: 'red', mode: 'a' };
+    assert.deepEqual(current.host.settings(id, true), converted);
+    current.host.save(id, { ...converted, mode: 'b' }, true);
+    old.ctx.settings.set('colour', 'blue', 'workspace');
+    exchange(old.doc, current.doc);
+    assert.deepEqual(current.host.settings(id, true), {
+      font: 'sans bold',
+      color: 'blue',
+      mode: 'b',
+    });
+    assert.deepEqual(current.host.entries.get(id).problems.records, []);
+  });
 
 test('a removed setting stays removed when another one changes elsewhere', async () => {
   const a = await open();

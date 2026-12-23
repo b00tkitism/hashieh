@@ -279,11 +279,12 @@ for (const older of ['lower', 'higher'])
     current.save({ ...current.read(true), color: 'blue' }, true);
     exchange(old.doc, current.doc);
     const map = current.doc.getMap('plugin-settings');
-    const [version, size, converted] =
-      older === 'lower' ? ['2.0.0', 3000, 3000] : ['1.0.0', 7, 7000];
+    const [version, size] = older === 'lower' ? ['2.0.0', 3000] : ['1.0.0', 7];
     assert.equal(map.get(id).size, size);
     assert.equal(map.get(`${id}@version`), version);
-    assert.equal(current.read(true).size, converted);
+    // Whichever object wins, both changes are there.
+    assert.equal(current.read(true).size, 7000);
+    assert.equal(current.read(true).color, 'blue');
   });
 
 for (const scope of ['user', 'workspace'])

@@ -1,7 +1,7 @@
 import { gt, lt, valid } from 'semver';
 
 import { PluginError, storageError } from './errors';
-import { copy, type Json } from './json';
+import { copy, type Json, stableText } from './json';
 import { assertSynchronous, type Lifetime, Signal } from './lifetime';
 import type { AccountStorage, Entry, Options } from './plugin';
 import { describeErrors, secretNames, settingOf } from './settings-schema';
@@ -59,7 +59,7 @@ export class PluginPreferences {
 
   private readonly migrated = new WeakMap<
     Entry,
-    Map<string, { from: string; values: Settings }>
+    Map<string, { from: string; values?: Settings }>
   >();
 
   /** Whether the plugin has workspace.write now. */
@@ -242,7 +242,6 @@ export class PluginPreferences {
       {
         version: savedVersion(settingsVersion),
         values: isSettings(settings) ? copy(settings) : {},
-        removed: [],
       },
     ];
   }
@@ -251,27 +250,25 @@ export class PluginPreferences {
    * Let a newer version of the plugin convert what an older one saved. The
    * saved values stay as they are until the next change, because an older
    * version, here after a rollback or on another device, may still read them.
+   * Undefined if it fails, or if the plugin has nothing to convert.
    */
   private convert(
     entry: Entry,
-    workspace: boolean,
-    { version, values }: Layer
-  ): Settings {
+    key: string,
+    version: string,
+    values: Settings,
+    report = true
+  ): Settings | undefined {
     const convert = entry.plugin?.migrateSettings;
-    if (
-      !convert ||
-      !Object.keys(values).length ||
-      !gt(entry.manifest.version, version)
-    ) {
-      return values;
+    if (!convert || !gt(entry.manifest.version, version)) {
+      return undefined;
     }
-    const key = `${workspace}:${version}`;
     const from = JSON.stringify(values);
     const cache = this.migrated.get(entry) ?? new Map();
     this.migrated.set(entry, cache);
     let last = cache.get(key);
     if (last?.from !== from) {
-      last = { from, values };
+      last = { from };
       // Before the call, so that a broken one runs and is reported once.
       cache.set(key, last);
       try {
@@ -284,18 +281,47 @@ export class PluginPreferences {
         }
         last.values = copy(result);
       } catch (error) {
-        entry.problems.report('migrateSettings', error);
+        if (report) {
+          entry.problems.report('migrateSettings', error);
+        }
       }
     }
     return copy(last.values);
   }
 
-  /** What members with different versions saved, the newest version last. */
+  /** What members with different versions saved, the newest changes last. */
   private migrate(entry: Entry, workspace: boolean): Settings {
     const settings: Settings = {};
-    for (const layer of this.saved(entry, workspace)) {
-      layer.removed.forEach(key => delete settings[key]);
-      Object.assign(settings, this.convert(entry, workspace, layer));
+    for (const { version, values, changed } of this.saved(entry, workspace)) {
+      const key = `${workspace}:${version}`;
+      const converted = Object.keys(values).length
+        ? this.convert(entry, key, version, values)
+        : undefined;
+      const next = converted ?? values;
+      if (!changed) {
+        Object.assign(settings, next);
+        continue;
+      }
+      // A conversion can rename a setting or make one out of several. What
+      // comes out differently without the changes depends on them.
+      const names = new Set(changed);
+      const rest = Object.fromEntries(
+        Object.entries(values).filter(([name]) => !names.has(name))
+      );
+      const others =
+        converted && this.convert(entry, `${key}:rest`, version, rest, false);
+      if (others) {
+        Object.keys({ ...others, ...next })
+          .filter(name => !same(others[name], next[name]))
+          .forEach(name => names.add(name));
+      }
+      for (const name of names) {
+        if (Object.hasOwn(next, name)) {
+          settings[name] = next[name];
+        } else {
+          delete settings[name];
+        }
+      }
     }
     return settings;
   }
@@ -426,7 +452,7 @@ export class PluginPreferences {
         const converts = !!entry.plugin?.migrateSettings;
         const current = () => {
           try {
-            return JSON.stringify(this.settings(entry, workspace)[key]);
+            return stableText(this.settings(entry, workspace)[key]);
           } catch {
             // No workspace is open yet.
             return undefined;
@@ -448,7 +474,7 @@ export class PluginPreferences {
               return;
             }
             const value = read(key, workspace);
-            const text = JSON.stringify(value);
+            const text = stableText(value);
             if (text === last) {
               return;
             }

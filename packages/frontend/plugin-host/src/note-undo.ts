@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 
 import { PluginError } from './errors';
+import { sorted } from './json';
 import { recordBlock } from './records';
 import { parseTextRoot } from './shared-text';
 import { writesDirectly } from './transactions';
@@ -40,17 +41,6 @@ function past({ beforeState, deleteSet }: Y.Transaction): Visible {
     (!deleted || Y.isDeleted(deletions, id));
 }
 
-/** With the keys of objects in one order, so that equal values look alike. */
-const sorted = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(sorted);
-  }
-  if (!value || typeof value !== 'object' || value instanceof Uint8Array) {
-    return value;
-  }
-  const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1));
-  return Object.fromEntries(entries.map(([key, item]) => [key, sorted(item)]));
-};
 const isEqual = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 
