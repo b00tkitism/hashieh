@@ -6018,6 +6018,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.doc-changed"](): string;
     /**
+      * `Nothing was inserted, because you have moved on. Try again.`
+      */
+    ["com.affine.plugins.transfer-lost"](): string;
+    /**
       * `Action unavailable`
       */
     ["com.affine.plugins.action-unavailable"](): string;
