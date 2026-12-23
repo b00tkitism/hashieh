@@ -12,6 +12,7 @@ import {
   observe,
 } from './observe';
 import { OrphanCleanup, removeOrphans } from './orphans';
+import { followHistory } from './records';
 import {
   attachHistory,
   followWrites,
@@ -216,9 +217,11 @@ export class WorkspaceBinding {
   /** Let Undo in this editor cover plugin data and plugin writes. */
   attach(doc: Y.Doc, history: Y.UndoManager) {
     const detach = attachHistory(doc, history);
+    const unfollow = followHistory(doc, history);
     const stop = this.whileObserving(() => followWrites(doc));
     return () => {
       stop();
+      unfollow();
       detach();
     };
   }

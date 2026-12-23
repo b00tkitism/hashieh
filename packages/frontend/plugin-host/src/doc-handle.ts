@@ -16,6 +16,7 @@ import {
   joinedRoot,
   recordMaps,
   recordsForWriting,
+  removedSuffix,
 } from './records';
 import { updateText } from './text-diff';
 import type { TransactOptions } from './transactions';
@@ -311,6 +312,14 @@ export function documentHandle(
         const keys = new Set<string>();
         let reset = false;
         for (const { path, changes, target } of events) {
+          // Written with the block's own card, which has an event of its own.
+          if (
+            !path.length &&
+            [...changes.keys.keys()].every(key => key === removedSuffix)
+          ) {
+            reset ||= hasOtherCard(doc, namespace, blockId, records);
+            continue;
+          }
           reset ||=
             !path.length || hasOtherCard(doc, namespace, blockId, target);
           changes.keys.forEach((_, key) => keys.add(key));

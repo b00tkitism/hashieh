@@ -78,6 +78,8 @@ async function open(t) {
       Y.applyUpdate(peer, Y.encodeStateAsUpdate(spaceDoc));
       return {
         set: (key, value) => peer.getMap(`${own}:upper`).set(key, value),
+        setJoined: (key, value) =>
+          peer.getMap(`${own}$joined:upper`).get('lower').set(key, value),
         merge: () => Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(peer)),
       };
     },
@@ -174,4 +176,49 @@ test('Undo of a plugin edit does not swap the card for a hidden one', async t =>
   undo.undo();
   set('upper', { due: 2 });
   assert.deepEqual(records.entries(), { ...card, due: 2 });
+});
+
+test('Undo and Redo of a removal and a join keep the joined card', async t => {
+  const { doc, records, set, join, fork, history } = await open(t);
+  const card = { question: 'L', answer: 'L' };
+  set('lower', card);
+  set('upper', { question: 'U', answer: 'U', due: 0 });
+  const peer = fork();
+  const undo = history();
+  doc.transact(() => records.keys().forEach(key => records.delete(key)));
+  undo.stopCapturing();
+  join();
+  undo.undo();
+  undo.undo();
+  assert.deepEqual(records.entries(), { question: 'U', answer: 'U', due: 0 });
+  undo.redo();
+  undo.redo();
+  peer.set('note', 'x');
+  peer.merge();
+  assert.deepEqual(records.entries(), card);
+  set('upper', { due: 9 });
+  assert.deepEqual(records.entries(), { ...card, due: 9 });
+});
+
+test('a new card is not replaced by a leftover of a joined one', async t => {
+  const { doc, events, records, set, join, fork } = await open(t);
+  const clear = () =>
+    doc.transact(() => records.keys().forEach(key => records.delete(key)));
+  set('upper', { question: 'U', answer: 'U', due: 0 });
+  set('lower', { question: 'L', answer: 'L' });
+  clear();
+  join();
+  const peer = fork();
+  peer.setJoined('due', 5);
+  clear();
+  const card = { question: 'N', answer: 'N' };
+  events.length = 0;
+  set('upper', card);
+  assert.deepEqual(events.splice(0), [
+    { keys: ['question', 'answer'], reset: false, local: true },
+  ]);
+  peer.merge();
+  assert.deepEqual(records.entries(), card);
+  set('upper', { seen: 1 });
+  assert.deepEqual(records.entries(), { ...card, seen: 1 });
 });

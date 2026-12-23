@@ -161,6 +161,7 @@ for (const [file, names] of Object.entries({
     'updatePath',
   ],
   'framework/std/src/gfx/layer.ts': ['generateIndex'],
+  'framework/std/src/inline/services/render.ts': ['externalEdit'],
   'framework/std/src/utils/fractional-indexing.ts': ['generateKeyBetweenV2'],
 })) {
   seams['../../blocksuite/' + file] = names;
@@ -207,9 +208,6 @@ for (const file of [
 ]) {
   seams['../../blocksuite/affine/' + file] = ['deleteJoinedBlock'];
 }
-seams['../../blocksuite/framework/std/src/inline/services/render.ts'] = [
-  'externalEdit',
-];
 seams['../../blocksuite/framework/std/src/inline/range/range-binding.ts'] = [
   'deleteJoinedBlock',
 ];

@@ -132,8 +132,9 @@ test('two devices that join lines to one block at once keep one whole card', () 
 });
 
 // Undo as the editor sets it up: it covers the changes of this device only.
-function device(t, source) {
+function device(t, source, clientID) {
   const doc = new Y.Doc();
+  doc.clientID = clientID ?? doc.clientID;
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(source));
   const history = new Y.UndoManager(doc.getMap('blocks'), {
     trackedOrigins: new Set(['user']),
@@ -148,6 +149,11 @@ function device(t, source) {
         for (const [key, value] of Object.entries(values)) {
           recordsForWriting(doc, cards, 'upper').set(key, value);
         }
+      }, 'user');
+    },
+    clear() {
+      doc.transact(() => {
+        recordMaps(doc, cards, 'upper').forEach(map => map.clear());
       }, 'user');
     },
     join(from) {
@@ -379,6 +385,125 @@ test('what an offline device changed in a removed card never hides a joined one'
       assert.deepEqual(seen(peer, cards, 'upper'), { ...card, answer: 'New' });
       recordsForWriting(peer, cards, 'upper').clear();
       assert.deepEqual(seen(peer, cards, 'upper'), {});
+    }
+  }
+});
+
+// The leftover can reach the other device in either order of client IDs.
+const orders = [
+  [1, 2],
+  [2, 1],
+];
+
+for (const who of ['one device', 'two devices']) {
+  test(`a leftover stays one after Undo and Redo of its removal: ${who}`, t => {
+    for (const ids of orders) {
+      const doc = page();
+      doc.getMap(`${cards}:one`).set('question', 'Q');
+      doc.getMap(`${cards}:one`).set('answer', 'A');
+      for (const key of ['question', 'answer', 'due']) {
+        doc.getMap(`${cards}:upper`).set(key, 'old');
+      }
+      const [a, b] = ids.map(id => device(t, doc, id));
+      const remover = who === 'one device' ? a : device(t, doc, 3);
+      remover.clear();
+      sync(a.doc, remover.doc);
+      a.join('one');
+      sync(a.doc, remover.doc);
+      const steps = who === 'one device' ? [1, 2] : [1];
+      // Again, because the first round leaves a note that Undo does not cover.
+      for (const _ of [1, 2]) {
+        steps.forEach(() => remover.history.undo());
+        steps.forEach(() => remover.history.redo());
+      }
+      b.write({ note: 1 });
+      sync(a.doc, remover.doc, b.doc);
+      const card = { question: 'Q', answer: 'A' };
+      for (const side of [a, b]) {
+        assert.deepEqual(seen(side.doc, cards, 'upper'), card);
+      }
+      a.write({ due: 1 });
+      sync(a.doc, b.doc);
+      assert.deepEqual(seen(b.doc, cards, 'upper'), { ...card, due: 1 });
+    }
+  });
+}
+
+test('Redo of a removal and a join recognizes what was added meanwhile', t => {
+  const doc = page();
+  doc.getMap(`${cards}:one`).set('question', 'Q');
+  doc.getMap(`${cards}:upper`).set('question', 'old');
+  const a = device(t, doc);
+  const b = device(t, doc);
+  a.clear();
+  a.join('one');
+  a.history.undo();
+  a.history.undo();
+  sync(a.doc, b.doc);
+  b.write({ note: 1 });
+  sync(a.doc, b.doc);
+  a.history.redo();
+  a.history.redo();
+  sync(a.doc, b.doc);
+  assert.deepEqual(seen(a.doc, cards, 'upper'), { question: 'Q' });
+  assert.deepEqual(seen(b.doc, cards, 'upper'), { question: 'Q' });
+});
+
+test('Redo of a join does not take a new card for a leftover', t => {
+  const doc = page();
+  doc.getMap(`${cards}:one`).set('question', 'Q');
+  doc.getMap(`${cards}:upper`).set('question', 'old');
+  const a = device(t, doc);
+  const b = device(t, doc);
+  a.clear();
+  a.join('one');
+  a.history.undo();
+  a.history.undo();
+  sync(a.doc, b.doc);
+  b.clear();
+  b.write({ question: 'new' });
+  b.write({ due: 1 });
+  sync(a.doc, b.doc);
+  a.history.redo();
+  a.history.redo();
+  sync(a.doc, b.doc);
+  assert.deepEqual(seen(a.doc, cards, 'upper'), { question: 'new', due: 1 });
+  b.history.undo();
+  sync(a.doc, b.doc);
+  assert.deepEqual(seen(a.doc, cards, 'upper'), { question: 'new' });
+  assert.deepEqual(seen(b.doc, cards, 'upper'), { question: 'new' });
+});
+
+test('a leftover of a removed joined card does not hide a newer card', t => {
+  const card = { question: 'new', answer: 'new' };
+  for (const again of [false, true]) {
+    for (const ids of orders) {
+      const doc = page();
+      const upper = doc.getMap(`${cards}:upper`);
+      for (const key of ['question', 'answer', 'due']) {
+        upper.set(key, 'old');
+      }
+      upper.clear();
+      doc.getMap(`${cards}:one`).set('question', 'Q');
+      doc.getMap(`${cards}:one`).set('answer', 'A');
+      const [a, b] = ids.map(id => device(t, doc, id));
+      a.join('one');
+      sync(a.doc, b.doc);
+      a.clear();
+      a.write(card);
+      if (again) {
+        a.history.undo();
+        a.history.undo();
+        a.history.redo();
+        a.history.redo();
+      }
+      b.write({ due: 5 });
+      sync(a.doc, b.doc);
+      assert.deepEqual(seen(a.doc, cards, 'upper'), card);
+      assert.deepEqual(seen(b.doc, cards, 'upper'), card);
+      b.write({ due: 1 });
+      sync(a.doc, b.doc);
+      assert.deepEqual(seen(a.doc, cards, 'upper'), { ...card, due: 1 });
     }
   }
 });

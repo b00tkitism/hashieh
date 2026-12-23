@@ -34,7 +34,7 @@ export function removeBlockData(
 }
 
 const joinedSuffix = '$joined';
-const removedSuffix = '$removed';
+export const removedSuffix = '$removed';
 
 /**
  * The root for records that moved with the text of lines to the existing block
@@ -73,40 +73,48 @@ const ownMaps = (doc: Y.Doc, namespace: string, block: string) =>
 
 type Card = {
   maps: Y.Map<unknown>[];
-  /** Only for a joined card, see `lastWrites`. */
-  removed?: unknown;
+  /** The entry in `joinedRoot` for `removed`. */
+  note: string;
+  /** What `lastWrites` returned for the cards that were removed before. */
+  removed: unknown;
 };
 
 /**
- * The last write of each key, also of removed ones, which Yjs remembers. A line
+ * The last write of each removed key, which Yjs remembers. A line
  * only joins a block whose cards have been removed, and the entry
- * `<line>$removed` keeps the last writes of those cards. It tells a leftover of
- * a removed card from a card that lost a key in another way, such as Undo.
+ * `<line>$removed` keeps the last writes of those cards. The entry `$removed`
+ * does so for a new card of the block itself after joined cards. This tells a
+ * leftover of a removed card from a card that lost a key in another way, such
+ * as Undo.
  */
 const lastWrites = (maps: Y.Map<unknown>[]) =>
-  maps.flatMap(({ _map }) => [..._map.values()].map(writeId));
+  maps.flatMap(({ _map }) =>
+    [..._map.values()].filter(({ deleted }) => deleted).map(writeId)
+  );
 const writeId = ({ lastId: { client, clock } }: Y.Item) => `${client}:${clock}`;
 
 // All cards of a plugin for a block, in the same order on every device. More
 // than one has records only after concurrent edits.
 function allCards(doc: Y.Doc, namespace: string, block: string): Card[] {
   const root = read(doc, joinedRoot(namespace, block));
+  const card = (maps: Y.Map<unknown>[], note: string) => ({
+    maps,
+    note,
+    removed: root?.get(note),
+  });
   return [
-    { maps: ownMaps(doc, namespace, block) },
+    card(ownMaps(doc, namespace, block), removedSuffix),
     ...[...(root ?? [])]
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .flatMap(([from, map]) =>
-        isMap(map)
-          ? [{ maps: [map], removed: root?.get(from + removedSuffix) }]
-          : []
+        isMap(map) ? [card([map], from + removedSuffix)] : []
       ),
   ];
 }
 
+const hasRecords = ({ maps }: Card) => maps.some(({ size }) => size);
 const cardsOf = (doc: Y.Doc, namespace: string, block: string) =>
-  allCards(doc, namespace, block).filter(({ maps }) =>
-    maps.some(({ size }) => size)
-  );
+  allCards(doc, namespace, block).filter(hasRecords);
 
 // A device can change a card that another device is removing. Only that change
 // survives. The other keys of such a leftover are still removed, and nobody has
@@ -172,6 +180,13 @@ export function recordsForWriting(
       root?.delete(key + removedSuffix);
     }
   }
+  if (!visible) {
+    const [, ...others] = allCards(doc, namespace, block);
+    const removed = others.flatMap(({ maps }) => lastWrites(maps));
+    if (removed.length) {
+      root?.set(removedSuffix, removed);
+    }
+  }
   return joined ?? doc.getMap(`${namespace}:${block}`);
 }
 
@@ -196,6 +211,61 @@ function joinRecords(
   } else {
     root.delete(from + removedSuffix);
   }
+}
+
+type Popped = Parameters<
+  Parameters<typeof Y.UndoManager.prototype.on<'stack-item-popped'>>[1]
+>[0];
+
+/**
+ * Undo and Redo restore records as new writes. If they remove these again, the
+ * entries that `lastWrites` describes must list them too.
+ */
+export function followHistory(doc: Y.Doc, history: Y.UndoManager) {
+  const update = (name: string, { type, changedParentTypes }: Popped) => {
+    const block = recordBlock(name);
+    const namespace = recordNamespace(name);
+    if (block === undefined || name !== joinedRoot(namespace, block)) {
+      return;
+    }
+    const root = doc.getMap(name);
+    const cards = allCards(doc, namespace, block);
+    const types = [root, ...cards.flatMap(({ maps }) => maps)];
+    if (!types.some(map => changedParentTypes.has(map as never))) {
+      return;
+    }
+    // Only a card that comes after removed ones has such an entry. If Redo
+    // brings it back, what is left of the others is a leftover.
+    const restored = new Set<unknown>();
+    if (type === 'redo') {
+      for (const event of changedParentTypes.get(root as never) ?? []) {
+        if (event instanceof Y.YMapEvent && Object.is(event.target, root)) {
+          for (const key of event.keysChanged) {
+            restored.add(key).add(`${key}${removedSuffix}`);
+          }
+        }
+      }
+    }
+    for (const card of cards.filter(hasRecords)) {
+      const known = Array.isArray(card.removed) ? card.removed : [];
+      const missing = cards
+        .filter(other => other !== card)
+        .filter(other => restored.has(card.note) || !hasRecords(other))
+        .flatMap(({ maps }) => lastWrites(maps))
+        .filter(id => !known.includes(id));
+      if (missing.length) {
+        // With an origin that no history tracks, so it is not an Undo step.
+        doc.transact(
+          () => root.set(card.note, [...known, ...missing]),
+          'affine-ext:records'
+        );
+      }
+    }
+  };
+  const popped = (event: Popped) =>
+    [...doc.share.keys()].forEach(name => update(name, event));
+  history.on('stack-item-popped', popped);
+  return () => history.off('stack-item-popped', popped);
 }
 
 /**
