@@ -256,3 +256,39 @@ test('a disabled plugin whose code never loaded needs no reload', async () => {
   assert.equal(runtime.entries.get(name(0)).status, 'disabled');
   await assert.rejects(runtime.execute('p0.run'), { code: 'not_found' });
 });
+
+test('a plugin that hangs in one phase delays no plugin of another', async () => {
+  const hang = Promise.withResolvers();
+  const active = [];
+  const plugin = (id, wait) => ({
+    async activate() {
+      await wait;
+      active.push(id);
+    },
+  });
+  const runtime = createHost({ timeout: 20_000 });
+  await runtime.load([
+    source([], name(0), { activation: ['onStartup'] }, plugin(0, hang.promise)),
+    source([], name(1), { activation: ['onDoc'] }, plugin(1)),
+    source([], name(2), { activation: ['onWorkspace'] }, plugin(2)),
+    source(
+      [],
+      name(3),
+      { activation: ['onDoc'], dependencies: { [name(0)]: '^1' } },
+      plugin(3)
+    ),
+  ]);
+  // A note is open already.
+  runtime.binding.activeDocId = 'doc';
+  Object.defineProperty(runtime.binding, 'current', {
+    get: () => ({ id: 'workspace', activeDocId: 'doc' }),
+  });
+  let started = false;
+  const start = runtime.start().then(() => (started = true));
+  await delay(50);
+  assert.deepEqual(active.sort(), [1, 2], 'its dependent waits for it');
+  assert.equal(started, false, 'start() still says when all are done');
+  hang.resolve();
+  await start;
+  assert.deepEqual(active, [1, 2, 0, 3]);
+});

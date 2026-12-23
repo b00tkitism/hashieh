@@ -977,17 +977,17 @@ export class Host {
     }
     this.reconcile();
     this.running = true;
-    for (const event of this.deferredEvents) {
-      await this.fire(event);
-    }
+    // All events that have happened fire together, so that a slow plugin holds
+    // back only those that depend on it, which activate() waits for.
+    const events = [...this.deferredEvents, 'onStartup'];
     this.deferredEvents.clear();
-    await this.fire('onStartup');
     if (this.binding.current) {
-      await this.fire('onWorkspace');
+      events.push('onWorkspace');
     }
     if (this.binding.activeDocId) {
-      await this.fire('onDoc');
+      events.push('onDoc');
     }
+    await Promise.all(events.map(event => this.fire(event)));
     this.maintained ??= this.maintainFiles();
   }
 
