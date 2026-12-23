@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 
 import type { DelegatedToolRequest } from '@affine/realtime';
+import serverNativeModule from '@affine/server-native';
 import type { PrismaClient } from '@prisma/client';
 import ava from 'ava';
 import type { Response } from 'express';
@@ -2355,12 +2356,36 @@ test('plugin generation disables every tool and emits completion only after succ
     orchestrator,
     {} as ActionStreamHost
   );
-  t.deepEqual(controller.pluginCapabilities({ id: 'user' } as never), {
-    generation: 1,
-    routeCheck: 1,
-    finishReason: 1,
-    ephemeral: 1,
+  // An older native build cannot tell a lost stream from a whole answer.
+  const native = Object.getOwnPropertyDescriptor(
+    serverNativeModule,
+    'COPILOT_FINISH_REASON_VERSION'
+  );
+  t.teardown(() => {
+    Reflect.deleteProperty(serverNativeModule, 'COPILOT_FINISH_REASON_VERSION');
+    if (native) {
+      Object.defineProperty(
+        serverNativeModule,
+        'COPILOT_FINISH_REASON_VERSION',
+        native
+      );
+    }
   });
+  for (const [value, finishReason] of [
+    [undefined, 0],
+    [1, 1],
+  ]) {
+    Object.defineProperty(serverNativeModule, 'COPILOT_FINISH_REASON_VERSION', {
+      value,
+      configurable: true,
+    });
+    t.deepEqual(controller.pluginCapabilities({ id: 'user' } as never), {
+      generation: 1,
+      routeCheck: 1,
+      finishReason,
+      ephemeral: 1,
+    });
+  }
   const execute = async () =>
     firstValueFrom(
       (

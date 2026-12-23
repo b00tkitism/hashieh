@@ -58,6 +58,13 @@ pub struct CopilotRouteCheckInput {
   pub target_override: Option<CopilotTargetOverrideInput>,
 }
 
+#[napi_derive::napi(object)]
+pub struct CopilotRouteCheckOutput {
+  #[napi(ts_type = "'server' | 'local' | 'affine_cloud'")]
+  pub source: String,
+  pub provider: String,
+}
+
 #[derive(Clone)]
 #[napi_derive::napi(object)]
 pub struct CopilotExecuteInput {

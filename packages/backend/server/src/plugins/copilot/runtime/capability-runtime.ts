@@ -198,7 +198,7 @@ export class CapabilityRuntime {
     options: CopilotChatOptions = {}
   ) {
     try {
-      await this.backend.assertCopilotRoute({
+      return await this.backend.assertCopilotRoute({
         slot,
         builtInRouteId: options.builtInRouteId,
         workspaceId: options.workspace,
@@ -211,6 +211,17 @@ export class CapabilityRuntime {
     } catch (error) {
       throw mapNativeSemanticError(error);
     }
+  }
+
+  /** Call it before `streamObject` for a request that may be cancelled. */
+  async reserveOwnKeyUsage(cond: ModelConditions, options: CopilotChatOptions) {
+    const route = await this.assertRoute('chat.default', cond, options);
+    // A native build from before this check does not say who pays.
+    if (!route) return;
+    await this.events.reserveOwnKeyUsage(
+      route,
+      this.eventContext(options as RuntimeOptions)
+    );
   }
 
   private async execute(

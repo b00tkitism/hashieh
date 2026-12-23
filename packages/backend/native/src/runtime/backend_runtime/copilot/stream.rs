@@ -14,7 +14,7 @@ use llm_adapter::{
 };
 use llm_runtime::{
   AccumulatedToolCall, RuntimeRouteEvent, ToolCallbackRequest, ToolCallbackResponse, ToolExecutionResult,
-  ToolLoopEvent, dispatch_compiled_round, run_tool_loop,
+  ToolLoopEvent, run_tool_loop,
 };
 use napi::{
   JsValue, Result, Status,
@@ -23,7 +23,7 @@ use napi::{
 };
 use zeroize::Zeroizing;
 
-use super::{BackendRuntime, COPILOT_REQUEST_TIMEOUT, RuntimeError, dispatch, to_napi_error};
+use super::{BackendRuntime, COPILOT_REQUEST_TIMEOUT, RuntimeError, dispatch, finish::dispatch_round, to_napi_error};
 use crate::{
   llm::{
     CopilotExecuteInput,
@@ -126,8 +126,8 @@ fn run_stream(
     max_steps,
     |messages| {
       let mut route_events = Vec::new();
-      let result = dispatch_compiled_round(
-        &DefaultHttpClient::default(),
+      let result = dispatch_round(
+        DefaultHttpClient::default(),
         &mut execution.plan,
         messages,
         || aborted.load(Ordering::Relaxed) || Instant::now() >= deadline,

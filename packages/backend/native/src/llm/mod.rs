@@ -44,7 +44,8 @@ pub(crate) use prompt_catalog::{
   built_in_managed_target, llm_get_built_in_route_options,
 };
 pub use route::{
-  CopilotAccessProjection, CopilotExecuteInput, CopilotManagedTier, CopilotRouteCheckInput, CopilotTargetOverrideInput,
+  CopilotAccessProjection, CopilotExecuteInput, CopilotManagedTier, CopilotRouteCheckInput, CopilotRouteCheckOutput,
+  CopilotTargetOverrideInput,
 };
 
 pub(crate) use self::core::contracts::LlmImageRequestContract;

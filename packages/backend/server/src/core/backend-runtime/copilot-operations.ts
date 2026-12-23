@@ -112,7 +112,7 @@ export class BackendRuntimeOperations extends BackendRuntimeSearchOperations {
   }
 
   async assertCopilotRoute(input: CopilotRouteCheckInput) {
-    await this.measured('assertCopilotRoute', runtime =>
+    return await this.measured('assertCopilotRoute', runtime =>
       runtime.assertCopilotRoute(input)
     );
   }

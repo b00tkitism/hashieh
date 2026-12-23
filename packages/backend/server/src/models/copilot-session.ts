@@ -816,9 +816,14 @@ export class CopilotSessionModel extends BaseModel {
         docId: options.docId,
         deletedAt: null,
       },
-      select: { id: true },
+      select: { id: true, promptAction: true },
     });
 
+    for (const { id, promptAction } of sessions) {
+      if (promptAction === EPHEMERAL_SESSION_ACTION) {
+        await this.settleEphemeral(id, options.userId);
+      }
+    }
     const sessionIds = sessions.map(({ id }) => id);
     // cleanup all messages
     await this.db.aiSessionMessage.deleteMany({
@@ -870,38 +875,37 @@ export class CopilotSessionModel extends BaseModel {
     const sessions = await this.db.aiSession.findMany({
       where: {
         ...('before' in target
-          ? { updatedAt: { lt: target.before } }
+          ? {
+              updatedAt: { lt: target.before },
+              // A message can arrive while its session is being deleted.
+              OR: [{ deletedAt: null }, { messages: { some: {} } }],
+            }
           : { id: target.sessionId, userId: target.userId }),
         promptAction: EPHEMERAL_SESSION_ACTION,
-        // A message can arrive while its session is being deleted.
-        OR: [{ deletedAt: null }, { messages: { some: {} } }],
       },
       select: { id: true, userId: true },
       orderBy: { updatedAt: 'asc' },
       take: limit,
     });
     for (const { id, userId } of sessions) {
-      // Returned rows keep two concurrent calls from settling the cost twice.
-      const messages = await this.db.$queryRaw<{ id: string }[]>`
-        DELETE FROM "ai_sessions_messages" WHERE "session_id" = ${id}
-        RETURNING "id"
-      `;
-      // A request answered with the user's own key is exempt from the quota.
-      // Its message was the only record of that.
-      const exempt = await this.models.copilotUsage.countQuotaExemptMessages(
-        userId,
-        messages.map(message => message.id)
-      );
-      await this.db.aiSession.update({
-        where: { id },
-        data: {
-          title: null,
-          deletedAt: new Date(),
-          messageCost: { decrement: exempt },
-        },
-      });
+      await this.settleEphemeral(id, userId);
     }
     return sessions.length;
+  }
+
+  /** Has the same result if the client, the stream and the job all call it. */
+  private async settleEphemeral(id: string, userId: string) {
+    await this.db.aiSessionMessage.deleteMany({ where: { sessionId: id } });
+    // The quota looks up requests with the user's own key by their message.
+    const ownKey = await this.models.copilotUsage.usedOwnKey(userId, id);
+    await this.db.aiSession.update({
+      where: { id },
+      data: {
+        title: null,
+        deletedAt: new Date(),
+        ...(ownKey ? { messageCost: 0 } : {}),
+      },
+    });
   }
 
   @Transactional()

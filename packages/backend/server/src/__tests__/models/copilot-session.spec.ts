@@ -1736,6 +1736,7 @@ test('ephemeral sessions are claimed once, swept after an hour and still metered
     provider: 'openai',
     providerSource: 'byok_local',
     featureKind: 'action',
+    sessionId: ownKey.sessionId,
     billingUnitId: ownKey.messageId,
   });
   // The chat, three quota-backed requests and the action without a run.

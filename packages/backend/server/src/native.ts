@@ -205,6 +205,9 @@ import type {
   ToolCallResult,
 } from './plugins/copilot/runtime/contracts/tool-contract';
 
+/** Undefined for a native build that reports `stop` also for a lost stream. */
+export const copilotFinishReasonVersion = (): number | undefined =>
+  serverNativeModule.COPILOT_FINISH_REASON_VERSION;
 export const mergeUpdates = serverNativeModule.mergeUpdates;
 export const diffDocUpdateV1 = serverNativeModule.diffDocUpdateV1;
 export const encodeStateVectorFromUpdateV1 =

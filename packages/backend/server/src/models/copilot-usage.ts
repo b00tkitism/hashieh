@@ -59,20 +59,18 @@ export class CopilotUsageModel extends BaseModel {
     });
   }
 
-  /** Counts the user messages that were answered with the user's own key. */
-  async countQuotaExemptMessages(userId: string, messageIds: string[]) {
-    if (!messageIds.length) return 0;
-    const units = await this.db.aiUsageEvent.findMany({
+  /** Whether the requests of a session were sent with the user's own key. */
+  async usedOwnKey(userId: string, sessionId: string) {
+    const usage = await this.db.aiUsageEvent.findFirst({
       where: {
         userId,
-        billingUnitId: { in: messageIds },
+        sessionId,
         providerSource: { in: BYOK_PROVIDER_SOURCES },
         featureKind: { in: ['chat', 'action', 'image'] },
       },
-      distinct: ['billingUnitId'],
-      select: { billingUnitId: true },
+      select: { id: true },
     });
-    return units.length;
+    return !!usage;
   }
 
   async countQuotaExemptByokUsage(userId: string) {

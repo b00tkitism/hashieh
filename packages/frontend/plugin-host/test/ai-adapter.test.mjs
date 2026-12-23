@@ -205,11 +205,14 @@ test('the AI adapter negotiates support before sending explicit context through 
 test('an older server still generates, but its completion is reported as unverified', async () => {
   const fixture = await setup();
   const signal = new AbortController().signal;
-  fixture.state.capabilities = { generation: 1 };
-  assert.deepEqual(await fixture.adapter.availability(fixture.scope, signal), {
-    available: true,
-    finishReason: 'unknown',
-  });
+  // A server with an older native build announces version 0.
+  for (const finishReason of [{ finishReason: 0 }, {}]) {
+    fixture.state.capabilities = { generation: 1, ...finishReason };
+    assert.deepEqual(
+      await fixture.adapter.availability(fixture.scope, signal),
+      { available: true, finishReason: 'unknown' }
+    );
+  }
   const iterator = fixture.adapter.stream(fixture.input, fixture.scope, signal);
   assert.equal((await iterator.next()).value.text, 'draft');
   assert.equal(fixture.calls[0].ephemeral, false);

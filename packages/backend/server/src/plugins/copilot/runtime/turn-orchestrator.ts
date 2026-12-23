@@ -202,12 +202,13 @@ export class TurnOrchestrator {
         await this.prepareChatSelection(userId, sessionId, query, {
           responseMode: 'object',
         });
-      // Nobody reads the stream of a connection that is already gone.
-      signal?.throwIfAborted();
       const options: Record<string, unknown> = {
         ...selection.providerOptions,
         signal,
       };
+      await this.runtime.reserveOwnKeyUsage(selection.conditions, options);
+      // Nobody reads the stream of a connection that is already gone.
+      signal?.throwIfAborted();
       const stream = this.runtime.streamObject(
         selection.conditions,
         finalMessage,

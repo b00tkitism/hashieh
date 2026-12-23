@@ -1,5 +1,6 @@
 mod context;
 mod dispatch;
+mod finish;
 mod options;
 mod stream;
 
@@ -21,7 +22,7 @@ use super::{
 };
 use crate::{
   llm::{
-    CopilotAccessProjection, CopilotExecuteInput, CopilotRouteCheckInput,
+    CopilotAccessProjection, CopilotExecuteInput, CopilotRouteCheckInput, CopilotRouteCheckOutput,
     route::{self, AuthorizedRouteTargets, ResolvedManagedTarget},
   },
   runtime::{BackendRuntimeConfig, Deployment},
@@ -285,12 +286,12 @@ impl BackendRuntime {
   }
 
   #[napi]
-  pub async fn assert_copilot_route(&self, input: CopilotRouteCheckInput) -> napi::Result<()> {
+  pub async fn assert_copilot_route(&self, input: CopilotRouteCheckInput) -> napi::Result<CopilotRouteCheckOutput> {
     let slot = route::slot(&input.slot).ok_or_else(|| RuntimeError::invalid_input("unknown copilot route slot"));
     self
       .authorize_copilot_route(input, slot.map_err(to_napi_error)?)
       .await
-      .map(|_| ())
+      .and_then(|route| dispatch::route_payer(&route.profiles, &route.targets))
       .map_err(to_napi_error)
   }
 }
