@@ -7,42 +7,27 @@ import type { PatchOp } from './markdown-diff';
  * Apply a list of PatchOp to the page doc (children of the first note block)
  * @param doc The page document Store
  * @param patch Array of PatchOp
+ * @returns The new ID of each replaced block whose type changed, by its old ID
  */
 export async function applyPatchToDoc(
   doc: Store,
   patch: PatchOp[]
-): Promise<void> {
+): Promise<Map<string, string>> {
+  const newIds = new Map<string, string>();
   // Get all note blocks
   const notes = doc.getBlocksByFlavour('affine:note');
-  if (notes.length === 0) return;
+  if (notes.length === 0) return newIds;
   // Only handle the first note block
   const note = notes[0].model;
-
-  // Build a map from block_id to BlockModel for quick lookup
-  const blockIdMap = new Map<string, any>();
-  note.children.forEach(child => {
-    blockIdMap.set(child.id, child);
-  });
 
   for (const op of patch) {
     if (op.op === 'delete') {
       // Delete block
       doc.deleteBlock(op.id);
     } else if (op.op === 'replace') {
-      const oldBlock = blockIdMap.get(op.id);
-      if (!oldBlock) continue;
-      const parentId = note.id;
-      const index = note.children.findIndex(child => child.id === op.id);
-      if (index === -1) continue;
-
-      await replaceFromMarkdown(
-        undefined,
-        op.content,
-        doc,
-        parentId,
-        index,
-        op.id
-      );
+      if (!note.children.some(child => child.id === op.id)) continue;
+      const id = await replaceFromMarkdown(undefined, op.content, doc, op.id);
+      if (id && id !== op.id) newIds.set(op.id, id);
     } else if (op.op === 'insert') {
       // Insert new block
       const parentId = note.id;
@@ -57,4 +42,5 @@ export async function applyPatchToDoc(
       );
     }
   }
+  return newIds;
 }

@@ -27,6 +27,12 @@ import { toDraftModel, Transformer } from '@blocksuite/affine/store';
 import { Doc as YDoc } from 'yjs';
 
 import { getStoreManager } from '../manager/store';
+import {
+  addBlockContent,
+  type BlockContent,
+  toBlockContent,
+  updateBlock,
+} from './update-block';
 
 interface MarkdownWorkspace {
   collection: WorkspaceImpl;
@@ -197,25 +203,45 @@ export async function insertFromMarkdown(
   return models;
 }
 
+/**
+ * Replace the content of block `id` with Markdown. Returns the ID of the block
+ * that now holds it, which is a new one if the type of the block changed.
+ */
 export async function replaceFromMarkdown(
   host: EditorHost | undefined,
   markdown: string,
   doc: Store,
-  parent: string,
-  index: number,
   id: string
-) {
-  doc.deleteBlock(id);
+): Promise<string | undefined> {
   const { snapshot, transformer } = await markdownToSnapshot(
     markdown,
     doc,
     host
   );
+  const contents: BlockContent[] = [];
+  for (const child of snapshot?.content.flatMap(x => x.children) ?? []) {
+    contents.push(await toBlockContent(transformer, child));
+  }
 
-  const snapshots = snapshot?.content.flatMap(x => x.children) ?? [];
-  const blockSnapshot = snapshots[0];
-  blockSnapshot.id = id;
-  await transformer.snapshotToBlock(blockSnapshot, doc, parent, index);
+  // Someone may have deleted the block in the meantime.
+  const model = doc.getModelById(id);
+  if (!model) return;
+  const [first, ...rest] = contents;
+  if (!first) {
+    model.text?.clear();
+    return id;
+  }
+  // Nested paragraphs follow their parent in Markdown without indentation.
+  const nested = !!model.firstChild()?.text;
+  if (nested) first.children.push(...rest);
+  const updated = updateBlock(model, first);
+  const block = doc.getModelById(updated);
+  const parent = block && doc.getParent(block);
+  if (parent && !nested) {
+    const index = parent.children.indexOf(block) + 1;
+    rest.forEach((content, i) => addBlockContent(parent, content, index + i));
+  }
+  return updated;
 }
 
 export async function markDownToDoc(

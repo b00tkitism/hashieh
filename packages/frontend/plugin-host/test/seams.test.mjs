@@ -145,9 +145,39 @@ for (const file of [
   'blocks/list/src/utils/forward-delete.ts',
   'blocks/callout/src/commands/callout-to-paragraph.ts',
   'inlines/preset/src/command/delete-text.ts',
+  'shared/src/commands/model-crud/replace-selected-text-with-blocks.ts',
 ]) {
   seams['../../blocksuite/affine/' + file] = ['deleteJoinedBlock'];
 }
+seams['../../blocksuite/framework/std/src/inline/range/range-binding.ts'] = [
+  'deleteJoinedBlock',
+];
+// Every command that inserts a block in place of a blank line.
+for (const file of [
+  'blocks/attachment/src/configs/slash-menu.ts',
+  'blocks/bookmark/src/configs/slash-menu.ts',
+  'blocks/data-view/src/configs/slash-menu.ts',
+  'blocks/database/src/commands.ts',
+  'blocks/embed/src/embed-figma-block/configs/slash-menu.ts',
+  'blocks/embed/src/embed-github-block/configs/slash-menu.ts',
+  'blocks/embed/src/embed-iframe-block/commands/insert-empty-embed-iframe.ts',
+  'blocks/embed/src/embed-loom-block/configs/slash-menu.ts',
+  'blocks/embed/src/embed-youtube-block/configs/slash-menu.ts',
+  'blocks/image/src/commands/insert-images.ts',
+  'blocks/latex/src/commands.ts',
+  'blocks/surface-ref/src/commands.ts',
+  'blocks/table/src/commands.ts',
+  'widgets/keyboard-toolbar/src/config.ts',
+]) {
+  seams['../../blocksuite/affine/' + file] = ['deleteBlankLine'];
+}
+seams['core/src/blocksuite/utils/update-block.ts'] = [
+  'deleteReplacedBlocks',
+  'keepHiddenBlocks',
+];
+seams['core/src/blocksuite/ai/utils/editor-actions.ts'] = [
+  'deleteForReplacement',
+];
 // Files and workspace data of plugins outlive the plugins themselves.
 for (const [file, name] of [
   ['core/src/modules/blob-management/entity/unused-blobs.ts', 'pluginBlobKeys'],

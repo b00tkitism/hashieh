@@ -226,6 +226,17 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
     this.diffMap$.next(diffMap);
   }
 
+  // A block that changed its type has a new ID. The changed Markdown must refer
+  // to it, or the accepted change would be offered again.
+  private _renameBlocks(newIds: Map<string, string>) {
+    if (!this.changedMarkdown || !newIds.size) return;
+    this.changedMarkdown = this.changedMarkdown.replace(
+      /^(\s*<!--\s*block_id=)(\S+)/gm,
+      (match, prefix: string, id: string) =>
+        newIds.has(id) ? prefix + newIds.get(id) : match
+    );
+  }
+
   getDiff(): RenderDiffs {
     return this.diffMap$.value;
   }
@@ -251,10 +262,17 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
     const { deletes, updates, inserts } = this.diffMap$.value;
 
     try {
-      for (const [id, content] of Object.entries(updates)) {
-        await applyPatchToDoc(doc, [{ op: 'replace', id, content }]);
-      }
-      for (const [from, blocks] of Object.entries(inserts)) {
+      const newIds = await applyPatchToDoc(
+        doc,
+        Object.entries(updates).map(([id, content]) => ({
+          op: 'replace',
+          id,
+          content,
+        }))
+      );
+      this._renameBlocks(newIds);
+      for (const [anchor, blocks] of Object.entries(inserts)) {
+        const from = newIds.get(anchor) ?? anchor;
         let baseIndex = 0;
         if (from !== 'HEAD') {
           baseIndex = this.getBlockIndexById(doc, from) + 1;
@@ -286,9 +304,14 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
         break;
       }
       case 'update': {
-        await applyPatchToDoc(doc, [
+        const newIds = await applyPatchToDoc(doc, [
           { op: 'replace', id: payload.id, content: payload.content },
         ]);
+        if (newIds.size) {
+          this._renameBlocks(newIds);
+          this.originalMarkdown = await this.getMarkdownFromDoc(doc);
+          this._refreshDiff();
+        }
         break;
       }
       case 'insert': {

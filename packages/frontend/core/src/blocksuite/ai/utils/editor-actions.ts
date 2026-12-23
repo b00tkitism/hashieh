@@ -20,6 +20,7 @@ import {
 import { Doc as YDoc } from 'yjs';
 
 import {
+  deleteForReplacement,
   insertFromMarkdown,
   markDownToDoc,
   markdownToSnapshot,
@@ -167,11 +168,8 @@ export const replace = async (
       collection.dispose();
     }
   } else {
-    selectedModels.forEach(model => {
-      host.store.deleteBlock(model);
-    });
-
     const { store } = host;
+    // Add the answer first. If that fails, the selected blocks are still there.
     const models = await insertFromMarkdown(
       host,
       content,
@@ -179,6 +177,7 @@ export const replace = async (
       firstBlockParent.model.id,
       firstIndex
     );
+    deleteForReplacement(selectedModels, models);
 
     await host.updateComplete;
     requestAnimationFrame(() =>
