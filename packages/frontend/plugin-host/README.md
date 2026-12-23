@@ -329,6 +329,32 @@ neither downloaded nor counted.
 Hashes check file integrity against the catalog; they do not establish
 the identity of the publisher.
 
+### Releases for different clients
+
+A descriptor is one release, and `releases` may list up to five others, each
+with `version`, `sdkVersion`, `engines`, `platforms`, `files`, `signature` and
+an optional `path`. A client runs the newest of all these that fits its AFFiNE
+version, platform and SDK and that is not revoked, and the descriptor itself if
+none does, so that the usual reason shows. Give the descriptor `sdkVersion`,
+`engines` and `platforms` too. `path` is the folder, relative to the catalog,
+where a static server keeps the files of a release; a server that picks files
+by `?sha256` needs none. The approval of a release does not depend on where its
+files are. `affine-plugin catalog --keep` writes all of this. Older clients
+read the descriptor alone.
+
+### Publisher signatures
+
+A release may carry `signature`: an Ed25519 signature by the manifest's
+`publisherKey` over its ID, version and sorted file hashes (`signature.ts`).
+A signature that does not match makes the release unreadable. The account
+remembers the key of the first signed release it approves. A later release that
+is signed with another key, or not at all, cannot be approved: the approved one
+keeps running, and Settings says why and offers **Trust the new publisher**.
+Trusting approves nothing by itself, and removing a plugin forgets its key.
+A signature shows that the same key holder published both releases, never who
+that is. Web views without Ed25519 load signed plugins, say that they cannot
+check them, and remember no key.
+
 Build only the targets you need from the repository root:
 
 ```sh
