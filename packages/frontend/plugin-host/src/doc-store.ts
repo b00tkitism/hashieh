@@ -11,7 +11,6 @@ type Entry = {
   id: string;
   document: WorkspaceDocument;
   users: number;
-  editor?: BlockEditor;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -24,6 +23,12 @@ export class ClosedNotes {
   private readonly entries = new Map<WorkspaceDocument, Entry>();
   /** Without a user, the one that waits longest first. */
   private readonly idle = new Set<Entry>();
+  /**
+   * Of notes that stay loaded because the app uses them. The shared data holds
+   * on to the models of every editor made for it, so a new one for each edit
+   * would fill the memory.
+   */
+  private readonly editors = new WeakMap<WorkspaceDocument, BlockEditor>();
 
   constructor(private readonly unloaded: (id: string) => void) {}
 
@@ -70,17 +75,20 @@ export class ClosedNotes {
     if (!entry || !document.loaded) {
       return undefined;
     }
-    entry.editor ??= document.openTemporaryStore?.();
-    return entry.editor;
+    let editor = this.editors.get(document);
+    if (!editor) {
+      editor = document.openTemporaryStore?.();
+      if (editor) {
+        this.editors.set(document, editor);
+      }
+    }
+    return editor;
   }
 
   /** Forget the models, such as after a failed write or for a real editor. */
   close(document: WorkspaceDocument) {
-    const entry = this.entries.get(document);
-    entry?.editor?.store.dispose();
-    if (entry) {
-      entry.editor = undefined;
-    }
+    this.editors.get(document)?.store.dispose();
+    this.editors.delete(document);
   }
 
   private rest(entry: Entry) {
@@ -115,10 +123,10 @@ export class ClosedNotes {
       return false;
     }
     clearTimeout(entry.timer);
-    this.close(document);
     this.idle.delete(entry);
     this.entries.delete(document);
     if (document.unload?.()) {
+      this.close(document);
       this.unloaded(id);
     }
     return true;

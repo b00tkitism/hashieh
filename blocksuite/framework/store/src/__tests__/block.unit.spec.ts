@@ -814,6 +814,55 @@ test('the models of a block in two stores both follow changes inside of a prop',
   sides.forEach(({ stop }) => stop());
 });
 
+test('a change inside of a prop copies it once for the models of all stores', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'table');
+  yBlock.set('sys:children', new Y.Array());
+  const models = Array.from(
+    { length: 5 },
+    () => new Block(doc.schema, yBlock).model as TableModel
+  );
+  const [{ props }] = models;
+  const expectCopies = (change: () => void, count: number) => {
+    const maps = vi.spyOn(Y.Map.prototype, 'entries');
+    const arrays = vi.spyOn(Y.Array.prototype, 'toArray');
+    change();
+    const isProp = (target: unknown) =>
+      target === yBlock.get('prop:cols') || target === yBlock.get('prop:rows');
+    const copies = [maps, arrays].flatMap(({ mock }) =>
+      (mock.contexts as unknown[]).filter(isProp)
+    );
+    maps.mockRestore();
+    arrays.mockRestore();
+    expect(copies).toHaveLength(count);
+    models.forEach(({ props }) => {
+      expect(props.cols$.value).toEqual(yBlock.toJSON()['prop:cols']);
+      expect(props.rows$.value).toEqual(yBlock.toJSON()['prop:rows']);
+    });
+  };
+
+  props.cols = { a: { color: 'white' } };
+  props.rows = [{ color: 'white' }];
+  for (const color of ['green', 'black']) {
+    expectCopies(() => {
+      props.cols.a.color = color;
+    }, 1);
+    expectCopies(() => {
+      props.rows[0].color = color;
+    }, 1);
+    expectCopies(() => {
+      yDoc.transact(() => {
+        props.cols.b = { color };
+        props.rows.push({ color });
+        props.rows[0].color += '!';
+      });
+    }, 2);
+  }
+});
+
 test('a failing effect of one prop does not keep changes from other blocks', () => {
   const doc = createTestDoc();
   const yDoc = new Y.Doc();

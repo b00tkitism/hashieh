@@ -22,13 +22,26 @@ import { internalPrimitives } from './zod.js';
 type PropListener = NonNullable<ProxyOptions<unknown>['onChange']>;
 
 /**
- * Who follows a shared array or map. It has only one proxy, which the models of
- * the same block in several stores share, but each model has its own signals.
+ * A shared array or map has only one proxy, which the models of the same block
+ * in several stores share, but each model has its own signals.
  */
-const propListeners = new WeakMap<
-  Y.Array<unknown> | Y.Map<unknown>,
-  Map<SyncController, PropListener>
->();
+type SharedProp = {
+  listeners: Map<SyncController, PropListener>;
+  /** For the signals of all models, until the next change. */
+  copy?: { value: unknown };
+};
+const sharedProps = new WeakMap<object, SharedProp>();
+
+/** One copy serves every model. Many stores of a note may be open or unused. */
+function copyOf(value: unknown) {
+  const shared =
+    value instanceof Y.AbstractType ? sharedProps.get(value) : undefined;
+  if (!shared) {
+    return y2Native(value);
+  }
+  shared.copy ??= { value: y2Native(value) };
+  return shared.copy.value;
+}
 
 /**
  * @internal
@@ -107,7 +120,7 @@ export class SyncController {
             this._setSignal(
               this.model.props as UnRecord,
               keyName,
-              value instanceof Y.Text ? proxy : y2Native(value)
+              value instanceof Y.Text ? proxy : copyOf(value)
             );
           });
           this.onChange?.(keyName, isLocal);
@@ -285,7 +298,7 @@ export class SyncController {
 
   private _getPropsProxy(name: string, value: unknown) {
     const update = () =>
-      this._setSignal(this.model.props as UnRecord, name, y2Native(value));
+      this._setSignal(this.model.props as UnRecord, name, copyOf(value));
     const onChange: PropListener = (_, isLocal, transaction) => {
       this.onChange?.(name, isLocal);
       if (!transaction || value instanceof Y.Text) {
@@ -302,13 +315,17 @@ export class SyncController {
     ) {
       return createYProxy(value, { texts: this._texts, onChange });
     }
-    const listeners = propListeners.get(value) ?? new Map();
-    propListeners.set(value, listeners);
-    listeners.set(this, onChange);
+    const shared: SharedProp = sharedProps.get(value) ?? {
+      listeners: new Map(),
+    };
+    sharedProps.set(value, shared);
+    shared.listeners.set(this, onChange);
     return createYProxy(value, {
       texts: this._texts,
-      onChange: (...change) =>
-        [...listeners.values()].forEach(listener => listener(...change)),
+      onChange: (...change) => {
+        shared.copy = undefined;
+        [...shared.listeners.values()].forEach(listener => listener(...change));
+      },
     });
   }
 

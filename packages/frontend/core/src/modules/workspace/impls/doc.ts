@@ -180,7 +180,8 @@ export class DocImpl implements Doc {
 
   /**
    * A store of its own for work in the background, with the class of its texts.
-   * Dispose it before `unload`.
+   * Dispose it once `unload` has freed the document. While the document stays,
+   * use the same store again: its models live as long as the document.
    */
   openTemporaryStore() {
     this._isOpeningTemporarily = true;

@@ -195,6 +195,59 @@ test('the app follows a database of a note that a plugin used in the background'
   doc.dispose();
 });
 
+test('edits of a note that the app keeps loaded do not add up', async t => {
+  const page = await closedNotes(t, [
+    {
+      title: 'Journal',
+      blocks: [
+        {
+          flavour: 'affine:database',
+          props: {
+            title: 'Tasks',
+            columns: [{ id: 'count', name: 'Count', type: 'number' }],
+            rows: [{ title: 'One', Count: 1 }],
+          },
+        },
+      ],
+    },
+  ]);
+  const { ctx, ws, ids, workspace } = page;
+  const [id] = ids;
+  const document = workspace.docCollection.docs.get(id);
+  const store = document.getStore({ id }).load();
+  const open = t.mock.method(document, 'openTemporaryStore');
+  const unload = t.mock.method(document, 'unload');
+  for (let i = 1; i <= 3; i++) {
+    await ctx.docs.edit(ws, id, doc =>
+      doc.insertBlock(noteOf(doc), text(`line ${i}`))
+    );
+    await until(() => unload.mock.callCount() === i, 'The note is still used');
+  }
+  assert.equal(document.loaded, true);
+  assert.equal(open.mock.callCount(), 1);
+  assert.deepEqual((await lines(page, id)).slice(1), [
+    'line 1',
+    'line 2',
+    'line 3',
+  ]);
+
+  // The app opens such a store for the preview of each dragged block.
+  for (let i = 0; i < 5; i++) {
+    document.getStore({
+      query: { mode: 'strict', match: [{ id: `${i}`, viewType: 'display' }] },
+    });
+  }
+  const model = store
+    .getAllModels()
+    .find(({ flavour }) => flavour === 'affine:database');
+  const [row] = model.children;
+  const cells = model.yBlock.get('prop:cells');
+  const copy = t.mock.method(cells, 'entries');
+  new app.DatabaseBlockDataSource(model).cellValueChange(row.id, 'count', 2);
+  assert.equal(copy.mock.callCount(), 1);
+  assert.equal(model.props.cells$.value[row.id].count.value, 2);
+});
+
 test('a note works as before after it was freed', async t => {
   const page = await closedNotes(t, [{ title: 'Note', blocks: [text('one')] }]);
   const { ctx, ws, ids, events } = page;
