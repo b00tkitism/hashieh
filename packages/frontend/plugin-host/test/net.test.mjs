@@ -322,6 +322,33 @@ test('after a refusal a plugin can ask again only for a new click', async t => {
   await expectAsked(4, 'an old click');
 });
 
+test('a change in Settings is no wish to be asked again', async t => {
+  const input = page(t);
+  const answers = user();
+  const { runtime, context, entry } = await install({ hosts: ['*'] }, answers);
+  const name = 'net:nas.local';
+  assert.equal(await context.permissions.request(name), true);
+  const again = [];
+  context.permissions.onDidChange(() => {
+    if (!context.permissions.has(name)) {
+      again.push(context.permissions.request(name));
+    }
+  });
+  for (const type of ['click', 'keydown']) {
+    // The input that changes the checkbox.
+    input(type, { key: 'Enter' });
+    runtime.grants.set(entry, [name], false);
+    again.push(context.permissions.request(name));
+    assert.deepEqual(await Promise.all(again.splice(0)), [false, false]);
+    assert.deepEqual(answers.asked, [name], type);
+    runtime.grants.set(entry, [name], true);
+  }
+  runtime.grants.set(entry, [name], false);
+  input('click');
+  assert.equal(await context.permissions.request(name), true);
+  assert.equal(answers.asked.length, 2);
+});
+
 test('an optional capability is off until the user allows it', async t => {
   browser(t);
   const answers = user(false);

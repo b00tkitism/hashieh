@@ -88,7 +88,7 @@ export class Grants {
   >();
   /** One question at a time, whichever plugin asks. */
   private questions: Promise<unknown> = Promise.resolve();
-  /** When the user last clicked, unless that click answered a question. */
+  /** When the user last clicked, unless that click made a decision. */
   private commandAt = -Infinity;
 
   /** Origins of the AFFiNE servers this client uses. */
@@ -275,6 +275,9 @@ export class Grants {
 
   /** The user's decision, for this package only. */
   set(entry: Entry, names: string[], allow: boolean) {
+    // The click that refuses, in a question or in Settings, is no wish to be
+    // asked again. Plugins hear of the change below and may ask at once.
+    this.commandAt = -Infinity;
     const allowed = this.allowed(entry);
     // Allowing a server means that the plugin may use the network.
     const net =
@@ -373,8 +376,6 @@ export class Grants {
         return true;
       }
       const allow = await this.ask({ plugin: manifest, permission, signal });
-      // The click on "Don't allow" is no wish to be asked again.
-      this.commandAt = -Infinity;
       if (signal.aborted) {
         return false;
       }

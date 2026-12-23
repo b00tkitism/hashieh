@@ -115,6 +115,8 @@ async function check() {
           }
         }
         response.end();
+      } else if (pathname === '/part') {
+        response.end(Buffer.alloc(8 * 1024 * 1024, 7));
       } else if (pathname === '/gzip') {
         response.writeHead(200, { 'content-encoding': 'gzip' });
         response.end('this is not compressed'.repeat(100));
@@ -146,6 +148,8 @@ async function check() {
 
     const window = new BrowserWindow({ show: false });
     await window.loadURL('about:blank');
+    const otherWindow = new BrowserWindow({ show: false });
+    await otherWindow.loadURL('about:blank');
     const lifetime = new Lifetime();
     const { signal } = new AbortController();
     const net = networkAPI({
@@ -222,6 +226,79 @@ async function check() {
         message,
       });
     }
+    assert.deepEqual(uncaught, []);
+
+    step = 'responses that nobody reads';
+    const part = 8 * 1024 * 1024;
+    const status = async () => (await net.fetch(`${first.url}/part`)).status;
+    // One after the other, and more at once than Chromium has connections.
+    for (let count = 0; count < 8; count++) {
+      assert.equal(await status(), 200);
+    }
+    const all = await Promise.all(Array.from({ length: 12 }, status));
+    assert.deepEqual(new Set(all), new Set([200]));
+    // Another window has the same connections.
+    const other = networkAPI({
+      lifetime,
+      platform: 'desktop',
+      send: request => desktopNet(otherWindow.webContents, request),
+      check() {},
+      allowed: () => true,
+      allow: async () => signal,
+      isApp: () => false,
+    });
+    assert.equal(await (await other.fetch(first.url)).text(), '0');
+
+    step = 'responses that are read late';
+    const late = await Promise.all(
+      Array.from({ length: 10 }, () => net.fetch(`${first.url}/part`))
+    );
+    for (const { body } of late) {
+      let size = 0;
+      for await (const { length } of body) {
+        size += length;
+      }
+      assert.equal(size, part);
+    }
+
+    step = 'more unread responses than the app keeps';
+    const [oldest] = await Promise.all(
+      Array.from({ length: 40 }, () => net.fetch(`${first.url}/part`))
+    );
+    const newest = await net.fetch(`${first.url}/part`);
+    await assert.rejects(oldest.text(), {
+      name: 'PluginError',
+      code: 'unavailable',
+      message: /unread/,
+    });
+    assert.equal((await newest.arrayBuffer()).byteLength, part);
+
+    step = 'a request that waits for others';
+    const waiting = [];
+    const cancel = new AbortController();
+    const silent = await serve((_, response) => waiting.push(response));
+    const asked = Array.from({ length: 8 }, () =>
+      net.fetch(silent.url, { signal: cancel.signal }).catch(({ name }) => name)
+    );
+    while (waiting.length < 6) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(waiting.length, 6);
+    cancel.abort();
+    assert.deepEqual(
+      new Set(await Promise.all(asked)),
+      new Set(['AbortError'])
+    );
+    const answered = net.fetch(silent.url);
+    while (waiting.length < 7) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+    // What was aborted before its turn never reached the server.
+    assert.equal(waiting.length, 7);
+    waiting[6].end('done');
+    assert.equal(await (await answered).text(), 'done');
     assert.deepEqual(uncaught, []);
 
     step = 'refused';

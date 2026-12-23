@@ -205,6 +205,24 @@ class PluginHttpTest {
     }
 
     @Test
+    fun unreadResponsesDoNotHoldUpOtherRequests() {
+        val size = 4 * 1024 * 1024
+        respond = {
+            it.send("HTTP/1.1 200 OK\r\nContent-Length: $size\r\n\r\n")
+            it.getOutputStream().write(ByteArray(size))
+        }
+        repeat(70) { assertEquals(200, http.request("$it").status) }
+        assertThrows(IOException::class.java) { http.read("0") }
+        // The latest ones can still be read.
+        assertEquals(size, generateSequence { http.read("60") }.sumOf { it.size })
+
+        // More at once than one server gets.
+        val answers = LinkedBlockingQueue<Result<PluginHttp.Answer>>()
+        repeat(100) { http.open("at once $it", url, "GET", emptyList(), answers::add) }
+        repeat(100) { assertEquals(200, answers.poll(10, TimeUnit.SECONDS)!!.getOrThrow().status) }
+    }
+
+    @Test
     fun aRequestThatStillWaitsIsNotForgotten() {
         var now = 0L
         val http = PluginHttp(uploads, now = { now })

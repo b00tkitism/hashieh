@@ -233,7 +233,30 @@ try {
     ),
     true
   );
-  await page.evaluate(() => window.hideSettings());
+  // Taking it away there is a refusal too, so that click must not count.
+  await page.evaluate(host => {
+    const { permissions } = window.context;
+    const ask = () => {
+      window.attempts++;
+      if (!permissions.has(`net:${host}`)) {
+        permissions.request(`net:${host}`).catch(() => {});
+      }
+    };
+    const changes = permissions.onDidChange(ask);
+    const timer = setInterval(ask, 100);
+    window.stopAsking = () => {
+      changes.dispose();
+      clearInterval(timer);
+    };
+  }, nas);
+  await refusedServer.click();
+  await attempts(10);
+  assert.equal(await question.count(), 0, 'asked again after unticking');
+  assert.equal(await refusedServer.isChecked(), false);
+  await page.evaluate(() => {
+    window.stopAsking();
+    window.hideSettings();
+  });
 
   // The first question is refused by closing it. The second answer is kept.
   const local = `http://localhost:${port}/`;

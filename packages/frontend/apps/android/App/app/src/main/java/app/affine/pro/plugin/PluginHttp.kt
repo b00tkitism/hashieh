@@ -44,6 +44,9 @@ internal class PluginHttp(
         @Volatile var busy = false
         @Volatile var used = now()
 
+        /** Whether the server still sends the response, which takes up a connection. */
+        @Volatile var receiving = false
+
         fun rest() {
             used = now()
             busy = false
@@ -98,7 +101,9 @@ internal class PluginHttp(
 
             override fun onResponse(call: Call, response: Response) = response.use {
                 exchange.upload.delete()
+                exchange.receiving = true
                 exchange.rest()
+                closeUnread()
                 done(Result.success(Answer(it.code, it.message, it.headers)))
                 try {
                     val source = it.body!!.source()
@@ -111,6 +116,7 @@ internal class PluginHttp(
                 } catch (error: IOException) {
                     exchange.failure = error
                 }
+                exchange.receiving = false
                 try {
                     exchange.response.sink.close()
                 } catch (_: IOException) {
@@ -122,7 +128,9 @@ internal class PluginHttp(
 
     /** Waits for the next part of the response and takes all that has arrived. Null at the end. */
     fun read(id: String): ByteArray? {
-        val exchange = exchanges[id] ?: throw IOException("Response closed")
+        val exchange = exchanges[id] ?: throw IOException(
+            "The app closed this response. It was unread for too long, or too many others were."
+        )
         exchange.busy = true
         try {
             val part = Buffer()
@@ -147,6 +155,14 @@ internal class PluginHttp(
 
     fun closeAll() = exchanges.keys.forEach(::close)
 
+    /** Keeps the latest responses that the page may still read, so that requests can go on. */
+    private fun closeUnread() = exchanges.entries
+        .filter { (_, value) -> value.receiving && !value.busy }
+        .map { (key, value) -> key to value.used }
+        .sortedBy { (_, used) -> used }
+        .dropLast(MAX_UNREAD)
+        .forEach { (key) -> close(key) }
+
     private fun exchange(id: String) = exchanges[id] ?: run {
         // A page that drops a response does not say so.
         exchanges.forEach { (key, value) ->
@@ -163,6 +179,7 @@ internal class PluginHttp(
 
     private companion object {
         const val PART_SIZE = 1024L * 1024
+        const val MAX_UNREAD = 32
         val IDLE_NANOS: Long = TimeUnit.MINUTES.toNanos(5)
 
         val CLIENT: OkHttpClient by lazy {
@@ -174,8 +191,11 @@ internal class PluginHttp(
                 // A server may hold a request until it has news.
                 .readTimeout(5, TimeUnit.MINUTES)
                 .writeTimeout(1, TimeUnit.MINUTES)
-                // An open stream counts as a request until it ends.
-                .dispatcher(Dispatcher().apply { maxRequestsPerHost = 32 })
+                // An open stream or an unread response counts as a request until it ends.
+                .dispatcher(Dispatcher().apply {
+                    maxRequests = 256
+                    maxRequestsPerHost = 2 * MAX_UNREAD
+                })
                 .build()
         }
     }
