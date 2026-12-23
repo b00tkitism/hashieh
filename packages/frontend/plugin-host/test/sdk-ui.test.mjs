@@ -214,12 +214,18 @@ test('native export uses the original bytes and sanitized name, propagates error
   const blob = new Blob(['東京'], { type: 'application/json' });
   await assert.rejects(files.save('..', blob), /file name/);
   await files.save('a/b.excalidraw', blob);
-  assert.deepEqual(calls, [[blob, 'a_b.excalidraw', lifetime.signal]]);
+  assert.deepEqual(calls, [
+    [
+      blob,
+      'a_b.excalidraw',
+      { signal: lifetime.signal, onProgress: undefined },
+    ],
+  ]);
   assert.equal(calls[0][0], blob);
   await assert.rejects(files.save('full.json', blob), /Disk full/);
   const last = files.save('pending.json', blob);
   lifetime.dispose();
-  assert.equal(calls[2][2].aborted, true);
+  assert.equal(calls[2][2].signal.aborted, true);
   pending.resolve();
   await assert.rejects(last, /disposed/);
   await assert.rejects(files.save('stale.json', blob), /disposed/);
@@ -283,6 +289,297 @@ test('file chooser cancellation cleans up; unsupported sharing and revoked clipb
   await assert.rejects(read, /disposed/);
   await assert.rejects(last, { name: 'AbortError' });
   assert(!document.querySelector('input'));
+});
+
+test('save tells a saved file from a cancelled or unconfirmed one', async t => {
+  let result = { saved: true };
+  const native = await uiFixture(async (_blob, _name, { onProgress }) => {
+    onProgress?.(0.5);
+    return result;
+  });
+  t.after(native.dispose);
+  const blob = new Blob(['backup']);
+  const progress = [];
+  const onProgress = value => {
+    progress.push(value);
+    throw new Error('A broken progress bar must not stop the export');
+  };
+  const log = t.mock.method(console, 'error', () => {});
+  assert.equal(await native.files.save('a', blob, { onProgress }), 'saved');
+  assert.deepEqual(progress, [0.5]);
+  assert.equal(log.mock.callCount(), 1);
+  result = { saved: false };
+  assert.equal(await native.files.save('a', blob), 'cancelled');
+  result = undefined;
+  assert.equal(await native.files.save('a', blob), 'started');
+
+  const browser = await uiFixture();
+  t.after(browser.dispose);
+  assert.equal(await browser.files.save('a.txt', blob), 'started');
+});
+
+test('save can be cancelled and reports native failures with a code', async t => {
+  const pending = Promise.withResolvers();
+  const calls = [];
+  const { files, dispose } = await uiFixture((...args) => {
+    calls.push(args);
+    return pending.promise;
+  });
+  t.after(dispose);
+  const blob = new Blob(['backup']);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const save = files.save('a', blob, { signal });
+  controller.abort();
+  await assert.rejects(save, { name: 'AbortError' });
+  assert(calls[0][2].signal.aborted);
+  await assert.rejects(files.save('a', blob, { signal }), {
+    name: 'AbortError',
+  });
+  assert.equal(calls.length, 1);
+  const failed = files.save('a', blob);
+  pending.reject(new Error('Failed to save the file.'));
+  await assert.rejects(failed, {
+    name: 'PluginError',
+    code: 'unavailable',
+    message: 'Failed to save the file.',
+  });
+});
+
+// Stands in for a FileSystemFileHandle. Like a real one, it only replaces the
+// file when the stream closes.
+function fileHandle(name) {
+  const file = { name, text: '', opened: 0, open: 0 };
+  file.createWritable = async () => {
+    file.opened++;
+    assert.equal(file.open++, 0, 'Writes must not overlap');
+    let text = '';
+    const decoder = new TextDecoder();
+    return new WritableStream({
+      async write(chunk) {
+        await file.gate;
+        text += decoder.decode(chunk, { stream: true });
+      },
+      close() {
+        file.open--;
+        file.text = text;
+      },
+      abort() {
+        file.open--;
+      },
+    });
+  };
+  return file;
+}
+
+test('a chosen file is replaced as a whole, in order, until its handle is disposed', async t => {
+  const { window, files, lifetime, dispose } = await uiFixture();
+  t.after(dispose);
+  assert.equal(await files.openForWrite('a.json'), 'unsupported');
+  const handle = fileHandle('chosen.json');
+  let suggested;
+  window.showSaveFilePicker = async options => {
+    suggested = options.suggestedName;
+    return handle;
+  };
+  await assert.rejects(files.openForWrite('..'), { code: 'invalid' });
+  const file = await files.openForWrite('a/b.json');
+  assert.equal(suggested, 'a_b.json');
+  assert.equal(file.name, 'chosen.json');
+  await Promise.all([
+    file.write(new Blob(['a longer first version'])),
+    file.write(new Blob(['second'])),
+  ]);
+  assert.equal(handle.text, 'second');
+
+  const gate = Promise.withResolvers();
+  handle.gate = gate.promise;
+  const controller = new AbortController();
+  const aborted = file.write(new Blob(['third']), {
+    signal: controller.signal,
+  });
+  const next = file.write(new Blob(['fourth']));
+  await new Promise(setImmediate);
+  controller.abort();
+  gate.resolve();
+  await assert.rejects(aborted, { name: 'AbortError' });
+  await next;
+  assert.equal(handle.text, 'fourth');
+
+  const { createWritable } = handle;
+  for (const [name, code] of [
+    ['NotAllowedError', 'permission_denied'],
+    ['AbortError', 'permission_denied'],
+    ['NotFoundError', 'not_found'],
+    ['NoModificationAllowedError', 'busy'],
+    ['QuotaExceededError', 'quota'],
+  ]) {
+    handle.createWritable = async () => {
+      throw new DOMException('Refused', name);
+    };
+    await assert.rejects(file.write(new Blob(['x'])), { code });
+  }
+  handle.createWritable = createWritable;
+
+  const stopped = Promise.withResolvers();
+  handle.gate = stopped.promise;
+  const last = file.write(new Blob(['fifth']));
+  await new Promise(setImmediate);
+  file.dispose();
+  stopped.resolve();
+  await assert.rejects(last, { name: 'AbortError' });
+  assert.equal(handle.text, 'fourth');
+  assert.equal(handle.open, 0);
+  assert.equal(lifetime.subscriptions.length, 0);
+  const { opened } = handle;
+  await assert.rejects(file.write(new Blob(['x'])), { code: 'closed' });
+
+  const other = await files.openForWrite('c.json');
+  lifetime.dispose();
+  await assert.rejects(other.write(new Blob(['x'])), { code: 'disposed' });
+  assert.equal(handle.opened, opened);
+});
+
+test('choosing a file to write reports cancellation, refusal and an early stop', async t => {
+  const { window, files, lifetime, dispose } = await uiFixture();
+  t.after(dispose);
+  const fail = name => {
+    window.showSaveFilePicker = async () => {
+      throw new DOMException('Refused', name);
+    };
+  };
+  fail('AbortError');
+  assert.equal(await files.openForWrite('a'), 'cancelled');
+  fail('SecurityError');
+  await assert.rejects(files.openForWrite('a'), { code: 'permission_denied' });
+  window.showSaveFilePicker = () => new Promise(() => {});
+  const controller = new AbortController();
+  const { signal } = controller;
+  const pick = files.openForWrite('a', { signal });
+  controller.abort();
+  await assert.rejects(pick, { name: 'AbortError' });
+  const last = files.openForWrite('a');
+  lifetime.dispose();
+  await assert.rejects(last, { code: 'disposed' });
+
+  // An Android WebView can have the function without a working dialog.
+  const native = await uiFixture(async () => ({ saved: true }));
+  t.after(native.dispose);
+  native.window.showSaveFilePicker = window.showSaveFilePicker;
+  assert.equal(await native.files.openForWrite('a'), 'unsupported');
+});
+
+test('a chosen folder lists its files with their paths', async t => {
+  const { window, document, files, dispose } = await uiFixture();
+  t.after(dispose);
+  assert.equal(await files.pickDirectory(), 'unsupported');
+  assert(!document.querySelector('input'));
+  Object.defineProperty(window.HTMLInputElement.prototype, 'webkitdirectory', {
+    value: false,
+    writable: true,
+  });
+  const pick = files.pickDirectory();
+  const input = document.querySelector('input[type=file]');
+  assert.equal(input.webkitdirectory, true);
+  const nested = Object.assign(new File(['x'], 'b.md'), {
+    webkitRelativePath: 'notes/a/b.md',
+  });
+  const plain = new File(['y'], 'c.md');
+  Object.defineProperty(input, 'files', { value: [nested, plain] });
+  input.onchange();
+  assert.deepEqual(
+    (await pick).map(({ path, file }) => [path, file]),
+    [
+      ['notes/a/b.md', nested],
+      ['c.md', plain],
+    ]
+  );
+  const cancelled = files.pickDirectory();
+  document.querySelector('input').oncancel();
+  assert.deepEqual(await cancelled, []);
+  const controller = new AbortController();
+  const aborted = files.pickDirectory({ signal: controller.signal });
+  controller.abort();
+  await assert.rejects(aborted, { name: 'AbortError' });
+  assert(!document.querySelector('input'));
+
+  const native = await uiFixture(async () => ({ saved: true }));
+  t.after(native.dispose);
+  Object.defineProperty(
+    native.window.HTMLInputElement.prototype,
+    'webkitdirectory',
+    { value: false, writable: true }
+  );
+  assert.equal(await native.files.pickDirectory(), 'unsupported');
+});
+
+test('clipboard reads and writes text, HTML and pictures', async t => {
+  const { navigator, clipboard, ClipboardItem, lifetime, dispose } =
+    await uiFixture();
+  t.after(dispose);
+  await assert.rejects(clipboard.read(), { code: 'unavailable' });
+  await assert.rejects(clipboard.write({}), { code: 'invalid' });
+  await assert.rejects(clipboard.write({ html: '<b>x</b>' }), {
+    code: 'unavailable',
+  });
+  let written;
+  navigator.clipboard = {
+    writeText: async value => (written = value),
+    readText: async () => '',
+  };
+  await clipboard.write({ text: 'plain' });
+  assert.equal(written, 'plain');
+  assert.deepEqual(await clipboard.read(), {
+    text: undefined,
+    html: undefined,
+    images: [],
+  });
+  navigator.clipboard.write = async items => {
+    written = items;
+  };
+  const png = new Blob(['png'], { type: 'image/png' });
+  await clipboard.write({ text: 'x', html: '<b>x</b>', image: png });
+  assert.equal(written.length, 1);
+  assert.deepEqual(written[0].types, ['text/plain', 'text/html', 'image/png']);
+  assert.equal(
+    await (await written[0].getType('text/html')).text(),
+    '<b>x</b>'
+  );
+  const svg = new Blob(['<svg/>'], { type: 'image/svg+xml' });
+  navigator.clipboard.read = async () => [
+    ...written,
+    new ClipboardItem({
+      'text/plain': new Blob(['y']),
+      'image/svg+xml': svg,
+      'image/png': png,
+    }),
+  ];
+  const read = await clipboard.read();
+  assert.equal(read.text, 'x\ny');
+  assert.equal(read.html, '<b>x</b>');
+  assert.deepEqual(read.images, [png, png]);
+
+  const refuse = async () => {
+    throw new DOMException('Refused', 'NotAllowedError');
+  };
+  navigator.clipboard = {
+    read: refuse,
+    readText: refuse,
+    write: refuse,
+    writeText: refuse,
+  };
+  const refused = { code: 'permission_denied' };
+  await assert.rejects(clipboard.read(), refused);
+  await assert.rejects(clipboard.readText(), refused);
+  await assert.rejects(clipboard.write({ html: 'x' }), refused);
+  await assert.rejects(clipboard.writeText('x'), refused);
+
+  const pending = Promise.withResolvers();
+  navigator.clipboard = { read: () => pending.promise };
+  const last = clipboard.read();
+  lifetime.dispose();
+  pending.resolve([]);
+  await assert.rejects(last, { code: 'disposed' });
 });
 
 test('a picker returns the value of the chosen item and leaves its label alone', async t => {

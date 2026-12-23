@@ -29,8 +29,13 @@ export const FileSaver = registerPlugin<FileSaverPlugin>('FileSaver');
 export async function saveBlobWithFileSaver(
   plugin: FileSaverPlugin,
   blob: Blob,
-  name: string
-): Promise<void> {
+  name: string,
+  {
+    signal,
+    onProgress,
+  }: { signal?: AbortSignal; onProgress?: (done: number) => void } = {}
+): Promise<{ saved: boolean }> {
+  signal?.throwIfAborted();
   const { id } = await plugin.begin({
     name,
     mimeType: blob.type || 'application/octet-stream',
@@ -42,9 +47,13 @@ export async function saveBlobWithFileSaver(
       const data = await uint8ArrayToBase64(
         new Uint8Array(await chunk.arrayBuffer())
       );
+      signal?.throwIfAborted();
       await plugin.append({ id, data });
+      signal?.throwIfAborted();
+      onProgress?.(Math.min(1, (offset + FILE_SAVER_CHUNK_SIZE) / blob.size));
     }
-    await plugin.save({ id });
+    signal?.throwIfAborted();
+    return await plugin.save({ id });
   } catch (error) {
     // The native side deletes the file once `save` settles; this covers
     // the calls that never got that far.

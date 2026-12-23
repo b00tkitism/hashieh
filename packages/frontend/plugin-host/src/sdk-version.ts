@@ -17,4 +17,5 @@ export const features: ReadonlySet<string> = new Set([
   'open-external',
   'access',
   'blob-refs',
+  'files',
 ]);

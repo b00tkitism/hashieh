@@ -109,9 +109,7 @@ registerNativePreviewHandlers({
   renderMermaidSvg: request => Preview.renderMermaidSvg(request),
   renderTypstSvg: request => Preview.renderTypstSvg(request),
 });
-registerNativeFileSaver((blob, name) =>
-  saveBlobWithFileSaver(FileSaver, blob, name)
-);
+registerNativeFileSaver((...args) => saveBlobWithFileSaver(FileSaver, ...args));
 
 framework.impl(PopupWindowProvider, {
   open: (url: string) => {

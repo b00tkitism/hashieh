@@ -307,9 +307,7 @@ registerNativePreviewHandlers({
   renderMermaidSvg: request => Preview.renderMermaidSvg(request),
   renderTypstSvg: request => Preview.renderTypstSvg(request),
 });
-registerNativeFileSaver((blob, name) =>
-  saveBlobWithFileSaver(FileSaver, blob, name)
-);
+registerNativeFileSaver((...args) => saveBlobWithFileSaver(FileSaver, ...args));
 registerNativeImageFilesPicker(async () => {
   const result = await ImagePicker.pickImages({ multiple: true });
   if (result.canceled || result.files.length === 0) {

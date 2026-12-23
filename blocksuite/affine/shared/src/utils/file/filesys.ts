@@ -16,12 +16,23 @@ interface OpenFilePickerOptions {
 
 export type NativeImageFilesPicker = () => Promise<File[] | null>;
 
+export interface NativeFileSaverOptions {
+  /** Stops preparing the file. A dialog that is already open stays open. */
+  signal?: AbortSignal;
+  /** The share of the file, from 0 to 1, prepared for the native UI. */
+  onProgress?: (done: number) => void;
+}
+
 /**
  * Hands a file to the host app, for webviews that ignore `<a download>`
- * (the iOS and Android apps). Resolves when the native UI is done, whether
- * the user saved the file or dismissed it.
+ * (the iOS and Android apps). Resolves when the native UI is done. `saved` is
+ * false when the user dismissed it; no result means that nobody knows.
  */
-export type NativeFileSaver = (blob: Blob, name: string) => Promise<void>;
+export type NativeFileSaver = (
+  blob: Blob,
+  name: string,
+  options?: NativeFileSaverOptions
+) => Promise<{ saved: boolean } | void>;
 
 const NATIVE_IMAGE_FILES_PICKER_KEY =
   '__AFFINE_NATIVE_IMAGE_FILES_PICKER__' as const;

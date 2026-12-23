@@ -1,3 +1,4 @@
+import type { NativeFileSaver } from '@blocksuite/affine/shared/utils';
 import type { GeneralIdentifier } from '@toeverything/infra';
 import type { ValidateFunction } from 'ajv';
 
@@ -141,7 +142,7 @@ export type Options = {
   ai?: AIAdapter;
   aiEdits?: AIEditAdapter;
   aiReview?: AIReview;
-  nativeSave?: (blob: Blob, name: string, signal: AbortSignal) => Promise<void>;
+  nativeSave?: NativeFileSaver;
   timeout?: number;
   palette?: (
     meta: Manifest['contributes']['commands'][number],

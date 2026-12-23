@@ -1,3 +1,4 @@
+import type { NativeFileSaver } from '@blocksuite/affine/shared/utils';
 import { transferHooks } from '@blocksuite/affine/store';
 import { type Framework, useFramework } from '@toeverything/infra';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
@@ -53,18 +54,18 @@ let services: ReturnType<typeof useFramework> | undefined;
 let rootServices: ReturnType<typeof useFramework> | undefined;
 const empty = () => () => {};
 
-// Android registers its chunked saver when ./app loads, after host boot.
-// The WebView silently ignores anchor downloads, including blob URLs.
-async function saveOnAndroid(blob: Blob, name: string, signal: AbortSignal) {
+// The mobile apps register their chunked saver when ./app loads, after host
+// boot. Their web views silently ignore anchor downloads, including blob URLs.
+const saveInApp: NativeFileSaver = async (blob, name, options) => {
   const { getNativeFileSaver } =
     await import('@blocksuite/affine/shared/utils');
-  signal.throwIfAborted();
+  options?.signal?.throwIfAborted();
   const save = getNativeFileSaver();
   if (!save) {
-    throw new PluginError('unavailable', 'Android file saver unavailable');
+    throw new PluginError('unavailable', 'File saver unavailable');
   }
-  await save(blob, name);
-}
+  return save(blob, name, options);
+};
 
 const revision = () => host?.revision ?? 0;
 const editorRevision = () => host?.editorRevision ?? 0;
@@ -151,7 +152,8 @@ export async function bootPluginHost(
       aiEdits: (...args) =>
         prepareAIEdit(runtime.binding, 'affine-ext:ai')(...args),
       aiReview: presentAIReview,
-      nativeSave: platform === 'android' ? saveOnAndroid : undefined,
+      nativeSave:
+        platform === 'android' || platform === 'ios' ? saveInApp : undefined,
       setEnabled: async (id, value, source) =>
         setSourceEnabled(storage, id, value, source),
       service: identifier => (services ?? rootServices)?.get(identifier),

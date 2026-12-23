@@ -117,7 +117,8 @@ class FileSaverPlugin : Plugin() {
 
         launch(Dispatchers.IO) {
             try {
-                val output = context.contentResolver.openOutputStream(uri, "w")
+                // The user can replace a longer file, and "w" may keep its end.
+                val output = context.contentResolver.openOutputStream(uri, "wt")
                     ?: throw IOException("Failed to open $uri")
                 output.use { out -> staged.file.inputStream().use { it.copyTo(out) } }
                 call.resolve(JSObject().apply { put("saved", true) })

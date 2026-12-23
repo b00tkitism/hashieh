@@ -61,11 +61,17 @@ describe('saveBlobWithFileSaver', () => {
     async ({ bytes, type, name, expectedMimeType, expectedChunks }) => {
       const { plugin, appended } = createPlugin();
 
-      await saveBlobWithFileSaver(
+      const onProgress = vi.fn();
+      const result = await saveBlobWithFileSaver(
         plugin,
         new Blob(bytes.length ? [bytes] : [], type ? { type } : undefined),
-        name
+        name,
+        { onProgress }
       );
+
+      expect(result).toEqual({ saved: true });
+      expect(onProgress).toHaveBeenCalledTimes(expectedChunks);
+      if (expectedChunks) expect(onProgress).toHaveBeenLastCalledWith(1);
 
       expect(plugin.begin).toHaveBeenCalledWith({
         name,
@@ -113,4 +119,34 @@ describe('saveBlobWithFileSaver', () => {
       }
     }
   );
+
+  it('reports that the user cancelled', async () => {
+    const { plugin } = createPlugin({
+      save: vi.fn(async () => ({ saved: false })),
+    });
+
+    await expect(
+      saveBlobWithFileSaver(plugin, new Blob(['data']), 'a.txt')
+    ).resolves.toEqual({ saved: false });
+    expect(plugin.discard).not.toHaveBeenCalled();
+  });
+
+  it('stops before the dialog and discards the staged file when aborted', async () => {
+    const controller = new AbortController();
+    const { plugin } = createPlugin({
+      append: vi.fn(async () => controller.abort()),
+    });
+
+    await expect(
+      saveBlobWithFileSaver(
+        plugin,
+        new Blob([new Uint8Array(FILE_SAVER_CHUNK_SIZE + 1)]),
+        'a.txt',
+        { signal: controller.signal }
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(plugin.append).toHaveBeenCalledTimes(1);
+    expect(plugin.save).not.toHaveBeenCalled();
+    expect(plugin.discard).toHaveBeenCalledWith({ id: 'staged' });
+  });
 });

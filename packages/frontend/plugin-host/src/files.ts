@@ -1,6 +1,13 @@
+import { clipboardAPI } from './clipboard';
 import { PluginError } from './errors';
-import type { Lifetime } from './lifetime';
+import { invoke, type Lifetime } from './lifetime';
+import { callSignals, platformCall, platformError } from './platform-call';
 import type { Options } from './plugin';
+
+type SaveOptions = {
+  signal?: AbortSignal;
+  onProgress?: (done: number) => void;
+};
 
 function fileName(name: string) {
   const clean = name.replace(/[/\\:*?"<>|]|\p{Cc}/gu, '_').trim();
@@ -10,30 +17,99 @@ function fileName(name: string) {
   return clean;
 }
 
+function chooseFiles(
+  signal: AbortSignal,
+  configure: (input: HTMLInputElement) => void
+) {
+  return new Promise<File[]>((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.hidden = true;
+    configure(input);
+    const cleanup = () => {
+      signal.removeEventListener('abort', abort);
+      input.remove();
+    };
+    const abort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    input.onchange = () => {
+      const files = Array.from(input.files ?? []);
+      cleanup();
+      resolve(files);
+    };
+    input.oncancel = () => {
+      cleanup();
+      resolve([]);
+    };
+    try {
+      document.body.append(input);
+      // WebKit exposes showPicker but can silently skip file selection.
+      input.click();
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
+function fileWriter(lifetime: Lifetime, handle: FileSystemFileHandle) {
+  const controller = new AbortController();
+  const subscription = lifetime.add(() => controller.abort(), 'file-writer');
+  let last: Promise<unknown> = Promise.resolve();
+
+  async function replace(data: Blob, signal: AbortSignal) {
+    signal.throwIfAborted();
+    let stream: FileSystemWritableFileStream | undefined;
+    try {
+      // Browsers write to a temporary file. Closing the stream puts it in
+      // place, aborting discards it. A pipe that closes the stream itself
+      // ignores an abort during its last chunk.
+      stream = await handle.createWritable();
+      await data.stream().pipeTo(stream, { signal, preventClose: true });
+      signal.throwIfAborted();
+      await stream.close();
+    } catch (error) {
+      await stream?.abort().catch(() => {});
+      if (signal.aborted) {
+        throw signal.reason;
+      }
+      // Chromium's safety check of the finished file fails with AbortError.
+      throw error instanceof Error && error.name === 'AbortError'
+        ? new PluginError('permission_denied', error.message, { cause: error })
+        : platformError(error);
+    }
+  }
+
+  return {
+    name: handle.name,
+    async write(data: Blob, options: { signal?: AbortSignal } = {}) {
+      lifetime.assertActive();
+      if (controller.signal.aborted) {
+        throw new PluginError('closed', 'The file is closed');
+      }
+      const signal = options.signal
+        ? AbortSignal.any([options.signal, controller.signal])
+        : controller.signal;
+      // Two open streams would let the slower, older write win.
+      const result = last.then(() => replace(data, signal));
+      last = result.catch(() => {});
+      await result;
+    },
+    dispose: subscription.dispose,
+  };
+}
+
 export function platformFiles(
   lifetime: Lifetime,
+  // Only the Android and iOS apps pass this. Their web views ignore download
+  // links and have no working dialogs for folders or for saving.
   nativeSave?: Options['nativeSave']
 ) {
   return {
-    clipboard: {
-      async writeText(value: string) {
-        lifetime.assertActive();
-        if (!navigator.clipboard?.writeText) {
-          throw new PluginError('unavailable', 'Clipboard unavailable');
-        }
-        await navigator.clipboard.writeText(value);
-        lifetime.assertActive();
-      },
-      async readText() {
-        lifetime.assertActive();
-        if (!navigator.clipboard?.readText) {
-          throw new PluginError('unavailable', 'Clipboard unavailable');
-        }
-        const text = await navigator.clipboard.readText();
-        lifetime.assertActive();
-        return text;
-      },
-    },
+    clipboard: clipboardAPI(lifetime),
     files: {
       async pick(
         options: {
@@ -43,51 +119,50 @@ export function platformFiles(
         } = {}
       ) {
         lifetime.assertActive();
-        const signal = options.signal
-          ? AbortSignal.any([options.signal, lifetime.signal])
-          : lifetime.signal;
-        signal.throwIfAborted();
-        return new Promise<File[]>((resolve, reject) => {
-          const input = document.createElement('input');
-          input.type = 'file';
-          input.hidden = true;
+        return chooseFiles(callSignals(lifetime, options.signal), input => {
           input.accept = options.accept?.join(',') ?? '';
           input.multiple = options.multiple ?? false;
-          const cleanup = () => {
-            signal.removeEventListener('abort', abort);
-            input.remove();
-          };
-          const abort = () => {
-            cleanup();
-            reject(signal.reason);
-          };
-          signal.addEventListener('abort', abort, { once: true });
-          input.onchange = () => {
-            const files = Array.from(input.files ?? []);
-            cleanup();
-            resolve(files);
-          };
-          input.oncancel = () => {
-            cleanup();
-            resolve([]);
-          };
-          try {
-            document.body.append(input);
-            // WebKit exposes showPicker but can silently skip file selection.
-            input.click();
-          } catch (error) {
-            cleanup();
-            reject(error);
-          }
         });
       },
-      async save(name: string, data: Blob) {
+      async pickDirectory(options: { signal?: AbortSignal } = {}) {
+        lifetime.assertActive();
+        const signal = callSignals(lifetime, options.signal);
+        if (nativeSave || !('webkitdirectory' in HTMLInputElement.prototype)) {
+          return 'unsupported' as const;
+        }
+        const files = await chooseFiles(signal, input => {
+          input.webkitdirectory = true;
+        });
+        return files.map(file => ({
+          path: file.webkitRelativePath || file.name,
+          file,
+        }));
+      },
+      async save(name: string, data: Blob, options: SaveOptions = {}) {
         lifetime.assertActive();
         const filename = fileName(name);
+        const signal = callSignals(lifetime, options.signal);
         if (nativeSave) {
-          await nativeSave(data, filename, lifetime.signal);
-          lifetime.assertActive();
-          return;
+          const { onProgress } = options;
+          const work = nativeSave(data, filename, {
+            signal,
+            onProgress:
+              onProgress &&
+              (done => invoke(() => onProgress(done), 'Save progress failed')),
+          }).catch(error => {
+            throw signal.aborted
+              ? error
+              : new PluginError(
+                  'unavailable',
+                  error instanceof Error ? error.message : String(error),
+                  { cause: error }
+                );
+          });
+          const result = await platformCall(lifetime, work, signal);
+          if (!result) {
+            return 'started' as const;
+          }
+          return result.saved ? ('saved' as const) : ('cancelled' as const);
         }
         const link = document.createElement('a');
         link.download = filename;
@@ -96,12 +171,43 @@ export function platformFiles(
         const cleanup = lifetime.add(() => {
           clearTimeout(timer);
           URL.revokeObjectURL(url);
-        });
+        }, 'host:download');
         const timer = setTimeout(cleanup.dispose, 10000);
         try {
           link.click();
         } catch (error) {
           cleanup.dispose();
+          throw error;
+        }
+        return 'started' as const;
+      },
+      async openForWrite(name: string, options: { signal?: AbortSignal } = {}) {
+        lifetime.assertActive();
+        const suggestedName = fileName(name);
+        const signal = callSignals(lifetime, options.signal);
+        const { showSaveFilePicker } = window as {
+          showSaveFilePicker?: (options: {
+            suggestedName: string;
+          }) => Promise<FileSystemFileHandle>;
+        };
+        if (nativeSave || !showSaveFilePicker) {
+          return 'unsupported' as const;
+        }
+        try {
+          const handle = await platformCall(
+            lifetime,
+            showSaveFilePicker.call(window, { suggestedName }),
+            signal
+          );
+          return fileWriter(lifetime, handle);
+        } catch (error) {
+          if (
+            !signal.aborted &&
+            error instanceof Error &&
+            error.name === 'AbortError'
+          ) {
+            return 'cancelled' as const;
+          }
           throw error;
         }
       },
@@ -117,7 +223,7 @@ export function platformFiles(
           if (error instanceof DOMException && error.name === 'AbortError') {
             return 'cancelled' as const;
           }
-          throw error;
+          throw platformError(error);
         }
         lifetime.assertActive();
         return 'shared' as const;

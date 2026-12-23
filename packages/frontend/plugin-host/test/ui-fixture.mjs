@@ -2,6 +2,13 @@ import { Window } from 'happy-dom';
 
 import { loadModule } from './load-module.mjs';
 
+class ClipboardItem {
+  constructor(data) {
+    this.types = Object.keys(data);
+    this.getType = async type => data[type];
+  }
+}
+
 export async function uiFixture(nativeSave) {
   const window = new Window();
   const navigator = { language: 'en-US' };
@@ -9,7 +16,9 @@ export async function uiFixture(nativeSave) {
     window,
     navigator,
     document: window.document,
+    ClipboardItem,
     HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
     MutationObserver: window.MutationObserver,
     getComputedStyle: window.getComputedStyle.bind(window),
     matchMedia: window.matchMedia.bind(window),

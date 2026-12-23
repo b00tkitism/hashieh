@@ -385,6 +385,8 @@ For builds with `AFFINE_ENABLE_PLUGINS=false`, pass `--disabled` to either
 
 ```sh
 node packages/frontend/plugin-host/test/transfer.mjs
+node packages/frontend/plugin-host/test/files-browser.mjs
+node packages/frontend/plugin-host/test/files-browser.mjs --webkit
 node packages/frontend/plugin-host/test/e2e.mjs
 node packages/frontend/plugin-host/test/e2e.mjs --desktop
 node packages/frontend/plugin-host/test/mobile.mjs
