@@ -8,6 +8,7 @@ import {
 } from '@blocksuite/affine-model';
 import { REFERENCE_NODE } from '@blocksuite/affine-shared/consts';
 import { NotificationProvider } from '@blocksuite/affine-shared/services';
+import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { BlockStdScope } from '@blocksuite/std';
 import {
@@ -166,10 +167,11 @@ function addDocLink(doc: Store, model: BlockModel, pageId: string) {
       return;
     }
     if (doc.schema.isValid(line, parent.flavour)) {
-      const reference = { type: 'LinkedPage', pageId };
-      const text = new Text([
-        { insert: REFERENCE_NODE, attributes: { reference } },
-      ] as DeltaInsert[]);
+      const link: DeltaInsert<AffineTextAttributes> = {
+        insert: REFERENCE_NODE,
+        attributes: { reference: { type: 'LinkedPage', pageId } },
+      };
+      const text = new Text<AffineTextAttributes>([link]);
       doc.addSiblingBlocks(before, [{ flavour: line, text }], 'before');
       return;
     }
