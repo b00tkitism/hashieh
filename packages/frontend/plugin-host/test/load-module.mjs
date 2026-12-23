@@ -7,8 +7,12 @@ import { build } from 'esbuild';
 const require = createRequire(import.meta.url);
 export const Y = require('yjs');
 
-export async function loadModule(path, globals = {}, mocks = {}, options = {}) {
-  const { outputFiles } = await build({
+// Many tests load the same module again, once for every page they open. The
+// code is built once, and still runs anew each time.
+const built = new Map();
+
+function code(path, mocks, options) {
+  const settings = {
     entryPoints: [fileURLToPath(new URL(path, import.meta.url))],
     format: 'cjs',
     platform: 'node',
@@ -16,16 +20,34 @@ export async function loadModule(path, globals = {}, mocks = {}, options = {}) {
     external: ['yjs', ...Object.keys(mocks)],
     write: false,
     ...options,
-  });
+  };
+  const run = async () => (await build(settings)).outputFiles[0].text;
+  if (settings.plugins) {
+    return run();
+  }
+  const key = JSON.stringify(settings);
+  if (!built.has(key)) {
+    built.set(key, run());
+  }
+  return built.get(key);
+}
+
+export async function loadModule(path, globals = {}, mocks = {}, options = {}) {
+  const text = await code(path, mocks, options);
   const module = { exports: {} };
+  // The editor prepares an image for drags as soon as it loads.
+  const values = {
+    ...('Image' in globalThis ? {} : { Image: class {} }),
+    ...globals,
+  };
   const evaluate = new Function(
     'module',
     'require',
-    ...Object.keys(globals),
-    outputFiles[0].text
+    ...Object.keys(values),
+    text
   );
   const load = name =>
     Object.hasOwn(mocks, name) ? mocks[name] : require(name);
-  evaluate(module, load, ...Object.values(globals));
+  evaluate(module, load, ...Object.values(values));
   return module.exports;
 }
