@@ -1333,6 +1333,49 @@ test('a callback that throws leaves no trace in the frames the editor holds', as
   assert.deepEqual(listed.sort(), [a, b].sort());
 });
 
+test('the editor forgets a frame that held an element only during a write', async t => {
+  for (const [name, fails] of [
+    ['kept', false],
+    ['failed', true],
+  ]) {
+    const note = await setup(t);
+    const { doc, canvas, gfx, frames, history } = note;
+    const f = note.draw(0, 0, 400, 400);
+    const [s, g] = await note.insert(shape(1000, 0), shape(1050, 20));
+    history.stopCapturing();
+    const hold = (...children) =>
+      canvas.updateElement(doc, f, { kind: 'frame', children });
+    const before = note.data();
+    const write = () =>
+      doc.transact(() => {
+        hold(s);
+        // Looks up the frame of the shape while it is in there.
+        canvas.updateElement(doc, s, shape(1000, 10));
+        hold(g);
+        if (fails) {
+          throw new Error('stop');
+        }
+      });
+    if (fails) {
+      assert.throws(write, /stop/);
+      assert.deepEqual(note.data(), before, name);
+    } else {
+      write();
+    }
+    await settled();
+    const [low, high] = [s, g].map(id => gfx.getElementById(id));
+    assert.deepEqual(note.children(f), fails ? [] : [g], name);
+    assert.equal(low.group?.id, undefined, name);
+    assert.equal(high.group?.id, fails ? undefined : f, name);
+    if (!fails) {
+      await note.edit(() => hold());
+    }
+    assert(low.index < high.index, name);
+    assert(gfx.layer.getReorderedIndex(low, 'front') > high.index, name);
+    assert(frames.createFrameOnElements([low, high]), name);
+  }
+});
+
 test('an element that comes back does not move into a frame', async t => {
   const note = await setup(t);
   const { doc, canvas, history } = note;

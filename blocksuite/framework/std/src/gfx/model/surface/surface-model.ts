@@ -721,7 +721,11 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
     nextChildIds: string[],
     previousChildIds?: string[]
   ) {
-    const prev = previousChildIds ?? this._groupChildIdsMap.get(groupId) ?? [];
+    // Also what `getGroup` has found since the last call.
+    const prev = [
+      ...(previousChildIds ?? []),
+      ...(this._groupChildIdsMap.get(groupId) ?? []),
+    ];
 
     prev.forEach(childId => {
       if (this._parentGroupMap.get(childId) === groupId) {
@@ -907,6 +911,14 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
     for (const group of this._groupLikeModels.values()) {
       if (group.hasChild(model)) {
         this._parentGroupMap.set(id, group.id);
+        // Found before the group reports its new children. It may lose this one
+        // again by then, and has to be known as its parent to be forgotten.
+        const childIds = this._groupChildIdsMap.get(group.id);
+        if (childIds) {
+          childIds.push(id);
+        } else {
+          this._groupChildIdsMap.set(group.id, [id]);
+        }
         return group;
       }
     }

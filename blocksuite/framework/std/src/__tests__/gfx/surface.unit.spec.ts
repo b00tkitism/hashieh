@@ -435,6 +435,26 @@ describe('surface group index cache', () => {
     expect(model._parentGroupMap.has('y')).toBe(false);
   });
 
+  test('a parent found by getGroup should be forgotten with the child', () => {
+    const { surfaceModel } = commonSetup();
+    const model = surfaceModel as any;
+    const shapeId = surfaceModel.addElement({ type: 'testShape' });
+    const children = new Set([shapeId]);
+    const group = {
+      id: 'group-3',
+      hasChild: ({ id }: { id: string }) => children.has(id),
+    };
+    model._groupLikeModels.set(group.id, group);
+
+    for (const previous of [undefined, []]) {
+      children.add(shapeId);
+      expect(surfaceModel.getGroup(shapeId)).toBe(group);
+      children.clear();
+      model._syncGroupChildrenIndex(group.id, [], previous);
+      expect(surfaceModel.getGroup(shapeId)).toBeNull();
+    }
+  });
+
   test('getGroup should recover from stale cache and update reverse lookup', () => {
     const { surfaceModel } = commonSetup();
     const model = surfaceModel as any;
