@@ -45,6 +45,8 @@ export type Source = {
   installed: boolean;
   /** Removed catalog entries are offered again only under Add plugin. */
   removed?: boolean;
+  /** Only the approval is known. The manifest is a stand-in with its ID. */
+  unread?: boolean;
   manifest: unknown;
   base: string;
   schema?: Record<string, unknown>;

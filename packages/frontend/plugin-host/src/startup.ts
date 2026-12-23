@@ -2,6 +2,7 @@ import type { Desktop } from '../types/preload';
 import {
   cachedSource,
   discover,
+  listedSources,
   pruneFiles,
   type SavedReferences,
 } from './catalog';
@@ -11,8 +12,9 @@ import {
   whileUsingFiles,
 } from './catalog-lock';
 import { errorText, PluginError } from './errors';
-import type { Manifest, Platform } from './manifest';
+import { identifier, type Manifest, type Platform } from './manifest';
 import type { Source, StorageWatcher } from './plugin';
+import { sdkVersion } from './sdk-version';
 import {
   assertSession,
   readSession,
@@ -360,6 +362,85 @@ async function selectRevision(
   return selected;
 }
 
+/** What can still be switched off when nothing but its approval is left. */
+function unreadSource(
+  root: string,
+  id: string,
+  approval: string,
+  platform: Platform
+): Source {
+  return {
+    unread: true,
+    manifest: {
+      id,
+      name: id,
+      version: '0.0.0',
+      sdkVersion,
+      tier: 'stable',
+      main: 'dist/renderer.js',
+      platforms: [platform],
+    },
+    approval,
+    base: new URL(`${id}/`, root).href,
+    installed: false,
+    enabled: false,
+    assets: new Map(),
+    load: () =>
+      Promise.reject(new PluginError('unavailable', 'Plugins are off')),
+  };
+}
+
+/**
+ * Approved plugins that the saved catalog does not have, for example because
+ * storage was full. A normal start gets them from the server and runs them, so
+ * safe mode has to ask it too. Without an answer, any of them may run.
+ */
+async function findApproved(
+  root: string,
+  platform: Platform,
+  storage: ReturnType<typeof accountStorage>,
+  known: Source[],
+  errors: string[]
+) {
+  const found = new Set(
+    known
+      .filter(({ installed }) => installed)
+      .map(({ manifest }) => (manifest as Manifest).id)
+  );
+  const missing = new Map<string, string>();
+  for (const key of storage.keys()) {
+    const id = key.replace(/^enabled:/, '');
+    const approval = storage.getItem(key)?.replace(/^disabled:/, '') ?? '';
+    if (
+      id !== key &&
+      !found.has(id) &&
+      identifier.safeParse(id).success &&
+      /^sha256:[a-f\d]{64}$/.test(approval)
+    ) {
+      missing.set(id, approval);
+    }
+  }
+  if (!missing.size) {
+    return [];
+  }
+  const listed = await listedSources(root, new Set(missing.keys())).catch(
+    error => {
+      errors.push(`Plugin catalog unavailable: ${errorText(error)}`);
+      return undefined;
+    }
+  );
+  return Promise.all(
+    [...missing]
+      .filter(([id]) => !listed || listed.has(id))
+      .map(
+        async ([id, approval]) =>
+          listed?.get(id) ??
+          (await cachedSource(root, id, approval).catch(() => undefined)) ??
+          unreadSource(root, id, approval, platform)
+      )
+  );
+}
+
 export async function discoverSources(
   platform: Platform,
   storage: ReturnType<typeof accountStorage>,
@@ -415,44 +496,45 @@ export async function discoverSources(
     errors.push('Plugin loading deferred: catalog changed. Reload to retry.');
     return { sources: [] };
   }
-  sources = await Promise.all(
-    sources.map(async current => {
-      const { id } = current.manifest as Manifest;
-      const { base, approval, verifyFiles } = current;
-      if (verifyFiles) {
-        // A download that is interrupted now continues after a restart.
-        current.verifyFiles = options => {
-          localStorage.setItem(unfinishedKey + base, approval);
-          return verifyFiles(options);
-        };
-      }
-      const saved = storage.getItem(`enabled:${id}`);
-      const source = await selectRevision(
-        root,
-        current,
-        storage,
-        server,
-        saved
-      );
-      source.enabled = saved === source.approval;
-      source.savedApproval = saved;
-      source.installed =
-        source.enabled || saved === `disabled:${source.approval}`;
-      source.removed = saved === `removed:${source.base}`;
-      source.checkSession = server.checkInstall;
-      source.checkImport = server.checkImport;
-      // Another tab can disconnect or revoke approval during a slow download.
-      source.checkApproval = () => {
-        server.checkServer();
-        if (storage.getItem(`enabled:${id}`) !== source.approval) {
-          throw new PluginError(
-            'stale',
-            'Plugin approval changed. Reload to retry.'
-          );
-        }
+  const select = async (current: Source) => {
+    const { id } = current.manifest as Manifest;
+    const { base, approval, verifyFiles } = current;
+    if (verifyFiles) {
+      // A download that is interrupted now continues after a restart.
+      current.verifyFiles = options => {
+        localStorage.setItem(unfinishedKey + base, approval);
+        return verifyFiles(options);
       };
-      return source;
-    })
-  );
+    }
+    const saved = storage.getItem(`enabled:${id}`);
+    const source = await selectRevision(root, current, storage, server, saved);
+    source.enabled = saved === source.approval;
+    source.savedApproval = saved;
+    source.installed =
+      source.enabled || saved === `disabled:${source.approval}`;
+    source.removed = saved === `removed:${source.base}`;
+    source.checkSession = server.checkInstall;
+    source.checkImport = server.checkImport;
+    // Another tab can disconnect or revoke approval during a slow download.
+    source.checkApproval = () => {
+      server.checkServer();
+      if (storage.getItem(`enabled:${id}`) !== source.approval) {
+        throw new PluginError(
+          'stale',
+          'Plugin approval changed. Reload to retry.'
+        );
+      }
+    };
+    return source;
+  };
+  sources = await Promise.all(sources.map(select));
+  if (saved) {
+    const found = await findApproved(root, platform, storage, sources, errors);
+    const ids = new Set(found.map(({ manifest }) => (manifest as Manifest).id));
+    sources = [
+      ...sources.filter(({ manifest }) => !ids.has((manifest as Manifest).id)),
+      ...(await Promise.all(found.map(select))),
+    ];
+  }
   return { sources, account, server };
 }

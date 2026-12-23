@@ -81,7 +81,7 @@ export function SafeModeSettings({ runtime }: { runtime: Host }) {
             <div className="ext-summary">
               <span className="ext-info">
                 <strong>
-                  {name} <small dir="ltr">{version}</small>
+                  {name} {!source.unread && <small dir="ltr">{version}</small>}
                 </strong>
                 <small>{id}</small>
               </span>

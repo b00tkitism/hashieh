@@ -14,6 +14,10 @@ type Marker = {
   left?: number;
   /** Code asked to load the app again. */
   reloaded?: boolean;
+  /** How long ago it began when this was written. */
+  ran?: number;
+  /** It ran for longer than the last failure took. Others are more likely. */
+  passed?: boolean;
 };
 /** What one window is doing, by plugin. */
 type Markers = Record<string, Marker>;
@@ -21,6 +25,10 @@ type Crash = {
   phase: string;
   approval: string;
   late: boolean;
+  /** The page was loaded again, and nobody knows whether by the user. */
+  left?: boolean;
+  /** The time from the beginning of its phase to the end of the page. */
+  ran?: number;
   /** Unfinished starts that only this plugin can have caused, and the first. */
   count: number;
   /** All unfinished starts that it was part of. */
@@ -30,6 +38,7 @@ type Crash = {
 };
 type Destination = { url: string; sameDocument: boolean };
 type Running = { id: string; marker: Marker; cleared?: boolean };
+type Pause = { id: string; ms: number };
 
 /** How the guard sees its page. Tests replace it. */
 export type Page = {
@@ -52,6 +61,11 @@ export type Page = {
   lateMs: number;
   /** How long after a phase its plugin can be at fault for a failure. */
   settleMs: number;
+  /**
+   * How often a page with suspects notes that it still runs. Two failures count
+   * as the same if they come this close to the same time after a phase began.
+   */
+  beatMs: number;
 };
 
 /** After as many unfinished starts of one revision, it stays off. */
@@ -68,6 +82,7 @@ const markerPrefix = 'starting:';
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 /** The app waits for these phases before it shows anything. */
 const isEarly = (phase: string) => phase === 'load' || phase === 'configure';
+const sum = (pauses: Pause[]) => pauses.reduce((all, { ms }) => all + ms, 0);
 
 function previousWindow(window: string) {
   try {
@@ -90,6 +105,7 @@ function browserPage(): Page {
     seesReloads: 'navigation' in globalThis,
     lateMs: 300,
     settleMs: 10_000,
+    beatMs: 500,
     async others() {
       const { held = [] } = (await locks?.query()) ?? {};
       return new Set(
@@ -164,6 +180,13 @@ export class BootGuard {
   private onStack?: Running;
   /** Phases that this page has already been through. */
   private readonly passed = new Set<string>();
+  /** Waits before suspects that start before the app is shown. */
+  private readonly pauses = new Map<string, number>();
+  /** The wait between the last plugin and the app. */
+  private lastPause = 0;
+  /** How long this start may still wait for them. */
+  private spare: number;
+  private beat?: ReturnType<typeof setInterval>;
   private users = 0;
   private staying?: Promise<() => void>;
   private leaving = false;
@@ -174,7 +197,9 @@ export class BootGuard {
   constructor(
     private readonly storage: Options['storage'],
     private readonly page = browserPage()
-  ) {}
+  ) {
+    this.spare = page.settleMs;
+  }
 
   /** Count the unfinished starts. Call before reading crashes(). */
   async open() {
@@ -224,26 +249,113 @@ export class BootGuard {
   }
 
   /** Wait until nothing that another plugin started can still fail. */
-  quiet(id: string) {
-    return this.until(({ id: other }) => other === id);
+  async quiet(id: string) {
+    await this.until(({ id: other }) => other === id);
+    await wait(this.shift(this.crash(id)));
   }
 
   /**
-   * Keep suspects apart before the app is shown, where each wait delays it.
-   * The full time is only needed for one that fails long after its phase.
+   * Plan the start of plugins that the app waits for. Pauses keep the likeliest
+   * suspects apart, so that a failure shows whose it was. In all, they take no
+   * longer than `settleMs`. If that is too short for one pause per suspect,
+   * several start together, and the next start tells those apart.
+   *
+   * Returns how long the pauses take.
    */
+  plan(ids: string[]) {
+    this.pauses.clear();
+    this.lastPause = 0;
+    const suspects = ids.flatMap(id => {
+      const crash = this.crash(id);
+      return crash ? [{ id, crash }] : [];
+    });
+    if (!suspects.length) {
+      return 0;
+    }
+    const tries = Math.max(...suspects.map(({ crash }) => crash.tries));
+    const main = suspects.filter(({ crash }) => crash.tries === tries);
+    const times = main.map(({ crash }) => this.exposure(crash));
+    const split = (size: number) =>
+      main.flatMap(({ id }, index) =>
+        index && index % size === 0
+          ? [{ id, ms: Math.max(...times.slice(index - size, index)) }]
+          : []
+      );
+    const early = main.filter(({ crash }) => isEarly(crash.phase));
+    const shift = Math.max(0, ...early.map(({ crash }) => this.shift(crash)));
+    let size = 1;
+    let pauses = split(size);
+    const spare = this.spare - shift * 2;
+    while (sum(pauses) > spare && pauses.length) {
+      pauses = split(++size);
+    }
+    // Keep the other plugins away from them too, if there is time left.
+    const first = ids.indexOf(main[0].id);
+    const next = ids[ids.indexOf(main[main.length - 1].id) + 1];
+    const edges = [
+      { id: first > 0 ? ids[first] : undefined, ms: times[0] },
+      { id: next, ms: Math.max(...times.slice(-size)) },
+    ];
+    for (const { id, ms } of edges) {
+      if (id && sum(pauses) + ms <= spare) {
+        pauses.push({ id, ms });
+      }
+    }
+    if (shift && spare >= 0) {
+      // Users may count from the beginning or from the moment the app appears.
+      pauses.push({ id: ids[0], ms: shift });
+      this.lastPause = shift;
+    }
+    for (const { id, ms } of pauses) {
+      this.pauses.set(id, ms);
+    }
+    return sum(pauses) + this.lastPause;
+  }
+
+  /** Wait as planned before this plugin starts. */
   async separate(id: string) {
-    const crash = this.crash(id);
-    if (!crash) {
+    const ms = this.pauses.get(id);
+    if (ms === undefined) {
       return;
     }
-    if (isEarly(crash.phase) && crash.tries > 1) {
-      await this.quiet(id);
-    } else {
-      await this.until(
-        ({ id: other, marker }) => other === id || !!marker.late
-      );
+    this.pauses.delete(id);
+    this.spare -= ms;
+    await wait(ms);
+    if (ms > this.page.lateMs) {
+      for (const { marker } of this.running) {
+        marker.passed = true;
+      }
     }
+  }
+
+  /** Wait as planned before the app starts. */
+  async finish() {
+    const ms = this.lastPause;
+    if (ms) {
+      this.lastPause = 0;
+      this.spare -= ms;
+      await wait(ms);
+    }
+  }
+
+  /** How long a suspect has to run alone until it is an unlikely cause. */
+  private exposure({ phase, tries, left, ran }: Crash) {
+    const { lateMs, settleMs, beatMs } = this.page;
+    // The user may have loaded the page again. Do not delay the app for that.
+    if (!isEarly(phase) || tries < (left ? 3 : 2)) {
+      return lateMs;
+    }
+    return ran === undefined
+      ? settleMs
+      : Math.min(settleMs, ran * 1.25 + beatMs * 2);
+  }
+
+  /**
+   * Start a plugin at another time than before. If the page is loaded again at
+   * the same time after its start nevertheless, the plugin did that.
+   */
+  private shift(crash?: Crash) {
+    return crash?.left ? (crash.tries - 1) * this.page.beatMs * 2 : 0;
   }
 
   /** Run one phase of a plugin's start. */
@@ -347,8 +459,11 @@ export class BootGuard {
           marker.left === undefined || this.wasReplaced(name, marker)
       );
       const onStack = all.filter(([, marker]) => marker.onStack);
-      const reloaded = all.filter(([, marker]) => marker.reloaded);
-      const suspects = [onStack, reloaded, all].find(list => list.length) ?? [];
+      const recent = all.filter(([, marker]) => !marker.passed);
+      const likely = recent.length ? recent : all;
+      const reloaded = likely.filter(([, marker]) => marker.reloaded);
+      const suspects =
+        [onStack, reloaded, likely].find(list => list.length) ?? [];
       const inTime = suspects.filter(([, marker]) => !marker.late);
       for (const [id, marker] of suspects) {
         const { late, left } = marker;
@@ -363,19 +478,32 @@ export class BootGuard {
       }
     }
     for (const [id, { marker, certain }] of blamed) {
-      const { phase, approval, late = false } = marker;
+      const { phase, approval, late = false, ran } = marker;
+      const left = marker.left !== undefined;
       const last = this.crash(id);
       const known = last?.approval === approval ? last : undefined;
       if (known?.windows.some(name => windows.includes(name))) {
         // Another window that started at the same time has counted it.
         continue;
       }
+      // Users load the page again at any time. A plugin that does so repeats
+      // it at the same time after its own start.
+      const repeats =
+        !left ||
+        !known?.left ||
+        ran === undefined ||
+        known.ran === undefined ||
+        Math.abs(ran - known.ran) <= this.page.beatMs;
       const crash: Crash = {
         phase,
         approval,
         late,
-        count: known ? known.count + Number(certain) : 1,
-        tries: (known?.tries ?? 0) + 1,
+        left,
+        ran,
+        count: known
+          ? known.count + Number(certain && repeats)
+          : Number(!(left && late)),
+        tries: repeats ? (known?.tries ?? 0) + 1 : 1,
         windows: [...(known?.windows ?? []), ...windows],
       };
       this.write(`crashes:${id}`, crash);
@@ -414,6 +542,15 @@ export class BootGuard {
     };
     this.running.add(running);
     this.watch();
+    if (!this.beat && this.crash(id)) {
+      // A frozen page cannot say when it stopped.
+      this.beat = setInterval(() => {
+        // If the record is gone, another window took this one for a frozen one.
+        if (this.storage.getItem(markerPrefix + this.page.window)) {
+          this.save();
+        }
+      }, this.page.beatMs);
+    }
     return running;
   }
 
@@ -433,6 +570,8 @@ export class BootGuard {
     if (!this.running.size) {
       this.stopWatching?.();
       this.stopWatching = undefined;
+      clearInterval(this.beat);
+      this.beat = undefined;
     }
   }
 
@@ -442,7 +581,8 @@ export class BootGuard {
     const markers: Markers = {};
     for (const running of this.running) {
       const { id } = running;
-      const marker = { ...running.marker };
+      const { at } = running.marker;
+      const marker = { ...running.marker, ran: (away ?? Date.now()) - at };
       if (!marker.reloaded && (away || leaving)) {
         if (page.seesReloads || leaving) {
           continue;

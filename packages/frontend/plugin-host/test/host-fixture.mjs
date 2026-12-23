@@ -19,6 +19,7 @@ export const page = (changes = {}) => ({
   seesReloads: true,
   lateMs: 0,
   settleMs: 0,
+  beatMs: 100,
   others: async () => new Set(),
   stay: async () => () => {},
   ...changes,

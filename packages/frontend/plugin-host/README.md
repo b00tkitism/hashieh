@@ -303,34 +303,43 @@ Use `?plugins=off` on the web or `--disable-plugins` on desktop to start
 without loading plugins. Desktop also checks Shift at startup where the
 window system supports it. On Android, hold the app icon and choose **Start
 without plugins**. The plugin settings then list the installed plugins from the
-saved catalog. They can be disabled, removed or rolled back, and the catalog can
-be disconnected. No plugin code is imported. **Restart with plugins** ends safe
-mode.
+saved catalog. If that lacks an approved plugin, for example because storage was
+full, safe mode asks the server. If the server does not answer either, the
+plugin is listed by its ID. Plugins can be disabled, removed or rolled back, and
+the catalog can be disconnected. No plugin code is imported. **Restart with
+plugins** ends safe mode.
 
 ## Recovery
 
-| What happens                                                                | What the host does                                                                                      |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| A plugin throws or times out in `configure` or `activate`                   | It fails for this session. After three failed starts in a row it stays off until the user enables it.   |
-| It fails because of the connection, a permission, a quota or a cancellation | It fails for this session without counting a failed start.                                              |
-| A dependency failed or is off                                               | Dependents are `blocked`, name it and count nothing. Once it works, they start or say why not.          |
-| The app hangs, crashes or reloads itself during a start or 10 seconds later | After two unfinished starts of the same revision, the plugin stays off. Others start as usual.          |
-| The user disables, removes or updates a plugin in another window            | It stops here too, dependents first, and a notice offers to reload.                                     |
-| The catalog lists a revision whose manifest cannot be downloaded            | The approved revision keeps running from its saved files, and settings reports the problem.             |
+| What happens                                                                | What the host does                                                                                    |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| A plugin throws or times out in `configure` or `activate`                   | It fails for this session. After three failed starts in a row it stays off until the user enables it. |
+| It fails because of a download, a permission, a quota or a cancellation     | It fails for this session without counting a failed start.                                            |
+| A dependency failed or is off                                               | Dependents are `blocked`, name it and count nothing. Once it works, they start or say why not.        |
+| The app hangs, crashes or reloads itself during a start or 10 seconds later | After two unfinished starts of the same revision, the plugin stays off. Others start as usual.        |
+| The user disables, removes or updates a plugin in another window            | It stops here too, dependents first, and a notice offers to reload.                                   |
+| The catalog lists a revision whose manifest cannot be downloaded            | The approved revision keeps running from its saved files, and settings reports the problem.           |
 
 `boot-guard.ts` leaves a marker in local storage before each phase of a start
 and removes it 10 seconds after the phase, because a plugin can leave timers
 behind. Each window writes only its own record. After an unfinished start, the
 plugins that had a marker activate one at a time, 10 seconds apart, so only the
-broken one is counted again. A command still starts its plugin at once. If a
-fault comes long after `load` or `configure`, the third start also keeps those
-apart, which delays the app, and the plugin is off at the fourth. A plugin that
-could not be told from others four times stays off as well.
+broken one is counted again. A command still starts its plugin at once.
+
+If a fault comes some time after `load` or `configure`, the third start also puts
+pauses between those, as long as the fault took the last time. This delays the
+app, so all pauses together take at most 10 seconds, and a message says what is
+going on. If there are too many suspects for that, several start together, and
+the next start tells them apart. A plugin that could not be told from others four
+times stays off as well.
 
 Closing the app, putting it in the background or starting several windows does
 not count. Browsers without the Navigation API do not announce a reload that
-code asks for. There, a reload during a start counts whoever asked for it, and
-one in the 10 seconds after it switches a plugin off only after four times.
+code asks for. There, a reload counts only if it comes at the same time after the
+plugin's start as the last one, to half a second. From the third time on, plugins
+start a little later each time, so that a user who reloads the app regularly does
+not match. During a phase, two such reloads switch the plugin off, and in the 10
+seconds after it four do.
 
 The host logs each error that plugin code throws once, with the plugin ID,
 version and phase. The plugin's row in settings keeps the last 50 of this

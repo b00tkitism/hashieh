@@ -1014,13 +1014,42 @@ test('a damaged file whose download is wrong too is not ready offline', async t 
   const renderer = keys.find(key => key.includes('renderer.js'));
   await saveBlob(renderer, new Blob(['?']));
   device.respond = url => (url.includes('renderer') ? new Response('!') : null);
-  // The server did answer, so these starts do count.
-  for (const failures of [0, 1]) {
+  for (let start = 0; start < 2; start++) {
     const { host } = await device.start();
     const entry = host.entries.get(id);
     assert.match(entry.reason, /integrity/);
-    assert.equal(entry.failures, failures);
+    assert.equal(entry.failures, 0);
     assert.equal(entry.source.offlineReady, false);
+  }
+});
+
+test('a wrong answer to a download is never held against the plugin', async t => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const login = () =>
+    new Response('<title>Log in</title>', {
+      headers: { 'content-type': 'text/html' },
+    });
+  for (const [file, answer] of [
+    ['renderer.js', login],
+    ['renderer.js', () => new Response('export')],
+    ['assets/a.txt', () => new Response('A longer file than the real one')],
+  ]) {
+    const device = createDevice(root);
+    device.publish(id, '1.0.0', { 'assets/a.txt': 'a' });
+    await (await device.start()).host.enable(id, true);
+    // The browser lost the file, and a hotel's network answers for the server.
+    await device.forget(key => key.includes(file));
+    device.respond = url => (url.includes(file) ? answer() : null);
+    for (let start = 0; start < 4; start++) {
+      const { host } = await device.start();
+      const entry = host.entries.get(id);
+      assert.equal(entry.status, 'failed', file);
+      assert.equal(entry.failures, 0, entry.reason);
+    }
+    device.respond = null;
+    const { host } = await device.start();
+    assert.equal(host.entries.get(id).status, 'configured');
   }
 });
 

@@ -5982,6 +5982,12 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.crashed-starts"](): string;
     /**
+      * `AFFiNE did not finish its last starts. Checking which plugin caused this, for up to {{seconds}} seconds…`
+      */
+    ["com.affine.plugins.checking-starts"](options: {
+        readonly seconds: string;
+    }): string;
+    /**
       * `Waits for {{name}}, which is not running`
       */
     ["com.affine.plugins.blocked"](options: {

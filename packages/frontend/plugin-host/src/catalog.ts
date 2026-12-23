@@ -520,10 +520,9 @@ async function readSource(
       files.delete(file);
       return blob;
     } catch (error) {
+      // Even wrong bytes say nothing about the plugin. A login page or a proxy
+      // can have answered, and none of the plugin's code has run.
       readFailed = true;
-      if (!(error instanceof DownloadFailed) && !options.signal?.aborted) {
-        files.clear();
-      }
       throw error;
     }
   };
@@ -820,6 +819,47 @@ export async function cachedSource(root: string, id: string, approval: string) {
     return;
   }
   return readSource(entry, root);
+}
+
+/**
+ * What the server lists for these plugins now, without saving its catalog. The
+ * value is undefined if a listed revision cannot be read.
+ */
+export async function listedSources(root: string, ids: Set<string>) {
+  const sources = new Map<string, Source | undefined>();
+  const { value } = await resource(indexURL(root), {
+    cache: false,
+    limit: limits.index,
+    deadline: 'index',
+    validate: async blob => {
+      await parseIndex(blob);
+    },
+  }).catch(error => {
+    if (error instanceof MissingCatalog) {
+      return { value: 404 };
+    }
+    throw error;
+  });
+  if (value === 404 || value === 410) {
+    return sources;
+  }
+  if (typeof value === 'number') {
+    throw new DownloadFailed(`HTTP ${value}`);
+  }
+  const list = listedEntries(await parseIndex(value)).filter(({ id }) =>
+    ids.has(id)
+  );
+  const index = { list, manifests: new Map(), save: async () => true };
+  await Promise.all(
+    list.map(async entry => {
+      const source = await readSource(entry, root, index).catch(error => {
+        console.warn(error);
+        return undefined;
+      });
+      sources.set(entry.id, source);
+    })
+  );
+  return sources;
 }
 
 type Discovery = {

@@ -260,7 +260,9 @@ function launches(options = {}) {
   return {
     storage,
     alive,
-    async launch(plugins, end, changes = {}) {
+    async launch(plugins, end, { visibility = 'visible', ...changes } = {}) {
+      // Bundling can take longer than a reload does.
+      const startedAt = Date.now();
       const target = new EventTarget();
       const document = Object.assign(new EventTarget(), {
         visibilityState: 'visible',
@@ -280,8 +282,10 @@ function launches(options = {}) {
           storage: own.storage,
           timeout: 3000,
           page: page({
+            startedAt,
             lateMs: 5,
             settleMs: 100,
+            beatMs: 5,
             stay: async name => {
               if (own.isOpen()) {
                 alive.add(name);
@@ -312,7 +316,10 @@ function launches(options = {}) {
         alive.clear();
         ended.resolve();
       };
+      const begin = performance.now();
+      context.sinceBegin = () => performance.now() - begin;
       await runtime.load(plugins({ ...context, finish }));
+      runtime.loadedAfter = context.sinceBegin();
       runtime.start().catch(assert.fail);
       await wait(30);
       const timer = setTimeout(finish, 2000);
@@ -443,7 +450,7 @@ test('nothing that begins in the background is held against a plugin', async () 
 });
 
 test('without news of reloads, only a page that follows at once counts', async () => {
-  const { launch } = launches({ seesReloads: false });
+  const { launch } = launches({ seesReloads: false, beatMs: 500 });
   const plugins = () => [fixture(id, onStartup, { activate: forever })];
   const end = ({ target, finish }) => {
     target.dispatchEvent(new Event('pagehide'));
@@ -461,6 +468,131 @@ test('without news of reloads, only a page that follows at once counts', async (
   assert.equal(await crashes({ window: 'three', previous: 'one' }), 0);
   assert.equal(await crashes({ window: 'four', previous: 'three' }), 1);
   assert.equal(await crashes({ window: 'five', previous: 'four' }), 2);
+});
+
+/** Times that are far enough apart to be told from each other in a test. */
+const slowly = { lateMs: 20, settleMs: 1000, beatMs: 50 };
+const many = Array.from({ length: 10 }, (_, index) => `org.example.p${index}`);
+
+test('the app never waits longer for ten suspects than for two', async () => {
+  const reload = ({ navigate, location, target, finish }) => {
+    navigate(location.href);
+    target.dispatchEvent(new Event('pagehide'));
+    finish();
+  };
+  for (const [broken, fault] of [
+    [many[0], ({ finish }) => finish()],
+    [many[6], ({ finish }) => finish()],
+    [many[9], ({ finish }) => finish()],
+    [many[6], reload],
+  ]) {
+    const { launch } = launches(slowly);
+    const plugins = context =>
+      many.map(key =>
+        fixture(key, tier, {
+          configure: () =>
+            void (key === broken && setTimeout(() => fault(context), 100)),
+        })
+      );
+    const longest = slowly.settleMs + 400;
+    let starts = 0;
+    let off;
+    do {
+      const { entries, loadedAfter } = await launch(plugins);
+      assert(loadedAfter < longest, `${loadedAfter} ms at start ${starts}`);
+      off = many.filter(key => entries.get(key).status === 'disabled');
+    } while (!off.length && ++starts < 8);
+    assert.deepEqual(off, [broken]);
+    assert(starts <= 4, `${starts} starts`);
+  }
+});
+
+test('plugins that broke nothing are cleared after one delayed start', async () => {
+  const { launch, storage } = launches(slowly);
+  const plugins = () => many.map(key => fixture(key, tier, { configure() {} }));
+  // Twice, something else ends the page soon after it loaded.
+  for (let start = 0; start < 2; start++) {
+    await launch(plugins, ({ finish }) => finish());
+  }
+  await launch(plugins);
+  assert.deepEqual(
+    storage.keys().filter(key => key.startsWith('crashes:')),
+    []
+  );
+  const { loadedAfter } = await launch(plugins, ({ finish }) => finish());
+  assert(loadedAfter < 300, `${loadedAfter} ms`);
+});
+
+/** Like launches(), in a browser that does not say who reloads the page. */
+function reloads(end) {
+  const { launch } = launches({ ...slowly, seesReloads: false });
+  let number = 0;
+  return plugins => {
+    const page = { window: `page${++number}`, previous: `page${number - 1}` };
+    const reload = ({ target, finish }) => {
+      target.dispatchEvent(new Event('pagehide'));
+      finish();
+    };
+    return launch(
+      context => plugins(() => reload(context)),
+      context => end?.(context, () => reload(context)),
+      page
+    );
+  };
+}
+
+test('a user who reloads the app often switches off no plugin', async () => {
+  // As regular as a machine, counted from the beginning or from the first sight.
+  const habits = {
+    'after 500 ms': ({ sinceBegin }) => wait(500 - sinceBegin()),
+    'once the app is there': () => wait(200),
+  };
+  const kinds = [
+    [onStartup, { activate() {} }],
+    [tier, { configure() {} }],
+  ];
+  const healthy = many.slice(0, 3);
+  for (const [habit, pause] of Object.entries(habits)) {
+    for (const plugin of kinds) {
+      const launch = reloads(async (context, reload) => {
+        await pause(context);
+        reload();
+      });
+      for (let start = 0; start < 7; start++) {
+        const { entries } = await launch(() =>
+          healthy.map(key => fixture(key, ...plugin))
+        );
+        for (const key of healthy) {
+          const { status, crashes } = entries.get(key);
+          assert.notEqual(status, 'disabled', `${habit}, start ${start}`);
+          assert.equal(crashes, 0);
+        }
+      }
+    }
+  }
+});
+
+test('without news of reloads, a plugin that reloads the app late is found', async () => {
+  for (const phase of ['activate', 'configure']) {
+    const launch = reloads();
+    const plugins = reload => [
+      fixture(dependencyId, { ...tier, ...onStartup }),
+      fixture(
+        id,
+        { ...tier, ...onStartup },
+        { [phase]: () => void setTimeout(reload, 100) }
+      ),
+      fixture(other, { ...tier, ...onStartup }),
+    ];
+    let starts = 0;
+    let entries;
+    do {
+      ({ entries } = await launch(plugins));
+    } while (entries.get(id).status !== 'disabled' && ++starts < 8);
+    assert(starts <= 5, `${phase}: ${starts} starts`);
+    assert.notEqual(entries.get(dependencyId).status, 'disabled');
+    assert.notEqual(entries.get(other).status, 'disabled');
+  }
 });
 
 test('windows with an outdated view of the storage bring back no markers', async () => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { IDBObjectStore } from 'fake-indexeddb';
 import { Window } from 'happy-dom';
 
 import { createDevice } from './device-fixture.mjs';
@@ -58,6 +59,89 @@ test('safe mode lists the installed plugins without loading any of their code', 
   }
   await host.fire('onStartup');
   await assert.rejects(host.activate(id), { code: 'unavailable' });
+});
+
+/** Everything that the browser's database can lose, without the approvals. */
+const losses = {
+  'the saved catalog': device =>
+    device.forget(key => key.endsWith('index.json')),
+  'every saved file': device => device.forget(() => true),
+};
+
+for (const [name, lose] of Object.entries(losses)) {
+  for (const online of [true, false]) {
+    test(`safe mode lists approved plugins without ${name}, ${online ? 'online' : 'and without the server'}`, async t => {
+      t.mock.method(console, 'warn', () => {});
+      const device = await installed(id, dependencyId);
+      await lose(device);
+      const respond = () => new Response(null, { status: 503 });
+      device.respond = online ? null : respond;
+      const { host } = await startSafely(device);
+      const { entries, errors } = host;
+      assert.deepEqual([...entries.keys()].sort(), [dependencyId, id].sort());
+      for (const { source, plugin } of entries.values()) {
+        assert.equal(source.installed, true);
+        assert.equal(plugin, undefined);
+      }
+      assert.equal(errors.length, online ? 0 : 1);
+      assert(!device.requests.some(url => url.includes('renderer')));
+      await host.enable(id, false);
+      await host.removeCatalogPlugin(dependencyId);
+      device.respond = null;
+      const { host: normal } = await device.start();
+      assert.equal(normal.entries.get(id).status, 'disabled');
+      assert.equal(normal.entries.get(id).source.installed, true);
+      assert.equal(normal.entries.get(dependencyId).source.removed, true);
+    });
+  }
+}
+
+test('safe mode lists the plugins of a device whose storage is full', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const put = t.mock.method(IDBObjectStore.prototype, 'put', () => {
+    throw new DOMException('Disk full', 'QuotaExceededError');
+  });
+  const device = await installed(id, dependencyId);
+  assert(put.mock.callCount() > 0);
+  assert.deepEqual(await device.keys(root), []);
+  const { host } = await startSafely(device);
+  assert.deepEqual([...host.entries.keys()].sort(), [dependencyId, id].sort());
+  await host.enable(id, false);
+  const { host: normal } = await device.start();
+  assert.equal(normal.entries.get(id).status, 'disabled');
+  assert.equal(normal.entries.get(dependencyId).status, 'configured');
+});
+
+test('an old saved catalog does not hide what the server lists now', async t => {
+  const device = await installed(id);
+  t.mock.method(console, 'warn', () => {});
+  // The catalog with the second plugin and the new revision was never saved.
+  t.mock.method(IDBObjectStore.prototype, 'put', () => {
+    throw new DOMException('Disk full', 'QuotaExceededError');
+  });
+  for (const [key, version] of [
+    [id, '2.0.0'],
+    [dependencyId, '1.0.0'],
+  ]) {
+    device.publish(key, version);
+    device.approve(key, version);
+  }
+  const { host } = await startSafely(device);
+  assert.equal(host.entries.get(id).manifest.version, '2.0.0');
+  for (const key of [id, dependencyId]) {
+    assert.equal(host.isOn(host.entries.get(key)), true, key);
+  }
+});
+
+test('safe mode does not list what the server withdrew or never offered', async () => {
+  const device = await installed(id);
+  device.publish(dependencyId, '1.0.0');
+  await device.forget(key => key.endsWith('index.json'));
+  device.respond = url =>
+    url.endsWith('/index.json') ? new Response(null, { status: 404 }) : null;
+  const { host } = await startSafely(device);
+  assert.equal(host.entries.size, 0);
+  assert.deepEqual(host.errors, []);
 });
 
 test('a plugin disabled in safe mode is the only one that stays off afterwards', async () => {
@@ -161,9 +245,9 @@ test('safe mode ends for this page when the user restarts with plugins', async (
  * The real start and settings of the app. Everything else that they import is
  * a stand-in, because safe mode must not need it.
  */
-async function openSettings(device, globals) {
+async function openSettings(device, globals, platform = 'web') {
   const used =
-    /^\.\/(cross-window|errors|host|plugin|plugin-settings|runtime|safe-mode|settings-style|startup)$/;
+    /^\.\/(cross-window|desktop-bridge|errors|host|plugin|plugin-settings|runtime|safe-mode|settings-style|startup)$/;
   const plugin = {
     name: 'stand-ins',
     setup(build) {
@@ -208,61 +292,106 @@ async function openSettings(device, globals) {
       plugins: [plugin],
     }
   );
-  await bootPluginHost('web');
+  await bootPluginHost(platform);
   return { React, PluginSettings };
 }
 
-test('the settings of a start with ?plugins=off can switch one plugin off', async t => {
-  const device = await installed(id, dependencyId);
-  const window = new Window({ url: 'https://app.test/?plugins=off' });
-  const { document } = window;
-  // An open channel would keep this process running after the last test.
-  const channels = new Set();
-  const globals = {
-    window,
-    document,
-    BroadcastChannel: class extends BroadcastChannel {
-      constructor(name) {
-        super(name);
-        channels.add(this);
-      }
+test('the desktop app knows what to wait for as soon as plugins can load', async t => {
+  const sent = [];
+  const window = new Window({ url: 'https://app.test/' });
+  t.after(() => window.close());
+  Object.assign(window, {
+    __takePluginHost: () => ({
+      scheme: 'affine',
+      safeMode: async () => false,
+      secrets: async () => ({ ok: true, encrypted: true }),
+    }),
+    __apis: { ui: { setUnsavedWork: async work => sent.push(work) } },
+  });
+  // This ends long before the app is there.
+  await openSettings(
+    createDevice(root),
+    {
+      window,
+      document: window.document,
+      location: window.location,
+      sessionStorage: window.sessionStorage,
+      BUILD_CONFIG: { enablePlugins: true, isElectron: true },
     },
-    BUILD_CONFIG: { enablePlugins: true },
-    location: window.location,
-    sessionStorage: window.sessionStorage,
-    confirm: () => true,
-  };
-  const previous = { window: globalThis.window, document: globalThis.document };
-  Object.assign(globalThis, {
-    window,
-    document,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const restore = () => Object.assign(globalThis, previous);
-  t.after(() => {
-    restore();
-    channels.forEach(channel => channel.close());
-    window.close();
-  });
-  const { createRoot } = await import('react-dom/client');
-  const { React, PluginSettings } = await openSettings(device, globals);
-  const element = document.createElement('div');
-  const root = createRoot(element);
-  const { act, createElement } = React;
-  await act(async () => root.render(createElement(PluginSettings)));
-  const settle = () =>
-    act(() => new Promise(resolve => setTimeout(resolve, 100)));
-  await settle();
-  const row = key => element.querySelector(`[data-plugin="${key}"]`);
-  assert.equal(row(id).dataset.enabled, 'true');
-  assert.equal(row(dependencyId).dataset.enabled, 'true');
-  assert.deepEqual(device.requests, []);
-  await act(async () => row(id).querySelector('.ext-switch').click());
-  await settle();
-  assert.equal(row(id).dataset.enabled, 'false');
-  await act(async () => root.unmount());
-  restore();
-  const { host } = await device.start();
-  assert.equal(host.entries.get(id).status, 'disabled');
-  assert.equal(host.entries.get(dependencyId).status, 'configured');
+    'desktop'
+  );
+  assert.deepEqual(sent[0], { plugins: [], flush: false });
 });
+
+for (const state of ['one plugin off', 'a plugin off that was never saved'])
+  test(`the settings of a start with ?plugins=off can switch ${state}`, async t => {
+    const device = await installed(id, dependencyId);
+    const isLost = state !== 'one plugin off';
+    if (isLost) {
+      t.mock.method(console, 'warn', () => {});
+      await device.forget(() => true);
+      device.respond = () => new Response(null, { status: 503 });
+    }
+    const window = new Window({ url: 'https://app.test/?plugins=off' });
+    const { document } = window;
+    // An open channel would keep this process running after the last test.
+    const channels = new Set();
+    const globals = {
+      window,
+      document,
+      BroadcastChannel: class extends BroadcastChannel {
+        constructor(name) {
+          super(name);
+          channels.add(this);
+        }
+      },
+      BUILD_CONFIG: { enablePlugins: true },
+      location: window.location,
+      sessionStorage: window.sessionStorage,
+      confirm: () => true,
+    };
+    const previous = {
+      window: globalThis.window,
+      document: globalThis.document,
+    };
+    Object.assign(globalThis, {
+      window,
+      document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const restore = () => Object.assign(globalThis, previous);
+    t.after(() => {
+      restore();
+      channels.forEach(channel => channel.close());
+      window.close();
+    });
+    const { createRoot } = await import('react-dom/client');
+    const { React, PluginSettings } = await openSettings(device, globals);
+    const element = document.createElement('div');
+    const root = createRoot(element);
+    const { act, createElement } = React;
+    await act(async () => root.render(createElement(PluginSettings)));
+    const settle = () =>
+      act(() => new Promise(resolve => setTimeout(resolve, 100)));
+    await settle();
+    const row = key => element.querySelector(`[data-plugin="${key}"]`);
+    assert.equal(row(id).dataset.enabled, 'true');
+    assert.equal(row(dependencyId).dataset.enabled, 'true');
+    assert.equal(element.querySelector('.ext-empty'), null);
+    // The version is not known without the manifest.
+    assert.equal(row(id).textContent.includes('1.0.0'), !isLost);
+    assert.doesNotMatch(row(id).textContent, /0\.0\.0/);
+    assert.equal(!!element.querySelector('[role="alert"]'), isLost);
+    if (!isLost) {
+      assert.deepEqual(device.requests, []);
+    }
+    await act(async () => row(id).querySelector('.ext-switch').click());
+    await settle();
+    assert.equal(row(id).dataset.enabled, 'false');
+    await act(async () => root.unmount());
+    restore();
+    device.respond = null;
+    const { host } = await device.start();
+    assert.equal(host.entries.get(id).status, 'disabled');
+    assert.equal(host.entries.get(dependencyId).status, 'configured');
+  });

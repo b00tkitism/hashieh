@@ -407,6 +407,21 @@ export class Host {
         this.keepOut(entry, reason);
       }
     }
+    const pauses = this.guard.plan(
+      order.filter(id =>
+        ['disabled', 'discovered'].includes(this.requireEntry(id).status)
+      )
+    );
+    // The app is not there yet, so say why this start takes so long.
+    const notice =
+      pauses > 1000
+        ? notify(
+            I18n['com.affine.plugins.checking-starts']({
+              seconds: String(Math.ceil(pauses / 1000)),
+            }),
+            { durationMs: null }
+          )
+        : undefined;
     for (const id of order) {
       const entry = this.requireEntry(id);
       if (entry.lifetime.disposed) {
@@ -420,6 +435,8 @@ export class Host {
         await this.configure(entry, 'startup');
       }
     }
+    await this.guard.finish();
+    notice?.dispose();
     const loaded = order.filter(id => !this.requireEntry(id).lifetime.disposed);
     if (failures.size && loaded.length < order.length) {
       // Those that run come first, which lets them keep what they claim.

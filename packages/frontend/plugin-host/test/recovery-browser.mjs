@@ -38,9 +38,10 @@ const browser = await engine.launch();
 
 const id = 'org.example.broken';
 const healthy = ['org.example.one', 'org.example.two'];
+const crowd = Array.from({ length: 7 }, (_, index) => `org.example.p${index}`);
 
-/** Runs in every new page: one start of the app with three plugins. */
-function boot({ id, healthy, phase, action, plainEvents = true }) {
+/** Runs in every new page: one start of the app with three plugins or more. */
+function boot({ id, healthy, more = [], phase, action, plainEvents = true }) {
   if (!plainEvents) {
     // Like browsers that do not announce navigations.
     delete window.navigation;
@@ -83,7 +84,8 @@ function boot({ id, healthy, phase, action, plainEvents = true }) {
     const statuses = Object.fromEntries(
       entries.map(([id, { status }]) => [id, status])
     );
-    console.log(JSON.stringify({ starts: seen, statuses }));
+    const { loadedAfter } = window;
+    console.log(JSON.stringify({ starts: seen, loadedAfter, statuses }));
   }, 200);
   window.boot = (async () => {
     const { Host, connectWindows } = await import(location.origin + '/host.js');
@@ -138,8 +140,16 @@ function boot({ id, healthy, phase, action, plainEvents = true }) {
     });
     window.host = host;
     const run = actions[action];
+    const begin = performance.now();
     await host.load([
       source(healthy[0], { activate: ctx => ctx }),
+      ...more.map(id => {
+        const { manifest } = source(id);
+        const plugin = { configure() {} };
+        return source(id, plugin, {
+          manifest: { ...manifest, activation: [] },
+        });
+      }),
       source(
         id,
         phase === 'load' ? {} : { [phase]: run },
@@ -147,6 +157,7 @@ function boot({ id, healthy, phase, action, plainEvents = true }) {
       ),
       source(healthy[1], { activate: ctx => ctx }),
     ]);
+    window.loadedAfter = performance.now() - begin;
     connectWindows(host);
     await host.start();
   })();
@@ -180,7 +191,7 @@ const off = {
  * Follow a page until it freezes, or until every plugin has settled. The page
  * reports by itself, because scripts from here count as input by a user.
  */
-async function follow(page) {
+async function follow(page, expected = off) {
   let last;
   let heard = Date.now();
   page.on('console', message => {
@@ -191,9 +202,9 @@ async function follow(page) {
   });
   for (const end = Date.now() + 150_000; Date.now() < end; await wait(100)) {
     if (Date.now() - heard > 5000) {
-      return { frozen: true };
+      return { ...last, frozen: true };
     }
-    if (isDeepStrictEqual(last?.statuses, off)) {
+    if (isDeepStrictEqual(last?.statuses, expected)) {
       break;
     }
   }
@@ -214,6 +225,71 @@ async function hang(phase, action, limit = 3) {
   assert.deepEqual(found.statuses, off, `${phase}: ${action}: ${launch}`);
   assert.equal(launch, limit, `${phase}: ${action}`);
   console.log(`${phase}: ${action} is off at launch ${launch}`);
+}
+
+const checking = page =>
+  page.locator('.ext-toast', { hasText: 'Checking which plugin caused this' });
+
+/** One of ten plugins freezes the app when it has been there for a moment. */
+async function hangInCrowd() {
+  const context = await browser.newContext();
+  const config = {
+    phase: 'configure',
+    action: 'loop after a second',
+    more: crowd,
+  };
+  const expected = { ...off };
+  crowd.forEach(key => (expected[key] = 'configured'));
+  let launch = 0;
+  let found;
+  do {
+    const page = await open(context, config);
+    launch++;
+    if (launch === 3) {
+      await checking(page).waitFor();
+    }
+    found = await follow(page, expected);
+    // Pauses of 10 seconds, and some time for a busy machine.
+    // It has none if the app froze during a pause.
+    const { loadedAfter = 0 } = found;
+    assert(loadedAfter < 13_000, `launch ${launch}: ${loadedAfter} ms`);
+    console.log(`launch ${launch} with ten plugins: loaded ${loadedAfter} ms`);
+    if (!found.frozen) {
+      assert.equal(await checking(page).count(), 0);
+    }
+    await page.close();
+  } while (launch < 5 && found.frozen);
+  await context.close();
+  assert.deepEqual(found.statuses, expected, `launch ${launch}`);
+  console.log(`only the broken one of ten plugins is off at launch ${launch}`);
+}
+
+/** The browser does not say that it was the user who reloads all the time. */
+async function reloadByHand() {
+  const context = await browser.newContext();
+  const page = await open(context, {
+    phase: 'activate',
+    action: 'none',
+    plainEvents: false,
+  });
+  for (let start = 1; start <= 7; start++) {
+    await page.waitForFunction(() => !!window.loadedAfter);
+    const entries = await page.evaluate(() =>
+      [...window.host.entries.values()].map(({ status, crashes }) => [
+        status === 'disabled',
+        crashes,
+      ])
+    );
+    assert.deepEqual(
+      entries,
+      entries.map(() => [false, 0]),
+      `start ${start}`
+    );
+    await wait(3000);
+    await page.reload();
+  }
+  await context.close();
+  console.log('reloading the app by hand is not held against a plugin');
 }
 
 async function leave(phase, action, { limit = 3, ...config } = {}) {
@@ -255,6 +331,7 @@ try {
     () => hang('activate', 'loop after waiting'),
     () => hang('activate', 'loop after a second'),
   ]);
+  await all([hangInCrowd, reloadByHand]);
 
   const seesReloads = await (async () => {
     const page = await browser.newPage();
@@ -279,6 +356,11 @@ try {
     () => leave('activate', 'open itself later', { plainEvents: false }),
     () =>
       leave('activate', 'reload after a second', {
+        plainEvents: false,
+        limit: 5,
+      }),
+    () =>
+      leave('configure', 'reload after a second', {
         plainEvents: false,
         limit: 5,
       }),
