@@ -190,9 +190,10 @@ test('copying keeps plugin records in safe mode, when no host exists', async () 
   });
   const used = new Set();
   const spaceDoc = new Y.Doc();
+  const undoManager = new Y.UndoManager(spaceDoc.getMap('blocks'));
   const editor = new registered[0]({
     clipboard: { use: fn => used.add(fn), unuse: fn => used.delete(fn) },
-    store: { spaceDoc, history: {} },
+    store: { spaceDoc, history: { undoManager } },
   });
   editor.mounted();
   assert.equal(used.size, 1);
