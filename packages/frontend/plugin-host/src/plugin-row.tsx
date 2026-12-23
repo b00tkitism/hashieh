@@ -127,9 +127,6 @@ export function PluginRow({
     ) {
       return;
     }
-    if (!enable && !mayStop()) {
-      return;
-    }
     perform(async () => {
       await runtime.enable(manifest.id, enable);
       if (enable && !source.installed) {
