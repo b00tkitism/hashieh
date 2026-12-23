@@ -198,6 +198,7 @@ jobs:
           npm run test:host -- ..
           npm run test:kit -- ..
           npm run test:kit:packed -- ..
+          npm run --if-present test:cli -- ..
           npm run test:ai -- ..
           npm run upgrade -- ..
           git diff --exit-code HEAD
