@@ -654,14 +654,13 @@ await check(
     await single(page);
     const id = await page.evaluate(() => addImage('a'));
     await select(page, 'left', 0, 2, 0);
-    const button = page.locator('editor-toolbar').getByLabel('Run write');
-    // The toolbar only follows real movement, which a busy browser can miss.
-    for (let i = 0; i < 5 && !(await button.isVisible()); i++) {
-      await page.mouse.move(5, 5);
-      await page.locator(`[data-block-id="${id}"]`).first().hover();
-      await button.waitFor({ timeout: 2000 }).catch(() => {});
-    }
-    await button.click();
+    // The icon: in WebKit, the buttons of this toolbar have no height.
+    const icon = page
+      .locator('editor-toolbar')
+      .getByLabel('Run write')
+      .locator('svg');
+    await page.locator(`[data-block-id="${id}"]`).first().hover();
+    await icon.click();
     const at = await last(page, 'write');
     assert.deepEqual([at.id, at.flavour, at.offset], [id, 'affine:image', -1]);
     assert.deepEqual(
