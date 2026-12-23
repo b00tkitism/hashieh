@@ -1,3 +1,4 @@
+import { installControlStyle } from './control-style';
 import { nativeControls } from './controls';
 import { invoke, type Lifetime } from './lifetime';
 
@@ -18,6 +19,8 @@ const media = [
 ];
 
 export function platformUI(lifetime: Lifetime) {
+  // Plugins use the theme variables from their first line on.
+  installControlStyle();
   function appearance(): Appearance {
     lifetime.assertActive();
     const root = document.documentElement;
@@ -71,6 +74,7 @@ export function platformUI(lifetime: Lifetime) {
     value: string
   ) {
     lifetime.assertActive();
+    installControlStyle();
     control.className = 'ext-field';
     control.dir = 'auto';
     control.value = value;
@@ -117,6 +121,7 @@ export function platformUI(lifetime: Lifetime) {
         } = {}
       ) {
         lifetime.assertActive();
+        installControlStyle();
         const button = document.createElement('button');
         button.textContent = label;
         button.type = options.submit ? 'submit' : 'button';
@@ -124,7 +129,7 @@ export function platformUI(lifetime: Lifetime) {
           options.kind === 'primary'
             ? 'ext-accept'
             : options.kind === 'danger'
-              ? 'ext-danger'
+              ? 'ext-button ext-danger'
               : 'ext-button';
         if (options.onClick) {
           button.onclick = () => {

@@ -3,6 +3,7 @@ import type { EditorHost, TextSelection } from '@blocksuite/affine/std';
 import type { InlineRootElement } from '@blocksuite/affine/std/inline';
 import * as Y from 'yjs';
 
+import { installControlStyle } from './control-style';
 import { PluginError } from './errors';
 import {
   assertSynchronous,
@@ -287,6 +288,7 @@ export function ui(
         signal: controller.signal,
       });
     }
+    installControlStyle();
     const style = document.createElement('style');
     const header = document.createElement('div');
     const body = document.createElement('div');

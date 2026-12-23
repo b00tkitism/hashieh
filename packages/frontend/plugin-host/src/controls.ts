@@ -1,3 +1,4 @@
+import { installControlStyle } from './control-style';
 import { PluginError } from './errors';
 import { type Disposable, invoke, type Lifetime } from './lifetime';
 
@@ -40,12 +41,9 @@ const css = `
 .ext-picker [role=option]:hover,.ext-picker [aria-selected=true] { background:var(--affine-v2-layer-background-hoverOverlay,#8882) }
 :is(.ext-toolbar,.ext-menu) > button:focus-visible,.ext-menu-trigger:focus-visible,.ext-picker [aria-selected=true] {
   outline:2px solid var(--affine-v2-button-primary,#1e96eb); outline-offset:-2px }
-.ext-picker > input { box-sizing:border-box; inline-size:100%; font:inherit; color:inherit;
-  background:var(--affine-v2-input-background,Canvas); border:1px solid var(--affine-v2-layer-insideBorder-border,#8884); border-radius:7px; padding:8px 10px }
 .ext-picker [role=status]:not(:empty) { padding:12px; text-align:center; color:var(--affine-v2-text-secondary,GrayText) }
 @media(pointer:coarse) {
   :is(.ext-toolbar,.ext-menu) > button,.ext-menu-trigger,.ext-picker [role=option] { min-block-size:44px }
-  .ext-picker > input { font-size:16px }
 }`;
 
 function consume(event: KeyboardEvent) {
@@ -81,6 +79,7 @@ export function nativeControls(lifetime: Lifetime) {
   let style: HTMLStyleElement | undefined;
   function prepare() {
     lifetime.assertActive();
+    installControlStyle();
     if (!style) {
       style = document.createElement('style');
       style.textContent = css;
@@ -298,6 +297,7 @@ export function nativeControls(lifetime: Lifetime) {
       const root = document.createElement('div');
       root.className = 'ext-picker';
       const input = document.createElement('input');
+      input.className = 'ext-field';
       input.dir = 'auto';
       input.placeholder = label;
       input.autocomplete = 'off';

@@ -1,5 +1,7 @@
 // Shared by the settings pane and mobile preferences. Keep styles local:
 // settings slots may mount their own controls next to the generated form.
+import { notControls } from './theme';
+
 export const settingsStyle = `
 .ext-settings {
   --line: var(--affine-v2-layer-insideBorder-border, #8884);
@@ -62,12 +64,12 @@ export const settingsStyle = `
 .ext-settings .ext-timings th:first-child {
   min-width: 8em;
 }
-.ext-settings :is(button, input, textarea, select) {
+.ext-settings :is(button, input, textarea, select)${notControls} {
   font: inherit;
   color: inherit;
   box-sizing: border-box;
 }
-.ext-settings button {
+.ext-settings button${notControls} {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -80,18 +82,18 @@ export const settingsStyle = `
   border: 1px solid var(--line);
   background: transparent;
 }
-.ext-settings button:disabled {
+.ext-settings button${notControls}:disabled {
   opacity: 0.5;
   cursor: default;
 }
-.ext-settings button:hover:not(:disabled) {
+.ext-settings button${notControls}:hover:not(:disabled) {
   background: var(--hover);
 }
-.ext-settings :is(button, summary):focus-visible {
+.ext-settings :is(button, summary)${notControls}:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.ext-settings :is(input:not([type='checkbox']), textarea, select) {
+.ext-settings :is(input:not([type='checkbox']), textarea, select)${notControls} {
   width: 100%;
   min-width: 0;
   padding: 7px 10px;
@@ -101,7 +103,7 @@ export const settingsStyle = `
   outline: none;
   resize: vertical;
 }
-.ext-settings :is(input, textarea, select):focus {
+.ext-settings :is(input, textarea, select)${notControls}:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px #1e96eb22;
 }
@@ -401,10 +403,10 @@ export const settingsStyle = `
   .ext-settings :is(.ext-details, .ext-note, .ext-revision) {
     margin-inline-start: 0;
   }
-  .ext-settings :is(input:not([type='checkbox']), textarea, select) {
+  .ext-settings :is(input:not([type='checkbox']), textarea, select)${notControls} {
     font-size: 16px;
   }
-  .ext-settings button {
+  .ext-settings button${notControls} {
     min-height: 40px;
   }
   .ext-settings .ext-summary {

@@ -1,5 +1,7 @@
 // Scoped to host dialogs, including those mounted outside the React tree.
 // Inherit the active AFFiNE theme without importing the app before boot.
+import { notControls } from './theme';
+
 export const panelStyle = `
 dialog.affine-ext-panel {
   --ext-surface: var(--affine-v2-dialog-background-primary, Canvas);
@@ -124,12 +126,12 @@ dialog.affine-ext-panel.ext-fullscreen {
   overflow-wrap: anywhere;
   min-height: 0;
 }
-.affine-ext-panel :is(button, input, textarea) {
+.affine-ext-panel :is(button, input, textarea)${notControls} {
   font: inherit;
   color: inherit;
   box-sizing: border-box;
 }
-.affine-ext-panel button {
+.affine-ext-panel button${notControls} {
   cursor: pointer;
   border-radius: 6px;
   border: 0;
@@ -138,10 +140,10 @@ dialog.affine-ext-panel.ext-fullscreen {
   padding: 4px 10px;
   transition: background-color 0.12s;
 }
-.affine-ext-panel button:hover {
+.affine-ext-panel button${notControls}:hover {
   background: var(--ext-hover);
 }
-.affine-ext-panel button:focus-visible,
+.affine-ext-panel button${notControls}:focus-visible,
 .affine-ext-panel summary:focus-visible {
   outline: 2px solid var(--ext-accent);
   outline-offset: -2px;
@@ -169,41 +171,6 @@ dialog.affine-ext-panel.ext-fullscreen {
 }
 .affine-ext-panel .ext-close::after {
   transform: rotate(-45deg);
-}
-.affine-ext-panel .ext-field {
-  width: 100%;
-  padding: 8px 10px;
-  background: var(--affine-v2-input-background, Canvas);
-  border: 1px solid var(--ext-line);
-  border-radius: 7px;
-  outline: none;
-}
-.affine-ext-panel .ext-field:focus {
-  border-color: var(--ext-accent);
-  box-shadow: var(--affine-active-shadow, 0 0 0 2px #1e96eb33);
-}
-.affine-ext-panel .ext-footer {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 20px;
-}
-.affine-ext-panel .ext-accept {
-  background: var(--ext-accent);
-  color: white;
-  font-weight: 500;
-  min-width: 70px;
-}
-.affine-ext-panel .ext-accept:focus-visible {
-  outline-offset: 2px;
-}
-.affine-ext-panel .ext-accept.ext-danger {
-  --ext-accent: var(--affine-v2-button-error, #c64a4a);
-  color: white;
-}
-.affine-ext-panel .ext-accept:hover {
-  background: var(--ext-accent);
-  filter: brightness(0.94);
 }
 .affine-ext-panel .ext-options {
   overflow: auto;
@@ -401,11 +368,8 @@ button.ext-launcher[hidden] {
   .affine-ext-panel .ext-content {
     padding-inline: 16px;
   }
-  .affine-ext-panel button {
+  .affine-ext-panel button${notControls} {
     min-height: 42px;
-  }
-  .affine-ext-panel .ext-field {
-    font-size: 16px;
   }
   .affine-ext-panel .ext-close {
     width: 36px;

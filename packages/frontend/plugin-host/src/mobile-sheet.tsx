@@ -2,6 +2,7 @@ import { useI18n } from '@affine/i18n';
 import { Fragment, useEffect, useRef, useState } from 'react';
 
 import type { Choice } from './actions';
+import { installControlStyle } from './control-style';
 import { errorText } from './errors';
 import { Glyph } from './glyph';
 import { panelStyle } from './panel-style';
@@ -109,6 +110,7 @@ export function MobilePluginSheet({
         .toLowerCase()
         .includes(filter.trim().toLowerCase())
   );
+  installControlStyle();
   return (
     <>
       <style>{panelStyle}</style>
