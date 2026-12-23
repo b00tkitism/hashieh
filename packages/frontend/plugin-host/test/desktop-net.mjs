@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 const large = 24 * 1024 * 1024;
 
 if (process.versions.electron) {
-  await check();
+  // Electron is not ready before this module has finished.
+  void check();
 } else {
   await launch();
 }
@@ -74,6 +75,11 @@ async function check() {
       name => import(name)
     )
   );
+  let step = 'start';
+  setTimeout(() => {
+    console.error(`Stopped at: ${step}`);
+    app.exit(1);
+  }, 50_000);
   try {
     await app.whenReady();
     // What protocol.ts does for the servers a user is signed in to.
@@ -108,6 +114,8 @@ async function check() {
         response.end();
       } else if (pathname === '/stream') {
         closed = once(response, 'close');
+        // Chromium holds back the first KB of a type that it has to guess.
+        response.setHeader('content-type', 'text/event-stream');
         response.write('first');
       } else {
         response.setHeader('set-cookie', 'session=1; Path=/');
@@ -136,6 +144,7 @@ async function check() {
       isApp: () => false,
     });
 
+    step = 'large bodies';
     // A server that says nothing about CORS, with a readable Retry-After.
     const response = await net.fetch(`${first.url}/large`);
     assert.equal(response.headers.get('retry-after'), '7');
@@ -149,6 +158,7 @@ async function check() {
       });
       assert.equal(await sent.text(), String(large));
     }
+    step = 'redirect';
     const moved = await net.fetch(`${first.url}/redirect`, {
       method: 'POST',
       body: 'kept',
@@ -165,6 +175,7 @@ async function check() {
       assert.notEqual(headers.authorization, 'Bearer affine-session');
     }
 
+    step = 'abort';
     const controller = new AbortController();
     const stream = await net.fetch(`${first.url}/stream`, {
       signal: controller.signal,
@@ -176,12 +187,14 @@ async function check() {
     await assert.rejects(next, { name: 'AbortError' });
     await closed;
 
+    step = 'reload';
     const open = await net.fetch(`${first.url}/stream`);
     assert.equal(open.status, 200);
     await window.loadURL('about:blank#reloaded');
     window.webContents.reload();
     await closed;
 
+    step = 'refused';
     const refused = await serve(() => {});
     refused.server.close();
     await assert.rejects(net.fetch(refused.url), {

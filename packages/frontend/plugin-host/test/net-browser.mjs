@@ -12,8 +12,20 @@ import { chromium, webkit } from 'playwright';
 const { outputFiles } = await build({
   stdin: {
     contents: `
+      import { createElement } from 'react';
+      import { createRoot } from 'react-dom/client';
       import { Host } from './host';
       import { askPermission } from './permission-question';
+      import { PluginGrants } from './plugin-grants';
+      window.showSettings = () => {
+        const el = document.createElement('div');
+        document.body.append(el);
+        const { host } = window;
+        const [entry] = host.entries.values();
+        createRoot(el).render(
+          createElement(PluginGrants, { runtime: host, entry })
+        );
+      };
       window.start = async hosts => {
         const id = 'org.example.test';
         const host = new Host({
@@ -53,6 +65,7 @@ const { outputFiles } = await build({
     loader: 'ts',
   },
   bundle: true,
+  jsx: 'automatic',
   banner: { js: "environment = { subPath: '' }; BUILD_CONFIG = {};" },
   format: 'iife',
   write: false,
@@ -218,8 +231,19 @@ try {
   assert.equal(await connect(`ws://${address(open)}/`), 'permission_denied');
   assert.equal(await connect(`ws://localhost:${port}/`), 'hello');
   assert.equal(received.at(-1).headers.cookie, undefined);
-  await page.evaluate(() => window.host.enable('org.example.test', false));
+  // Taking the permission away in the settings ends the socket.
+  await page.evaluate(() => window.showSettings());
+  const grant = page.getByLabel(`localhost:${port}`);
+  assert.equal(await grant.isChecked(), true);
+  await grant.dispatchEvent('click');
   assert.equal(await socketClosed.promise, 1000);
+  assert.equal(
+    await page.evaluate(
+      host => window.context.permissions.has(`net:${host}`),
+      `localhost:${port}`
+    ),
+    false
+  );
   console.log(`${engine.name()} network: passed`);
 } finally {
   await browser.close();
