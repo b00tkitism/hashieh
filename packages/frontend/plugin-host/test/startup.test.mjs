@@ -313,3 +313,36 @@ test('a catalog that never answers costs one bounded wait before the saved one',
   assert.equal(host.entries.get(name(0)).status, 'configured');
   assert.match(errors[0], /Using the saved plugin catalog/);
 });
+
+test('a dependent is not failed when the code of its provider cannot be read', async () => {
+  const storage = memory();
+  let offline = false;
+  let waiting = false;
+  const sources = () => [
+    source([], name(0), command(0), commandPlugin([], name(0), 0), {
+      awaitingFiles: () => waiting,
+      async gate() {
+        waiting = offline;
+        if (offline) {
+          throw new Error('Failed to fetch');
+        }
+      },
+    }),
+    source(
+      [],
+      name(1),
+      { ...command(1), dependencies: { [name(0)]: '^1' } },
+      commandPlugin([], name(1), 1)
+    ),
+  ];
+  await start(storage, sources());
+  const runtime = await start(storage, sources());
+  offline = true;
+  await assert.rejects(runtime.activate(name(1)), /Failed to fetch/);
+  const statuses = () =>
+    [0, 1].map(index => runtime.entries.get(name(index)).status);
+  assert.deepEqual(statuses(), ['configured', 'configured']);
+  offline = false;
+  await runtime.activate(name(1));
+  assert.deepEqual(statuses(), ['active', 'active']);
+});

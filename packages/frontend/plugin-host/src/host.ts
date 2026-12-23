@@ -187,6 +187,8 @@ export class Host {
   private maintenance?: AbortController;
   /** Plugins that this start did not wait for. */
   private readonly late = new Set<Entry>();
+  /** Why a plugin's code could not be read on demand. */
+  private readonly unread = new WeakSet<object>();
   /** The settings files and the code of each plugin, read once per lifetime. */
   private readonly prepared = new WeakMap<Lifetime, Promise<void>>();
   private readonly fetched = new WeakMap<Lifetime, Promise<void>>();
@@ -785,7 +787,10 @@ export class Host {
       let postpone = false;
       for (const required of Object.keys(manifest.dependencies)) {
         const dependency = this.requireEntry(required);
-        if (this.late.has(dependency)) {
+        if (
+          this.late.has(dependency) &&
+          dependency.status === 'pending reload'
+        ) {
           postpone = true;
         } else if (!isEnabled(dependency.status)) {
           this.block(entry, dependency);
@@ -1126,8 +1131,15 @@ export class Host {
       })
       .catch(err => {
         if (generation === entry.generation) {
-          if (!entry.plugin && this.isUnread(entry, err)) {
-            // Only its files are missing for now. The next call tries again.
+          // Only files are missing for now, its own or those of a provider.
+          // The next call tries again.
+          if (
+            this.unread.has(err as object) ||
+            (!entry.plugin && this.isUnread(entry, err))
+          ) {
+            if (typeof err === 'object' && err) {
+              this.unread.add(err);
+            }
             entry.pending = undefined;
           } else {
             this.fail(entry, err, 'activate');
