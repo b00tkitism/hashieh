@@ -1,7 +1,7 @@
 import { compare, valid } from 'semver';
 
 import { unlessCleaningFiles, whileUsingFiles } from './catalog-lock';
-import { errorText } from './errors';
+import { errorText, PluginError } from './errors';
 import { fileLimit, limits } from './limits';
 import {
   hostIssue,
@@ -594,6 +594,24 @@ function assetReader(
 
 type ReadAsset = (file: string, options: ReadOptions) => Promise<Blob>;
 
+function asAsset(file: string, blob: Blob) {
+  return file.endsWith('.js')
+    ? new Blob([blob], { type: 'text/javascript' })
+    : blob;
+}
+
+/** Why a file that is read on demand cannot be had, in codes plugins know. */
+function assetError(file: string, error: unknown) {
+  const offline =
+    (error instanceof DownloadFailed && error.unreachable) ||
+    globalThis.navigator?.onLine === false;
+  return new PluginError(
+    offline ? 'offline' : 'unavailable',
+    `${file}: ${errorText(error)}`,
+    { cause: error }
+  );
+}
+
 function isAsset(file: string) {
   return (
     file.startsWith('assets/') ||
@@ -624,10 +642,7 @@ async function loadAssets(
           throw new Error('Plugin assets too large');
         }
         signal.throwIfAborted();
-        const asset = file.endsWith('.js')
-          ? new Blob([blob], { type: 'text/javascript' })
-          : blob;
-        assets.set(file, asset);
+        assets.set(file, asAsset(file, blob));
       })
     );
   }
@@ -787,8 +802,17 @@ async function readSource(
     }
   }
 
+  /** Read and verified at install, but only when the plugin asks at a start. */
+  const lazy = new Set(definition.lazyAssets);
+  const reading = new Map<string, Promise<Blob>>();
   async function readCode(signal: AbortSignal) {
-    const size = await loadAssets(names, read, assets, signal, preparedSize);
+    const size = await loadAssets(
+      names.filter(file => !lazy.has(file)),
+      read,
+      assets,
+      signal,
+      preparedSize
+    );
     signal.throwIfAborted();
     return read(renderer, { signal, remaining: limits.package - size });
   }
@@ -863,6 +887,23 @@ async function readSource(
         },
         { once: true }
       );
+    },
+    readAsset(file, signal) {
+      let job = reading.get(file);
+      if (!job) {
+        job = read(file, { signal }).then(
+          blob => asAsset(file, blob),
+          error => {
+            // Its code says so, and a later read tries again.
+            waiting.delete(file);
+            signal.throwIfAborted();
+            throw assetError(file, error);
+          }
+        );
+        reading.set(file, job);
+        job.finally(() => reading.delete(file)).catch(() => {});
+      }
+      return job;
     },
     async preload(signal) {
       // Ask about the session meanwhile. load() waits for the same answer.

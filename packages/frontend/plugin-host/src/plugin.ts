@@ -123,6 +123,8 @@ export type Source = {
   };
   checkApproval?: () => void;
   prepare?: (signal: AbortSignal) => Promise<void>;
+  /** Read and check a file that `load` left out. `signal` ends the download. */
+  readAsset?: (file: string, signal: AbortSignal) => Promise<Blob>;
   /** Read and check the code that `load` imports, without running any of it. */
   preload?: (signal: AbortSignal) => Promise<void>;
   load: (signal: AbortSignal) => Promise<Plugin>;
