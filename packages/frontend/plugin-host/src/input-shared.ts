@@ -19,6 +19,8 @@ export type Page = {
   /** The note with the focus, or else the one that was used last. */
   current(): EditorHost | undefined;
   hasFocus(note: EditorHost): boolean;
+  /** Whether the note may take the caret: no other field has it. */
+  canReturn(note: EditorHost): boolean;
   selected(note: EditorHost): Target[];
   /** While an input method composes, only with `composed`. */
   caret(
@@ -54,6 +56,9 @@ export type TextRange = {
   length: number;
 };
 
+/** Their text is in cells, and not in the block. */
+export const cellFlavours = ['affine:table', 'affine:database'];
+
 /** Code and cells only take part if a plugin names them. */
 export function accepts(
   { flavours }: { flavours?: string[] },
@@ -64,6 +69,13 @@ export function accepts(
       ? flavours.includes(flavour)
       : flavour !== 'affine:code' && kind !== 'cell'
   );
+}
+
+/** For hooks that work on the own text of a block, which cells have none of. */
+export function refuseCells({ flavours }: { flavours?: string[] }) {
+  if (flavours?.some(flavour => cellFlavours.includes(flavour))) {
+    throw new PluginError('invalid', 'Tables and databases are not supported');
+  }
 }
 
 /** Highest priority first, then in the order in which they came. */

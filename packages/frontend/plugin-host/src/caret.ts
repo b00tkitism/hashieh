@@ -1,4 +1,5 @@
-import type { EditorHost } from '@blocksuite/affine/std';
+import { type EditorHost, TextSelection } from '@blocksuite/affine/std';
+import type { InlineRootElement } from '@blocksuite/affine/std/inline';
 
 /** The caret in the own text of a block. */
 export type Caret = {
@@ -189,6 +190,48 @@ export function drawTextAgain(editor: EditorHost) {
       .then(() => inline.setInlineRange(at))
       .catch(console.error);
   }
+}
+
+/**
+ * Returns a function that selects again what is selected now, also in a cell.
+ * It returns false if that is no longer possible.
+ */
+export function keepSelection(editor: EditorHost) {
+  const { range, selection } = editor.std;
+  const selected = selection.value;
+  const text = selected.find(item => item instanceof TextSelection);
+  const native = range.value;
+  const start = native?.startContainer;
+  const element = start instanceof Element ? start : start?.parentElement;
+  // The editor does not know where the caret is in the text of a cell.
+  const cell =
+    text || !element || !editor.contains(element)
+      ? undefined
+      : element.closest<InlineRootElement>('[data-v-root]')?.inlineEditor;
+  // What the cell knows lags behind the keys.
+  const at = native && cell?.toInlineRange(native);
+  return () => {
+    // A cell of a database is only edited while it is selected.
+    const drawn =
+      at && cell?.mounted && !cell.isReadonly ? cell.toDomRange(at) : null;
+    if (cell && !drawn) {
+      return false;
+    }
+    if (!editor.contains(document.activeElement)) {
+      editor.focus({ preventScroll: true });
+    }
+    selection.set(selected);
+    // The editor would do this later, but a paste goes to the caret.
+    if (text) {
+      range.syncTextSelectionToRange(text);
+    } else if (cell && at && drawn) {
+      cell.setInlineRange(at);
+      range.set(drawn);
+    } else {
+      document.getSelection()?.removeAllRanges();
+    }
+    return true;
+  };
 }
 
 /** The block, and the offset in its own text, under a point of the window. */

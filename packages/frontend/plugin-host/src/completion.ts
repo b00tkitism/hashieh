@@ -12,6 +12,7 @@ import {
   Ordered,
   type Owner,
   type Page,
+  refuseCells,
   type Registered,
   type TextRange,
 } from './input-shared';
@@ -196,9 +197,11 @@ export class Completions {
     if (apply !== undefined) {
       checkFunction(apply, 'apply');
     }
+    const checked = checkOptions(options);
+    refuseCells(checked);
     const { lifetime } = owner;
     const provider: Provider = {
-      ...checkOptions(options),
+      ...checked,
       owner,
       find: finder(trigger),
       spaces: typeof trigger === 'string',

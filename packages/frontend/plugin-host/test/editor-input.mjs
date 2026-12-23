@@ -74,15 +74,62 @@ const transfer = (page, kind, content, at) =>
         kind === 'paste' ? 'clipboardData' : 'dataTransfer',
         { value: data }
       );
+      const { activeElement } = document;
+      // Browsers send a paste to the text with the caret.
+      const caret = getSelection().focusNode?.parentElement;
       const target =
         kind === 'paste'
-          ? document.activeElement
+          ? activeElement.contains(caret)
+            ? caret
+            : activeElement
           : document.elementFromPoint(...at);
+      if (kind === 'drop') {
+        // What the browser sends before.
+        Object.defineProperty(data, 'effectAllowed', { value: 'all' });
+        for (const name of ['dragenter', 'dragover']) {
+          target.dispatchEvent(
+            new DragEvent(name, {
+              ...init,
+              clientX: at[0],
+              clientY: at[1],
+              dataTransfer: data,
+            })
+          );
+        }
+      }
       target.dispatchEvent(event);
       return event.defaultPrevented;
     },
     [kind, content, at]
   );
+/** A point in the text of a paragraph. */
+const pointIn = (page, index, offset) =>
+  page.evaluate(
+    ([index, offset]) => {
+      const [box] = ctx.selection.rects({
+        workspace: 'notes',
+        doc: 'a',
+        id: blocks.a[index],
+        offset,
+        length: 1,
+      });
+      return [box.x + 1, box.y + box.height / 2];
+    },
+    [index, offset]
+  );
+/** A handler that declines, or answers with `edit`, once `go` is called. */
+const decideLater = (page, options) =>
+  page.evaluate(options => {
+    window.hold = () => {
+      window.waiting = new Promise(resolve => (window.go = resolve));
+    };
+    hold();
+    ctx.editor.onTransfer(options, async () => {
+      await window.waiting;
+      return window.edit;
+    });
+  }, options);
+const release = page => page.evaluate(() => go());
 
 await check('keys reach a plugin before the editor', async page => {
   await single(page);
@@ -832,6 +879,309 @@ await check('files that are dropped know their place', async page => {
   });
   await transfer(page, 'drop', { files }, [x, y]);
   assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+const moved = 'Nothing was inserted, because you have moved on. Try again.';
+
+await check('a declined paste goes where it was pasted', async page => {
+  await single(page);
+  await decideLater(page, { types: ['text/plain'] });
+  await line(page, 'left').click();
+  await page.keyboard.press('Home');
+  await transfer(page, 'paste', { 'text/plain': 'one,' });
+  await line(page, 'left', 1).click();
+  await page.keyboard.press('Home');
+  await page.keyboard.type('typed ');
+  await release(page);
+  await waitForText(page, 0, 'one,first line');
+  assert.equal((await texts(page))[1], 'typed second line');
+  assert.deepEqual(await caret(page), [0, 4, 0]);
+  // Selected text is replaced, also after a click into nothing.
+  await page.evaluate(() => hold());
+  await select(page, 'left', 0, 0, 3);
+  await transfer(page, 'paste', { 'text/plain': 'two' });
+  await line(page, 'left', 1).click();
+  await page.evaluate(() => {
+    document.activeElement.blur();
+    document.getSelection().removeAllRanges();
+  });
+  await release(page);
+  await waitForText(page, 0, 'two,first line');
+  assert.equal((await texts(page))[1], 'typed second line');
+  // The text of a browser tab in the background keeps its formats.
+  await page.evaluate(() => hold());
+  await line(page, 'left', 1).click();
+  await page.keyboard.press('Home');
+  await transfer(page, 'paste', {
+    'text/plain': 'bold',
+    'text/html': '<b>bold</b>',
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await release(page);
+  await waitForText(page, 1, 'boldtyped second line');
+  assert.deepEqual(
+    await page.evaluate(
+      () => stores.a.getModelById(blocks.a[1]).text.toDelta()[0]
+    ),
+    { insert: 'bold', attributes: { bold: true } }
+  );
+});
+
+await check('a declined paste stays out of other fields', async page => {
+  await single(page);
+  await decideLater(page, { types: ['text/plain'] });
+  await page.evaluate(() =>
+    document.body.insertAdjacentHTML('beforeend', '<input id="field">')
+  );
+  await line(page, 'left').click();
+  await transfer(page, 'paste', { 'text/plain': 'one' });
+  await page.locator('#field').fill('mine');
+  await page.locator('#field').selectText();
+  await release(page);
+  await notice(page, moved);
+  assert.equal(await page.locator('#field').inputValue(), 'mine');
+  assert.deepEqual(await texts(page), ['first line', 'second line']);
+  await page.keyboard.type('still here');
+  assert.equal(await page.locator('#field').inputValue(), 'still here');
+});
+
+await check('a declined paste goes into its own cell', async page => {
+  await single(page);
+  const table = await page.evaluate(() => addTable('a'));
+  await decideLater(page, {
+    types: ['text/plain'],
+    flavours: ['affine:table'],
+  });
+  const cells = page.locator('affine-table-cell rich-text');
+  const words = () =>
+    page.evaluate(id => {
+      const { cells } = stores.a.getModelById(id).props;
+      return ['r:c', 'r:d'].map(key => cells[key].text.toString());
+    }, table);
+  const paste = async (text, elsewhere) => {
+    await page.evaluate(() => hold());
+    await cells.first().click();
+    // The editor drops the caret of the first click after one in a line.
+    await settle(page);
+    await cells.first().click();
+    await page.keyboard.press('End');
+    await transfer(page, 'paste', { 'text/plain': text });
+    await elsewhere?.click();
+    await release(page);
+    await page
+      .waitForFunction(
+        ([id, text]) =>
+          stores.a
+            .getModelById(id)
+            .props.cells['r:c'].text.toString()
+            .endsWith(text),
+        [table, text]
+      )
+      .catch(() => {});
+  };
+  await paste('-1');
+  assert.deepEqual(await words(), ['one cell-1', 'other cell']);
+  await paste('-2', cells.nth(1));
+  assert.deepEqual(await words(), ['one cell-1-2', 'other cell']);
+  await paste('-3', line(page, 'left'));
+  assert.deepEqual(await words(), ['one cell-1-2-3', 'other cell']);
+  assert.deepEqual(await texts(page), ['first line', 'second line']);
+});
+
+await check('a declined paste needs an open database cell', async page => {
+  await single(page);
+  await page.evaluate(() => (window.database = addDatabase('a')));
+  await decideLater(page, {
+    types: ['text/plain'],
+    flavours: ['affine:paragraph', 'affine:database'],
+  });
+  const row = () =>
+    page.evaluate(() =>
+      stores.a.getModelById(database).children[0].text.toString()
+    );
+  const paste = async () => {
+    await page.evaluate(() => hold());
+    await line(page, 'left').click();
+    await settle(page);
+    await page.locator('affine-database rich-text').first().dblclick();
+    await settle(page);
+    await page.keyboard.press('End');
+    await transfer(page, 'paste', { 'text/plain': '-1' });
+  };
+  await paste();
+  await release(page);
+  await settle(page);
+  assert.equal(await row(), 'a row-1');
+  // AFFiNE stops editing a cell when the user leaves it.
+  await paste();
+  await line(page, 'left').click();
+  await settle(page);
+  await release(page);
+  await notice(page, moved);
+  assert.equal(await row(), 'a row-1');
+  assert.deepEqual(await texts(page), ['first line', 'second line']);
+});
+
+await check('a declined drop of text leaves the note alone', async page => {
+  await single(page);
+  await decideLater(page, { types: ['text/uri-list'] });
+  await select(page, 'left', 0, 0, 5);
+  const link = 'https://a.test/';
+  await transfer(
+    page,
+    'drop',
+    { 'text/uri-list': link, 'text/plain': link },
+    await pointIn(page, 1, 3)
+  );
+  await release(page);
+  await settle(page);
+  assert.deepEqual(await texts(page), ['first line', 'second line']);
+  assert.equal(await line(page, 'left').innerText(), 'first line');
+  await page.keyboard.type('Q');
+  await waitForText(page, 0, 'Q line');
+  assert.equal(await line(page, 'left').innerText(), 'Q line');
+});
+
+const dropLineIs = (page, shown) =>
+  page.waitForFunction(
+    shown => !!document.querySelector('affine-drop-indicator')?.rect === shown,
+    shown
+  );
+
+await check('AFFiNE notices that a plugin takes a drop', async page => {
+  await single(page);
+  await decideLater(page, { types: ['Files'] });
+  const files = [['a.bin', 'application/x-cards']];
+  const at = await pointIn(page, 1, 3);
+  await page.evaluate(at => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['x'], 'a.bin'));
+    Object.defineProperty(dataTransfer, 'effectAllowed', { value: 'all' });
+    for (const name of ['dragenter', 'dragover']) {
+      document.elementFromPoint(...at).dispatchEvent(
+        new DragEvent(name, {
+          bubbles: true,
+          cancelable: true,
+          clientX: at[0],
+          clientY: at[1],
+          dataTransfer,
+        })
+      );
+    }
+  }, at);
+  await dropLineIs(page, true);
+  // The line goes at once, and not only when the plugin has decided.
+  await transfer(page, 'drop', { files }, at);
+  await dropLineIs(page, false);
+  await page.evaluate(() => {
+    const id = blocks.a[1];
+    edit = doc => doc.replaceText(id, 0, 6, 'file');
+  });
+  await release(page);
+  await waitForText(page, 1, 'file line');
+  await settle(page);
+  await dropLineIs(page, false);
+  // The toolbar hides during a drag.
+  await select(page, 'left', 0, 0, 5);
+  await page.locator('affine-toolbar-widget editor-toolbar').waitFor();
+});
+
+await check('a declined file lands where it was dropped', async page => {
+  await single(page);
+  await decideLater(page, { types: ['Files'] });
+  const files = [['a.bin', 'application/x-cards']];
+  const order = () =>
+    page.evaluate(() =>
+      stores.a
+        .getModelById(blocks.a.note)
+        .children.map(({ flavour, text }) => text?.toString() || flavour)
+    );
+  const file = 'affine:attachment';
+  const waitForFiles = count =>
+    page
+      .waitForFunction(
+        count =>
+          stores.a
+            .getModelById(blocks.a.note)
+            .children.filter(({ flavour }) => flavour === 'affine:attachment')
+            .length === count,
+        count
+      )
+      .catch(() => {});
+  // At once, before the editor would draw its line again.
+  await transfer(page, 'drop', { files }, await pointIn(page, 0, 3));
+  await release(page);
+  await waitForFiles(1);
+  const [first, second] = ['first line', 'second line'];
+  const start = await order();
+  assert.equal(start.filter(item => item === file).length, 1);
+  assert.notEqual(start.at(-1), file);
+  // The note moves, and the user goes on in another field.
+  await page.evaluate(() => {
+    hold();
+    document.body.insertAdjacentHTML('beforeend', '<input id="field">');
+  });
+  await transfer(page, 'drop', { files }, await pointIn(page, 0, 3));
+  await page.evaluate(() => {
+    for (const text of ['x', 'y', 'z']) {
+      stores.a.addBlock(
+        'affine:paragraph',
+        { text: new modulesStore.Text(text) },
+        blocks.a.note,
+        0
+      );
+    }
+  });
+  await page.locator('#field').click();
+  await settle(page);
+  await release(page);
+  await waitForFiles(2);
+  assert.deepEqual(
+    (await order()).filter(item => item !== file),
+    ['z', 'y', 'x', first, second]
+  );
+  const items = await order();
+  const near = items.slice(items.indexOf('x') + 1, items.indexOf(second));
+  assert.equal(near.filter(item => item === file).length, 2);
+});
+
+await check('hooks for typed text refuse cells', async page => {
+  await single(page);
+  const refusals = await page.evaluate(() =>
+    ['affine:table', 'affine:database'].flatMap(flavour =>
+      [
+        () =>
+          ctx.editor.registerInputRule({
+            match: /->/,
+            replace: () => '',
+            flavours: ['affine:paragraph', flavour],
+          }),
+        () =>
+          ctx.editor.registerCompletion({
+            trigger: ':',
+            provide: () => [],
+            flavours: [flavour],
+          }),
+      ].map(register => {
+        try {
+          register();
+          return 'accepted';
+        } catch ({ code }) {
+          return code;
+        }
+      })
+    )
+  );
+  assert.deepEqual(
+    refusals,
+    Array.from({ length: 4 }, () => 'invalid')
+  );
 });
 
 const drawn = page =>

@@ -10,6 +10,7 @@ import {
   Ordered,
   type Owner,
   type Page,
+  refuseCells,
   type Registered,
   type TextRange,
 } from './input-shared';
@@ -94,8 +95,10 @@ export class InputRules {
       throw new PluginError('invalid', 'Expected match to be a RegExp');
     }
     checkFunction(replace, 'replace');
+    const checked = checkOptions(options);
+    refuseCells(checked);
     return this.rules.add({
-      ...checkOptions(options),
+      ...checked,
       owner,
       match: endingHere(match),
       replace: owner.lifetime.timed('editor:rule', (...args) =>

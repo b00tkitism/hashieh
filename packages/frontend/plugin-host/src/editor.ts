@@ -21,7 +21,7 @@ import { canvasTools } from './canvas-native';
 import { caretOf, composedCaret, placeAt } from './caret';
 import { errorText } from './errors';
 import type { Host } from './host';
-import type { Page } from './input-shared';
+import { cellFlavours, type Page } from './input-shared';
 import { isField } from './keybindings';
 import { isLocked, rectsOf, selections, selectPlaces } from './selection';
 import {
@@ -262,7 +262,10 @@ export class EditorBridge {
   // The editor that receives this key. Menus, dialogs and input fields keep
   // their keys, also fields inside a block.
   private receiver(event: Event) {
-    const [inner] = event.composedPath();
+    return this.receiverAt(event.composedPath()[0]);
+  }
+
+  private receiverAt(inner: EventTarget | null) {
     if (isField(inner) || (inner instanceof HTMLElement && isOwnText(inner))) {
       return;
     }
@@ -298,6 +301,18 @@ export class EditorBridge {
       },
       current: () => this.current(),
       hasFocus: editor => editor.contains(document.activeElement),
+      canReturn: editor => {
+        let inner = document.activeElement;
+        while (inner?.shadowRoot?.activeElement) {
+          inner = inner.shadowRoot.activeElement;
+        }
+        return (
+          !inner ||
+          inner === document.body ||
+          (!(inner instanceof HTMLIFrameElement) &&
+            this.receiverAt(inner) === editor)
+        );
+      },
       selected: editor => {
         this.syncShortcutSelection(editor);
         return this.selected(editor);
@@ -326,7 +341,7 @@ export class EditorBridge {
         if (!at) {
           return;
         }
-        const cell = ['affine:table', 'affine:database'].includes(at.flavour);
+        const cell = cellFlavours.includes(at.flavour);
         const whole = { ...at, offset: -1, length: 0, selected: '' };
         return place.offset === undefined
           ? { ...whole, kind: cell ? 'cell' : 'block' }

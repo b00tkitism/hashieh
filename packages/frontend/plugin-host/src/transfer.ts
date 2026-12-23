@@ -1,6 +1,7 @@
 import { I18n } from '@affine/i18n';
 import type { EditorHost } from '@blocksuite/affine/std';
 
+import { keepSelection } from './caret';
 import { errorText, PluginError } from './errors';
 import {
   accepts,
@@ -14,7 +15,7 @@ import {
 } from './input-shared';
 import { copy } from './json';
 import { assertSynchronous, bounded } from './lifetime';
-import { isSameSelection, isTargetValid, type Target } from './targets';
+import { isTargetValid, type Target } from './targets';
 import { notify } from './toasts';
 import type { WorkspaceBinding } from './workspace';
 
@@ -47,9 +48,10 @@ type Transfer = {
   note: EditorHost;
   targets: Target[];
   data: Omit<TransferData, 'signal'>;
-  /** Do what the app would have done. */
-  pass(): void;
+  /** Do what the app would have done. False if the user has moved on. */
+  pass(): boolean;
 };
+type Content = { strings: Map<string, string>; files: File[] };
 
 const isMatch = (pattern: string, type: string) =>
   pattern.endsWith('/*')
@@ -57,7 +59,7 @@ const isMatch = (pattern: string, type: string) =>
     : pattern === type;
 
 /** Browsers empty the original once its event is over. */
-function readAll(source: DataTransfer) {
+function readAll(source: DataTransfer): Content {
   const strings = new Map<string, string>();
   for (const type of source.types) {
     if (type !== 'Files') {
@@ -67,29 +69,34 @@ function readAll(source: DataTransfer) {
   return { strings, files: [...source.files] };
 }
 
-function sendAgain(
-  event: ClipboardEvent | DragEvent,
-  { strings, files }: ReturnType<typeof readAll>
+const nothing: Content = { strings: new Map(), files: [] };
+
+function eventWith(
+  { strings, files }: Content,
+  kind: 'paste' | 'drop',
+  at?: { clientX: number; clientY: number }
 ) {
   const data = new DataTransfer();
   strings.forEach((value, type) => data.setData(type, value));
   files.forEach(file => data.items.add(file));
+  // The editor ignores a drop that allows nothing, which only the browser may
+  // change.
+  Object.defineProperty(data, 'effectAllowed', { value: 'all' });
   const init = { bubbles: true, cancelable: true, composed: true };
-  const isPaste = event instanceof ClipboardEvent;
-  const again = isPaste
-    ? new ClipboardEvent('paste', init)
-    : new DragEvent('drop', {
-        ...init,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        screenX: event.screenX,
-        screenY: event.screenY,
-      });
+  const isPaste = kind === 'paste';
+  const event = isPaste
+    ? new ClipboardEvent(kind, init)
+    : new DragEvent(kind, { ...init, ...at });
   // Firefox drops data that is passed to the constructor.
-  Object.defineProperty(again, isPaste ? 'clipboardData' : 'dataTransfer', {
+  Object.defineProperty(event, isPaste ? 'clipboardData' : 'dataTransfer', {
     value: data,
   });
-  return again;
+  return event;
+}
+
+/** An editor ignores events in a hidden tab, and while the focus is elsewhere. */
+function wake(note: EditorHost) {
+  note.dispatchEvent(new FocusEvent('focusin'));
 }
 
 /** Pastes and drops in notes that a plugin turns into something else. */
@@ -190,16 +197,10 @@ export class Transfers {
         internal: !!html?.includes('data-blocksuite-snapshot'),
         getData: type => strings.get(type) ?? '',
       },
-      pass: () => {
-        const again = sendAgain(event, content);
-        this.passed.add(again);
-        (event.target ?? note).dispatchEvent(again);
-        const text = strings.get('text/plain');
-        if (!again.defaultPrevented && text) {
-          // What the browser would do with the original.
-          document.execCommand('insertText', false, text);
-        }
-      },
+      pass:
+        event instanceof ClipboardEvent
+          ? this.paster(note, content)
+          : this.dropper(note, content, event, targets[0]),
     };
     const run = this.ask(transfer, handlers);
     // Handlers that decline at once leave the event to the app, untouched.
@@ -207,8 +208,71 @@ export class Transfers {
     if (!first.done) {
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (event instanceof DragEvent) {
+        // The drag is over for the app too, which has drawn where it would
+        // insert something and has put its toolbar away.
+        this.send(event.target ?? note, eventWith(nothing, 'drop', event));
+      }
       this.finish(transfer, run, first.value).catch(console.error);
     }
+  }
+
+  /** Give an event to the app. False if it has no use for it. */
+  private send(target: EventTarget, event: Event) {
+    this.passed.add(event);
+    return !target.dispatchEvent(event);
+  }
+
+  /** The user can be anywhere when a plugin declines. */
+  private paster(note: EditorHost, content: Content) {
+    const select = keepSelection(note);
+    return () => {
+      if (!this.page()?.canReturn(note) || !select()) {
+        return false;
+      }
+      wake(note);
+      const start = note.std.range.value?.startContainer;
+      const element = start instanceof Element ? start : start?.parentElement;
+      const target = element && note.contains(element) ? element : note;
+      const text = content.strings.get('text/plain');
+      if (!this.send(target, eventWith(content, 'paste')) && text) {
+        // What the browser would do with the original.
+        document.execCommand('insertText', false, text);
+      }
+      return true;
+    };
+  }
+
+  private dropper(
+    note: EditorHost,
+    content: Content,
+    { clientX, clientY }: DragEvent,
+    { id }: Target
+  ) {
+    const corner = () => note.view.getBlock(id)?.getBoundingClientRect();
+    const before = corner();
+    return () => {
+      const now = corner();
+      if (!before || !now) {
+        return false;
+      }
+      // The note can have been scrolled, or have got more lines above.
+      const at = {
+        clientX: clientX + now.x - before.x,
+        clientY: clientY + now.y - before.y,
+      };
+      const target = document.elementFromPoint(at.clientX, at.clientY);
+      if (
+        !target ||
+        this.page()?.under(note, at.clientX, at.clientY)?.id !== id
+      ) {
+        return false;
+      }
+      wake(note);
+      // Browsers insert nothing of their own into a note.
+      this.send(target, eventWith(content, 'drop', at));
+      return true;
+    };
   }
 
   /** Yields the answers of one handler after the other, unless they decline. */
@@ -275,18 +339,10 @@ export class Transfers {
       const following = run.next();
       next = following.done ? undefined : following.value;
     }
-    const page = this.page();
-    if (!page || !isValid()) {
+    if (!isValid()) {
       notify(I18n['com.affine.plugins.doc-changed']());
-      return;
+    } else if (!pass()) {
+      notify(I18n['com.affine.plugins.transfer-lost']());
     }
-    // The app puts it where the caret is.
-    if (
-      transfer.data.kind === 'paste' &&
-      !isSameSelection(page.selected(note), targets)
-    ) {
-      page.select(note, targets);
-    }
-    pass();
   }
 }
