@@ -13,7 +13,13 @@ import { forwardDelete } from '../../../../affine/blocks/paragraph/src/utils/for
 import { mergeWithPrev } from '../../../../affine/blocks/paragraph/src/utils/merge-with-prev.js';
 import { wait } from '../utils/common.js';
 import { addNote } from '../utils/edgeless.js';
-import { getRecord, installRecords, setRecord } from '../utils/records.js';
+import {
+  getRecord,
+  getRecords,
+  installRecords,
+  setRecord,
+  setRecords,
+} from '../utils/records.js';
 import { setupEditor } from '../utils/setup.js';
 
 describe('plugin records when a block changes type', () => {
@@ -250,6 +256,50 @@ describe('plugin records when a block changes type', () => {
       expect(getRecord(doc, second)).toBeUndefined();
     }
   );
+
+  test.each(joins)(
+    '%s never mixes in the records that an offline device adds to the first block',
+    async (_, join) => {
+      const [upper, lower] = await add('', 'text');
+      const joined = { question: 'lower Q', answer: 'lower A' };
+      doc.transact(() => setRecords(doc, lower, joined));
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc.spaceDoc));
+      peer.getMap(`ext:org.example.cards:${upper}`).set('question', 'upper Q');
+
+      join(upper, lower);
+      expect(note.children.map(child => child.id)).toEqual([upper]);
+      expect(getRecords(doc.spaceDoc, upper)).toEqual(joined);
+
+      const update = Y.encodeStateAsUpdate(peer);
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc.spaceDoc));
+      Y.applyUpdate(doc.spaceDoc, update);
+      for (const device of [doc.spaceDoc, peer]) {
+        expect(getRecords(device, upper)).toEqual({ question: 'upper Q' });
+      }
+      peer.destroy();
+    }
+  );
+
+  test('records of joined text can be copied and joined again', async () => {
+    const [first, second, third] = await add('', '', 'text');
+    const records = { question: 'Q', answer: 'A' };
+    doc.transact(() => setRecords(doc, third, records));
+    mergeWithPrev(editor.host!, doc.getModelById(third)!);
+    expect(getRecords(doc.spaceDoc, second)).toEqual(records);
+    const [list] = await turnInto([second], 'affine:list', {
+      type: 'bulleted',
+    });
+    const back = note.children[1].id;
+    expect(list).toBe(first);
+    expect(getRecords(doc.spaceDoc, back)).toEqual(records);
+    const [paragraph] = (
+      await turnInto([back], 'affine:paragraph', { type: 'text' })
+    ).slice(1);
+    mergeWithPrev(editor.host!, doc.getModelById(paragraph)!);
+    expect(note.children.map(child => child.id)).toEqual([first]);
+    expect(getRecords(doc.spaceDoc, first)).toEqual(records);
+  });
 
   test.each(joins)(
     '%s on an emptied block drops its records',

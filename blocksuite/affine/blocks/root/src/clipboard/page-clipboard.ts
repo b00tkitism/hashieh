@@ -58,12 +58,9 @@ export class PageClipboard extends ReadOnlyClipboard {
   ) => {
     const { clipboard, store } = this.std;
     const image = readImageWithMetadata(this.std, event.clipboardData);
-    const slice = await clipboard.paste(
-      image?.event ?? event,
-      store,
-      parent,
-      index
-    );
+    const slice = image
+      ? await clipboard.pasteFiles([image.file], store, parent, index)
+      : await clipboard.paste(event, store, parent, index);
     const pasted = slice?.content[0];
     if (image && pasted) {
       restoreImageMetadata(store, pasted.id, image.surfaceData);

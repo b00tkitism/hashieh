@@ -246,7 +246,17 @@ for (const [file, symbols] of Object.entries(seams)) {
           }
           return;
         }
-        if (['PluginViewBridge', 'PluginStoreBridge'].includes(node.text)) {
+        // Every build needs this one, to keep plugin data with its block.
+        if (node.text === 'PluginViewBridge') {
+          if (
+            ts.isArrayLiteralExpression(parent) &&
+            ts.isNewExpression(parent.parent)
+          ) {
+            missing.delete(node.text);
+          }
+          return;
+        }
+        if (node.text === 'PluginStoreBridge') {
           if (
             ts.isArrayLiteralExpression(parent) &&
             ts.isConditionalExpression(parent.parent) &&

@@ -1,4 +1,5 @@
 import {
+  recordMaps,
   removeBlockData,
   replaceBlockData,
   restoreBlockData,
@@ -6,6 +7,7 @@ import {
 } from '@affine-ext/host/snapshot';
 import type { BlockStdScope } from '@blocksuite/std';
 import { type Store, transferHooks } from '@blocksuite/store';
+import type { Doc } from 'yjs';
 
 const cards = 'ext:org.example.cards';
 
@@ -41,12 +43,28 @@ export function installRecords(std: BlockStdScope) {
   };
 }
 
-export function setRecord(store: Store, id: string, value: unknown) {
+export function setRecords(
+  store: Store,
+  id: string,
+  records: Record<string, unknown>
+) {
+  const map = store.spaceDoc.getMap(`${cards}:${id}`);
   store.transact(() =>
-    store.spaceDoc.getMap(`${cards}:${id}`).set('question', value)
+    Object.entries(records).forEach(([key, value]) => map.set(key, value))
   );
 }
 
+/** The records as a plugin sees them. */
+export function getRecords(doc: Doc, id: string): Record<string, unknown> {
+  return Object.fromEntries(
+    recordMaps(doc, cards, id).flatMap(map => [...map])
+  );
+}
+
+export function setRecord(store: Store, id: string, value: unknown) {
+  setRecords(store, id, { question: value });
+}
+
 export function getRecord(store: Store, id: string) {
-  return store.spaceDoc.getMap(`${cards}:${id}`).get('question');
+  return getRecords(store.spaceDoc, id).question;
 }

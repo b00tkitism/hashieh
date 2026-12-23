@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { createHost, fixture, id } from './host-fixture.mjs';
+import { loadModule, Y } from './load-module.mjs';
+
+const { removeBlockData, replaceBlockData } =
+  await loadModule('../src/snapshot.ts');
+const own = `ext:${id}`;
+
+async function open(t) {
+  const runtime = createHost();
+  const spaceDoc = new Y.Doc();
+  const blocks = spaceDoc.getMap('blocks');
+  for (const key of ['upper', 'lower']) {
+    blocks.set(key, new Y.Map([['sys:flavour', 'affine:paragraph']]));
+  }
+  runtime.binding.editor = () => ({ store: { spaceDoc, readonly: false } });
+  runtime.binding.set(
+    {
+      id: 'notes',
+      rootYDoc: new Y.Doc(),
+      docCollection: {
+        docs: new Map([['note', { loaded: true, spaceDoc }]]),
+        slots: {
+          docListUpdated: { subscribe: () => ({ unsubscribe() {} }) },
+        },
+      },
+      engine: { doc: { waitForDocLoaded: async () => {} } },
+    },
+    'note'
+  );
+  await runtime.load([
+    fixture(
+      id,
+      { capabilities: ['workspace.write'] },
+      { activate: ctx => ctx }
+    ),
+  ]);
+  await runtime.start();
+  const ctx = await runtime.activate(id);
+  const doc = await ctx.docs.current();
+  t.after(() => {
+    runtime.binding.set();
+    spaceDoc.destroy();
+  });
+  const events = [];
+  doc.watchRecords('upper', ({ keys, reset, local }) =>
+    events.push({ keys, reset, local })
+  );
+  return {
+    doc,
+    events,
+    records: doc.records('upper'),
+    set(block, values) {
+      doc.transact(() => {
+        for (const [key, value] of Object.entries(values)) {
+          doc.records(block).set(key, value);
+        }
+      });
+    },
+    // The editor joins the lower line to the upper one.
+    join() {
+      spaceDoc.transact(() => {
+        replaceBlockData(spaceDoc, 'lower', 'upper', true);
+        removeBlockData(spaceDoc, 'lower');
+        blocks.delete('lower');
+      });
+    },
+    // Another device writes without having seen the join.
+    fork() {
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(spaceDoc));
+      return {
+        set: (key, value) => peer.getMap(`${own}:upper`).set(key, value),
+        merge: () => Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(peer)),
+      };
+    },
+  };
+}
+
+test('a plugin reads, writes and watches the records of joined text', async t => {
+  const { doc, events, records, set, join } = await open(t);
+  const card = { question: 'Q', answer: 'A' };
+  set('lower', card);
+  join();
+  assert.deepEqual(records.entries(), card);
+  assert.deepEqual(records.keys().sort(), ['answer', 'question']);
+  assert.equal(records.get('answer'), 'A');
+  assert.deepEqual(events.splice(0), [{ keys: [], reset: true, local: true }]);
+
+  set('upper', { answer: 'New' });
+  assert.deepEqual(records.entries(), { ...card, answer: 'New' });
+  doc.transact(() =>
+    ['answer', 'question'].forEach(key => records.delete(key))
+  );
+  assert.deepEqual(records.entries(), {});
+  set('upper', { question: 'Again' });
+  assert.deepEqual(records.entries(), { question: 'Again' });
+  assert.deepEqual(
+    events.map(({ keys, reset }) => [keys.sort(), reset]),
+    [
+      [['answer'], false],
+      [['answer', 'question'], false],
+      [['question'], false],
+    ]
+  );
+});
+
+test('the card of an offline device replaces a joined card as a whole', async t => {
+  const { doc, events, records, set, join, fork } = await open(t);
+  set('lower', { question: 'Q', answer: 'A' });
+  const peer = fork();
+  join();
+  // Edits after the join belong to the joined card, not to the other one.
+  set('upper', { answer: 'Reviewed' });
+  peer.set('question', 'Peer');
+  events.length = 0;
+  peer.merge();
+  assert.deepEqual(records.entries(), { question: 'Peer' });
+  assert.equal(records.get('answer'), undefined);
+  assert.deepEqual(events.splice(0), [{ keys: [], reset: true, local: false }]);
+
+  // The hidden card does not come back.
+  doc.transact(() => records.delete('question'));
+  assert.deepEqual(records.entries(), {});
+  set('upper', { question: 'Last' });
+  assert.deepEqual(records.entries(), { question: 'Last' });
+});

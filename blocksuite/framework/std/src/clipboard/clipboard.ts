@@ -202,6 +202,13 @@ export class Clipboard extends LifeCycleWatcher {
     }
   };
 
+  /**
+   * Paste files, without anything else that is on the clipboard. Do not make a
+   * paste event for them: Firefox drops the data of events that a page creates.
+   */
+  pasteFiles = (files: File[], doc: Store, parent?: string, index?: number) =>
+    this._getSnapshotByPriority(() => files, doc, parent, index);
+
   pasteBlockSnapshot = async (
     snapshot: BlockSnapshot,
     doc: Store,

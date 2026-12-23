@@ -36,6 +36,7 @@ describe('plugin records on the canvas', () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   async function addImage(padding = 0) {
@@ -101,6 +102,20 @@ describe('plugin records on the canvas', () => {
       cancelable: true,
       clipboardData,
     });
+  }
+
+  // Firefox ignores the clipboard data of an event that a page creates. The
+  // tests must create theirs before this.
+  function ignoreClipboardDataOfNewEvents() {
+    const Native = ClipboardEvent;
+    vi.stubGlobal(
+      'ClipboardEvent',
+      class extends Native {
+        constructor(type: string, init?: ClipboardEventInit) {
+          super(type, { ...init, clipboardData: new DataTransfer() });
+        }
+      }
+    );
   }
 
   async function paste(flavour: string, before: string[]) {
@@ -222,6 +237,7 @@ describe('plugin records on the canvas', () => {
     setRecord(doc, id, 'image');
     await send('copy', [id]);
     const event = await pasteEvent();
+    ignoreClipboardDataOfNewEvents();
     const cleanup = await setupEditor('page');
     const uninstall = installRecords(editor.std);
     try {
@@ -257,6 +273,47 @@ describe('plugin records on the canvas', () => {
       await cleanup();
     }
   });
+
+  test.each([
+    ['an image', 0],
+    ['an image too large for the snapshot', 4 * 1024 * 1024 + 1],
+  ])(
+    '%s that was cut can be pasted into the text of a note',
+    async (_, size) => {
+      const id = await addImage(size);
+      setRecord(doc, id, 'image');
+      const note = doc.getModelById(
+        addNote(doc, { xywh: '[0,200,400,200]' })
+      ) as NoteBlockModel;
+      const blockId = note.children[0].id;
+      await send('cut', [id]);
+      await vi.waitFor(() => expect(ids('affine:image')).toEqual([]));
+      const event = await pasteEvent();
+      ignoreClipboardDataOfNewEvents();
+
+      await vi.waitFor(() =>
+        expect(service.std.view.getBlock(blockId)).toBeTruthy()
+      );
+      service.std.event.active = true;
+      service.gfx.selection.set({ elements: [note.id], editing: true });
+      service.std.selection.setGroup('note', [
+        service.std.selection.create(TextSelection, {
+          from: { blockId, index: 0, length: 0 },
+          to: null,
+        }),
+      ]);
+      document.dispatchEvent(event);
+      const image = await vi.waitFor(() => {
+        const [found, ...rest] = note.children.filter(
+          ({ flavour }) => flavour === 'affine:image'
+        );
+        expect(rest).toEqual([]);
+        expect(getRecord(doc, found?.id)).toBe('image');
+        return found as ImageBlockModel;
+      });
+      await expectImageBytes(image, size);
+    }
+  );
 
   test('an image too large for the snapshot keeps its records on a canvas of another workspace', async () => {
     const size = 4 * 1024 * 1024 + 1;

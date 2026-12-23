@@ -15,6 +15,7 @@ import {
 import { presence } from './presence';
 import { snapshot } from './read-blocks';
 import { assertReadable } from './read-permission';
+import { joinedRoot, recordMaps, recordsForWriting } from './records';
 import type { Change, DocState, WorkspaceBinding } from './workspace';
 
 export type DataContext = {
@@ -238,8 +239,10 @@ export function documentHandle(
       if (!blocks.has(blockId)) {
         throw new PluginError('not_found', 'Unknown block');
       }
-      const records = doc.getMap<Json>(`ext:${id}:${blockId}`);
-      const nested = doc.getMap<Y.Map<Json>>(`ext:${id}`);
+      const namespace = `ext:${id}`;
+      const records = doc.getMap<Json>(`${namespace}:${blockId}`);
+      const nested = doc.getMap<Y.Map<Json>>(namespace);
+      const joined = doc.getMap<Y.Map<Y.Map<Json>>>(joinedRoot);
       const emit = (keys: string[], local: boolean, reset: boolean) => {
         if (isOpen() && !lifetime.disposed && blocks.has(blockId)) {
           invoke(
@@ -248,8 +251,33 @@ export function documentHandle(
           );
         }
       };
-      const changed = (event: Y.YMapEvent<Json>) =>
-        emit([...event.keysChanged], event.transaction.local, false);
+      const changed = (event: Y.YMapEvent<Json>) => {
+        // These records hide all others, see `joinedRoot`.
+        const reset = !!joined.get(blockId)?.has(namespace);
+        const { local } = event.transaction;
+        emit(reset ? [] : [...event.keysChanged], local, reset);
+      };
+      const joinedChanged: Parameters<typeof joined.observeDeep>[0] = (
+        events,
+        transaction
+      ) => {
+        const keys = new Set<string>();
+        let reset = false;
+        for (const { path, changes } of events) {
+          const [block = blockId, plugin = namespace] = path;
+          if (block !== blockId || plugin !== namespace) {
+            continue;
+          }
+          if (path.length === 2) {
+            changes.keys.forEach((_, key) => keys.add(key));
+          } else {
+            reset ||= changes.keys.has(path.length ? namespace : blockId);
+          }
+        }
+        if (reset || keys.size) {
+          emit(reset ? [] : [...keys], transaction.local, reset);
+        }
+      };
       const restored: Parameters<typeof nested.observeDeep>[0] = (
         events,
         transaction
@@ -266,9 +294,11 @@ export function documentHandle(
       };
       records.observe(changed);
       nested.observeDeep(restored);
+      joined.observeDeep(joinedChanged);
       return scoped(() => {
         records.unobserve(changed);
         nested.unobserveDeep(restored);
+        joined.unobserveDeep(joinedChanged);
       }, blockId);
     },
     onDidChange(callback: (event: Change) => void) {
@@ -317,52 +347,37 @@ export function documentHandle(
     },
     records(blockId: string) {
       guard();
-      const name = `ext:${id}:${blockId}`;
-      // Snapshots may contain nested block data. Overlay it at read time;
-      // new writes always use a named map, including the first offline edit.
       const namespace = `ext:${id}`;
-      const saved = () => {
+      const maps = () => {
         guard();
-        if (doc.share.has(namespace)) {
-          const value = doc.getMap(namespace).get(blockId);
-          if (value instanceof Y.Map) {
-            return value as Y.Map<Json>;
-          }
-        }
-        return;
-      };
-      const read = () => {
-        guard();
-        return doc.share.has(name) ? doc.getMap<Json>(name) : undefined;
+        return recordMaps(doc, namespace, blockId) as Y.Map<Json>[];
       };
       return {
-        keys() {
-          const keys = new Set(read()?.keys());
-          for (const key of saved()?.keys() ?? []) {
-            keys.add(key);
-          }
-          return [...keys];
-        },
-        get(key: string) {
-          const current = read();
-          return copy(current?.has(key) ? current.get(key) : saved()?.get(key));
-        },
+        keys: () => [...new Set(maps().flatMap(map => [...map.keys()]))],
+        get: (key: string) =>
+          copy(
+            maps()
+              .reverse()
+              .find(map => map.has(key))
+              ?.get(key)
+          ),
         entries: () =>
-          copy({
-            ...Object.fromEntries(saved() ?? []),
-            ...Object.fromEntries(read() ?? []),
-          }),
+          copy(Object.fromEntries(maps().flatMap(map => [...map]))),
         set(key: string, value: Json) {
           guard(true);
           if (!blocks.has(blockId)) {
             throw new PluginError('not_found', 'Unknown block');
           }
-          doc.getMap<Json>(name).set(key, copy(value));
+          const saved = copy(value);
+          recordsForWriting(doc, namespace, blockId).set(key, saved);
         },
         delete(key: string) {
           guard(true);
-          read()?.delete(key);
-          saved()?.delete(key);
+          const saved = maps();
+          if (saved.some(map => map.has(key))) {
+            recordsForWriting(doc, namespace, blockId);
+            saved.forEach(map => map.delete(key));
+          }
         },
       };
     },

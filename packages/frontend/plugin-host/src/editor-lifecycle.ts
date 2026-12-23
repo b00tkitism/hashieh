@@ -9,6 +9,7 @@ import type { BlockSchemaType } from '@blocksuite/affine/store';
 
 import { editor, host } from './runtime';
 import { snapshotMiddleware } from './snapshot';
+import { WorkspaceBinding } from './workspace';
 
 class PluginEditor extends LifeCycleWatcher {
   private detachEditor?: () => void;
@@ -22,7 +23,9 @@ class PluginEditor extends LifeCycleWatcher {
     }
     this.detachEditor = editor?.mount(this.std.host);
     this.std.clipboard.use(this.middleware);
-    this.detachHistory = host?.binding.attach(
+    // Joined, converted and copied blocks take their plugin data along without
+    // a host too, so Undo has to cover it.
+    this.detachHistory = (host?.binding ?? new WorkspaceBinding()).attach(
       this.std.store.spaceDoc,
       this.std.store.history.undoManager
     );
@@ -90,8 +93,8 @@ function bridge(
 
 export class PluginViewBridge extends ViewExtensionProvider {
   override setup(context: ViewExtensionContext) {
-    // Copied blocks carry their plugin data in safe mode too. Without a host
-    // this does nothing else.
+    // Copied blocks carry their plugin data in safe mode and default builds
+    // too, and Undo covers it. Without a host this does nothing else.
     context.register(PluginEditor);
     if (host?.entries.size && !context.scope.startsWith('preview')) {
       context.register({ setup: di => editor?.setup(di) });

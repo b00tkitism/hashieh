@@ -104,7 +104,7 @@ class ViewProvider {
       AffineLinkPreviewExtension,
       AffineDatabaseViewExtension,
       CommentViewExtension,
-      ...(BUILD_CONFIG.enablePlugins ? [PluginViewBridge] : []),
+      PluginViewBridge,
     ]);
   }
 

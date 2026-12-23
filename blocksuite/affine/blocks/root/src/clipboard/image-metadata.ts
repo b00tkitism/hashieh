@@ -36,10 +36,8 @@ export function readImageWithMetadata(
     const items = std.clipboard.readFromClipboard(data);
     // With a snapshot for pages the metadata comes with the block.
     if (!items[BLOCKSUITE_SURFACE] || items[ClipboardAdapter.MIME]) return null;
-    const clipboardData = new DataTransfer();
-    clipboardData.items.add(data.files[0]);
     return {
-      event: new ClipboardEvent('paste', { clipboardData }),
+      file: data.files[0],
       surfaceData: items[BLOCKSUITE_SURFACE] as string,
     };
   } catch {

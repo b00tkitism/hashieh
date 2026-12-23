@@ -1,8 +1,19 @@
-import type { Doc } from 'yjs';
+import type { Doc, Map } from 'yjs';
+
+export function recordMaps(
+  doc: Doc,
+  namespace: string,
+  block: string
+): Map<unknown>[];
 
 export function removeBlockData(doc: Doc | null, id: string): void;
 
-export function replaceBlockData(doc: Doc, from: string, to: string): void;
+export function replaceBlockData(
+  doc: Doc,
+  from: string,
+  to: string,
+  joined?: boolean
+): void;
 
 export function restoreBlockData(doc: Doc, id: string, snapshot: object): void;
 

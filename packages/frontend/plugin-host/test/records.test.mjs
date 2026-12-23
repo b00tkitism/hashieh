@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { loadModule, Y } from './load-module.mjs';
 
-const { removeBlockData, replaceBlockData, restoreBlockData } =
+const { recordMaps, removeBlockData, replaceBlockData, restoreBlockData } =
   await loadModule('../src/snapshot.ts');
 const { WorkspaceBinding } = await loadModule('../src/workspace.ts');
 const cards = 'ext:org.example.cards';
@@ -62,6 +62,72 @@ test('merged blocks never mix records of one plugin', () => {
   }
   assert.deepEqual(doc.getMap(`${cards}:merged`).toJSON(), { question: 'B' });
   assert.deepEqual(doc.getMap(marks).get('merged').toJSON(), { color: 'red' });
+});
+
+// The records as a plugin sees them.
+const seen = (doc, namespace, block) =>
+  Object.fromEntries(
+    recordMaps(doc, namespace, block).flatMap(map =>
+      Object.entries(map.toJSON())
+    )
+  );
+
+function sync(...docs) {
+  const updates = docs.map(doc => Y.encodeStateAsUpdate(doc));
+  for (const doc of docs) {
+    updates.forEach(update => Y.applyUpdate(doc, update));
+  }
+}
+
+test('records that join an existing block stay whole after any concurrent write', () => {
+  const doc = fixture();
+  doc.getMap(cards).set('old', new Y.Map([['answer', 'A']]));
+  const peer = new Y.Doc();
+  sync(doc, peer);
+  peer.getMap(`${cards}:upper`).set('question', 'peer');
+  replaceBlockData(doc, 'old', 'upper', true);
+  removeBlockData(doc, 'old');
+  const card = { question: { text: 'Q' }, empty: null, answer: 'A' };
+  assert.deepEqual(seen(doc, cards, 'upper'), card);
+  assert.deepEqual(seen(doc, marks, 'upper'), { color: 'red' });
+
+  // The records can move on before the other device is back.
+  replaceBlockData(doc, 'upper', 'converted');
+  replaceBlockData(doc, 'upper', 'top', true);
+  assert.deepEqual(seen(doc, cards, 'converted'), card);
+  assert.deepEqual(seen(doc, cards, 'top'), card);
+
+  sync(doc, peer);
+  for (const device of [doc, peer]) {
+    assert.deepEqual(seen(device, cards, 'upper'), { question: 'peer' });
+    assert.deepEqual(seen(device, marks, 'upper'), { color: 'red' });
+    replaceBlockData(device, 'upper', 'copy');
+    assert.deepEqual(seen(device, cards, 'copy'), { question: 'peer' });
+    removeBlockData(device, 'upper');
+    assert.deepEqual(seen(device, cards, 'upper'), {});
+    assert.deepEqual(seen(device, marks, 'upper'), {});
+  }
+});
+
+test('two devices that join lines to one block at once keep one whole card', () => {
+  const doc = new Y.Doc();
+  const peer = new Y.Doc();
+  for (const block of ['one', 'two']) {
+    doc.getMap(`${cards}:${block}`).set('question', block);
+  }
+  doc.getMap(`${cards}:one`).set('answer', 'one');
+  sync(doc, peer);
+  replaceBlockData(doc, 'one', 'upper', true);
+  replaceBlockData(peer, 'two', 'upper', true);
+  sync(doc, peer);
+  const result = seen(doc, cards, 'upper');
+  assert.deepEqual(seen(peer, cards, 'upper'), result);
+  assert.deepEqual(
+    result,
+    result.question === 'one'
+      ? { question: 'one', answer: 'one' }
+      : { question: 'two' }
+  );
 });
 
 test('a type change is one Undo step and converges with an offline peer', () => {

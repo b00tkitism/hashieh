@@ -4,8 +4,8 @@ import * as Y from 'yjs';
 import { blockRefs, readBlockRefs, readRefs, retainBlob } from './blob-refs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
-import { recordBlock } from './records';
-export { removeBlockData, replaceBlockData } from './records';
+import { joinedNamespaces, recordBlock, recordMaps } from './records';
+export { recordMaps, removeBlockData, replaceBlockData } from './records';
 export { restoreWorkspaceData, saveWorkspaceData } from './workspace-archive';
 
 type Extra = { pluginData?: Record<string, Record<string, Json>> };
@@ -112,6 +112,21 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
         const values = doc.share.has(key) && doc.getMap(key).get(e.model.id);
         if (values instanceof Y.Map) {
           extra[key] = copy(Object.fromEntries(values));
+        }
+      }
+      for (const key of joinedNamespaces(doc, e.model.id)) {
+        // A block's own records, saved above, hide those of a joined line.
+        if (
+          !extra[key + ':records'] &&
+          !Object.keys(extra[key] ?? {}).length &&
+          identifier.safeParse(key.slice(4)).success
+        ) {
+          const records = recordMaps(doc, key, e.model.id).flatMap(map => [
+            ...(map as Y.Map<Json>),
+          ]);
+          if (records.length) {
+            extra[key + ':records'] = copy(Object.fromEntries(records));
+          }
         }
       }
       const refs = readBlockRefs(doc, e.model.id);
