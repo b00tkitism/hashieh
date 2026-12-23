@@ -102,7 +102,7 @@ test('document failures carry a code for each reaction a plugin can take', async
   fails(() => doc.watchRecords('gone', () => {}), 'not_found', /Unknown block/);
   fails(() => doc.parent('gone'), 'not_found', /Unknown block: gone/);
   fails(() => doc.watchDelivery(() => {}), 'unavailable', /sync barrier/);
-  fails(() => doc.presence.peers('gone'), 'not_found', /use presence/);
+  fails(() => doc.presence.peers('gone'), 'not_found', /Unknown block/);
   fails(
     () => ctx.docs.scan(ws, { concurrency: 9 }),
     'invalid',
@@ -415,7 +415,8 @@ test('failures that arrive as text do not start with their class', async t => {
   doc.transact(() => doc.setText('text', 'changed'));
   await new Promise(setImmediate);
   dispose();
-  assert.equal(events.at(-1).error, 'Sync failed');
+  const { error } = events.at(-1);
+  assert.deepEqual([error.code, error.message], ['unavailable', 'Sync failed']);
 });
 
 test('a picked file that changed on disk is stale, not a raw browser error', async t => {

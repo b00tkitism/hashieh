@@ -72,7 +72,9 @@ const barrierError = (reason: unknown) =>
     ? reason
     : deliveryError(
         reason instanceof Error ? reason.name : undefined,
-        errorText(reason)
+        reason instanceof Error
+          ? reason.message || 'Sync failed'
+          : errorText(reason)
       );
 
 /**
