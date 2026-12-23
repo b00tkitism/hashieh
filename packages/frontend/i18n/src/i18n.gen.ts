@@ -6478,6 +6478,10 @@ export function useAFFiNEI18N(): {
     }>): string;
     /**
       * `A new version of {{name}} waits for your approval.`
+      */
+    ["com.affine.plugins.view.approval"](options: {
+        readonly name: string;
+    }): string;
     /**
       * `It is signed with another publisher key than the version you approved, so it does not run.`
       */
@@ -6536,10 +6540,6 @@ export function useAFFiNEI18N(): {
       * `License`
       */
     ["com.affine.plugins.publisher.license"](): string;
-      */
-    ["com.affine.plugins.view.approval"](options: {
-        readonly name: string;
-    }): string;
     /**
       * `Back to plugins`
       */
