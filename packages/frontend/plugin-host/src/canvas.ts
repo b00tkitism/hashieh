@@ -2,7 +2,7 @@ import type { EditorHost } from '@blocksuite/affine/std';
 import type { GfxController } from '@blocksuite/affine/std/gfx';
 import type * as Y from 'yjs';
 
-import { canvasElements, reserveIndex } from './canvas-elements';
+import { canvasElements } from './canvas-elements';
 import { PluginError, stored } from './errors';
 import type { Json } from './json';
 import { invoke, Lifetime, Signal } from './lifetime';
@@ -224,45 +224,27 @@ function attach(
       throw new PluginError('closed', 'Canvas closed');
     }
   };
-  const locked = (id: string) => {
-    guard();
-    const model = gfx.getElementById(id);
-    return !model || !('isLocked' in model) || model.isLocked() !== false;
-  };
-  const write = (doc: object, id?: string, transaction = true) => {
+  const write = (doc: object, transaction = true) => {
     guard();
     verify(doc, store.spaceDoc, transaction);
     if (readonly() || store.readonly) {
       throw new PluginError('read_only', 'Read-only canvas');
     }
-    if (
-      id !== undefined &&
-      (store.getParent(id)?.id !== surface.id ||
-        store.getBlock(id)?.model.flavour !== 'affine:image' ||
-        locked(id))
-    ) {
-      throw new PluginError(
-        store.getBlock(id)?.model.flavour === 'affine:image' &&
-          store.getParent(id)?.id === surface.id
-          ? 'read_only'
-          : 'not_found',
-        'Image missing, locked or moved'
-      );
-    }
   };
+  const { images, ...elements } = canvasElements(gfx, guard, write, () => {
+    const active = binding.editor?.(store.spaceDoc);
+    if (!active || active.store !== store) {
+      throw new PluginError('closed', 'Canvas editor changed');
+    }
+    return active;
+  });
   const view = () => {
     guard();
     const { center, zoom, width, height } = gfx.viewport;
     return { center: [center.x, center.y] as Point, zoom, width, height };
   };
   return {
-    ...canvasElements(gfx, guard, write, locked, value => {
-      const active = binding.editor?.(store.spaceDoc);
-      if (!active || active.store !== store) {
-        throw new PluginError('closed', 'Canvas editor changed');
-      }
-      return new active.Text(value);
-    }),
+    ...elements,
     docId: store.id,
     workspaceId: store.workspace.id,
     get active() {
@@ -369,20 +351,6 @@ function attach(
         }
       });
     },
-    blocks(flavour?: string) {
-      guard();
-      return surface.children
-        .filter(block => !flavour || block.flavour === flavour)
-        .map(block => block.id);
-    },
-    contains(id: string) {
-      guard();
-      return (
-        store.getParent(id)?.id === surface.id ||
-        !!surface.elements.getValue()?.has(id)
-      );
-    },
-    locked,
     bounds() {
       guard();
       return gfx.gfxElements.map(({ id, elementBound: { x, y, w, h } }) => ({
@@ -395,7 +363,7 @@ function attach(
     },
     async storeImage(doc: object, blob: Blob) {
       check('storage');
-      write(doc, undefined, false);
+      write(doc, false);
       if (!blob?.type?.startsWith('image/')) {
         throw new PluginError('invalid', 'Expected an image');
       }
@@ -403,34 +371,34 @@ function attach(
       // The Web API brand check accepts them and rejects lookalike objects.
       const image = Blob.prototype.slice.call(blob, 0, blob.size, blob.type);
       const key = await stored(store.blobSync.set(image));
-      write(doc, undefined, false);
+      write(doc, false);
       return key;
     },
     insertImage(doc: object, image: Image) {
       write(doc);
-      return store.addBlock(
-        'affine:image',
-        {
-          ...properties(image),
-          index: reserveIndex(gfx),
-        },
-        surface.id
-      );
+      return images.insert(properties(image));
     },
     updateImage(doc: object, id: string, image: Image) {
-      write(doc, id);
-      store.updateBlock(id, properties(image));
+      write(doc);
+      images.check(id);
+      images.update(id, properties(image));
     },
     replaceImageSource(doc: object, id: string, sourceId: string) {
-      write(doc, id);
+      write(doc);
+      images.check(id);
       if (typeof sourceId !== 'string' || !sourceId) {
         throw new PluginError('invalid', 'Invalid image source');
       }
-      store.updateBlock(id, { sourceId });
+      images.update(id, { sourceId });
     },
-    removeImage(doc: object, id: string) {
-      write(doc, id);
-      store.deleteBlock(id);
+    removeImage(
+      doc: object,
+      id: string,
+      options?: { connectors?: 'reject' | 'remove' }
+    ) {
+      write(doc);
+      images.check(id);
+      elements.removeElements(doc, [id], options);
     },
   };
 }

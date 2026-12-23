@@ -10,6 +10,7 @@ import { html } from 'lit';
 import type * as Y from 'yjs';
 
 import type { Source } from './actions';
+import { canvasTools } from './canvas-native';
 import { errorText, PluginError } from './errors';
 import type { Host } from './host';
 import { isField } from './keybindings';
@@ -92,7 +93,7 @@ export class EditorBridge {
     binding.editor = doc => {
       const current = this.current();
       return current?.store.spaceDoc === doc
-        ? { store: current.store, Text }
+        ? { store: current.store, Text, canvas: canvasTools }
         : undefined;
     };
     actions.canWrite = () => {

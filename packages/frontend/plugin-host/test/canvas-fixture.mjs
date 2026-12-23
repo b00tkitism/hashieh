@@ -15,6 +15,8 @@ function subject() {
   };
 }
 
+// Stands in for the editor in tests of the canvas lifecycle. Use
+// native-fixture.mjs for anything that depends on real canvas models.
 export async function canvasFixture() {
   const host = createHost();
   const { binding } = host;
@@ -32,13 +34,21 @@ export async function canvasFixture() {
   };
   const history = new Y.UndoManager(blocks);
   const detach = binding.attach(spaceDoc, history);
+  // Like the native store, know a block only once its transaction has ended.
+  const models = new Set();
+  blocks.observe(() => {
+    models.clear();
+    [...blocks.keys()].forEach(key => models.add(key));
+  });
   const surface = {
     id: 'surface',
     elements: { getValue: () => spaceDoc.getMap('elements') },
+    getGroup: () => null,
+    getConnectors: () => [],
     get children() {
-      return [...blocks].map(([id, value]) => ({
+      return [...models].map(id => ({
         id,
-        flavour: value.get('sys:flavour'),
+        flavour: blocks.get(id)?.get('sys:flavour'),
       }));
     },
   };
@@ -49,10 +59,14 @@ export async function canvasFixture() {
     readonly: false,
     blobSync: { set: async blob => blob.text() },
     getParent: () => surface,
-    getBlock: key => ({
-      model: { flavour: blocks.get(key)?.get('sys:flavour') },
-    }),
+    getBlock: key =>
+      models.has(key)
+        ? { model: { flavour: blocks.get(key)?.get('sys:flavour') } }
+        : undefined,
     updateBlock(key, props) {
+      if (!models.has(key)) {
+        throw new Error(`updating block: ${key} not found`);
+      }
       for (const [name, value] of Object.entries(props)) {
         blocks.get(key).set('prop:' + name, value);
       }
@@ -62,8 +76,16 @@ export async function canvasFixture() {
         throw new Error('Wrong parent');
       }
       const key = crypto.randomUUID();
-      blocks.set(key, new Y.Map([['sys:flavour', flavour]]));
-      this.updateBlock(key, props);
+      blocks.set(
+        key,
+        new Y.Map([
+          ['sys:flavour', flavour],
+          ...Object.entries(props).map(([name, value]) => [
+            'prop:' + name,
+            value,
+          ]),
+        ])
+      );
       return key;
     },
     deleteBlock: key => blocks.delete(key),
@@ -75,7 +97,7 @@ export async function canvasFixture() {
     gfxElements: [
       { id: 'rectangle', elementBound: { x: 1, y: 2, w: 5, h: 10 } },
     ],
-    getElementById: key => (blocks.has(key) ? { isLocked: () => false } : null),
+    getElementById: key => (models.has(key) ? { isLocked: () => false } : null),
     viewport: {
       viewportUpdated: subject(),
       center: { x: 100, y: 100 },

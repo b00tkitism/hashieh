@@ -128,6 +128,27 @@ const seams = {
     'createElementData',
   ],
 };
+// What ctx.canvas reads and writes. canvas-native.test.mjs runs the models.
+for (const [file, names] of Object.entries({
+  'affine/blocks/root/src/effects.ts': ['affine-edgeless-root'],
+  'affine/blocks/frame/src/frame-manager.ts': [
+    '_isPlaced',
+    'getFrameFromPoint',
+  ],
+  'affine/model/src/blocks/frame/frame-model.ts': [
+    'childElementIds',
+    'presentationIndex',
+  ],
+  'affine/blocks/surface/src/surface-model.ts': ['getConnectors'],
+  'affine/gfx/connector/src/connector-manager.ts': [
+    'ConnectorPathGenerator',
+    'updatePath',
+  ],
+  'framework/std/src/gfx/layer.ts': ['generateIndex'],
+  'framework/std/src/utils/fractional-indexing.ts': ['generateKeyBetweenV2'],
+})) {
+  seams['../../blocksuite/' + file] = names;
+}
 for (const file of [
   'blocks/root/src/edgeless/clipboard/utils.ts',
   'blocks/root/src/edgeless/utils/clone-utils.ts',

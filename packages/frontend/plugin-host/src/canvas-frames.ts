@@ -1,0 +1,419 @@
+import type { GfxController } from '@blocksuite/affine/std/gfx';
+import * as Y from 'yjs';
+
+import type { Box, CanvasTools, Edge } from './canvas-native';
+import { PluginError } from './errors';
+
+type Block = Y.Map<unknown>;
+type Members = Record<string, boolean>;
+
+// What the current transaction has done to one canvas. Models and native
+// indexes catch up only after it ends.
+class Draft {
+  /** New elements, with whether each is a block. */
+  readonly added = new Map<string, boolean>();
+  /** New elements whose frame the plugin named. */
+  readonly pinned = new Set<string>();
+  /** The container of each element whose membership changed. */
+  readonly parents = new Map<string, string | null>();
+  /** Elements whose position or connections changed, including new ones. */
+  readonly moved = new Set<string>();
+}
+const drafts = new WeakMap<Y.Doc, Draft>();
+
+const contains = (outer: Box, inner: Box) =>
+  inner.x >= outer.x &&
+  inner.y >= outer.y &&
+  inner.x + inner.w <= outer.x + outer.w &&
+  inner.y + inner.h <= outer.y + outer.h;
+
+// Frames, their contents and their order, read from the shared data so that
+// every change of the running transaction counts.
+//
+// The editor puts each new element in the frame under its centre once the
+// transaction has ended. For a plugin that would be a second Undo step. The
+// same choice is therefore made here first, and the editor finds nothing to do.
+export function canvasFrames(
+  gfx: GfxController,
+  getTools: () => CanvasTools | undefined
+) {
+  const store = gfx.doc;
+  if (!gfx.surface) {
+    throw new PluginError('unavailable', 'Canvas surface unavailable');
+  }
+  const surface = gfx.surface;
+  const doc = store.spaceDoc;
+  const blocks = doc.getMap<Block>('blocks');
+  const primitive = (id: string) => surface.elements.getValue()?.get(id);
+  const tools = () => {
+    const value = getTools();
+    if (!value) {
+      throw new PluginError('closed', 'Canvas editor changed');
+    }
+    return value;
+  };
+
+  function draft() {
+    const current = drafts.get(doc);
+    if (current) {
+      return current;
+    }
+    const created = new Draft();
+    drafts.set(doc, created);
+    doc.once('beforeObserverCalls', () => drafts.delete(doc));
+    return created;
+  }
+  const pending = () => drafts.get(doc);
+
+  function blockIds(flavour?: string) {
+    const ids = new Set(surface.children.map(child => child.id));
+    for (const [id, block] of pending()?.added ?? []) {
+      if (block) {
+        ids.add(id);
+      }
+    }
+    return [...ids].filter(id => {
+      const block = blocks.get(id);
+      return block && (!flavour || block.get('sys:flavour') === flavour);
+    });
+  }
+  const frames = () => blockIds('affine:frame');
+  const isFrame = (id: string) =>
+    blocks.get(id)?.get('sys:flavour') === 'affine:frame';
+
+  const members = (frame: string) => {
+    const value = blocks.get(frame)?.get('prop:childElementIds');
+    return value instanceof Y.Map ? (value as Y.Map<boolean>) : undefined;
+  };
+  const children = (frame: string) =>
+    [...(members(frame)?.keys() ?? [])].filter(
+      id => blocks.has(id) || !!primitive(id)
+    );
+  // Change single entries: replacing the map would drop what another person
+  // adds to the frame at the same time. An existing model ignores local writes
+  // to the shared map, so go through it when there is one.
+  function assign(frame: string, id: string, member: boolean) {
+    const model = store.getBlock(frame)?.model;
+    if (model) {
+      const props = model.props as { childElementIds?: Members };
+      if (!member) {
+        delete props.childElementIds?.[id];
+      } else if (props.childElementIds) {
+        props.childElementIds[id] = true;
+      } else {
+        props.childElementIds = { [id]: true };
+      }
+      return;
+    }
+    const map = members(frame);
+    if (!member) {
+      map?.delete(id);
+    } else if (map) {
+      map.set(id, true);
+    } else {
+      blocks.get(frame)?.set('prop:childElementIds', new Y.Map([[id, true]]));
+    }
+  }
+
+  /** The frame, group or mind map that directly holds an element. */
+  function parent(id: string): string | null {
+    const changed = pending()?.parents;
+    return changed?.has(id)
+      ? (changed.get(id) ?? null)
+      : (surface.getGroup(id)?.id ?? null);
+  }
+  function inside(id: string, container: string) {
+    const seen = new Set<string>();
+    let current: string | null = id;
+    while (current && !seen.has(current)) {
+      if (current === container) {
+        return true;
+      }
+      seen.add(current);
+      current = parent(current);
+    }
+    return false;
+  }
+  // A frame about to be deleted keeps its list, so that Undo brings back the
+  // frame and its contents together.
+  function move(
+    id: string,
+    target: string | null,
+    removed?: ReadonlySet<string>
+  ) {
+    const { parents, pinned } = draft();
+    for (const frame of frames()) {
+      if (frame !== target && !removed?.has(frame) && members(frame)?.has(id)) {
+        assign(frame, id, false);
+      }
+    }
+    if (target && !members(target)?.has(id)) {
+      assign(target, id, true);
+    }
+    parents.set(id, target);
+    pinned.delete(id);
+  }
+  /** The closest frame around a container that is not being removed. */
+  function around(id: string, removed?: ReadonlySet<string>) {
+    let current = parent(id);
+    while (current && removed?.has(current)) {
+      current = parent(current);
+    }
+    return current && isFrame(current) ? current : null;
+  }
+
+  function parseBox(value: unknown): Box {
+    const [x, y, w, h] = JSON.parse(String(value));
+    return { x, y, w, h };
+  }
+  function box(id: string): Box {
+    const data = primitive(id);
+    if (data) {
+      const model = surface.getElementById(id);
+      const edge = data.toJSON() as Edge & { type: string };
+      if (
+        edge.type === 'connector' &&
+        (!model ||
+          [id, edge.source.id, edge.target.id].some(
+            item => item && pending()?.moved.has(item)
+          ))
+      ) {
+        return tools().connectorBox(edge, endpoint => {
+          const current = gfx.getElementById(endpoint);
+          const shape = primitive(endpoint);
+          return (
+            current ??
+            (shape &&
+              tools().shape(
+                String(shape.get('shapeType')),
+                String(shape.get('xywh'))
+              ))
+          );
+        });
+      }
+      return model ? boxOf(model) : parseBox(data.get('xywh'));
+    }
+    const model = store.getBlock(id)?.model;
+    return model && 'elementBound' in model
+      ? boxOf(model as { elementBound: Box })
+      : parseBox(blocks.get(id)?.get('prop:xywh'));
+  }
+  const boxOf = ({ elementBound: { x, y, w, h } }: { elementBound: Box }) => ({
+    x,
+    y,
+    w,
+    h,
+  });
+
+  const order = (frame: string) =>
+    blocks.get(frame)?.get('prop:presentationIndex') as string | undefined;
+  // Frames without a place in the presentation come last, by layer.
+  function compare(a: string, b: string) {
+    const [left, right] = [order(a), order(b)];
+    if (!left !== !right) {
+      return left ? -1 : 1;
+    }
+    const layer = (id: string) =>
+      left ? String(order(id)) : String(blocks.get(id)?.get('prop:index'));
+    return layer(a) < layer(b) ? -1 : layer(a) > layer(b) ? 1 : 0;
+  }
+  const ordered = () => frames().sort(compare);
+
+  // Nothing can lock a new element before its transaction ends.
+  const isLocked = (id: string) =>
+    !pending()?.added.has(id) &&
+    (
+      gfx.getElementById(id) as { isLocked?(): boolean } | null
+    )?.isLocked?.() !== false;
+
+  // Follows EdgelessFrameManager: the last presented frame under the centre,
+  // unless it is locked. The margin is the one its hit test uses. A frame does
+  // not join one that it covers or contains. Once placed, an element stays in
+  // its frame while that is under it, except that a frame drawn inside it takes
+  // over.
+  function frameUnder(id: string, areas: { frame: string; area: Box }[]) {
+    if (!areas.some(({ frame }) => frame !== id)) {
+      return null;
+    }
+    const own = box(id);
+    const [x, y] = [own.x + own.w / 2, own.y + own.h / 2];
+    const under = areas.filter(
+      ({ frame, area }) =>
+        frame !== id &&
+        x > area.x + 0.01 &&
+        x < area.x + area.w - 0.01 &&
+        y > area.y + 0.01 &&
+        y < area.y + area.h - 0.01 &&
+        !(isFrame(id) && (contains(own, area) || inside(frame, id)))
+    );
+    const top = under.at(-1);
+    const current = pending()?.parents.get(id);
+    if (
+      current &&
+      under.some(({ frame }) => frame === current) &&
+      !(top && inside(top.frame, current))
+    ) {
+      return current;
+    }
+    return !top || isLocked(top.frame) ? null : top.frame;
+  }
+  /** Put new elements where the editor will look for them. */
+  function place(ids: Iterable<string> = pending()?.added.keys() ?? []) {
+    const { added, pinned } = draft();
+    const areas = ordered().map(frame => ({ frame, area: box(frame) }));
+    for (const id of ids) {
+      if (added.has(id) && !pinned.has(id)) {
+        move(id, frameUnder(id, areas));
+      }
+    }
+  }
+  /** Connectors that end at an element, as the shared data has them now. */
+  function connectors(id: string) {
+    const known = (
+      surface as unknown as { getConnectors(id: string): { id: string }[] }
+    ).getConnectors(id);
+    return [
+      ...new Set([...known.map(item => item.id), ...(pending()?.moved ?? [])]),
+    ].filter(key => {
+      const data = primitive(key);
+      return (
+        data?.get('type') === 'connector' &&
+        ['source', 'target'].some(
+          end => (data.get(end) as { id?: string } | undefined)?.id === id
+        )
+      );
+    });
+  }
+
+  return {
+    blockIds,
+    frames: ordered,
+    children,
+    parent,
+    inside,
+    move,
+    around,
+    box,
+    /** This transaction created the block, so no model exists for it yet. */
+    fresh: (id: string) => !!pending()?.added.get(id),
+    locked: isLocked,
+    added(id: string, block: boolean) {
+      const state = draft();
+      state.added.set(id, block);
+      state.moved.add(id);
+      place([id]);
+    },
+    moved(id: string) {
+      const state = draft();
+      state.moved.add(id);
+      if (!state.added.size) {
+        return;
+      }
+      if (isFrame(id)) {
+        place();
+        return;
+      }
+      place([id, ...connectors(id)]);
+    },
+    removed(ids: Iterable<string>) {
+      const state = draft();
+      for (const id of ids) {
+        state.added.delete(id);
+        state.moved.delete(id);
+        state.parents.delete(id);
+      }
+      place();
+    },
+    connectors,
+    setChildren(frame: string, ids: string[]) {
+      const { added, pinned } = draft();
+      const next = new Set(ids);
+      if (ids.some(id => inside(frame, id))) {
+        move(frame, null);
+      }
+      const outer = around(frame);
+      for (const id of children(frame)) {
+        if (!next.has(id)) {
+          move(id, outer);
+        }
+      }
+      for (const id of next) {
+        move(id, frame);
+        if (added.has(id)) {
+          pinned.add(id);
+        }
+      }
+      place();
+    },
+    /** Take in what lies fully inside a new frame, as drawing one does. */
+    adopt(frame: string) {
+      const area = box(frame);
+      const outer = parent(frame);
+      const state = draft();
+      const nearby = new Set([
+        ...gfx.grid.search(area, { strict: true }).map(({ id }) => id),
+        ...state.moved,
+        ...[...state.moved].flatMap(connectors),
+      ]);
+      for (const id of nearby) {
+        const holder = parent(id);
+        if (
+          !state.added.has(id) &&
+          (blocks.has(id) || primitive(id)) &&
+          (holder === null || holder === outer) &&
+          !inside(frame, id) &&
+          !isLocked(id) &&
+          contains(area, box(id))
+        ) {
+          move(id, frame);
+        }
+      }
+      place();
+    },
+    nextOrder: () =>
+      tools().orderAfter(
+        ordered()
+          .map(order)
+          .findLast(key => key) ?? null
+      ),
+    /** Give the listed frames, in this order, the places they hold now. */
+    reorder(ids: string[], write: (id: string, key: string) => void) {
+      const listed = new Set(ids);
+      const queue = [...ids];
+      const sequence = ordered().map(id =>
+        listed.has(id) ? String(queue.shift()) : id
+      );
+      // Rewrite as few frames as possible: keep the longest run that is
+      // already in order, so that concurrent changes elsewhere survive.
+      const keys = sequence.map(id => order(id) ?? '');
+      const best: number[] = [];
+      const previous: number[] = [];
+      for (let i = 0; i < keys.length; i++) {
+        best[i] = keys[i] ? 1 : 0;
+        previous[i] = -1;
+        for (let j = 0; keys[i] && j < i; j++) {
+          if (keys[j] && keys[j] < keys[i] && best[j] + 1 > best[i]) {
+            best[i] = best[j] + 1;
+            previous[i] = j;
+          }
+        }
+      }
+      const kept = new Set<number>();
+      for (let i = best.indexOf(Math.max(...best)); i >= 0; i = previous[i]) {
+        kept.add(i);
+      }
+      let last: string | null = null;
+      sequence.forEach((id, i) => {
+        if (kept.has(i)) {
+          last = keys[i];
+          return;
+        }
+        const next = keys.find((_, j) => j > i && kept.has(j)) ?? null;
+        last = tools().orderAfter(last, next);
+        write(id, last);
+      });
+    },
+  };
+}
+
+export type CanvasFrames = ReturnType<typeof canvasFrames>;

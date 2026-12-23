@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { AIError } from './ai';
 import type { AIEditPreview } from './ai-edits';
 import { copyAIJson } from './ai-schema';
+import { canvasFrames } from './canvas-frames';
 import type { WorkspaceBinding } from './workspace';
 
 const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/);
@@ -158,6 +159,10 @@ export function prepareAICanvas(
     }
     return { id: endpoint.id, position: endpoint.position ?? fallback };
   };
+  const frames = canvasFrames(
+    gfx,
+    () => binding.editor?.(editor.store.spaceDoc)?.canvas
+  );
   const stage = new Y.Doc();
   let index = gfx.layer.generateIndex();
   try {
@@ -249,6 +254,8 @@ export function prepareAICanvas(
     check,
     commit() {
       for (const item of prepared) elements.set(item.id, item.data);
+      // The editor would do this after the transaction, as another Undo step.
+      for (const item of prepared) frames.added(item.id, false);
     },
   };
 }

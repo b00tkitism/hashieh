@@ -447,6 +447,15 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
               deletedElements.push({ model, unmount });
             }
             break;
+          default:
+            // Added and deleted in one transaction: `addElement` has made a
+            // model, but Yjs reports no change that would remove it.
+            if (!element && this._elementModels.has(id)) {
+              const { model, unmount } = this._elementModels.get(id)!;
+              removeFromType(model.type, model);
+              this._elementModels.delete(id);
+              unmount();
+            }
         }
       });
 

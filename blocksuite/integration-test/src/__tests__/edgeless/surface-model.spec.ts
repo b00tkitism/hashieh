@@ -23,6 +23,15 @@ beforeEach(async () => {
   return cleanup;
 });
 
+test('an element added and deleted in one transaction leaves no model', () => {
+  const kept = model.addElement({ type: 'shape' });
+  doc.transact(() => {
+    model.deleteElement(model.addElement({ type: 'shape' }));
+  });
+  expect(model.elementModels.map(({ id }) => id)).toEqual([kept]);
+  expect(model.getElementsByType('shape').length).toBe(1);
+});
+
 describe('group', () => {
   test('empty group should have all zero xywh', () => {
     const id = model.addElement({

@@ -1,6 +1,7 @@
 import type { Store, Text } from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 
+import type { CanvasTools } from './canvas-native';
 import { PluginError } from './errors';
 
 export function range(text: Y.Text, start: number, length: number) {
@@ -24,7 +25,11 @@ export function range(text: Y.Text, start: number, length: number) {
   }
 }
 
-export type ActiveEditor = { store: Store; Text: typeof Text };
+export type ActiveEditor = {
+  store: Store;
+  Text: typeof Text;
+  canvas: CanvasTools;
+};
 
 // The lookups and checks shared by native and custom block methods.
 export function blockAccess(
