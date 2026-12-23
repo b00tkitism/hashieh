@@ -7,22 +7,52 @@ type Content = { text?: string; html?: string; image?: Blob };
 const unavailable = () =>
   new PluginError('unavailable', 'Clipboard unavailable');
 
-// Browsers accept no other picture format for writing.
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+async function isPNG(image: Blob) {
+  const start = new Uint8Array(
+    await image.slice(0, PNG_SIGNATURE.length).arrayBuffer()
+  );
+  return PNG_SIGNATURE.every((byte, i) => start[i] === byte);
+}
+
+async function loadSVG(image: Blob) {
+  const img = new Image();
+  // The tested WebKit does not load an SVG from a blob URL.
+  img.src = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(image);
+  });
+  await img.decode();
+  return { source: img, width: img.naturalWidth, height: img.naturalHeight };
+}
+
+// createImageBitmap refuses damaged pictures. An <img> shows the part it can
+// read, but it is the only way to draw an SVG.
+async function loadBitmap(image: Blob) {
+  const source = await createImageBitmap(image);
+  return { source, width: source.width, height: source.height };
+}
+
+// Browsers accept no other picture format for writing. They report a damaged
+// PNG in different ways or not at all, and plugins can label a picture
+// wrongly, so this checks the content and not only the type.
 async function toPNG(image: Blob) {
   try {
-    const img = new Image();
-    // The tested WebKit does not load an SVG from a blob URL.
-    img.src = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(image);
-    });
-    await img.decode();
+    const { source, width, height } = await (
+      image.type.startsWith('image/svg+xml') ? loadSVG : loadBitmap
+    )(image);
+    if (await isPNG(image)) {
+      return image.type === 'image/png'
+        ? image
+        : new Blob([image], { type: 'image/png' });
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
-    canvas.getContext('2d')?.drawImage(img, 0, 0);
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d')?.drawImage(source, 0, 0);
     const png = await new Promise<Blob | null>(resolve =>
       canvas.toBlob(resolve, 'image/png')
     );
@@ -74,7 +104,7 @@ export function clipboardAPI(lifetime: Lifetime) {
         data['text/html'] = new Blob([html], { type: 'text/html' });
       }
       if (image) {
-        data['image/png'] = image.type === 'image/png' ? image : toPNG(image);
+        data['image/png'] = toPNG(image);
       }
       // Browsers hide why a picture failed, so also wait for it directly.
       const written = navigator.clipboard.write([new ClipboardItem(data)]);

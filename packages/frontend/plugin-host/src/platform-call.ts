@@ -7,6 +7,7 @@ const codes = new Map<string, PluginErrorCode>([
   ['NotFoundError', 'not_found'],
   ['NoModificationAllowedError', 'busy'],
   ['QuotaExceededError', 'quota'],
+  ['DataError', 'invalid'],
 ]);
 
 // Browsers report refused, missing and full targets with DOMExceptions.

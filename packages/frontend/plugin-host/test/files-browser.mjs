@@ -171,10 +171,58 @@ try {
     assert.match(value.html, /<b\b[^>]*>rich<\/b>/);
     assert.deepEqual(value.images, [['image/png', 7, 5]]);
   }
-  await click(() =>
-    clipboard.write({ image: new Blob(['no'], { type: 'image/jpeg' }) })
-  );
-  assert.deepEqual(await result(), { error: 'PluginError invalid' });
+  // Pictures that the plugin labels wrongly or that are damaged.
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 60;
+    canvas.height = 40;
+    const context = canvas.getContext('2d');
+    for (let x = 0; x < 60; x++) {
+      for (let y = 0; y < 40; y++) {
+        context.fillStyle = `rgb(${x * 4}, ${y * 6}, ${(x * y * 7) % 256})`;
+        context.fillRect(x, y, 1, 1);
+      }
+    }
+    const encode = type => new Promise(resolve => canvas.toBlob(resolve, type));
+    const png = await encode('image/png');
+    const jpeg = await encode('image/jpeg');
+    const type = 'image/png';
+    window.pictures = {
+      png,
+      'unlabelled png': new Blob([png]),
+      'jpeg as png': new Blob([jpeg], { type }),
+      'text as jpeg': new Blob(['no'], { type: 'image/jpeg' }),
+      'text as png': new Blob(['no'], { type }),
+      'empty png': new Blob([], { type }),
+      'png header': png.slice(0, 40, type),
+      'half png': png.slice(0, png.size / 2, type),
+    };
+  });
+  for (const [name, expected] of [
+    ['png', { value: undefined }],
+    ['unlabelled png', { value: undefined }],
+    ['jpeg as png', { value: undefined }],
+    ['text as jpeg', { error: 'PluginError invalid' }],
+    ['text as png', { error: 'PluginError invalid' }],
+    ['empty png', { error: 'PluginError invalid' }],
+    ['png header', { error: 'PluginError invalid' }],
+    // WebKit decodes and copies the part it can read.
+    [
+      'half png',
+      isWebKit ? { value: undefined } : { error: 'PluginError invalid' },
+    ],
+  ]) {
+    await click(name => clipboard.write({ image: pictures[name] }), name);
+    assert.deepEqual(await result(), expected, name);
+    if (!isWebKit && !expected.error) {
+      await click(async () => {
+        const [image] = (await clipboard.read()).images;
+        const { width, height } = await createImageBitmap(image);
+        return [image.type, width, height];
+      });
+      assert.deepEqual(await result(), { value: ['image/png', 60, 40] }, name);
+    }
+  }
   console.log(
     `Files and clipboard work in ${isWebKit ? 'WebKit' : 'Chromium'}`
   );

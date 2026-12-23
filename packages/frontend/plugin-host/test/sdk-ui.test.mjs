@@ -537,7 +537,8 @@ test('clipboard reads and writes text, HTML and pictures', async t => {
   navigator.clipboard.write = async items => {
     written = items;
   };
-  const png = new Blob(['png'], { type: 'image/png' });
+  const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const png = new Blob([signature], { type: 'image/png' });
   await clipboard.write({ text: 'x', html: '<b>x</b>', image: png });
   assert.equal(written.length, 1);
   assert.deepEqual(written[0].types, ['text/plain', 'text/html', 'image/png']);
@@ -545,6 +546,11 @@ test('clipboard reads and writes text, HTML and pictures', async t => {
     await (await written[0].getType('text/html')).text(),
     '<b>x</b>'
   );
+  for (const content of ['garbage', '']) {
+    const image = new Blob([content], { type: 'image/png' });
+    await assert.rejects(clipboard.write({ image }), { code: 'invalid' });
+  }
+  await clipboard.write({ text: 'x', html: '<b>x</b>', image: png });
   const svg = new Blob(['<svg/>'], { type: 'image/svg+xml' });
   navigator.clipboard.read = async () => [
     ...written,
