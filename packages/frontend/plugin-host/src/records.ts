@@ -25,10 +25,10 @@ export function removeBlockData(doc: Y.Doc | null, id: string) {
 }
 
 /**
- * Copy the records of block `from` to block `to`, which is about to take its
- * place. When several blocks merge into one, each plugin keeps the records of
- * the first block that has any: mixing the keys of two blocks could combine
- * one card's question with another card's answer.
+ * Copy the records of block `from` to block `to`, which is a copy of it or is
+ * about to take its place. When several blocks merge into one, each plugin
+ * keeps the records of the first block that has any: mixing the keys of two
+ * blocks could combine one card's question with another card's answer.
  */
 export function replaceBlockData(doc: Y.Doc, from: string, to: string) {
   const namespaces = new Set<string>();

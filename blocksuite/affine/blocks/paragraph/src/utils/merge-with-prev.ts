@@ -26,7 +26,11 @@ import {
 } from '@blocksuite/affine-shared/utils';
 import { IS_ANDROID, IS_MOBILE } from '@blocksuite/global/env';
 import { BlockSelection, type EditorHost } from '@blocksuite/std';
-import type { BlockModel, Text } from '@blocksuite/store';
+import {
+  type BlockModel,
+  deleteJoinedBlock,
+  type Text,
+} from '@blocksuite/store';
 
 /**
  * Merge the paragraph with prev block
@@ -79,7 +83,7 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
 
     const lengthBeforeJoin = prevBlock.props.text?.length ?? 0;
     prevBlock.props.text.join(model.text as Text);
-    doc.deleteBlock(model, {
+    deleteJoinedBlock(model, prevBlock.id, {
       bringChildrenTo: parent,
     });
     asyncSetInlineRange(editorHost.std, prevBlock, {

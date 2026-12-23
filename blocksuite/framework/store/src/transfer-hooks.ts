@@ -11,9 +11,13 @@ import type {
 export const transferHooks = {
   beforeDelete: new Set<(doc: Doc | null, id: string) => void>(),
   // `newId` is about to take the place of `oldId`, for example after "Turn
-  // into". Several old blocks can merge into one new block. Runs before
+  // into". Several old blocks can merge into one new block, and `newId` can be
+  // an existing block that took over the text of `oldId`. Runs before
   // beforeDelete, in the same transaction and Undo step.
   beforeReplace: new Set<(doc: Doc, oldId: string, newId: string) => void>(),
+  // The editor copied block `id` to the new block `copyId` without a snapshot,
+  // for example with "Duplicate". Runs in the same Undo step.
+  afterCopy: new Set<(doc: Doc, id: string, copyId: string) => void>(),
   // An editor created block `id` from a snapshot by itself. The snapshot
   // middlewares only see blocks that a Transformer creates.
   afterRebuild: new Set<
@@ -51,4 +55,48 @@ export function deleteReplacedBlocks(
     });
     replaced.forEach(model => store.deleteBlock(model, options));
   });
+}
+
+/**
+ * Delete a block whose text was just joined to block `targetId`. Metadata
+ * follows the text. A block that was emptied first has nothing to hand over.
+ */
+export function deleteJoinedBlock(
+  model: BlockModel,
+  targetId: string,
+  options?: Parameters<Store['deleteBlock']>[1]
+) {
+  if (model.text?.length) {
+    deleteReplacedBlocks(model, targetId, options);
+  } else {
+    model.store.deleteBlock(model, options);
+  }
+}
+
+/**
+ * Add a copy of a block next to it, and let embedders copy their metadata too.
+ * Use it instead of `addBlock` for commands such as "Duplicate". Returns the
+ * ID of the copy.
+ */
+export function addBlockCopy(
+  model: BlockModel,
+  props: Parameters<Store['addBlock']>[1],
+  placement: 'before' | 'after' = 'after'
+) {
+  const { store } = model;
+  const parent = store.getParent(model);
+  if (!parent) return;
+  const index = parent.children.indexOf(model);
+  let copyId: string | undefined;
+  store.transact(() => {
+    const id = store.addBlock(
+      model.flavour,
+      props,
+      parent,
+      placement === 'before' ? index : index + 1
+    );
+    transferHooks.afterCopy.forEach(fn => fn(store.spaceDoc, model.id, id));
+    copyId = id;
+  });
+  return copyId;
 }

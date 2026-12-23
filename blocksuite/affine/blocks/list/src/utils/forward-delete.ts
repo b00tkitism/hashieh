@@ -4,7 +4,7 @@ import {
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import { type BlockStdScope, TextSelection } from '@blocksuite/std';
-import type { Text } from '@blocksuite/store';
+import { deleteJoinedBlock, type Text } from '@blocksuite/store';
 
 // When deleting at line end of a list block,
 // check current block's children and siblings
@@ -36,11 +36,11 @@ export function forwardDelete(std: BlockStdScope): true | undefined {
     const grandChildren = firstChild.children;
     if (grandChildren) {
       doc.moveBlocks(grandChildren, model);
-      doc.deleteBlock(firstChild);
+      deleteJoinedBlock(firstChild, model.id);
       return true;
     }
 
-    doc.deleteBlock(firstChild);
+    deleteJoinedBlock(firstChild, model.id);
     return true;
   }
 
@@ -55,7 +55,7 @@ export function forwardDelete(std: BlockStdScope): true | undefined {
       doc.moveBlocks(nextSibling.children, parent, model, false);
     }
 
-    doc.deleteBlock(nextSibling);
+    deleteJoinedBlock(nextSibling, model.id);
     return true;
   }
 
@@ -69,7 +69,7 @@ export function forwardDelete(std: BlockStdScope): true | undefined {
       if (!nextBlockParent) return;
       doc.moveBlocks(nextBlock.children, nextBlockParent, parent, false);
     }
-    doc.deleteBlock(nextBlock);
+    deleteJoinedBlock(nextBlock, model.id);
   }
   return true;
 }

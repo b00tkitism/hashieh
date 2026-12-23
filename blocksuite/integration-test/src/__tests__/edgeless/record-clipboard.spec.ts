@@ -1,5 +1,5 @@
 import type { EdgelessRootBlockComponent } from '@blocksuite/affine/blocks/root';
-import type { NoteBlockModel } from '@blocksuite/affine/model';
+import type { ImageBlockModel, NoteBlockModel } from '@blocksuite/affine/model';
 import { TextSelection } from '@blocksuite/std';
 import type { GfxModel } from '@blocksuite/std/gfx';
 import { InteractivityIdentifier } from '@blocksuite/std/gfx';
@@ -214,8 +214,11 @@ describe('plugin records on the canvas', () => {
     }
   });
 
-  test('a canvas image pasted into a page keeps its records', async () => {
-    const id = await addImage();
+  test.each([
+    ['an image', 0],
+    ['an image too large for the snapshot', 4 * 1024 * 1024 + 1],
+  ])('%s keeps its records in a page of another workspace', async (_, size) => {
+    const id = await addImage(size);
     setRecord(doc, id, 'image');
     await send('copy', [id]);
     const event = await pasteEvent();
@@ -235,37 +238,63 @@ describe('plugin records on the canvas', () => {
         }),
       ]);
       document.dispatchEvent(event);
-      await vi.waitFor(() => {
-        const images = ids('affine:image');
-        expect(images).toHaveLength(1);
-        expect(getRecord(doc, images[0])).toBe('image');
+      const image = await vi.waitFor(() => {
+        const [found, ...rest] = note.children.filter(
+          ({ flavour }) => flavour === 'affine:image'
+        );
+        expect(rest).toEqual([]);
+        expect(getRecord(doc, found?.id)).toBe('image');
+        return found as ImageBlockModel;
       });
-      expect(note.children.map(({ flavour }) => flavour)).toContain(
-        'affine:image'
-      );
+      await expectImageBytes(image, size);
+
+      // The image and its records are one Undo step.
+      doc.undo();
+      expect(ids('affine:image')).toEqual([]);
+      expect(getRecord(doc, image.id)).toBeUndefined();
     } finally {
       uninstall();
       await cleanup();
     }
   });
 
-  test('an image too large for the snapshot still pastes in another workspace', async () => {
-    const id = await addImage(4 * 1024 * 1024 + 1);
+  test('an image too large for the snapshot keeps its records on a canvas of another workspace', async () => {
+    const size = 4 * 1024 * 1024 + 1;
+    const id = await addImage(size);
     setRecord(doc, id, 'image');
     await send('copy', [id]);
     const event = await pasteEvent();
     const cleanup = await setupEditor('edgeless');
     service = getDocRootBlock(doc, editor, 'edgeless').service;
+    const uninstall = installRecords(service.std);
     try {
       service.std.event.active = true;
       document.dispatchEvent(event);
-      await vi.waitFor(() => expect(ids('affine:image')).toHaveLength(1), {
-        timeout: 5000,
-      });
+      const pasted = await vi.waitFor(
+        () => {
+          const images = ids('affine:image');
+          expect(images).toHaveLength(1);
+          return images[0];
+        },
+        { timeout: 5000 }
+      );
+      await vi.waitFor(() => expect(getRecord(doc, pasted)).toBe('image'));
+      await expectImageBytes(doc.getModelById(pasted) as ImageBlockModel, size);
     } finally {
+      uninstall();
       await cleanup();
     }
   });
+
+  async function expectImageBytes(image: ImageBlockModel, padding: number) {
+    await vi.waitFor(
+      async () => {
+        const blob = await doc.blobSync.get(image.props.sourceId ?? '');
+        expect(blob?.size).toBe(atob(png).length + padding);
+      },
+      { timeout: 5000 }
+    );
+  }
 
   test('turning a note into a linked doc keeps its records', async () => {
     const note = doc.getModelById(

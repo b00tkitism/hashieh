@@ -15,7 +15,7 @@ import {
   TomorrowIcon,
   YesterdayIcon,
 } from '@blocksuite/icons/lit';
-import { type DeltaInsert, Slice, Text } from '@blocksuite/store';
+import { addBlockCopy, type DeltaInsert, Slice, Text } from '@blocksuite/store';
 
 import { slashMenuToolTips } from './tooltips';
 import type { SlashMenuConfig } from './types';
@@ -138,27 +138,14 @@ export const defaultSlashMenuConfig: SlashMenuConfig = {
         icon: DualLinkIcon(),
         tooltip: slashMenuToolTips['Copy'],
         group: '8_Actions@3',
-        action: ({ std, model }) => {
+        action: ({ model }) => {
           if (!model.text || !(model.text instanceof Text)) {
             console.error("Can't duplicate a block without text");
             return;
           }
-          const { host } = std;
-          const parent = host.store.getParent(model);
-          if (!parent) {
-            console.error(
-              'Failed to duplicate block! Parent not found: ' +
-                model.id +
-                '|' +
-                model.flavour
-            );
-            return;
-          }
-          const index = parent.children.indexOf(model);
-
           // FIXME: this clone is not correct
-          host.store.addBlock(
-            model.flavour,
+          const id = addBlockCopy(
+            model,
             {
               type: (model as ParagraphBlockModel).props.type,
               text: new Text(
@@ -168,9 +155,16 @@ export const defaultSlashMenuConfig: SlashMenuConfig = {
               ),
               checked: (model as ListBlockModel).props.checked,
             },
-            host.store.getParent(model),
-            index
+            'before'
           );
+          if (!id) {
+            console.error(
+              'Failed to duplicate block! Parent not found: ' +
+                model.id +
+                '|' +
+                model.flavour
+            );
+          }
         },
       },
       {

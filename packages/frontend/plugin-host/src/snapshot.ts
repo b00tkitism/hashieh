@@ -73,9 +73,10 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
         doc = e.page.spaceDoc;
       }
       // Export models are drafts without a store. A duplicated document or
-      // template is a slice with no page event and no mounted clipboard.
+      // template is a slice with no page event and no mounted clipboard. A
+      // mounted clipboard can also copy a slice of another document.
       if (e.type === 'slice') {
-        doc = source ?? docCRUD.get(e.slice.docId)?.spaceDoc;
+        doc = docCRUD.get(e.slice.docId)?.spaceDoc ?? source;
       }
     });
     const save = slots.afterExport.subscribe(e => {

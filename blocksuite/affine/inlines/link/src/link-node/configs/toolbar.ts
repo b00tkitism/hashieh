@@ -14,6 +14,7 @@ import {
   UnlinkIcon,
 } from '@blocksuite/icons/lit';
 import { BlockSelection } from '@blocksuite/std';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 import { signal } from '@preact/signals-core';
 import { html } from 'lit-html';
 import { keyed } from 'lit-html/directives/keyed.js';
@@ -159,7 +160,7 @@ export const builtinInlineLinkToolbarConfig = {
             const totalTextLength = inlineEditor.yTextLength;
             const inlineTextLength = selfInlineRange.length;
             if (totalTextLength === inlineTextLength) {
-              ctx.store.deleteBlock(model);
+              deleteReplacedBlocks(model, blockId);
             } else {
               inlineEditor.formatText(selfInlineRange, { link: null });
             }
@@ -249,7 +250,7 @@ export const builtinInlineLinkToolbarConfig = {
             const totalTextLength = inlineEditor.yTextLength;
             const inlineTextLength = selfInlineRange.length;
             if (totalTextLength === inlineTextLength) {
-              ctx.store.deleteBlock(model);
+              deleteReplacedBlocks(model, blockId);
             } else {
               inlineEditor.formatText(selfInlineRange, { link: null });
             }

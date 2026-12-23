@@ -35,7 +35,7 @@ import {
   OpenInNewIcon,
 } from '@blocksuite/icons/lit';
 import { BlockFlavourIdentifier, isGfxBlockComponent } from '@blocksuite/std';
-import { type ExtensionType, Slice } from '@blocksuite/store';
+import { addBlockCopy, type ExtensionType, Slice } from '@blocksuite/store';
 import { computed, signal } from '@preact/signals-core';
 import { html } from 'lit';
 import { ifDefined } from 'lit/directives/if-defined.js';
@@ -332,11 +332,7 @@ const builtinToolbarConfig = {
             const model = ctx.getCurrentModelByType(EmbedLinkedDocModel);
             if (!model) return;
 
-            const { flavour, parent } = model;
-            const props = getBlockProps(model);
-            const index = parent?.children.indexOf(model);
-
-            ctx.store.addBlock(flavour, props, parent, index);
+            addBlockCopy(model, getBlockProps(model), 'before');
           },
         },
       ],

@@ -6,7 +6,7 @@ import { focusTextModel } from '@blocksuite/affine-rich-text';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { Command } from '@blocksuite/std';
 import { BlockSelection } from '@blocksuite/std';
-import { Text } from '@blocksuite/store';
+import { deleteJoinedBlock, Text } from '@blocksuite/store';
 
 export const calloutToParagraphCommand: Command<
   {
@@ -55,7 +55,7 @@ export const calloutToParagraphCommand: Command<
     previousText.join(currentText);
 
     // Remove current block after text has been merged
-    doc.deleteBlock(model, {
+    deleteJoinedBlock(model, previousBlock.id, {
       deleteChildren: false,
     });
 

@@ -4,7 +4,7 @@ import {
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import { type Command, TextSelection } from '@blocksuite/std';
-import type { Text } from '@blocksuite/store';
+import { deleteJoinedBlock, type Text } from '@blocksuite/store';
 
 export const deleteTextCommand: Command<{
   currentTextSelection?: TextSelection;
@@ -93,7 +93,11 @@ export const deleteTextCommand: Command<{
           ? fromElement.model
           : store.getParent(el.model);
       if (!target) return;
-      store.deleteBlock(el.model, { bringChildrenTo: target });
+      if (el.model.id === toElement.model.id) {
+        deleteJoinedBlock(el.model, target.id, { bringChildrenTo: target });
+      } else {
+        store.deleteBlock(el.model, { bringChildrenTo: target });
+      }
     });
 
   ctx.std.selection.setGroup('note', [

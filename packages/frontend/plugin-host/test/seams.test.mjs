@@ -82,7 +82,14 @@ const seams = {
   ],
   '../../blocksuite/framework/store/src/model/store/crud.ts': ['beforeDelete'],
   'core/src/components/affine/page-history-modal/data.ts': ['ext:'],
-  '../../blocksuite/framework/store/src/transfer-hooks.ts': ['beforeReplace'],
+  '../../blocksuite/framework/store/src/transfer-hooks.ts': [
+    'beforeReplace',
+    'afterCopy',
+  ],
+  'plugin-host/src/runtime.tsx': ['beforeReplace', 'afterCopy', 'afterRebuild'],
+  '../../blocksuite/affine/blocks/root/src/clipboard/image-metadata.ts': [
+    'afterRebuild',
+  ],
   '../../blocksuite/framework/store/src/transformer/type.ts': ['pluginData'],
   '../../blocksuite/affine/blocks/root/src/edgeless/clipboard/command.ts': [
     'afterRebuild',
@@ -121,8 +128,37 @@ for (const file of [
   'blocks/embed-doc/src/embed-linked-doc-block/embed-edgeless-linked-doc-block.ts',
   'blocks/embed-doc/src/embed-synced-doc-block/embed-synced-doc-block.ts',
   'blocks/embed-doc/src/embed-synced-doc-block/embed-edgeless-synced-doc-block.ts',
+  'blocks/embed/src/embed-iframe-block/components/embed-iframe-link-input-base.ts',
+  'inlines/link/src/link-node/configs/toolbar.ts',
+  'inlines/reference/src/reference-node/configs/toolbar.ts',
 ]) {
   seams['../../blocksuite/affine/' + file] = ['deleteReplacedBlocks'];
+}
+// Every command that joins the text of a block to another block.
+for (const file of [
+  'blocks/paragraph/src/utils/merge-with-prev.ts',
+  'blocks/paragraph/src/utils/forward-delete.ts',
+  'blocks/list/src/utils/forward-delete.ts',
+  'blocks/callout/src/commands/callout-to-paragraph.ts',
+  'inlines/preset/src/command/delete-text.ts',
+]) {
+  seams['../../blocksuite/affine/' + file] = ['deleteJoinedBlock'];
+}
+// Every "Duplicate" action that does not go through a snapshot.
+for (const file of [
+  'blocks/attachment/src/configs/toolbar.ts',
+  'blocks/bookmark/src/configs/toolbar.ts',
+  'blocks/code/src/code-toolbar/utils.ts',
+  'blocks/embed/src/configs/toolbar.ts',
+  'blocks/embed/src/embed-html-block/configs/toolbar.ts',
+  'blocks/embed/src/embed-iframe-block/configs/toolbar.ts',
+  'blocks/embed-doc/src/embed-linked-doc-block/configs/toolbar.ts',
+  'blocks/embed-doc/src/embed-synced-doc-block/configs/toolbar.ts',
+  'blocks/image/src/utils.ts',
+  'widgets/slash-menu/src/config.ts',
+]) {
+  const path = '../../blocksuite/affine/' + file;
+  seams[path] = [...(seams[path] ?? []), 'addBlockCopy'];
 }
 for (const app of ['web', 'android', 'ios', 'mobile', 'electron-renderer']) {
   const dir = `apps/${app}/src/${app === 'electron-renderer' ? 'app/' : ''}`;

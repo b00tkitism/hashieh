@@ -28,7 +28,7 @@ import {
   ResetIcon,
 } from '@blocksuite/icons/lit';
 import { BlockFlavourIdentifier } from '@blocksuite/std';
-import type { ExtensionType } from '@blocksuite/store';
+import { addBlockCopy, type ExtensionType } from '@blocksuite/store';
 import { flip, offset } from '@floating-ui/dom';
 import { computed } from '@preact/signals-core';
 import { html } from 'lit';
@@ -263,12 +263,7 @@ const builtinToolbarConfig = {
             if (!model) return;
 
             // TODO(@fundon): unify `duplicate` method
-            ctx.store.addSiblingBlocks(model, [
-              {
-                flavour: model.flavour,
-                ...getBlockProps(model),
-              },
-            ]);
+            addBlockCopy(model, getBlockProps(model));
           },
         },
       ],

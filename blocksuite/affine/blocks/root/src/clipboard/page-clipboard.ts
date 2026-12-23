@@ -19,6 +19,7 @@ import { DisposableGroup } from '@blocksuite/global/disposable';
 import type { UIEventHandler } from '@blocksuite/std';
 import type { BlockSnapshot, Store } from '@blocksuite/store';
 
+import { readImageWithMetadata, restoreImageMetadata } from './image-metadata';
 import { ReadOnlyClipboard } from './readonly-clipboard';
 
 /**
@@ -48,6 +49,25 @@ export class PageClipboard extends ReadOnlyClipboard {
         this.std.clipboard.unuse(upload);
       },
     });
+  };
+
+  private readonly _paste = async (
+    event: ClipboardEvent,
+    parent?: string,
+    index?: number
+  ) => {
+    const { clipboard, store } = this.std;
+    const image = readImageWithMetadata(this.std, event.clipboardData);
+    const slice = await clipboard.paste(
+      image?.event ?? event,
+      store,
+      parent,
+      index
+    );
+    const pasted = slice?.content[0];
+    if (image && pasted) {
+      restoreImageMetadata(store, pasted.id, image.surfaceData);
+    }
   };
 
   onBlockSnapshotPaste = async (
@@ -148,14 +168,11 @@ export class PageClipboard extends ReadOnlyClipboard {
           return;
         }
         hasPasteTarget = true;
-        this.std.clipboard
-          .paste(
-            e,
-            this.std.store,
-            ctx.parentBlock.model.id,
-            ctx.blockIndex !== undefined ? ctx.blockIndex + 1 : 1
-          )
-          .catch(console.error);
+        this._paste(
+          e,
+          ctx.parentBlock.model.id,
+          ctx.blockIndex !== undefined ? ctx.blockIndex + 1 : 1
+        ).catch(console.error);
 
         return next();
       })
@@ -177,9 +194,7 @@ export class PageClipboard extends ReadOnlyClipboard {
         : -1;
     const insertIndex = paragraphIndex >= 0 ? paragraphIndex + 1 : undefined;
 
-    this.std.clipboard
-      .paste(e, this.std.store, parentModel?.id, insertIndex)
-      .catch(console.error);
+    this._paste(e, parentModel?.id, insertIndex).catch(console.error);
   };
 
   override mounted() {

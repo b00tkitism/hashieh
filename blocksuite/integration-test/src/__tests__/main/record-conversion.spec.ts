@@ -1,11 +1,16 @@
 import { EmbedLinkedDocBlockComponent } from '@blocksuite/affine/blocks/embed-doc';
 import { listToParagraphCommand } from '@blocksuite/affine/blocks/list';
 import { updateBlockType } from '@blocksuite/affine/blocks/note';
-import { BlockSelection } from '@blocksuite/std';
+import { deleteTextCommand } from '@blocksuite/affine/inlines/preset';
+import { BlockSelection, TextSelection } from '@blocksuite/std';
 import { type BlockModel, Text } from '@blocksuite/store';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 
+import { calloutToParagraphCommand } from '../../../../affine/blocks/callout/src/commands/callout-to-paragraph.js';
+import { forwardDelete as forwardDeleteInList } from '../../../../affine/blocks/list/src/utils/forward-delete.js';
+import { forwardDelete } from '../../../../affine/blocks/paragraph/src/utils/forward-delete.js';
+import { mergeWithPrev } from '../../../../affine/blocks/paragraph/src/utils/merge-with-prev.js';
 import { wait } from '../utils/common.js';
 import { addNote } from '../utils/edgeless.js';
 import { getRecord, installRecords, setRecord } from '../utils/records.js';
@@ -187,6 +192,128 @@ describe('plugin records when a block changes type', () => {
     const [paragraph] = note.children;
     expect(paragraph.flavour).toBe('affine:paragraph');
     expect(getRecord(doc, paragraph.id)).toBe('kept');
+  });
+
+  function placeCursor(blockId: string, index: number) {
+    editor.std.selection.setGroup('note', [
+      editor.std.selection.create(TextSelection, {
+        from: { blockId, index, length: 0 },
+        to: null,
+      }),
+    ]);
+  }
+
+  // Backspace at the start of the lower line, or Delete at the end of the upper.
+  const joins: Array<[string, (upper: string, lower: string) => unknown]> = [
+    [
+      'Backspace',
+      (_, lower) => mergeWithPrev(editor.host!, doc.getModelById(lower)!),
+    ],
+    [
+      'Delete',
+      upper => {
+        placeCursor(upper, doc.getModelById(upper)!.text!.length);
+        return forwardDelete(editor.std);
+      },
+    ],
+  ];
+
+  test.each(joins)(
+    '%s on a blank line above a block keeps its records',
+    async (_, join) => {
+      const [blank, id] = await add('', 'text');
+      setRecord(doc, id, 'kept');
+      doc.captureSync();
+      expect(join(blank, id)).toBe(true);
+      expect(note.children.map(child => child.text?.toString())).toEqual([
+        'text',
+      ]);
+      expect(getRecord(doc, note.children[0].id)).toBe('kept');
+      doc.undo();
+      expect(note.children.map(child => child.id)).toEqual([blank, id]);
+      expect(getRecord(doc, id)).toBe('kept');
+      expect(getRecord(doc, blank)).toBeUndefined();
+    }
+  );
+
+  test.each(joins)(
+    '%s between two annotated blocks keeps the first records',
+    async (_, join) => {
+      const [first, second] = await add('one', 'two');
+      setRecord(doc, first, 'first');
+      setRecord(doc, second, 'second');
+      join(first, second);
+      expect(note.children.map(child => child.text?.toString())).toEqual([
+        'onetwo',
+      ]);
+      expect(getRecord(doc, first)).toBe('first');
+      expect(getRecord(doc, second)).toBeUndefined();
+    }
+  );
+
+  test.each(joins)(
+    '%s on an emptied block drops its records',
+    async (_, join) => {
+      const [first, emptied] = await add('one', '');
+      setRecord(doc, emptied, 'gone');
+      join(first, emptied);
+      expect(note.children.map(child => child.id)).toEqual([first]);
+      expect(getRecord(doc, first)).toBeUndefined();
+      expect(getRecord(doc, emptied)).toBeUndefined();
+    }
+  );
+
+  test('Delete in an empty list item takes over the next item', async () => {
+    const [upper, lower] = ['', 'text'].map(text =>
+      doc.addBlock('affine:list', { text: new Text(text) }, note)
+    );
+    setRecord(doc, lower, 'kept');
+    placeCursor(upper, 0);
+    forwardDeleteInList(editor.std);
+    expect(note.children.map(child => child.id)).toEqual([upper]);
+    expect(getRecord(doc, upper)).toBe('kept');
+  });
+
+  test('Backspace in a callout keeps records', async () => {
+    const callout = doc.addBlock('affine:callout', {}, note);
+    const [upper, lower] = ['', 'text'].map(text =>
+      doc.addBlock('affine:paragraph', { text: new Text(text) }, callout)
+    );
+    setRecord(doc, lower, 'kept');
+    editor.std.command.exec(calloutToParagraphCommand, { id: lower });
+    expect(doc.getModelById(callout)!.children.map(({ id }) => id)).toEqual([
+      upper,
+    ]);
+    expect(getRecord(doc, upper)).toBe('kept');
+  });
+
+  test('deleting across lines keeps the records of the text that remains', async () => {
+    const [upper, middle, lower] = await add('one', 'two', 'three');
+    setRecord(doc, middle, 'deleted');
+    setRecord(doc, lower, 'kept');
+    await wait();
+    editor.std.command.exec(deleteTextCommand, {
+      textSelection: editor.std.selection.create(TextSelection, {
+        from: { blockId: upper, index: 0, length: 3 },
+        to: { blockId: lower, index: 0, length: 2 },
+      }),
+    });
+    expect(note.children.map(child => child.text?.toString())).toEqual(['ree']);
+    expect(getRecord(doc, note.children[0].id)).toBe('kept');
+  });
+
+  test('deleting whole lines deletes their records', async () => {
+    const [upper, lower] = await add('one', 'two');
+    setRecord(doc, lower, 'deleted');
+    await wait();
+    editor.std.command.exec(deleteTextCommand, {
+      textSelection: editor.std.selection.create(TextSelection, {
+        from: { blockId: upper, index: 0, length: 3 },
+        to: { blockId: lower, index: 0, length: 3 },
+      }),
+    });
+    expect(note.children.map(child => child.id)).toEqual([upper]);
+    expect(getRecord(doc, upper)).toBeUndefined();
   });
 
   // Type the prefix at the start of the block and run its Markdown shortcut.

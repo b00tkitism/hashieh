@@ -25,6 +25,7 @@ export function installRecords(std: BlockStdScope) {
   };
   transferHooks.beforeDelete.add(removeBlockData);
   transferHooks.beforeReplace.add(replaceBlockData);
+  transferHooks.afterCopy.add(replaceBlockData);
   transferHooks.afterRebuild.add(restoreBlockData);
   transferHooks.snapshots.add(middleware);
   std.clipboard.use(mounted);
@@ -32,6 +33,7 @@ export function installRecords(std: BlockStdScope) {
   return () => {
     transferHooks.beforeDelete.delete(removeBlockData);
     transferHooks.beforeReplace.delete(replaceBlockData);
+    transferHooks.afterCopy.delete(replaceBlockData);
     transferHooks.afterRebuild.delete(restoreBlockData);
     transferHooks.snapshots.delete(middleware);
     std.clipboard.unuse(mounted);

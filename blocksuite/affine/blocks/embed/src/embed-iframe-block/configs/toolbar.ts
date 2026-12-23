@@ -29,6 +29,7 @@ import {
 } from '@blocksuite/icons/lit';
 import { BlockFlavourIdentifier, BlockSelection } from '@blocksuite/std';
 import {
+  addBlockCopy,
   deleteReplacedBlocks,
   type ExtensionType,
   Slice,
@@ -289,11 +290,7 @@ export const builtinToolbarConfig = {
             const model = ctx.getCurrentModelByType(EmbedIframeBlockModel);
             if (!model) return;
 
-            const { flavour, parent } = model;
-            const props = getBlockProps(model);
-            const index = parent?.children.indexOf(model);
-
-            ctx.store.addBlock(flavour, props, parent, index);
+            addBlockCopy(model, getBlockProps(model), 'before');
           },
         },
       ],

@@ -19,6 +19,7 @@ import {
   type BlockStdScope,
   TextSelection,
 } from '@blocksuite/std';
+import { deleteJoinedBlock } from '@blocksuite/store';
 
 export function forwardDelete(std: BlockStdScope) {
   const { store, host } = std;
@@ -64,7 +65,7 @@ export function forwardDelete(std: BlockStdScope) {
       store.moveBlocks(nextSibling.children, parent, model, false);
     }
 
-    store.deleteBlock(nextSibling);
+    deleteJoinedBlock(nextSibling, model.id);
     return true;
   }
 
@@ -81,7 +82,7 @@ export function forwardDelete(std: BlockStdScope) {
         false
       );
     }
-    store.deleteBlock(nextBlock);
+    deleteJoinedBlock(nextBlock, model.id);
     return true;
   }
 

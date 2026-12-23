@@ -67,6 +67,10 @@ import {
 import { type BlockSnapshot, type SliceSnapshot } from '@blocksuite/store';
 import * as Y from 'yjs';
 
+import {
+  BLOCKSUITE_SURFACE,
+  restoreImageMetadata,
+} from '../../clipboard/image-metadata.js';
 import { PageClipboard } from '../../clipboard/index.js';
 import {
   getSortedCloneElements,
@@ -80,8 +84,6 @@ import {
   readBlobAsDataURL,
   tryGetSvgFromClipboard,
 } from './utils.js';
-
-const BLOCKSUITE_SURFACE = 'blocksuite/surface';
 
 const IMAGE_PADDING = 5; // for rotated shapes some padding is needed
 
@@ -206,7 +208,11 @@ export class EdgelessClipboardController extends PageClipboard {
     };
     return {
       [BLOCKSUITE_SURFACE]: JSON.stringify({ snapshot, blobs }),
-      [ClipboardAdapter.MIME]: JSON.stringify({ snapshot: slice, blobs }),
+      // A snapshot without its blob would paste as a broken image in another
+      // workspace. Pages then paste the file instead.
+      ...(blobs[image.props.sourceId ?? ''] && {
+        [ClipboardAdapter.MIME]: JSON.stringify({ snapshot: slice, blobs }),
+      }),
       // Some apps prefer HTML to a file.
       'text/html': `<img src="${await readBlobAsDataURL(file)}">`,
     };
@@ -305,11 +311,14 @@ export class EdgelessClipboardController extends PageClipboard {
 
       // when only images in clipboard, add image-blocks else add all files as attachments
       if (attachmentFiles.length === 0) {
-        await addImages(this.std, imageFiles, {
+        const [id] = await addImages(this.std, imageFiles, {
           point,
           maxWidth: MAX_IMAGE_WIDTH,
           shouldTransformPoint: false,
         });
+        if (id && surfaceData !== undefined) {
+          restoreImageMetadata(this.doc, id, surfaceData);
+        }
       } else {
         await addAttachments(this.std, files, point, false);
       }

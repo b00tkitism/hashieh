@@ -12,6 +12,7 @@ import {
 } from '@blocksuite/affine-shared/utils';
 import { DeleteIcon } from '@blocksuite/icons/lit';
 import { BlockSelection } from '@blocksuite/std';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 import { signal } from '@preact/signals-core';
 import { html } from 'lit-html';
 import { keyed } from 'lit-html/directives/keyed.js';
@@ -87,7 +88,7 @@ export const builtinInlineReferenceToolbarConfig = {
             const totalTextLength = inlineEditor.yTextLength;
             const inlineTextLength = selfInlineRange.length;
             if (totalTextLength === inlineTextLength) {
-              ctx.store.deleteBlock(model);
+              deleteReplacedBlocks(model, blockId);
             } else {
               inlineEditor.insertText(selfInlineRange, target.docTitle);
             }
@@ -161,7 +162,7 @@ export const builtinInlineReferenceToolbarConfig = {
             const totalTextLength = inlineEditor.yTextLength;
             const inlineTextLength = selfInlineRange.length;
             if (totalTextLength === inlineTextLength) {
-              ctx.store.deleteBlock(model);
+              deleteReplacedBlocks(model, blockId);
             } else {
               inlineEditor.insertText(selfInlineRange, target.docTitle);
             }

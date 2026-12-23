@@ -1,4 +1,5 @@
 import type { CodeBlockModel } from '@blocksuite/affine-model';
+import { addBlockCopy } from '@blocksuite/store';
 
 export const duplicateCodeBlock = (model: CodeBlockModel) => {
   const keys = model.keys as (keyof (typeof model)['props'])[];
@@ -7,10 +8,9 @@ export const duplicateCodeBlock = (model: CodeBlockModel) => {
   const { text: _text, ...duplicateProps } = blockProps;
 
   const newProps = {
-    flavour: model.flavour,
     text: model.props.text.clone(),
     ...duplicateProps,
   };
 
-  return model.store.addSiblingBlocks(model, [newProps])[0];
+  return addBlockCopy(model, newProps);
 };

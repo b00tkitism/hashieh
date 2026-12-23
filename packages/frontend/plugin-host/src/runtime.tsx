@@ -74,6 +74,7 @@ export async function bootPluginHost(platform: Platform) {
   // default builds and safe mode. These hooks only copy data.
   transferHooks.snapshots.add(snapshot);
   transferHooks.beforeReplace.add(replaceBlockData);
+  transferHooks.afterCopy.add(replaceBlockData);
   transferHooks.afterRebuild.add(restoreBlockData);
   transferHooks.archiveNotices.set('plugins', archiveNotice);
   if (!BUILD_CONFIG.enablePlugins) {
