@@ -218,9 +218,11 @@ before the plugin is disabled or removed.
 Earlier versions kept the native data of all accounts together. It stays hidden
 in server workspaces until the user says in a dialog whose it is; Settings offers
 the same choice later. Every value is copied and read back before its original
-is deleted, and never replaces one that the account already has. If a collection
-has a newer format by then, its older records wait until the plugin opens it and
-its `migrate` function converts them. Only device data from before the
+is deleted, and never replaces one that the account already has. Such a value
+stays where it was, and Settings keeps offering it. If a collection has a newer
+format by then, its older records wait until the plugin opens it and its
+`migrate` function converts them. If the plugin deletes the key first, the
+waiting record is deleted too. Only device data from before the
 separation is offered, not what local workspaces wrote afterwards.
 
 Web and mobile web check `/api/auth/session` before reading the account's

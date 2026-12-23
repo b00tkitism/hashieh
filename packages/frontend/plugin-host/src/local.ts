@@ -346,6 +346,8 @@ export function localStorageAPI(
         }
         items.set(key, old);
       }
+      const deleted = batch.filter(({ value }) => value === undefined);
+      await data.deleteClaimed(new Set(deleted.map(({ key }) => key)));
       return batch.map(({ key, value }) => {
         touched.add(key);
         if (value === undefined) {

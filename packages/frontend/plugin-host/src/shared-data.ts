@@ -134,8 +134,8 @@ export function hasKeptSeparate(account: string) {
 /**
  * Give the data to the account the user confirmed. Every value is read back
  * before its original is deleted, and values the account already has are never
- * replaced. Returns how many values stayed behind because of that. A failed
- * move can be repeated.
+ * replaced. Returns how many values stayed behind because of that. They can
+ * still be claimed later. A failed move can be repeated.
  */
 export async function moveSharedData({
   account,
@@ -149,8 +149,7 @@ export async function moveSharedData({
     for (const id of device) {
       // Another window may have moved it to another account.
       if (shared.has(id)) {
-        left += copyDevice(id, account);
-        localStorage.removeItem(deviceKey(older, id));
+        left += moveDevice(id, account);
       }
     }
     for (const [id, workspaces] of records) {
@@ -164,29 +163,46 @@ export async function moveSharedData({
   return left;
 }
 
-function copyDevice(id: string, account: string) {
-  const { settings, ...source } = values(deviceKey(older, id));
-  const key = deviceKey(account, id);
-  const { settings: ownSettings, ...target } = values(key);
-  let left = 0;
-  const merge = (from: Values, own: Values) => {
-    left += Object.keys(from).filter(
-      name => Object.hasOwn(own, name) && !same(from[name], own[name])
-    ).length;
-    return { ...from, ...own };
-  };
-  const merged: Values = merge(source, target);
-  if (isValues(settings) || isValues(ownSettings)) {
-    merged.settings = merge(
-      isValues(settings) ? settings : {},
-      isValues(ownSettings) ? ownSettings : {}
-    );
+function moveDevice(id: string, account: string) {
+  const source = deviceKey(older, id);
+  const target = deviceKey(account, id);
+  const { settings, ...data } = values(source);
+  const { settings: ownSettings, ...ownData } = values(target);
+  const rest = conflicts(data, ownData);
+  const merged: Values = { ...data, ...ownData };
+  let left = Object.keys(rest).length;
+  if (isValues(settings)) {
+    const own = isValues(ownSettings) ? ownSettings : {};
+    const restSettings = conflicts(settings, own);
+    const count = Object.keys(restSettings).length;
+    merged.settings = { ...settings, ...own };
+    if (count) {
+      rest.settings = restSettings;
+      left += count;
+    }
+  } else if (ownSettings !== undefined) {
+    merged.settings = ownSettings;
   }
-  localStorage.setItem(key, JSON.stringify(merged));
-  if (!same(values(key), merged)) {
+  localStorage.setItem(target, JSON.stringify(merged));
+  if (!same(values(target), merged)) {
     throw new PluginError('unavailable', 'Plugin data could not be verified');
   }
+  // This is the only copy of the values that stay behind.
+  if (left) {
+    localStorage.setItem(source, JSON.stringify(rest));
+  } else {
+    localStorage.removeItem(source);
+  }
   return left;
+}
+
+/** The older values that differ from what the account already has. */
+function conflicts(from: Values, own: Values): Values {
+  return Object.fromEntries(
+    Object.entries(from).filter(
+      ([name, value]) => Object.hasOwn(own, name) && !same(value, own[name])
+    )
+  );
 }
 
 async function moveRecords(from: string, to: string, workspaces: string[]) {

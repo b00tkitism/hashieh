@@ -421,25 +421,54 @@ export class StoredCollection {
     }
   }
 
-  /** Bring in the records that claimedKey() set aside, newest format first. */
+  /** The records that claimedKey() set aside, newest format first. */
+  private async claimed() {
+    const range = IDBKeyRange.bound(
+      [...this.prefix, []],
+      [...this.prefix, [[]]],
+      true,
+      true
+    );
+    const keys = await read(this.store.getAllKeys(range));
+    return keys.reverse().map(saved => {
+      const [from, key] = (saved as [string, string, [number, string]])[2];
+      return { saved, from, key };
+    });
+  }
+
+  /** A deleted key must not come back from a record that still waits. */
+  async deleteClaimed(deleted: ReadonlySet<string>) {
+    for (const { saved, key } of deleted.size ? await this.claimed() : []) {
+      if (deleted.has(key)) {
+        this.store.delete(saved);
+      }
+    }
+  }
+
+  /** Whether there is such a record, perhaps in a format rolled back since. */
+  private async has(key: string, version: number) {
+    const places: IDBValidKey[] = [this.key(key)];
+    for (const newer of (await this.parked()).keys()) {
+      if (newer > version) {
+        places.push(this.reserved('parked', newer, key));
+      }
+    }
+    for (const place of places) {
+      if ((await read(this.store.getKey(place))) !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Bring in the records that waited for this version of the collection. */
   async adopt(version: number, migrate?: Migrate) {
     const touched: string[] = [];
-    const claimed = await read(
-      this.store.getAllKeys(
-        IDBKeyRange.bound(
-          [...this.prefix, []],
-          [...this.prefix, [[]]],
-          true,
-          true
-        )
-      )
-    );
-    for (const saved of claimed.reverse()) {
-      const [from, key] = (saved as [string, string, [number, string]])[2];
+    for (const { saved, from, key } of await this.claimed()) {
       if (
         from > version ||
         (from < version && !migrate) ||
-        (await read(this.store.getKey(this.key(key)))) !== undefined
+        (await this.has(key, version))
       ) {
         continue;
       }
