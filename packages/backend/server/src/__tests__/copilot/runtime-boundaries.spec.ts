@@ -12,7 +12,9 @@ import { firstValueFrom, toArray } from 'rxjs';
 import {
   AccessDenied,
   type Config,
+  CopilotPromptInvalid,
   type EventBus,
+  NoCopilotProviderAvailable,
   SearchProviderUnavailable,
 } from '../../base';
 import { ServerFeature, type ServerService } from '../../core';
@@ -55,7 +57,10 @@ import { ActionStreamHost } from '../../plugins/copilot/runtime/hosts/action-str
 import { AttachmentAdmissionHost } from '../../plugins/copilot/runtime/hosts/attachment-admission';
 import { ConversationHost } from '../../plugins/copilot/runtime/hosts/conversation-host';
 import { ImageResultHost } from '../../plugins/copilot/runtime/hosts/image-result-host';
-import { mapNativeSemanticError } from '../../plugins/copilot/runtime/native-errors';
+import {
+  isRouteUnavailable,
+  mapNativeSemanticError,
+} from '../../plugins/copilot/runtime/native-errors';
 import type { PromptRuntime } from '../../plugins/copilot/runtime/prompt-runtime';
 import {
   collectAttachmentFootnotes,
@@ -229,6 +234,7 @@ test('delegated editor requests require exact identity and cancel on interruptio
   const capabilities = registry.getRequest('copilot.delegated.capabilities');
   t.deepEqual(await capabilities.handle({ id: 'user-1' } as never, {}), {
     pluginTools: 1,
+    workspaceTools: 1,
   });
   await t.throwsAsync(capabilities.handle(undefined as never, {}));
   t.throws(() => capabilities.input.parse({ extra: true }));
@@ -432,6 +438,139 @@ test('delegated editor requests require exact identity and cancel on interruptio
   );
   t.is(accessChecks, 8);
   t.is(published.length, 8);
+});
+
+test('a chat without a note leases plugin tools only, and needs to be visible, not focused', async t => {
+  const published: Array<{ event: Record<string, unknown> }> = [];
+  const publisher = {
+    publish: (_topic: string, _input: unknown, event: never) =>
+      published.push({ event }),
+  } as unknown as RealtimePublisher;
+  const scopes: unknown[] = [];
+  const access = {
+    sessionResource: async (scope: unknown) => {
+      scopes.push(scope);
+      return 'personal';
+    },
+  } as unknown as CopilotAccessService;
+  const permission = {} as PermissionAccess;
+  const delegated = new DelegatedEditorService(publisher, access, permission);
+  const registry = new RealtimeRegistry();
+  let docId: string | null = null;
+  new DelegatedEditorRealtimeProvider(
+    registry,
+    { broadcast: () => {} } as unknown as EventBus,
+    {
+      getOwnedScope: async () => ({ workspaceId: 'workspace', docId }),
+      getInScope: async () => ({ config: { docId } }),
+    } as unknown as ChatSessionService,
+    delegated,
+    access,
+    permission
+  ).onModuleInit();
+  const upsert = registry.getRequest('copilot.delegated.editor.upsert');
+  const plugin = [
+    'frontend_list_plugin_tools',
+    'frontend_invoke_plugin_tool',
+  ] as const;
+  const lease = {
+    clientId: 'client',
+    sessionId: 'session',
+    workspaceId: 'workspace',
+    editorStateId: 'state',
+    readonly: true,
+    focused: false,
+    visible: true,
+    capabilities: [...plugin],
+  };
+  const send = async (input: unknown) =>
+    upsert.handle({ id: 'user' } as never, upsert.input.parse(input) as never, {
+      connectionId: 'connection',
+    });
+  const options = { user: 'user', session: 'session', workspace: 'workspace' };
+
+  for (const refused of [
+    { mode: 'page' },
+    { capabilities: ['frontend_read_selection'] },
+    { docId: 'doc' },
+  ]) {
+    await t.throwsAsync(async () => send({ ...lease, ...refused }));
+  }
+  await t.throwsAsync(send({ ...lease, docId: 'other', mode: 'page' }), {
+    message: 'INVALID_DELEGATED_EDITOR_SESSION',
+  });
+  await send(lease);
+  t.like(scopes[0], { docId: undefined, action: 'Workspace.Copilot' });
+  t.truthy(delegated.getLease(options, plugin[0]));
+  t.is(delegated.getLease(options, 'frontend_get_editor_state'), null);
+  t.is(delegated.getLease({ ...options, user: 'other' }, plugin[0]), null);
+
+  const answer = delegated.execute(options, plugin[0], {});
+  await new Promise(resolve => setImmediate(resolve));
+  const request = published[0].event as unknown as DelegatedToolRequest;
+  t.is(request.docId, undefined);
+  const {
+    type: _type,
+    tool: _tool,
+    args: _args,
+    deadlineAt: _at,
+    ...identity
+  } = JSON.parse(JSON.stringify(request)) as DelegatedToolRequest; // As it arrives after its way through JSON.
+  t.notThrows(() =>
+    registry
+      .getRequest('copilot.delegated.tool.respond')
+      .input.parse({ ...identity, result: {} })
+  );
+  const result = { editor_state_id: 'state', tools: [] };
+  t.false(delegated.receive('user', { ...identity, docId: 'doc', result }));
+  t.true(delegated.receive('user', { ...identity, result }));
+  t.deepEqual(await answer, {
+    ...result,
+    source: { type: 'workspace', workspace_id: 'workspace', revision: 'state' },
+  });
+
+  // A pinned chat keeps the note in which it began, and gets no access to it.
+  docId = 'doc';
+  await send(lease);
+  await send({ ...lease, visible: false });
+  t.is(delegated.getLease(options, plugin[0]), null);
+  t.like(await delegated.execute(options, plugin[0], {}), {
+    error: { code: 'FRONTEND_UNAVAILABLE' },
+  });
+
+  // Beside a note, reading the editor still needs the focus.
+  const beside = {
+    ...lease,
+    docId: 'doc',
+    mode: 'page',
+    capabilities: ['frontend_read_selection', ...plugin],
+  };
+  await send({ ...beside, clientId: 'hidden', focused: true });
+  await send(beside);
+  t.is(delegated.getLease(options, plugin[0])?.clientId, 'hidden');
+  delegated.release('user', 'hidden', 'state');
+  t.is(delegated.getLease(options, plugin[0])?.clientId, 'client');
+  t.is(delegated.getLease(options, 'frontend_read_selection'), null);
+  // An older app says nothing about being visible.
+  await send({ ...beside, visible: undefined });
+  t.is(delegated.getLease(options, plugin[0]), null);
+});
+
+test('a chat without any model says that a provider is missing', t => {
+  for (const reason of [
+    'no_compatible_target',
+    'managed_preset_unavailable',
+    'byok_disabled',
+  ]) {
+    const native = new Error(`[affine-runtime:invalid_state] ${reason}`);
+    const error = mapNativeSemanticError(native);
+    t.true(error instanceof NoCopilotProviderAvailable);
+    t.is((error as Error).cause, native);
+    // Plugins still get their own answer for it.
+    t.true(isRouteUnavailable(error));
+  }
+  const chosen = new Error('[affine-runtime:invalid_state] target_unavailable');
+  t.true(mapNativeSemanticError(chosen) instanceof CopilotPromptInvalid);
 });
 
 test('canvas reads expose top-level and frame-owned canvas blocks', async t => {

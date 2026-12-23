@@ -33,12 +33,17 @@ export type ToolCall = {
   /** Aborts when the call is over, for whatever reason. */
   signal: AbortSignal;
   workspaceId: string;
-  docId: string;
+  /** Missing if chat has no note, which only `workspace` tools allow. */
+  docId?: string;
   /** The tool declares it and the user has allowed it. */
   network: boolean;
 };
 
 export type ToolContext = ReturnType<typeof toolContext>;
+/** Without the scope `workspace`, a tool only runs beside a note. */
+export type DocumentToolContext = Omit<ToolContext, 'docId'> & {
+  readonly docId: string;
+};
 
 /**
  * What a tool's handler works with: only methods that read, and only until its

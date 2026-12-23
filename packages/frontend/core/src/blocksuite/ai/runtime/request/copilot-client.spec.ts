@@ -290,5 +290,25 @@ describe('CopilotClient action streams', () => {
         })
       ).toBeInstanceOf(expected);
     }
+    expect(
+      resolveError({
+        name: 'NO_COPILOT_PROVIDER_AVAILABLE',
+        type: 'INTERNAL_SERVER_ERROR',
+        status: 500,
+        message: 'No copilot provider available: auto',
+      })
+    ).toMatchObject({ type: 'AIUnavailable', reason: 'no-provider' });
+    const forbidden = (message: string) =>
+      resolveError({
+        name: 'ACTION_FORBIDDEN',
+        type: 'ACTION_FORBIDDEN',
+        status: 403,
+        message,
+      });
+    expect(forbidden('Copilot is disabled.')).toMatchObject({
+      type: 'AIUnavailable',
+      reason: 'off',
+    });
+    expect(forbidden('Something else.').type).toBe('GeneralNetworkError');
   });
 });

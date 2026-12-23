@@ -42,6 +42,11 @@ declare global {
   }
 }
 
+/** They need a chat that the user can see, not one with the focus. */
+export const isPluginCapability = (tool: DelegatedToolName) =>
+  tool === 'frontend_list_plugin_tools' ||
+  tool === 'frontend_invoke_plugin_tool';
+
 const LEASE_TTL_MS = 30_000;
 const TOOL_TIMEOUT_MS = 15_000;
 
@@ -96,9 +101,13 @@ export class DelegatedEditorService {
         lease.userId === options.user &&
         lease.sessionId === options.session &&
         lease.workspaceId === options.workspace &&
-        lease.focused &&
+        (lease.focused ||
+          (!!tool && isPluginCapability(tool) && lease.visible)) &&
         (!tool || lease.capabilities.includes(tool)) &&
-        (!selected || lease.expiresAt > selected.expiresAt)
+        (!selected ||
+          (lease.focused === selected.focused
+            ? lease.expiresAt > selected.expiresAt
+            : lease.focused))
       ) {
         selected = lease;
       }
@@ -118,7 +127,9 @@ export class DelegatedEditorService {
       return {
         error: {
           code: 'FRONTEND_UNAVAILABLE',
-          message: 'No focused editor is available for this session.',
+          message: isPluginCapability(tool)
+            ? 'The user does not see this chat in the app now, so plugins cannot be asked.'
+            : 'No focused editor is available for this session.',
           retryable: true,
         },
       };
@@ -128,7 +139,7 @@ export class DelegatedEditorService {
         userId: lease.userId,
         workspaceId: lease.workspaceId,
         docId: lease.docId,
-        action: 'Doc.Read',
+        action: lease.docId ? 'Doc.Read' : 'Workspace.Copilot',
       },
       [lease.sessionId]
     );
@@ -223,9 +234,10 @@ export class DelegatedEditorService {
     return {
       ...result.result,
       source: {
-        type: 'document',
+        ...(lease.docId
+          ? { type: 'document', doc_id: lease.docId }
+          : { type: 'workspace' }),
         workspace_id: lease.workspaceId,
-        doc_id: lease.docId,
         revision: lease.editorStateId,
       },
     };

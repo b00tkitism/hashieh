@@ -23,7 +23,7 @@ type PendingRequest<Request> = {
   dispose: () => void;
 };
 
-function captureHost(host: AIChatParams['host']) {
+function captureHost(host: AIChatParams['host'], isPage = false) {
   const store = host.store;
   const docId = store?.id;
   const workspace = store?.workspace;
@@ -32,7 +32,7 @@ function captureHost(host: AIChatParams['host']) {
     docId,
     workspaceId,
     isCurrent: () =>
-      host.isConnected !== false &&
+      (isPage || host.isConnected !== false) &&
       host.store === store &&
       store?.id === docId &&
       store?.workspace === workspace &&
@@ -117,7 +117,9 @@ export class AIChatRequestChannel<
           }),
         })
       : null;
-    const host = request ? captureHost(request.host) : undefined;
+    const host = request
+      ? captureHost(request.host, request.isPage)
+      : undefined;
     if (
       host &&
       (!host.isCurrent() ||
@@ -259,6 +261,11 @@ export class AIChatRequestChannel<
     pending.request = copyRequest({ ...pending.request, host });
     super.next(pending.request);
     return this.current === pending && pending.scope.isCurrent();
+  }
+
+  /** Ends a published request that no chat has taken yet. */
+  withdraw(request: Readonly<Request>) {
+    if (this.current?.request === request) this.next(null);
   }
 
   cancel(scope: AIChatEventScope) {

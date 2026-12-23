@@ -1,3 +1,4 @@
+import { openAIChat } from '../../core/src/blocksuite/ai/provider/open-chat';
 import { createWorkspaceByokLocalLease } from '../../core/src/blocksuite/ai/runtime/request/byok-local-lease';
 import {
   type PluginChatRequest,
@@ -553,6 +554,16 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
       } catch (error) {
         throw failure(error, signal);
       }
+    },
+    openChat({ prompt, markdown, host }, signal) {
+      const workspace = getWorkspace();
+      return openAIChat({
+        framework: workspace.scope,
+        host,
+        prompt,
+        markdown,
+        signal,
+      });
     },
     problem(scope): AIErrorCode | undefined {
       try {

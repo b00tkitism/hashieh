@@ -18,6 +18,8 @@ import {
   GraphQLService,
   RealtimeService,
   ServerRealtimeService,
+  ServerService,
+  UserFeatureService,
 } from '@affine/core/modules/cloud';
 import {
   GlobalDialogService,
@@ -140,6 +142,34 @@ export const WorkspaceSideEffects = () => {
       disposable.unsubscribe();
     };
   }, [workspaceDialogService]);
+
+  const { serverService, userFeatureService } = useServices({
+    ServerService,
+    UserFeatureService,
+  });
+  useEffect(() => {
+    const openSettings = async (reason: 'off' | 'no-provider') => {
+      const { userFeature } = userFeatureService;
+      userFeature.revalidate();
+      await userFeature.isRevalidating$.waitFor(loading => !loading);
+      if (userFeature.isAdmin$.value) {
+        const { baseUrl } = serverService.server;
+        window.open(new URL('/admin/ai', baseUrl), '_blank', 'noopener');
+      } else if (reason === 'off') {
+        notify.warning({ title: t['com.affine.ai.error.askAdmin']() });
+      } else {
+        workspaceDialogService.open('setting', {
+          activeTab: 'workspace:integrations',
+        });
+      }
+    };
+    const subscription = AIAppEvents.requestAISettings.subscribe(
+      ({ reason }) => {
+        openSettings(reason).catch(console.error);
+      }
+    );
+    return () => subscription.unsubscribe();
+  }, [serverService, t, userFeatureService, workspaceDialogService]);
 
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);

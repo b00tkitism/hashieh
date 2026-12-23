@@ -5,6 +5,7 @@ import {
   safeAIError,
   sessionAIError,
 } from './ai';
+import { type AIDisplay, takeDisplay } from './ai-display';
 import type {
   AIProposalHooks,
   AIProposalTicket,
@@ -17,7 +18,11 @@ import {
   copyAIJson,
   plainText,
 } from './ai-schema';
-import type { ToolCall, ToolContext } from './ai-tool-context';
+import type {
+  DocumentToolContext,
+  ToolCall,
+  ToolContext,
+} from './ai-tool-context';
 import type { DataContext } from './doc-handle';
 import { PluginError, type PluginErrorCode } from './errors';
 import { toolNetwork } from './grants';
@@ -25,6 +30,7 @@ import type { Host } from './host';
 import { Signal } from './lifetime';
 import type { Manifest } from './manifest';
 import type { Entry, Options } from './plugin';
+import { isDenied } from './read-permission';
 
 export const toolKinds = ['read', 'propose-edit', 'propose-action'] as const;
 type Dependence = 'selection' | 'document';
@@ -39,12 +45,21 @@ export type AITool = {
   outputSchema?: AIToolSchema;
   network?: boolean;
   dependsOn?: Dependence;
-  run(input: AIJson, context: ToolContext): unknown;
   /** Does what `propose-action` suggested, once the user has agreed. */
   confirm?(input: AIJson, options: { signal: AbortSignal }): unknown;
   /** How the proposal that `run` returned for this input has ended. */
   onSettled?(status: AISettledStatus, input: AIJson): unknown;
-};
+} & (
+  | {
+      /** Chat can call it without an open note. Only to read. */
+      scope: 'workspace';
+      run(input: AIJson, context: ToolContext): unknown;
+    }
+  | {
+      scope?: 'document';
+      run(input: AIJson, context: DocumentToolContext): unknown;
+    }
+);
 
 export type AIToolDescriptor = Omit<
   AITool,
@@ -59,7 +74,8 @@ export type AIToolDescriptor = Omit<
 export type AIToolIdentity = {
   account: string;
   workspaceId: string;
-  docId: string;
+  /** Missing on the page of the chat itself, which has no note. */
+  docId?: string;
   sessionId: string;
   clientId: string;
   editorStateId: string;
@@ -76,6 +92,8 @@ export type AIToolInvocation = AIToolIdentity & {
   signal: AbortSignal;
   /** Without an argument, the strictest scope. */
   current(scope?: AIToolScope): boolean;
+  /** Gets what the tool wants the user to see beside its result. */
+  show?(display: AIDisplay): void;
 };
 
 type CompiledSchema = ReturnType<typeof compileAIToolSchema>;
@@ -92,8 +110,10 @@ type Declaration = {
 type Registration = Declaration & {
   approved(): void;
   output?: CompiledSchema;
-  scope: AIToolScope;
-  run: AITool['run'];
+  /** What must not change while it runs. */
+  needs: AIToolScope;
+  /** `applicable` keeps a tool about a note from running without one. */
+  run(input: AIJson, context: ToolContext): unknown;
   confirm?: AITool['confirm'];
   onSettled?: AITool['onSettled'];
   reviewed?: DataContext;
@@ -205,7 +225,10 @@ function handlerError(error: unknown) {
   );
 }
 
-function checkedResult({ output }: Registration, value: unknown) {
+function checkedResult(
+  { output, descriptor }: Registration,
+  value: unknown
+): { result: AIJson; display?: AIDisplay } {
   let result: AIJson;
   try {
     result = copyAIJson(value, aiToolLimits.outputBytes);
@@ -218,14 +241,18 @@ function checkedResult({ output }: Registration, value: unknown) {
           cause: error,
         });
   }
-  const problem = output?.explain(result);
+  const taken =
+    descriptor.kind === 'read'
+      ? takeDisplay(result, output?.schema)
+      : { result };
+  const problem = output?.explain(taken.result);
   if (problem) {
     throw new PluginError(
       'invalid',
       `The result does not match outputSchema. ${problem}`
     );
   }
-  return result;
+  return taken;
 }
 
 export class AITools {
@@ -336,7 +363,7 @@ export class AITools {
     const tool = manifest.contributes.aiTools.find(({ id }) => id === localId);
     let declaration: Declaration | undefined;
     if (tool) {
-      const { description, kind, editor, network } = tool;
+      const { description, kind, scope, editor, network } = tool;
       try {
         const input = compileAIToolSchema(tool.inputSchema ?? noInput);
         declaration = {
@@ -352,6 +379,7 @@ export class AITools {
             revision: crypto.randomUUID(),
             description,
             kind,
+            ...(scope === 'workspace' && { scope }),
             ...(editor && { editor }),
             ...(network && { network }),
             inputSchema: input.schema,
@@ -393,6 +421,7 @@ export class AITools {
       [
         ['kind', tool.kind],
         ['description', tool.description.trim()],
+        ['scope', tool.scope === 'workspace' ? tool.scope : undefined],
         ['editor', tool.editor],
         ['network', tool.network || undefined],
         ['inputSchema', input.schema],
@@ -437,6 +466,8 @@ export class AITools {
       !tool.description.trim() ||
       tool.description.length > 400 ||
       !toolKinds.includes(tool.kind) ||
+      (tool.scope !== undefined &&
+        !['document', 'workspace'].includes(tool.scope)) ||
       (tool.editor !== undefined &&
         !['page', 'edgeless'].includes(tool.editor)) ||
       (tool.network !== undefined && typeof tool.network !== 'boolean') ||
@@ -446,6 +477,15 @@ export class AITools {
       (tool.onSettled !== undefined && typeof tool.onSettled !== 'function')
     ) {
       throw new AIError('invalid_request');
+    }
+    if (
+      tool.scope === 'workspace' &&
+      (tool.kind !== 'read' || tool.editor || tool.dependsOn)
+    ) {
+      throw new AIError(
+        'invalid_request',
+        'A tool with scope: "workspace" can only read, without editor or dependsOn.'
+      );
     }
     if ((tool.kind === 'propose-action') !== !!tool.confirm) {
       throw new AIError(
@@ -509,6 +549,7 @@ export class AITools {
       revision: isFirst ? declaration.descriptor.revision : crypto.randomUUID(),
       description: tool.description,
       kind: tool.kind,
+      ...(tool.scope === 'workspace' && { scope: tool.scope }),
       ...(tool.editor === undefined ? {} : { editor: tool.editor }),
       ...(tool.network && { network: true }),
       inputSchema: input.schema,
@@ -520,7 +561,7 @@ export class AITools {
       input,
       output,
       descriptor,
-      scope:
+      needs:
         tool.kind === 'propose-edit' ? 'editor' : (tool.dependsOn ?? 'session'),
       run: tool.run.bind(tool),
       confirm: tool.confirm?.bind(tool),
@@ -560,7 +601,7 @@ export class AITools {
       [
         identity.account,
         identity.workspaceId,
-        identity.docId,
+        identity.docId ?? 'none',
         identity.sessionId,
         identity.clientId,
         identity.editorStateId,
@@ -572,7 +613,8 @@ export class AITools {
       !identity.account ||
       this.host.aiAccount !== identity.account ||
       this.host.binding.current?.id !== identity.workspaceId ||
-      this.host.binding.activeDocId !== identity.docId ||
+      (identity.docId !== undefined &&
+        this.host.binding.activeDocId !== identity.docId) ||
       !identity.sessionId ||
       !identity.clientId ||
       !identity.editorStateId
@@ -593,7 +635,7 @@ export class AITools {
       try {
         this.assertApproved(item);
         if (
-          !this.applicable(item) ||
+          !this.applicable(item, identity) ||
           (descriptor.kind !== 'read' && !this.prepareProposal)
         ) {
           continue;
@@ -623,7 +665,13 @@ export class AITools {
     approved();
   }
 
-  private applicable({ owner, descriptor }: Declaration) {
+  private applicable(
+    { owner, descriptor }: Declaration,
+    { docId }: AIToolIdentity
+  ) {
+    if (docId === undefined && descriptor.scope !== 'workspace') {
+      return false;
+    }
     const view = this.host.binding.view?.();
     if (descriptor.editor && view?.mode !== descriptor.editor) {
       return false;
@@ -639,7 +687,7 @@ export class AITools {
     );
   }
 
-  private find(id: string, revision: string): Item {
+  private find(identity: AIToolIdentity, id: string, revision: string): Item {
     const registration = this.registrations.get(id);
     const item =
       registration?.owner.status === 'active'
@@ -648,7 +696,7 @@ export class AITools {
     if (
       !item ||
       item.descriptor.revision !== revision ||
-      !this.applicable(item)
+      !this.applicable(item, identity)
     ) {
       throw new AIError('tool_unavailable');
     }
@@ -658,7 +706,20 @@ export class AITools {
 
   validate(identity: AIToolIdentity, id: string, revision: string) {
     this.assertIdentity(identity);
-    return this.find(id, revision).owner;
+    return this.find(identity, id, revision).owner;
+  }
+
+  /** Without links to notes that the user cannot open. */
+  private reachable({ links, ...display }: AIDisplay): AIDisplay {
+    const { binding } = this.host;
+    const { workspace } = binding;
+    const shown = links?.filter(
+      ({ docId }) =>
+        workspace &&
+        binding.hasDocument(docId) &&
+        !isDenied(binding, workspace, docId)
+    );
+    return { ...display, ...(shown?.length && { links: shown }) };
   }
 
   /** Start the plugin that declares a tool. */
@@ -689,7 +750,7 @@ export class AITools {
   ): Promise<AIJson> {
     identity = { ...identity };
     this.assertIdentity(identity);
-    const found = this.find(id, revision);
+    const found = this.find(identity, id, revision);
     const { owner, descriptor } = found;
     const args = freeze(copyAIJson(input, aiToolLimits.inputBytes));
     const problem = found.input.explain(args);
@@ -733,7 +794,7 @@ export class AITools {
     const scope =
       descriptor.kind === 'propose-edit'
         ? 'editor'
-        : (task.registration?.scope ?? 'session');
+        : (task.registration?.needs ?? 'session');
     const { signal } = controller;
     const abort = () => controller.abort(new AIError('cancelled'));
     const check = () => {
@@ -745,8 +806,8 @@ export class AITools {
       if (
         (task.registration &&
           this.registrations.get(id) !== task.registration) ||
-        !this.applicable(found) ||
-        !identity.current(task.registration?.scope ?? scope)
+        !this.applicable(found, identity) ||
+        !identity.current(task.registration?.needs ?? scope)
       ) {
         throw new AIError('stale_context');
       }
@@ -797,7 +858,7 @@ export class AITools {
           .finally(() => signal.removeEventListener('abort', interrupted));
       });
     this.running.add(task);
-    let handler: Promise<AIJson> | undefined;
+    let handler: Promise<ReturnType<typeof checkedResult>> | undefined;
     let prepared: AIProposalTicket | undefined;
     let published = false;
     let settled = true;
@@ -837,7 +898,7 @@ export class AITools {
         docId: identity.docId,
         network: !!descriptor.network,
       });
-      const output = await wait(() => {
+      const { result: output, display } = await wait(() => {
         settled = false;
         handler = owner.timings.run(phaseOf(id), async () => {
           const result = await this.handle(() =>
@@ -863,6 +924,9 @@ export class AITools {
       });
       check();
       if (descriptor.kind === 'read') {
+        if (display) {
+          identity.show?.(this.reachable(display));
+        }
         return output;
       }
       const propose = this.prepareProposal;
@@ -875,7 +939,7 @@ export class AITools {
           owner,
           {
             ...identity,
-            current: () => identity.current(registration.scope),
+            current: () => identity.current(registration.needs),
           },
           descriptorCopy(registration.descriptor),
           args,

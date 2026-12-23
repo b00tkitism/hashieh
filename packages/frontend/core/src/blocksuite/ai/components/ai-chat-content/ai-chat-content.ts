@@ -214,6 +214,7 @@ export class AIChatContent extends SignalWatcher(
   private contextVersion = 0;
   private scrollTarget: AIChatMessages | undefined;
   private boundDraft: AIDraft | undefined;
+  private draftRestored: Promise<void> = Promise.resolve();
   private readonly contextOwnership = new ChatContextOwnership();
 
   get messages() {
@@ -423,9 +424,10 @@ export class AIChatContent extends SignalWatcher(
     this.chatContextValue = this.contextOwnership.reset(
       createChatContextValue()
     );
+    this.draftRestored = Promise.resolve();
     if (!this.boundDraft) return;
     const isCurrent = this.captureContext();
-    this.boundDraft
+    this.draftRestored = this.boundDraft
       .getDraft()
       .then(draft => {
         if (isCurrent()) this.restoreDraftContext(draft);
@@ -433,6 +435,26 @@ export class AIChatContent extends SignalWatcher(
       .catch(() => {
         if (isCurrent()) console.warn('AI draft could not be restored.');
       });
+  }
+
+  /** Adds what a request brings to what the user has quoted already. */
+  private async addToDraft(
+    { host, context }: AIChatParams,
+    isCurrent: () => boolean
+  ) {
+    const added = context?.markdown;
+    if (!added) return;
+    await this.updateComplete;
+    await this.draftRestored;
+    if (!isCurrent() || !this.isConnected || this.host !== host) return;
+    const { quote, markdown } = this.chatContextValue;
+    // Asking twice adds it once.
+    if (markdown.includes(added)) return;
+    const join = (before: string) => (before ? `${before}\n\n${added}` : added);
+    this.updateContext({
+      quote: join(quote),
+      markdown: join(markdown || quote),
+    });
   }
 
   public openPreviewPanel(content?: TemplateResult<1>) {
@@ -470,7 +492,11 @@ export class AIChatContent extends SignalWatcher(
           }
           const request = AIAppEvents.requestOpenWithChat.capture(params);
           if (!request) return;
-          if (this.host === params.host) {
+          if (params.addToDraft) {
+            this.addToDraft(params, request.isCurrent).catch(() => {
+              console.warn('AI chat request could not be prepared.');
+            });
+          } else if (this.host === params.host) {
             if (params.context) {
               this.updateContext(params.context);
             } else {

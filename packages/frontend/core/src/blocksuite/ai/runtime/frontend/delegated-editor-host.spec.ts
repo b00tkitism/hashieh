@@ -59,6 +59,9 @@ async function setup({
   supported = true,
   autostart = true,
   isAnswering = undefined as undefined | (() => boolean),
+  /** Without a note, as on the page of the chat itself. */
+  hasNote = true,
+  workspaceTools = false,
 } = {}) {
   const events = new Subject<unknown>();
   const changes = new Subject<void>();
@@ -81,6 +84,8 @@ async function setup({
     review: vi.fn(),
     cancel: vi.fn(),
     endSession: vi.fn(),
+    renderMarkdown: vi.fn(() => ({ dispose() {} })),
+    openDoc: vi.fn(),
     subscribe: vi.fn((listener: () => void) => {
       const subscription = changes.subscribe(listener);
       return () => subscription.unsubscribe();
@@ -92,42 +97,48 @@ async function setup({
       requests.push({ op, input });
       if (op === 'copilot.delegated.capabilities') {
         if (!supported) throw new Error('Unsupported request');
-        return { pluginTools: 1 };
+        return { pluginTools: 1, ...(workspaceTools && { workspaceTools: 1 }) };
       }
       return { ok: true };
     }),
   };
   const host = new DelegatedEditorHost({
     realtime: realtime as never,
-    host: {
-      store: { readonly$: { value: false }, slots: { blockUpdated } },
-      selection: {
-        find: (kind: { type: string }) =>
-          kind.type === 'surface'
-            ? {
-                blockId: 'surface',
-                elements: [],
-                editing: surfaceEditing,
-                inoperable: false,
-              }
-            : {
-                from: { blockId: 'block', index: selectionStart, length: 2 },
-                to: null,
-                reverse: false,
-              },
-        slots: { changed: selectionChanged },
-      },
-      std: {
-        get: () => ({
-          viewport: {
-            viewportUpdated: new Subject<void>(),
-            sizeUpdated: new Subject<void>(),
+    host: (!hasNote
+      ? undefined
+      : {
+          store: { readonly$: { value: false }, slots: { blockUpdated } },
+          selection: {
+            find: (kind: { type: string }) =>
+              kind.type === 'surface'
+                ? {
+                    blockId: 'surface',
+                    elements: [],
+                    editing: surfaceEditing,
+                    inoperable: false,
+                  }
+                : {
+                    from: {
+                      blockId: 'block',
+                      index: selectionStart,
+                      length: 2,
+                    },
+                    to: null,
+                    reverse: false,
+                  },
+            slots: { changed: selectionChanged },
           },
-        }),
-      },
-    } as never,
+          std: {
+            get: () => ({
+              viewport: {
+                viewportUpdated: new Subject<void>(),
+                sizeUpdated: new Subject<void>(),
+              },
+            }),
+          },
+        }) as never,
     workspaceId: 'workspace',
-    docId: 'doc',
+    docId: hasNote ? 'doc' : undefined,
     sessionId: 'session',
     plugins: enabled ? plugins : undefined,
     isAnswering,
@@ -149,7 +160,7 @@ async function setup({
     toolCallId: 'call',
     sessionId: 'session',
     workspaceId: 'workspace',
-    docId: 'doc',
+    ...(hasNote && { docId: 'doc' }),
     clientId: host.clientId,
     editorStateId: String(upsert().editorStateId),
     deadlineAt: Date.now() + 15_000,
@@ -271,6 +282,62 @@ describe('delegated plugin tool integration', () => {
       });
     }
   );
+
+  test('a chat without a note offers plugin tools alone, also without the focus', async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    const state = await setup({ hasNote: false, workspaceTools: true });
+    expect(state.upsert()).toEqual({
+      clientId: state.host.clientId,
+      sessionId: 'session',
+      workspaceId: 'workspace',
+      editorStateId: expect.any(String),
+      readonly: true,
+      focused: false,
+      visible: true,
+      capabilities: [
+        'frontend_list_plugin_tools',
+        'frontend_invoke_plugin_tool',
+      ],
+    });
+    expect(state.plugins.list.mock.lastCall?.[0].docId).toBeUndefined();
+    expect(JSON.parse(state.host.context())).toEqual({
+      workspace_id: 'workspace',
+      session_id: 'session',
+      editor_state_id: state.upsert().editorStateId,
+    });
+    state.events.next(state.request('frontend_list_plugin_tools'));
+    state.plugins.invoke.mockImplementationOnce(async identity => {
+      expect(identity.docId).toBeUndefined();
+      expect(identity.current('session')).toBe(true);
+      identity.show?.({ markdown: '**Three** cards' });
+      return { count: 3 };
+    });
+    state.events.next(state.request());
+    state.events.next(state.request('frontend_read_selection'));
+    await vi.advanceTimersByTimeAsync(0);
+    const [listed, read, invoked] = state.responses();
+    expect(listed.result).toMatchObject({ tools: [state.descriptor] });
+    expect(read.error).toMatchObject({ code: 'FRONTEND_READ_FAILED' });
+    expect(invoked.result).toMatchObject({
+      result: { count: 3 },
+      display: { markdown: '**Three** cards' },
+    });
+  });
+
+  test('a chat without a note asks nothing more of an older server', async () => {
+    const state = await setup({ hasNote: false });
+    expect(state.requests.map(({ op }) => op)).toEqual([
+      'copilot.delegated.capabilities',
+    ]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(state.requests).toHaveLength(1);
+  });
+
+  test('only a server that knows it hears whether the chat is visible', async () => {
+    expect((await setup()).upsert()).not.toHaveProperty('visible');
+    const state = await setup({ workspaceTools: true });
+    expect(state.upsert()).toMatchObject({ docId: 'doc', visible: true });
+  });
 
   test('older servers retain four existing reads and cache negotiation failure', async () => {
     const state = await setup({ supported: false });

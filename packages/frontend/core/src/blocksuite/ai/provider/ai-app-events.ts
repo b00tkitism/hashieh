@@ -19,6 +19,7 @@ export const AIAppEvents = {
   }>(),
   requestLogin: new Subject<{ host?: EditorHost | null }>(),
   requestUpgradePlan: new Subject<{ host?: EditorHost | null }>(),
+  requestAISettings: new Subject<{ reason: 'off' | 'no-provider' }>(),
   userInfo,
   previewPanelOpenChange: new Subject<boolean>(),
 };

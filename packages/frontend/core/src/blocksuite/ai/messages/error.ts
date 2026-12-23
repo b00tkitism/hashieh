@@ -12,6 +12,7 @@ import { property } from 'lit/decorators.js';
 import {
   AIAppEvents,
   type AIError,
+  AIUnavailableError,
   PaymentRequiredError,
   SelectedSourcesFailedError,
   SelectedSourcesLimitExceededError,
@@ -264,6 +265,17 @@ export function AIChatErrorRenderer(
     return PaymentRequiredErrorRenderer(host);
   } else if (error instanceof UnauthorizedError) {
     return LoginRequiredErrorRenderer(host);
+  } else if (error instanceof AIUnavailableError) {
+    const { reason } = error;
+    return GeneralErrorRenderer({
+      text:
+        reason === 'off'
+          ? I18n['com.affine.ai.error.off']()
+          : I18n['com.affine.ai.error.noProvider'](),
+      actionText: I18n['com.affine.ai.error.openSettings'](),
+      actionTooltip: '',
+      onClick: () => AIAppEvents.requestAISettings.next({ reason }),
+    });
   } else if (error instanceof SelectedSourcesProcessingError) {
     return GeneralErrorRenderer({
       text: I18n['com.affine.ai.error.selectedSourcesProcessing'](),

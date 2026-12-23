@@ -6,7 +6,7 @@ import type { CoreScopes, CoreServices } from '@affine-ext/internals/services';
 import type { LiveData } from '@toeverything/infra';
 import type { z } from 'zod';
 
-import type { ToolContext } from '../src/ai-tool-context';
+import type { DocumentToolContext, ToolContext } from '../src/ai-tool-context';
 import type { createContext } from '../src/context';
 import type { coreScopes, coreServices } from '../src/core-services';
 import type { PluginError } from '../src/errors';
@@ -35,7 +35,8 @@ export function contract(
   canvas: Canvas,
   records: Records,
   collection: Collection,
-  tool: ToolContext,
+  tool: DocumentToolContext,
+  workspaceTool: ToolContext,
   configure: ReturnType<ExtensionRegistry['stable']>,
   error: PluginError
 ) {
@@ -54,6 +55,7 @@ export function contract(
   typed satisfies Strict<Omit<SDK.PluginContext, 'plugins' | 'ui'>>;
   context.ai satisfies Strict<SDK.AI>;
   tool satisfies Strict<SDK.AIToolContext>;
+  workspaceTool satisfies Strict<SDK.AIWorkspaceToolContext>;
   tool.docs satisfies Strict<SDK.AIToolContext['docs']>;
   tool.search satisfies Strict<SDK.AIToolContext['search']>;
   tool.storage.device satisfies Strict<SDK.AIToolStorage['device']>;

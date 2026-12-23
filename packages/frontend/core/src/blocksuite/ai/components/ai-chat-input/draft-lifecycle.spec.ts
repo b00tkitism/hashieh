@@ -235,6 +235,60 @@ test('a queued open survives parent connection and is added below the stored dra
   expect(AIAppEvents.requestOpenWithChat.value).toBeNull();
 });
 
+test('what a plugin hands over is added to the stored draft and is not sent', async () => {
+  const added = { quote: 'from a plugin', markdown: 'from a plugin' };
+  const { element, pending } = await setup('nested', content => {
+    AIAppEvents.requestOpenWithChat.next({
+      host: content.host!,
+      input: 'plugin prompt',
+      context: added,
+      addToDraft: true,
+    });
+  });
+  const request = AIAppEvents.requestSendWithChat;
+  const input = element.querySelector<DraftInput>('draft-lifecycle-input')!;
+  const send = vi.spyOn(input, 'send').mockResolvedValue(undefined);
+  await input.updateComplete;
+  pending.resolve({ ...saved, ...selectedDraftContext() });
+  await vi.waitFor(() =>
+    expect(input.textarea.value).toBe('saved input\n\nplugin prompt')
+  );
+  const merged = {
+    ...selectedDraftContext(),
+    quote: 'saved quote\n\nfrom a plugin',
+    markdown: 'saved markdown\n\nfrom a plugin',
+    images: saved.images,
+  };
+  await vi.waitFor(() =>
+    expect(element.chatContextValue).toMatchObject(merged)
+  );
+
+  // Without a prompt, what the user has typed stays as it is.
+  AIAppEvents.requestOpenWithChat.next({
+    host: element.host!,
+    context: added,
+    addToDraft: true,
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(input.textarea.value).toBe('saved input\n\nplugin prompt');
+  expect(element.chatContextValue).toMatchObject(merged);
+  expect(send).not.toHaveBeenCalled();
+  expect(request.value).toBeNull();
+});
+
+test('a request without a prompt is received once a chat has it', async () => {
+  const { element, pending } = await setup('nested');
+  pending.resolve(saved);
+  await element.updateComplete;
+  const channel = AIAppEvents.requestOpenWithChat;
+  const published = channel.publish({
+    host: element.host!,
+    context: {},
+    addToDraft: true,
+  });
+  expect(await channel.received(published!)).toBe(true);
+});
+
 test('an unrelated mounted content view cannot consume a target open request', async () => {
   await setup('content');
   const { element, pending } = await setup('nested', content => {

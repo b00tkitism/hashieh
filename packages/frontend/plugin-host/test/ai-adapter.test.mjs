@@ -115,6 +115,7 @@ async function setup() {
       },
     },
   };
+  const drafts = [];
   const core = '../../core/src/';
   const { affineAI } = await loadModule(
     '../src/ai-adapter.ts',
@@ -127,6 +128,12 @@ async function setup() {
     },
     {
       '@affine/graphql': { getCopilotRouteOptionsQuery: 'route-options' },
+      [core + 'blocksuite/ai/provider/open-chat']: {
+        openAIChat: async options => {
+          drafts.push(options);
+          return true;
+        },
+      },
       [core + 'blocksuite/ai/runtime/request/byok-local-lease']: {
         createWorkspaceByokLocalLease: async () => state.byokLeaseId,
       },
@@ -163,6 +170,7 @@ async function setup() {
   };
   return {
     adapter,
+    drafts,
     scope,
     input,
     state,
@@ -923,4 +931,14 @@ test('problems are told without a request, and their changes are watched', async
   assert.equal(fixture.boundServer.listeners.size, 0);
   assert.equal(fixture.changes.size, 0);
   assert.equal(fixture.requests.length, 0);
+});
+
+test('a text for the chat goes to the open workspace, and to no server', async () => {
+  const { adapter, drafts, workspace, requests, calls } = await setup();
+  const draft = { prompt: 'Why?', markdown: 'Card', host: {} };
+  const { signal } = new AbortController();
+  assert.equal(await adapter.openChat(draft, signal), true);
+  assert.deepEqual(drafts, [{ ...draft, framework: workspace.scope, signal }]);
+  assert.equal(calls.length, 0);
+  assert.equal(requests.length, 0);
 });

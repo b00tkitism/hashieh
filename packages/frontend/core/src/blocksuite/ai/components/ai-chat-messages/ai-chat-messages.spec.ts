@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { ChatMessageUser } from '../../chat-panel/message/user';
 import { AIChatErrorRenderer, AIErrorWrapper } from '../../messages/error';
+import { AIAppEvents } from '../../provider/ai-app-events';
 import {
+  AIUnavailableError,
   GeneralNetworkError,
   RequestTimeoutError,
   SelectedSourcesLimitExceededError,
@@ -57,6 +59,48 @@ describe('AIChatMessages scrolling', () => {
           'Private provider payload'
         );
       } finally {
+        target.remove();
+      }
+    }
+  );
+
+  test.each([
+    ['off', 'turned off on this server'],
+    ['no-provider', 'Add an AI provider'],
+  ] as const)(
+    'AI that is %s says so, with the way to the settings',
+    async (reason, expected) => {
+      if (!customElements.get('ai-error-wrapper'))
+        customElements.define('ai-error-wrapper', AIErrorWrapper);
+      const target = document.createElement('div');
+      document.body.append(target);
+      const opened = vi.fn();
+      const subscription = AIAppEvents.requestAISettings.subscribe(opened);
+      const retry = vi.fn();
+      try {
+        render(
+          AIChatErrorRenderer(
+            new AIUnavailableError(reason, 'private'),
+            undefined,
+            retry
+          ),
+          target
+        );
+        const wrapper =
+          target.querySelector<AIErrorWrapper>('ai-error-wrapper')!;
+        await wrapper.updateComplete;
+        const content = wrapper.shadowRoot!;
+        expect(content.textContent).toContain(expected);
+        expect(content.textContent).not.toContain('private');
+        content
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="ai-error-action-button"]'
+          )!
+          .click();
+        expect(opened).toHaveBeenCalledExactlyOnceWith({ reason });
+        expect(retry).not.toHaveBeenCalled();
+      } finally {
+        subscription.unsubscribe();
         target.remove();
       }
     }

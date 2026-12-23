@@ -1,3 +1,5 @@
+import type { EditorHost } from '@blocksuite/affine/std';
+
 import {
   type AIChatContent,
   type AIChatEvent,
@@ -11,6 +13,7 @@ import {
   isAIErrorCode,
   safeAIError,
 } from './ai-error';
+import { plainText } from './ai-schema';
 import type { Host } from './host';
 import { type Entry, isEnabled, type Options } from './plugin';
 import { isDenied } from './read-permission';
@@ -79,6 +82,14 @@ export type AIChatAdapterEvent =
   | { type: 'object'; value?: unknown }
   | { type: 'complete'; reason: 'stop' | 'tool-calls'; usage?: AIUsage };
 
+/** What `openChat` puts in the message that the user can then send. */
+export type AIChatDraft = {
+  prompt: string;
+  markdown: string;
+  /** The note beside which the chat opens. Without one, on its own page. */
+  host?: EditorHost;
+};
+
 export type AIAdapter = {
   /**
    * With `starting`, a request follows with the same signal. The adapter can
@@ -107,11 +118,56 @@ export type AIAdapter = {
     scope: AIScope,
     signal: AbortSignal
   ): Promise<AISearchHit[]>;
+  /**
+   * Opens the app's own chat and adds to what the user has typed there. Sends
+   * nothing. False if there is no chat.
+   */
+  openChat?(input: AIChatDraft, signal: AbortSignal): Promise<boolean>;
   /** Why requests would fail, as far as this device can tell. */
   problem?(scope: AIScope): AIErrorCode | undefined;
   /** Reports changes that `problem` may show. It can report too much. */
   watch?(listener: () => void): () => void;
 };
+
+export const chatDraftLimits = Object.freeze({
+  prompt: 8000,
+  items: 8,
+  label: 100,
+  context: 32_768,
+});
+
+type AIContextItem = AIRequest['context'][number];
+
+function chatDraft(prompt: unknown, context: unknown): AIChatDraft {
+  const invalid = (message: string): never => {
+    throw new AIError('invalid_request', message);
+  };
+  const text = prompt ?? '';
+  const items = context ?? [];
+  if (typeof text !== 'string') {
+    return invalid('prompt must be text.');
+  }
+  if (!Array.isArray(items)) {
+    return invalid('context must be a list.');
+  }
+  const parts = items.map((item: Partial<AIContextItem> | null) =>
+    typeof item?.label === 'string' &&
+    typeof item.text === 'string' &&
+    plainText(item.label, chatDraftLimits.label) &&
+    item.text.trim()
+      ? `${plainText(item.label, chatDraftLimits.label)}:\n\n${item.text.trim()}`
+      : invalid('Each item of context needs a label and a text.')
+  );
+  const markdown = parts.join('\n\n');
+  if (
+    text.length > chatDraftLimits.prompt ||
+    items.length > chatDraftLimits.items ||
+    markdown.length > chatDraftLimits.context
+  ) {
+    throw new AIError('limit_exceeded');
+  }
+  return { prompt: text.trim(), markdown };
+}
 
 export const aiLimits = Object.freeze({
   inputChars: 32_768,
@@ -702,7 +758,40 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
     });
   }
 
+  /** Whatever goes wrong with the chat, nothing has been sent. */
+  async function openChat(
+    { prompt, context }: { prompt?: string; context?: AIContextItem[] } = {},
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<boolean> {
+    // The user reads the text and decides, so it needs no permission.
+    aiAuthorization(host, entry, options)();
+    if (host.ai.isRunning()) {
+      throw new AIError('permission_denied');
+    }
+    const input = chatDraft(prompt, context);
+    const workspace = host.binding.workspace;
+    if (!workspace || host.isShared || !options.ai?.openChat) {
+      return false;
+    }
+    const either = signal
+      ? AbortSignal.any([signal, lifetime.signal])
+      : lifetime.signal;
+    if (either.aborted) {
+      throw new AIError('cancelled');
+    }
+    const editor = host.binding.view?.()?.host;
+    const opened = await options.ai.openChat(
+      { ...input, ...(editor && { host: editor }) },
+      either
+    );
+    if (either.aborted) {
+      throw new AIError('cancelled');
+    }
+    return opened;
+  }
+
   const api = {
+    openChat,
     async availability({
       signal,
     }: { signal?: AbortSignal } = {}): Promise<AIAvailability> {

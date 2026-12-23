@@ -461,7 +461,8 @@ export class AIChatComposer extends SignalWatcher(
     if (!request) return;
 
     const { context, host } = params;
-    if (this.host !== host || !context) return;
+    // The chat adds the context of these itself, once the draft is there.
+    if (this.host !== host || !context || 'addToDraft' in params) return;
 
     this.updateContext(
       DRAFT_CONTEXT_FIELDS.some(field => Object.hasOwn(context, field))

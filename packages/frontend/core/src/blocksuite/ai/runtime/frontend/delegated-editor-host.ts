@@ -1,12 +1,14 @@
 import type { NbstoreService } from '@affine/core/modules/storage';
 import type {
   DelegatedToolCancel,
+  DelegatedToolIdentity,
   DelegatedToolName,
   DelegatedToolRequest,
   DelegatedToolResponse,
 } from '@affine/realtime';
 import type {
   PluginAIBridge,
+  PluginAIDisplay,
   PluginAIIdentity,
   PluginAIScope,
 } from '@affine-ext/host/ai';
@@ -32,10 +34,11 @@ type Realtime = Pick<NbstoreService['realtime'], 'request' | 'subscribe'>;
 
 type HostOptions = {
   realtime: Realtime;
-  host: EditorHost;
+  /** Without it and `docId`, only plugin tools for the workspace are there. */
+  host?: EditorHost;
   sessionId: string;
   workspaceId: string;
-  docId: string;
+  docId?: string;
   plugins?: PluginAIBridge;
   /** Whether the chat still answers. If unknown, it counts as answering. */
   isAnswering?: () => boolean;
@@ -126,6 +129,8 @@ export class DelegatedEditorHost {
   private pluginSupport?: {
     account: string;
     enabled: boolean;
+    /** Takes leases without a note, and `visible`. */
+    workspace: boolean;
     expiresAt: number;
   };
   private heartbeat?: ReturnType<typeof setTimeout>;
@@ -147,7 +152,7 @@ export class DelegatedEditorHost {
   private readonly inFlight = new Map<
     string,
     {
-      identity: ReturnType<DelegatedEditorHost['identity']>;
+      identity: DelegatedToolIdentity;
       abort: AbortController;
     }
   >();
@@ -166,7 +171,9 @@ export class DelegatedEditorHost {
       workspace_id: this.options.workspaceId,
       doc_id: this.options.docId,
       session_id: this.options.sessionId,
-      ...lightEditorContext(this.options.host, this.editorStateId),
+      ...(this.options.host
+        ? lightEditorContext(this.options.host, this.editorStateId)
+        : { editor_state_id: this.editorStateId }),
       ...(proposals.length && { plugin_proposals: proposals }),
     });
   }
@@ -202,29 +209,30 @@ export class DelegatedEditorHost {
       this.editorStateId = crypto.randomUUID();
       this.scheduleStateUpsert();
     };
-    this.blockSubscription =
-      this.options.host.store.slots.blockUpdated.subscribe(() => {
-        this.documentRevision++;
-        changed();
-      });
+    const { host } = this.options;
+    this.blockSubscription = host?.store.slots.blockUpdated.subscribe(() => {
+      this.documentRevision++;
+      changed();
+    });
     this.metadataSignature = this.getMetadataSignature();
     this.pluginUnsubscribe = this.options.plugins?.subscribe(() => {
       this.refreshMetadataState(true);
     });
-    this.selectionSubscription =
-      this.options.host.selection.slots.changed.subscribe(() => {
-        this.refreshMetadataState(true);
-      });
-    const viewport = this.options.host.std.get(
-      GfxControllerIdentifier
-    ).viewport;
-    const viewportChanged = () => {
-      if (getLiveEditorMode(this.options.host) === 'edgeless') changed();
-    };
-    this.viewportSubscriptions = [
-      viewport.viewportUpdated.subscribe(viewportChanged),
-      viewport.sizeUpdated.subscribe(viewportChanged),
-    ];
+    if (host) {
+      this.selectionSubscription = host.selection.slots.changed.subscribe(
+        () => {
+          this.refreshMetadataState(true);
+        }
+      );
+      const viewport = host.std.get(GfxControllerIdentifier).viewport;
+      const viewportChanged = () => {
+        if (getLiveEditorMode(host) === 'edgeless') changed();
+      };
+      this.viewportSubscriptions = [
+        viewport.viewportUpdated.subscribe(viewportChanged),
+        viewport.sizeUpdated.subscribe(viewportChanged),
+      ];
+    }
     window.addEventListener('focus', this.focusChanged);
     window.addEventListener('blur', this.focusChanged);
     document.addEventListener('visibilitychange', this.focusChanged);
@@ -296,11 +304,13 @@ export class DelegatedEditorHost {
   }
 
   private getSelectionSignature() {
-    const text = this.options.host.selection.find(TextSelection);
-    const surface = this.options.host.selection.find(SurfaceSelection);
+    const { host } = this.options;
+    if (!host) return '';
+    const text = host.selection.find(TextSelection);
+    const surface = host.selection.find(SurfaceSelection);
     return JSON.stringify([
-      getLiveEditorMode(this.options.host),
-      getLiveSelectionIds(this.options.host),
+      getLiveEditorMode(host),
+      getLiveSelectionIds(host),
       text ? { from: text.from, to: text.to, reverse: text.reverse } : null,
       surface
         ? {
@@ -314,9 +324,10 @@ export class DelegatedEditorHost {
   }
 
   private getMetadataSignature() {
+    const { host } = this.options;
     return JSON.stringify([
-      getLiveEditorMode(this.options.host),
-      this.options.host.store.readonly$.value,
+      host && getLiveEditorMode(host),
+      host?.store.readonly$.value,
       this.getSelectionSignature(),
       this.getToolsSignature(),
     ]);
@@ -410,14 +421,16 @@ export class DelegatedEditorHost {
   }
 
   private async negotiatedCapabilities(): Promise<DelegatedToolName[]> {
+    const editor = this.options.host ? capabilities : [];
     const identity = this.pluginIdentity();
-    if (!identity || !this.pluginTools().length) return capabilities;
+    if (!identity || !this.pluginTools().length) return editor;
     if (
       !this.pluginSupport ||
       this.pluginSupport.account !== identity.account ||
       this.pluginSupport.expiresAt <= Date.now()
     ) {
       let enabled = false;
+      let workspace = false;
       try {
         const result = await this.options.realtime.request(
           'copilot.delegated.capabilities',
@@ -425,18 +438,21 @@ export class DelegatedEditorHost {
           { timeoutMs: 1_000, signal: this.lifetimeAbort.signal }
         );
         enabled = result.pluginTools === 1;
+        workspace = enabled && result.workspaceTools === 1;
       } catch {
         enabled = false;
       }
       this.pluginSupport = {
         account: identity.account,
         enabled,
+        workspace,
         expiresAt: Date.now() + 30_000,
       };
     }
-    return this.pluginSupport.enabled
-      ? [...capabilities, ...pluginCapabilities]
-      : capabilities;
+    const { enabled, workspace } = this.pluginSupport;
+    return (this.options.host ? enabled : workspace)
+      ? [...editor, ...pluginCapabilities]
+      : editor;
   }
 
   private requestUpsert() {
@@ -462,18 +478,27 @@ export class DelegatedEditorHost {
             if (this.publishedStates.size <= KNOWN_STATES) break;
             this.publishedStates.delete(id);
           }
+          const { host } = this.options;
+          if (!host && !advertised.length) {
+            // An older server, or nothing to offer. There is no lease to keep.
+            this.publishedEditorStateId = editorStateId;
+            continue;
+          }
+          const visible = document.visibilityState === 'visible';
           await this.options.realtime.request(
             'copilot.delegated.editor.upsert',
             {
               clientId: this.clientId,
               sessionId: this.options.sessionId,
               workspaceId: this.options.workspaceId,
-              docId: this.options.docId,
+              ...(host && {
+                docId: this.options.docId,
+                mode: getLiveEditorMode(host),
+              }),
               editorStateId,
-              mode: getLiveEditorMode(this.options.host),
-              readonly: this.options.host.store.readonly$.value,
-              focused:
-                document.visibilityState === 'visible' && document.hasFocus(),
+              readonly: host?.store.readonly$.value ?? true,
+              focused: visible && document.hasFocus(),
+              ...(this.pluginSupport?.workspace && { visible }),
               capabilities: advertised,
             }
           );
@@ -598,23 +623,20 @@ export class DelegatedEditorHost {
     signal: AbortSignal,
     isCurrent: (scope?: PluginAIScope) => boolean
   ) {
+    const { host } = this.options;
+    if (host) {
+      switch (request.tool) {
+        case 'frontend_get_editor_state':
+          return readEditorState(host, this.editorStateId);
+        case 'frontend_read_selection':
+          return readSelection(host, this.editorStateId, request.args);
+        case 'frontend_read_nodes':
+          return readNodes(host, this.editorStateId, request.args);
+        case 'frontend_snapshot_document':
+          return snapshotDocument(host, this.editorStateId, request.args);
+      }
+    }
     switch (request.tool) {
-      case 'frontend_get_editor_state':
-        return readEditorState(this.options.host, this.editorStateId);
-      case 'frontend_read_selection':
-        return readSelection(
-          this.options.host,
-          this.editorStateId,
-          request.args
-        );
-      case 'frontend_read_nodes':
-        return readNodes(this.options.host, this.editorStateId, request.args);
-      case 'frontend_snapshot_document':
-        return snapshotDocument(
-          this.options.host,
-          this.editorStateId,
-          request.args
-        );
       case 'frontend_list_plugin_tools': {
         if (Object.keys(request.args).length) throw new Error('INVALID_INPUT');
         return {
@@ -637,9 +659,13 @@ export class DelegatedEditorHost {
         ) {
           throw new Error('INVALID_INPUT');
         }
+        let display: PluginAIDisplay | undefined;
         const result = await plugins.invoke(
           {
             ...identity,
+            show: value => {
+              display = value;
+            },
             editorStateId: request.editorStateId,
             requestId: request.requestId,
             signal,
@@ -655,6 +681,7 @@ export class DelegatedEditorHost {
           tool_id: id,
           revision,
           result,
+          ...(display && { display }),
         };
       }
       default:
@@ -662,7 +689,7 @@ export class DelegatedEditorHost {
     }
   }
 
-  private identity(request: DelegatedToolRequest) {
+  private identity(request: DelegatedToolRequest): DelegatedToolIdentity {
     const {
       requestId,
       runId,
@@ -686,11 +713,11 @@ export class DelegatedEditorHost {
   }
 
   private sameIdentity(
-    expected: ReturnType<DelegatedEditorHost['identity']>,
-    actual: ReturnType<DelegatedEditorHost['identity']>
+    expected: DelegatedToolIdentity,
+    actual: DelegatedToolIdentity
   ) {
     return Object.entries(expected).every(
-      ([key, value]) => actual[key as keyof typeof actual] === value
+      ([key, value]) => actual[key as keyof DelegatedToolIdentity] === value
     );
   }
 

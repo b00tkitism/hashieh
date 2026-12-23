@@ -2,6 +2,7 @@ import {
   CopilotPromptInvalid,
   CopilotQuotaExceeded,
   NetworkError,
+  NoCopilotProviderAvailable,
 } from '../../../base';
 
 const LLM_TIMEOUT_ERROR_PREFIX = 'llm_timeout:';
@@ -41,7 +42,8 @@ export function isRouteUnavailable(error: unknown): boolean {
   const reason = nativeReason(error);
   return (
     (reason !== undefined && NO_ROUTE.has(reason)) ||
-    (error instanceof CopilotPromptInvalid &&
+    ((error instanceof CopilotPromptInvalid ||
+      error instanceof NoCopilotProviderAvailable) &&
       error.cause !== undefined &&
       isRouteUnavailable(error.cause))
   );
@@ -58,6 +60,12 @@ export function mapNativeSemanticError(error: unknown): unknown {
     );
     unavailable.cause = error;
     return unavailable;
+  }
+  if (message !== undefined && NO_ROUTE.has(message)) {
+    // Chat tells the user to set up a provider.
+    const missing = new NoCopilotProviderAvailable({ modelId: 'auto' });
+    missing.cause = error;
+    return missing;
   }
   if (message === 'access_unavailable') {
     return new CopilotQuotaExceeded();

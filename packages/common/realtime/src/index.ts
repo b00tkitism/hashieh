@@ -6,7 +6,14 @@ export const WORKSPACE_MEMBERS_REQUEST_TAKE_MAX = 100;
 export interface RealtimeRequestMap {
   'copilot.delegated.capabilities': {
     input: Record<string, never>;
-    output: { pluginTools: 1 };
+    output: {
+      pluginTools: 1;
+      /**
+       * Takes leases without a note, and `visible`. Older servers refuse a
+       * lease with either.
+       */
+      workspaceTools?: 1;
+    };
   };
   'copilot.delegated.editor.upsert': {
     input: DelegatedEditorLeaseInput;
@@ -344,11 +351,14 @@ export interface DelegatedEditorLeaseInput {
   clientId: string;
   sessionId: string;
   workspaceId: string;
-  docId: string;
+  /** Missing, as `mode`, for a chat that has no note. */
+  docId?: string;
   editorStateId: string;
-  mode: 'page' | 'edgeless';
+  mode?: 'page' | 'edgeless';
   readonly: boolean;
   focused: boolean;
+  /** The user can see the chat, which is enough for plugin tools. */
+  visible?: boolean;
   capabilities: DelegatedToolName[];
 }
 
@@ -358,7 +368,7 @@ export interface DelegatedToolIdentity {
   toolCallId: string;
   sessionId: string;
   workspaceId: string;
-  docId: string;
+  docId?: string;
   clientId: string;
   editorStateId: string;
 }

@@ -7,6 +7,7 @@ export enum AIErrorType {
   PaymentRequired = 'PaymentRequired',
   Unauthorized = 'Unauthorized',
   RequestTimeout = 'RequestTimeout',
+  AIUnavailable = 'AIUnavailable',
   SelectedSourcesProcessing = 'SelectedSourcesProcessing',
   SelectedSourcesFailed = 'SelectedSourcesFailed',
   SelectedSourcesUnavailable = 'SelectedSourcesUnavailable',
@@ -37,6 +38,18 @@ export class GeneralNetworkError extends BaseAIError {
   readonly type = AIErrorType.GeneralNetworkError;
 
   constructor(message: string = 'Network error') {
+    super(message);
+  }
+}
+
+/** AI is `off` on this server, or nobody has set up a model for the request. */
+export class AIUnavailableError extends BaseAIError {
+  readonly type = AIErrorType.AIUnavailable;
+
+  constructor(
+    readonly reason: 'off' | 'no-provider',
+    message: string
+  ) {
     super(message);
   }
 }
@@ -105,6 +118,7 @@ export type AIError =
   | PaymentRequiredError
   | GeneralNetworkError
   | RequestTimeoutError
+  | AIUnavailableError
   | SelectedSourcesProcessingError
   | SelectedSourcesFailedError
   | SelectedSourcesUnavailableError

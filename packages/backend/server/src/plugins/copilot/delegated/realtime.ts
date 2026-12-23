@@ -6,7 +6,7 @@ import { PermissionAccess } from '../../../core/permission';
 import { RealtimeRegistry, realtimeUserRoom } from '../../../core/realtime';
 import { CopilotAccessService } from '../access';
 import { ChatSessionService } from '../session';
-import { DelegatedEditorService } from './service';
+import { DelegatedEditorService, isPluginCapability } from './service';
 
 const identity = {
   requestId: z.string().uuid(),
@@ -14,10 +14,16 @@ const identity = {
   toolCallId: z.string().min(1).max(256),
   sessionId: z.string().min(1),
   workspaceId: z.string().min(1),
-  docId: z.string().min(1),
+  docId: z.string().min(1).optional(),
   clientId: z.string().min(1).max(128),
   editorStateId: z.string().min(1).max(128),
 };
+/**
+ * Without a document, a lease gives no access to one, so every chat of the user
+ * can have it: also a pinned chat, which is shown beside any note.
+ */
+const isLeaseOf = (docId: string | undefined, sessionDocId?: string | null) =>
+  docId === undefined || docId === sessionDocId;
 const responseSchema = z
   .object({
     ...identity,
@@ -62,7 +68,7 @@ export class DelegatedEditorRealtimeProvider implements OnModuleInit {
         if (!user) {
           throw new Error('INVALID_DELEGATED_EDITOR_SESSION');
         }
-        return { pluginTools: 1 as const };
+        return { pluginTools: 1 as const, workspaceTools: 1 as const };
       },
     });
     const leaseInput = z
@@ -70,11 +76,12 @@ export class DelegatedEditorRealtimeProvider implements OnModuleInit {
         clientId: z.string().min(1).max(128),
         sessionId: z.string().min(1),
         workspaceId: z.string().min(1),
-        docId: z.string().min(1),
+        docId: z.string().min(1).optional(),
         editorStateId: z.string().min(1).max(128),
-        mode: z.enum(['page', 'edgeless']),
+        mode: z.enum(['page', 'edgeless']).optional(),
         readonly: z.boolean(),
         focused: z.boolean(),
+        visible: z.boolean().optional(),
         capabilities: z
           .array(
             z.enum([
@@ -88,7 +95,12 @@ export class DelegatedEditorRealtimeProvider implements OnModuleInit {
           )
           .max(6),
       })
-      .strict();
+      .strict()
+      .refine(
+        ({ docId, mode, capabilities }) =>
+          docId ? !!mode : !mode && capabilities.every(isPluginCapability),
+        { message: 'A lease without a document is for plugin tools only.' }
+      );
     this.registry.registerRequest({
       name: 'copilot.delegated.editor.upsert',
       input: leaseInput,
@@ -103,7 +115,7 @@ export class DelegatedEditorRealtimeProvider implements OnModuleInit {
         if (
           !scope ||
           scope.workspaceId !== input.workspaceId ||
-          scope.docId !== input.docId
+          !isLeaseOf(input.docId, scope.docId)
         ) {
           throw new Error('INVALID_DELEGATED_EDITOR_SESSION');
         }
@@ -112,7 +124,7 @@ export class DelegatedEditorRealtimeProvider implements OnModuleInit {
             userId: user.id,
             workspaceId: input.workspaceId,
             docId: input.docId,
-            action: 'Doc.Read',
+            action: input.docId ? 'Doc.Read' : 'Workspace.Copilot',
           },
           [input.sessionId]
         );
@@ -128,7 +140,7 @@ export class DelegatedEditorRealtimeProvider implements OnModuleInit {
           workspaceId: input.workspaceId,
           personal: mode === 'personal',
         });
-        if (!session || session.config.docId !== input.docId) {
+        if (!session || !isLeaseOf(input.docId, session.config.docId)) {
           throw new Error('INVALID_DELEGATED_EDITOR_SESSION');
         }
         const lease = this.delegated.upsert(

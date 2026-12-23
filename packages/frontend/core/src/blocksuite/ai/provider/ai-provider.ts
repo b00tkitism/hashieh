@@ -19,6 +19,10 @@ export interface AIChatParams {
   autoSelect?: boolean;
   context?: Partial<ChatContextValue | null>;
   fromAnswer?: boolean;
+  /** Keep what the user has typed and quoted, and add to it. */
+  addToDraft?: boolean;
+  /** For the page of the chat itself, whose host is not in the document. */
+  isPage?: boolean;
 }
 
 export interface AISendParams {

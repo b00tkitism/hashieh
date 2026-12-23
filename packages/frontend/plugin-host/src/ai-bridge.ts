@@ -1,46 +1,105 @@
 import type { PluginAIBridge } from '../types/ai';
+import { AIError } from './ai-error';
+import { describePlugins, pluginsTool, pluginsToolId } from './ai-plugins';
 import type { Host } from './host';
 
-let bridge: PluginAIBridge | undefined;
+/** Without plugins, nothing here depends on who asks. */
+const nobody = 'no-plugins';
 
-export function setPluginAIHost(host: Host | undefined) {
-  bridge = host
-    ? {
-        accountId: () => host.aiAccount,
-        list(identity) {
-          try {
-            return host.ai.list(identity);
-          } catch {
-            return [];
-          }
-        },
-        invoke: (identity, id, revision, args) =>
-          host.ai.invoke(identity, id, revision, args),
-        proposal(id) {
-          const state = host.proposals?.state(id);
-          return (
-            state ?? { id, status: host.proposals?.outcome(id) ?? 'unknown' }
-          );
-        },
-        outcomes: sessionId => host.proposals?.ofSession(sessionId) ?? [],
-        review: id => host.proposals?.review(id),
-        cancel: (clientId, sessionId) =>
-          host.proposals?.cancel(clientId, sessionId),
-        endSession: sessionId => host.proposals?.endSession(sessionId),
-        subscribe(listener) {
-          const tools = host.ai.changes.subscribe(listener);
-          const updates = host.updates.subscribe(listener);
-          const proposals = host.proposals?.changes.subscribe(listener);
-          return () => {
-            tools();
-            updates();
-            proposals?.();
-          };
-        },
-      }
-    : undefined;
+type Render = NonNullable<PluginAIBridge['renderMarkdown']>;
+
+let host: Host | undefined;
+let isSafeMode = false;
+let render: Render | undefined;
+
+/** In safe mode, chat can only learn which plugins there are. */
+export function setPluginAIHost(
+  runtime: Host | undefined,
+  options: { isSafeMode?: boolean; renderMarkdown?: Render } = {}
+) {
+  host = runtime;
+  isSafeMode = !!options.isSafeMode;
+  render = options.renderMarkdown;
 }
 
-export function getPluginAI(): PluginAIBridge | undefined {
+const running = () => (isSafeMode ? undefined : host);
+const accountId = () => {
+  const runtime = running();
+  return runtime?.aiAccount ?? (runtime?.entries.size ? undefined : nobody);
+};
+
+const bridge: PluginAIBridge = {
+  accountId,
+  list(identity) {
+    if (identity.account !== accountId()) {
+      return [];
+    }
+    let tools: unknown[] = [];
+    try {
+      tools = running()?.ai.list(identity) ?? [];
+    } catch {
+      // Another note is open than the one that the chat is beside.
+    }
+    return [...tools, pluginsTool()];
+  },
+  async invoke(identity, id, revision, args) {
+    const runtime = running();
+    if (id === pluginsToolId) {
+      if (revision !== pluginsTool().revision) {
+        throw new AIError('tool_unavailable');
+      }
+      if (
+        identity.signal.aborted ||
+        identity.account !== accountId() ||
+        !identity.current('session')
+      ) {
+        throw new AIError('stale_context');
+      }
+      return describePlugins(host, args, isSafeMode);
+    }
+    if (!runtime) {
+      throw new AIError('tool_unavailable');
+    }
+    return runtime.ai.invoke(identity, id, revision, args);
+  },
+  proposal(id) {
+    const proposals = running()?.proposals;
+    return (
+      proposals?.state(id) ?? {
+        id,
+        status: proposals?.outcome(id) ?? 'unknown',
+      }
+    );
+  },
+  outcomes: sessionId => running()?.proposals?.ofSession(sessionId) ?? [],
+  review: id => running()?.proposals?.review(id),
+  cancel: (clientId, sessionId) =>
+    running()?.proposals?.cancel(clientId, sessionId),
+  endSession: sessionId => running()?.proposals?.endSession(sessionId),
+  subscribe(listener) {
+    const runtime = host;
+    const off = [
+      runtime?.ai.changes.subscribe(listener),
+      runtime?.updates.subscribe(listener),
+      runtime?.proposals?.changes.subscribe(listener),
+    ];
+    return () => off.forEach(dispose => dispose?.());
+  },
+  renderMarkdown(element, markdown) {
+    if (render && running()?.binding.workspace) {
+      return render(element, markdown);
+    }
+    element.textContent = markdown;
+    return { dispose: () => element.replaceChildren() };
+  },
+  openDoc(docId, blockId) {
+    const binding = running()?.binding;
+    if (binding?.workspace && binding.hasDocument(docId)) {
+      binding.openDoc?.(docId, { blockId });
+    }
+  },
+};
+
+export function getPluginAI(): PluginAIBridge {
   return bridge;
 }

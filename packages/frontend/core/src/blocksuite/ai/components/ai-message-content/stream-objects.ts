@@ -27,6 +27,7 @@ import { classMap } from 'lit/directives/class-map.js';
 import type { AffineAIPanelState } from '../../widgets/ai-panel/type';
 import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { StreamObject } from '../ai-chat-messages';
+import { readPluginDisplay } from './plugin-display';
 
 const frontendReadTools = new Set([
   'frontend_get_editor_state',
@@ -163,8 +164,8 @@ export class ChatContentStreamObjects extends SignalWatcher(
 ) {
   override connectedCallback() {
     super.connectedCallback();
-    const unsubscribe = getPluginAI()?.subscribe(() => this.requestUpdate());
-    if (unsubscribe) this._disposables.add(unsubscribe);
+    const unsubscribe = getPluginAI().subscribe(() => this.requestUpdate());
+    this._disposables.add(unsubscribe);
   }
   static override styles = css`
     .reasoning-wrapper {
@@ -473,23 +474,20 @@ export class ChatContentStreamObjects extends SignalWatcher(
       proposal?.type === 'proposal' &&
       typeof proposal.proposalId === 'string'
     ) {
-      const state = bridge?.proposal(proposal.proposalId);
-      const status = state?.status ?? 'unknown';
+      const state = bridge.proposal(proposal.proposalId);
+      const status = state.status;
       const isAction =
-        status !== 'unknown' &&
-        !!state &&
-        'isAction' in state &&
-        state.isAction;
+        status !== 'unknown' && 'isAction' in state && state.isAction;
       const label = isAction
         ? I18n[`com.affine.plugins.ai.action.${status}`]()
         : I18n[`com.affine.plugins.ai.status.${status}`]();
       return html`<div role="status" aria-live="polite">
         <p>${label}</p>
         ${
-          state?.status === 'pending'
+          state.status === 'pending'
             ? html`<button
                 type="button"
-                @click=${() => bridge?.review(state.id)}
+                @click=${() => bridge.review(state.id)}
               >
                 ${
                   isAction
@@ -500,6 +498,21 @@ export class ChatContentStreamObjects extends SignalWatcher(
             : nothing
         }
       </div>`;
+    }
+    const display = discovering ? undefined : readPluginDisplay(result.display);
+    if (display) {
+      return html`<div role="status" aria-live="polite">
+        <plugin-tool-display .display=${display}></plugin-tool-display>
+      </div>`;
+    }
+    if (result.tool_id === 'affine:plugins') {
+      // The model puts this into words.
+      return html`<tool-result-card
+        .name=${I18n['com.affine.ai.chat-panel.tool.plugin.listed']()}
+        .icon=${ToolIcon()}
+        .width=${this.width}
+        .results=${[]}
+      ></tool-result-card>`;
     }
     const label = discovering
       ? I18n['com.affine.ai.chat-panel.tool.plugin.discovered']({

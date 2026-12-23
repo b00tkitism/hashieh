@@ -122,11 +122,20 @@ const aiTool = z
     id: z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/),
     description: z.string().trim().min(1).max(400),
     kind: z.enum(['read', 'propose-edit', 'propose-action']),
+    scope: z.enum(['document', 'workspace']).optional(),
     editor: z.enum(['page', 'edgeless']).optional(),
     network: z.boolean().optional(),
     inputSchema: z.record(z.unknown()).refine(isToolInput).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ scope, kind, editor }) =>
+      scope !== 'workspace' || (kind === 'read' && !editor),
+    {
+      path: ['scope'],
+      message: 'A tool with the scope "workspace" can only read, in any editor',
+    }
+  );
 const link = z
   .string()
   .max(2048)

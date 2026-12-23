@@ -1,7 +1,8 @@
 export interface PluginAIIdentity {
   account: string;
   workspaceId: string;
-  docId: string;
+  /** Missing on the page of the chat itself, which has no note. */
+  docId?: string;
   sessionId: string;
   clientId: string;
   editorStateId: string;
@@ -30,9 +31,19 @@ export interface PluginAIProposal {
   notice?: 'offline' | 'timeout' | 'undo-failed';
 }
 
+/** Written by a plugin. `renderMarkdown` and `openDoc` make it harmless. */
+export interface PluginAIDisplay {
+  title?: string;
+  markdown?: string;
+  links?: { docId: string; blockId?: string; label: string }[];
+}
+
 export interface PluginAIBridge {
   accountId(): string | undefined;
-  /** Tools of plugins that have not started have no `outputSchema`. */
+  /**
+   * With a tool of the host that describes the installed plugins, also if none
+   * runs. Tools of plugins that have not started have no `outputSchema`.
+   */
   list(identity: PluginAIIdentity): unknown[];
   /**
    * Rejects with an error named "AIError". Its code is one of the SDK's
@@ -43,8 +54,16 @@ export interface PluginAIBridge {
     signal: AbortSignal;
     /** Without an argument, the strictest scope. */
     current(scope?: PluginAIScope): boolean;
+    /** Gets what the user should see beside the result. */
+    show?(display: PluginAIDisplay): void;
   }, id: string, revision: string, args: unknown): Promise<unknown>;
   subscribe(listener: () => void): () => void;
+  /**
+   * Fills the element. No HTML of the text gets in, and links only lead to web
+   * pages and notes. Shows the text as it is if no plugin can run.
+   */
+  renderMarkdown(element: Element, markdown: string): { dispose(): void };
+  openDoc(docId: string, blockId?: string): void;
   /**
    * After a reload only the outcome is left. It is `unknown` for a proposal
    * that another device or account made, or whose outcome was never known.
@@ -59,4 +78,5 @@ export interface PluginAIBridge {
   endSession(sessionId: string): void;
 }
 
-export function getPluginAI(): PluginAIBridge | undefined;
+/** Works without plugins too. Then it only tells chat that there are none. */
+export function getPluginAI(): PluginAIBridge;

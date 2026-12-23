@@ -754,7 +754,10 @@ export class AIChatInput extends SignalWatcher(
       server?.account$.value?.id === accountId &&
       (!captured || captured());
     if (!channel.consume(params) || !isCurrent()) return;
-    if (input === undefined) return;
+    if (input === undefined) {
+      channel.acknowledge(scope);
+      return;
+    }
     this.deferChatRequest(scope, isCurrent, async signal => {
       captured ??= runtime?.captureRequest();
       if (input) await withDraftAbort(this.draftRestored, signal);

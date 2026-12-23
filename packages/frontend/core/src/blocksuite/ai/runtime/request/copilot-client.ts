@@ -24,6 +24,7 @@ import {
 import { getCurrentStore } from '@toeverything/infra';
 
 import {
+  AIUnavailableError,
   GeneralNetworkError,
   PaymentRequiredError,
   SelectedSourcesFailedError,
@@ -69,6 +70,16 @@ function codeToError(error: UserFriendlyError) {
   }
   if (error.name === 'COPILOT_SELECTED_SOURCES_LIMIT_EXCEEDED') {
     return new SelectedSourcesLimitExceededError(error.message);
+  }
+  if (error.name === 'NO_COPILOT_PROVIDER_AVAILABLE') {
+    return new AIUnavailableError('no-provider', error.message);
+  }
+  // The server has no error of its own for this.
+  if (
+    error.name === 'ACTION_FORBIDDEN' &&
+    error.message === 'Copilot is disabled.'
+  ) {
+    return new AIUnavailableError('off', error.message);
   }
   switch (error.status) {
     case 401:

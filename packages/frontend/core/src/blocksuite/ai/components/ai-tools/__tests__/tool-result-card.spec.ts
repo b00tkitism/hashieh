@@ -6,14 +6,32 @@ import type { PluginAIBridge } from '@affine-ext/host/ai';
 import { ImageProxyService } from '@blocksuite/affine/shared/adapters';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { PluginToolDisplay } from '../../ai-message-content/plugin-display';
 import { ChatContentStreamObjects } from '../../ai-message-content/stream-objects';
 import { ToolResultCard } from '../tool-result-card';
 import { WebCrawlTool } from '../web-crawl';
 import { WebSearchTool } from '../web-search';
 
-const plugins = vi.hoisted(() => ({
-  bridge: undefined as PluginAIBridge | undefined,
-}));
+const plugins = vi.hoisted(() => {
+  // What the host gives to chat if no plugin can run.
+  const none: PluginAIBridge = {
+    accountId: () => 'nobody',
+    list: () => [],
+    invoke: async () => ({}),
+    subscribe: () => () => {},
+    proposal: id => ({ id, status: 'unknown' }),
+    outcomes: () => [],
+    review() {},
+    cancel() {},
+    endSession() {},
+    renderMarkdown(element, markdown) {
+      element.textContent = markdown;
+      return { dispose: () => element.replaceChildren() };
+    },
+    openDoc() {},
+  };
+  return { none, bridge: none };
+});
 vi.mock('@affine-ext/host/ai', () => ({ getPluginAI: () => plugins.bridge }));
 
 function defineOnce(name: string, ctor: CustomElementConstructor) {
@@ -24,7 +42,7 @@ function defineOnce(name: string, ctor: CustomElementConstructor) {
 
 describe('AI tool result image proxy', () => {
   beforeEach(() => {
-    plugins.bridge = undefined;
+    plugins.bridge = plugins.none;
     vi.unstubAllGlobals();
   });
 
@@ -238,6 +256,113 @@ describe('AI tool result image proxy', () => {
     }
   });
 
+  test('the host draws what a plugin wants to show, and links open notes', async () => {
+    defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
+    defineOnce('plugin-tool-display', PluginToolDisplay);
+    const openDoc = vi.fn();
+    const dispose = vi.fn();
+    const renderMarkdown = vi.fn((element: Element, markdown: string) => {
+      element.textContent = markdown;
+      return { dispose };
+    });
+    plugins.bridge = { ...plugins.none, openDoc, renderMarkdown };
+    const stream = document.createElement(
+      'chat-content-stream-objects'
+    ) as ChatContentStreamObjects;
+    const answer = (display: unknown) => [
+      {
+        type: 'tool-result' as const,
+        toolCallId: 'invoke',
+        toolName: 'frontend_invoke_plugin_tool',
+        args: {},
+        result: { tool_id: 'a.b:cards', result: { count: 3 }, display },
+      },
+    ];
+    const hostile = '<img src=x onerror=alert(1)>';
+    stream.answer = answer({
+      title: hostile,
+      markdown: `**Due** ${hostile}`,
+      links: [
+        { docId: 'note', blockId: 'block', label: `Go ${hostile}` },
+        { docId: '', label: 'nowhere' },
+        { docId: 7, label: 'nowhere' },
+        null,
+      ],
+    });
+    document.body.append(stream);
+    try {
+      await stream.updateComplete;
+      const shown = stream.querySelector(
+        'plugin-tool-display'
+      ) as PluginToolDisplay;
+      await shown.updateComplete;
+      expect(stream.querySelector('img')).toBeNull();
+      expect(shown.querySelector('.plugin-display-title')?.textContent).toBe(
+        hostile
+      );
+      expect(renderMarkdown).toHaveBeenCalledOnce();
+      expect(renderMarkdown.mock.calls[0][1]).toBe(`**Due** ${hostile}`);
+      expect(stream.querySelector('tool-result-card')).toBeNull();
+      const buttons = shown.querySelectorAll('button');
+      expect([...buttons].map(item => item.textContent?.trim())).toEqual([
+        `Go ${hostile}`,
+      ]);
+      buttons[0].click();
+      expect(openDoc).toHaveBeenCalledWith('note', 'block');
+
+      // What did not change stays, and with it what the user has selected.
+      shown.requestUpdate();
+      await shown.updateComplete;
+      expect(renderMarkdown).toHaveBeenCalledOnce();
+      shown.display = { markdown: 'Other' };
+      await shown.updateComplete;
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(shown.textContent).toContain('Other');
+      expect(shown.querySelector('button')).toBeNull();
+
+      // Without anything to show, the result looks as before.
+      stream.answer = answer({ links: 'nowhere' });
+      await stream.updateComplete;
+      expect(stream.querySelector('plugin-tool-display')).toBeNull();
+      expect(stream.querySelector('tool-result-card')).not.toBeNull();
+      expect(dispose).toHaveBeenCalledTimes(2);
+    } finally {
+      stream.remove();
+    }
+  });
+
+  test('looking up the plugins shows no raw data', async () => {
+    defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
+    defineOnce('tool-result-card', ToolResultCard);
+    const stream = document.createElement(
+      'chat-content-stream-objects'
+    ) as ChatContentStreamObjects;
+    stream.answer = [
+      {
+        type: 'tool-result',
+        toolCallId: 'invoke',
+        toolName: 'frontend_invoke_plugin_tool',
+        args: {},
+        result: {
+          tool_id: 'affine:plugins',
+          result: { plugins: [{ id: 'a.b', name: 'Raw' }] },
+        },
+      },
+    ];
+    document.body.append(stream);
+    try {
+      await stream.updateComplete;
+      const card = stream.querySelector('tool-result-card');
+      expect(card).toHaveProperty(
+        'name',
+        I18n['com.affine.ai.chat-panel.tool.plugin.listed']()
+      );
+      expect(card).toHaveProperty('results', []);
+    } finally {
+      stream.remove();
+    }
+  });
+
   test('proposal cards use live host state, never a provider claim of approval', async () => {
     defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
     let update: (() => void) | undefined;
@@ -245,6 +370,7 @@ describe('AI tool result image proxy', () => {
     const unsubscribe = vi.fn();
     const review = vi.fn();
     plugins.bridge = {
+      ...plugins.none,
       accountId: () => 'account',
       list: () => [],
       invoke: async () => ({}),

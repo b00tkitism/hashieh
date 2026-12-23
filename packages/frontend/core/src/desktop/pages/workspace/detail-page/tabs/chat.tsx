@@ -182,21 +182,24 @@ export const EditorChatPanel = ({
     ) ?? null;
   useEffect(() => {
     if (!host || !workspaceId) return;
-    requestService.setActiveEditorFactory(
-      sessionId =>
-        new DelegatedEditorHost({
-          realtime: serverRealtimeService,
-          host,
-          sessionId,
-          workspaceId,
-          docId: doc.id,
-          plugins: getPluginAI(),
-          isAnswering: () =>
-            ['loading', 'transmitting'].includes(
-              runtime?.getSnapshot().status ?? 'idle'
-            ),
-        })
-    );
+    requestService.setActiveEditorFactory(sessionId => {
+      const chat = runtime
+        ?.getSnapshot()
+        .sessions.find(item => item.sessionId === sessionId);
+      // A pinned chat stays open beside other notes, which it does not read.
+      const isOfDoc = !chat || chat.docId === doc.id;
+      return new DelegatedEditorHost({
+        realtime: serverRealtimeService,
+        ...(isOfDoc && { host, docId: doc.id }),
+        sessionId,
+        workspaceId,
+        plugins: getPluginAI(),
+        isAnswering: () =>
+          ['loading', 'transmitting'].includes(
+            runtime?.getSnapshot().status ?? 'idle'
+          ),
+      });
+    });
     return () => requestService.setActiveEditorFactory(undefined);
   }, [
     doc.id,
@@ -210,7 +213,7 @@ export const EditorChatPanel = ({
   useEffect(() => {
     if (!activeSessionId) return;
     // Nobody can see the proposals of a chat that is not open.
-    return () => getPluginAI()?.endSession(activeSessionId);
+    return () => getPluginAI().endSession(activeSessionId);
   }, [activeSessionId]);
   const appSidebarConfig = useMemo<AppSidebarConfig>(() => {
     return {

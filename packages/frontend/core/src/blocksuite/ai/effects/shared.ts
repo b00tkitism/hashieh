@@ -2,6 +2,7 @@ import { effects as tooltipEffects } from '@blocksuite/affine-components/tooltip
 
 import { ArtifactSkeleton } from '../components/ai-artifact-skeleton';
 import { ChatContentImages } from '../components/ai-message-content/images';
+import { PluginToolDisplay } from '../components/ai-message-content/plugin-display';
 import { ChatContentPureText } from '../components/ai-message-content/pure-text';
 import { ChatContentRichText } from '../components/ai-message-content/rich-text';
 import { ChatContentStreamObjects } from '../components/ai-message-content/stream-objects';
@@ -41,6 +42,7 @@ const sharedElements = {
   'chat-content-pure-text': ChatContentPureText,
   'chat-content-rich-text': ChatContentRichText,
   'chat-content-stream-objects': ChatContentStreamObjects,
+  'plugin-tool-display': PluginToolDisplay,
   'text-renderer': TextRenderer,
   'tool-call-card': ToolCallCard,
   'tool-result-card': ToolResultCard,

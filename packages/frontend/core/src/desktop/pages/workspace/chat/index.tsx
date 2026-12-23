@@ -2,6 +2,7 @@ import { observeResize, useConfirmModal } from '@affine/component';
 import {
   AIChatRuntime,
   createAIRequestService,
+  DelegatedEditorHost,
   useAIChatElement,
   useAIChatRuntime,
   WorkspaceAIChatSessionStrategy,
@@ -12,6 +13,7 @@ import {
   AIChatToolbar,
   configureAIChatToolbar,
 } from '@affine/core/blocksuite/ai/components/ai-chat-toolbar';
+import { registerChatPage } from '@affine/core/blocksuite/ai/provider/open-chat';
 import { getViewManager } from '@affine/core/blocksuite/manager/view';
 import { NotificationServiceImpl } from '@affine/core/blocksuite/view-extensions/editor-view/notification-service';
 import { useAIChatConfig } from '@affine/core/components/hooks/affine/use-ai-chat-config';
@@ -43,6 +45,7 @@ import {
 } from '@affine/core/modules/workbench';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { useI18n } from '@affine/i18n';
+import { getPluginAI } from '@affine-ext/host/ai';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { BlockStdScope } from '@blocksuite/affine/std';
 import type { Workspace } from '@blocksuite/affine/store';
@@ -134,6 +137,20 @@ export const Component = () => {
     [requestService, workspaceId]
   );
   const snapshot = useAIChatRuntime(runtime);
+  const realtime = useService(ServerRealtimeService);
+  useEffect(() => {
+    // Without a note, the chat can use what plugins offer for the workspace.
+    requestService.setActiveEditorFactory(
+      sessionId =>
+        new DelegatedEditorHost({
+          realtime,
+          sessionId,
+          workspaceId,
+          plugins: getPluginAI(),
+        })
+    );
+    return () => requestService.setActiveEditorFactory(undefined);
+  }, [realtime, requestService, workspaceId]);
   const session =
     snapshot?.sessions.find(
       session => session.sessionId === snapshot.activeSessionId
@@ -229,6 +246,9 @@ export const Component = () => {
       content.onboardingOffsetY = -100;
     },
   });
+
+  const pageHost = isBodyProvided ? mockStd?.host : undefined;
+  useEffect(() => pageHost && registerChatPage(pageHost), [pageHost]);
 
   useAIChatElement({
     containerRef: chatToolContainerRef,

@@ -20,16 +20,18 @@ import { connectWindows } from './cross-window';
 import { reviewedOrigin } from './data';
 import { claimDesktop, reportPageWork } from './desktop-bridge';
 import { watchDeveloper, withDeveloper } from './dev-mode';
+import { markdownViews } from './doc-convert';
 import { EditorBridge } from './editor';
 import { errorText, PluginError } from './errors';
 import { Host } from './host';
 import { connectWorkspaces } from './known-workspaces';
+import { Lifetime } from './lifetime';
 import { flushWriters } from './local-writer';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
 import { bindNavigation } from './navigation';
 import type { SendRequest } from './net';
-import { authPlatform } from './oauth';
+import { authPlatform, openExternal as openWebPage } from './oauth';
 import { commandPalette } from './palette';
 import { askPermission } from './permission-question';
 import { type Options } from './plugin';
@@ -148,6 +150,7 @@ async function manageInSafeMode(
       setSourceEnabled(storage, id, value, source),
   });
   safeModeHost = runtime;
+  setPluginAIHost(runtime, { isSafeMode: true });
   try {
     const { sources, account, server } = await discoverSources(
       platform,
@@ -270,7 +273,16 @@ export async function bootPluginHost(
       runtime.unsavedWork.connectDesktop(reportPageWork);
     }
     host = runtime;
-    setPluginAIHost(runtime);
+    setPluginAIHost(runtime, {
+      renderMarkdown(element, markdown) {
+        const lifetime = new Lifetime();
+        const { binding } = runtime;
+        markdownViews({ binding, lifetime, check() {} }, url =>
+          openWebPage(url, platform, openExternal)
+        )(element, markdown);
+        return { dispose: () => lifetime.dispose() };
+      },
+    });
     const bridge = new EditorBridge(runtime);
     editor = bridge;
     views = new ActiveViews(runtime.binding, () => {

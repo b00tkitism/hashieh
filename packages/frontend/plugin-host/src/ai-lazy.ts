@@ -30,6 +30,8 @@ export function lazyAI(getWorkspace: () => Workspace): AIAdapter {
     quota: async (scope, signal) => (await load()).quota?.(scope, signal),
     search: async (query, limit, scope, signal) =>
       (await (await load()).search?.(query, limit, scope, signal)) ?? [],
+    openChat: async (input, signal) =>
+      (await (await load()).openChat?.(input, signal)) ?? false,
     problem: scope => loaded?.problem?.(scope),
     watch(listener) {
       let stop: (() => void) | undefined;
