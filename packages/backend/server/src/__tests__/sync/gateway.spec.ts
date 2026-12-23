@@ -1980,6 +1980,24 @@ test('awareness requires Doc.Read but not Doc.Update', async t => {
       awarenessUpdate: 'AQID',
     });
 
+    // Plugins let readers appear to others as viewers.
+    const fromReader = waitForEvent<{
+      docId: string;
+      awarenessUpdate: string;
+    }>(ownerSocket, 'space:broadcast-awareness-update');
+    readerSocket.emit('space:update-awareness', {
+      spaceType: 'workspace',
+      spaceId: workspace.id,
+      docId,
+      awarenessUpdate: 'BAUG',
+    });
+    t.deepEqual(await fromReader, {
+      spaceType: 'workspace',
+      spaceId: workspace.id,
+      docId,
+      awarenessUpdate: 'BAUG',
+    });
+
     const updateError = getErrorResponse(
       t,
       await emitWithAck(readerSocket, 'space:push-doc-update', {
