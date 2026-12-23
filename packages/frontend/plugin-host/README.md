@@ -88,8 +88,7 @@ Create `org.example.words/affine-plugin.json`:
         "title": "Count words",
         "keybinding": "$mod+Shift+KeyY",
         "editor": {
-          "surfaces": ["toolbar", "mobile"],
-          "selection": "text"
+          "surfaces": ["toolbar", "mobile"]
         }
       }
     ]

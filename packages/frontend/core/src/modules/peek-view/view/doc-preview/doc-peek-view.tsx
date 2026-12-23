@@ -9,6 +9,7 @@ import { useEnableAI } from '@affine/core/components/hooks/affine/use-enable-ai'
 import { PageNotFound } from '@affine/core/desktop/pages/404';
 import { EditorService } from '@affine/core/modules/editor';
 import { DebugLogger } from '@affine/debug';
+import { PluginDocument } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { Bound } from '@blocksuite/affine/global/gfx';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
@@ -149,6 +150,12 @@ function DocPeekPreviewEditor({
 
   return (
     <AffineErrorBoundary>
+      <PluginDocument
+        workspace={doc.workspace}
+        id={doc.id}
+        readonly={readonly}
+        overlay
+      />
       <Scrollable.Root>
         <Scrollable.Viewport
           className={clsx('affine-page-viewport', styles.affineDocViewport)}

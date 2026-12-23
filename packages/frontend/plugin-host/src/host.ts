@@ -370,9 +370,9 @@ export class Host {
       this.commands.set(command.id, entry);
       this.actions.register(command, lifetime);
       lifetime.add(() => this.commands.delete(command.id), 'host:command');
-      const off = this.options.palette?.(command, async () => {
+      const off = this.options.palette?.(command, async (...args) => {
         try {
-          await this.execute(command.id);
+          await this.execute(command.id, ...args);
         } catch (error) {
           notify(`${manifest.name}: ${errorText(error)}`);
         }
@@ -498,6 +498,14 @@ export class Host {
     }
     this.handlers.set(id, handler);
     return entry.lifetime.add(() => this.handlers.delete(id), 'command');
+  }
+
+  /** Start the plugin that owns a command, which can take a while. */
+  async prepare(id: string) {
+    const owner = this.commands.get(id);
+    if (owner) {
+      await this.activate(owner.manifest.id);
+    }
   }
 
   execute = async (id: string, ...args: unknown[]) => {

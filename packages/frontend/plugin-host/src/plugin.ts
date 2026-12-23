@@ -148,7 +148,7 @@ export type Options = {
   timeout?: number;
   palette?: (
     meta: Manifest['contributes']['commands'][number],
-    run: () => Promise<void>
+    run: (...args: unknown[]) => Promise<void>
   ) => () => void;
   execute?: (id: string) => unknown;
   /** Undefined when the service does not exist in the current scope. */

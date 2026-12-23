@@ -34,6 +34,8 @@ export function PluginDocument(props: {
   workspace: unknown;
   id: string;
   readonly: boolean;
+  /** Shown over the page, such as a peek view. The page returns after it. */
+  overlay?: boolean;
 }): null;
 
 export function PluginSettings(props?: { pluginId?: string }): ReactElement;

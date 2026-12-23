@@ -55,6 +55,7 @@ const command = z
     id: token,
     title: name,
     keybinding: name.optional(),
+    keybindingScope: z.enum(['editor', 'app']).optional(),
     icon: icon.optional(),
     menus: z
       .array(z.enum(['doc.header', 'doc.menu', 'docs.context', 'app.export']))

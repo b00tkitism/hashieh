@@ -1,22 +1,22 @@
 import { useI18n } from '@affine/i18n';
 import { useRef, useState } from 'react';
 
-import type { Target } from './actions';
 import { errorText } from './errors';
 import { Glyph } from './glyph';
 import { panelStyle } from './panel-style';
 import { isEnabled } from './plugin';
 import { editor, host } from './runtime';
 import { PluginSlot, usePluginSlot } from './slots';
+import type { Target } from './targets';
 import { notify } from './ui';
 
 export function MobilePluginSheet() {
   const t = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [at, setAt] = useState<Target>();
+  const [targets, setTargets] = useState<Target[]>([]);
   const [filter, setFilter] = useState('');
   const [expanded, setExpanded] = useState(false);
-  const capture = useRef<Target | undefined>(undefined);
+  const capture = useRef<Target[]>([]);
   const sidebar = usePluginSlot('doc.sidebar');
   const appSidebar = usePluginSlot('app.sidebar');
   const runtime = host;
@@ -29,10 +29,14 @@ export function MobilePluginSheet() {
   if (!sidebar && !appSidebar && !commands.length) {
     return null;
   }
+  const at = targets.length === 1 ? targets[0] : undefined;
   const actions = at ? runtime.actions.forTarget(at, 'mobile') : [];
   const visible = commands.filter(
     command =>
-      (!at || !command.editor?.surfaces.includes('mobile')) &&
+      // The list above has the others. This one works like the palette.
+      !actions.some(({ id }) => id === command.id) &&
+      (!command.editor ||
+        runtime.actions.resolve(command.id, targets, 'palette')) &&
       [command.title, ...(command.editor?.aliases ?? [])]
         .join(' ')
         .toLowerCase()
@@ -49,17 +53,12 @@ export function MobilePluginSheet() {
           if (event.pointerType === 'mouse') {
             event.preventDefault();
           }
-
-          const targets = runtime.actions.read();
-          capture.current = targets.length === 1 ? targets[0] : undefined;
+          capture.current = runtime.actions.read();
         }}
         onClick={event => {
-          const targets = runtime.actions.read();
-          setAt(
-            (event.detail && capture.current) ||
-              (targets.length === 1 ? targets[0] : undefined)
-          );
-          capture.current = undefined;
+          const captured = event.detail ? capture.current : [];
+          setTargets(captured.length ? captured : runtime.actions.read());
+          capture.current = [];
           setFilter('');
           setExpanded(false);
           dialog.current?.showModal();
@@ -106,7 +105,7 @@ export function MobilePluginSheet() {
                     key={item.id}
                     onClick={() => {
                       dialog.current?.close();
-                      editor?.run(item.id, at);
+                      editor?.run(item.id, [at], 'mobile').catch(console.error);
                     }}
                   >
                     <Glyph path={item.icon} />
@@ -151,12 +150,11 @@ export function MobilePluginSheet() {
                   key={command.id}
                   onClick={() => {
                     dialog.current?.close();
-                    runtime
-                      .execute(
-                        command.id,
-                        ...(command.editor && at ? [at] : [])
-                      )
-                      .catch(error => notify(errorText(error)));
+                    const running =
+                      command.editor && editor
+                        ? editor.run(command.id, targets, 'palette')
+                        : runtime.execute(command.id);
+                    running.catch(error => notify(errorText(error)));
                   }}
                 >
                   {command.title}

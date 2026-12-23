@@ -91,6 +91,21 @@ const seams = {
     'afterCopy',
   ],
   'plugin-host/src/runtime.tsx': ['beforeReplace', 'afterCopy', 'afterRebuild'],
+  'core/src/modules/peek-view/view/doc-preview/doc-peek-view.tsx': [
+    'PluginDocument',
+  ],
+  'core/src/commands/registry/registry.ts': ['skipRegister'],
+  // editor.ts adds plugin commands to the menus under these names.
+  '../../blocksuite/affine/shared/src/services/toolbar-service/registry.ts': [
+    'AffineToolbarModuleIdentifier',
+  ],
+  '../../blocksuite/affine/widgets/toolbar/src/utils.ts': ['custom:affine:*'],
+  '../../blocksuite/affine/widgets/slash-menu/src/consts.ts': [
+    'affine-slash-menu-widget',
+  ],
+  '../../blocksuite/affine/widgets/slash-menu/src/extensions.ts': [
+    'AFFINE_SLASH_MENU_WIDGET',
+  ],
   '../../blocksuite/affine/blocks/root/src/clipboard/image-metadata.ts': [
     'afterRebuild',
   ],

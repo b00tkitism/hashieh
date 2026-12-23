@@ -9,6 +9,7 @@ import type { WorkspacesService } from '../../core/src/modules/workspace';
 import type { SecretRequest, SecretResponse } from '../types/preload';
 import { bindPermissions } from './access';
 import { connectAccounts } from './accounts';
+import { ActiveViews } from './active-views';
 import { affineWorkspace } from './affine-workspace';
 import { setPluginAIHost } from './ai-bridge';
 import { prepareAIEdit } from './ai-edits';
@@ -55,7 +56,8 @@ export let host: Host | undefined;
 export let editor: EditorBridge | undefined;
 
 const snapshot = snapshotMiddleware();
-let services: ReturnType<typeof useFramework> | undefined;
+let views: ActiveViews<ReturnType<typeof useFramework>> | undefined;
+let container: { unsubscribe(): void } | undefined;
 let rootServices: ReturnType<typeof useFramework> | undefined;
 const empty = () => () => {};
 
@@ -170,7 +172,7 @@ export async function bootPluginHost(
       service: identifier => {
         const { workspace } = runtime.binding;
         const scope =
-          services ??
+          views?.current?.provider ??
           (workspace ? affineWorkspace(workspace).scope : rootServices);
         return scope?.getOptional(identifier);
       },
@@ -184,7 +186,15 @@ export async function bootPluginHost(
     } satisfies Options);
     host = runtime;
     setPluginAIHost(runtime);
-    editor = new EditorBridge(runtime);
+    const bridge = new EditorBridge(runtime);
+    editor = bridge;
+    views = new ActiveViews(runtime.binding, () => {
+      container?.unsubscribe();
+      bridge.switched();
+      // On mobile, AFFiNE can bind the container after the last BlockSuite
+      // mount and layout event. Recheck the active view at that boundary too.
+      container = runtime.binding.view?.()?.watchHost(bridge.refresh);
+    });
 
     bindPermissions(runtime);
     transferHooks.beforeDelete.add(removeBlockData);
@@ -221,7 +231,7 @@ export async function bootPluginHost(
       if (runtime.entries.size) {
         await bindNavigation(
           runtime,
-          () => services,
+          () => views?.current?.provider,
           () => editor
         );
       }
@@ -337,40 +347,37 @@ export function PluginDocument({
   workspace,
   id,
   readonly,
+  overlay = false,
 }: {
   workspace: unknown;
   id: string;
   readonly: boolean;
+  overlay?: boolean;
 }) {
   const provider = useFramework();
+  const view = useRef<ReturnType<NonNullable<typeof views>['show']>>(undefined);
   const readOnlyRef = useRef(readonly);
   readOnlyRef.current = readonly;
   useEffect(() => {
-    if (!host?.entries.size) {
+    if (!host?.entries.size || !views) {
       return;
     }
-    services = provider;
-    host.binding.set(workspace as Workspace, id, readOnlyRef.current);
-    // On mobile, AFFiNE can bind the container after the last BlockSuite
-    // mount and layout event. Recheck the active view at that boundary too.
-    const container =
-      editor && host.binding.view?.()?.watchHost(editor.refresh);
+    const shown = views.show({
+      provider,
+      workspace: workspace as Workspace,
+      id,
+      readonly: readOnlyRef.current,
+      overlay,
+    });
+    view.current = shown;
     return () => {
-      container?.unsubscribe();
-      if (services === provider) {
-        services = undefined;
-        if (host?.binding.activeDocId === id) {
-          host.binding.readOnly = false;
-          host.binding.set(host.binding.workspace);
-        }
-      }
+      view.current = undefined;
+      shown.dispose();
     };
-  }, [provider, workspace, id]);
+  }, [provider, workspace, id, overlay]);
   useEffect(() => {
-    if (host && services === provider) {
-      host.binding.readOnly = readonly;
-      editor?.refresh();
-    }
+    view.current?.setReadonly(readonly);
+    editor?.refresh();
   }, [provider, workspace, id, readonly]);
   return null;
 }
