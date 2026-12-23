@@ -47,6 +47,13 @@ export function ungroupIndex(index: string) {
 }
 
 export function insertToOrderedArray(array: GfxModel[], element: GfxModel) {
+  // New elements mostly go on top. Looking through everything below them would
+  // make a drawing of thousands of elements take minutes.
+  const top = array.at(-1);
+  if (!top || compare(top, element) !== SortOrder.AFTER) {
+    array.push(element);
+    return;
+  }
   let idx = 0;
   while (
     idx < array.length &&
