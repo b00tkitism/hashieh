@@ -89,6 +89,7 @@ const checker = program.getTypeChecker();
     // The caller chooses the result type of a service.
     'context.plugins.call()<Promise>',
     // TypeScript's own default for what an iterator returns when it ends.
+    'context.ai.chat()<AsyncIterableIterator>',
     'context.ai.stream()<AsyncIterableIterator>',
   ]);
   // Prove that the walk finds one wherever a type can hold it.

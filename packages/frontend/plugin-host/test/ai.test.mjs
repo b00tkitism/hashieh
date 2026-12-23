@@ -562,3 +562,625 @@ test('AI errors remain sanitized across adapter module boundaries', async contex
   });
   await assert.rejects(plugin.ai.generate(request()), failure('quota'));
 });
+
+const findTool = () => ({
+  id: 'notes.find',
+  description: 'Find notes.',
+  inputSchema: {
+    type: 'object',
+    properties: { word: { type: 'string', maxLength: 20 } },
+    required: ['word'],
+    additionalProperties: false,
+  },
+});
+const call = (id, input, name = 'notes.find') => ({
+  type: 'tool-call',
+  id,
+  name,
+  input,
+});
+const text = value => ({ type: 'text', text: value });
+const complete = (reason = 'stop', extra = {}) => ({
+  type: 'complete',
+  reason,
+  ...extra,
+});
+const ask = () => ({ messages: [{ role: 'user', content: 'Find the plan' }] });
+
+/** Each chat request takes the next round of the script. */
+async function chatSetup(context, rounds, overrides = {}) {
+  const inputs = [];
+  const scopes = [];
+  const state = await setup(context, {
+    ...overrides,
+    adapter: {
+      availability: async () => ({
+        available: true,
+        chat: true,
+        maxInputChars: 100_000,
+        internal: 'secret',
+      }),
+      async *chat(input, scope) {
+        inputs.push(input);
+        scopes.push(scope);
+        yield* rounds.shift();
+      },
+      ...overrides.adapter,
+    },
+  });
+  return { ...state, inputs, scopes };
+}
+
+async function collect(events) {
+  const list = [];
+  for await (const event of events) list.push(event);
+  return list;
+}
+
+test('AI chat runs a loop of two tool steps', async context => {
+  const usage = { inputTokens: 5, outputTokens: 2 };
+  const { plugin, inputs } = await chatSetup(context, [
+    [
+      text('Let me look. '),
+      { type: 'activity' },
+      call('c1', { word: 'plan' }),
+      complete('tool-calls', { usage }),
+    ],
+    [
+      call('c1', { word: 'goal' }),
+      call('c1', { word: 'date' }),
+      complete('tool-calls'),
+    ],
+    [text('It is '), text('Friday.'), complete()],
+  ]);
+  assert.deepEqual(await plugin.ai.availability(), {
+    available: true,
+    chat: true,
+    maxInputChars: 100_000,
+  });
+  const messages = [...ask().messages];
+  const answers = [];
+  const usages = [];
+  let reason;
+  while (reason !== 'stop') {
+    const toolCalls = [];
+    let content = '';
+    for await (const event of plugin.ai.chat({
+      messages,
+      tools: [findTool()],
+      instructions: 'Be brief.',
+    })) {
+      if (event.type === 'text') content += event.text;
+      if (event.type === 'tool-call') {
+        const { id, name, input } = event;
+        toolCalls.push({ id, name, input });
+      }
+      if (event.type === 'finish') {
+        reason = event.reason;
+        usages.push(event.usage);
+      }
+    }
+    answers.push(content);
+    messages.push({ role: 'assistant', content, toolCalls });
+    for (const { id, input } of toolCalls) {
+      messages.push({
+        role: 'tool',
+        toolCallId: id,
+        content: `Nothing about ${input.word}`,
+        isError: input.word === 'date',
+      });
+    }
+  }
+  assert.deepEqual(answers, ['Let me look. ', '', 'It is Friday.']);
+  assert.deepEqual(usages, [usage, undefined, undefined]);
+  assert.equal(inputs.length, 3);
+  assert.equal(inputs[0].instructions, 'Be brief.');
+  assert.deepEqual(inputs[0].tools, [findTool()]);
+  // Models may repeat an ID, but every result needs its own.
+  assert.deepEqual(inputs[2].messages.slice(3), [
+    {
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: 'c1', name: 'notes.find', input: { word: 'goal' } },
+        { id: 'c1-2', name: 'notes.find', input: { word: 'date' } },
+      ],
+    },
+    { role: 'tool', toolCallId: 'c1', content: 'Nothing about goal' },
+    {
+      role: 'tool',
+      toolCallId: 'c1-2',
+      content: 'Nothing about date',
+      isError: true,
+    },
+  ]);
+});
+
+test('AI chat gives no call of a step that has a wrong one', async context => {
+  for (const [bad, detail] of [
+    [call('c2', undefined), /notes\.find: not valid JSON/],
+    [call('c2', { word: 5 }), /notes\.find: .*word/],
+    [call('c2', { word: 'a', other: 'secret' }), /notes\.find/],
+    [call('c2', {}, 'other.tool'), /not offered/],
+  ]) {
+    const { plugin } = await chatSetup(context, [
+      [call('c1', { word: 'plan' }), bad, complete('tool-calls')],
+    ]);
+    const seen = [];
+    await assert.rejects(
+      async () => {
+        for await (const event of plugin.ai.chat({
+          ...ask(),
+          tools: [findTool()],
+        }))
+          seen.push(event);
+      },
+      error => {
+        failure('invalid_output')(error);
+        assert.match(error.detail, detail);
+        return true;
+      }
+    );
+    assert.deepEqual(seen, []);
+  }
+});
+
+test('AI chat gives one checked value for a schema and no talk around it', async context => {
+  const responseSchema = {
+    type: 'array',
+    maxItems: 2,
+    items: {
+      type: 'object',
+      properties: { title: { type: 'string', maxLength: 5 } },
+      required: ['title'],
+      additionalProperties: false,
+    },
+  };
+  const run = async value => {
+    const { plugin, inputs } = await chatSetup(context, [
+      [text('[{"ti'), { type: 'object', value }, complete()],
+    ]);
+    const events = await collect(plugin.ai.chat({ ...ask(), responseSchema }));
+    assert.deepEqual(inputs[0].responseSchema, responseSchema);
+    return events;
+  };
+  const value = [{ title: 'Plan' }];
+  assert.deepEqual(await run(value), [
+    { type: 'object', value },
+    { type: 'finish', reason: 'stop' },
+  ]);
+  for (const wrong of [
+    undefined,
+    {},
+    [{}],
+    [{ title: 'secret title' }],
+    [{ title: 'a' }, { title: 'b' }, { title: 'c' }],
+  ]) {
+    await assert.rejects(run(wrong), failure('invalid_output'));
+  }
+});
+
+test('AI chat ends between two steps when it is cancelled', async context => {
+  const rounds = () => [
+    [
+      call('c1', { word: 'a' }),
+      call('c2', { word: 'b' }),
+      complete('tool-calls'),
+    ],
+  ];
+  const changes = [
+    [
+      'cancelled',
+      (_, controller) => {
+        controller.abort();
+      },
+    ],
+    [
+      'stale_context',
+      ({ runtime, workspace }) => runtime.binding.set(workspace, 'other'),
+    ],
+    [
+      'permission_denied',
+      ({ storage }) => storage.setItem(`enabled:${id}`, 'revoked'),
+    ],
+  ];
+  for (const [code, change] of changes) {
+    const state = await chatSetup(context, rounds());
+    const controller = new AbortController();
+    const events = state.plugin.ai.chat({
+      ...ask(),
+      tools: [findTool()],
+      signal: controller.signal,
+    });
+    assert.equal((await events.next()).value.id, 'c1');
+    change(state, controller);
+    await assert.rejects(events.next(), failure(code));
+    assert.deepEqual(await events.next(), { value: undefined, done: true });
+  }
+});
+
+test('AI chat holds no slot and no time while the plugin runs its tools', async context => {
+  const round = () => [
+    call('c1', { word: 'plan' }),
+    call('c2', { word: 'goal' }),
+    complete('tool-calls'),
+  ];
+  const { plugin } = await chatSetup(context, [round(), round(), round()]);
+  const start = () =>
+    plugin.ai.chat({ ...ask(), tools: [findTool()], timeoutMs: 20 });
+  const steps = [start(), start(), start()];
+  for (const step of steps) assert.equal((await step.next()).value.id, 'c1');
+  await delay(40);
+  for (const step of steps) {
+    assert.equal((await step.next()).value.id, 'c2');
+    assert.equal((await step.next()).value.type, 'finish');
+  }
+});
+
+test('AI chat checks the conversation before it uses anything', async context => {
+  const { plugin, inputs, calls } = await chatSetup(context, []);
+  const user = { role: 'user', content: 'secret' };
+  const asks = {
+    role: 'assistant',
+    content: '',
+    toolCalls: [{ id: 'c1', name: 'notes.find', input: {} }],
+  };
+  const result = { role: 'tool', toolCallId: 'c1', content: '' };
+  const file = type => new Blob(['secret'], { type });
+  for (const [request, code = 'invalid_request'] of [
+    [undefined],
+    [{}],
+    [{ messages: [] }],
+    [{ messages: [{ role: 'system', content: 'secret' }] }],
+    [{ messages: [{ role: 'user', content: ' ' }] }],
+    [{ messages: [user, { role: 'assistant', content: 'secret' }] }],
+    [{ messages: [user, asks] }],
+    [{ messages: [user, asks, user] }],
+    [{ messages: [user, result] }],
+    [{ messages: [user, asks, result, result] }],
+    [{ messages: [user], attachments: [file('text/html')] }],
+    [{ messages: [user], attachments: ['secret'] }],
+    [
+      {
+        messages: [user],
+        attachments: Array.from({ length: 17 }, () => file('image/png')),
+      },
+      'limit_exceeded',
+    ],
+    [
+      {
+        messages: [user],
+        attachments: [
+          new Blob([new Uint8Array(10_485_761)], { type: 'image/png' }),
+        ],
+      },
+      'limit_exceeded',
+    ],
+    [{ messages: Array.from({ length: 257 }).fill(user) }, 'limit_exceeded'],
+    [
+      { messages: [{ ...user, content: 'a'.repeat(262_145) }] },
+      'limit_exceeded',
+    ],
+    [{ messages: [user], tools: [{ ...findTool(), id: 'a b' }] }],
+    [{ messages: [user], tools: [findTool(), findTool()] }],
+    [
+      {
+        messages: [user],
+        tools: [
+          { ...findTool(), inputSchema: { type: 'string', maxLength: 5 } },
+        ],
+      },
+      'invalid_schema',
+    ],
+    [{ messages: [user], responseSchema: { $ref: '#' } }, 'invalid_schema'],
+    [{ messages: [user], scope: 'everything' }],
+    [{ messages: [user], maxDurationMs: 300_001 }],
+  ]) {
+    assert.throws(() => plugin.ai.chat(request), failure(code));
+  }
+  assert.equal(inputs.length + calls.length, 0);
+  // What the server announces counts, not what this version would send.
+  await assert.rejects(
+    plugin.ai
+      .chat({ messages: [{ ...user, content: 'a'.repeat(100_001) }] })
+      .next(),
+    failure('limit_exceeded')
+  );
+  assert.equal(inputs.length, 0);
+});
+
+test('AI chat sends the bytes of files with their message', async context => {
+  const { plugin, inputs } = await chatSetup(context, [
+    [text('ok'), complete()],
+  ]);
+  const bytes = new Uint8Array(20_000).map((_, index) => index);
+  const first = new Blob([bytes], { type: 'image/png' });
+  const second = new Blob(['pdf'], { type: 'application/pdf' });
+  await collect(
+    plugin.ai.chat({
+      messages: [
+        { role: 'user', content: '', attachments: [first] },
+        { role: 'assistant', content: 'A picture.' },
+        { role: 'user', content: 'And this?' },
+      ],
+      attachments: [second],
+    })
+  );
+  const [message, , last] = inputs[0].messages;
+  assert.equal(message.files[0].mimeType, 'image/png');
+  assert.deepEqual(
+    new Uint8Array(Buffer.from(message.files[0].data, 'base64')),
+    bytes
+  );
+  assert.deepEqual(last.files, [
+    { mimeType: 'application/pdf', data: btoa('pdf') },
+  ]);
+});
+
+test('AI chat needs a server that offers it, and text goes on without', async context => {
+  for (const adapter of [
+    { availability: async () => ({ available: true }) },
+    { chat: undefined },
+  ]) {
+    const { plugin, inputs } = await chatSetup(context, [], { adapter });
+    assert.equal((await plugin.ai.availability()).chat, undefined);
+    await assert.rejects(plugin.ai.chat(ask()).next(), failure('unavailable'));
+    assert.equal(inputs.length, 0);
+    assert.equal(await plugin.ai.generate(request()), 'Question answer');
+  }
+});
+
+test('AI refuses an answer that ends in the wrong way', async context => {
+  for (const events of [
+    [text('a')],
+    [text('a'), complete('tool-calls')],
+    [text('a'), call('c1', { word: 'a' }), complete()],
+    [text('a'), complete('other')],
+    [{ type: 'other' }],
+  ]) {
+    const { plugin } = await chatSetup(context, [events]);
+    await assert.rejects(
+      collect(plugin.ai.chat({ ...ask(), tools: [findTool()] })),
+      error => ['provider', 'transport'].includes(error.code)
+    );
+  }
+});
+
+test('a long answer goes on while it makes progress and ends when it stalls', async context => {
+  const { mock } = context;
+  let beats = 30;
+  const adapter = {
+    async *stream(_input, _scope, signal) {
+      for (let beat = 0; beat < beats; beat++) {
+        await new Promise(resolve => {
+          setTimeout(resolve, 3000);
+        });
+        signal.throwIfAborted();
+        // Thinking counts as progress too.
+        yield beat % 2 ? { type: 'activity' } : text('x');
+      }
+      if (beats === 30) yield { type: 'complete' };
+      else await new Promise(() => {});
+    },
+  };
+  const { plugin } = await setup(context, { adapter });
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const run = async overrides => {
+    let result;
+    const settle = value => {
+      result = value;
+    };
+    plugin.ai
+      .generate({ ...request(), timeoutMs: 10_000, ...overrides })
+      .then(settle, error => settle(error.code));
+    let seconds = 0;
+    while (result === undefined && seconds < 400) {
+      for (let turn = 0; turn < 40; turn++) await Promise.resolve();
+      if (result !== undefined) break;
+      mock.timers.tick(1000);
+      seconds++;
+    }
+    return [result, seconds];
+  };
+  assert.deepEqual(await run(), ['x'.repeat(15), 90]);
+  assert.deepEqual(await run({ maxDurationMs: 60_000 }), ['timeout', 60]);
+  beats = 2;
+  assert.deepEqual(await run(), ['timeout', 16]);
+});
+
+test('navigation ends only work on a document, closing the workspace ends both', async context => {
+  for (const kind of ['stream', 'chat']) {
+    let release;
+    const answer = async function* () {
+      yield text('a');
+      await new Promise(resolve => {
+        release = resolve;
+      });
+      yield text('b');
+      yield complete();
+    };
+    const state = await chatSetup(context, [], {
+      adapter: { stream: answer, chat: answer },
+    });
+    const { plugin, runtime, workspace } = state;
+    const start = scope => plugin.ai[kind]({ ...request(), ...ask(), scope });
+    const bound = start();
+    const free = start('workspace');
+    for (const events of [bound, free]) await events.next();
+    const done = free.next();
+    runtime.binding.set(workspace, 'other');
+    await assert.rejects(bound.next(), failure('stale_context'));
+    release();
+    assert.equal((await done).done, false);
+    await free.return();
+
+    const closing = start('workspace');
+    await closing.next();
+    runtime.binding.set();
+    await assert.rejects(closing.next(), failure('stale_context'));
+  }
+});
+
+test('AI errors keep how long to wait', async context => {
+  let retryAfterMs = 7000;
+  const { plugin } = await setup(context, {
+    adapter: {
+      // eslint-disable-next-line require-yield
+      async *stream() {
+        throw Object.assign(new Error('secret'), {
+          name: 'AIError',
+          code: 'rate_limited',
+          retryAfterMs,
+        });
+      },
+    },
+  });
+  await assert.rejects(plugin.ai.generate(request()), error => {
+    failure('rate_limited')(error);
+    assert.equal(error.retryAfterMs, 7000);
+    return true;
+  });
+  retryAfterMs = 'secret';
+  await assert.rejects(plugin.ai.generate(request()), error => {
+    assert.equal(error.retryAfterMs, undefined);
+    return true;
+  });
+});
+
+test('AI reports a change of availability once', async context => {
+  let problem;
+  const listeners = new Set();
+  const { plugin, runtime, workspace } = await setup(context, {
+    adapter: {
+      problem: () => problem,
+      watch(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      availability: () => assert.fail('This costs a request'),
+    },
+  });
+  let events = 0;
+  const subscription = plugin.ai.onDidChangeAvailability(() => {
+    events++;
+    if (events === 1) throw new Error('A plugin can fail');
+  });
+  const after = async change => {
+    const before = events;
+    change();
+    await delay(5);
+    return events - before;
+  };
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  assert.equal(await after(notify), 0);
+  // Signing out reaches the host from two sides.
+  assert.equal(
+    await after(() => {
+      problem = 'unavailable';
+      notify();
+      runtime.aiAccount = undefined;
+      runtime.update();
+      notify();
+    }),
+    1
+  );
+  assert.equal(
+    await after(() => {
+      problem = undefined;
+      runtime.aiAccount = 'account';
+      runtime.update();
+    }),
+    1
+  );
+  assert.equal(
+    await after(() => {
+      problem = 'offline';
+      notify();
+      notify();
+    }),
+    1
+  );
+  assert.equal(await after(() => runtime.binding.set(workspace, 'other')), 0);
+  assert.equal(await after(() => runtime.binding.set()), 1);
+  assert.equal(listeners.size, 1);
+  subscription.dispose();
+  assert.equal(listeners.size, 0);
+  assert.equal(await after(() => runtime.binding.set(workspace, 'doc')), 0);
+  assert.throws(
+    () => plugin.ai.onDidChangeAvailability(),
+    failure('invalid_request')
+  );
+});
+
+test('AI quota is only what the account has used', async context => {
+  let quota = { used: 3, limit: null, secret: 'x' };
+  const { plugin, runtime, workspace } = await setup(context, {
+    adapter: { quota: async () => quota },
+  });
+  runtime.binding.set(workspace);
+  assert.deepEqual(await plugin.ai.quota(), { used: 3, limit: null });
+  quota = undefined;
+  assert.equal(await plugin.ai.quota(), undefined);
+  const refused = await setup(context, { capabilities: [] });
+  await assert.rejects(refused.plugin.ai.quota(), failure('permission_denied'));
+});
+
+test('search by meaning returns only notes that can be read', async context => {
+  const hit = (docId, extra) => ({
+    docId,
+    title: docId,
+    excerpt: 'text',
+    score: 1,
+    ...extra,
+  });
+  const asked = [];
+  const { plugin, runtime, workspace } = await setup(context, {
+    adapter: {
+      search: async (query, limit, scope) => {
+        asked.push([query, limit, scope.workspaceId]);
+        return [
+          hit('open', { blockId: 'b', secret: 'x' }),
+          hit('denied'),
+          hit('deleted'),
+        ];
+      },
+    },
+  });
+  for (const docId of ['open', 'denied']) {
+    workspace.docCollection.docs.set(docId, {});
+  }
+  runtime.binding.hasDocument = docId => docId !== 'deleted';
+  runtime.binding.access = {
+    known: (_, docId) => ({ read: docId === 'denied' ? 'denied' : 'granted' }),
+  };
+  const ws = runtime.binding.current;
+  assert.deepEqual(await plugin.search.semantic(ws, ' plan ', { limit: 5 }), [
+    { docId: 'open', blockId: 'b', title: 'open', excerpt: 'text', score: 1 },
+  ]);
+  assert.deepEqual(asked, [['plan', 5, 'workspace']]);
+  await assert.rejects(
+    plugin.search.semantic(ws, ' '),
+    failure('invalid_request')
+  );
+  await assert.rejects(
+    plugin.search.semantic(ws, 'a', { limit: 21 }),
+    failure('invalid_request')
+  );
+  await assert.rejects(
+    plugin.search.semantic(ws, 'a', { signal: AbortSignal.abort() }),
+    failure('cancelled')
+  );
+  const older = await setup(context);
+  await assert.rejects(
+    older.plugin.search.semantic(older.runtime.binding.current, 'plan'),
+    failure('unavailable')
+  );
+  const refused = await setup(context, { capabilities: ['net'] });
+  await assert.rejects(
+    refused.plugin.search.semantic(refused.runtime.binding.current, 'plan'),
+    failure('permission_denied')
+  );
+  assert.equal(asked.length, 1);
+});

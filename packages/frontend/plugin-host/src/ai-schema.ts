@@ -1,4 +1,4 @@
-import { AIError } from './ai';
+import { AIError } from './ai-error';
 
 export type AIJson =
   | null

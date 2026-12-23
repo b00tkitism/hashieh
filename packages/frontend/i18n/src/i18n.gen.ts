@@ -6178,7 +6178,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.permission.net"](): string;
     /**
-      * `Send explicitly supplied text to AFFiNE AI. May use your AI quota.`
+      * `Send text and files that the plugin chooses to AFFiNE AI. May use your AI quota.`
       */
     ["com.affine.plugins.permission.ai-generate"](): string;
     /**

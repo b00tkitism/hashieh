@@ -28,6 +28,7 @@ async function setup() {
   class AIModelService {}
   class DefaultServerService {}
   class WorkspaceServerService {}
+  class UserCopilotQuotaStore {}
   const events = new EventTarget();
   const network = { onLine: true };
   const changes = new Set();
@@ -68,6 +69,8 @@ async function setup() {
         fetch: async (url, options) => {
           requests.push({ url, options });
           if (state.fetchError) throw state.fetchError;
+          const answer = state.respond?.(url, options);
+          if (answer) return answer;
           if (url.startsWith('/api/copilot/plugins/availability?')) {
             return new Response(JSON.stringify(state.availability), {
               status: state.availabilityStatus,
@@ -78,6 +81,7 @@ async function setup() {
       },
     ],
     [GraphQLService, { gql }],
+    [UserCopilotQuotaStore, { fetchUserCopilotQuota: async () => state.quota }],
     [AIModelService, { getModel: () => state.preferred }],
   ]);
   const server = { scope: { get: key => services.get(key) } };
@@ -142,6 +146,9 @@ async function setup() {
       },
       [core + 'modules/cloud/services/fetch']: { FetchService },
       [core + 'modules/cloud/services/graphql']: { GraphQLService },
+      [core + 'modules/cloud/stores/user-copilot-quota']: {
+        UserCopilotQuotaStore,
+      },
       [core + 'modules/cloud/services/workspace-server']: {
         WorkspaceServerService,
       },
@@ -291,7 +298,8 @@ test('self-hosted plugin availability uses authorized BYOK route checks without 
 test('workspace route checks reject denial, missing configuration and malformed responses', async () => {
   for (const [status, response, reason] of [
     [403, {}, 'permission_denied'],
-    [429, {}, 'quota'],
+    [402, {}, 'quota'],
+    [429, {}, 'rate_limited'],
     [200, { available: false }, 'unavailable'],
     [200, {}, 'unavailable'],
     [200, { available: true, extra: 'x'.repeat(1024) }, 'unavailable'],
@@ -468,4 +476,310 @@ test('request failures are told apart on clients without a session check', async
       );
     }
   }
+});
+
+const sse = events =>
+  events
+    .map(
+      ([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+    )
+    .join('');
+
+/** A server that takes whole chats. `state.generate` answers them. */
+async function chatSetup(context) {
+  const fixture = await setup();
+  Object.assign(fixture.state.capabilities, {
+    routeCheck: 1,
+    chat: 1,
+    chatInputChars: 1000,
+    search: 1,
+  });
+  const complete = ['complete', { version: 1, finishReason: 'stop' }];
+  fixture.state.generate = () => [
+    ['message', { type: 'text-delta', textDelta: 'draft' }],
+    complete,
+  ];
+  fixture.sent = [];
+  fixture.state.respond = (url, options) => {
+    if (!options.body) return undefined;
+    const body = JSON.parse(options.body);
+    fixture.sent.push({ url, body });
+    return url.endsWith('/search')
+      ? new Response(JSON.stringify(fixture.state.search))
+      : new Response(sse(fixture.state.generate(body)));
+  };
+  fixture.urls = () =>
+    fixture.requests.map(({ url }) => url?.split('?')[0].split('/').at(-1));
+  fixture.run = async (kind, input) => {
+    const { signal } = new AbortController();
+    const known = await fixture.adapter.availability(
+      fixture.scope,
+      signal,
+      true
+    );
+    assert.equal(known.available, true);
+    const events = [];
+    for await (const event of fixture.adapter[kind](
+      input,
+      fixture.scope,
+      signal
+    ))
+      events.push(event);
+    return events;
+  };
+  context.after(() => {
+    assert.equal(fixture.account.listeners.size, 0);
+    assert.equal(fixture.boundServer.listeners.size, 0);
+  });
+  return fixture;
+}
+
+test('a newer server gets text requests in one call without a persona', async context => {
+  const fixture = await chatSetup(context);
+  fixture.state.byokLeaseId = 'lease';
+  assert.deepEqual(await fixture.run('stream', fixture.input), [
+    { type: 'text', text: 'draft' },
+    { type: 'complete' },
+  ]);
+  // Neither the old session and message calls nor a route check.
+  assert.equal(fixture.calls.length, 0);
+  assert.deepEqual(fixture.urls().sort(), [
+    'capabilities',
+    'generate',
+    undefined,
+  ]);
+  const [{ body }] = fixture.sent;
+  assert.equal(body.workspaceId, 'workspace');
+  assert.equal(body.byokLeaseId, 'lease');
+  assert.equal(body.routeTargetId, 'chosen');
+  assert.doesNotMatch(body.instructions, /AFFiNE/);
+  assert.deepEqual(JSON.parse(body.messages[0].text), {
+    instruction: 'draft',
+    context: fixture.input.context,
+  });
+  // `availability()` of a plugin still asks for the route.
+  assert.deepEqual(
+    await fixture.adapter.availability(
+      fixture.scope,
+      new AbortController().signal
+    ),
+    { available: true, chat: true, maxInputChars: 1000 }
+  );
+  assert.equal(fixture.urls().at(-1), 'availability');
+});
+
+test('capabilities and routes are asked once until the account, the server or a failure changes them', async context => {
+  const fixture = await chatSetup(context);
+  const count = () =>
+    fixture.requests.filter(
+      ({ url }) => !url || url === '/api/copilot/plugins/capabilities'
+    ).length;
+  await Promise.all([
+    fixture.run('stream', fixture.input),
+    fixture.run('stream', fixture.input),
+  ]);
+  await fixture.run('stream', fixture.input);
+  assert.equal(count(), 2);
+  fixture.account.set(null);
+  fixture.account.set({ id: 'account' });
+  await fixture.run('stream', fixture.input);
+  assert.equal(count(), 4);
+  fixture.boundServer.set({ ...fixture.boundServer.value });
+  await fixture.run('stream', fixture.input);
+  assert.equal(count(), 6);
+  fixture.state.generate = () => [['error', { status: 500 }]];
+  await assert.rejects(fixture.run('stream', fixture.input), {
+    code: 'provider',
+  });
+  await assert.rejects(fixture.run('stream', fixture.input), {
+    code: 'provider',
+  });
+  assert.equal(count(), 8);
+  // One caller that gives up does not end the question of another.
+  fixture.account.set({ id: 'account' });
+  const controller = new AbortController();
+  const first = fixture.adapter.availability(fixture.scope, controller.signal);
+  const second = fixture.adapter.availability(
+    fixture.scope,
+    new AbortController().signal
+  );
+  controller.abort();
+  assert.equal((await first).available, false);
+  assert.equal((await second).available, true);
+  assert.equal(count(), 10);
+});
+
+test('a chat keeps tool IDs that providers would refuse', async context => {
+  const fixture = await chatSetup(context);
+  fixture.state.generate = ({ tools }) => [
+    ['message', { type: 'activity' }],
+    [
+      'message',
+      { type: 'tool-call', id: 'c1', name: tools[1].name, input: { a: 1 } },
+    ],
+    [
+      'complete',
+      {
+        version: 1,
+        finishReason: 'tool-calls',
+        usage: { inputTokens: 5, outputTokens: 2 },
+      },
+    ],
+  ];
+  const tool = id => ({
+    id,
+    description: 'Find.',
+    inputSchema: { type: 'object', properties: {} },
+  });
+  const events = await fixture.run('chat', {
+    instructions: 'Be brief.',
+    messages: [
+      { role: 'user', content: 'find', files: [{ mimeType: 'a', data: 'b' }] },
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c0', name: 'notes.find', input: {} }],
+      },
+      { role: 'tool', toolCallId: 'c0', content: 'none', isError: true },
+    ],
+    tools: [tool('notes.find'), tool('notes:find')],
+    maxOutputChars: 200,
+  });
+  assert.deepEqual(events, [
+    { type: 'activity' },
+    { type: 'tool-call', id: 'c1', name: 'notes:find', input: { a: 1 } },
+    {
+      type: 'complete',
+      reason: 'tool-calls',
+      usage: { inputTokens: 5, outputTokens: 2 },
+    },
+  ]);
+  const [{ body }] = fixture.sent;
+  assert.deepEqual(
+    body.tools.map(({ name }) => name),
+    ['notes_find', 'notes_find_2']
+  );
+  assert.deepEqual(body.messages, [
+    { role: 'user', text: 'find', files: [{ mimeType: 'a', data: 'b' }] },
+    {
+      role: 'assistant',
+      text: '',
+      toolCalls: [{ id: 'c0', name: 'notes_find', input: {} }],
+    },
+    { role: 'tool', toolCallId: 'c0', text: 'none', isError: true },
+  ]);
+  await assert.rejects(
+    fixture.run('chat', {
+      messages: [{ role: 'user', content: 'x'.repeat(1001) }],
+    }),
+    { code: 'limit_exceeded' }
+  );
+});
+
+test('an older server refuses a chat before anything is sent', async () => {
+  const fixture = await setup();
+  const { signal } = new AbortController();
+  await fixture.adapter.availability(fixture.scope, signal, true);
+  await assert.rejects(
+    fixture.adapter
+      .chat({ messages: [] }, fixture.scope, signal)
+      [Symbol.asyncIterator]()
+      .next(),
+    { code: 'unavailable' }
+  );
+  await assert.rejects(
+    fixture.adapter.search('plan', 3, fixture.scope, signal),
+    {
+      code: 'unavailable',
+    }
+  );
+  assert(fixture.requests.every(({ options }) => !options?.body));
+});
+
+test('a busy server keeps its waiting time, a used-up quota has none', async context => {
+  const fixture = await chatSetup(context);
+  for (const [error, expected] of [
+    [
+      { status: 429, cause: { status: 429, retryAfter: '7' } },
+      { code: 'rate_limited', retryAfterMs: 7000 },
+    ],
+    [{ status: 402 }, { code: 'quota', retryAfterMs: undefined }],
+  ]) {
+    fixture.state.respond = () => {
+      throw error;
+    };
+    await assert.rejects(
+      fixture.adapter.search(
+        'plan',
+        3,
+        fixture.scope,
+        new AbortController().signal
+      ),
+      expected
+    );
+  }
+});
+
+test('search by meaning sends the words and checks the answer', async context => {
+  const fixture = await chatSetup(context);
+  const { signal } = new AbortController();
+  const search = () => fixture.adapter.search('plan', 1, fixture.scope, signal);
+  const hit = { docId: 'a', title: null, excerpt: 'The plan', score: 0.5 };
+  fixture.state.search = { available: true, hits: [hit, hit] };
+  assert.deepEqual(await search(), [
+    { docId: 'a', title: '', excerpt: 'The plan', score: 0.5 },
+  ]);
+  assert.deepEqual(fixture.sent[0].body, {
+    workspaceId: 'workspace',
+    query: 'plan',
+    limit: 1,
+  });
+  fixture.state.search = { available: false };
+  await assert.rejects(search(), { code: 'unavailable' });
+  fixture.state.search = { available: true, hits: [{}] };
+  await assert.rejects(search(), { code: 'provider' });
+});
+
+test('the quota is that of the account', async () => {
+  const fixture = await setup();
+  const { signal } = new AbortController();
+  fixture.state.quota = { used: 3, limit: 10 };
+  assert.deepEqual(await fixture.adapter.quota(fixture.scope, signal), {
+    used: 3,
+    limit: 10,
+  });
+  fixture.state.quota = { used: 3 };
+  assert.deepEqual(await fixture.adapter.quota(fixture.scope, signal), {
+    used: 3,
+    limit: null,
+  });
+  fixture.account.set({ id: 'other' });
+  await assert.rejects(fixture.adapter.quota(fixture.scope, signal), {
+    code: 'permission_denied',
+  });
+});
+
+test('problems are told without a request, and their changes are watched', async () => {
+  const fixture = await setup();
+  const { adapter, scope } = fixture;
+  let changes = 0;
+  const stop = adapter.watch(() => changes++);
+  const settled = changes;
+  assert.equal(adapter.problem(scope), undefined);
+  fixture.network.onLine = false;
+  fixture.events.dispatchEvent(new Event('offline'));
+  assert.equal(adapter.problem(scope), 'offline');
+  fixture.network.onLine = true;
+  fixture.events.dispatchEvent(new Event('online'));
+  fixture.enabled.set(false);
+  assert.equal(adapter.problem(scope), 'unavailable');
+  assert.equal(changes, settled + 3);
+  stop();
+  fixture.enabled.set(true);
+  fixture.events.dispatchEvent(new Event('offline'));
+  assert.equal(changes, settled + 3);
+  assert.equal(fixture.enabled.listeners.size, 0);
+  assert.equal(fixture.boundServer.listeners.size, 0);
+  assert.equal(fixture.changes.size, 0);
+  assert.equal(fixture.requests.length, 0);
 });

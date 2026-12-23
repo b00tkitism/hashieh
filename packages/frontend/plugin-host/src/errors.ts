@@ -1,4 +1,4 @@
-import type { AIErrorCode } from './ai';
+import type { AIErrorCode } from './ai-error';
 
 export type PluginErrorCode =
   | 'disposed'

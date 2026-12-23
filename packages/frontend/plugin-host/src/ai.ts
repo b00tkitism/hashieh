@@ -1,76 +1,60 @@
-import { PluginError } from './errors';
+import {
+  type AIChatContent,
+  type AIChatEvent,
+  type AIChatInput,
+  type AIUsage,
+  prepareChat,
+} from './ai-chat';
+import {
+  AIError,
+  type AIErrorCode,
+  isAIErrorCode,
+  safeAIError,
+} from './ai-error';
 import type { Host } from './host';
 import { type Entry, isEnabled, type Options } from './plugin';
+import { isDenied } from './read-permission';
+import type { WorkspaceInfo } from './workspace';
 
-export type AIErrorCode =
-  | 'cancelled'
-  | 'offline'
-  | 'unavailable'
-  | 'permission_denied'
-  | 'quota'
-  | 'timeout'
-  | 'transport'
-  | 'provider'
-  | 'filtered'
-  | 'invalid_request'
-  | 'limit_exceeded'
-  | 'stale_context'
-  | 'busy'
-  | 'tool_unavailable'
-  | 'invalid_schema'
-  | 'duplicate_request'
-  | 'stale_proposal'
-  | 'conflict'
-  | 'tool_failed';
-
-const messages: Record<AIErrorCode, string> = {
-  cancelled: 'AI request cancelled.',
-  offline: 'AI requires a network connection.',
-  unavailable: 'AI is not available in this context.',
-  permission_denied: 'AI permission is required.',
-  quota: 'AI usage limit reached.',
-  timeout: 'AI request timed out.',
-  transport: 'AI connection interrupted. Retry the request.',
-  provider: 'AI provider could not complete the request.',
-  filtered: 'The AI provider declined to answer this request.',
-  invalid_request: 'Invalid AI request.',
-  limit_exceeded: 'The AI request or answer exceeded a size limit.',
-  stale_context: 'AI context changed. Retry from the current document.',
-  busy: 'Too many AI requests are running.',
-  tool_unavailable: 'This AI action is no longer available.',
-  invalid_schema: 'The AI action schema is invalid or unbounded.',
-  duplicate_request: 'This AI action request has already been received.',
-  stale_proposal:
-    'This proposed edit has expired or changed. Request a new preview.',
-  conflict: 'The document changed. Request a new preview.',
-  tool_failed: 'The plugin could not complete this AI action.',
-};
-
-export class AIError extends PluginError {
-  override readonly name = 'AIError';
-  declare readonly code: AIErrorCode;
-
-  /** `detail` can reach the chat. It must not quote notes or private data. */
-  constructor(
-    code: AIErrorCode,
-    readonly detail?: string
-  ) {
-    super(code, detail ? `${messages[code]} ${detail}` : messages[code]);
-  }
-}
+export { AIError, type AIErrorCode, safeAIError } from './ai-error';
 
 export type AIAvailability =
-  /** `unknown` means that the server cannot tell a cut-off answer from a whole one. */
-  | { available: true; finishReason?: 'unknown' }
+  | {
+      available: true;
+      /** Absent if the server is too old for `chat`. */
+      chat?: true;
+      /** How much text one request may hold. 32,768 if it is absent. */
+      maxInputChars?: number;
+      /** `unknown` means that the server cannot tell a cut-off answer from a whole one. */
+      finishReason?: 'unknown';
+    }
   | { available: false; reason: AIErrorCode };
 
-export type AIRequest = {
-  prompt: string;
-  context: readonly { label: string; text: string }[];
+export type AIQuota = { used: number; limit: number | null };
+
+export type AISearchHit = {
+  docId: string;
+  blockId?: string;
+  title: string;
+  excerpt: string;
+  score: number;
+};
+
+/** What ends a request, apart from the answer. */
+export type AIRequestLimits = {
+  scope?: 'document' | 'workspace';
   signal?: AbortSignal;
   timeoutMs?: number;
+  maxDurationMs?: number;
   maxOutputChars?: number;
 };
+
+export type AIRequest = AIRequestLimits & {
+  prompt: string;
+  context: readonly { label: string; text: string }[];
+};
+
+export type AIChatRequest = AIRequestLimits & AIChatContent;
 
 export type AIInput = Pick<AIRequest, 'prompt' | 'context'> & {
   maxOutputChars: number;
@@ -82,43 +66,68 @@ export type AIScope = {
   docId?: string;
 };
 
-export type AIEvent = { type: 'text'; text: string } | { type: 'complete' };
+export type AIEvent =
+  | { type: 'text'; text: string }
+  /** The model works, but not on text for the plugin. It resets the timeout. */
+  | { type: 'activity' }
+  | { type: 'complete' };
+
+/** Input and values are as the model gave them, or absent if not JSON. */
+export type AIChatAdapterEvent =
+  | Exclude<AIEvent, { type: 'complete' }>
+  | { type: 'tool-call'; id: string; name: string; input?: unknown }
+  | { type: 'object'; value?: unknown }
+  | { type: 'complete'; reason: 'stop' | 'tool-calls'; usage?: AIUsage };
 
 export type AIAdapter = {
-  availability(scope: AIScope, signal: AbortSignal): Promise<AIAvailability>;
+  /**
+   * With `starting`, a request follows with the same signal. The adapter can
+   * leave out what the server will check then anyway.
+   */
+  availability(
+    scope: AIScope,
+    signal: AbortSignal,
+    starting?: boolean
+  ): Promise<AIAvailability>;
   stream(
     input: AIInput,
     scope: AIScope,
     signal: AbortSignal
   ): AsyncIterable<AIEvent>;
+  /** Without it, `chat` is unavailable. */
+  chat?(
+    input: AIChatInput,
+    scope: AIScope,
+    signal: AbortSignal
+  ): AsyncIterable<AIChatAdapterEvent>;
+  quota?(scope: AIScope, signal: AbortSignal): Promise<AIQuota | undefined>;
+  search?(
+    query: string,
+    limit: number,
+    scope: AIScope,
+    signal: AbortSignal
+  ): Promise<AISearchHit[]>;
+  /** Why requests would fail, as far as this device can tell. */
+  problem?(scope: AIScope): AIErrorCode | undefined;
+  /** Reports changes that `problem` may show. It can report too much. */
+  watch?(listener: () => void): () => void;
 };
 
 export const aiLimits = Object.freeze({
   inputChars: 32_768,
+  /** For servers that report how much they accept. */
+  maxInputChars: 262_144,
   contextItems: 16,
   outputChars: 32_768,
   timeoutMs: 60_000,
+  maxDurationMs: 300_000,
   perPlugin: 2,
   total: 4,
 });
 
-export function safeAIError(
-  error: unknown,
-  fallback: AIErrorCode = 'provider'
-): AIError {
-  if (
-    error &&
-    typeof error === 'object' &&
-    'name' in error &&
-    error.name === 'AIError' &&
-    'code' in error &&
-    typeof error.code === 'string' &&
-    Object.hasOwn(messages, error.code)
-  ) {
-    return new AIError(error.code as AIErrorCode);
-  }
-  return new AIError(fallback);
-}
+/** Keeps the details that this host wrote itself, for the plugin's author. */
+const requestError = (error: unknown) =>
+  error instanceof AIError ? error : safeAIError(error);
 
 /**
  * An error from a session check. Only a confirmed change of account, server or
@@ -151,6 +160,37 @@ function integer(value: unknown, fallback: number, maximum: number) {
   return resolved;
 }
 
+function requestLimits(request: AIRequestLimits) {
+  const { signal, scope = 'document' } = request;
+  if (
+    signal !== undefined &&
+    (!signal ||
+      typeof signal.aborted !== 'boolean' ||
+      typeof signal.addEventListener !== 'function' ||
+      typeof signal.removeEventListener !== 'function')
+  ) {
+    throw new AIError('invalid_request');
+  }
+  if (scope !== 'document' && scope !== 'workspace') {
+    throw new AIError('invalid_request');
+  }
+  return {
+    signal,
+    scope,
+    maxOutputChars: integer(request.maxOutputChars, 8192, aiLimits.outputChars),
+    timeoutMs: integer(request.timeoutMs, 30_000, aiLimits.timeoutMs),
+    maxDurationMs: integer(
+      request.maxDurationMs,
+      120_000,
+      aiLimits.maxDurationMs
+    ),
+  };
+}
+
+function assertSize(size: number, maximum: number) {
+  if (size > maximum) throw new AIError('limit_exceeded');
+}
+
 function prepare(request: AIRequest) {
   if (
     !request ||
@@ -175,28 +215,15 @@ function prepare(request: AIRequest) {
     size += item.label.length + item.text.length;
     return Object.freeze({ label: item.label, text: item.text });
   });
-  if (size > aiLimits.inputChars) {
-    throw new AIError('limit_exceeded');
-  }
-  if (
-    request.signal !== undefined &&
-    (!request.signal ||
-      typeof request.signal.aborted !== 'boolean' ||
-      typeof request.signal.addEventListener !== 'function' ||
-      typeof request.signal.removeEventListener !== 'function')
-  ) {
-    throw new AIError('invalid_request');
-  }
+  // The server may accept less. That is known only once it has answered.
+  assertSize(size, aiLimits.maxInputChars);
+  const limits = requestLimits(request);
   const input: AIInput = Object.freeze({
     prompt: request.prompt,
     context: Object.freeze(context),
-    maxOutputChars: integer(request.maxOutputChars, 8192, aiLimits.outputChars),
+    maxOutputChars: limits.maxOutputChars,
   });
-  return {
-    input,
-    timeoutMs: integer(request.timeoutMs, 30_000, aiLimits.timeoutMs),
-    signal: request.signal,
-  };
+  return { input, size, limits };
 }
 
 const running = new WeakMap<
@@ -248,7 +275,16 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
   const { lifetime, source } = entry;
   const approved = aiAuthorization(host, entry, options, 'ai.generate');
 
-  function operation(external: AbortSignal | undefined, timeoutMs: number) {
+  /**
+   * Holds one of the slots and watches everything a request depends on.
+   * `timeoutMs` counts from the last sign of life, `maxDurationMs` in all.
+   */
+  function operation({
+    signal: external,
+    timeoutMs,
+    maxDurationMs = timeoutMs,
+    scope: bound = 'document',
+  }: AIRequestLimits & { timeoutMs: number }) {
     approved();
     if (host.ai.isRunning()) {
       throw new AIError('permission_denied');
@@ -259,7 +295,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
     const account = host.aiAccount;
     const workspace = host.binding.workspace;
     const workspaceRevision = host.binding.workspaceRevision;
-    const docId = host.binding.activeDocId;
+    const docId = bound === 'document' ? host.binding.activeDocId : undefined;
     const adapter = options.ai;
     if (!account || !workspace || !adapter) {
       throw new AIError('unavailable');
@@ -267,7 +303,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
     const scope: AIScope = Object.freeze({
       account,
       workspaceId: workspace.id,
-      docId,
+      ...(bound === 'document' ? { docId } : {}),
     });
     const state = running.get(host) ?? {
       total: 0,
@@ -298,17 +334,22 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       if (!signal.aborted) controller.abort(error);
       cleanup();
     };
-    const assert = () => {
-      if (signal.aborted) throw signal.reason;
+    /** What the answer depends on, also after the request has ended. */
+    const assertCurrent = () => {
+      if (external?.aborted) throw new AIError('cancelled');
       approved();
       if (
         host.aiAccount !== account ||
         host.binding.workspace !== workspace ||
         host.binding.workspaceRevision !== workspaceRevision ||
-        host.binding.activeDocId !== docId
+        (bound === 'document' && host.binding.activeDocId !== docId)
       ) {
         throw new AIError('stale_context');
       }
+    };
+    const assert = () => {
+      if (signal.aborted) throw signal.reason;
+      assertCurrent();
     };
     const recheck = () => {
       try {
@@ -328,10 +369,19 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       host.binding.closed.subscribe(recheck),
       host.binding.activeChanged.subscribe(recheck)
     );
-    const timer = setTimeout(() => abort(new AIError('timeout')), timeoutMs);
+    const expire = () => abort(new AIError('timeout'));
+    const deadline = setTimeout(expire, maxDurationMs);
+    let idle = setTimeout(expire, timeoutMs);
+    /** Starts the time for the next sign of life. */
+    const touch = () => {
+      if (closed) return;
+      clearTimeout(idle);
+      idle = setTimeout(expire, timeoutMs);
+    };
     const decisionTimer = setInterval(recheck, 100);
     cleanups.push(
-      () => clearTimeout(timer),
+      () => clearTimeout(deadline),
+      () => clearTimeout(idle),
       () => clearInterval(decisionTimer)
     );
 
@@ -364,69 +414,64 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
           .finally(() => signal.removeEventListener('abort', interrupted));
       });
 
-    const ready = async () => {
+    const ready = async (
+      starting: boolean
+    ): Promise<Extract<AIAvailability, { available: true }>> => {
       try {
         await wait(() => source.checkSession?.());
       } catch (error) {
         throw sessionAIError(error);
       }
-      const result = await wait(() => adapter.availability(scope, signal));
+      const result = await wait(() =>
+        adapter.availability(scope, signal, starting)
+      );
       if (!result || typeof result.available !== 'boolean') {
         throw new AIError('provider');
       }
       if (!result.available) {
         throw new AIError(
-          Object.hasOwn(messages, result.reason) ? result.reason : 'provider'
+          isAIErrorCode(result.reason) ? result.reason : 'provider'
         );
       }
-      return result.finishReason === 'unknown'
-        ? { available: true as const, finishReason: result.finishReason }
-        : { available: true as const };
+      const { maxInputChars, chat, finishReason } = result;
+      return {
+        available: true,
+        ...(chat && adapter.chat ? { chat } : {}),
+        ...(typeof maxInputChars === 'number' && maxInputChars > 0
+          ? { maxInputChars: Math.min(maxInputChars, aiLimits.maxInputChars) }
+          : {}),
+        ...(finishReason === 'unknown' ? { finishReason } : {}),
+      };
     };
-    return { adapter, scope, signal, wait, ready, cancel, assert };
+    return {
+      adapter,
+      scope,
+      signal,
+      wait,
+      ready,
+      touch,
+      cancel,
+      assert,
+      assertCurrent,
+    };
   }
 
-  function stream(request: AIRequest): AsyncIterableIterator<string> {
-    const prepared = prepare(request);
-    let task: ReturnType<typeof operation> | undefined;
+  type Operation = ReturnType<typeof operation>;
+
+  /** An iterator that stops its request at once, also while one is pending. */
+  function closable<T>(
+    limits: AIRequestLimits & { timeoutMs: number },
+    run: (task: Operation) => AsyncGenerator<T, void>
+  ): AsyncIterableIterator<T> {
+    let task: Operation | undefined;
     const iterator = (async function* () {
-      let upstream: AsyncIterator<AIEvent> | undefined;
       try {
-        task = operation(prepared.signal, prepared.timeoutMs);
-        await task.ready();
-        const providerIterator = task.adapter
-          .stream(prepared.input, task.scope, task.signal)
-          [Symbol.asyncIterator]();
-        upstream = providerIterator;
-        let length = 0;
-        while (true) {
-          const event = await task.wait(() => providerIterator.next());
-          if (event.done) throw new AIError('transport');
-          if (event.value?.type === 'complete') {
-            // An empty answer must not replace somebody's text.
-            if (!length) throw new AIError('provider');
-            return;
-          }
-          if (
-            event.value?.type !== 'text' ||
-            typeof event.value.text !== 'string'
-          ) {
-            throw new AIError('provider');
-          }
-          length += event.value.text.length;
-          if (length > prepared.input.maxOutputChars) {
-            throw new AIError('limit_exceeded');
-          }
-          if (event.value.text) yield event.value.text;
-          task.assert();
-        }
+        task = operation(limits);
+        yield* run(task);
       } catch (error) {
-        throw safeAIError(error);
+        throw requestError(error);
       } finally {
         task?.cancel();
-        try {
-          void Promise.resolve(upstream?.return?.()).catch(() => {});
-        } catch {}
       }
     })();
     return {
@@ -445,18 +490,270 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
     };
   }
 
-  return {
-    async availability(): Promise<AIAvailability> {
-      let task: ReturnType<typeof operation> | undefined;
+  /** The events of an adapter, while the request is allowed to go on. */
+  async function* received<T>(task: Operation, source: AsyncIterable<T>) {
+    const upstream = source[Symbol.asyncIterator]();
+    try {
+      while (true) {
+        const event = await task.wait(() => upstream.next());
+        if (event.done) throw new AIError('transport');
+        task.touch();
+        yield event.value;
+        task.assert();
+        // A slow reader is not a silent model.
+        task.touch();
+      }
+    } finally {
       try {
-        task = operation(undefined, 5000);
-        return await task.ready();
+        void Promise.resolve(upstream.return?.()).catch(() => {});
+      } catch {}
+    }
+  }
+
+  function textOf(event: { type: 'text'; text: string }) {
+    if (typeof event.text !== 'string') throw new AIError('provider');
+    return event.text;
+  }
+
+  function stream(request: AIRequest): AsyncIterableIterator<string> {
+    const { input, size, limits } = prepare(request);
+    return closable(limits, async function* (task) {
+      const { maxInputChars = aiLimits.inputChars } = await task.ready(true);
+      assertSize(size, maxInputChars);
+      let length = 0;
+      const source = task.adapter.stream(input, task.scope, task.signal);
+      for await (const event of received(task, source)) {
+        switch (event?.type) {
+          case 'activity':
+            break;
+          case 'text': {
+            const text = textOf(event);
+            length += text.length;
+            assertSize(length, input.maxOutputChars);
+            if (text) yield text;
+            break;
+          }
+          case 'complete':
+            // An empty answer must not replace somebody's text.
+            if (!length) throw new AIError('provider');
+            return;
+          default:
+            throw new AIError('provider');
+        }
+      }
+    });
+  }
+
+  function chat(request: AIChatRequest): AsyncIterableIterator<AIChatEvent> {
+    const prepared = prepareChat(request);
+    assertSize(prepared.size, aiLimits.maxInputChars);
+    const limits = requestLimits(request);
+    return closable(limits, async function* (task) {
+      const { chat, maxInputChars = aiLimits.inputChars } =
+        await task.ready(true);
+      const { adapter } = task;
+      if (!chat || !adapter.chat) throw new AIError('unavailable');
+      assertSize(prepared.size, maxInputChars);
+      const input = await task.wait(() =>
+        prepared.input(limits.maxOutputChars)
+      );
+      let length = 0;
+      let answer: { value?: unknown } | undefined;
+      const calls: { id: string; name: string; input?: unknown }[] = [];
+      let end: Extract<AIChatEvent, { type: 'finish' }> | undefined;
+      const source = adapter.chat(input, task.scope, task.signal);
+      for await (const event of received(task, source)) {
+        if (event?.type === 'text') {
+          const text = textOf(event);
+          length += text.length;
+          assertSize(length, limits.maxOutputChars);
+          // With a schema, text is not an answer but talk around it.
+          if (text && !prepared.hasSchema) yield { type: 'text', text };
+        } else if (event?.type === 'tool-call') {
+          calls.push(event);
+          if (calls.length > 32) throw new AIError('limit_exceeded');
+        } else if (event?.type === 'object') {
+          answer = event;
+        } else if (event?.type === 'complete') {
+          const { reason, usage } = event;
+          end = { type: 'finish', reason, ...(usage ? { usage } : {}) };
+          break;
+        } else if (event?.type !== 'activity') {
+          throw new AIError('provider');
+        }
+      }
+      // Everything is checked before the plugin gets the first call, so that it
+      // never runs half of a step.
+      const last: AIChatEvent[] = [];
+      if (end?.reason === 'tool-calls') {
+        const ids = new Set<string>();
+        for (const { id, name, input } of calls) {
+          // Some models number the calls of each answer alike.
+          let unique = id;
+          for (let copy = 2; ids.has(unique); copy++) unique = `${id}-${copy}`;
+          ids.add(unique);
+          const call = prepared.toolCall(unique, name, input);
+          last.push({ type: 'tool-call', ...call });
+        }
+        if (!last.length) throw new AIError('provider');
+      } else if (end?.reason !== 'stop' || calls.length) {
+        throw new AIError('provider');
+      } else if (prepared.hasSchema) {
+        const value = prepared.answer(answer?.value);
+        assertSize(JSON.stringify(value).length, limits.maxOutputChars);
+        last.push({ type: 'object', value });
+      }
+      last.push(end);
+      // The request is over. The plugin may take its time with the tools, and
+      // they can send requests of their own.
+      task.cancel();
+      for (const event of last) {
+        task.assertCurrent();
+        yield event;
+      }
+    });
+  }
+
+  async function once<T>(
+    limits: Omit<AIRequestLimits, 'maxOutputChars'> & { timeoutMs: number },
+    run: (task: Operation) => Promise<T>
+  ): Promise<T> {
+    let task: Operation | undefined;
+    try {
+      task = operation(limits);
+      return await run(task);
+    } catch (error) {
+      throw requestError(error);
+    } finally {
+      task?.cancel();
+    }
+  }
+
+  /** What `onDidChangeAvailability` compares. It costs no request. */
+  function localState() {
+    try {
+      approved();
+    } catch (error) {
+      return safeAIError(error).code;
+    }
+    const account = host.aiAccount;
+    const workspace = host.binding.workspace;
+    if (!account || !workspace || !options.ai) return 'unavailable';
+    const scope = { account, workspaceId: workspace.id };
+    return options.ai.problem?.(scope) ?? JSON.stringify(scope);
+  }
+
+  /** `ctx.search.semantic`. The text goes to the same AI as a request. */
+  async function semantic(
+    ws: WorkspaceInfo,
+    text: string,
+    { limit, signal }: { limit?: number; signal?: AbortSignal } = {}
+  ): Promise<AISearchHit[]> {
+    const workspace = host.binding.require(ws);
+    const query = typeof text === 'string' ? text.trim() : '';
+    if (!query) throw new AIError('invalid_request');
+    assertSize(query.length, 2000);
+    const count = integer(limit, 10, 20);
+    const limits = requestLimits({ signal, scope: 'workspace' });
+    return await once(limits, async task => {
+      const { adapter, scope } = task;
+      if (!adapter.search) throw new AIError('unavailable');
+      try {
+        await task.wait(() => source.checkSession?.());
+      } catch (error) {
+        throw sessionAIError(error);
+      }
+      const hits = await task.wait(
+        () => adapter.search?.(query, count, scope, task.signal) ?? []
+      );
+      return hits
+        .filter(
+          ({ docId }) =>
+            // The server checked too, but may not know the latest refusal.
+            host.binding.hasDocument(docId) &&
+            !isDenied(host.binding, workspace, docId)
+        )
+        .map(({ docId, blockId, title, excerpt, score }) => ({
+          docId,
+          ...(blockId ? { blockId } : {}),
+          title,
+          excerpt,
+          score,
+        }));
+    });
+  }
+
+  const api = {
+    async availability({
+      signal,
+    }: { signal?: AbortSignal } = {}): Promise<AIAvailability> {
+      try {
+        const limits = { ...requestLimits({ signal }), timeoutMs: 5000 };
+        return await once({ ...limits, maxDurationMs: 5000 }, task =>
+          task.ready(false)
+        );
       } catch (error) {
         return { available: false, reason: safeAIError(error).code };
-      } finally {
-        task?.cancel();
       }
     },
+    onDidChangeAvailability(fn: () => void) {
+      if (typeof fn !== 'function') throw new AIError('invalid_request');
+      const notify = lifetime.timed('event:ai.availability', fn);
+      let last = localState();
+      let isQueued = false;
+      let isDisposed = false;
+      let unwatch: (() => void) | undefined;
+      // Signing out changes several things at once, which is one event.
+      const changed = () => {
+        if (isQueued || isDisposed) return;
+        isQueued = true;
+        queueMicrotask(() => {
+          isQueued = false;
+          if (isDisposed) return;
+          const state = localState();
+          if (state === last) return;
+          last = state;
+          // `timed` has reported what the plugin throws.
+          try {
+            notify();
+          } catch {}
+        });
+      };
+      // The adapter watches the server of the open workspace.
+      const follow = () => {
+        unwatch?.();
+        unwatch = options.ai?.watch?.(changed);
+        changed();
+      };
+      const subscriptions = [
+        host.updates.subscribe(changed),
+        host.binding.opened.subscribe(follow),
+        host.binding.closed.subscribe(follow),
+      ];
+      follow();
+      return lifetime.add(() => {
+        isDisposed = true;
+        unwatch?.();
+        for (const unsubscribe of subscriptions) unsubscribe();
+      }, 'event:ai.availability');
+    },
+    async quota({ signal }: { signal?: AbortSignal } = {}): Promise<
+      AIQuota | undefined
+    > {
+      const limits = requestLimits({ signal, scope: 'workspace' });
+      return await once(limits, async task => {
+        try {
+          await task.wait(() => source.checkSession?.());
+        } catch (error) {
+          throw sessionAIError(error);
+        }
+        const quota = await task.wait(() =>
+          task.adapter.quota?.(task.scope, task.signal)
+        );
+        return quota && { used: quota.used, limit: quota.limit };
+      });
+    },
+    chat,
     stream,
     async generate(request: AIRequest): Promise<string> {
       let text = '';
@@ -464,4 +761,5 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       return text;
     },
   };
+  return { api, semantic };
 }

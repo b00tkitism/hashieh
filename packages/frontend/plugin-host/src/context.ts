@@ -85,6 +85,7 @@ export function createContext(
   );
   const { run, runScheduled } = entry.tasks.context(lifetime);
   const search = searchAPI(host, entry, options, check);
+  const ai = aiContext(host, entry, options);
   const secrets = host.secrets.context(
     id,
     lifetime,
@@ -178,7 +179,7 @@ export function createContext(
     }),
     signal: lifetime.signal,
     ai: {
-      ...aiContext(host, entry, options),
+      ...ai.api,
       ...host.ai.context(entry, call => toolContext(toolSources, call)),
     },
     selection: actions.selection,
@@ -268,6 +269,7 @@ export function createContext(
       query: search.query,
       onDidChangeIndex: search.onDidChangeIndex,
       registerContentProvider: search.registerContentProvider,
+      semantic: ai.semantic,
     },
     ui: {
       ...ui(

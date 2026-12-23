@@ -1507,7 +1507,7 @@
   "com.affine.plugins.permission.write": "Change or delete the contents of your notes and other data that syncs with your workspaces.",
   "com.affine.plugins.permission.storage": "Keep data on this device and in your workspaces, and read files attached to your notes.",
   "com.affine.plugins.permission.net": "Contact servers on the internet. This can send out anything the plugin can read.",
-  "com.affine.plugins.permission.ai-generate": "Send explicitly supplied text to AFFiNE AI. May use your AI quota.",
+  "com.affine.plugins.permission.ai-generate": "Send text and files that the plugin chooses to AFFiNE AI. May use your AI quota.",
   "com.affine.plugins.permission.ai-tools": "Let AFFiNE chat use actions of this plugin. Their results go to your AI provider and can contain notes and data that the plugin keeps. Edits require separate confirmation.",
   "com.affine.plugins.permission.ai-tools-network": "Let AFFiNE chat use actions that contact servers. The AI chooses what they send, and text in a note can influence it.",
   "com.affine.plugins.permission.members-read": "See the names and pictures of the other members of your workspaces.",
