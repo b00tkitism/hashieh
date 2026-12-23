@@ -30,7 +30,7 @@ export type Developer = {
   /**
    * What the user approved for each plugin, and whether it is turned off. One
    * that was offered and not chosen is `left`. For an approved one, `declined`
-   * is the access that the user then refused.
+   * is the access that the user then refused for good.
    */
   plugins: Record<
     string,
@@ -132,8 +132,17 @@ function sameAccess(refused: string[] | undefined, wanted: string[]) {
   );
 }
 
-/** Keep these answers about the plugins that were offered together. */
-function decideAll(storage: Storage, offered: Source[], chosen: string[]) {
+/**
+ * Keep these answers about the plugins that were offered together. A new one
+ * that is not chosen is left out. An approved one stays undecided, unless the
+ * user chose to `refuse` what it asks for.
+ */
+function decideAll(
+  storage: Storage,
+  offered: Source[],
+  chosen: string[],
+  refuse = false
+) {
   for (const source of offered) {
     const manifest = source.manifest as Manifest;
     if (chosen.includes(manifest.id)) {
@@ -145,6 +154,9 @@ function decideAll(storage: Storage, offered: Source[], chosen: string[]) {
       continue;
     }
     const decision = developer.plugins[manifest.id];
+    if (decision && !refuse) {
+      continue;
+    }
     developer.plugins[manifest.id] = decision
       ? { ...decision, declined: accessOf(manifest) }
       : { access: [], left: true };
@@ -240,8 +252,9 @@ type Discovery = {
 
 /**
  * Put the developer plugins in place of the installed ones with the same ID.
- * An installed one stays until the user has loaded the developer build, and
- * without a server that answers.
+ * An installed one stays until the user has loaded the developer build, while
+ * the server's build asks for what the user refused, and without a server that
+ * answers.
  */
 export async function withDeveloper<T extends Discovery>(
   found: T,
@@ -276,10 +289,15 @@ export async function withDeveloper<T extends Discovery>(
     ].map(idOf)
   );
   const loaded = new Set(
-    sources.map(idOf).filter(id => {
-      const decision = developer.plugins[id];
-      return (decision && !decision.left) || !installed.has(id);
-    })
+    sources
+      .filter(source => {
+        const decision = developer.plugins[idOf(source)];
+        return (
+          !installed.has(idOf(source)) ||
+          (!!decision && !decision.left && !refused(decision, source))
+        );
+      })
+      .map(idOf)
   );
   return {
     ...found,
@@ -294,6 +312,14 @@ export async function withDeveloper<T extends Discovery>(
 
 function idOf({ manifest }: Source) {
   return (manifest as Manifest).id;
+}
+
+/** Whether the user refused for good what this build asks for. */
+function refused(
+  decision: Developer['plugins'][string] | undefined,
+  { manifest }: Source
+) {
+  return sameAccess(decision?.declined, accessOf(manifest as Manifest));
 }
 
 const bannerStyle = `
@@ -477,16 +503,16 @@ export function watchDeveloper(
   }
 
   async function review(sources: Source[]) {
-    const answer = (chosen: string[]) => {
+    const answer = (chosen: string[], refuse?: boolean) => {
       if (!signal.aborted) {
-        decideAll(storage, sources, chosen);
+        decideAll(storage, sources, chosen, refuse);
         // The next round reads the server again, which may be newer by now.
         answered = true;
       }
     };
     // Closing the dialog answers nothing, so the next build asks again.
     const approved = await reviewDeveloper(host, root, sources, () =>
-      answer([])
+      answer([], true)
     );
     if (approved?.length) {
       answer(approved);
@@ -506,7 +532,7 @@ export function watchDeveloper(
         !source.installed &&
         !decision?.off &&
         !decision?.left &&
-        !sameAccess(decision?.declined, accessOf(source.manifest as Manifest))
+        !refused(decision, source)
       );
     });
   }

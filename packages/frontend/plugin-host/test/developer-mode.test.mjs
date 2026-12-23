@@ -758,6 +758,74 @@ test('refused access stays quiet until the build wants something else', async ()
   await until(() => runs(started, '2.2.0'));
 });
 
+test('a refused request brings the installed version back at the next start', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const started = await context.start();
+  watch(context, started);
+  context.dev.publish('2.1.0', { capabilities: ['storage'] });
+  await answerNotice(context, decline);
+  watchers.pop().dispose();
+  clear(context);
+
+  // The server has no other build, so the approved one is gone with the page.
+  const next = await context.start();
+  assert.ok(runs(next, '1.0.0'));
+  assert.ok(!next.entry.source.development);
+  const { reloads, banner } = watch(context, next);
+  await pause();
+  assert.equal(offered(context), false);
+  assert.equal(reloads(), 0);
+  assert.doesNotMatch(banner(), /developer\.banner|Developed/);
+
+  // A build within what was approved comes back.
+  context.dev.publish('2.1.1');
+  await until(() => reloads() === 1);
+  watchers.pop().dispose();
+  const after = await context.start();
+  assert.ok(runs(after, '2.1.1'));
+  assert.equal(after.entry.source.development, true);
+});
+
+test('a plugin left unticked in a load is not refused', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  context.dev.publishOther('1.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const started = await context.start();
+  watch(context, started);
+  context.dev.publish('2.1.0', { capabilities: ['storage'] });
+  context.dev.publishOther('1.1.0', { capabilities: ['storage'] });
+
+  const load = /developer\.load$|^Load$/;
+  const both = () =>
+    context.window.document.querySelectorAll('input[type=checkbox]');
+  const review = /developer\.review$|^Review$/;
+  await until(() => button(context, review));
+  button(context, review).click();
+  await until(() => both().length === 2);
+  [...both()]
+    .find(box => box.parentElement.textContent.includes('Developed'))
+    .click();
+  button(context, load).click();
+  await until(
+    () => started.host.entries.get(other).manifest.version === '1.1.0'
+  );
+  // Still undecided, so it is asked for again.
+  await until(() => offered(context));
+  watchers.pop().dispose();
+  clear(context);
+
+  const next = await context.start();
+  watch(context, next);
+  await until(() => offered(context));
+  await loadFromNotice(context);
+  await until(() => runs(next, '2.1.0'));
+});
+
 const blocks = {
   contributes: { blockFlavours: [`${other}:card`] },
 };

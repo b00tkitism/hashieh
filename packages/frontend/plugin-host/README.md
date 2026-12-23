@@ -187,12 +187,15 @@ choose **Connect** and confirm.
   actions and dependencies are within what was approved. Anything more, or a new
   ID on the server, waits for **Review**, also when the page starts. A new
   plugin that is left unticked there, or answered with **Don't ask again**, is
-  not offered again until you connect again. For an approved plugin, the same
-  refuses the access that it asked for, until a build asks for something else.
-  Closing the dialog decides nothing, so the next build or page start asks again.
+  not offered again until you connect again. For an approved plugin, **Don't ask
+  again** refuses the access that it asked for, until a build asks for something
+  else. The approved build runs until the page loads again. After that the
+  installed version runs, or the plugin is off if there is none. Closing the
+  dialog, or loading other plugins without it, decides nothing about an approved
+  plugin, so it is asked for again.
 - A developer build that was loaded replaces the installed plugin with the same
   ID and uses its settings, secrets and local data. Until then, or if it was
-  left out, the installed version keeps running. The normal approval, saved files and
+  left out or refused, the installed version keeps running. The normal approval, saved files and
   publisher key are never written, so leaving the mode brings the installed
   version back. Data that a build has already converted stays converted: a
   higher local storage version keeps the older build from opening it.
