@@ -176,6 +176,15 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         </button>
       )}
 
+      {runtime.reviewSharedData && (
+        <div className="ext-line">
+          <p>
+            Some plugin data on this device is from before accounts were kept
+            separate.
+          </p>
+          <button onClick={runtime.reviewSharedData}>Review</button>
+        </div>
+      )}
       {runtime.server && installing && (
         <TrustedServer server={runtime.server} perform={perform} busy={busy} />
       )}

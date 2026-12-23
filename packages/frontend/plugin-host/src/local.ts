@@ -16,15 +16,30 @@ type Options = {
   migrate?: (key: string, value: Value, previousVersion: number) => Value;
 };
 
-const database = (account: string | undefined, id: string) =>
-  'affine-plugin-local:' + JSON.stringify([account ?? 'local', id]);
+const databases = 'affine-plugin-local:';
+
+export const database = (account: string, id: string) =>
+  databases + JSON.stringify([account, id]);
+
+/** Every account and plugin with local collections on this device. */
+export async function listDatabases() {
+  // Older WebKit cannot list databases.
+  const list = await indexedDB.databases?.();
+  return (list ?? []).flatMap(({ name }) => {
+    if (!name?.startsWith(databases)) {
+      return [];
+    }
+    const [account, id]: string[] = JSON.parse(name.slice(databases.length));
+    return [{ account, id }];
+  });
+}
 
 // A database's first open can still be upgrading when another open succeeds.
 // Serialize accepted writes across handles. A reopen or uninstall waits for
 // the last accepted snapshot; failures do not poison later attempts.
 const pending = new Map<string, Promise<void>>();
 
-function enqueue<T>(name: string, write: () => Promise<T>) {
+export function enqueue<T>(name: string, write: () => Promise<T>) {
   const previous = pending.get(name);
   const result = previous ? previous.then(write) : write();
   const clear = () => {
@@ -37,27 +52,45 @@ function enqueue<T>(name: string, write: () => Promise<T>) {
   return result;
 }
 
+/**
+ * Delete a removed plugin's collections. A device-wide installation takes the
+ * data of every account with it, so pass `everyone`.
+ */
 export async function dropLocal(
-  account: string | undefined,
+  account: string,
   id: string,
-  revoke: () => Promise<void>
+  revoke: () => Promise<void>,
+  everyone = false
 ) {
   const name = database(account, id);
   await enqueue(name, async () => {
     // Let this window's accepted snapshots finish before revoking the old
     // installation. Other windows must see revocation before deletion starts.
     await revoke();
-    if (typeof indexedDB !== 'undefined') {
-      await new Promise<void>((resolve, reject) => {
-        const request = indexedDB.deleteDatabase(name);
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => resolve();
-      });
+    await deleteDatabase(name);
+  });
+  if (everyone && typeof indexedDB !== 'undefined') {
+    for (const other of await listDatabases()) {
+      if (other.id === id) {
+        const saved = database(other.account, id);
+        await enqueue(saved, () => deleteDatabase(saved));
+      }
     }
+  }
+}
+
+async function deleteDatabase(name: string) {
+  if (typeof indexedDB === 'undefined') {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(name);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve();
   });
 }
 
-function open(name: string) {
+export function open(name: string) {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(name, 1);
     request.onupgradeneeded = () => request.result.createObjectStore('local');
@@ -66,7 +99,7 @@ function open(name: string) {
   });
 }
 
-function read<T>(request: IDBRequest<T>) {
+export function read<T>(request: IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve(request.result);
@@ -88,7 +121,7 @@ function detached(value: Value) {
 // data. Connections close immediately after starting a transaction so another
 // tab can uninstall without waiting for a long-lived plugin handle.
 export function localStorageAPI(
-  account: string | undefined,
+  account: () => string,
   id: string,
   binding: WorkspaceBinding,
   check: (capability: string) => void,
@@ -111,7 +144,8 @@ export function localStorageAPI(
       throw new PluginError('invalid', 'Invalid collection options');
     }
     const prefix = [binding.require().id, name];
-    const dbName = database(account, id);
+    // A handle stays with the account that opened it.
+    const dbName = database(account(), id);
     const session = binding.session;
     const guard = () => {
       check('storage');

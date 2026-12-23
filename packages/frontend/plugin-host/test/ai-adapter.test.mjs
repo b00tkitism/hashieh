@@ -432,3 +432,40 @@ test('account, feature, provider and offline changes abort the actual pending AI
     assert.equal(fixture.changes.size, 0);
   }
 });
+
+test('request failures are told apart on clients without a session check', async () => {
+  // The shapes that FetchService throws.
+  const connection = { status: 504, type: 'NETWORK_ERROR' };
+  const limit = { status: 499, type: 'REQUEST_ABORTED' };
+  for (const [error, onLine, reason] of [
+    [connection, true, 'transport'],
+    [limit, true, 'timeout'],
+    [connection, false, 'offline'],
+  ]) {
+    const fixture = await setup();
+    const { signal } = new AbortController();
+    assert.deepEqual(
+      await fixture.adapter.availability(fixture.scope, signal),
+      {
+        available: true,
+      }
+    );
+    // The connection is lost while the request is on its way.
+    // eslint-disable-next-line require-yield
+    fixture.request.generatePluginText = async function* () {
+      fixture.network.onLine = onLine;
+      throw error;
+    };
+    await assert.rejects(
+      fixture.adapter.stream(fixture.input, fixture.scope, signal).next(),
+      { code: reason }
+    );
+    if (onLine) {
+      fixture.state.fetchError = error;
+      assert.deepEqual(
+        await fixture.adapter.availability(fixture.scope, signal),
+        { available: false, reason }
+      );
+    }
+  }
+});

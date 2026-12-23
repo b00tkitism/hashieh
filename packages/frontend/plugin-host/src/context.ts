@@ -107,7 +107,7 @@ export function createContext(
     storage: {
       ...data.storage,
       local: localStorageAPI(
-        host.account,
+        () => host.dataAccount,
         id,
         host.binding,
         check,

@@ -49,12 +49,18 @@ export type Source = {
   checkOffline?: (signal: AbortSignal) => Promise<boolean>;
   /** Last known result of either check. Undefined until one has finished. */
   offlineReady?: boolean;
-  /** A file needed by the current start has not arrived. */
+  /**
+   * The current start is held up by a missing file, the session check or a
+   * changed approval. None of these says anything about the plugin's code.
+   */
   awaitingFiles?: () => boolean;
   updateFrom?: string;
   previousApproval?: string;
   previousManifest?: Manifest;
+  /** Rejects unless the server confirms the account now. */
   checkSession?: () => Promise<void>;
+  /** The weaker check for loading code, shared by all plugins at startup. */
+  checkImport?: () => Promise<void>;
   alternate?: {
     action: 'Update' | 'Roll back';
     manifest: Manifest;
@@ -119,6 +125,15 @@ export type Options = {
   version: string;
   modules: Record<string, unknown>;
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  /**
+   * User settings and device storage, when they do not share `storage`. Native
+   * clients approve plugins once per device but keep each account's data apart.
+   */
+  dataStorage?: Pick<Storage, 'getItem' | 'setItem'> & {
+    setAccount(id: string): void;
+    /** Remove this key for every account on the device. */
+    forget(key: string): void;
+  };
   ai?: AIAdapter;
   aiEdits?: AIEditAdapter;
   aiReview?: AIReview;

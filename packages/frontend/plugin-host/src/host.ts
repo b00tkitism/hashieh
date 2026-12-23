@@ -53,7 +53,16 @@ export class Host {
   readonly extensions: ExtensionRegistry;
   readonly ai: AITools;
   readonly proposals?: AIProposals;
+  /**
+   * The web session whose catalog, approvals and data this page uses. Native
+   * clients leave it undefined: there, approvals belong to the device.
+   */
   account?: string;
+  /** Who is signed in to the current workspace's server, on every platform. */
+  aiAccount?: string;
+  private workspaceAccount?: string;
+  /** Set while data from before accounts were separated awaits a decision. */
+  reviewSharedData?: () => void;
   server?: CatalogServer;
 
   private readonly commands = new Map<string, Entry>();
@@ -86,7 +95,8 @@ export class Host {
     this.preferences = new PluginPreferences(
       options.storage,
       this.binding,
-      this.update
+      this.update,
+      options.dataStorage
     );
     this.binding.opened.subscribe(() => {
       this.preferences.observeWorkspace();
@@ -102,6 +112,21 @@ export class Host {
     this.revision++;
     this.updates.emit();
   };
+
+  /** The account that owns settings, device storage and local collections. */
+  get dataAccount() {
+    return this.account ?? this.workspaceAccount ?? 'local';
+  }
+
+  /** Native clients only. Plugins hear which of their values are different. */
+  setDataAccount(account: string) {
+    if (this.workspaceAccount !== account) {
+      this.preferences.switchAccount(this.entries.keys(), () => {
+        this.workspaceAccount = account;
+        this.options.dataStorage?.setAccount(account);
+      });
+    }
+  }
 
   refresh = (failed = false) => {
     if (this.mountedEditors && !failed) {
@@ -551,13 +576,18 @@ export class Host {
         }
         await this.disable(entry);
         if (action === 'remove') {
-          await dropLocal(this.account, id, async () => {
-            await this.server?.checkInstall();
-            this.checkDecision(entry);
-            const installation = crypto.randomUUID();
-            this.options.storage.setItem(`installation:${id}`, installation);
-            entry.installation = installation;
-          });
+          await dropLocal(
+            this.dataAccount,
+            id,
+            async () => {
+              await this.server?.checkInstall();
+              this.checkDecision(entry);
+              const installation = crypto.randomUUID();
+              this.options.storage.setItem(`installation:${id}`, installation);
+              entry.installation = installation;
+            },
+            this.account === undefined
+          );
           this.checkDecision(entry);
           this.clearDeviceData(id);
           this.options.storage.removeItem(`pin:${id}`);

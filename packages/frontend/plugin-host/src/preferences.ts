@@ -18,12 +18,18 @@ export class PluginPreferences {
     key: string;
     workspace: boolean;
   }>();
+  private readonly deviceChanged = new Signal<{ id: string; keys: string[] }>();
 
   constructor(
     private readonly storage: Options['storage'],
     private readonly binding: WorkspaceBinding,
-    private readonly update: () => void
+    private readonly update: () => void,
+    private readonly dataStorage?: Options['dataStorage']
   ) {}
+
+  private get data() {
+    return this.dataStorage ?? this.storage;
+  }
 
   private emitChanges(
     id: string,
@@ -37,6 +43,31 @@ export class PluginPreferences {
         this.changed.emit({ id, key, workspace });
       }
     }
+  }
+
+  switchAccount(ids: Iterable<string>, apply: () => void) {
+    const previous = Array.from(ids, id => ({
+      id,
+      values: this.device(id).entries(),
+    }));
+    const settings = (values: Settings) =>
+      isSettings(values.settings) ? values.settings : {};
+    apply();
+    for (const { id, values } of previous) {
+      const next = this.device(id).entries();
+      this.emitChanges(id, settings(values), settings(next), false);
+      const keys = [
+        ...new Set([...Object.keys(values), ...Object.keys(next)]),
+      ].filter(
+        key =>
+          key.startsWith('data:') &&
+          JSON.stringify(values[key]) !== JSON.stringify(next[key])
+      );
+      if (keys.length) {
+        this.deviceChanged.emit({ id, keys: keys.map(key => key.slice(5)) });
+      }
+    }
+    this.update();
   }
 
   observeWorkspace() {
@@ -62,7 +93,12 @@ export class PluginPreferences {
   }
 
   clearDeviceData(id: string) {
-    this.storage.removeItem(this.key(id) + 'device');
+    const key = this.key(id) + 'device';
+    if (this.dataStorage) {
+      this.dataStorage.forget(key);
+    } else {
+      this.storage.removeItem(key);
+    }
     this.storage.removeItem(this.key(id) + 'failures');
   }
 
@@ -84,7 +120,7 @@ export class PluginPreferences {
   private device(id: string) {
     const storageKey = this.key(id) + 'device';
     const read = (): Settings => {
-      const raw = this.storage.getItem(storageKey);
+      const raw = this.data.getItem(storageKey);
       if (raw !== null) {
         try {
           const record = JSON.parse(raw);
@@ -99,7 +135,7 @@ export class PluginPreferences {
     };
     const write = (values: Settings) => {
       try {
-        this.storage.setItem(storageKey, JSON.stringify(values));
+        this.data.setItem(storageKey, JSON.stringify(values));
       } catch (error) {
         throw storageError(error);
       }
@@ -216,7 +252,6 @@ export class PluginPreferences {
     check: (capability: string) => void
   ) {
     const device = this.device(id);
-    const deviceChanges = new Signal<string[]>();
     return {
       entries: () => {
         check('storage');
@@ -228,7 +263,13 @@ export class PluginPreferences {
       },
       onDidChange: (fn: (keys: string[]) => void) => {
         check('storage');
-        return lifetime.add(deviceChanges.subscribe(keys => fn([...keys])));
+        return lifetime.add(
+          this.deviceChanged.subscribe(event => {
+            if (event.id === id) {
+              return fn([...event.keys]);
+            }
+          })
+        );
       },
       get: (key: string) => {
         check('storage');
@@ -237,12 +278,12 @@ export class PluginPreferences {
       set: (key: string, value: Json) => {
         check('storage');
         device.set('data:' + key, value);
-        deviceChanges.emit([key]);
+        this.deviceChanged.emit({ id, keys: [key] });
       },
       delete: (key: string) => {
         check('storage');
         device.delete('data:' + key);
-        deviceChanges.emit([key]);
+        this.deviceChanged.emit({ id, keys: [key] });
       },
     };
   }

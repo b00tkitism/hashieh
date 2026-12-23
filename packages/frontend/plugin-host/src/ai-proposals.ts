@@ -103,7 +103,7 @@ export class AIProposals {
     pending.cleanup();
     pending.edit.dispose();
     if (
-      this.host.account !== record.scope.account ||
+      this.host.aiAccount !== record.scope.account ||
       this.host.binding.current?.id !== record.scope.workspaceId ||
       this.host.binding.activeDocId !== record.scope.docId
     ) {
@@ -134,7 +134,7 @@ export class AIProposals {
 
   state(id: string): AIProposalState | undefined {
     const record = this.records.get(id);
-    if (!record?.committed || this.host.account !== record.scope.account)
+    if (!record?.committed || this.host.aiAccount !== record.scope.account)
       return;
     this.recheck(record);
     return copyAIJson(record.state, 4096) as AIProposalState;

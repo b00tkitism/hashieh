@@ -313,6 +313,7 @@ async function readSource(
   // under a much shorter time limit.
   const unsaved = new Map<string, Blob>();
   let waiting = new Set<string>();
+  let confirming = false;
   let saveFailed = false;
   let preparedSize = manifestSize;
   const read: ReadAsset = async (file, options) => {
@@ -407,7 +408,7 @@ async function readSource(
     approval,
     base,
     assets,
-    awaitingFiles: () => waiting.size > 0,
+    awaitingFiles: () => waiting.size > 0 || confirming,
     async checkOffline(signal) {
       const indexSaved = await saveIndex();
       const keys = new Set(await savedKeys(root));
@@ -429,7 +430,9 @@ async function readSource(
     verifyFiles,
     // Until approval and dependency checks succeed only fetch the manifest.
     async prepare(signal) {
+      confirming = true;
       source.checkApproval?.();
+      confirming = false;
       waiting = new Set();
       const schema = settings
         ? await read(settings.$ref, { signal })
@@ -461,8 +464,10 @@ async function readSource(
         remaining: limits.package - size,
       });
       unsaved.clear();
-      await source.checkSession?.();
+      confirming = true;
+      await (source.checkImport ?? source.checkSession)?.();
       source.checkApproval?.();
+      confirming = false;
       return importRenderer(script, signal);
     },
   };

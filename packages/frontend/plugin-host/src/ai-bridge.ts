@@ -6,7 +6,7 @@ let bridge: PluginAIBridge | undefined;
 export function setPluginAIHost(host: Host | undefined) {
   bridge = host
     ? {
-        accountId: () => host.account,
+        accountId: () => host.aiAccount,
         list(identity) {
           try {
             return host.ai.list(identity);

@@ -4,7 +4,9 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 import pkg from '../../core/package.json';
 import type * as Registry from '../../core/src/commands/registry';
+import type { WorkspacesService } from '../../core/src/modules/workspace';
 import { bindPermissions } from './access';
+import { connectAccounts } from './accounts';
 import { affineWorkspace } from './affine-workspace';
 import { setPluginAIHost } from './ai-bridge';
 import { prepareAIEdit } from './ai-edits';
@@ -22,6 +24,8 @@ import { commandPalette } from './palette';
 import { type Options } from './plugin';
 import { listen } from './search';
 import { documentSearch } from './search-adapter';
+import { rememberSharedDevice } from './shared-data';
+import { offerSharedData } from './shared-data-review';
 import {
   removeBlockData,
   replaceBlockData,
@@ -30,7 +34,6 @@ import {
 } from './snapshot';
 import {
   accountStorage,
-  currentAccount,
   discoverSources,
   isSafeMode,
   setSourceEnabled,
@@ -93,6 +96,10 @@ export async function bootPluginHost(platform: Platform) {
       platform,
       version: pkg.version,
       modules,
+    const native = platform !== 'web' && platform !== 'mobile';
+    if (native) {
+      rememberSharedDevice();
+    }
       storage,
       ai: lazyAI(() => affineWorkspace(runtime.binding.require())),
       aiEdits: (...args) =>
@@ -100,6 +107,7 @@ export async function bootPluginHost(platform: Platform) {
       aiReview: presentAIReview,
       nativeSave: platform === 'android' ? saveOnAndroid : undefined,
       setEnabled: async (id, value, source) =>
+      dataStorage: native ? accountStorage() : undefined,
         setSourceEnabled(storage, id, value, source),
       service: identifier => (services ?? rootServices)?.get(identifier),
       ...commandPalette(
@@ -165,15 +173,16 @@ export function PluginStartup() {
     }
     rootServices = provider;
     let active = true;
-    let unsubscribeAccount: (() => void) | undefined;
+    let accounts: ReturnType<typeof connectAccounts> | undefined;
+    let list: WorkspacesService['list'] | undefined;
     import('../../core/src/modules/workspace')
       .then(({ WorkspacesService }) => {
         if (!active) {
           return;
         }
-        const list = provider.get(WorkspacesService).list;
+        const { workspaces$ } = (list = provider.get(WorkspacesService).list);
         runtime.binding.listWorkspaces = () =>
-          list.workspaces$.value.map(({ id }) => ({
+          workspaces$.value.map(({ id }) => ({
             id,
             activeDocId:
               id === runtime.binding.current?.id
@@ -195,50 +204,39 @@ export function PluginStartup() {
     const offWorkspace = runtime.binding.opened.subscribe(announce);
     const offClose = runtime.binding.closed.subscribe(announce);
     const start = async () => {
-      if (runtime.account !== undefined) {
-        const { DefaultServerService, AccountChanged, AuthService } =
-          await import('../../core/src/modules/cloud');
-        if (!active) {
-          return;
-        }
-        const { scope } = provider.get(DefaultServerService).server;
-        unsubscribeAccount = scope.eventBus.on(AccountChanged, account => {
-          if ((account?.id ?? 'local') !== runtime.account) {
-            active = false;
-            runtime.account = account?.id ?? 'local';
-            runtime.update();
-            location.reload();
-          }
-        });
-        // A revalidation may already have fired. Confirm a mismatch with the
-        // server because the profile cache can still be empty on first login.
-        const account = scope.get(AuthService).session.account$.value;
-        if ((account?.id ?? 'local') !== runtime.account) {
-          const current = await currentAccount();
-          if (!active) {
-            return;
-          }
-          if (current === undefined) {
-            runtime.errors.push(
-              'Plugin activation deferred: session unavailable. Reload to retry.'
-            );
-            runtime.update();
-            return;
-          }
-          if (current !== runtime.account) {
-            runtime.account = current;
-            runtime.update();
-            location.reload();
-            return;
-          }
-        }
+      const cloud = await import('../../core/src/modules/cloud');
+      if (!active) {
+        return;
+      }
+      accounts = connectAccounts(runtime, {
+        cloud,
+        framework: provider,
+        reload: () => {
+          active = false;
+          location.reload();
+        },
+        onDataAccount(account, flavour) {
+          const workspaces = (list?.workspaces$.value ?? [])
+            .filter(workspace => workspace.flavour === flavour)
+            .map(({ id }) => id);
+          const current = runtime.binding.workspace?.id;
+          offerSharedData(
+            runtime,
+            account,
+            [...new Set(current ? [current, ...workspaces] : workspaces)],
+            () => location.reload()
+          ).catch(console.warn);
+        },
+      });
+      if (!(await accounts.ready) || !active) {
+        return;
       }
       await runtime.start();
     };
     start().catch(console.error);
     return () => {
       active = false;
-      unsubscribeAccount?.();
+      accounts?.dispose();
       rootServices = undefined;
       runtime.binding.listWorkspaces = undefined;
       offProviders();

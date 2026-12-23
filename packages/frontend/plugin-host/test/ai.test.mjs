@@ -41,6 +41,8 @@ async function setup(context, overrides = {}) {
   runtime.account = Object.hasOwn(overrides, 'account')
     ? overrides.account
     : 'account';
+  // Nobody signed in: the host reports no AI account.
+  runtime.aiAccount = runtime.account === 'local' ? undefined : runtime.account;
   const rootYDoc = new Y.Doc();
   const workspace = {
     id: 'workspace',
@@ -396,6 +398,13 @@ test('AI invalidates active calls on document/workspace/account, disposal and ex
         state.runtime.update();
       },
     ],
+    ...['another', undefined].map(account => [
+      'stale_context',
+      state => {
+        state.runtime.aiAccount = account;
+        state.runtime.update();
+      },
+    ]),
     ['cancelled', state => state.runtime.entries.get(id).lifetime.dispose()],
     [
       'permission_denied',

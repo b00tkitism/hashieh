@@ -10,8 +10,15 @@ import {
   whenFilesUnused,
   whileUsingFiles,
 } from './catalog-lock';
+import { PluginError } from './errors';
 import type { Manifest, Platform } from './manifest';
 import type { Source } from './plugin';
+import {
+  assertSession,
+  readSession,
+  sessionAccount,
+  unreachableReasons,
+} from './session';
 
 export const trustedServerKey = 'affine:trusted-plugin-server';
 
@@ -68,15 +75,16 @@ function catalogServer(
   const value = storage.getItem(trustedServerKey) ?? '';
   let lastSaved = value;
   async function checkSession() {
-    if (account !== undefined && (await currentAccount()) !== account) {
-      throw new Error('Session changed. Reload to retry.');
+    if (account !== undefined) {
+      assertSession(await readSession(), account);
     }
   }
   function checkServer() {
     if ((storage.getItem(trustedServerKey) ?? '') !== value) {
-      throw new Error('Catalog changed. Reload to retry.');
+      throw new PluginError('stale', 'Catalog changed. Reload to retry.');
     }
   }
+  let imports: Promise<void> | undefined;
   return {
     value,
     checkServer,
@@ -97,6 +105,23 @@ function catalogServer(
     async checkInstall() {
       await checkSession();
       checkServer();
+    },
+    /**
+     * Every import of one page load shares this lookup. Discovery has already
+     * confirmed the account, and the session is read again before activation,
+     * so only a confirmed change stops an import. A failed lookup does not.
+     */
+    checkImport() {
+      imports ??= (async () => {
+        if (account === undefined) {
+          return;
+        }
+        const session = await readSession({ retry: false });
+        if (session.kind !== 'unreachable') {
+          assertSession(session, account);
+        }
+      })();
+      return imports;
     },
     async save(address: string) {
       if (address && !catalogRoot(address)) {
@@ -121,7 +146,6 @@ function catalogServer(
 
 export type CatalogServer = ReturnType<typeof catalogServer>;
 
-const sessionTimeoutMs = 2_000;
 const shiftWindowMs = 200;
 
 function shiftPressedAtStartup() {
@@ -173,31 +197,18 @@ export function accountStorage() {
     removeItem(key: string) {
       localStorage.removeItem(scopedKey(key));
     },
+    /** Remove this key for every account on the device. */
+    forget(key: string) {
+      const keys = Array.from({ length: localStorage.length }, (_, index) =>
+        localStorage.key(index)
+      );
+      for (const saved of keys) {
+        if (saved?.startsWith('extensions:') && saved.endsWith(`:${key}`)) {
+          localStorage.removeItem(saved);
+        }
+      }
+    },
   };
-}
-
-export async function currentAccount(): Promise<string | undefined> {
-  try {
-    const response = await fetch('/api/auth/session', {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(sessionTimeoutMs),
-    });
-    if (!response.ok) {
-      return;
-    }
-    const session = await response.json();
-    if (!session || typeof session !== 'object' || Array.isArray(session)) {
-      return;
-    }
-    // AFFiNE serializes { user: undefined } as {} for anonymous requests.
-    if (session.user === null || Object.keys(session).length === 0) {
-      return 'local';
-    }
-    const id = session.user?.id;
-    return typeof id === 'string' && id.trim() ? id : undefined;
-  } catch {
-    return;
-  }
 }
 
 export function setSourceEnabled(
@@ -295,13 +306,14 @@ export async function discoverSources(
   const web = platform === 'web' || platform === 'mobile';
   // Resolve the account before reading its selected server. Never probe a
   // default URL, the application bundle or a previous desktop installation.
-  const account = web ? await currentAccount() : undefined;
-  if (web && account === undefined) {
+  const session = web ? await readSession() : undefined;
+  if (session?.kind === 'unreachable') {
     errors.push(
-      'Plugin loading deferred: session unavailable. Reload to retry.'
+      `Plugin loading deferred: session unavailable (${unreachableReasons[session.reason]}). Reload to retry.`
     );
     return { sources: [] };
   }
+  const account = session && sessionAccount(session);
   if (account !== undefined) {
     storage.setAccount(account);
   }
@@ -318,9 +330,14 @@ export async function discoverSources(
     errors.push(String(error));
     return { sources: [], account, server };
   }
-  if (web && (await currentAccount()) !== account) {
-    errors.push('Plugin loading deferred: session changed. Reload to retry.');
-    return { sources: [] };
+  if (web) {
+    // The account was confirmed moments ago. Only a confirmed change stops
+    // startup here; the session is read again before any plugin activates.
+    const latest = await readSession({ retry: false });
+    if (latest.kind !== 'unreachable' && sessionAccount(latest) !== account) {
+      errors.push('Plugin loading deferred: session changed. Reload to retry.');
+      return { sources: [] };
+    }
   }
   if (settings.getItem(trustedServerKey) !== server.value) {
     errors.push('Plugin loading deferred: catalog changed. Reload to retry.');
@@ -343,11 +360,15 @@ export async function discoverSources(
         source.enabled || saved === `disabled:${source.approval}`;
       source.removed = saved === `removed:${source.base}`;
       source.checkSession = server.checkInstall;
+      source.checkImport = server.checkImport;
       // Another tab can disconnect or revoke approval during a slow download.
       source.checkApproval = () => {
         server.checkServer();
         if (storage.getItem(`enabled:${id}`) !== source.approval) {
-          throw new Error('Plugin approval changed. Reload to retry.');
+          throw new PluginError(
+            'stale',
+            'Plugin approval changed. Reload to retry.'
+          );
         }
       };
       return source;

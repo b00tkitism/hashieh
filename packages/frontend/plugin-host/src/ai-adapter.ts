@@ -17,6 +17,21 @@ import { type AIAdapter, AIError, type AIScope } from './ai';
 
 const promptName = 'Chat With AFFiNE AI';
 
+function failure(error: unknown, signal: AbortSignal) {
+  if (error instanceof AIError) {
+    return error.code;
+  }
+  let { code } = pluginAIError(error);
+  if (code === 'cancelled' && !signal.aborted) {
+    // FetchService reports its own time limit as an aborted request.
+    code = 'timeout';
+  }
+  const lost = code === 'timeout' || code === 'transport';
+  return lost && typeof navigator !== 'undefined' && !navigator.onLine
+    ? 'offline'
+    : code;
+}
+
 export function affineAI(getWorkspace: () => Workspace): AIAdapter {
   const resolved = new WeakMap<
     AbortSignal,
@@ -144,8 +159,7 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
           ? { available: true }
           : { available: true, finishReason: 'unknown' };
       } catch (error) {
-        const code =
-          error instanceof AIError ? error.code : pluginAIError(error).code;
+        const code = failure(error, signal);
         return {
           available: false,
           reason: code === 'provider' ? 'unavailable' : code,
@@ -206,7 +220,7 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
         if (controller.signal.aborted) {
           throw controller.signal.reason;
         }
-        throw new AIError(pluginAIError(error).code);
+        throw new AIError(failure(error, combined));
       } finally {
         account.unsubscribe();
         feature.unsubscribe();

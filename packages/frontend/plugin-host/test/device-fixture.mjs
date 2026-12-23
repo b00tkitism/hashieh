@@ -23,6 +23,9 @@ export function createDevice(root, globals = {}, options = {}) {
     requests: [],
     /** Return a response, or null for the published file. */
     respond: null,
+    /** Session lookups so far, and an answer to give instead of the account. */
+    sessions: 0,
+    session: null,
     select: address =>
       values.set(`extensions:${device.account}:${serverKey}`, address),
     approved: id =>
@@ -44,9 +47,11 @@ export function createDevice(root, globals = {}, options = {}) {
       }
     },
   };
-  // Node cannot import blob URLs.
+  // Node cannot import blob URLs. loadModule() may turn import() into require().
+  const renderer = 'data:text/javascript,export {}';
+  const mocks = { [renderer]: {} };
   class TestURL extends URL {
-    static createObjectURL = () => 'data:text/javascript,export {}';
+    static createObjectURL = () => renderer;
     static revokeObjectURL() {}
   }
   device.globals = {
@@ -55,6 +60,11 @@ export function createDevice(root, globals = {}, options = {}) {
     URL: TestURL,
     async fetch(url, init) {
       if (url === '/api/auth/session') {
+        device.sessions++;
+        const failure = await device.session?.();
+        if (failure) {
+          return failure;
+        }
         return Response.json({ user: { id: device.account } });
       }
       device.requests.push(url);
@@ -95,8 +105,8 @@ export function createDevice(root, globals = {}, options = {}) {
 
   // Bundling takes real time, so tests with a fake clock open the page first.
   device.open = async () => {
-    const api = await loadModule('../src/startup.ts', device.globals);
-    const { Host } = await loadModule('../src/host.ts', device.globals);
+    const api = await loadModule('../src/startup.ts', device.globals, mocks);
+    const { Host } = await loadModule('../src/host.ts', device.globals, mocks);
     return () => start(api, Host);
   };
   device.start = async () => (await device.open())();

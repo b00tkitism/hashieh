@@ -170,11 +170,28 @@ Reinstalling requires fresh approval. Document metadata survives removal.
 **Disconnect and reload** stops using the catalog but preserves
 individual preferences for reconnecting to the same files.
 
+Desktop, Android and iOS approve plugins and select a catalog once per device
+profile, for every account that uses it. Plugin data is separate: user settings,
+`storage.device` and `storage.local` belong to the account signed in to the
+current workspace's server, and local workspaces have a scope of their own.
+Plugins therefore start with the first opened workspace. Opening a workspace of
+another account switches settings and device storage and reports the values that
+differ. The page reloads when the account of the open workspace changes.
+**Remove** deletes the data of every account.
+
+Earlier versions kept the native data of all accounts together. It stays hidden
+in server workspaces until the user says in a dialog whose it is; Settings offers
+the same choice later. Every value is copied and read back before its original
+is deleted, and never replaces one that the account already has.
+
 Web and mobile web check `/api/auth/session` before reading the account's
-catalog URL and check again after fetching that catalog. If the
-lookup fails, plugins stay unloaded until a successful reload. Before
-activation the host subscribes to account changes and checks whether the
-session changed during startup. A confirmed change triggers a reload.
+catalog URL. A failed first lookup is repeated once with a longer limit. If
+that fails too, plugins stay unloaded until a successful reload. The host asks
+again after fetching the catalog, once for all imports, and once before
+activation. Only a confirmed change of account stops these later steps and
+reloads the page; a server that does not answer does not. Approving, updating
+and removing plugins, and each AI request, need a successful check. A session
+or approval problem never counts toward the failed starts that disable a plugin.
 Deployments can replace the catalog without rebuilding the app. A new catalog
 takes effect on reload. Desktop and Android save the catalog in the device profile.
 The server must allow cross-origin GET requests without credentials.

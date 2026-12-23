@@ -47,6 +47,7 @@ async function setup(context, options = {}) {
     },
   });
   runtime.account = 'account';
+  runtime.aiAccount = 'account';
   const rootYDoc = new Y.Doc();
   const doc = new Y.Doc();
   const blocks = doc.getMap('blocks');
@@ -294,7 +295,7 @@ for (const change of [
     const proposal = await state.invoke();
     state.runtime.proposals.review(proposal.proposalId);
     if (change === 'selection') state.staleSelection();
-    if (change === 'account') state.runtime.account = 'different';
+    if (change === 'account') state.runtime.aiAccount = 'different';
     if (change === 'permission')
       state.runtime.binding.docPermission = async () => () => false;
     if (change === 'revision')

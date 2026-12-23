@@ -116,6 +116,24 @@ export function safeAIError(
   return new AIError(fallback);
 }
 
+/**
+ * An error from a session check. Only a confirmed change of account, server or
+ * approval denies permission; a failed lookup is a network problem.
+ */
+export function sessionAIError(error: unknown): AIError {
+  const code =
+    error instanceof Error && 'code' in error ? error.code : undefined;
+  if (error instanceof Error && error.name === 'PluginError') {
+    if (code === 'offline' || code === 'timeout') {
+      return new AIError(code);
+    }
+    if (code === 'unavailable') {
+      return new AIError('transport');
+    }
+  }
+  return safeAIError(error, 'permission_denied');
+}
+
 function integer(value: unknown, fallback: number, maximum: number) {
   const resolved = value === undefined ? fallback : value;
   if (
@@ -224,7 +242,6 @@ export function aiAuthorization(
 
 export function aiContext(host: Host, entry: Entry, options: Options) {
   const { lifetime, source } = entry;
-  const account = host.account;
   const approved = aiAuthorization(host, entry, options, 'ai.generate');
 
   function operation(external: AbortSignal | undefined, timeoutMs: number) {
@@ -235,11 +252,12 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
     if (external?.aborted) {
       throw new AIError('cancelled');
     }
+    const account = host.aiAccount;
     const workspace = host.binding.workspace;
     const workspaceRevision = host.binding.workspaceRevision;
     const docId = host.binding.activeDocId;
     const adapter = options.ai;
-    if (!account || account === 'local' || !workspace || !adapter) {
+    if (!account || !workspace || !adapter) {
       throw new AIError('unavailable');
     }
     const scope: AIScope = Object.freeze({
@@ -280,6 +298,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       if (signal.aborted) throw signal.reason;
       approved();
       if (
+        host.aiAccount !== account ||
         host.binding.workspace !== workspace ||
         host.binding.workspaceRevision !== workspaceRevision ||
         host.binding.activeDocId !== docId
@@ -345,9 +364,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       try {
         await wait(() => source.checkSession?.());
       } catch (error) {
-        throw error instanceof AIError
-          ? error
-          : new AIError('permission_denied');
+        throw sessionAIError(error);
       }
       const result = await wait(() => adapter.availability(scope, signal));
       if (!result || typeof result.available !== 'boolean') {

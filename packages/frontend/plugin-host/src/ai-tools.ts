@@ -1,4 +1,4 @@
-import { aiAuthorization, AIError, safeAIError } from './ai';
+import { aiAuthorization, AIError, safeAIError, sessionAIError } from './ai';
 import type { AIProposalTicket } from './ai-proposals';
 import {
   type AIJson,
@@ -228,8 +228,7 @@ export class AITools {
     }
     if (
       !identity.account ||
-      identity.account === 'local' ||
-      this.host.account !== identity.account ||
+      this.host.aiAccount !== identity.account ||
       this.host.binding.current?.id !== identity.workspaceId ||
       this.host.binding.activeDocId !== identity.docId ||
       !identity.sessionId ||
@@ -414,7 +413,7 @@ export class AITools {
       try {
         await wait(() => registration.owner.source.checkSession?.());
       } catch (error) {
-        throw safeAIError(error, 'permission_denied');
+        throw sessionAIError(error);
       }
       check();
       const result = await wait(() => {

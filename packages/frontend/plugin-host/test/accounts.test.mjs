@@ -1,0 +1,617 @@
+import 'fake-indexeddb/auto';
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { Window } from 'happy-dom';
+
+import { fixture, id } from './host-fixture.mjs';
+import { loadModule, Y } from './load-module.mjs';
+
+class AuthService {}
+class DefaultServerService {}
+class WorkspaceServerService {}
+const AccountChanged = Symbol('AccountChanged');
+const cloud = {
+  AccountChanged,
+  AuthService,
+  DefaultServerService,
+  WorkspaceServerService,
+};
+
+function value(initial) {
+  const listeners = new Set();
+  return {
+    value: initial,
+    listeners,
+    set(next) {
+      this.value = next;
+      const snapshot = Array.from(listeners);
+      for (const listener of snapshot) listener(next);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      listener(this.value);
+      return { unsubscribe: () => listeners.delete(listener) };
+    },
+  };
+}
+
+function createServer(user = null) {
+  const account = value(user);
+  const changes = new Set();
+  account.subscribe(next => changes.forEach(change => change(next)));
+  const session = { account$: account };
+  return {
+    signIn: next => account.set(next),
+    account,
+    scope: {
+      get: key => {
+        assert.equal(key, AuthService);
+        return { session };
+      },
+      eventBus: {
+        on(event, listener) {
+          assert.equal(event, AccountChanged);
+          changes.add(listener);
+          return () => changes.delete(listener);
+        },
+      },
+    },
+  };
+}
+
+/** A client whose localStorage outlives each page. IndexedDB is shared. */
+function createClient(platform, { user = null, session } = {}) {
+  const saved = new Map();
+  const localStorage = {
+    get length() {
+      return saved.size;
+    },
+    key: index => [...saved.keys()][index] ?? null,
+    getItem: key => saved.get(key) ?? null,
+    setItem: (key, text) => saved.set(key, String(text)),
+    removeItem: key => saved.delete(key),
+  };
+  const client = {
+    saved,
+    localStorage,
+    server: createServer(user),
+    session,
+    lookups: 0,
+  };
+  const workspace = (key, flavour, server) => ({
+    id: key,
+    flavour,
+    rootYDoc: new Y.Doc(),
+    docCollection: {
+      docs: new Map(),
+      slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
+    },
+    scope: {
+      get(service) {
+        if (service === DefaultServerService) {
+          return { server: client.server };
+        }
+        assert.equal(service, WorkspaceServerService);
+        const server$ = value(server);
+        return { server, server$ };
+      },
+    },
+  });
+  client.cloud = (key = 'notes', server = client.server) =>
+    workspace(key, 'cloud', server);
+  client.local = (key = 'offline') => workspace(key, 'local', null);
+  // Each call is a new page load.
+  client.open = async first => {
+    const globals = {
+      localStorage,
+      setTimeout: (run, ms) =>
+        ms === 250 ? queueMicrotask(run) : setTimeout(run, ms),
+      fetch: async () => {
+        client.lookups++;
+        return client.session();
+      },
+    };
+    const [{ Host }, { accountStorage }, { connectAccounts }, shared] =
+      await Promise.all(
+        ['host', 'startup', 'accounts', 'shared-data'].map(name =>
+          loadModule(`../src/${name}.ts`, globals)
+        )
+      );
+    const web = platform === 'web';
+    const storage = accountStorage();
+    if (!web) {
+      shared.rememberSharedDevice();
+    }
+    const host = new Host({
+      version: '0.27.5',
+      platform,
+      modules: {},
+      storage,
+      dataStorage: web ? undefined : accountStorage(),
+      ai: {
+        availability: async () => ({ available: true }),
+        async *stream(_input, scope, abort) {
+          client.scope = scope;
+          yield { type: 'text', text: 'Answer' };
+          if (client.hold) {
+            await new Promise((_, reject) =>
+              abort.addEventListener('abort', () => reject(abort.reason))
+            );
+          }
+          yield { type: 'complete' };
+        },
+      },
+    });
+    if (web) {
+      host.account = client.account;
+      storage.setAccount(client.account);
+    }
+    const page = {
+      host,
+      shared,
+      reloads: 0,
+      offered: [],
+      open: next => host.binding.set(next, 'doc'),
+      close: () => {
+        page.accounts.dispose();
+        host.binding.set();
+        for (const entry of host.entries.values()) entry.lifetime.dispose();
+      },
+    };
+    await host.load([
+      {
+        ...fixture(
+          id,
+          {
+            platforms: [platform],
+            capabilities: ['ai.generate', 'ai.tools', 'storage'],
+            contributes: { settings: { $ref: './settings.json' } },
+          },
+          { activate: ctx => ctx }
+        ),
+        schema: {
+          type: 'object',
+          properties: { theme: { type: 'string', default: 'plain' } },
+        },
+      },
+    ]);
+    page.accounts = connectAccounts(host, {
+      cloud,
+      framework: { get: () => ({ server: client.server }) },
+      reload: () => page.reloads++,
+      onDataAccount: (account, flavour) =>
+        page.offered.push([account.id, flavour]),
+    });
+    page.ready = page.accounts.ready.then(async ready => {
+      if (ready) {
+        await host.start();
+        page.ctx = await host.activate(id);
+      }
+      return ready;
+    });
+    if (first) {
+      page.open(first);
+      await page.ready;
+    }
+    return page;
+  };
+  return client;
+}
+
+const alice = { id: 'alice', label: 'Alice' };
+const bob = { id: 'bob', label: 'Bob' };
+const request = { prompt: 'Draft', context: [] };
+const schema = {
+  type: 'object',
+  properties: {},
+  required: [],
+  additionalProperties: false,
+};
+
+for (const platform of ['desktop', 'android', 'ios']) {
+  test(`${platform}: AI and chat tools work for a signed-in user and stop at sign-out`, async () => {
+    const client = createClient(platform, { user: alice });
+    const page = await client.open(client.cloud());
+    const { ctx, host } = page;
+    assert.equal(host.account, undefined);
+    assert.deepEqual(await ctx.ai.availability(), { available: true });
+    assert.equal(await ctx.ai.generate(request), 'Answer');
+    assert.equal(client.scope.account, 'alice');
+    ctx.ai.registerTool({
+      id: 'read',
+      description: 'Read',
+      kind: 'read',
+      inputSchema: schema,
+      outputSchema: schema,
+      run: () => ({}),
+    });
+    const { getPluginAI, setPluginAIHost } = await loadModule(
+      '../src/ai-bridge.ts'
+    );
+    setPluginAIHost(host);
+    const bridge = getPluginAI();
+    const identity = {
+      account: bridge.accountId(),
+      workspaceId: 'notes',
+      docId: 'doc',
+      sessionId: 'session',
+      clientId: 'client',
+      editorStateId: 'editor',
+    };
+    const [tool] = bridge.list(identity);
+    assert.equal(tool.id, `${id}:read`);
+    const invocation = {
+      ...identity,
+      requestId: 'one',
+      signal: new AbortController().signal,
+      current: () => true,
+    };
+    assert.deepEqual(
+      await bridge.invoke(invocation, tool.id, tool.revision, {}),
+      {}
+    );
+    client.hold = true;
+    const stream = ctx.ai.stream(request);
+    await stream.next();
+    const pending = assert.rejects(stream.next(), { code: 'stale_context' });
+    client.server.signIn(null);
+    await pending;
+    assert.equal(bridge.accountId(), undefined);
+    assert.deepEqual(bridge.list(identity), []);
+    assert.deepEqual(await ctx.ai.availability(), {
+      available: false,
+      reason: 'unavailable',
+    });
+    assert.equal(page.reloads, 1);
+    page.close();
+    assert.equal(client.server.account.listeners.size, 1);
+  });
+}
+
+test('AI follows the account of each workspace server', async () => {
+  const client = createClient('desktop');
+  const selfhosted = createServer(bob);
+  const page = await client.open(client.local());
+  assert.deepEqual(await page.ctx.ai.availability(), {
+    available: false,
+    reason: 'unavailable',
+  });
+  // A local workspace uses the default server, as the AI adapter does.
+  client.server.signIn(alice);
+  await page.ctx.ai.generate(request);
+  assert.equal(client.scope.account, 'alice');
+  page.open(client.cloud('team', selfhosted));
+  await page.ctx.ai.generate(request);
+  assert.equal(client.scope.account, 'bob');
+  assert.equal(page.reloads, 0);
+  page.close();
+});
+
+test('native plugins start with the first workspace, never with another scope', async () => {
+  const client = createClient('desktop', { user: alice });
+  const page = await client.open();
+  await assert.rejects(page.host.activate(id), /not started/);
+  page.open(client.cloud());
+  assert.equal(await page.ready, true);
+  assert.equal(page.host.dataAccount, 'alice');
+  page.close();
+  const abandoned = await client.open();
+  abandoned.close();
+  assert.equal(await abandoned.ready, false);
+});
+
+async function write(ctx, text) {
+  ctx.storage.device.set('draft', text);
+  ctx.settings.set('theme', text);
+  const drafts = await ctx.storage.local.open('drafts');
+  await drafts.commit([{ key: 'one', value: text }]);
+}
+
+async function readAll(ctx) {
+  const drafts = await ctx.storage.local.open('drafts');
+  return [
+    ctx.storage.device.get('draft'),
+    ctx.settings.get('theme'),
+    (await drafts.get('one'))?.value,
+  ];
+}
+
+const nothing = [undefined, 'plain', undefined];
+
+for (const platform of ['desktop', 'android', 'ios']) {
+  test(`${platform}: each account and local workspaces keep their own plugin data`, async () => {
+    const client = createClient(platform, { user: alice });
+    const key = `notes-${platform}`;
+    const offline = `offline-${platform}`;
+    let page = await client.open(client.cloud(key));
+    await write(page.ctx, 'alice');
+    client.server.signIn(bob);
+    assert.equal(page.reloads, 1);
+    page.close();
+    page = await client.open(client.cloud(key));
+    assert.deepEqual(await readAll(page.ctx), nothing);
+    await write(page.ctx, 'bob');
+    page.close();
+    page = await client.open(client.local(offline));
+    assert.deepEqual(await readAll(page.ctx), nothing);
+    await write(page.ctx, 'device');
+    page.close();
+    client.server.signIn(null);
+    page = await client.open(client.cloud(key));
+    assert.deepEqual(await readAll(page.ctx), nothing);
+    page.close();
+    client.server.signIn(alice);
+    page = await client.open(client.cloud(key));
+    assert.deepEqual(await readAll(page.ctx), ['alice', 'alice', 'alice']);
+    // Signing in elsewhere never touches a local workspace.
+    page.open(client.local(offline));
+    assert.deepEqual(await readAll(page.ctx), ['device', 'device', 'device']);
+    client.server.signIn(bob);
+    assert.equal(page.reloads, 0);
+    page.close();
+    // The approval belongs to the device, so removal clears every account.
+    page = await client.open(client.local(offline));
+    await page.host.removeCatalogPlugin(id);
+    page.close();
+    for (const workspace of [client.cloud(key), client.local(offline)]) {
+      page = await client.open(workspace);
+      assert.deepEqual(await readAll(page.ctx), nothing);
+      page.close();
+    }
+  });
+}
+
+test('changing to a workspace of another account reports the values that differ', async () => {
+  const client = createClient('desktop', { user: alice });
+  const page = await client.open(client.cloud('events'));
+  page.ctx.storage.device.set('same', 1);
+  page.ctx.storage.device.set('draft', 'alice');
+  page.ctx.settings.set('theme', 'dark');
+  page.open(client.local('events-local'));
+  page.ctx.storage.device.set('same', 1);
+  const seen = [];
+  page.ctx.storage.device.onDidChange(keys => seen.push(keys));
+  page.ctx.settings.onDidChange('theme', theme => seen.push(theme));
+  page.open(client.cloud('events'));
+  assert.deepEqual(seen, ['dark', ['draft']]);
+  assert.equal(page.ctx.storage.device.get('draft'), 'alice');
+  page.close();
+});
+
+test('web confirms the session once more before plugins activate', async () => {
+  const client = createClient('web', { user: alice });
+  client.account = 'alice';
+  const answers = {
+    same: () => Response.json({ user: { id: 'alice' } }),
+    other: () => Response.json({ user: { id: 'bob' } }),
+    none: () => Response.json({}),
+    broken: () => new Response(null, { status: 503 }),
+  };
+  for (const [answer, cached, ready, reloads, errors] of [
+    ['same', alice, true, 0, 0],
+    // The profile cache can be empty right after the first login.
+    ['same', null, true, 0, 0],
+    ['other', alice, false, 1, 0],
+    ['none', alice, false, 1, 0],
+    ['broken', alice, true, 0, 0],
+    ['broken', bob, false, 0, 1],
+  ]) {
+    client.server = createServer(cached);
+    client.session = answers[answer];
+    const page = await client.open();
+    page.open(client.cloud());
+    assert.equal(await page.ready, ready, answer);
+    assert.equal(page.reloads, reloads);
+    assert.equal(page.host.errors.length, errors);
+    assert.equal(page.host.dataAccount, page.host.account);
+    page.close();
+  }
+  client.server = createServer(alice);
+  client.session = answers.same;
+  const page = await client.open(client.cloud());
+  assert.deepEqual(await page.ctx.ai.availability(), { available: true });
+  client.server.signIn(bob);
+  assert.equal(page.reloads, 1);
+  assert.equal(page.host.account, 'bob');
+  page.close();
+});
+
+// What a native client wrote before accounts were separated.
+async function shareData(client, workspaces, extra = {}) {
+  client.saved.set(
+    `extensions:local:plugin:${id}:device`,
+    JSON.stringify({
+      settings: { theme: 'old' },
+      'data:draft': 'old',
+      ...extra,
+    })
+  );
+  const { localStorageAPI } = await loadModule('../src/local.ts');
+  const binding = { session: new AbortController().signal };
+  for (const workspace of workspaces) {
+    const local = localStorageAPI(
+      () => 'local',
+      id,
+      { ...binding, require: () => ({ id: workspace }) },
+      () => {},
+      new AbortController().signal,
+      () => {}
+    );
+    const drafts = await local.open('drafts', { version: 2, history: 1 });
+    await drafts.commit([{ key: 'one', value: 'first' }]);
+    await drafts.commit([
+      { key: 'one', value: 'old' },
+      { key: 'scene', value: new Uint8Array([1, 2, 3]).buffer },
+    ]);
+  }
+}
+
+const openDrafts = ctx =>
+  ctx.storage.local.open('drafts', { version: 2, history: 1 });
+
+test('older shared data stays hidden until one account claims it, and then only that one has it', async () => {
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, ['claim', 'claim-other', 'claim-local']);
+  let page = await client.open(client.cloud('claim'));
+  assert.deepEqual(page.offered, [['alice', 'cloud']]);
+  assert.equal(page.ctx.settings.get('theme'), 'plain');
+  assert.deepEqual(await (await openDrafts(page.ctx)).keys(), []);
+  const { findSharedData, moveSharedData } = page.shared;
+  const found = await findSharedData('alice', ['claim', 'empty']);
+  assert.deepEqual(found.device, [id]);
+  assert.deepEqual([...found.records], [[id, ['claim']]]);
+  assert.equal(await moveSharedData(found), 0);
+  // Repeating it, for example from another window, changes nothing.
+  assert.equal(await moveSharedData(found), 0);
+  page.close();
+  page = await client.open(client.cloud('claim'));
+  assert.equal(page.ctx.settings.get('theme'), 'old');
+  assert.equal(page.ctx.storage.device.get('draft'), 'old');
+  const drafts = await openDrafts(page.ctx);
+  assert.equal((await drafts.get('one')).value, 'old');
+  assert.equal((await drafts.history('one'))[0].value, 'first');
+  assert.deepEqual(
+    [...new Uint8Array((await drafts.get('scene')).value)],
+    [1, 2, 3]
+  );
+  assert.equal(await page.shared.findSharedData('alice', ['claim']), undefined);
+  assert.equal(await page.shared.findSharedData('bob', ['claim']), undefined);
+  assert.deepEqual(
+    [...(await page.shared.findSharedData('bob', ['claim-other'])).records],
+    [[id, ['claim-other']]]
+  );
+  // Local workspaces own the old scope and still have everything.
+  page.open(client.local('claim-local'));
+  assert.equal(page.ctx.settings.get('theme'), 'old');
+  assert.equal((await (await openDrafts(page.ctx)).get('one')).value, 'old');
+  page.close();
+});
+
+test('claiming older data never replaces what the account already has', async () => {
+  const client = createClient('android', { user: alice });
+  await shareData(client, ['merge', 'version'], { 'data:extra': 1 });
+  let page = await client.open(client.cloud('merge'));
+  page.ctx.settings.set('theme', 'new');
+  page.ctx.storage.device.set('draft', 'new');
+  await (await openDrafts(page.ctx)).commit([{ key: 'one', value: 'new' }]);
+  page.open(client.cloud('version'));
+  await page.ctx.storage.local.open('drafts', { version: 3 });
+  const { findSharedData, moveSharedData } = page.shared;
+  const found = await findSharedData('alice', ['merge', 'version']);
+  // Two device values, one record, and two records in another format.
+  assert.equal(await moveSharedData(found), 5);
+  page.close();
+  page = await client.open(client.cloud('merge'));
+  assert.equal(page.ctx.settings.get('theme'), 'new');
+  assert.equal(page.ctx.storage.device.get('draft'), 'new');
+  assert.equal(page.ctx.storage.device.get('extra'), 1);
+  const drafts = await openDrafts(page.ctx);
+  assert.equal((await drafts.get('one')).value, 'new');
+  assert.equal((await drafts.get('scene')).value.byteLength, 3);
+  // What stayed behind is intact.
+  assert.deepEqual(
+    [
+      ...(await page.shared.findSharedData('alice', ['merge', 'version']))
+        .records,
+    ],
+    [[id, ['merge', 'version']]]
+  );
+  page.close();
+});
+
+test('a failed move keeps the original and can be repeated', async t => {
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, ['failed']);
+  const page = await client.open(client.cloud('failed'));
+  const { findSharedData, moveSharedData } = page.shared;
+  const found = await findSharedData('alice', ['failed']);
+  const { put } = IDBObjectStore.prototype;
+  const mock = t.mock.method(
+    IDBObjectStore.prototype,
+    'put',
+    function (...args) {
+      if (Array.isArray(args[1]) && args[1][2] === 'scene') {
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
+      return put.apply(this, args);
+    }
+  );
+  await assert.rejects(moveSharedData(found), { name: 'QuotaExceededError' });
+  mock.mock.restore();
+  assert.deepEqual(await (await openDrafts(page.ctx)).keys(), []);
+  assert.equal(await moveSharedData(found), 0);
+  assert.deepEqual(await (await openDrafts(page.ctx)).keys(), ['one', 'scene']);
+  page.close();
+});
+
+test('data written after the separation is never offered to another account', async () => {
+  const client = createClient('desktop', { user: alice });
+  let page = await client.open(client.local('fresh'));
+  await write(page.ctx, 'device');
+  page.close();
+  page = await client.open(client.cloud('fresh-cloud'));
+  assert.equal(
+    await page.shared.findSharedData('alice', ['fresh-cloud']),
+    undefined
+  );
+  page.shared.keepSharedDataSeparate('alice');
+  assert.equal(page.shared.hasKeptSeparate('alice'), true);
+  assert.equal(page.shared.hasKeptSeparate('bob'), false);
+  page.close();
+});
+
+test('the user decides whose older data it is, once', async t => {
+  const window = new Window();
+  t.after(() => window.close());
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, ['dialog']);
+  const page = await client.open(client.cloud('dialog'));
+  const { offerSharedData } = await loadModule(
+    '../src/shared-data-review.ts',
+    {
+      window,
+      document: window.document,
+      HTMLElement: window.HTMLElement,
+      localStorage: client.localStorage,
+    },
+    {
+      '@affine/i18n': { I18n: { 'com.affine.plugins.close': () => 'Close' } },
+    }
+  );
+  let reloads = 0;
+  const offer = account =>
+    offerSharedData(page.host, account, ['dialog'], () => reloads++);
+  const dialogs = () => [...window.document.querySelectorAll('dialog')];
+  const click = label =>
+    [...dialogs()[0].querySelectorAll('button')]
+      .find(button => button.textContent === label)
+      .click();
+  // The user has moved on to another account's workspace.
+  await offer(bob);
+  assert.equal(dialogs().length, 0);
+  await offer({ ...alice, email: 'alice@example.test' });
+  assert.match(dialogs()[0].textContent, /Alice \(alice@example\.test\)/);
+  assert.match(dialogs()[0].textContent, new RegExp(id));
+  click('Close');
+  assert.equal(dialogs().length, 0);
+  // Closing decides nothing.
+  await offer(alice);
+  click('Keep separate');
+  assert.equal(dialogs().length, 0);
+  await offer(alice);
+  assert.equal(dialogs().length, 0);
+  assert.equal(page.ctx.storage.device.get('draft'), undefined);
+  // Settings still offers it.
+  page.host.reviewSharedData();
+  click('Use for this account');
+  for (let turn = 0; !reloads && turn < 200; turn++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(reloads, 1);
+  assert.equal(page.ctx.storage.device.get('draft'), 'old');
+  await offer(alice);
+  assert.equal(page.host.reviewSharedData, undefined);
+  page.close();
+});

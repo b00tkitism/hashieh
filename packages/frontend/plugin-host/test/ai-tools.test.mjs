@@ -27,6 +27,7 @@ async function setup(
   const storage = memory();
   const runtime = createHost({ storage });
   runtime.account = 'account';
+  runtime.aiAccount = 'account';
   const rootYDoc = new Y.Doc();
   const spaceDoc = new Y.Doc();
   spaceDoc.getMap('blocks').set(
