@@ -259,9 +259,14 @@ test('a page that shows life after its tab left is still listed when it vanishes
 });
 
 /** Load the host as a page of a browser tab does, and join a block. */
-async function page(t, saved, { type = 'navigate', discarded = false } = {}) {
+async function page(
+  t,
+  saved,
+  { type = 'navigate', discarded = false, globals = {} } = {}
+) {
   const window = new EventTarget();
   const { presence } = await loadModule('../src/presence.ts', {
+    ...globals,
     window,
     document: Object.assign(new EventTarget(), {
       hidden: false,
@@ -322,6 +327,17 @@ test('a tab keeps its ID, and tabs opened from it get their own', async t => {
   await page(t, unused);
   const later = await page(t, unused, { type: 'reload' });
   assert.notEqual(later.tab(), opened);
+});
+
+test('a page on a plain HTTP address loads and can join', async t => {
+  // Browsers have no randomUUID there.
+  const crypto = {
+    getRandomValues: array => globalThis.crypto.getRandomValues(array),
+  };
+  const first = await page(t, new Map(), { globals: { crypto } });
+  const second = await page(t, new Map(), { globals: { crypto } });
+  assert.ok(first.tab());
+  assert.notEqual(first.tab(), second.tab());
 });
 
 test('people who only read can watch without publishing', async t => {

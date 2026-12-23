@@ -1,3 +1,5 @@
+import { randomId } from './random-id';
+
 const key = 'affine-plugin-presence-tab';
 /** Before the ID of a page that has not closed. */
 const alive = 'open:';
@@ -13,7 +15,7 @@ const alive = 'open:';
  * Call this when the page starts. A later reload must not find a copied ID.
  */
 export function claimTab() {
-  let id: string = crypto.randomUUID();
+  let id = randomId();
   const save = (value: string) => {
     try {
       sessionStorage.setItem(key, value);

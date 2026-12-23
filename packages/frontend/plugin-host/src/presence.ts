@@ -13,6 +13,7 @@ import {
   sizeOf,
 } from './presence-peers';
 import { claimTab } from './presence-tab';
+import { randomId } from './random-id';
 
 export type PresenceEnd =
   | 'replaced'
@@ -303,7 +304,7 @@ export function presence(field: string, access: PresenceAccess) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let waiting = false;
       const session: Session = {
-        id: crypto.randomUUID(),
+        id: randomId(),
         blockId,
         role,
         data: {},
