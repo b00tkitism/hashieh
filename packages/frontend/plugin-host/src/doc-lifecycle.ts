@@ -66,7 +66,8 @@ export function lifecycleAPI(context: DataContext) {
     if (isTrashed() === trashed) {
       return;
     }
-    const release = binding.attribute([id], plugin);
+    const kind = trashed ? 'trashed' : 'restored';
+    const release = binding.attribute([id], plugin, kind);
     try {
       // Some servers keep the list of notes themselves.
       await abortable(

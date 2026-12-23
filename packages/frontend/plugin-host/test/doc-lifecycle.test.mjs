@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { openWorkspace } from './documents-fixture.mjs';
+import { app, openWorkspace } from './documents-fixture.mjs';
 import { id as plugin } from './host-fixture.mjs';
 
 const code = value => ({ code: value });
@@ -264,4 +264,65 @@ test('notes go to Trash and come back', async t => {
   await ctx.docs.restore(ws, id);
   assert.deepEqual(kinds(), []);
   await assert.rejects(ctx.docs.trash(ws, 'nowhere'), code('not_found'));
+});
+
+test('edits by the user while the server decides about Trash stay theirs', async t => {
+  const { ctx, ws, take, scope, text, workspace } = await openWorkspace(t);
+  const id = await ctx.docs.create(ws, { title: 'Plan' });
+  const { list } = scope.get(app.DocsService);
+  const record = list.docsMap$.value.get(id);
+  const { moveToTrash } = record;
+  const { spaceDoc } = workspace.docCollection.docs.get(id);
+  const paragraph = [...text(id).values()].find(
+    block => block.get('sys:flavour') === 'affine:paragraph'
+  );
+  const type = value =>
+    spaceDoc.transact(
+      () => paragraph.get('prop:text').insert(0, value),
+      spaceDoc.clientID
+    );
+  const sources = () =>
+    take().map(({ kind, source, self }) => [kind, source, self]);
+  const wait = () => {
+    const answer = Promise.withResolvers();
+    const asked = Promise.withResolvers();
+    record.moveToTrash = () => {
+      asked.resolve();
+      return answer.promise;
+    };
+    return { ...answer, asked: asked.promise };
+  };
+  take();
+
+  const refused = wait();
+  const denied = assert.rejects(
+    ctx.docs.trash(ws, id),
+    code('permission_denied')
+  );
+  await refused.asked;
+  type('mine ');
+  workspace.docCollection.meta.setDocMeta(id, { tags: ['work'] });
+  assert.deepEqual(sources(), [
+    ['content', 'user', false],
+    ['metadata', 'user', false],
+  ]);
+  const error = new Error('No');
+  error.name = 'DOC_ACTION_DENIED';
+  refused.reject(error);
+  await denied;
+  assert.deepEqual(ctx.docs.list(ws), [id]);
+
+  // A short change by the same plugin does not end the longer one.
+  const accepted = wait();
+  const trashed = ctx.docs.trash(ws, id);
+  await accepted.asked;
+  await ctx.docs.updateMeta(ws, id, { template: true });
+  type('still ');
+  assert.deepEqual(sources(), [
+    ['metadata', 'plugin', true],
+    ['content', 'user', false],
+  ]);
+  accepted.resolve(moveToTrash.call(record));
+  await trashed;
+  assert.deepEqual(sources(), [['trashed', 'plugin', true]]);
 });
