@@ -15,6 +15,8 @@ import * as Y from 'yjs';
 // - `<client>`, a hold that only a release ends.
 // - `<client>.<name>`, a hold that belongs to an Undo step. Undo of that step
 //   deletes this entry and no other.
+// If Undo brings back what another client wrote, that gets a name of its own,
+// `<client>-<clock>` or `<client>.<clock>`, see `ownRestoredHolds`.
 // Archives, and documents from before this rule, have no `$<entry>`.
 //
 // The roots of a block follow it through copies, Undo and page history like its
@@ -47,7 +49,8 @@ function parse(name: string) {
   const split = name.indexOf(':');
   const [plugin, entry = ''] = name.slice(0, split).split('$');
   const key = name.slice(split + 1);
-  const [client, step] = entry.split('.');
+  const [writer, step] = entry.split('.');
+  const [client] = writer.split('-');
   return split > 0 && plugin && validKey(key)
     ? { name, plugin, key, client, step: step !== undefined }
     : undefined;
@@ -94,6 +97,76 @@ export function heldInfo(
 }
 
 /**
+ * Undo of a release restores each entry under its old name, also the entries of
+ * other clients. One of them can be writing its entry again at the same time,
+ * and Redo here would then delete that hold as well. So the restored entry
+ * becomes one of this client before anyone sees the transaction.
+ */
+function ownRestoredHolds({
+  doc,
+  origin,
+  changed,
+  beforeState,
+}: Y.Transaction) {
+  if (!(origin instanceof Y.UndoManager)) {
+    return;
+  }
+  const start = beforeState.get(doc.clientID) ?? 0;
+  for (const [type, names] of changed) {
+    if (type._item || !Y.findRootTypeKey(type).startsWith(blockRefs + ':')) {
+      continue;
+    }
+    for (const name of [...names]) {
+      const item = name === null ? undefined : type._map.get(name);
+      const entry = item && parse(name as string);
+      if (
+        !entry ||
+        entry.client === String(doc.clientID) ||
+        item.deleted ||
+        item.id.client !== doc.clientID ||
+        item.id.clock < start
+      ) {
+        continue;
+      }
+      const { plugin, key, step } = entry;
+      const { left } = item;
+      if (left) {
+        left.right = null;
+        type._map.set(entry.name, left);
+      } else {
+        type._map.delete(entry.name);
+      }
+      item.left = null;
+      item.origin = null;
+      item.parentSub = `${plugin}$${doc.clientID}${step ? '.' : '-'}${item.id.clock}:${key}`;
+      type._map.set(item.parentSub, item);
+      names.add(item.parentSub);
+    }
+  }
+}
+
+// Only documents in which this session deleted a hold need the listener. It has
+// to stay, because the Undo step can outlive the plugin.
+const deletedFrom = new WeakSet<Y.Doc>();
+
+function deleteHolds(
+  doc: Y.Doc,
+  block: string | undefined,
+  entries: { name: string }[]
+) {
+  if (!entries.length) {
+    return;
+  }
+  // The workspace has no Undo.
+  if (block !== undefined && !deletedFrom.has(doc)) {
+    deletedFrom.add(doc);
+    doc.on('beforeObserverCalls', ownRestoredHolds);
+  }
+  const refs = doc.getMap(rootName(block));
+  entries.forEach(({ name }) => refs.delete(name));
+}
+
+/**
  * Hold a file for a block, or for the workspace when `doc` is its root, until
  * it is released. This writes even if the hold exists: another device can be
  * releasing it at the same time, and only a new entry outlives that. It takes
@@ -108,13 +181,11 @@ export function retainBlob(
 ) {
   const value = { ...heldInfo(doc, block, plugin, key), ...details };
   const name = `${plugin}$${doc.clientID}:${key}`;
-  const refs = doc.getMap(rootName(block));
-  for (const entry of entriesOf(doc, block, plugin, key)) {
-    if (entry.name !== name) {
-      refs.delete(entry.name);
-    }
-  }
-  refs.set(name, value);
+  const others = entriesOf(doc, block, plugin, key).filter(
+    entry => entry.name !== name
+  );
+  deleteHolds(doc, block, others);
+  doc.getMap(rootName(block)).set(name, value);
 }
 
 /** Hold a file as part of the Undo step that the running transaction makes. */
@@ -186,10 +257,9 @@ export function foldSteps(
     ({ client, step }) => step && client !== String(doc.clientID)
   );
   if (others.length > maxStepEntries) {
-    const refs = doc.getMap(rootName(block));
     const value = heldInfo(doc, block, plugin, key);
-    others.forEach(({ name }) => refs.delete(name));
-    refs.set(`${plugin}$${doc.clientID}:${key}`, value);
+    deleteHolds(doc, block, others);
+    doc.getMap(rootName(block)).set(`${plugin}$${doc.clientID}:${key}`, value);
   }
 }
 
@@ -245,9 +315,7 @@ export function releaseBlob(
   plugin: string,
   key: string
 ) {
-  for (const { name } of entriesOf(doc, block, plugin, key)) {
-    doc.getMap(rootName(block)).delete(name);
-  }
+  deleteHolds(doc, block, entriesOf(doc, block, plugin, key));
 }
 
 /** The files that `plugin` holds in a document or in the workspace root. */

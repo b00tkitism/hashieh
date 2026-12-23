@@ -349,18 +349,19 @@ export function workspaceBlobs(
     watch(key: string, callback: (state: BlobState) => void) {
       check('storage');
       const workspace = binding.require();
+      const notify = lifetime.timed('event:blobs', callback);
       const subscription = workspace.engine.blob
         .blobState$?.(key)
         .subscribe(state => {
           if (!lifetime.disposed && binding.workspace === workspace) {
-            callback(copy(state));
+            notify(copy(state));
           }
         });
       const off = binding.closed.subscribe(() => handle.dispose());
       const handle = lifetime.add(() => {
         subscription?.unsubscribe();
         off();
-      });
+      }, 'event:blobs');
       return handle;
     },
     async retry(key: string, options?: { signal?: AbortSignal }) {

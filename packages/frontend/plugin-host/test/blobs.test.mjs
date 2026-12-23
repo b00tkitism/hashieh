@@ -651,6 +651,43 @@ test('put outlives a put and release on another device', async t => {
   }
 });
 
+test('a new hold outlives a release elsewhere that was undone and redone', async t => {
+  for (const firstWins of [true, false]) {
+    for (const before of ['put', 'step']) {
+      for (const there of ['put', 'step']) {
+        const name = JSON.stringify({ firstWins, before, there });
+        const { first, second, sync } = await twoDevices(t, firstWins);
+        const hold = async (how, field) => {
+          const { blobs, ref, add } = second;
+          const key = await blobs.put(file(), how === 'put' ? { ref } : {});
+          if (how === 'step') {
+            add(key, field);
+          }
+          return key;
+        };
+        const key = await hold(before, 'file');
+        sync();
+        first.doc.transact(() => first.blobs.release(key, first.ref));
+        // Undo must not write the entry of the other device again.
+        for (let i = 0; i < 2; i++) {
+          first.history.undo();
+          assert.deepEqual(await first.refs(), [first.ref], name);
+          assert(used(first.spaceDoc, key), name);
+          first.history.redo();
+          assert.deepEqual(await first.refs(), [], name);
+        }
+        await hold(there, 'cover');
+        sync();
+        for (const { refs, ref, blobs } of [first, second]) {
+          assert.deepEqual(await refs(), [ref], name);
+          blobs.release(key, ref);
+          assert.deepEqual(await refs(), [], name);
+        }
+      }
+    }
+  }
+});
+
 test('many sessions that renew one hold leave few entries', async t => {
   const { blobs, spaceDoc, history, add, ref, refs } = await undoable(t);
   const key = await blobs.put(file());
@@ -799,6 +836,11 @@ test('put confirms local storage only, unless it waits for the upload', async t 
   const seen = [];
   blobs.watch(key, state => seen.push(state.errorMessage));
   assert.deepEqual(seen, ['Too large']);
+  const count = () => ctx.diagnostics.snapshot().resources['event:blobs'];
+  const other = blobs.watch(key, () => {});
+  assert.equal(count(), 2);
+  other.dispose();
+  assert.equal(count(), 1);
   await assert.rejects(
     blobs.put(file(), { waitForUpload: true }),
     code('limit')
