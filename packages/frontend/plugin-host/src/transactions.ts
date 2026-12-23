@@ -7,7 +7,15 @@ export type TransactOptions = {
   mergeKey?: string;
 };
 type Write = { id: string; undo: 'step' | 'merge' | 'none'; key?: string };
-type Failure = { id: string; changes: Changes };
+type Failure = { id: string; changes: Changes; depth: number };
+type Chain = {
+  count: number;
+  /** Of the change whose listeners are running now. */
+  depth: number;
+  depths: WeakMap<Y.Transaction, number>;
+  stopped: boolean;
+  failed: Failure[];
+};
 type Changes = {
   insertions: ReturnType<typeof Y.createDeleteSet>;
   deletions: ReturnType<typeof Y.createDeleteSet>;
@@ -21,14 +29,18 @@ export const externalEdit = 'blocksuite:external-edit';
 // frame-manager.ts in BlockSuite.
 const rollback = 'blocksuite:rollback';
 
-// Two listeners that answer each other would otherwise freeze the app.
-const maxChainedWrites = 1000;
+// Two listeners that answer each other would otherwise freeze the app. A write
+// in a listener is one level deeper than the change it answers.
+const maxDepth = 1000;
+// Yjs calls itself for each transaction that listeners start. After some 3000
+// the stack overflows, in the middle of what the user was doing.
+const maxCount = 2000;
 
 const writes = new WeakMap<Y.Transaction, Write>();
 // The running write of `transact`, with what to do before it ends.
 const writing = new WeakMap<Y.Doc, ((changed: boolean) => void)[]>();
 const histories = new WeakMap<Y.Doc, Map<Y.UndoManager, History>>();
-const chains = new WeakMap<Y.Doc, { count: number; failed: Failure[] }>();
+const chains = new WeakMap<Y.Doc, Chain>();
 const reverters = new WeakMap<Y.Doc, Y.UndoManager>();
 
 // Decides how each plugin transaction enters one editor's Undo history. The
@@ -162,18 +174,41 @@ function writeOptions(id: string, options: TransactOptions = {}): Write {
 }
 
 // Yjs runs listeners of nested and chained transactions one after another and
-// only then returns. This is the state of one such run.
+// only then returns. This is the state of one such run. It includes the reverts
+// of failed writes, because listeners can answer those too.
 function chain(doc: Y.Doc) {
   const current = chains.get(doc);
   if (current) {
     return current;
   }
-  const started: { count: number; failed: Failure[] } = {
+  const run: Chain = {
     count: 0,
+    depth: 0,
+    depths: new WeakMap(),
+    stopped: false,
     failed: [],
   };
-  chains.set(doc, started);
-  return started;
+  // Also for transactions of the app, which can be part of a loop.
+  const started = (transaction: Y.Transaction) => {
+    run.count++;
+    run.depths.set(transaction, run.depth + 1);
+  };
+  const observed = (transaction: Y.Transaction) => {
+    run.depth = run.depths.get(transaction) ?? 0;
+  };
+  doc.on('beforeTransaction', started);
+  doc.on('beforeObserverCalls', observed);
+  doc.once('afterAllTransactions', () => {
+    try {
+      revert(doc, run);
+    } finally {
+      doc.off('beforeTransaction', started);
+      doc.off('beforeObserverCalls', observed);
+      chains.delete(doc);
+    }
+  });
+  chains.set(doc, run);
+  return run;
 }
 
 /**
@@ -192,19 +227,13 @@ export function transact(
   if (writing.has(doc)) {
     throw new PluginError('invalid', 'Nested transaction');
   }
-  const started = !chains.has(doc);
   const run = chain(doc);
-  if (++run.count > maxChainedWrites) {
+  run.stopped ||= run.depth >= maxDepth || run.count >= maxCount;
+  if (run.stopped) {
     throw new PluginError(
       'limit',
-      'Change listeners keep writing in response to each other'
+      'Change listeners started too many transactions. Do not answer your own changes, and group writes'
     );
-  }
-  if (started) {
-    doc.once('afterAllTransactions', () => {
-      chains.delete(doc);
-      revert(doc, run.failed);
-    });
   }
   doc.transact(transaction => {
     // The app can also be in the middle of a transaction of its own.
@@ -226,7 +255,8 @@ export function transact(
         writes.delete(transaction);
       }
       if (own && keep(transaction, changes)) {
-        run.failed.push({ id, changes });
+        const depth = run.depths.get(transaction) ?? 0;
+        run.failed.push({ id, changes, depth });
       } else {
         undo(doc, transaction, changes);
       }
@@ -329,12 +359,26 @@ function undo(doc: Y.Doc, transaction: Y.Transaction, changes: Changes) {
 // keys. One that came and went, or went and came back, within a transaction
 // would leave it with a dead model. So these are restored in a transaction of
 // their own, once every listener and device has seen the first one.
-function revert(doc: Y.Doc, failed: Failure[]) {
-  for (const { id, changes } of failed.reverse()) {
-    doc.transact(transaction => {
-      transaction.meta.set(externalEdit, true);
-      transaction.meta.set(rollback, true);
-      undo(doc, transaction, changes);
-    }, id);
+function revert(doc: Y.Doc, run: Chain) {
+  const errors: unknown[] = [];
+  // The last one first. A listener that fails here adds another one.
+  for (let next = run.failed.pop(); next; next = run.failed.pop()) {
+    const { id, changes, depth } = next;
+    try {
+      doc.transact(transaction => {
+        // The plugin wrote only once, and listeners answer that write.
+        run.count--;
+        run.depths.set(transaction, depth + 1);
+        transaction.meta.set(externalEdit, true);
+        transaction.meta.set(rollback, true);
+        undo(doc, transaction, changes);
+      }, id);
+    } catch (error) {
+      // A broken listener must not keep the other failed writes in the note.
+      errors.push(error);
+    }
+  }
+  if (errors.length) {
+    throw errors[0];
   }
 }

@@ -1,8 +1,10 @@
+import 'fake-indexeddb/auto';
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createHost, dependencyId, fixture, id } from './host-fixture.mjs';
-import { Y } from './load-module.mjs';
+import { loadModule, Y } from './load-module.mjs';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -40,7 +42,7 @@ function workspace(name = 'notes') {
     set.add(fn);
     return () => set.delete(fn);
   };
-  const state = { ready: true, synced: true };
+  const state = { loaded: true, synced: true };
   const ws = {
     id: name,
     rootYDoc,
@@ -57,9 +59,11 @@ function workspace(name = 'notes') {
       doc: {
         waitForDocLoaded: async () => {},
         docState$: () => ({
+          // The app asks a worker, so the answer never comes at once.
           subscribe(next) {
-            next(state);
-            return { unsubscribe() {} };
+            let active = true;
+            queueMicrotask(() => active && next(state));
+            return { unsubscribe: () => (active = false) };
           },
         }),
         storage: {
@@ -497,4 +501,176 @@ test('a read-only note keeps its orphaned records', async t => {
   t.mock.timers.tick(120 * 60_000);
   await settle();
   assert.equal(live.getMap(`ext:${id}:b`).size, size);
+});
+
+// These notes are neither shown nor indexed, so no editor has to be bundled.
+const noEditor = {
+  name: 'no-editor',
+  setup(build) {
+    build.onResolve(
+      { filter: /blocksuite\/manager\/store$|^@affine\/reader$/ },
+      ({ path }) => ({ path, namespace: 'no-editor' })
+    );
+    build.onLoad({ filter: /./, namespace: 'no-editor' }, () => ({
+      contents: 'module.exports = {};',
+    }));
+  },
+};
+const app = await loadModule(
+  './app-workspace.ts',
+  {
+    BUILD_CONFIG: { enablePlugins: true },
+    // Timers of the store would keep the process alive.
+    setTimeout: (...args) => setTimeout(...args).unref(),
+    setInterval: (...args) => setInterval(...args).unref(),
+  },
+  {},
+  { plugins: [noEditor], target: 'es2022' }
+);
+
+test('orphaned records are removed with the real store behind a worker', async t => {
+  const { port1, port2 } = new MessageChannel();
+  const options = { id: 'orphans', flavour: 'local', type: 'workspace' };
+  const consumer = new app.StoreConsumer(
+    [app.IndexedDBDocStorage, app.IndexedDBDocSyncStorage],
+    {
+      local: {
+        doc: { name: 'IndexedDBDocStorage', opts: options },
+        docSync: { name: 'IndexedDBDocSyncStorage', opts: options },
+      },
+      remotes: {},
+    }
+  );
+  consumer.bindConsumer(new app.OpConsumer(port1));
+  const { docFrontend } = new app.StoreClient(new app.OpClient(port2));
+  docFrontend.start();
+  t.after(async () => {
+    docFrontend.stop();
+    await consumer.destroy();
+    port1.close();
+    port2.close();
+  });
+  const space = workspace();
+  const spaceDoc = new Y.Doc({ guid: 'live' });
+  space.add('live').spaceDoc = spaceDoc;
+  space.ws.engine.doc = docFrontend;
+  block(spaceDoc, 'a', 'one');
+  block(spaceDoc, 'b', 'two');
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(spaceDoc));
+  peer.getMap(`ext:${id}:a`).set('late', 1);
+  docFrontend.connectDoc(spaceDoc);
+  await docFrontend.waitForDocLoaded('live');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const host = createHost();
+  host.binding.docPermission = async () => () => true;
+  host.binding.set(space.ws, 'live');
+  t.after(() => host.binding.set());
+  spaceDoc.transact(() => remove(spaceDoc, 'a'), spaceDoc.clientID);
+  Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(peer));
+  const records = spaceDoc.getMap(`ext:${id}:a`);
+  assert.equal(records.size, 1);
+  await docFrontend.waitForUpdated('live');
+  t.mock.timers.tick(31 * 60_000);
+  for (let i = 0; i < 500 && records.size; i++) {
+    await settle();
+  }
+  assert.equal(records.size, 0);
+});
+
+// The app opens a workspace first and reads its note list afterwards.
+async function openApp(t, options = {}, engine = {}) {
+  const rootDoc = new Y.Doc();
+  const docCollection = new app.WorkspaceImpl({
+    id: 'notes',
+    rootDoc,
+    ...options,
+  });
+  const host = createHost();
+  await host.load([
+    fixture(
+      id,
+      { capabilities: ['workspace.write'] },
+      { activate: ctx => ctx }
+    ),
+  ]);
+  await host.start();
+  const ctx = await host.activate(id);
+  const ws = {
+    id: 'notes',
+    rootYDoc: rootDoc,
+    docCollection,
+    engine: { doc: { waitForDocLoaded: async () => {}, ...engine } },
+  };
+  host.binding.set(ws);
+  const events = [];
+  ctx.docs.onDidChange(ws, event => events.push(event));
+  t.after(() => {
+    host.binding.set();
+    docCollection.dispose();
+  });
+  return {
+    rootDoc,
+    docCollection,
+    take: () =>
+      events.splice(0).map(({ docId, kind, source }) => [docId, kind, source]),
+  };
+}
+
+function stored(...ids) {
+  const collection = new app.WorkspaceImpl({
+    id: 'notes',
+    rootDoc: new Y.Doc(),
+  });
+  collection.meta.initialize();
+  ids.forEach(key => collection.createDoc(key));
+  return collection;
+}
+
+test('the notes of a workspace that is still loading are not new', async t => {
+  const saved = stored('one', 'two');
+  const { rootDoc, docCollection, take } = await openApp(t);
+  const load = () =>
+    Y.applyUpdate(
+      rootDoc,
+      Y.encodeStateAsUpdate(saved.doc),
+      'nbstore-frontend'
+    );
+  // The app may already have written something of its own.
+  rootDoc.getMap('settings').set('opened', true);
+  load();
+  assert.deepEqual(take(), [
+    ['one', 'metadata', 'remote'],
+    ['two', 'metadata', 'remote'],
+  ]);
+  saved.createDoc('three');
+  load();
+  assert.deepEqual(take(), [['three', 'created', 'remote']]);
+  docCollection.createDoc('four');
+  assert.deepEqual(take(), [['four', 'created', 'user']]);
+});
+
+test('a note list from the server is only news once it was there', async t => {
+  const state = (ready, ...ids) => ({
+    ready,
+    docs: ids.map(docId => ({ docId, timestamp: 1, lifecycle: null })),
+  });
+  const inventory$ = new app.BehaviorSubject(null);
+  const { rootDoc, take } = await openApp(
+    t,
+    { inventory$ },
+    { workspaceState$: inventory$ }
+  );
+  inventory$.next(state(false));
+  inventory$.next(state(true, 'one', 'two'));
+  assert.deepEqual(take(), [
+    ['one', 'metadata', 'unknown'],
+    ['two', 'metadata', 'unknown'],
+  ]);
+  const saved = stored('one', 'two');
+  saved.meta.setDocMeta('one', { title: 'First' });
+  Y.applyUpdate(rootDoc, Y.encodeStateAsUpdate(saved.doc), 'nbstore-frontend');
+  assert.deepEqual(take(), [['one', 'metadata', 'remote']]);
+  inventory$.next(state(true, 'one', 'two', 'three'));
+  assert.deepEqual(take(), [['three', 'created', 'unknown']]);
 });

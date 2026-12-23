@@ -56,6 +56,8 @@ export type Workspace = {
       getDocMeta(id: string): DocMeta | undefined;
     };
     docs: Map<string, WorkspaceDocument>;
+    /** The list comes from the engine and not from the root document. */
+    usesWorkspaceState?: boolean;
     slots: {
       docListUpdated: { subscribe(cb: () => void): { unsubscribe(): void } };
     };
@@ -64,6 +66,11 @@ export type Workspace = {
     doc: {
       docState$?(id: string): {
         subscribe(next: (state: DocState) => void): { unsubscribe(): void };
+      };
+      workspaceState$?: {
+        subscribe(next: (state: { ready: boolean } | null) => void): {
+          unsubscribe(): void;
+        };
       };
       waitForDocLoaded(id: string, signal?: AbortSignal): Promise<void>;
       waitForSynced?(id: string, signal?: AbortSignal): Promise<void>;
@@ -383,12 +390,31 @@ export class WorkspaceBinding {
     // The note list changes during a transaction of the root document, or
     // when the app learns something from the server.
     let cause: Cause | undefined;
+    // The workspace opens before its note list is there. The notes that then
+    // appear are not new. Every session writes with a client ID of its own, so
+    // a root document without any other ID has not been loaded.
+    let loading = false;
     const begin = (transaction: Y.Transaction) => {
       cause = causeOf(transaction);
+      loading =
+        !transaction.local &&
+        [...transaction.beforeState.keys()].every(
+          client => client === rootYDoc.clientID
+        );
     };
     const end = () => {
       cause = undefined;
+      loading = false;
     };
+    let inventoryReady = true;
+    if (collection.usesWorkspaceState) {
+      inventoryReady = false;
+      // The list subscribed first, so it changes before this does.
+      const states = workspace.engine.doc.workspaceState$?.subscribe(state => {
+        inventoryReady ||= !!state?.ready;
+      });
+      observation.add(() => states?.unsubscribe());
+    }
     rootYDoc.on('beforeObserverCalls', begin);
     rootYDoc.on('afterTransaction', end);
     observation.add(() => {
@@ -429,7 +455,8 @@ export class WorkspaceBinding {
         for (const id of new Set([...listed.keys(), ...next.keys()])) {
           const kind = listChange(listed.get(id), next.get(id));
           if (kind) {
-            changes.push([id, kind]);
+            const known = kind === 'created' && (loading || !inventoryReady);
+            changes.push([id, known ? 'metadata' : kind]);
           }
         }
       }
@@ -465,12 +492,15 @@ export class WorkspaceBinding {
   ) {
     const doc = document.spaceDoc;
     const schedule = () =>
-      orphans.schedule(document, async () => {
+      orphans.schedule(document, async signal => {
         const current = () => this.observed.get(id)?.document === document;
         if (!current()) {
           return 'done';
         }
-        if (!document.loaded || !this.isSettled(workspace, id)) {
+        if (
+          !document.loaded ||
+          !(await this.isSettled(workspace, id, signal))
+        ) {
           return 'later';
         }
         const writable = await this.docPermission?.(workspace, id);
@@ -494,15 +524,28 @@ export class WorkspaceBinding {
   }
 
   // An unfinished sync can still bring a block back.
-  private isSettled(workspace: Workspace, id: string) {
-    let state: DocState | undefined;
-    workspace.engine.doc
-      .docState$?.(id)
-      .subscribe(value => {
-        state = value;
-      })
-      .unsubscribe();
-    return !!state?.ready && state.synced;
+  private async isSettled(
+    workspace: Workspace,
+    id: string,
+    signal: AbortSignal
+  ) {
+    const states = workspace.engine.doc.docState$?.(id);
+    if (!states) {
+      return false;
+    }
+    // Part of the state comes from a worker, so never while subscribing.
+    const first = Promise.withResolvers<DocState | undefined>();
+    const stop = () => first.resolve(undefined);
+    signal.addEventListener('abort', stop);
+    const subscription = states.subscribe(first.resolve);
+    try {
+      const state = await first.promise;
+      // A note that was created since the app started is never "ready".
+      return !!state?.loaded && !state.updating && state.synced;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      subscription.unsubscribe();
+    }
   }
 
   bindDocument(ws: WorkspaceInfo, id: string, plugin: Lifetime) {

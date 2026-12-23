@@ -414,6 +414,88 @@ test('listeners that answer each other forever are stopped', async t => {
   );
 });
 
+test('a failing listener that adds blocks is stopped, and nothing of it stays', async t => {
+  const { ctx, doc, parent, type, text, spaceDoc, peer, history } =
+    await open(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  const before = content(spaceDoc);
+  const block = Object.keys(before.blocks).find(
+    key => before.blocks[key]['prop:text'] === 'Hello'
+  );
+  let count = 0;
+  const off = ctx.docs.onDidChange(ctx.workspaces.current, () =>
+    doc.transact(() => {
+      count++;
+      doc.insertBlock(parent, { flavour: 'affine:paragraph', text: 'half' });
+      throw new Error('failed');
+    })
+  );
+  type('!');
+  off.dispose();
+  assert.ok(count > 100 && count <= 1000, String(count));
+  assert.equal(errors.mock.calls.at(-1).arguments.at(-1).code, 'limit');
+  before.blocks[block]['prop:text'] = 'Hello!';
+  assert.deepEqual(content(spaceDoc), before);
+  assert.deepEqual(content(peer), before);
+  assert.equal(history.undoStack.length, 1);
+  type('?');
+  assert.equal(text().toString(), 'Hello!?');
+});
+
+test('a listener of the app that throws does not keep failed writes in the note', async t => {
+  const { ctx, doc, parent, type, spaceDoc } = await open(t);
+  t.mock.method(console, 'error', () => {});
+  const { size } = spaceDoc.getMap('blocks');
+  const off = ctx.docs.onDidChange(ctx.workspaces.current, () => {
+    off.dispose();
+    for (let i = 0; i < 3; i++) {
+      assert.throws(
+        () =>
+          doc.transact(() => {
+            doc.insertBlock(parent, { flavour: 'affine:paragraph' });
+            throw new Error('failed');
+          }),
+        /failed/
+      );
+    }
+    assert.equal(spaceDoc.getMap('blocks').size, size + 3);
+    spaceDoc.on('beforeObserverCalls', transaction => {
+      if (transaction.meta.has('blocksuite:rollback')) {
+        throw new Error('broken listener');
+      }
+    });
+  });
+  assert.throws(() => type('!'), /broken listener/);
+  assert.equal(spaceDoc.getMap('blocks').size, size);
+});
+
+test('one listener may write many times, and only loops are stopped early', async t => {
+  const { ctx, doc, other, block, type, text } = await open(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  const once = ctx.docs.onDidChange(ctx.workspaces.current, () => {
+    once.dispose();
+    for (let i = 0; i < 1200; i++) {
+      doc.transact(() => doc.records(block).set('item' + i, i));
+    }
+  });
+  type('!');
+  assert.equal(errors.mock.callCount(), 0);
+  assert.equal(Object.keys(doc.records(block).entries()).length, 1200);
+  // With two answers to each change, the depth alone would never end this.
+  let count = 0;
+  for (const handle of [doc, other]) {
+    handle.onDidChange(({ self }) => {
+      for (let i = 0; i < 2 && !self; i++) {
+        handle.transact(() => handle.records(block).set('n', ++count));
+      }
+    });
+  }
+  type('?');
+  assert.ok(count > 1000 && count <= 2000, String(count));
+  assert.equal(errors.mock.calls.at(-1).arguments.at(-1).code, 'limit');
+  assert.equal(text().toString(), 'Hello!?');
+});
+
 test('setText keeps what others write elsewhere in the text, and its formatting', async t => {
   const { doc, block, type, text, spaceDoc } = await open(t);
   type(' brave world', 5);
@@ -446,13 +528,15 @@ test('setText keeps what others write elsewhere in the text, and its formatting'
 
 test('the same setText on two devices does not double the unchanged part', async t => {
   const { doc, block, text, spaceDoc } = await open(t);
-  const away = new Y.Doc();
-  Y.applyUpdate(away, Y.encodeStateAsUpdate(spaceDoc));
-  const remote = away.getMap('blocks').get(block).get('prop:text');
-  remote.insert(5, '!');
-  doc.transact(() => doc.setText(block, 'Hello!'));
-  Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(away));
+  const away = await nativeCanvas(t, Y.encodeStateAsUpdate(spaceDoc));
+  for (const device of [doc, away.doc]) {
+    device.transact(() => device.setText(block, 'Hello!'));
+  }
+  const remote = away.store.spaceDoc;
+  Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(remote));
+  Y.applyUpdate(remote, Y.encodeStateAsUpdate(spaceDoc));
   assert.equal(text().toString(), 'Hello!!');
+  assert.equal(away.doc.block(block).text, 'Hello!!');
 });
 
 test('replacing text can inherit the style of the text before or under it', async t => {

@@ -49,15 +49,16 @@ export function removeOrphans(doc: Y.Doc) {
   return waiting;
 }
 
-type Attempt = () => Promise<'done' | 'later'> | 'done' | 'later';
+type Attempt = (signal: AbortSignal) => Promise<'done' | 'later'>;
 
 /** Runs an attempt for each document some time after it was last scheduled. */
 export class OrphanCleanup {
   private readonly timers = new Map<object, ReturnType<typeof setTimeout>>();
-  private disposed = false;
+  private readonly abort = new AbortController();
 
   schedule(document: object, attempt: Attempt) {
-    if (this.disposed) {
+    const { signal } = this.abort;
+    if (signal.aborted) {
       return;
     }
     clearTimeout(this.timers.get(document));
@@ -65,7 +66,7 @@ export class OrphanCleanup {
       setTimeout(() => {
         this.timers.delete(document);
         void Promise.resolve()
-          .then(() => (this.disposed ? 'done' : attempt()))
+          .then(() => (signal.aborted ? 'done' : attempt(signal)))
           .then(result => {
             if (result === 'later' && !this.timers.has(document)) {
               this.schedule(document, attempt);
@@ -78,7 +79,7 @@ export class OrphanCleanup {
   }
 
   dispose() {
-    this.disposed = true;
+    this.abort.abort();
     this.timers.forEach(clearTimeout);
     this.timers.clear();
   }
