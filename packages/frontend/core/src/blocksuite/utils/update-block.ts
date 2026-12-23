@@ -1,5 +1,8 @@
 import type { TableBlockModel } from '@blocksuite/affine/model';
-import { keepHiddenBlocks } from '@blocksuite/affine/shared/utils';
+import {
+  generateFractionalIndexingKeyBetween,
+  keepHiddenBlocks,
+} from '@blocksuite/affine/shared/utils';
 import {
   type BlockModel,
   type BlockSnapshot,
@@ -12,7 +15,16 @@ import {
   type Transformer,
 } from '@blocksuite/affine/store';
 
-import { align, getSimilarity, isBlankText, mergeText } from './merge-text';
+import {
+  align,
+  alignSimilar,
+  compareProfiles,
+  getProfile,
+  isBlankText,
+  mergeText,
+  type TextProfile,
+} from './merge-text';
+import type { KnownText } from './text-lines';
 
 /** A block converted from Markdown, before it is part of a document. */
 export type BlockContent = {
@@ -33,9 +45,11 @@ export type ShownBlock = {
   children: ShownBlock[];
   /** Part of a block that is not a line, such as a callout. Never deleted. */
   kept: boolean;
-  /** The whole text, if the snapshot shows only the first part of it. */
-  delta?: DeltaInsert[];
+  /** The rows and columns in the snapshot of a table. */
+  table?: TablePositions;
 };
+
+type TablePositions = { rowIds: string[]; columnIds: string[] };
 
 /** Convert a snapshot completely, so that a failure cannot lose content. */
 export async function toBlockContent(
@@ -63,6 +77,16 @@ const sorted = <T extends { order: string }>(items: Record<string, T>) =>
   Object.values(items).sort((a, b) =>
     a.order < b.order ? -1 : a.order > b.order ? 1 : 0
   );
+
+/** The rows and columns of a table, in the order in which Markdown shows them. */
+export function getTablePositions({ props }: TableBlockModel): TablePositions {
+  const inMarkdown = <T extends { order: string }>(items: Record<string, T>) =>
+    Object.values(items).sort((a, b) => a.order.localeCompare(b.order));
+  return {
+    rowIds: inMarkdown(props.rows).map(({ rowId }) => rowId),
+    columnIds: inMarkdown(props.columns).map(({ columnId }) => columnId),
+  };
+}
 
 /** The cells of a table by position. Its row and column IDs are random. */
 function getCells({ props }: BlockSnapshot) {
@@ -108,39 +132,21 @@ const getTextDelta = ({ text }: BlockModel) =>
 const getText = (snapshot: BlockSnapshot) =>
   (getDelta(snapshot) ?? []).map(({ insert }) => insert).join('');
 
-// An edit can only delete or convert lines of text. Anything else nested in a
-// block may be missing from the Markdown, so nobody can tell it is unwanted.
+// An edit can only convert lines of text.
 const isLine = ({ flavour, text }: BlockModel) =>
   !!text && !isPluginFlavour(flavour);
 
-/** Text with an empty line in it looks like several blocks. Join them again. */
-export function mergeParts(shown: ShownBlock[]): ShownBlock[] {
-  const blocks = new Map<BlockModel, ShownBlock>();
-  shown.forEach(part => {
-    const first = blocks.get(part.model);
-    if (!first) {
-      blocks.set(part.model, part);
-      return;
-    }
-    blocks.set(part.model, {
-      ...first,
-      children: [...first.children, ...part.children],
-      delta: [
-        ...(first.delta ?? getDelta(first.snapshot) ?? []),
-        { insert: '\n\n' },
-        ...(getDelta(part.snapshot) ?? []),
-      ],
-    });
-  });
-  return [...blocks.values()];
-}
-
-type AddedBlock = { id: string; snapshot: BlockSnapshot };
+/** What identifies a block that moves. */
+type Content = {
+  flavour: string;
+  key: string;
+  /** Missing if the block has no text. */
+  text?: TextProfile;
+};
+type AddedBlock = { id: string; snapshot: BlockSnapshot; content: Content };
 type RemovedBlock = {
   id: string;
-  /** Not deleted, because an edit alone cannot ask for that. */
-  isPresent: boolean;
-  snapshot: BlockSnapshot;
+  content: Content;
   /** Carries the metadata of the block. */
   data?: BlockSnapshot;
   text: ShownText;
@@ -150,6 +156,12 @@ type RemovedBlock = {
 /** A text, and what Markdown shows of it. */
 type ShownText = { delta: DeltaInsert[]; shown: DeltaInsert[] };
 
+const getContent = (snapshot: BlockSnapshot): Content => ({
+  flavour: snapshot.flavour,
+  key: getOwnKey(snapshot),
+  text: getDelta(snapshot) && getProfile(getText(snapshot)),
+});
+
 // A line that moved and changed a little is still the same line.
 const SIMILAR = 0.6;
 
@@ -157,23 +169,22 @@ const SIMILAR = 0.6;
  * Take the item with the same content out of a list, or else a line that is
  * almost the same.
  */
-function takeMoved<T extends { snapshot: BlockSnapshot }>(
+function takeMoved<T extends { content: Content }>(
   items: T[],
-  snapshot: BlockSnapshot,
+  { flavour, key, text }: Content,
   isValid: (item: T) => boolean,
   isSimilarValid = isValid
 ): T | undefined {
-  const key = getOwnKey(snapshot);
   let index = items.findIndex(
-    item => getOwnKey(item.snapshot) === key && isValid(item)
+    item => item.content.key === key && isValid(item)
   );
-  if (index < 0 && getDelta(snapshot)) {
+  if (index < 0 && text) {
     let best = SIMILAR;
     items.forEach((item, i) => {
-      const { flavour } = item.snapshot;
-      if (flavour !== snapshot.flavour || !isSimilarValid(item)) return;
-      const score = getSimilarity(getText(item.snapshot), getText(snapshot));
-      if (score > best) [best, index] = [score, i];
+      const { content } = item;
+      if (!content.text || content.flavour !== flavour) return;
+      const score = compareProfiles(content.text, text);
+      if (score > best && isSimilarValid(item)) [best, index] = [score, i];
     });
   }
   return index < 0 ? undefined : items.splice(index, 1)[0];
@@ -187,6 +198,12 @@ function takeMoved<T extends { snapshot: BlockSnapshot }>(
  * AI answer.
  */
 export class MovedBlocks {
+  /** Texts whose lines would read as something else, by the ID of their block. */
+  readonly texts = new Map<string, KnownText>();
+
+  /** The blocks that Markdown shows by an address, by that address. */
+  readonly media = new Map<string, BlockSnapshot>();
+
   private readonly _added: AddedBlock[] = [];
 
   private readonly _removed: RemovedBlock[] = [];
@@ -195,19 +212,15 @@ export class MovedBlocks {
   add(model: BlockModel, snapshot: BlockSnapshot) {
     const { store, id, text } = model;
     if (text && isBlankText(getTextDelta(model))) return;
+    const content = getContent(snapshot);
     // Undo can bring a deleted block back.
     const removed = takeMoved(
       this._removed,
-      snapshot,
-      ({ id, isPresent }) => store.hasBlock(id) === isPresent
+      content,
+      ({ id }) => !store.hasBlock(id)
     );
     if (!removed) {
-      this._added.push({ id, snapshot });
-      return;
-    }
-    const old = store.getModelById(removed.id);
-    if (old) {
-      deleteReplacedBlocks(old, id);
+      this._added.push({ id, snapshot, content });
       return;
     }
     const { data } = removed;
@@ -226,13 +239,12 @@ export class MovedBlocks {
   }
 
   /**
-   * An edit no longer has these blocks. They are deleted, or stay if they are
-   * present and did not move. The blocks nested in them that Markdown does not
-   * show move along. If a block did not move, those for which `isKept` holds go
-   * to its `home`.
+   * An edit no longer has these blocks. The blocks nested in them that Markdown
+   * does not show move along. If a block did not move, those for which `isKept`
+   * holds go to its `home`.
    */
   remove(
-    blocks: { shown: ShownBlock; home: BlockModel; isPresent?: boolean }[],
+    blocks: { shown: ShownBlock; home: BlockModel }[],
     isUnseen: (block: BlockModel) => boolean,
     isKept = isUnseen
   ) {
@@ -244,27 +256,24 @@ export class MovedBlocks {
     blocks.forEach(({ shown }) => collect(shown));
 
     const remove = (
-      { model, snapshot, children, delta }: ShownBlock,
-      home: BlockModel,
-      isPresent = false
+      { model, snapshot, children }: ShownBlock,
+      home: BlockModel
     ) => {
       const { store, id } = model;
       // Nested blocks are gone once their parent is deleted.
-      mergeParts(children)
-        .reverse()
-        .forEach(child => remove(child, home));
+      [...children].reverse().forEach(child => remove(child, home));
       if (!store.hasBlock(id)) return;
       const text = {
         delta: getTextDelta(model),
-        shown: delta ?? getDelta(snapshot) ?? [],
+        shown: getDelta(snapshot) ?? [],
       };
+      const content = getContent(snapshot);
       const added = takeMoved(
         this._added,
-        snapshot,
+        content,
         ({ id }) => store.hasBlock(id),
         // Another removed block has exactly this content.
-        ({ id, snapshot }) =>
-          store.hasBlock(id) && !keys.has(getOwnKey(snapshot))
+        ({ id, content }) => store.hasBlock(id) && !keys.has(content.key)
       );
       const next = added && store.getModelById(added.id);
       if (next) {
@@ -273,18 +282,12 @@ export class MovedBlocks {
         deleteReplacedBlocks(model, next.id);
         return;
       }
-      if (isPresent) {
-        this._removed.push({ id, isPresent, snapshot, text, nested: [] });
-        return;
-      }
       const nested = keepHiddenBlocks(model, home, isKept);
       const data = getPortableSnapshot(model);
-      this._removed.push({ id, isPresent, snapshot, data, text, nested });
+      this._removed.push({ id, content, data, text, nested });
       store.deleteBlock(model);
     };
-    blocks.forEach(({ shown, home, isPresent }) =>
-      remove(shown, home, isPresent)
-    );
+    blocks.forEach(({ shown, home }) => remove(shown, home));
   }
 
   /** Markdown does not show colors or equations, for example. */
@@ -325,55 +328,55 @@ function pairBlocks(
   isMoved: (snapshot: BlockSnapshot) => boolean,
   target: BlockModel | undefined
 ): [ShownBlock, BlockContent][] {
-  const isUnchanged = ({ snapshot }: { snapshot: BlockSnapshot }) =>
-    unchanged.has(snapshot.id);
-  const getScore = (block: ShownBlock, content: BlockContent) => {
-    const [old, next] = [block.snapshot, content.snapshot];
-    if (isUnchanged(block) || isUnchanged(content)) {
+  // Every block is compared with every content, so prepare all that takes time.
+  const prepare = ({ snapshot, children }: ShownBlock | BlockContent) => {
+    const nested = getChildText(children);
+    return {
+      ...getContent(snapshot),
+      id: snapshot.id,
+      type: snapshot.props.type,
+      isMoved: isMoved(snapshot),
+      isUnchanged: unchanged.has(snapshot.id),
+      nested: nested ? getProfile(nested) : undefined,
+    };
+  };
+  const before = blocks.map(block => ({
+    ...prepare(block),
+    isLine: isLine(block.model),
+  }));
+  const after = contents.map(prepare);
+  const getScore = (i: number, j: number) => {
+    const [old, next] = [before[i], after[j]];
+    if (old.isUnchanged || next.isUnchanged) {
       return old.id === next.id ? 100 : 0;
     }
     const isSame = old.flavour === next.flavour;
-    if (!isLine(block.model)) return isSame ? 1 : 0;
-    if (!getDelta(next)) return 0;
-    if ((isMoved(old) || isMoved(next)) && getOwnKey(old) !== getOwnKey(next)) {
-      return 0;
-    }
-    const type = isSame && old.props.type === next.props.type ? 0.05 : 0;
-    const [a, b] = [block, content].map(({ children }) =>
-      getChildText(children)
-    );
-    const nested = a && b ? 0.1 * getSimilarity(a, b) : 0;
-    return getSimilarity(getText(old), getText(next)) + type + nested;
+    if (!old.isLine) return isSame ? 1 : 0;
+    if (!next.text) return 0;
+    if ((old.isMoved || next.isMoved) && old.key !== next.key) return 0;
+    const type = isSame && old.type === next.type ? 0.05 : 0;
+    const nested =
+      old.nested && next.nested
+        ? 0.1 * compareProfiles(old.nested, next.nested)
+        : 0;
+    const own = old.text ? compareProfiles(old.text, next.text) : 0;
+    return own + type + nested;
   };
-  const canConvert = (block: ShownBlock, content: BlockContent) =>
-    !isUnchanged(block) &&
-    !isUnchanged(content) &&
-    !isMoved(block.snapshot) &&
-    !isMoved(content.snapshot) &&
-    !block.kept &&
-    (block.model === target ||
-      (isLine(block.model) && !!getDelta(content.snapshot)));
-
-  const [m, n] = [blocks.length, contents.length];
-  const scores = blocks.map(block =>
-    contents.map(content => getScore(block, content))
-  );
-  const best = Array.from({ length: m + 1 }, () =>
-    Array.from({ length: n + 1 }, () => 0)
-  );
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      const paired = scores[i][j] ? scores[i][j] + best[i + 1][j + 1] : 0;
-      best[i][j] = Math.max(paired, best[i + 1][j], best[i][j + 1]);
-    }
-  }
+  const canConvert = (i: number, j: number) => {
+    const [old, next] = [before[i], after[j]];
+    return (
+      ![old, next].some(({ isUnchanged, isMoved }) => isUnchanged || isMoved) &&
+      !blocks[i].kept &&
+      (blocks[i].model === target || (old.isLine && !!next.text))
+    );
+  };
 
   const pairs: [ShownBlock, BlockContent][] = [];
   let [from, fromContent] = [0, 0];
   const convertUpTo = (to: number, toContent: number) => {
     for (; from < to; from++) {
       for (let j = fromContent; j < toContent; j++) {
-        if (!canConvert(blocks[from], contents[j])) continue;
+        if (!canConvert(from, j)) continue;
         pairs.push([blocks[from], contents[j]]);
         fromContent = j + 1;
         break;
@@ -381,15 +384,10 @@ function pairBlocks(
     }
     [from, fromContent] = [to + 1, toContent + 1];
   };
-  for (let i = 0, j = 0; i < m && j < n;) {
-    if (scores[i][j] && best[i][j] === scores[i][j] + best[i + 1][j + 1]) {
-      convertUpTo(i, j);
-      pairs.push([blocks[i++], contents[j++]]);
-    } else if (best[i][j] === best[i + 1][j]) {
-      i++;
-    } else {
-      j++;
-    }
+  const [m, n] = [blocks.length, contents.length];
+  for (const [i, j] of alignSimilar(m, n, getScore)) {
+    convertUpTo(i, j);
+    pairs.push([blocks[i], contents[j]]);
   }
   convertUpTo(m, n);
   return pairs;
@@ -413,7 +411,6 @@ class BlockUpdate {
   private readonly _removed: {
     shown: ShownBlock;
     home: BlockModel;
-    isPresent: boolean;
   }[] = [];
 
   /** The IDs of snapshots of blocks that the edit left alone. */
@@ -479,21 +476,11 @@ class BlockUpdate {
     target?: BlockModel
   ): string[] {
     const matched = new Map<BlockContent, ShownBlock>();
-    const pairs = align(
+    const anchors = align(
       shown.map(({ snapshot, children }) => this._getKey(snapshot, children)),
       contents.map(({ snapshot }) => this._getKey(snapshot))
     );
-    // Text with an empty line in it is unchanged only if every part is.
-    const changed = new Set(shown.map(({ model }) => model));
-    const same = new Set(pairs.map(([i]) => i));
-    shown.forEach(({ model }, i) => {
-      if (shown.every((part, j) => part.model !== model || same.has(j))) {
-        changed.delete(model);
-      } else {
-        same.delete(i);
-      }
-    });
-    const anchors = pairs.filter(([i]) => !changed.has(shown[i].model));
+    const same = new Set(anchors.map(([i]) => shown[i].model));
     anchors.forEach(([i, j]) => matched.set(contents[j], shown[i]));
 
     let [from, fromContent] = [0, 0];
@@ -501,7 +488,7 @@ class BlockUpdate {
       ...anchors,
       [shown.length, contents.length],
     ]) {
-      const blocks = mergeParts(shown.slice(from, to));
+      const blocks = shown.slice(from, to);
       const rest = contents.slice(fromContent, toContent);
       const left = new Set(blocks);
       pairBlocks(blocks, rest, this._unchanged, this._isMoved, target).forEach(
@@ -512,10 +499,13 @@ class BlockUpdate {
       );
       left.forEach(block => {
         const { model, snapshot, kept } = block;
-        const isPresent = !isLine(model) && model !== target;
-        // A database, for example, is shown as something else.
-        if (kept || (isPresent && model.flavour !== snapshot.flavour)) return;
-        this._removed.push({ shown: block, home: parent, isPresent });
+        const canDelete =
+          isLine(model) ||
+          model === target ||
+          // A database, for example, is shown as something else.
+          model.flavour === snapshot.flavour;
+        if (kept || !canDelete) return;
+        this._removed.push({ shown: block, home: parent });
       });
       [from, fromContent] = [to + 1, toContent + 1];
     }
@@ -527,7 +517,7 @@ class BlockUpdate {
       let id: string;
       if (!block) {
         id = this._add(parent, content, this._after(previous, parent) ?? index);
-      } else if (changed.has(block.model)) {
+      } else if (!same.has(block.model)) {
         id = this._update(block, content);
       } else {
         id = block.model.id;
@@ -597,13 +587,13 @@ class BlockUpdate {
       parent = store.getParent(parent);
     }
     const [before, after] = [
-      block.delta ?? getDelta(snapshot) ?? [],
+      getDelta(snapshot) ?? [],
       getDelta(content.snapshot) ?? [],
     ];
     if (model.flavour === flavour) {
       store.transact(() => {
         if (flavour === 'affine:table') {
-          updateTable(model as TableBlockModel, snapshot, content.snapshot);
+          updateTable(model as TableBlockModel, block, content.snapshot);
           return;
         }
         if (model.text && JSON.stringify(before) !== JSON.stringify(after)) {
@@ -664,22 +654,32 @@ class BlockUpdate {
 /** Change only the cells, rows and columns that the edit changed. */
 function updateTable(
   model: TableBlockModel,
-  before: BlockSnapshot,
+  { snapshot: before, table = getTablePositions(model) }: ShownBlock,
   after: BlockSnapshot
 ) {
   const { props } = model;
   const next = after.props as unknown as Table;
   const [oldCells, newCells] = [getCells(before), getCells(after)];
 
-  // Which old row or column each new one is. Between those that are unchanged,
-  // the first new one is the first old one, and so on.
+  // Which old row or column each new one is: the same one, or else the most
+  // similar one, or else the one in the same place.
   const match = (from: DeltaInsert[][][], to: DeltaInsert[][][]) => {
     const [a, b] = [from, to].map(items =>
-      items.map(item => JSON.stringify(item))
+      items.map(cells => ({
+        key: JSON.stringify(cells),
+        text: getProfile(
+          cells.map(cell => cell.map(({ insert }) => insert).join('')).join(' ')
+        ),
+      }))
     );
+    const pairs = alignSimilar(a.length, b.length, (i, j) => {
+      if (a[i].key === b[j].key) return 2;
+      const score = compareProfiles(a[i].text, b[j].text);
+      return score > 0.3 ? score : 0;
+    });
     const matches = new Map<number, number>();
     let [i, j] = [0, 0];
-    for (const [endA, endB] of [...align(a, b), [a.length, b.length]]) {
+    for (const [endA, endB] of [...pairs, [a.length, b.length]]) {
       while (i < endA && j < endB) matches.set(j++, i++);
       if (endB < b.length) matches.set(endB, endA);
       [i, j] = [endA + 1, endB + 1];
@@ -698,39 +698,24 @@ function updateTable(
     oldCells.map(row => shared.map(([, i]) => row[i])),
     newCells.map(row => shared.map(([i]) => row[i]))
   );
-  // The order in which the Markdown shows them.
-  const inMarkdown = <T extends { order: string }>(items: Record<string, T>) =>
-    Object.values(items).sort((a, b) => a.order.localeCompare(b.order));
-  const oldRows = inMarkdown(props.rows);
-  const oldColumns = inMarkdown(props.columns);
-
-  const rows = sorted(next.rows).map((row, i) => {
-    const old = oldRows[rowMatches.get(i) ?? -1];
-    return { ...row, ...old, rowId: old?.rowId ?? row.rowId, order: row.order };
-  });
-  const columns = sorted(next.columns).map((column, i) => {
-    const old = oldColumns[columnMatches.get(i) ?? -1];
-    return {
-      ...column,
-      ...old,
-      columnId: old?.columnId ?? column.columnId,
-      order: column.order,
-    };
-  });
-  if (rows.length !== oldRows.length || rowMatches.size !== rows.length) {
-    for (const row of rows) props.rows[row.rowId] = row;
-  }
-  if (
-    columns.length !== oldColumns.length ||
-    columnMatches.size !== columns.length
-  ) {
-    for (const column of columns) props.columns[column.columnId] = column;
-  }
-  const keys = new Set<string>();
-  rows.forEach(({ rowId }, i) =>
-    columns.forEach(({ columnId }, j) => {
+  const rowIds = place(
+    props.rows,
+    table.rowIds,
+    sorted(next.rows).map(({ rowId }) => rowId),
+    rowMatches,
+    (rowId, order) => ({ rowId, order })
+  );
+  const columnIds = place(
+    props.columns,
+    table.columnIds,
+    sorted(next.columns).map(({ columnId }) => columnId),
+    columnMatches,
+    (columnId, order) => ({ columnId, order })
+  );
+  rowIds.forEach((rowId, i) =>
+    columnIds.forEach((columnId, j) => {
+      if (!rowId || !columnId) return;
       const key = `${rowId}:${columnId}`;
-      keys.add(key);
       const old =
         oldCells[rowMatches.get(i) ?? -1]?.[columnMatches.get(j) ?? -1];
       const delta = newCells[i][j];
@@ -744,16 +729,50 @@ function updateTable(
       }
     })
   );
+  // Including the rows and columns that somebody else added.
+  const keys = new Set(
+    Object.keys(props.rows).flatMap(rowId =>
+      Object.keys(props.columns).map(columnId => `${rowId}:${columnId}`)
+    )
+  );
+  keys.forEach(key => {
+    props.cells[key] ??= { text: new Text() };
+  });
   Object.keys(props.cells).forEach(key => {
     if (!keys.has(key)) delete props.cells[key];
   });
-  oldRows.forEach(({ rowId }) => {
-    if (!rows.some(row => row.rowId === rowId)) delete props.rows[rowId];
+}
+
+/**
+ * Add the rows or columns that an edit adds to a table, and delete those that it
+ * removes. `shown` are the IDs that it had when it was converted to Markdown.
+ * Returns the ID for each new position, unless somebody deleted it since then.
+ */
+function place<T extends { order: string }>(
+  items: Record<string, T>,
+  shown: string[],
+  added: string[],
+  matches: Map<number, number>,
+  create: (id: string, order: string) => T
+): (string | undefined)[] {
+  const kept = new Set(matches.values());
+  shown.forEach((id, i) => {
+    if (!kept.has(i)) delete items[id];
   });
-  oldColumns.forEach(({ columnId }) => {
-    if (!columns.some(column => column.columnId === columnId)) {
-      delete props.columns[columnId];
+  let previous: string | null = null;
+  return added.map((newId, i) => {
+    const match = matches.get(i);
+    if (match !== undefined) {
+      const id = shown[match];
+      if (!items[id]) return undefined;
+      previous = items[id].order;
+      return id;
     }
+    const after = previous;
+    const next = sorted(items).find(({ order }) => !after || order > after);
+    previous = generateFractionalIndexingKeyBetween(after, next?.order ?? null);
+    items[newId] = create(newId, previous);
+    return newId;
   });
 }
 

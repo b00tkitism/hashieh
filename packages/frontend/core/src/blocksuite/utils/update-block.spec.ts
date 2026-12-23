@@ -149,7 +149,8 @@ describe('AI edits of whole blocks', () => {
   test('nested lines keep their records unless they are removed', async () => {
     const id = add('parent');
     const [a, b, c] = ['a', 'b', 'c'].map(text => add(text, id));
-    const picture = store.addBlock('affine:divider', {}, id);
+    // Markdown does not show an equation, so no edit can ask to delete it.
+    const equation = store.addBlock('affine:latex', { latex: 'x' }, id);
     addHidden(b);
     const parent = store.getModelById(id)!;
 
@@ -164,7 +165,7 @@ describe('AI edits of whole blocks', () => {
       parent.children[1].id,
       b,
       c,
-      picture,
+      equation,
     ]);
     expect([a, b, c].map(record)).toEqual(['a', 'b', 'c']);
     expect(store.getParent('card')?.id).toBe(b);
@@ -173,7 +174,7 @@ describe('AI edits of whole blocks', () => {
     expect(lines(parent)).toEqual(['a', 'c', undefined, undefined]);
     expect(store.hasBlock(b)).toBe(false);
     expect(store.getParent('card')?.id).toBe(id);
-    expect(store.hasBlock(picture)).toBe(true);
+    expect(store.hasBlock(equation)).toBe(true);
   });
 
   test('several blocks in place of one are all added', async () => {

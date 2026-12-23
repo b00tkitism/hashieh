@@ -4,18 +4,10 @@ import type {
   DeltaInsert,
 } from '@blocksuite/affine/store';
 
-import { align, getSimilarity, isBlankText } from './merge-text';
-import { getEnd, INDENT, LIST_ITEM } from './nested-markdown';
+import { getSimilarity, isBlankText } from './merge-text';
+import { getEnd } from './nested-markdown';
 
-/** The Markdown of one block, without the blocks nested in it. */
-export type BlockSource = {
-  /** As it is in the Markdown of the whole block, without blank lines around. */
-  lines: string[];
-  padding: string;
-  snapshots: BlockSnapshot[];
-};
-
-export type Placeholders = Map<string, BlockSnapshot[]>;
+export type Placeholders = Map<string, BlockSnapshot>;
 
 /** Blocks without text that Markdown shows by an address or an ID. */
 const MEDIA = new Set([
@@ -28,10 +20,10 @@ const MEDIA = new Set([
 ]);
 
 /** Returns what stands in Markdown for blocks that need no conversion. */
-function addPlaceholder(blocks: Placeholders, snapshots: BlockSnapshot[]) {
+export function addPlaceholder(blocks: Placeholders, snapshot: BlockSnapshot) {
   // It has to be one word that Markdown does not change.
   const name = `x${Math.random().toString(36).slice(2, 12)}x${blocks.size}x`;
-  blocks.set(name, snapshots);
+  blocks.set(name, snapshot);
   return name;
 }
 
@@ -41,108 +33,19 @@ export function replacePlaceholders(
   blocks: Placeholders
 ): BlockSnapshot[] | undefined {
   let found = 0;
-  const replace = (snapshot: BlockSnapshot): BlockSnapshot[] => {
-    const children = snapshot.children.flatMap(replace);
+  const replace = (snapshot: BlockSnapshot): BlockSnapshot => {
+    const children = snapshot.children.map(replace);
     const { delta = [] } = (snapshot.props.text ?? {}) as {
       delta?: { insert: string }[];
     };
-    const parts = delta.length === 1 && blocks.get(delta[0].insert.trim());
-    if (!parts) return [{ ...snapshot, children }];
+    const block =
+      delta.length === 1 ? blocks.get(delta[0].insert.trim()) : undefined;
+    if (!block) return { ...snapshot, children };
     found++;
-    return parts.map((part, i) =>
-      i === parts.length - 1
-        ? { ...part, children: [...part.children, ...children] }
-        : part
-    );
+    return { ...block, children: [...block.children, ...children] };
   };
-  const result = snapshots.flatMap(replace);
+  const result = snapshots.map(replace);
   return found === blocks.size ? result : undefined;
-}
-
-/**
- * Replace every block whose Markdown the edit left alone with a placeholder.
- * Such a block cannot change, whatever its Markdown would be converted to.
- */
-export function hideUnchangedBlocks(
-  markdown: string,
-  sources: BlockSource[],
-  blocks: Placeholders
-): string {
-  const lines = markdown.split(/\r?\n/).map(line => line.trimEnd());
-  const old = sources.flatMap(({ lines }, source) =>
-    lines.flatMap((line, offset) => (line ? [{ line, source, offset }] : []))
-  );
-  const edited = lines.flatMap((line, at) => (line ? [{ line, at }] : []));
-  const starts = new Map<number, number>();
-  align(
-    old.map(({ line }) => line),
-    edited.map(({ line }) => line)
-  ).forEach(([i, j]) => {
-    const { source, offset } = old[i];
-    const start = edited[j].at - offset;
-    if (
-      !starts.has(source) &&
-      sources[source].lines.every((line, k) => line === lines[start + k])
-    ) {
-      starts.set(source, start);
-    }
-  });
-  const byStart = new Map([...starts].map(([source, at]) => [at, source]));
-  const ends = new Set(
-    [...starts].map(([source, at]) => at + sources[source].lines.length)
-  );
-
-  // The lines around can belong to the same block in Markdown.
-  const isSeparate = (source: number, start: number) => {
-    const { lines: own, padding, snapshots } = sources[source];
-    const [first] = snapshots;
-    const isTable = first.flavour === 'affine:table';
-    if (!isTable && (!first.props.text || first.flavour === 'affine:code')) {
-      return true;
-    }
-    const [previous, next] = [lines[start - 1], lines[start + own.length]];
-    const isInside = (line: string) =>
-      line.startsWith(padding) && INDENT.test(line.slice(padding.length));
-    const isList = first.flavour === 'affine:list';
-    return (
-      (!next ||
-        byStart.get(start + own.length) === source + 1 ||
-        (!isTable && isInside(next)) ||
-        (isList && LIST_ITEM.test(next))) &&
-      (!previous ||
-        isList ||
-        ends.has(start) ||
-        LIST_ITEM.test(previous) ||
-        isInside(previous) ||
-        !previous.startsWith(padding))
-    );
-  };
-
-  const result: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const source = byStart.get(i);
-    if (source !== undefined && isSeparate(source, i)) {
-      const { lines: own, padding, snapshots } = sources[source];
-      const { flavour, props } = snapshots[0];
-      const text = addPlaceholder(blocks, snapshots);
-      if (flavour === 'affine:list') {
-        const marker = props.type === 'numbered' ? '1. ' : '* ';
-        result.push(padding + marker + text);
-      } else {
-        result.push('', padding + text, '');
-      }
-      i += own.length - 1;
-      continue;
-    }
-    result.push(lines[i]);
-    // Lines in new code are part of that code.
-    const end = getEnd(lines[i].trimStart());
-    while (end && ++i < lines.length) {
-      result.push(lines[i]);
-      if (end.test(lines[i].trimStart())) break;
-    }
-  }
-  return result.join('\n');
 }
 
 const getAttribute = (html: string, name: string) =>
@@ -163,19 +66,23 @@ function getFileId(address: string) {
 
 /** Finds the media blocks of a document by what Markdown shows of them. */
 export class MediaBlocks {
-  private readonly _byKey = new Map<string, BlockSnapshot>();
+  private readonly _byId = new Map<string, BlockSnapshot>();
 
   constructor(
     models: BlockModel[],
     /** The Markdown of a block. */
-    getMarkdown: (id: string) => string | undefined
+    getMarkdown: (id: string) => string | undefined,
+    /** Also has the blocks that the same AI answer deleted. */
+    private readonly _byKey = new Map<string, BlockSnapshot>()
   ) {
+    const present = new Set<string>();
     for (const { id, flavour, props } of models) {
       if (!MEDIA.has(flavour)) continue;
       // Whoever wrote the block and the comments on it do not belong to a copy.
       const own = Object.fromEntries(
         Object.entries(props).filter(
-          ([key]) => key !== 'comments' && !key.startsWith('meta:')
+          ([key]) =>
+            key !== 'comments' && !key.startsWith('meta:') && !key.endsWith('$')
         )
       );
       const { sourceId, videoId } = own as Record<string, string | undefined>;
@@ -183,15 +90,22 @@ export class MediaBlocks {
         flavour === 'affine:embed-youtube'
           ? `youtube:${videoId}`
           : (sourceId ?? getMarkdown(id)?.trim());
-      if (!key || this._byKey.has(key)) continue;
-      this._byKey.set(key, {
+      const snapshot: BlockSnapshot = {
         type: 'block',
         id,
         flavour,
         props: JSON.parse(JSON.stringify(own)),
         children: [],
-      });
+      };
+      this._byId.set(id, snapshot);
+      if (!key || present.has(key)) continue;
+      present.add(key);
+      this._byKey.set(key, snapshot);
     }
+  }
+
+  get(id: string) {
+    return this._byId.get(id);
   }
 
   get fileIds() {
@@ -254,11 +168,14 @@ export class MediaBlocks {
     if (alt !== undefined) {
       // A file without a caption is shown with something else in its place.
       const isCaption = !['', 'undefined', 'null', id].includes(alt);
-      Object.assign(props, {
+      const shown = {
         caption: isCaption ? alt : undefined,
         width: getSize(markdown, 'width'),
         height: getSize(markdown, 'height'),
-      });
+      };
+      for (const [key, value] of Object.entries(shown)) {
+        if ((props[key] || undefined) !== value) props[key] = value;
+      }
     }
     return { ...block, props };
   }
@@ -286,7 +203,7 @@ export class MediaBlocks {
       if (block) {
         // The page reader indents this by itself.
         if (tag === 'iframe') padding = padding.replace(/^ {8}/, '');
-        const name = addPlaceholder(blocks, [block]);
+        const name = addPlaceholder(blocks, block);
         result.push('', padding + name, '');
         const rest = lines
           .slice(i, last + 1)
@@ -311,26 +228,33 @@ export class MediaBlocks {
 
 const DELIMITER = /^\s*\|?(?:\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*$/;
 
-const getCells = (row: string) =>
+/** The parts of a row. A cell with a "|" in it has several. */
+const getParts = (row: string) =>
   row
     .trim()
-    .replace(/^\||(?<!\\)\|$/g, '')
-    .split(/(?<!\\)\|/);
+    .replace(/^\||\|$/g, '')
+    .split('|');
+
+/** The page reader does not escape these characters. */
+const NEEDS_ESCAPE = /\||\\$/;
+
+const escapeCell = (cell: string) =>
+  cell.replace(/\\?\|/g, '\\|').replace(/\\$/, '&#92;');
 
 /**
- * The page reader does not escape a "|" in the cell of a table. Do it here, with
- * the help of the cells that the table is known to have.
+ * Escape what would end the cell of a table too early or too late, with the help
+ * of the cells that the table is known to have.
  */
 export function escapeCells(markdown: string, known: string[][]): string {
   const rows = known
     .map(row => row.map(cell => cell.trim().replace(/\n+/g, '<br />')))
-    .filter(row => row.some(cell => cell.includes('|')));
+    .filter(row => row.some(cell => NEEDS_ESCAPE.test(cell)));
   if (!rows.length) return markdown;
 
   const lines = markdown.split('\n');
   const escape = (at: number, width: number) => {
-    const parts = getCells(lines[at]);
-    if (parts.length <= width) return;
+    const parts = getParts(lines[at]);
+    if (parts.length < width) return;
     let best: { score: number; cells: string[] } = { score: -1, cells: [] };
     for (const row of rows) {
       const getScore = (cell: string) =>
@@ -348,7 +272,9 @@ export function escapeCells(markdown: string, known: string[][]): string {
           for (let to = from + 1; to <= parts.length - count + 1; to++) {
             const cell = parts.slice(from, to).join('|');
             const rest = join(to, count - 1);
-            const score = getScore(cell) + rest.score;
+            // Whoever wrote the edit may have escaped the "|" already.
+            const escaped = cell.split('\\|').length - 1;
+            const score = getScore(cell) + escaped / 2 + rest.score;
             if (score > result.score) {
               result = { score, cells: [cell, ...rest.cells] };
             }
@@ -360,13 +286,14 @@ export function escapeCells(markdown: string, known: string[][]): string {
       const result = join(0, width);
       if (result.score > best.score) best = result;
     }
-    const cells = best.cells.map(cell => cell.replace(/(?<!\\)\|/g, '\\|'));
-    if (cells.length) lines[at] = `|${cells.join('|')}|`;
+    if (best.cells.length) {
+      lines[at] = `|${best.cells.map(escapeCell).join('|')}|`;
+    }
   };
   for (let i = 1; i < lines.length; i++) {
     if (!lines[i].includes('|') || !DELIMITER.test(lines[i])) continue;
     if (!lines[i - 1].includes('|')) continue;
-    const width = getCells(lines[i]).length;
+    const width = getParts(lines[i]).length;
     escape(i - 1, width);
     while (lines[i + 1]?.includes('|')) escape(++i, width);
   }

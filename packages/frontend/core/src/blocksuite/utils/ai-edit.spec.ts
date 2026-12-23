@@ -262,6 +262,13 @@ describe('AI edits of a whole document', () => {
     });
   });
 
+  test('a picture that takes the place of another keeps its address', async () => {
+    build(bullet('top', image(), image({ sourceId: 'def=', caption: 'Mine' })));
+    await edit(markdown => markdown.replace(/ {4}!\[.*?\]\(.*?\)\n/, ''));
+    expect(content()).toEqual([['top', ['image']]]);
+    expect(all()[1].props).toMatchObject({ sourceId: 'def=', caption: 'Mine' });
+  });
+
   test('a picture is known by its ID, whatever the rest of the address is', async () => {
     const model = build(image());
     await edit(markdown =>
@@ -563,7 +570,7 @@ describe('AI edits of a whole document', () => {
     test('in a text with several paragraphs', async () => {
       const top = build(line('one two\n\nthree four'));
       await edit(markdown => markdown.replace('two', 'TWO'));
-      expect(content().flat()).toEqual(['one TWO', 'three four']);
+      expect(content()).toEqual([['one TWO\n\nthree four']]);
       expect(note.children[0]).toBe(top);
     });
 
@@ -573,6 +580,383 @@ describe('AI edits of a whole document', () => {
       expect(name(top)).toBe('5 *x* 3 and LAST');
     });
   });
+
+  describe('a line stays one block', () => {
+    const todo = (text: string, ...children: Tree[]): Tree => [
+      'list',
+      text,
+      { type: 'todo' },
+      children,
+    ];
+    const typed =
+      (type: string) =>
+      (text: string, ...children: Tree[]): Tree => [
+        'paragraph',
+        text,
+        { type },
+        children,
+      ];
+    const kinds: [string, (text: string, ...children: Tree[]) => Tree][] = [
+      ['bullet', bullet as never],
+      ['to-do', todo],
+      ['paragraph', line as never],
+      ['heading', typed('h2')],
+      ['quote', typed('quote')],
+    ];
+    const texts = [
+      'First part\n\nSecond part',
+      'Buy milk\nfrom the shop',
+      'a\n\n\nb\nc\n\nd',
+      '2024. A great year',
+      '1. foo bar',
+      '- foo bar',
+      '* foo\n* bar',
+      '+ 5 points',
+      '# foo bar',
+      '> foo bar',
+      '---',
+      '```\nfoo\n```',
+      ' lead\n    deep\nend',
+      'Title\n===',
+      '| a | b |\n| --- | --- |\n| c | d |',
+      '[a]: b',
+      '<div>\n\ntext',
+      '    code',
+    ];
+    const cases = kinds.flatMap(([kind, make]) =>
+      texts.map(text => [kind, text, make] as const)
+    );
+
+    test.each(cases)(
+      '%s %j, if a nested line changes',
+      async (_, text, make) => {
+        for (const parent of [undefined, bullet, line]) {
+          note.children.forEach(child => store.deleteBlock(child));
+          const tree = make(text, todo('kid', line('deep')), bullet(text));
+          build(parent ? parent('top', bullet('x'), tree, line('y')) : tree);
+          const [before, structure] = [ids(), JSON.stringify(content())];
+          const types = all().map(({ flavour, props }) => [
+            flavour,
+            (props as { type?: string }).type,
+          ]);
+          await edit(markdown => markdown.replace('[ ] kid', '[x] KID'));
+          expect(JSON.stringify(content())).toBe(
+            structure.replace('kid', 'KID')
+          );
+          expect(ids()).toEqual(before);
+          expect(
+            all().map(({ flavour, props }) => [
+              flavour,
+              (props as { type?: string }).type,
+            ])
+          ).toEqual(types);
+          expect(find('KID').props).toMatchObject({ checked: true });
+        }
+      }
+    );
+
+    const own: [text: string, from: string, to: string][] = [
+      ['First part\n\nSecond part', 'First', 'Another'],
+      ['First part\n\nSecond part', 'Second part', 'Zweiter Teil'],
+      ['Buy milk\nfrom the shop', 'shop', 'store'],
+      ['Buy milk\nfrom the shop', 'from the shop', 'im Laden'],
+      ['Buy milk\nfrom the shop', 'milk', 'bread'],
+      ['one\ntwo words', 'two', 'TWO'],
+      ['2024. A great year', 'great', 'GREAT'],
+      ['2024. A great year', '2024', '2025'],
+      ['1. foo bar', 'foo', 'FOO'],
+      ['- foo bar', 'foo', 'FOO'],
+      ['# foo bar', 'foo', 'FOO'],
+      ['> foo bar', 'foo', 'FOO'],
+      ['+ 5 points', '5 points', '6 points'],
+      [' lead', 'lead', 'LEAD'],
+    ];
+    test.each(
+      kinds.flatMap(([kind, make]) =>
+        own.map(([text, from, to]) => [kind, text, from, to, make] as const)
+      )
+    )('%s %j, if %j becomes %j', async (_, text, from, to, make) => {
+      for (const parent of [undefined, bullet, line]) {
+        note.children.forEach(child => store.deleteBlock(child));
+        const tree = make(text, bullet('kid', line('deep')));
+        const tail = [bullet('b'), line('y')];
+        build(parent ? parent('top', bullet('x'), tree, ...tail) : tree);
+        const before = ids();
+        const model = find(text);
+        const { flavour } = model;
+        const { type } = model.props as { type?: string };
+        const expected = JSON.stringify(content()).replace(from, to);
+        await edit(markdown => markdown.replace(from, to));
+        // Markdown has no space at the start of a line that changes.
+        const clean = (text: string) => text.replace('" LEAD', '"LEAD');
+        expect(clean(JSON.stringify(content()))).toBe(clean(expected));
+        expect(ids()).toEqual(before);
+        expect(model.flavour).toBe(flavour);
+        expect(model.props).toMatchObject({ type });
+        expect(record(model)).toBe(text);
+      }
+    });
+
+    test('and still becomes what the edit makes of it', async () => {
+      build(bullet('a\nb', bullet('kid')));
+      build(line('c\nd', bullet('kid')));
+      build(typed('h2')('e\nf'));
+      build(line('2024. g'));
+      const { id } = build(todo('h\ni'));
+      await edit(markdown =>
+        markdown
+          .replace('* a', '1. A')
+          .replace('c\n', '# c\n')
+          .replace('## e', '### e')
+          .replace('2024. g', '- g')
+          .replace('[ ] h', '[x] h')
+      );
+      expect(content()).toEqual([
+        ['A\nb', ['kid']],
+        ['c\nd', ['kid']],
+        ['e\nf'],
+        ['g'],
+        ['h\ni'],
+      ]);
+      expect(
+        note.children.map(({ props }) => (props as { type: string }).type)
+      ).toEqual(['numbered', 'h1', 'h3', 'bulleted', 'todo']);
+      expect(note.children[4].id).toBe(id);
+      expect(note.children[4].props).toMatchObject({ checked: true });
+    });
+
+    test('while its first, last or middle line goes', async () => {
+      const top = build(bullet('top', bullet('one\ntwo\nthree', line('kid'))));
+      const [before, record1] = [ids(), record(top.children[0])];
+      await edit(markdown => markdown.replace(/ *two\n/, ''));
+      expect(content()).toEqual([['top', ['one\nthree', ['kid']]]]);
+      await edit(markdown => markdown.replace(/ *three\n/, ''));
+      expect(content()).toEqual([['top', ['one', ['kid']]]]);
+      expect(ids()).toEqual(before);
+      expect(record(top.children[0])).toBe(record1);
+    });
+
+    test('while other lines come and go around it', async () => {
+      build(bullet('top', bullet('one'), bullet('two\nmore', line('kid'))));
+      const model = find('two\nmore');
+      await edit(markdown =>
+        markdown
+          .replace('    * one\n', '    * new\n    * newer\n')
+          .replace('more', 'less')
+          .replace(/$/, '\n    * last\n')
+      );
+      expect(content()).toEqual([
+        ['top', ['new'], ['newer'], ['two\nless', ['kid']], ['last']],
+      ]);
+      expect(find('two\nless')).toBe(model);
+    });
+
+    test('even if its first or last line is hard to recognize', async () => {
+      build(bullet('top', line('q'), bullet('a b\n\nriver'), bullet('c\nd e')));
+      const before = ids();
+      await edit(markdown =>
+        markdown
+          .replace('* a b', '* new\n    * xxxx')
+          .replace('d e', 'yyyy\n    * newer')
+      );
+      expect(content()).toEqual([
+        ['top', ['q'], ['new'], ['xxxx\n\nriver'], ['c\nyyyy'], ['newer']],
+      ]);
+      expect(ids().filter(id => before.includes(id))).toEqual(before);
+    });
+
+    test.each(
+      [line('2024. A year', bullet('kid')), line('- x', line('kid'))].map(
+        tree => ({ tree })
+      )
+    )('that starts like a list and moves: $tree.1', async ({ tree }) => {
+      build(bullet('a'));
+      build(tree);
+      const text = tree[1] as string;
+      await edit(markdown =>
+        markdown.replace(
+          new RegExp(`\\n*<!-- [^\\n]* -->\\n${text}([^]*)$`),
+          (_, rest: string) =>
+            '\n    ' + text + rest.replace(/\n(?=.)/g, '\n    ')
+        )
+      );
+      expect(content()).toEqual([['a', [text, ['kid']]]]);
+      expect(all()[1].flavour).toBe('affine:paragraph');
+      expect(record(all()[1])).toBe(text);
+    });
+
+    test('that moves into or out of another block', async () => {
+      build(bullet('a'));
+      build(bullet('c\nmore\n\nend', bullet('kid')));
+      await edit(markdown =>
+        markdown.replace(
+          /\n*<!-- [^\n]* -->\n\* c([^]*)$/,
+          (_, rest: string) => '\n    * c' + rest.replace(/\n(?=.)/g, '\n    ')
+        )
+      );
+      expect(content()).toEqual([['a', ['c\nmore\n\nend', ['kid']]]]);
+      expect(record(find('c\nmore\n\nend'))).toBe('c\nmore\n\nend');
+      await edit(markdown =>
+        markdown.replace(
+          /\n {4}\* c([^]*)$/,
+          (_, rest: string) =>
+            '\n\n<!-- block_id=new flavour=affine:list -->\n* c' +
+            rest.replace(/\n {4}/g, '\n')
+        )
+      );
+      expect(content()).toEqual([['a'], ['c\nmore\n\nend', ['kid']]]);
+      expect(record(note.children[1])).toBe('c\nmore\n\nend');
+    });
+
+    test('of code that contains a fence', async () => {
+      const text = 'a\n```\nb\n```\nc';
+      const top = build(bullet('top', ['code', text], line('kid')));
+      const before = ids();
+      await edit(markdown => markdown.replace('kid', 'KID'));
+      expect(content()).toEqual([['top', [text], ['KID']]]);
+      await edit(markdown => markdown.replace('\n    c\n', '\n    C\n'));
+      expect(content()).toEqual([['top', [text.replace('c', 'C')], ['KID']]]);
+      expect(ids()).toEqual(before);
+      expect(top.children[0].flavour).toBe('affine:code');
+    });
+
+    test('of such code that moves', async () => {
+      const text = 'a\n```\nb\n```\nc';
+      build(bullet('top', bullet('one', ['code', text]), bullet('two')));
+      const chunk = /\* one\n([^]*?)( {4}\* two\n)/;
+      await edit(markdown => markdown.replace(chunk, '* one\n$2$1'));
+      expect(content()).toEqual([['top', ['one'], ['two', [text]]]]);
+      expect(record(find(text))).toBe(text);
+    });
+
+    test('that moves and changes a little', async () => {
+      const text = 'a line\n\nwith a second part';
+      const code = 'some code\n```\nmore of it';
+      build(
+        bullet(
+          'top',
+          bullet('one', bullet(text), ['code', code]),
+          bullet('two')
+        )
+      );
+      const chunk = /\* one\n([^]*?)( {4}\* two\n)/;
+      await edit(markdown =>
+        markdown
+          .replace(chunk, '* one\n$2$1')
+          .replace('second', '2nd')
+          .replace('some code', 'some CODE')
+      );
+      const [now, nowCode] = [
+        text.replace('second', '2nd'),
+        code.replace('code', 'CODE'),
+      ];
+      expect(content()).toEqual([['top', ['one'], ['two', [now], [nowCode]]]]);
+      expect(record(find(now))).toBe(text);
+      expect(record(find(nowCode))).toBe(code);
+    });
+
+    test('next to code that nobody closed', async () => {
+      build(bullet('top', ['code', 'x\ny'], line('kid')));
+      const before = ids();
+      await edit(markdown => markdown.replace('* top\n', '* top\n    ```\n'));
+      expect(ids().filter(id => before.includes(id))).toEqual(before);
+      expect(find('x\ny').flavour).toBe('affine:code');
+    });
+
+    test('and makes room for a block of another kind', async () => {
+      build(bullet('top', todo('2024. x'), line(' lead')));
+      build(bookmark);
+      build(image());
+      await edit(markdown => {
+        const [link] = markdown.match(/\[\]\(Bookmark\S*\)/)!;
+        const [picture] = markdown.match(/!\[.*?\]\(.*?\)/)!;
+        return markdown
+          .replace('- [ ] 2024. x', link)
+          .replace('     lead', '    ' + picture)
+          .replace(/<!-- [^\n]*bookmark[^]*$/, '');
+      });
+      expect(content()).toEqual([['top', ['bookmark'], ['image']]]);
+    });
+
+    test('of a new list whose text looks like something else', async () => {
+      build(bullet('A great year'));
+      await edit(markdown =>
+        markdown.replace('* A great year', '* 2024. A great year\n* # tag')
+      );
+      expect(content()).toEqual([['2024. A great year'], ['# tag']]);
+      expect(record(note.children[0])).toBe('A great year');
+    });
+  });
+
+  describe('a nested block without text', () => {
+    test.each([...media, ['divider', divider] as [string, Tree]])(
+      '%s is deleted if the edit removes it',
+      async (_, tree) => {
+        for (const parent of [bullet, line]) {
+          note.children.forEach(child => store.deleteBlock(child));
+          build(parent('top', bullet('one'), tree, bullet('two')));
+          const [, , model] = all();
+          store.captureSync();
+          const service = await offer(markdown =>
+            markdown.replace(/(\* one\n)[^]*?(\n {4}\* two)/, '$1$2')
+          );
+          const [[id, change]] = Object.entries(service.getDiff().updates);
+          await service.accept(
+            { type: 'update', payload: { id, content: change } },
+            store
+          );
+          expect(content()).toEqual([['top', ['one'], ['two']]]);
+          expect(service.hasDiff()).toBe(false);
+          store.undo();
+          expect(all()[2].id).toBe(model.id);
+        }
+      }
+    );
+
+    test('makes room for the text that replaces it', async () => {
+      build(bullet('top', image()));
+      await edit(markdown =>
+        markdown.replace(/!\[.*?\]\(.*?\)/, 'A picture was here')
+      );
+      expect(content()).toEqual([['top', ['A picture was here']]]);
+    });
+
+    test('stays if Markdown does not show it', async () => {
+      const top = build(
+        bullet('top', ['latex', undefined, { latex: 'x' }], line('gone'))
+      );
+      addHidden(top);
+      await edit(markdown => markdown.replace('    gone\n', ''));
+      expect(content()).toEqual([
+        ['top', ['latex'], ['org.example.cards:card']],
+      ]);
+    });
+  });
+
+  test('a long outline that changes completely does not block the page', async () => {
+    const texts = Array.from({ length: 1200 }, (_, i) => `line ${i} of many`);
+    const top = build(bullet('top', ...texts.map(text => bullet(text))));
+    const before = ids();
+    const service = await offer(
+      markdown =>
+        markdown.replace(/line (\d+) of many/g, 'Zeile $1 von vielen') +
+        '\n<!-- block_id=new flavour=affine:list -->\n* new\n'
+    );
+    let turns = 0;
+    const timer = setInterval(() => turns++);
+    // Somebody writes meanwhile.
+    setTimeout(() => {
+      store.addBlock('affine:paragraph', { text: new Text('first') }, note, 0);
+    });
+    await service.acceptAll(store);
+    clearInterval(timer);
+    expect(turns).toBeGreaterThan(2);
+    expect(note.children.map(name)).toEqual(['first', 'top', 'new']);
+    expect([top, ...top.children].map(({ id }) => id)).toEqual(before);
+    expect(top.children.map(name)).toEqual(
+      texts.map((_, i) => `Zeile ${i} von vielen`)
+    );
+  }, 10_000);
 
   describe('a table with "|" in its cells', () => {
     function table(rows: string[][]) {
@@ -703,6 +1087,68 @@ describe('AI edits of a whole document', () => {
         ['x | y', 'z', '1'],
       ]);
     });
+
+    test('and one that ends with a backslash changes alone', async () => {
+      const { read } = table([
+        ['p', 'q', 'r'],
+        ['C:\\', 'edit', 'a|b'],
+        ['x', 'D:\\\\', 'E:\\'],
+      ]);
+      await edit(markdown => markdown.replace('edit', 'EDIT'));
+      const expected = [
+        ['p', 'q', 'r'],
+        ['C:\\', 'EDIT', 'a|b'],
+        ['x', 'D:\\\\', 'E:\\'],
+      ];
+      expect(read()).toEqual(expected);
+      await edit(markdown => markdown.replace('|x|', '|y|'));
+      expected[2][0] = 'y';
+      expect(read()).toEqual(expected);
+      await edit(markdown => markdown.replace('C:', 'F:'));
+      expected[1][0] = 'F:\\';
+      expect(read()).toEqual(expected);
+    });
+
+    test('keeps what somebody else does during the conversion', async () => {
+      const { model, read } = table([
+        ['p', 'q'],
+        ['a', 'b'],
+        ['c', 'd'],
+        ['e', 'f'],
+      ]);
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(store.spaceDoc));
+      const state = Y.encodeStateVector(peer);
+      peer.transact(() => {
+        const block = peer.getMap<Y.Map<unknown>>('blocks').get(model.id)!;
+        const add = (id: string, kind: 'row' | 'column', order: string) => {
+          block.set(`prop:${kind}s.${id}.${kind}Id`, id);
+          block.set(`prop:${kind}s.${id}.order`, order);
+        };
+        add('peer', 'row', 'a0V');
+        add('side', 'column', 'a0V');
+        for (const row of ['r0', 'r1', 'r2', 'r3', 'peer']) {
+          for (const column of ['c0', 'c1', 'side']) {
+            const key = `prop:cells.${row}:${column}.text`;
+            if (!block.has(key)) block.set(key, new Y.Text('new'));
+          }
+        }
+      });
+      const service = await offer(markdown =>
+        markdown.replace('|c|d|', '|g|h|\n|c|D|').replace('|e|f|\n', '')
+      );
+      const done = service.acceptAll(store);
+      Y.applyUpdate(store.spaceDoc, Y.encodeStateAsUpdate(peer, state));
+      await done;
+      peer.destroy();
+      expect(read()).toEqual([
+        ['p', 'new', 'q'],
+        ['new', 'new', 'new'],
+        ['a', 'new', 'b'],
+        ['g', '', 'h'],
+        ['c', 'new', 'D'],
+      ]);
+    });
   });
 
   test('new text around unchanged lines reads as in any Markdown', async () => {
@@ -736,9 +1182,17 @@ describe('AI edits of a whole document', () => {
       let count = 0;
       const blocks = (depth: number): Tree[] =>
         Array.from({ length: pick(depth ? 4 : 1) + (depth ? 0 : 1) }, () => {
-          const text = `w${count++}x`;
+          const word = `w${count++}x`;
           const children = depth < 3 ? blocks(depth + 1) : [];
           const kind = depth ? pick(14) : pick(5);
+          const text =
+            [
+              `${word}\nmore`,
+              `2024. ${word}`,
+              `# ${word}`,
+              `> a\n- ${word}`,
+              `a\n\n${word}`,
+            ][pick(15)] ?? word;
           const leaves = [image(), youtube, bookmark, divider, video, file()];
           if (kind >= 14 - leaves.length) return leaves[14 - 1 - kind];
           const type = ['bulleted', 'numbered', 'todo'][kind];

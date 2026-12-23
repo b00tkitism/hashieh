@@ -3,6 +3,17 @@ import type { BlockSnapshot, Schema } from '@blocksuite/affine/store';
 export const INDENT = /^(?: {4}| {0,3}\t)/;
 export const LIST_ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
 
+const RULE = /^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
+const ITEM_TEXT =
+  /^(\s*(?:[-*+]|\d{1,9}[.)])\s+)(?:(?=>|(?:[-*+]|#{1,6})(?:\s|$)|(?:([-*_])\s*)(?:\2\s*){2,}$)|(\d{1,9})(?=[.)](?:\s|$)))/;
+
+/**
+ * Nothing but text can follow the marker of a list item, as in `* 2024. A year`.
+ * Standard Markdown would read that as a list in an empty item.
+ */
+const escapeItemText = (line: string) =>
+  RULE.test(line) ? line : line.replace(ITEM_TEXT, '$1$3\\');
+
 /** The line that ends a construct in which indentation is part of the text. */
 export function getEnd(line: string): RegExp | undefined {
   const fence = line.match(/^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/)?.[1];
@@ -18,13 +29,8 @@ type Section = { own: string[]; nested: string[] };
  * Split Markdown in which every nested block is indented by four spaces, as
  * `parsePageDoc` writes it for the AI. Standard Markdown cannot nest a block in
  * a paragraph, and reads `* one\n    two` as one item of two lines.
- *
- * `continuations` are the lines that are known to continue the list item above.
  */
-export function splitNestedMarkdown(
-  markdown: string,
-  continuations: ReadonlySet<string> = new Set()
-): Section[] {
+function splitNestedMarkdown(markdown: string): Section[] {
   const sections: Section[] = [];
   let section: Section = { own: [], nested: [] };
   let end: RegExp | undefined;
@@ -62,14 +68,11 @@ export function splitNestedMarkdown(
     if (
       section.nested.length ||
       // A paragraph follows a list item without a blank line.
-      (inItem &&
-        /^\S/.test(line) &&
-        !LIST_ITEM.test(line) &&
-        !continuations.has(line.trim()))
+      (inItem && /^\S/.test(line) && !LIST_ITEM.test(line))
     ) {
       next();
     }
-    section.own.push(line);
+    section.own.push(escapeItemText(line));
     if (/^\S/.test(line)) isStandard = false;
     else if (inItem && LIST_ITEM.test(line)) isStandard = true;
     inItem ||= LIST_ITEM.test(line);
@@ -82,19 +85,14 @@ export function splitNestedMarkdown(
 /** Convert such Markdown. `convert` receives Markdown without nested blocks. */
 export async function convertNestedMarkdown(
   markdown: string,
-  convert: (markdown: string) => Promise<BlockSnapshot[]>,
-  continuations?: ReadonlySet<string>
+  convert: (markdown: string) => Promise<BlockSnapshot[]>
 ): Promise<BlockSnapshot[]> {
   const blocks: BlockSnapshot[] = [];
-  for (const { own, nested } of splitNestedMarkdown(markdown, continuations)) {
+  for (const { own, nested } of splitNestedMarkdown(markdown)) {
     const text = own.join('\n');
     if (text.trim()) blocks.push(...(await convert(text)));
     if (!nested.length) continue;
-    const children = await convertNestedMarkdown(
-      nested.join('\n'),
-      convert,
-      continuations
-    );
+    const children = await convertNestedMarkdown(nested.join('\n'), convert);
     (blocks.at(-1)?.children ?? blocks).push(...children);
   }
   return blocks;

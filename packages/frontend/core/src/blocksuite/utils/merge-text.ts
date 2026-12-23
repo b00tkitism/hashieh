@@ -192,24 +192,89 @@ export function mergeText(
   return operations;
 }
 
-/** How alike two texts are, from 0 to 1. */
-export function getSimilarity(a: string, b: string) {
-  const [first, second] = [a, b].map(text =>
-    text.toLowerCase().replace(/\s+/g, ' ').trim()
+/** A text, prepared for many comparisons. */
+export type TextProfile = { text: string; pairs: Uint32Array };
+
+export function getProfile(content: string): TextProfile {
+  const text = content.toLowerCase().replace(/\s+/g, ' ').trim();
+  const pairs = new Uint32Array(Math.max(text.length - 1, 0));
+  for (let i = 0; i < pairs.length; i++) {
+    pairs[i] = text.charCodeAt(i) * 0x10000 + text.charCodeAt(i + 1);
+  }
+  return { text, pairs: pairs.sort() };
+}
+
+/** How alike two texts are, from 0 to 1: the share of equal letter pairs. */
+export function compareProfiles(a: TextProfile, b: TextProfile) {
+  if (a.text === b.text) return 1;
+  const [first, second] = [a.pairs, b.pairs];
+  let [i, j, shared] = [0, 0, 0];
+  while (i < first.length && j < second.length) {
+    if (first[i] === second[j]) {
+      shared++;
+      i++;
+      j++;
+    } else if (first[i] < second[j]) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return (2 * shared) / Math.max(first.length + second.length, 1);
+}
+
+export const getSimilarity = (a: string, b: string) =>
+  compareProfiles(getProfile(a), getProfile(b));
+
+// Above this, only items at about the same position are compared.
+const COMPARISONS = 500_000;
+
+/**
+ * The pairs of two lists that have the highest total score, in the order of
+ * both lists. Items with score 0 do not belong together.
+ */
+export function alignSimilar(
+  m: number,
+  n: number,
+  getScore: (i: number, j: number) => number
+): [number, number][] {
+  if (!m || !n) return [];
+  const width = Math.min(n, Math.max(Math.floor(COMPARISONS / m), 50));
+  const starts = Array.from({ length: m }, (_, i) =>
+    Math.min(Math.max(Math.round((i * n) / m - width / 2), 0), n - width)
   );
-  if (first === second) return 1;
-  const pairs = new Map<string, number>();
-  for (let i = 1; i < first.length; i++) {
-    const pair = first.slice(i - 1, i + 1);
-    pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
+  const scores: Float64Array[] = [];
+  const best: Float64Array[] = [];
+  const getBest = (i: number, j: number) => {
+    const at = i < m ? Math.max(j - starts[i], 0) : width;
+    return at < width ? best[i][at] : 0;
+  };
+  for (let i = m - 1; i >= 0; i--) {
+    scores[i] = new Float64Array(width);
+    best[i] = new Float64Array(width);
+    for (let at = width - 1; at >= 0; at--) {
+      const j = starts[i] + at;
+      const score = getScore(i, j);
+      scores[i][at] = score;
+      best[i][at] = Math.max(
+        score ? score + getBest(i + 1, j + 1) : 0,
+        getBest(i + 1, j),
+        at + 1 < width ? best[i][at + 1] : 0
+      );
+    }
   }
-  let shared = 0;
-  for (let i = 1; i < second.length; i++) {
-    const pair = second.slice(i - 1, i + 1);
-    const count = pairs.get(pair) ?? 0;
-    if (!count) continue;
-    pairs.set(pair, count - 1);
-    shared++;
+  const pairs: [number, number][] = [];
+  for (let i = 0, j = 0; i < m && j < n;) {
+    j = Math.max(j, starts[i]);
+    const at = j - starts[i];
+    const score = at < width ? scores[i][at] : 0;
+    if (score && best[i][at] === score + getBest(i + 1, j + 1)) {
+      pairs.push([i++, j++]);
+    } else if (getBest(i, j) === getBest(i + 1, j)) {
+      i++;
+    } else {
+      j++;
+    }
   }
-  return (2 * shared) / Math.max(first.length + second.length - 2, 1);
+  return pairs;
 }
