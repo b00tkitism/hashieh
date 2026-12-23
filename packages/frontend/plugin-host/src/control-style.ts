@@ -35,6 +35,15 @@ ${field}:focus { border-color:var(--affine-ext-accent); box-shadow:var(--affine-
 ${field}[aria-invalid=true] { border-color:var(--affine-ext-danger) }
 [data-theme=dark] ${field} { color-scheme:dark }
 :is(.ext-button,.ext-accept,.ext-field,.ext-footer)[hidden] { display:none }
+.ext-form-field { display:block; min-inline-size:0; margin-block-end:12px;
+  font:400 14px/20px var(--affine-ext-font); color:var(--affine-ext-text); text-align:start }
+.ext-form-field > .ext-label { display:block; margin-block-end:4px; font-weight:500; overflow-wrap:anywhere }
+.ext-required { margin-inline-start:2px; color:var(--affine-ext-danger) }
+.ext-description, .ext-error { font-size:13px; line-height:18px; margin-block-start:4px; overflow-wrap:anywhere }
+.ext-description { color:var(--affine-ext-muted) }
+.ext-error { color:var(--affine-ext-danger) }
+/* Kept in the tree: a live region that appears with its text is not read. */
+.ext-error:empty { margin:0 }
 .ext-footer { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-block-start:20px }
 @media (pointer:coarse), (max-width:600px) {
   ${button}, ${field} { min-block-size:44px }

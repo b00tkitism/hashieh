@@ -1045,3 +1045,74 @@ test('a closed panel gives the keys back to the canvas that was in use', async t
   ui.openPanel('Diagram', () => {}).close();
   assert.deepEqual(active(), [false, false]);
 });
+
+test('a form field has a visible label, a description and an announced error', async t => {
+  const { document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  const { controls } = ui;
+  const input = controls.field('Title');
+  input.setAttribute('aria-describedby', 'own');
+  const row = controls.formField('Board title', input, {
+    description: 'Shown on the card.',
+    required: true,
+  });
+  document.body.append(row);
+  const byId = id => document.getElementById(id);
+  const label = row.querySelector('label');
+  assert.equal(label.textContent.replace('*', '').trim(), 'Board title');
+  assert.equal(label.htmlFor, input.id);
+  assert.equal(input.getAttribute('aria-labelledby'), label.id);
+  // The mark is for the eyes. The field itself says that it is required.
+  assert.equal(row.querySelector('[aria-hidden=true]').textContent, '*');
+  assert(input.required);
+  const described = () =>
+    input
+      .getAttribute('aria-describedby')
+      .split(' ')
+      .map(id => byId(id)?.textContent ?? id);
+  assert.deepEqual(described(), ['own', 'Shown on the card.']);
+  // A live region has to be there before it gets text.
+  const alert = row.querySelector('[role=alert]');
+  assert.equal(alert.textContent, '');
+  row.setError('Give it a title.');
+  assert.equal(alert.textContent, 'Give it a title.');
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.deepEqual(described(), [
+    'own',
+    'Shown on the card.',
+    'Give it a title.',
+  ]);
+  row.setError();
+  assert.equal(alert.textContent, '');
+  assert(!input.hasAttribute('aria-invalid'));
+  assert.deepEqual(described(), ['own', 'Shown on the card.']);
+
+  // A widget of the plugin without a form control is a named group.
+  const widget = document.createElement('div');
+  const group = controls.formField('Colour', widget, { error: 'Pick one.' });
+  assert.equal(widget.getAttribute('role'), 'group');
+  assert.equal(
+    widget.getAttribute('aria-labelledby'),
+    group.querySelector('.ext-label').id
+  );
+  assert.equal(group.querySelector('[role=alert]').textContent, 'Pick one.');
+  // A list keeps its own role, and its one input takes the name.
+  const list = controls.searchableList(
+    'Find',
+    [{ label: 'a', onClick() {} }],
+    ''
+  );
+  const picker = controls.formField('Owner', list);
+  assert.equal(
+    list.querySelector('input').getAttribute('aria-labelledby'),
+    picker.querySelector('label').id
+  );
+  assert.throws(
+    () => controls.formField(' ', input),
+    error => error.code === 'invalid'
+  );
+  assert.throws(
+    () => controls.formField('Name', 'no element'),
+    error => error.code === 'invalid'
+  );
+});

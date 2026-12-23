@@ -1,5 +1,6 @@
 import { installControlStyle } from './control-style';
 import { nativeControls } from './controls';
+import { formFields } from './form-field';
 import { invoke, type Lifetime } from './lifetime';
 
 export { platformFiles } from './files';
@@ -94,6 +95,7 @@ export function platformUI(lifetime: Lifetime) {
     },
     controls: {
       ...nativeControls(lifetime),
+      formField: formFields(lifetime),
       field(
         label: string,
         options: {

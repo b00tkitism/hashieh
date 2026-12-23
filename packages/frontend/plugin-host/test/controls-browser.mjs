@@ -204,6 +204,40 @@ await check(
   { viewport: { width: 390, height: 740 }, hasTouch: true, isMobile: true }
 );
 
+await check('a form field names and describes its control', async page => {
+  await page.evaluate(() => {
+    const { controls } = ui;
+    const row = controls.formField('Board title', controls.field('Title'), {
+      description: 'Shown on the card.',
+      required: true,
+    });
+    document.body.append(row);
+    window.row = row;
+  });
+  const input = page.getByRole('textbox', { name: 'Board title', exact: true });
+  await input.waitFor();
+  // The label is on screen, and a click on it goes to the field.
+  await page.getByText('Board title').click();
+  assert(await input.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => row.setError('Give it a title.'));
+  const described = await input.evaluate(el =>
+    el
+      .getAttribute('aria-describedby')
+      .split(' ')
+      .map(id => document.getElementById(id).textContent)
+  );
+  assert.deepEqual(described, ['Shown on the card.', 'Give it a title.']);
+  assert.equal(await page.getByRole('alert').textContent(), 'Give it a title.');
+  const red = await page.getByRole('alert').evaluate(el => {
+    const at = css => getComputedStyle(el).getPropertyValue(css);
+    return [
+      at('color'),
+      getComputedStyle(row.querySelector('input')).borderColor,
+    ];
+  });
+  assert.equal(red[0], red[1]);
+});
+
 await browser.close();
 console.log(failures.length ? `${failures.length} failed` : 'All passed');
 process.exitCode = failures.length ? 1 : 0;
