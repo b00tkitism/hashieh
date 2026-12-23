@@ -1,26 +1,20 @@
 import { gt, lt, valid } from 'semver';
-import type { YMapEvent } from 'yjs';
 
 import { PluginError, storageError } from './errors';
 import { copy, type Json } from './json';
-import { type Lifetime, Signal } from './lifetime';
+import { assertSynchronous, type Lifetime, Signal } from './lifetime';
 import type { AccountStorage, Entry, Options } from './plugin';
+import {
+  isSettings,
+  type Layer,
+  observeShared,
+  readShared,
+  same,
+  savedVersion,
+  type Settings,
+  writeShared,
+} from './shared-settings';
 import type { WorkspaceBinding } from './workspace';
-
-type Settings = Record<string, Json>;
-
-function isSettings(value: unknown): value is Settings {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-const same = (a: unknown, b: unknown) =>
-  JSON.stringify(a) === JSON.stringify(b);
-
-/**
- * The version that saved a plugin's workspace settings is kept next to them. A
- * plugin ID has no "@", and clients that do not know the key ignore it.
- */
-const versionKey = (id: string) => `${id}@version`;
 
 export type Activation = {
   activationReason: 'install' | 'update' | 'rollback' | 'startup';
@@ -52,14 +46,19 @@ function parse(raw: string | null): Settings {
 export class PluginPreferences {
   private readonly changed = new Signal<{
     id: string;
-    key: string;
+    /** Without a name, any of them may have changed. */
+    key?: string;
     workspace: boolean;
   }>();
-  private readonly deviceChanged = new Signal<{ id: string; keys: string[] }>();
+  private readonly deviceChanged = new Signal<{
+    id: string;
+    keys: string[];
+    local: boolean;
+  }>();
 
   private readonly migrated = new WeakMap<
     Entry,
-    Map<boolean, { from: string; values: Settings }>
+    Map<string, { from: string; values: Settings }>
   >();
 
   /** Whether the plugin has workspace.write now. */
@@ -85,16 +84,11 @@ export class PluginPreferences {
     return this.dataStorage ?? this.storage;
   }
 
-  private emitChanges(
-    id: string,
-    previous: Settings,
-    next: Settings,
-    workspace: boolean
-  ) {
+  private emitChanges(id: string, previous: Settings, next: Settings) {
     const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
     for (const key of keys) {
       if (JSON.stringify(previous[key]) !== JSON.stringify(next[key])) {
-        this.changed.emit({ id, key, workspace });
+        this.changed.emit({ id, key, workspace: false });
       }
     }
   }
@@ -114,7 +108,7 @@ export class PluginPreferences {
   private emitDevice(id: string, previous: Settings, next: Settings) {
     const settings = (values: Settings) =>
       isSettings(values.settings) ? values.settings : {};
-    this.emitChanges(id, settings(previous), settings(next), false);
+    this.emitChanges(id, settings(previous), settings(next));
     const keys = [
       ...new Set([...Object.keys(previous), ...Object.keys(next)]),
     ].filter(
@@ -123,28 +117,22 @@ export class PluginPreferences {
         JSON.stringify(previous[key]) !== JSON.stringify(next[key])
     );
     if (keys.length) {
-      this.deviceChanged.emit({ id, keys: keys.map(key => key.slice(5)) });
+      this.deviceChanged.emit({
+        id,
+        keys: keys.map(key => key.slice(5)),
+        local: false,
+      });
     }
   }
 
   observeWorkspace() {
-    const settings = this.binding
-      .require()
-      .rootYDoc.getMap<Settings>('plugin-settings');
-    const observe = (event: YMapEvent<Settings>) => {
-      for (const id of event.keysChanged) {
-        if (id.endsWith('@version')) {
-          continue;
-        }
-        const previous = event.changes.keys.get(id)?.oldValue ?? {};
-        this.emitChanges(id, previous, settings.get(id) ?? {}, true);
-      }
+    const stop = observeShared(this.binding.require().rootYDoc, ids => {
+      ids.forEach(id => this.changed.emit({ id, workspace: true }));
       this.update();
-    };
-    settings.observe(observe);
+    });
     const unsubscribe = this.binding.closed.subscribe(() => {
       unsubscribe();
-      settings.unobserve(observe);
+      stop();
     });
   }
 
@@ -234,36 +222,28 @@ export class PluginPreferences {
         write({ ...read(), [key]: copy(value) });
       },
       update: (values: Settings) => write({ ...read(), ...copy(values) }),
-      delete: (key: string) => {
-        const values = read();
-        delete values[key];
-        write(values);
-      },
+      /** Undefined deletes a key. JSON has no such value. */
+      change: (changes: [string, Json | undefined][]) =>
+        write({ ...read(), ...Object.fromEntries(changes) } as Settings),
       entries: read,
     };
   }
 
   /** What is saved, unchanged, and which version of the plugin saved it. */
-  private saved({ manifest: { id } }: Entry, workspace: boolean) {
-    let values: unknown;
-    let version: unknown;
+  private saved({ manifest, plugin }: Entry, workspace: boolean): Layer[] {
+    const { id } = manifest;
     if (workspace) {
-      const map = this.binding
-        .require()
-        .rootYDoc.getMap<unknown>('plugin-settings');
-      values = map.get(id);
-      version = map.get(versionKey(id));
-    } else {
-      const device = this.device(id).entries();
-      values = device.settings;
-      version = device.settingsVersion;
+      const { rootYDoc } = this.binding.require();
+      return readShared(rootYDoc, id, !!plugin?.migrateSettings);
     }
-    return {
-      values: isSettings(values) ? copy(values) : {},
-      // Older hosts did not save the version.
-      version:
-        typeof version === 'string' && valid(version) ? version : '0.0.0',
-    };
+    const { settings, settingsVersion } = this.device(id).entries();
+    return [
+      {
+        version: savedVersion(settingsVersion),
+        values: isSettings(settings) ? copy(settings) : {},
+        removed: [],
+      },
+    ];
   }
 
   /**
@@ -271,8 +251,11 @@ export class PluginPreferences {
    * saved values stay as they are until the next change, because an older
    * version, here after a rollback or on another device, may still read them.
    */
-  private migrate(entry: Entry, workspace: boolean): Settings {
-    const { values, version } = this.saved(entry, workspace);
+  private convert(
+    entry: Entry,
+    workspace: boolean,
+    { version, values }: Layer
+  ): Settings {
     const convert = entry.plugin?.migrateSettings;
     if (
       !convert ||
@@ -281,14 +264,15 @@ export class PluginPreferences {
     ) {
       return values;
     }
-    const from = JSON.stringify([version, values]);
+    const key = `${workspace}:${version}`;
+    const from = JSON.stringify(values);
     const cache = this.migrated.get(entry) ?? new Map();
     this.migrated.set(entry, cache);
-    let last = cache.get(workspace);
+    let last = cache.get(key);
     if (last?.from !== from) {
       last = { from, values };
       // Before the call, so that a broken one runs and is reported once.
-      cache.set(workspace, last);
+      cache.set(key, last);
       try {
         const result: unknown = convert(copy(values), version);
         if (!isSettings(result) || typeof result.then === 'function') {
@@ -303,6 +287,16 @@ export class PluginPreferences {
       }
     }
     return copy(last.values);
+  }
+
+  /** What members with different versions saved, the newest version last. */
+  private migrate(entry: Entry, workspace: boolean): Settings {
+    const settings: Settings = {};
+    for (const layer of this.saved(entry, workspace)) {
+      layer.removed.forEach(key => delete settings[key]);
+      Object.assign(settings, this.convert(entry, workspace, layer));
+    }
+    return settings;
   }
 
   /** A saved value of the wrong type reads as its default. */
@@ -358,19 +352,23 @@ export class PluginPreferences {
     }
     if (workspace) {
       // The Yjs observer publishes changes for local and remote writes.
-      const { rootYDoc } = this.binding.writable();
-      const map = rootYDoc.getMap<Settings | string>('plugin-settings');
-      rootYDoc.transact(() => {
-        // Always both. If two versions save at once, Yjs then keeps the values
-        // and the version of the same one.
-        map.set(id, next);
-        map.set(versionKey(id), version);
-      });
+      writeShared(
+        this.binding.writable().rootYDoc,
+        id,
+        { version, converted: !!entry.plugin?.migrateSettings },
+        next,
+        // Not those that only got their default.
+        new Set(
+          [...Object.keys(previous), ...Object.keys(data)].filter(
+            key => !same(previous[key], data[key])
+          )
+        )
+      );
       return;
     }
 
     this.device(id).update({ settings: next, settingsVersion: version });
-    this.emitChanges(id, previous, data, false);
+    this.emitChanges(id, previous, data);
     this.update();
   }
 
@@ -432,7 +430,7 @@ export class PluginPreferences {
             if (
               event.id !== manifest.id ||
               event.workspace !== workspace ||
-              !(converts || event.key === key)
+              !(converts || event.key === undefined || event.key === key)
             ) {
               return;
             }
@@ -468,22 +466,66 @@ export class PluginPreferences {
     check: (capability: string) => void
   ) {
     const device = this.device(id);
+    /** What the running transaction has changed. */
+    let draft: Map<string, Json | undefined> | undefined;
+    const entries = (): Settings =>
+      Object.fromEntries(
+        Object.entries(device.entries())
+          .filter(([key]) => key.startsWith('data:'))
+          .map(([key, value]) => [key.slice(5), value])
+      );
+    const changed = (keys: string[]) => {
+      if (keys.length) {
+        this.deviceChanged.emit({ id, keys, local: true });
+      }
+    };
+    const save = (changes: Map<string, Json | undefined>) => {
+      if (draft) {
+        for (const [key, value] of changes) {
+          draft.set(key, value);
+        }
+        return;
+      }
+      if (changes.size) {
+        device.change(
+          [...changes].map(([key, value]) => ['data:' + key, value])
+        );
+        changed([...changes.keys()]);
+      }
+    };
+    const current = () => {
+      const values = entries();
+      for (const [key, value] of draft ?? []) {
+        if (value === undefined) {
+          delete values[key];
+        } else {
+          values[key] = value;
+        }
+      }
+      return values;
+    };
     return {
+      get canWrite() {
+        try {
+          check('storage');
+          return true;
+        } catch {
+          return false;
+        }
+      },
       entries: () => {
         check('storage');
-        return Object.fromEntries(
-          Object.entries(device.entries())
-            .filter(([k]) => k.startsWith('data:'))
-            .map(([k, v]) => [k.slice(5), v])
-        );
+        return copy(current());
       },
-      onDidChange: (fn: (keys: string[]) => void) => {
+      onDidChange: (
+        fn: (keys: string[], change: { local: boolean }) => void
+      ) => {
         check('storage');
         const notify = lifetime.timed('event:storage.device', fn);
         return lifetime.add(
           this.deviceChanged.subscribe(event => {
             if (event.id === id) {
-              return notify([...event.keys]);
+              return notify([...event.keys], { local: event.local });
             }
           }),
           'event:storage.device'
@@ -491,17 +533,34 @@ export class PluginPreferences {
       },
       get: (key: string) => {
         check('storage');
-        return device.get('data:' + key);
+        return draft?.has(key)
+          ? copy(draft.get(key))
+          : device.get('data:' + key);
       },
       set: (key: string, value: Json) => {
         check('storage');
-        device.set('data:' + key, value);
-        this.deviceChanged.emit({ id, keys: [key] });
+        save(new Map([[key, copy(value)]]));
       },
       delete: (key: string) => {
         check('storage');
-        device.delete('data:' + key);
-        this.deviceChanged.emit({ id, keys: [key] });
+        save(new Map([[key, undefined]]));
+      },
+      clear: () => {
+        check('storage');
+        save(new Map(Object.keys(current()).map(key => [key, undefined])));
+      },
+      transact: (fn: () => unknown) => {
+        check('storage');
+        if (draft) {
+          throw new PluginError('invalid', 'Nested transaction');
+        }
+        const changes = (draft = new Map<string, Json | undefined>());
+        try {
+          assertSynchronous(fn(), 'Transactions');
+        } finally {
+          draft = undefined;
+        }
+        save(changes);
       },
     };
   }
