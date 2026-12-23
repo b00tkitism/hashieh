@@ -7,6 +7,7 @@ import type { Host } from './host';
 import type { Json } from './json';
 import { localStorageAPI } from './local';
 import { pluginLog } from './log';
+import { moduleVersions } from './module-versions';
 import { networkAPI } from './net';
 import { openExternal } from './oauth';
 import { platformUI } from './platform-ui';
@@ -83,6 +84,9 @@ export function createContext(
       // The contract the plugin was built for, not the host's newest.
       sdkVersion: manifest.sdkVersion as SdkVersion,
       supports: (feature: string) => features.has(feature),
+      modules: moduleVersions(options.version) as Readonly<
+        Record<string, string>
+      >,
     }),
     signal: lifetime.signal,
     ai: { ...aiContext(host, entry, options), ...host.ai.context(entry) },

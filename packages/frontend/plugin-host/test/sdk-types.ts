@@ -2,9 +2,12 @@
 // The host never imports them, so a changed argument or result would
 // otherwise reach plugin authors as a runtime failure in correct code.
 import type * as SDK from '@affine-ext/api';
+import type { CoreServices } from '@affine-ext/internals/services';
+import type { LiveData } from '@toeverything/infra';
 import type { z } from 'zod';
 
 import type { createContext } from '../src/context';
+import type { coreServices } from '../src/core-services';
 import type { PluginError } from '../src/errors';
 import type { ExtensionRegistry } from '../src/extension-registry';
 import type { manifest } from '../src/manifest';
@@ -83,6 +86,41 @@ export function contract(
   error satisfies SDK.PluginError;
   error.code satisfies SDK.PluginError['code'];
   ({}) as SDK.PluginError['code'] satisfies PluginError['code'];
+}
+
+// AFFiNE's classes have private fields and their live values can be written,
+// so no other declaration is assignable to them. Compare what a plugin sees:
+// each value it can read, and each argument it can pass.
+type Visible<T> = T extends string | number | boolean | null | undefined
+  ? T
+  : T extends LiveData<infer Value>
+    ? { live: Visible<Value> }
+    : T extends (...args: infer Args) => infer Result
+      ? (...args: Args) => Visible<Result>
+      : T extends Set<infer Item>
+        ? { items: Visible<Item> }
+        : T extends Map<infer Key, infer Item>
+          ? { keys: Key; items: Visible<Item> }
+          : T extends Promise<infer Value>
+            ? { promised: Visible<Value> }
+            : T extends object
+              ? { [K in keyof T]: Visible<T[K]> }
+              : T;
+type Instances<T> = {
+  [K in keyof T]: T[K] extends abstract new (...args: never) => infer Service
+    ? Visible<Service>
+    : never;
+};
+
+export function services(host: Instances<typeof coreServices>) {
+  host satisfies Instances<CoreServices>;
+  true satisfies Same<typeof coreServices, CoreServices>;
+  // @ts-expect-error A service is missing.
+  ({}) as Omit<typeof host, 'TagService'> satisfies Instances<CoreServices>;
+  // @ts-expect-error A live value has another type.
+  host.OrganizeService satisfies {
+    folderTree: { isLoading$: { live: string } };
+  };
 }
 
 type Manifest = z.input<typeof manifest>;

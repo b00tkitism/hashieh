@@ -90,7 +90,8 @@ export type Mount = (
 
 export type Plugin = {
   configure?: (
-    host: ReturnType<ExtensionRegistry['internals' | 'stable']>
+    host: ReturnType<ExtensionRegistry['stable']> &
+      Partial<ReturnType<ExtensionRegistry['internals']>>
   ) => unknown;
   activate?: (ctx: ReturnType<typeof createContext>) => unknown;
 };
@@ -125,6 +126,8 @@ export type Options = {
   platform: Platform;
   version: string;
   modules: Record<string, unknown>;
+  /** AFFiNE's service classes, for internals plugins. */
+  services?: Record<string, unknown>;
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   /**
    * User settings and device storage, when they do not share `storage`. Native
@@ -148,6 +151,7 @@ export type Options = {
     run: () => Promise<void>
   ) => () => void;
   execute?: (id: string) => unknown;
+  /** Undefined when the service does not exist in the current scope. */
   service?: (id: GeneralIdentifier<unknown>) => unknown;
   search?: (
     ws: WorkspaceInfo,

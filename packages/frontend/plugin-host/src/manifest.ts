@@ -283,11 +283,10 @@ export const manifest = z
     });
     inlineAttributes.forEach((field, index) => {
       if (
-        definition.tier !== 'stable' ||
+        !field.startsWith(definition.id + '.') &&
         !(
-          field.startsWith(definition.id + '.') ||
-          (field.startsWith(prefix) &&
-            /^[A-Z]\w*$/.test(field.slice(prefix.length)))
+          field.startsWith(prefix) &&
+          /^[A-Z]\w*$/.test(field.slice(prefix.length))
         )
       ) {
         reject(

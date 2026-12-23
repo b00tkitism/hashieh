@@ -72,6 +72,10 @@ const saveInApp: NativeFileSaver = async (blob, name, options) => {
   return save(blob, name, options);
 };
 
+// Manifests are checked only when the host loads them.
+const usesInternals = (manifest: unknown) =>
+  (manifest as { tier?: unknown } | null)?.tier === 'internals';
+
 const revision = () => host?.revision ?? 0;
 const editorRevision = () => host?.editorRevision ?? 0;
 export const usePluginRevision = () =>
@@ -135,11 +139,13 @@ export async function bootPluginHost(
     }
     const { openExternal } = native;
     const modules: Record<string, unknown> = {};
+    const coreServices: Record<string, unknown> = {};
     let registry: typeof Registry | undefined;
     const runtime = new Host({
       platform,
       version: pkg.version,
       modules,
+      services: coreServices,
       storage,
       dataStorage: nativeData ? accountStorage() : undefined,
       auth: authPlatform(platform, {
@@ -161,7 +167,13 @@ export async function bootPluginHost(
         platform === 'android' || platform === 'ios' ? saveInApp : undefined,
       setEnabled: async (id, value, source) =>
         setSourceEnabled(storage, id, value, source),
-      service: identifier => (services ?? rootServices)?.get(identifier),
+      service: identifier => {
+        const { workspace } = runtime.binding;
+        const scope =
+          services ??
+          (workspace ? affineWorkspace(workspace).scope : rootServices);
+        return scope?.getOptional(identifier);
+      },
       ...commandPalette(
         () => registry,
         () => editor
@@ -196,6 +208,11 @@ export async function bootPluginHost(
         void runtime.fire('onCommand:' + id).catch(console.error);
       });
       Object.assign(modules, shared.modules);
+      // A plugin can also be added or enabled later in this session.
+      if (sources.some(({ manifest }) => usesInternals(manifest))) {
+        const core = await import('./core-services');
+        Object.assign(coreServices, core.coreServices);
+      }
       Object.assign(globalThis, {
         __AFFINE_EXT__: { modules: Object.freeze(modules) },
       });

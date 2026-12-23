@@ -334,9 +334,10 @@ session. Unknown fields and slot names reject the whole manifest, so
 publish rebuilt plugins before a client that adds a rule.
 
 Use `tier: "internals"` only for features such as adding a BlockSuite
-schema or overriding a framework service. Declare the supported app
-range in `engines.affine` and use the shared modules provided to
-`configure`. See `test/fixtures/matrix.mjs` for a working example.
+schema or overriding a framework service. `configure` and `activate` get the
+stable API as well as `modules`, `editor`, `framework` and `services`. Declare
+the supported app range in `engines.affine` and use the shared modules provided
+to `configure`. See `test/fixtures/matrix.mjs` for a working example.
 
 ## Data and trust boundaries
 
@@ -374,6 +375,12 @@ range in `engines.affine` and use the shared modules provided to
   and nothing escaped. Links come from the index's `ref` rows.
 - `shared.ts` supplies the exact instances used by AFFiNE. Bundling another
   copy of Yjs, Lit, Signals or the DI runtime can break identity checks.
+  `module-versions.ts` lists the version of each module for `env.modules`.
+  Change it when a library is upgraded. The SDK's upgrade check rejects a new
+  major version, because it breaks plugins that are already published.
+- `core-services.ts` names the core services that internals plugins can find.
+  `test/sdk-types.ts` compares their members with the SDK. When core renames
+  one of them, that check fails; update the SDK types and `engines.affine`.
 - Capabilities guard host APIs. Renderer plugins run with the page's
   privileges. Install only reviewed code.
 

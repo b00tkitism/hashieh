@@ -212,6 +212,7 @@ jobs:
           yarn affine @affine/web build
           npm --prefix extensions run test:native -- ..
           npm --prefix extensions run test:native -- .. --webkit
+          npm --prefix extensions run --if-present test:shared -- ..
       - name: Build mobile assets without embedding a catalog
         env:
           AFFINE_PLUGIN_CATALOG: ${{ github.workspace }}/extensions/catalog
@@ -223,6 +224,9 @@ jobs:
           done
       - run: node packages/frontend/plugin-host/test/mobile.mjs
       - run: node packages/frontend/plugin-host/test/mobile.mjs --webkit
+      - name: Use the shared libraries and services in the mobile app
+        if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions run --if-present test:shared -- .. --mobile
       - run: node packages/frontend/plugin-host/test/catalog-ui.mjs --mobile --webkit
       - run: node packages/frontend/plugin-host/test/local-suite.mjs --mobile --project="Mobile Chrome" --workers=1 --reporter=list,github
       - run: yarn workspace @affine/android cap copy android

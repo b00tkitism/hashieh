@@ -24,18 +24,21 @@ const compiler = ts.createCompilerHost(options);
 // Follow the SDK's own domain files. Upstream and library types are not
 // needed to list its members, and take minutes to load.
 compiler.resolveModuleNameLiterals = (names, file) =>
-  names.map(({ text }) => ({
-    resolvedModule:
-      file.startsWith(dirname(stable)) && text.startsWith('./')
-        ? {
-            resolvedFileName: resolve(
-              dirname(file),
-              text.replace(/\.js$/, '.d.ts')
-            ),
-            extension: ts.Extension.Dts,
-          }
-        : undefined,
-  }));
+  names.map(({ text }) => {
+    let resolvedFileName;
+    if (text === '@affine-ext/api') {
+      resolvedFileName = stable;
+    } else if (/^\.\/(?!generated)/.test(text)) {
+      resolvedFileName =
+        resolve(dirname(file), text.replace(/(?:\.js)?$/, '')) + '.d.ts';
+    }
+    return {
+      resolvedModule: resolvedFileName && {
+        resolvedFileName,
+        extension: ts.Extension.Dts,
+      },
+    };
+  });
 const program = ts.createProgram([stable, internals], options, compiler);
 const checker = program.getTypeChecker();
 
@@ -54,7 +57,15 @@ const checker = program.getTypeChecker();
     rootNames: [types, ...config.fileNames.filter(f => f.endsWith('.d.ts'))],
     options: {
       ...config.options,
-      paths: { ...config.options.paths, '@affine-ext/api': [stable] },
+      paths: {
+        ...config.options.paths,
+        '@affine-ext/api': [stable],
+        '@affine-ext/internals/services': [
+          resolve(sdk, 'packages/internals/services.d.ts'),
+        ],
+        // The SDK has generated declarations of its own.
+        '@toeverything/infra': [resolve(root, '../../common/infra/src')],
+      },
     },
     projectReferences: config.projectReferences,
   });
@@ -211,7 +222,15 @@ function checkMembers(value, type, path) {
   return count;
 }
 
-const runtime = createHost({ platform: 'desktop' });
+// The class objects need the whole app. sdk-types.ts compares their members and
+// core-services.test.mjs resolves them.
+const coreServices = Object.fromEntries(
+  checker
+    .getPropertiesOfType(declaration(internals, 'CoreServices'))
+    .map(service => [service.getName(), {}])
+);
+assert(Object.keys(coreServices).length > 0);
+const runtime = createHost({ platform: 'desktop', services: coreServices });
 const document = new Y.Doc();
 const workspace = {
   id: 'notes',
@@ -337,7 +356,7 @@ assert.equal(session.active, false);
 assert.equal(awareness.listenerCount('change'), 0);
 platform.dispose();
 assert(!('node' in native));
-for (const key of ['modules', 'framework', 'editor']) {
+for (const key of ['modules', 'services', 'framework', 'editor']) {
   assert.equal(key in context, false, `Stable context exposes ${key}`);
   assert(key in native, `Internals context missing ${key}`);
 }

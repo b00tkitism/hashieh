@@ -10,6 +10,7 @@ import type {
 import type { Framework, GeneralIdentifier } from '@toeverything/infra';
 
 import { Contributions, inlineFields } from './contributions';
+import type { coreServices } from './core-services';
 import { blockView, fallbackStyle, inlineView } from './custom-views';
 import { errorText, PluginError } from './errors';
 import { assertSynchronous, Signal } from './lifetime';
@@ -38,12 +39,13 @@ export class ExtensionRegistry {
   ) {}
 
   configure(entry: Entry) {
+    const internal = entry.manifest.tier === 'internals';
     this.configuring = entry;
     try {
-      const api =
-        entry.manifest.tier === 'internals'
-          ? this.internals(entry, true)
-          : this.stable(entry);
+      const api = {
+        ...this.stable(entry),
+        ...(internal ? this.internals(entry, true) : {}),
+      };
       const result = entry.plugin?.configure?.(api);
       assertSynchronous(result, 'configure');
     } finally {
@@ -60,7 +62,9 @@ export class ExtensionRegistry {
       [...(registered?.inlines.values() ?? [])].flatMap(inlineFields)
     );
     for (const key of entry.manifest.contributes.inlineAttributes) {
-      if (!fields.has(key)) {
+      // An internals plugin can add the attribute with its own view extension,
+      // which only runs when an editor opens.
+      if (!fields.has(key) && !internal) {
         throw new PluginError('invalid', `Missing inline attribute ${key}`);
       }
     }
@@ -245,6 +249,7 @@ export class ExtensionRegistry {
     };
     return {
       modules: this.options.modules,
+      services: this.options.services as typeof coreServices,
       framework: {
         configure: (fn: (framework: unknown) => void) => {
           configureOnly();
@@ -252,7 +257,17 @@ export class ExtensionRegistry {
         },
         get: (identifier: GeneralIdentifier<unknown>) => {
           lifetime.assertActive();
-          return this.options.service?.(identifier);
+          if (!identifier) {
+            throw new PluginError('invalid', 'Unknown service identifier');
+          }
+          const service = this.options.service?.(identifier);
+          if (service === undefined) {
+            throw new PluginError(
+              'unavailable',
+              'Service unavailable. Most services need an open workspace'
+            );
+          }
+          return service;
         },
       },
       editor: {
