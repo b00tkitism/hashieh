@@ -56,6 +56,9 @@ function parse(name: string) {
     : undefined;
 }
 
+/** The plugin that an entry belongs to. */
+export const refOwner = (name: string) => parse(name)?.plugin;
+
 /** Every entry with which a plugin holds a file in one place. */
 function entriesOf(
   doc: Y.Doc,

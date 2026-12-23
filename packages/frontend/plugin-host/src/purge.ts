@@ -5,6 +5,7 @@ import {
   blockRefs,
   readBlockRefs,
   readWorkspaceRefs,
+  refOwner,
   releaseBlob,
 } from './blob-refs';
 import { identifier } from './manifest';
@@ -122,6 +123,47 @@ function inNote(doc: Y.Doc, plugin: string) {
   return result;
 }
 
+/**
+ * Undo in any editor of this note, also one that is closed now, could bring
+ * back what was changed or deleted before. Yjs keeps such values for it, so this
+ * frees them, as Yjs does with deleted values that no history needs. For other
+ * devices nothing changes. Call it outside of transactions.
+ */
+function forget(doc: Y.Doc, plugin: string) {
+  const roots = new Map<unknown, (entry: string | null) => boolean>();
+  for (const [name, root] of doc.share) {
+    if (name.startsWith(blockRefs + ':')) {
+      roots.set(root, entry => entry !== null && refOwner(entry) === plugin);
+    } else if (
+      parseTextRoot(name)?.plugin === plugin ||
+      recordNamespace(name) === 'ext:' + plugin
+    ) {
+      roots.set(root, () => true);
+    }
+  }
+  if (!roots.size) {
+    return;
+  }
+  for (const structs of doc.store.clients.values()) {
+    // This replaces structs in the list, but adds and removes none.
+    for (const item of structs) {
+      if (!(item instanceof Y.Item) || !item.deleted) {
+        continue;
+      }
+      let top = item;
+      let parent = top.parent as Y.AbstractType<unknown>;
+      while (parent._item) {
+        top = parent._item;
+        parent = top.parent as Y.AbstractType<unknown>;
+      }
+      if (roots.get(parent)?.(top.parentSub)) {
+        item.keep = false;
+        item.gc(doc.store, false);
+      }
+    }
+  }
+}
+
 /** What a plugin keeps in the workspace itself. */
 function inRoot(doc: Y.Doc, plugin: string) {
   const [shared, settings] = [found(), found()];
@@ -180,11 +222,13 @@ async function visit(
       document.loaded && document.spaceDoc.getMap('blocks').size > 0;
     if (isLive) {
       const data = inNote(document.spaceDoc, plugin);
-      if (!data.removals.length || !approve) {
+      if (!approve) {
         return data;
       }
-      if (approved) {
+      // Even without data now, Undo can still have some.
+      if (approved || !data.removals.length) {
         removeFrom(document.spaceDoc, data);
+        forget(document.spaceDoc, plugin);
         return data;
       }
     } else {

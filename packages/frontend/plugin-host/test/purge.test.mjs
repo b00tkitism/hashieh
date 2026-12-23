@@ -204,6 +204,81 @@ test('Undo does not bring deleted plugin data back', async t => {
   assert.equal(kept(doc, id), undefined);
 });
 
+test('Undo and Redo do not bring back what the plugin itself wrote or deleted', async t => {
+  const page = await filled(t);
+  const { ctx, host, notes } = page;
+  const doc = live(page, notes.open);
+  const line = lineOf(doc);
+  const history = new Y.UndoManager(doc.getMap('blocks'), {
+    trackedOrigins: new Set(['user']),
+  });
+  let detach = host.binding.attach(doc, history);
+  t.after(() => detach());
+  const before = kept(doc, other);
+  const text = doc.getMap('blocks').get(line).get('prop:text');
+  const handle = await ctx.docs.get(page.ws, notes.open);
+  t.after(() => handle.dispose());
+  const write = fn => handle.transact(fn);
+  write(() => handle.records(line).set('color', 'blue'));
+  write(() => handle.sharedText(line, 'body').set('secret two'));
+  // One step with data of both plugins and a file.
+  doc.transact(() => {
+    text.insert(0, 'more ');
+    for (const plugin of [id, other]) {
+      doc.getMap(`ext:${plugin}:${line}`).delete('color');
+      doc.getMap(`ext:${plugin}`).delete(line);
+      doc.getMap(`ext:$blobs:${line}`).delete(`${plugin}$1:file`);
+    }
+  }, 'user');
+  write(() => handle.records(line).set('later', 1));
+  // For Redo.
+  history.undo();
+  // An editor that is closed keeps its steps for when it opens again.
+  detach();
+  await host.enable(id, false);
+  await host.pluginData(id, { remove: true, signal });
+  detach = host.binding.attach(doc, history);
+  history.redo();
+  assert.equal(kept(doc, id), undefined);
+  while (history.canUndo()) {
+    history.undo();
+    assert.equal(kept(doc, id), undefined);
+  }
+  assert.equal(text.toString(), 'open');
+  assert.deepEqual(Object.keys(kept(doc, other)), Object.keys(before));
+  while (history.canRedo()) {
+    history.redo();
+    assert.equal(kept(doc, id), undefined);
+  }
+  assert.equal(text.toString(), 'more open');
+  await page.engine.waitForUpdated();
+  const saved = await stored(page, notes.open);
+  assert.equal(kept(saved, id), undefined);
+  assert.deepEqual(blocksOf(saved), blocksOf(doc));
+});
+
+test('Undo does not bring back data that was gone before the purge', async t => {
+  const page = await filled(t);
+  const { ctx, host, notes } = page;
+  page.workspace.docCollection.docs.get(notes.plain).load();
+  await page.engine.waitForDocLoaded(notes.plain);
+  const doc = live(page, notes.plain);
+  const history = new Y.UndoManager(doc.getMap('blocks'));
+  t.after(host.binding.attach(doc, history));
+  const handle = await ctx.docs.get(page.ws, notes.plain);
+  t.after(() => handle.dispose());
+  const line = lineOf(doc);
+  handle.transact(() => handle.records(line).set('color', 'blue'));
+  handle.transact(() => handle.records(line).delete('color'));
+  await host.enable(id, false);
+  const data = await host.pluginData(id, { remove: true, signal });
+  assert.equal(data.notes, 3);
+  while (history.canUndo()) {
+    history.undo();
+    assert.equal(kept(doc, id), undefined);
+  }
+});
+
 test('a member who can only read deletes nothing', async t => {
   const { host, notes, ...page } = await filled(t);
   await host.enable(id, false);
