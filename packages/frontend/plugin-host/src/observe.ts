@@ -1,30 +1,104 @@
-import type * as Y from 'yjs';
+import * as Y from 'yjs';
 
 import { onlyRenewed } from './blob-refs';
+import { identifier } from './manifest';
 import { recordBlock, removeBlockData } from './records';
-import type { Change } from './workspace';
+import { type Transfer, transfersOf } from './transfers';
 
-// Use Yjs's own event type: a block can contain maps, arrays and rich text.
-type ChangedType = Parameters<Y.Transaction['changed']['get']>[0];
+export type ChangeSource =
+  | 'user'
+  | 'undo'
+  | 'redo'
+  | 'plugin'
+  | 'remote'
+  | 'unknown';
+export type ChangeKind =
+  | 'content'
+  | 'created'
+  | 'trashed'
+  | 'restored'
+  | 'deleted'
+  | 'replaced'
+  | 'metadata'
+  | 'access';
+export type Cause = {
+  source: ChangeSource;
+  /** The plugin that wrote, if source is 'plugin'. */
+  origin?: string;
+};
+export type Change = Cause & {
+  docId: string;
+  added: string[];
+  changed: string[];
+  removed: string[];
+  kind: ChangeKind;
+  transfers?: Transfer[];
+};
 
-// Paths can still be relative to a nested observer at afterTransaction.
-// The first child below the root map holds the block ID.
-function blockKey(target: ChangedType, root: object) {
-  let child = target;
-  while (child.parent && child.parent !== root) {
-    child = child.parent;
+/** Who started a transaction, as plugins may know it. */
+export function causeOf({ local, origin }: Y.Transaction): Cause {
+  if (!local) {
+    return { source: 'remote' };
   }
-  return child.parent === root ? child._item?.parentSub : null;
+  if (origin instanceof Y.UndoManager) {
+    return { source: origin.redoing ? 'redo' : 'undo' };
+  }
+  // AFFiNE's own origins, and edits that the user confirmed, are no plugin's.
+  return typeof origin === 'string' && identifier.safeParse(origin).success
+    ? { source: 'plugin', origin }
+    : { source: 'user' };
+}
+
+/** A copy for one listener, which may keep or change it. */
+export function deliver(change: Change, id: string) {
+  const { transfers } = change;
+  return {
+    ...change,
+    added: [...change.added],
+    changed: [...change.changed],
+    removed: [...change.removed],
+    ...(transfers && { transfers: transfers.map(item => ({ ...item })) }),
+    self: change.source === 'plugin' && change.origin === id,
+  };
+}
+
+// A changed type can be nested in a block. The key below the root names the
+// block, and a root has no item of its own.
+function locate(type: Y.AbstractType<unknown>) {
+  let root = type;
+  let key: string | null = null;
+  while (root._item) {
+    key = root._item.parentSub;
+    root = root._item.parent as Y.AbstractType<unknown>;
+  }
+  return { root, key };
 }
 
 export function observe(
   doc: Y.Doc,
   docId: string,
-  notify: (change: Change) => void
+  notify: (change: Change) => void,
+  orphaned: () => void
 ) {
   const blocks = doc.getMap<Y.Map<unknown>>('blocks');
+  // A note can have one root for each annotated block. Look only at those that
+  // changed. A remote root gets another identity once somebody reads it.
+  const names = new WeakMap<object, string>();
+  const nameOf = (root: object) => {
+    if (!names.has(root)) {
+      doc.share.forEach((value, key) => names.set(value, key));
+    }
+    return names.get(root) ?? '';
+  };
   const cleanup = (transaction: Y.Transaction) => {
-    if (!transaction.local) {
+    for (const type of transaction.changed.keys()) {
+      if (!type._item) {
+        nameOf(type);
+      }
+    }
+    // Redo brings a block back, and its records with it, but not records that
+    // were never part of Undo. The orphans of a lasting Undo are removed later.
+    if (!transaction.local || transaction.origin instanceof Y.UndoManager) {
       return;
     }
     // Yjs types the transaction table with a generic event, while a Y.Map
@@ -33,82 +107,79 @@ export function observe(
       object,
       Set<string | null>
     > = transaction.changed;
-    for (const id of changed.get(blocks) ?? []) {
-      if (id === null || blocks.has(id)) {
-        continue;
-      }
-      // Yjs runs this in a transaction of its own, which Undo does not see. If
-      // Undo removed the block, Redo must still find the files it needs.
-      // References without a block do not count, see blob-refs.ts.
-      removeBlockData(doc, id, true);
+    const removed = [...(changed.get(blocks) ?? [])].filter(
+      id => id !== null && !blocks.has(id)
+    ) as string[];
+    if (!removed.length) {
+      return;
     }
+    doc.transact(() => {
+      for (const id of removed) {
+        // Yjs runs this in a transaction of its own, which Undo does not see.
+        // If Undo removed the block, Redo must still find the files it needs.
+        // References without a block do not count, see blob-refs.ts.
+        removeBlockData(doc, id, true);
+      }
+    });
   };
   const onChange = (transaction: Y.Transaction) => {
     const added = new Set<string>();
     const removed = new Set<string>();
     const changed = new Set<string>();
-    // A remote root starts as an AbstractType. Yjs records its changed keys
-    // even when it cannot yet dispatch map events to changedParentTypes.
-    const roots = new Set<object>();
-    for (const [name, root] of doc.share) {
+    let orphans = false;
+    for (const [type, keys] of transaction.changed) {
+      const { root, key } = locate(type as Y.AbstractType<unknown>);
+      if (Object.is(root, blocks)) {
+        if (key !== null && blocks.has(key)) {
+          changed.add(key);
+        }
+        continue;
+      }
+      const name = nameOf(root);
       if (!name.startsWith('ext:')) {
         continue;
       }
-      const block = recordBlock(name);
-      if (block !== undefined) {
-        if (
-          transaction.changed.has(root) &&
-          blocks.has(block) &&
-          !onlyRenewed(name, root, transaction)
-        ) {
-          changed.add(block);
-        }
+      if (onlyRenewed(name, root, transaction)) {
         continue;
       }
-      roots.add(root);
-      for (const id of transaction.changed.get(root) ?? []) {
-        if (id !== null && blocks.has(id)) {
+      const block = recordBlock(name);
+      const ids = block !== undefined ? [block] : key !== null ? [key] : keys;
+      for (const id of ids) {
+        if (id === null) {
+          continue;
+        }
+        if (blocks.has(id)) {
           changed.add(id);
+        } else {
+          orphans = true;
         }
       }
     }
-    for (const [type, events] of transaction.changedParentTypes) {
-      if (Object.is(type, blocks)) {
-        for (const event of events) {
-          if (event.target === blocks) {
-            for (const [id, diff] of event.changes.keys) {
-              switch (diff.action) {
-                case 'delete':
-                  removed.add(id);
-                  break;
-                case 'add':
-                  added.add(id);
-                  break;
-                case 'update':
-                  changed.add(id);
-                  break;
-              }
-            }
-          } else {
-            const id = blockKey(event.target, blocks);
-            if (id) {
-              changed.add(id);
-            }
-          }
-        }
-      } else if (roots.has(type)) {
-        for (const event of events) {
-          if (event.target !== type) {
-            const id = blockKey(event.target, type);
-            if (id && blocks.has(id)) {
-              changed.add(id);
-            }
-          }
+    for (const event of transaction.changedParentTypes.get(blocks as never) ??
+      []) {
+      if (!Object.is(event.target, blocks)) {
+        continue;
+      }
+      for (const [id, { action }] of event.changes.keys) {
+        if (action === 'delete') {
+          removed.add(id);
+          orphans = true;
+        } else {
+          (action === 'add' ? added : changed).add(id);
         }
       }
+    }
+    const transfers = transfersOf(transaction)?.filter(({ to }) =>
+      blocks.has(to)
+    );
+    for (const { to } of transfers ?? []) {
+      changed.add(to);
     }
     for (const id of [...added, ...removed]) {
       changed.delete(id);
+    }
+    if (orphans) {
+      orphaned();
     }
     if (added.size + removed.size + changed.size) {
       notify({
@@ -116,10 +187,9 @@ export function observe(
         added: [...added],
         changed: [...changed],
         removed: [...removed],
-        origin:
-          typeof transaction.origin === 'string'
-            ? transaction.origin
-            : undefined,
+        kind: 'content',
+        ...causeOf(transaction),
+        ...(transfers?.length ? { transfers } : {}),
       });
     }
   };

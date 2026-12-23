@@ -160,12 +160,21 @@ export class Host {
 
   update = () => {
     this.revision++;
+    this.observeWhileEnabled();
     this.updates.emit();
   };
 
   /** The page shows a published note to a reader, signed in or not. */
   get isShared() {
     return !!this.binding.workspace?.openOptions?.isSharedMode;
+  }
+
+  private observeWhileEnabled() {
+    if (this.entries.size) {
+      this.binding.setObserving(
+        [...this.entries.values()].some(({ status }) => isEnabled(status))
+      );
+    }
   }
 
   /** Local storage for what this device knows about its plugins. */
@@ -459,6 +468,7 @@ export class Host {
         addStyle(lifetime, source.css);
       }
       entry.status = 'configured';
+      this.observeWhileEnabled();
     } catch (error) {
       if (entry.lifetime === lifetime) {
         // Someone else owns the ID, which says nothing about this plugin's code.

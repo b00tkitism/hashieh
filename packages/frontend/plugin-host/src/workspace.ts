@@ -4,7 +4,22 @@ import type * as Y from 'yjs';
 import type { blockAPI } from './blocks';
 import { PluginError } from './errors';
 import { Lifetime, Signal } from './lifetime';
-import { observe } from './observe';
+import {
+  type Cause,
+  causeOf,
+  type Change,
+  type ChangeKind,
+  observe,
+} from './observe';
+import { OrphanCleanup, removeOrphans } from './orphans';
+import {
+  attachHistory,
+  followWrites,
+  transact,
+  type TransactOptions,
+} from './transactions';
+
+export type { Change } from './observe';
 
 export type WorkspaceInfo = { id: string; activeDocId?: string };
 export type DocState = {
@@ -27,15 +42,9 @@ export type BlobState = {
   retryAt?: number;
 };
 
-export type Change = {
-  docId: string;
-  added: string[];
-  changed: string[];
-  removed: string[];
-  origin?: string;
-};
-
 type WorkspaceDocument = { spaceDoc: Y.Doc; load(): unknown; loaded: boolean };
+type DocMeta = { title?: string; trash?: boolean; tags?: readonly string[] };
+type Listed = { document: WorkspaceDocument; trashed: boolean; label: string };
 
 export type Workspace = {
   id: string;
@@ -44,7 +53,7 @@ export type Workspace = {
   rootYDoc: Y.Doc;
   docCollection: {
     meta?: {
-      getDocMeta(id: string): { title?: string; trash?: boolean } | undefined;
+      getDocMeta(id: string): DocMeta | undefined;
     };
     docs: Map<string, WorkspaceDocument>;
     slots: {
@@ -60,7 +69,9 @@ export type Workspace = {
       waitForSynced?(id: string, signal?: AbortSignal): Promise<void>;
       storage: {
         getDoc(id: string): Promise<{ bin: Uint8Array } | null>;
-        subscribeDocUpdate(cb: (event: { docId: string }) => void): () => void;
+        subscribeDocUpdate(
+          cb: (event: { docId: string }, origin?: string) => void
+        ): () => void;
         subscribeDocDelete?(cb: (id: string) => void): () => void;
       };
     };
@@ -86,6 +97,28 @@ export type Workspace = {
 
 /** Unknown means that the server has not answered, for example offline. */
 export type Access = 'allowed' | 'denied' | 'unknown';
+
+function listChange(
+  previous: Listed | undefined,
+  next: Listed | undefined
+): ChangeKind | undefined {
+  if (!next) {
+    return 'deleted';
+  }
+  if (!previous) {
+    return next.trashed ? undefined : 'created';
+  }
+  if (previous.trashed !== next.trashed) {
+    return next.trashed ? 'trashed' : 'restored';
+  }
+  if (next.trashed) {
+    return undefined;
+  }
+  if (previous.document !== next.document) {
+    return 'replaced';
+  }
+  return previous.label === next.label ? undefined : 'metadata';
+}
 
 export class WorkspaceBinding {
   readonly viewChanged = new Signal<void>();
@@ -140,65 +173,55 @@ export class WorkspaceBinding {
     return workspace;
   }
 
-  private readonly histories = new WeakMap<Y.Doc, Map<Y.UndoManager, number>>();
-  private readonly writing = new WeakSet<Y.Doc>();
+  private observing = true;
+  private readonly observers = new Set<{
+    start: () => () => void;
+    stop?: () => void;
+  }>();
 
-  attach(doc: Y.Doc, history: Y.UndoManager) {
-    const active = this.histories.get(doc) ?? new Map<Y.UndoManager, number>();
-    active.set(history, (active.get(history) ?? 0) + 1);
-    this.histories.set(doc, active);
-    // Snapshot imports and remote updates can introduce new roots after mount.
-    // Scope them before the undo manager inspects the next local transaction,
-    // including the transaction that first writes (or deletes) their data.
-    let scopedRoots = 0;
-    // Yjs searches the whole undo scope on each addToScope. Re-adding all
-    // previous block maps for every new record makes incremental edits cubic.
-    const registered = new Set<string>();
-    const scopeData = (transaction?: Y.Transaction) => {
-      if (transaction?.local === false || scopedRoots === doc.share.size) {
-        return;
-      }
-      for (const key of doc.share.keys()) {
-        if (key.startsWith('ext:') && !registered.has(key)) {
-          history.addToScope(doc.getMap(key));
-          registered.add(key);
-        }
-      }
-      scopedRoots = doc.share.size;
-    };
-    scopeData();
-    doc.on('beforeObserverCalls', scopeData);
+  /**
+   * Call `start` while at least one plugin is on, and the function it returns
+   * when none is left. Without plugins, notes must not cost anything extra.
+   */
+  whileObserving(start: () => () => void) {
+    const observer = { start, stop: this.observing ? start() : undefined };
+    this.observers.add(observer);
     return () => {
-      doc.off('beforeObserverCalls', scopeData);
-      const count = active.get(history) ?? 0;
-      if (count <= 1) {
-        active.delete(history);
-      } else {
-        active.set(history, count - 1);
-      }
+      this.observers.delete(observer);
+      observer.stop?.();
+      observer.stop = undefined;
     };
   }
 
-  transact(doc: Y.Doc, id: string, fn: () => void) {
-    // Two handles may share one Y.Doc. A nested write would inherit the
-    // outer plugin's origin and disturb its undo boundary.
-    if (this.writing.has(doc)) {
-      throw new PluginError('invalid', 'Nested transaction');
+  setObserving(observing: boolean) {
+    if (this.observing === observing) {
+      return;
     }
-    const histories = this.histories.get(doc);
-    for (const history of histories?.keys() ?? []) {
-      history.trackedOrigins.add(id);
-      history.stopCapturing();
+    this.observing = observing;
+    for (const observer of this.observers) {
+      observer.stop?.();
+      observer.stop = observing ? observer.start() : undefined;
     }
-    this.writing.add(doc);
+  }
+
+  /** Let Undo in this editor cover plugin data and plugin writes. */
+  attach(doc: Y.Doc, history: Y.UndoManager) {
+    const detach = attachHistory(doc, history);
+    const stop = this.whileObserving(() => followWrites(doc));
+    return () => {
+      stop();
+      detach();
+    };
+  }
+
+  /** See `transact` in transactions.ts. */
+  transact(doc: Y.Doc, id: string, fn: () => void, options?: TransactOptions) {
+    // The app also applies AI edits that way, with or without plugins.
+    const stop = this.observing ? undefined : followWrites(doc);
     try {
-      doc.transact(fn, id);
+      transact(doc, id, fn, options);
     } finally {
-      this.writing.delete(doc);
-      for (const history of histories?.keys() ?? []) {
-        history.trackedOrigins.delete(id);
-        history.stopCapturing();
-      }
+      stop?.();
     }
   }
 
@@ -212,9 +235,10 @@ export class WorkspaceBinding {
   }
   private revision = 0;
   constructor() {
-    this.changes.subscribe(({ docId }) => {
+    this.changes.subscribe(({ docId, kind }) => {
       const current = this.observed.get(docId);
-      if (current) {
+      // The blocks are the same after a new title or tag.
+      if (current && kind !== 'metadata') {
         current.revision = ++this.revision;
       }
     });
@@ -222,41 +246,75 @@ export class WorkspaceBinding {
   documentRevision(id: string) {
     return this.observed.get(id)?.revision;
   }
-  private watchingStorage = false;
   // AFFiNE retains a document in the collection while it is in Trash.
   // Each visible lifetime has a distinct record, even on restore.
   private readonly observed = new Map<
     string,
     { document: WorkspaceDocument; off: () => void; revision: number }
   >();
+  // Everything that ends when the workspace closes or the last plugin stops.
+  private observation?: Lifetime;
+  private storage: 'unused' | 'wanted' | 'watched' = 'unused';
 
   hasDocument(id: string) {
-    return this.observed.has(id);
+    if (this.observing) {
+      return this.observed.has(id);
+    }
+    const collection = this.workspace?.docCollection;
+    return (
+      !!collection?.docs.has(id) && !collection.meta?.getDocMeta(id)?.trash
+    );
   }
 
-  // Closed notes have no live Yjs updates. Subscribe lazily: the engine may
-  // not be started when the workspace is first bound.
+  /** Report a change to a whole document that its blocks do not show. */
+  invalidate(
+    docId: string,
+    kind: ChangeKind,
+    cause: Cause = { source: 'unknown' }
+  ) {
+    const none = { added: [], changed: [], removed: [] };
+    this.changes.emit({ docId, ...none, kind, ...cause });
+  }
+
+  // Closed notes have no live Yjs updates. Subscribe on demand, and again
+  // with the next change of the note list if the engine has not started yet.
   watchStorage(workspace: Workspace) {
-    if (this.watchingStorage) {
+    const { observation } = this;
+    if (
+      this.workspace !== workspace ||
+      !observation ||
+      this.storage === 'watched'
+    ) {
       return;
     }
-    const storage = workspace.engine.doc.storage;
-    const invalidate = (docId: string) => {
-      if (this.workspace !== workspace) {
-        return;
-      }
+    this.storage = 'wanted';
+    let storage: Workspace['engine']['doc']['storage'] | undefined;
+    try {
+      storage = workspace.engine.doc.storage;
+    } catch {
+      return;
+    }
+    if (!storage) {
+      return;
+    }
+    const updated = (docId: string, origin?: unknown) => {
       const doc = this.observed.get(docId)?.document;
       if (doc && !doc.loaded) {
-        this.changes.emit({ docId, added: [], changed: [], removed: [] });
+        // Another tab of this browser also writes here. Only updates from a
+        // server name their peer.
+        const remote = typeof origin === 'string' && origin.startsWith('sync:');
+        this.invalidate(docId, 'content', {
+          source: remote ? 'remote' : 'unknown',
+        });
       }
     };
-    this.lifetime.add(
-      storage.subscribeDocUpdate(({ docId }) => invalidate(docId))
+    observation.add(
+      storage.subscribeDocUpdate(({ docId }, origin) => updated(docId, origin))
     );
     if (storage.subscribeDocDelete) {
-      this.lifetime.add(storage.subscribeDocDelete(invalidate));
+      observation.add(storage.subscribeDocDelete(id => updated(id)));
     }
-    this.watchingStorage = true;
+    this.storage = 'watched';
   }
 
   workspace?: Workspace;
@@ -278,7 +336,6 @@ export class WorkspaceBinding {
     if (this.workspace !== workspace) {
       const previous = this.current;
       this.lifetime.dispose();
-      this.watchingStorage = false;
       this.lifetime = new Lifetime();
       this.workspace = workspace;
       this.workspaceRevision++;
@@ -292,7 +349,9 @@ export class WorkspaceBinding {
         this.closed.emit(previous);
       }
       if (workspace) {
-        this.observeDocuments(workspace.docCollection);
+        this.lifetime.add(
+          this.whileObserving(() => this.observeWorkspace(workspace))
+        );
         this.activeDocId = activeDocId;
         this.opened.emit({ id: workspace.id, activeDocId });
         this.activeChanged.emit(this.current);
@@ -312,47 +371,138 @@ export class WorkspaceBinding {
     }
   }
 
-  private observeDocuments(collection: Workspace['docCollection']) {
+  private observeWorkspace(workspace: Workspace) {
     const { observed } = this;
+    const { docCollection: collection, rootYDoc } = workspace;
+    const observation = new Lifetime();
+    this.observation = observation;
+    this.storage = 'unused';
+    const orphans = new OrphanCleanup();
+    observation.add(() => orphans.dispose());
+
+    // The note list changes during a transaction of the root document, or
+    // when the app learns something from the server.
+    let cause: Cause | undefined;
+    const begin = (transaction: Y.Transaction) => {
+      cause = causeOf(transaction);
+    };
+    const end = () => {
+      cause = undefined;
+    };
+    rootYDoc.on('beforeObserverCalls', begin);
+    rootYDoc.on('afterTransaction', end);
+    observation.add(() => {
+      rootYDoc.off('beforeObserverCalls', begin);
+      rootYDoc.off('afterTransaction', end);
+    });
+
+    let listed = new Map<string, Listed>();
     const refresh = (initial = false) => {
-      // A replacement may reuse an ID. Invalidate the old handle even if
-      // the collection never reports an intermediate deletion.
-      const changed = new Set<string>();
+      const next = new Map<string, Listed>();
+      for (const [id, document] of collection.docs) {
+        const meta = collection.meta?.getDocMeta(id);
+        next.set(id, {
+          document,
+          trashed: !!meta?.trash,
+          label: [meta?.title, ...(meta?.tags ?? [])].join('\0'),
+        });
+      }
       for (const [id, previous] of observed) {
-        if (
-          collection.docs.get(id) !== previous.document ||
-          collection.meta?.getDocMeta(id)?.trash
-        ) {
+        const current = next.get(id);
+        // A replacement may reuse an ID. Invalidate the old handle even if
+        // the collection never reports an intermediate deletion.
+        if (current?.document !== previous.document || current.trashed) {
           previous.off();
           observed.delete(id);
-          changed.add(id);
         }
       }
-      for (const [id, document] of collection.docs) {
-        if (!observed.has(id) && !collection.meta?.getDocMeta(id)?.trash) {
-          observed.set(id, {
-            document,
-            revision: ++this.revision,
-            off: observe(document.spaceDoc, id, this.changes.emit),
-          });
-          if (!initial) {
-            changed.add(id);
+      for (const [id, { document, trashed }] of next) {
+        if (!trashed && !observed.has(id)) {
+          observed.set(
+            id,
+            this.observeDocument(workspace, id, document, orphans)
+          );
+        }
+      }
+      const changes: [string, ChangeKind][] = [];
+      if (!initial) {
+        for (const id of new Set([...listed.keys(), ...next.keys()])) {
+          const kind = listChange(listed.get(id), next.get(id));
+          if (kind) {
+            changes.push([id, kind]);
           }
         }
       }
-      for (const docId of changed) {
-        this.changes.emit({ docId, added: [], changed: [], removed: [] });
+      listed = next;
+      if (this.storage === 'wanted') {
+        this.watchStorage(workspace);
+      }
+      const source = cause;
+      for (const [id, kind] of changes) {
+        this.invalidate(id, kind, source);
       }
     };
     refresh(true);
     const subscription = collection.slots.docListUpdated.subscribe(() =>
       refresh()
     );
-    this.lifetime.add(() => {
+    observation.add(() => {
       subscription.unsubscribe();
       observed.forEach(({ off }) => off());
       observed.clear();
     });
+    return () => {
+      this.observation = undefined;
+      observation.dispose();
+    };
+  }
+
+  private observeDocument(
+    workspace: Workspace,
+    id: string,
+    document: WorkspaceDocument,
+    orphans: OrphanCleanup
+  ) {
+    const doc = document.spaceDoc;
+    const schedule = () =>
+      orphans.schedule(document, async () => {
+        const current = () => this.observed.get(id)?.document === document;
+        if (!current()) {
+          return 'done';
+        }
+        if (!document.loaded || !this.isSettled(workspace, id)) {
+          return 'later';
+        }
+        const writable = await this.docPermission?.(workspace, id);
+        if (
+          !current() ||
+          workspace.openOptions?.isSharedMode ||
+          !(writable ? writable() : this.canWriteWorkspace)
+        ) {
+          return 'done';
+        }
+        return removeOrphans(doc) ? 'later' : 'done';
+      });
+    const off = observe(doc, id, this.changes.emit, schedule);
+    if (
+      document.loaded &&
+      [...doc.share.keys()].some(key => key.startsWith('ext:'))
+    ) {
+      schedule();
+    }
+    return { document, revision: ++this.revision, off };
+  }
+
+  // An unfinished sync can still bring a block back.
+  private isSettled(workspace: Workspace, id: string) {
+    let state: DocState | undefined;
+    workspace.engine.doc
+      .docState$?.(id)
+      .subscribe(value => {
+        state = value;
+      })
+      .unsubscribe();
+    return !!state?.ready && state.synced;
   }
 
   bindDocument(ws: WorkspaceInfo, id: string, plugin: Lifetime) {

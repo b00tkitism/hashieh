@@ -35,12 +35,16 @@ class PluginEditor extends LifeCycleWatcher {
     host?.extensions.created.emit(this.std.host);
     const blocks = this.std.store.spaceDoc.getMap('blocks');
     this.blocks(blocks.keys());
-    blocks.observe(this.changed);
+    this.stopObserving = host?.binding.whileObserving(() => {
+      blocks.observe(this.changed);
+      return () => blocks.unobserve(this.changed);
+    });
   }
 
   private readonly changed = (event: { keysChanged: Set<string> }) =>
     this.blocks(event.keysChanged);
   private replay?: () => void;
+  private stopObserving?: () => void;
 
   private blocks(ids: Iterable<string>) {
     if (!host) {
@@ -69,7 +73,7 @@ class PluginEditor extends LifeCycleWatcher {
     if (host) {
       host.mountedEditors--;
     }
-    this.std.store.spaceDoc.getMap('blocks').unobserve(this.changed);
+    this.stopObserving?.();
     this.std.clipboard.unuse(this.middleware);
   }
 }

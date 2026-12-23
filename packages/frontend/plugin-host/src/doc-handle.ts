@@ -6,12 +6,8 @@ import type { Contributions } from './contributions';
 import { type Delivery, watchDelivery } from './delivery';
 import { PluginError } from './errors';
 import { copy, type Json } from './json';
-import {
-  assertSynchronous,
-  type Disposable,
-  invoke,
-  type Lifetime,
-} from './lifetime';
+import { assertSynchronous, invoke, type Lifetime } from './lifetime';
+import { causeOf, type Change, deliver } from './observe';
 import { presence } from './presence';
 import { snapshot } from './read-blocks';
 import { assertReadable } from './read-permission';
@@ -21,7 +17,9 @@ import {
   recordMaps,
   recordsForWriting,
 } from './records';
-import type { Change, DocState, WorkspaceBinding } from './workspace';
+import { updateText } from './text-diff';
+import type { TransactOptions } from './transactions';
+import type { DocState, WorkspaceBinding } from './workspace';
 
 export type DataContext = {
   binding: WorkspaceBinding;
@@ -56,8 +54,7 @@ export function documentHandle(
   }: DataContext,
   docId: string,
   { workspace, document, validate, isOpen }: Bound,
-  canWrite: (() => boolean) | undefined,
-  onDidChange: (callback: (event: Change) => void) => Disposable
+  canWrite: (() => boolean) | undefined
 ) {
   const doc = document.spaceDoc;
   const blocks = doc.getMap<Y.Map<unknown>>('blocks');
@@ -253,6 +250,8 @@ export function documentHandle(
         keys: string[];
         local: boolean;
         reset: boolean;
+        source: Change['source'];
+        self: boolean;
       }) => void
     ) {
       guard();
@@ -265,24 +264,50 @@ export function documentHandle(
       const joined = doc.getMap<Y.Map<Json>>(joinedRoot(namespace, blockId));
       const kind = 'event:doc.records';
       const notify = lifetime.timed(kind, callback);
-      const emit = (keys: string[], local: boolean, reset: boolean) => {
+      const emit = (
+        keys: string[],
+        transaction: Y.Transaction,
+        reset: boolean
+      ) => {
         if (isOpen() && !lifetime.disposed && blocks.has(blockId)) {
+          const { source, origin } = causeOf(transaction);
+          const { local } = transaction;
+          const self = source === 'plugin' && origin === id;
           invoke(
-            () => notify({ keys, local, reset }),
+            () => notify({ keys, local, reset, source, self }),
             'Record listener failed'
           );
         }
       };
+      // Undo, Redo and other devices can bring a deleted block back.
+      const returned: Parameters<typeof blocks.observe>[0] = event => {
+        if (event.changes.keys.get(blockId)?.action === 'add') {
+          emit([], event.transaction, true);
+        }
+      };
+      // Its records come back with it, and need no event of their own.
+      const present = ({ beforeState, deleteSet }: Y.Transaction) => {
+        const item = blocks._map.get(blockId);
+        return (
+          !!item &&
+          !Y.isDeleted(deleteSet, item.id) &&
+          item.id.clock < (beforeState.get(item.id.client) ?? 0)
+        );
+      };
       const changed = (event: Y.YMapEvent<Json>) => {
-        // This can decide which of several cards the plugin sees.
-        const reset = hasOtherCard(doc, namespace, blockId, records);
-        const { local } = event.transaction;
-        emit(reset ? [] : [...event.keysChanged], local, reset);
+        if (present(event.transaction)) {
+          // This can decide which of several cards the plugin sees.
+          const reset = hasOtherCard(doc, namespace, blockId, records);
+          emit(reset ? [] : [...event.keysChanged], event.transaction, reset);
+        }
       };
       const joinedChanged: Parameters<typeof joined.observeDeep>[0] = (
         events,
         transaction
       ) => {
+        if (!present(transaction)) {
+          return;
+        }
         const keys = new Set<string>();
         let reset = false;
         for (const { path, changes, target } of events) {
@@ -291,7 +316,7 @@ export function documentHandle(
           changes.keys.forEach((_, key) => keys.add(key));
         }
         if (reset || keys.size) {
-          emit(reset ? [] : [...keys], transaction.local, reset);
+          emit(reset ? [] : [...keys], transaction, reset);
         }
       };
       const restored: Parameters<typeof nested.observeDeep>[0] = (
@@ -299,44 +324,44 @@ export function documentHandle(
         transaction
       ) => {
         if (
+          present(transaction) &&
           events.some(event =>
             event.target === nested
               ? event.changes.keys.has(blockId)
               : event.path[0] === blockId
           )
         ) {
-          emit([], transaction.local, true);
+          emit([], transaction, true);
         }
       };
+      blocks.observe(returned);
       records.observe(changed);
       nested.observeDeep(restored);
       joined.observeDeep(joinedChanged);
       return scoped(
         () => {
+          blocks.unobserve(returned);
           records.unobserve(changed);
           nested.unobserveDeep(restored);
           joined.unobserveDeep(joinedChanged);
         },
-        blockId,
+        undefined,
         false,
         kind
       );
     },
-    onDidChange(callback: (event: Change) => void) {
+    onDidChange(callback: (event: ReturnType<typeof deliver>) => void) {
       guard();
-      const subscription = onDidChange(event => {
-        if (event.docId !== docId) {
-          return;
+      const kind = 'event:doc.change';
+      const notify = lifetime.timed(kind, callback);
+      const off = binding.changes.subscribe(event => {
+        if (event.docId === docId && isOpen()) {
+          return notify(deliver(event, id));
         }
-        if (!isOpen()) {
-          subscription.dispose();
-          return;
-        }
-        return callback(event);
       });
-      return subscription;
+      return scoped(off, undefined, false, kind);
     },
-    transact(fn: () => unknown) {
+    transact(fn: () => unknown, options?: TransactOptions) {
       guard();
       check('workspace.write');
       if (!writable()) {
@@ -345,14 +370,15 @@ export function documentHandle(
       if (writing) {
         throw new PluginError('invalid', 'Nested transaction');
       }
-      binding.transact(doc, id, () => {
+      const write = () => {
         writing = true;
         try {
           assertSynchronous(fn(), 'Transactions');
         } finally {
           writing = false;
         }
-      });
+      };
+      binding.transact(doc, id, write, options);
     },
     setText(blockId: string, text: string) {
       guard(true);
@@ -363,8 +389,7 @@ export function documentHandle(
       if (!(content instanceof Y.Text)) {
         throw new PluginError('invalid', 'Block has no text');
       }
-      content.delete(0, content.length);
-      content.insert(0, text);
+      updateText(content, text);
     },
     records(blockId: string) {
       guard();

@@ -6,6 +6,7 @@ import type { Contributions } from './contributions';
 import { customBlockAPI } from './custom-blocks';
 import { parse, PluginError } from './errors';
 import type { TextRun } from './read-blocks';
+import { formatAt } from './text-diff';
 
 // Keep this list deliberately narrower than the schema registry. Unknown
 // flavours, geometry, references and structured props need a native adapter.
@@ -46,12 +47,35 @@ type Input = {
   text?: string;
   props?: Record<string, unknown>;
 };
+type Inherit = 'none' | 'left' | 'replaced';
 type TextEdit = {
   id: string;
   start: number;
   expected: string;
   replacement: string;
+  inherit?: Inherit;
 };
+function checkInherit(inherit: Inherit = 'none') {
+  if (!['none', 'left', 'replaced'].includes(inherit)) {
+    throw new PluginError('invalid', 'Unknown inherit mode');
+  }
+}
+function replace(
+  content: Y.Text,
+  start: number,
+  length: number,
+  value: string,
+  inherit: Inherit = 'none'
+) {
+  if (value) {
+    const source = inherit === 'replaced' && length ? start : start - 1;
+    const style = inherit === 'none' ? {} : formatAt(content, source);
+    content.insert(start, value, style);
+  }
+  if (length) {
+    content.delete(start + value.length, length);
+  }
+}
 const props = (flavour: string, values: unknown) => {
   if (!Object.hasOwn(shapes, flavour)) {
     throw new PluginError('invalid', 'Unsupported block type');
@@ -73,9 +97,9 @@ export function blockAPI(
   return {
     ...customBlockAPI(access, contributions),
     parent,
-    // Validate the entire batch before touching Yjs: a thrown transaction
-    // callback does not roll back earlier writes. Offsets refer to the
-    // original text, so apply edits from right to left within each block.
+    // Validate the entire batch before touching Yjs, so that a plugin can
+    // catch the error and go on. Offsets refer to the original text, so apply
+    // edits from right to left within each block.
     applyTextEdits(edits: TextEdit[]) {
       guard(true);
       const groups = new Map<Y.Text, TextEdit[]>();
@@ -91,9 +115,10 @@ export function blockAPI(
         if (original.length !== content.length) {
           throw new PluginError('invalid', 'Text contains inline embeds');
         }
-        for (const { start, expected, replacement } of group.sort(
+        for (const { start, expected, replacement, inherit } of group.sort(
           (a, b) => b.start - a.start
         )) {
+          checkInherit(inherit);
           if (typeof expected !== 'string' || typeof replacement !== 'string') {
             throw new PluginError('invalid', 'Expected text');
           }
@@ -108,13 +133,8 @@ export function blockAPI(
         }
       }
       for (const [content, group] of groups) {
-        for (const { start, expected, replacement } of group) {
-          if (expected.length) {
-            content.delete(start, expected.length);
-          }
-          if (replacement) {
-            content.insert(start, replacement, {});
-          }
+        for (const { start, expected, replacement, inherit } of group) {
+          replace(content, start, expected.length, replacement, inherit);
         }
       }
     },
@@ -124,19 +144,21 @@ export function blockAPI(
       // Do not hand out Yjs attribute objects or inline models.
       return JSON.parse(JSON.stringify(runs));
     },
-    replaceText(id: string, start: number, length: number, value: string) {
+    replaceText(
+      id: string,
+      start: number,
+      length: number,
+      value: string,
+      options?: { inherit?: Inherit }
+    ) {
       guard(true);
       const content = text(id);
       range(content, start, length);
       if (typeof value !== 'string') {
         throw new PluginError('invalid', 'Expected text');
       }
-      if (length) {
-        content.delete(start, length);
-      }
-      if (value) {
-        content.insert(start, value, {});
-      }
+      checkInherit(options?.inherit);
+      replace(content, start, length, value, options?.inherit);
     },
     formatText(
       id: string,

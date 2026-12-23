@@ -582,7 +582,10 @@ export class EditorBridge {
         this.refresh();
       }
     });
-    observer.observe(editor, { childList: true, subtree: true });
+    const stopObserving = this.host.binding.whileObserving(() => {
+      observer.observe(editor, { childList: true, subtree: true });
+      return () => observer.disconnect();
+    });
     this.refresh();
     return () => {
       this.editors.delete(editor);
@@ -594,7 +597,7 @@ export class EditorBridge {
       clearDecorations();
       readonly();
       selection.unsubscribe();
-      observer.disconnect();
+      stopObserving();
       this.refresh();
     };
   }

@@ -390,12 +390,7 @@ class AccessTracker {
       this.denied.delete(id);
     }
     if (this.binding.hasDocument(id)) {
-      this.binding.changes.emit({
-        docId: id,
-        added: [],
-        changed: [],
-        removed: [],
-      });
+      this.binding.invalidate(id, 'access');
     }
   }
 

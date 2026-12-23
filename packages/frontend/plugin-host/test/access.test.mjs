@@ -355,7 +355,15 @@ test('a note the user may not read is hidden from every way of reading it', asyn
     write: 'denied',
   });
   // Plugins that show the note learn that it has to go, and may come back.
-  const invalidated = { docId: 'd', added: [], changed: [], removed: [] };
+  const invalidated = {
+    docId: 'd',
+    added: [],
+    changed: [],
+    removed: [],
+    kind: 'access',
+    source: 'unknown',
+    self: false,
+  };
   assert.deepEqual(changes, [invalidated]);
 
   server.docs.d = editor;

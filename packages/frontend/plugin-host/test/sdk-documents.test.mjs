@@ -248,14 +248,28 @@ test('record events distinguish remote keys, local writes and snapshot restores;
   const saved = new Y.Map();
   spaceDoc.getMap(`ext:${id}`).set('a', saved);
   saved.set('older', 8);
+  const user = { local: true, source: 'user', self: false };
   assert.deepEqual(events, [
-    { keys: ['one'], reset: false, local: false },
-    { keys: ['one', 'two'], reset: false, local: true },
-    { keys: [], reset: true, local: true },
-    { keys: [], reset: true, local: true },
+    {
+      keys: ['one'],
+      reset: false,
+      local: false,
+      source: 'remote',
+      self: false,
+    },
+    {
+      keys: ['one', 'two'],
+      reset: false,
+      local: true,
+      source: 'plugin',
+      self: true,
+    },
+    { keys: [], reset: true, ...user },
+    { keys: [], reset: true, ...user },
   ]);
   blocks.delete('a');
-  assert.equal(ctx.diagnostics.snapshot().subscriptions, start + 1);
+  // Undo can bring the block back, so the subscription waits for it.
+  assert.equal(ctx.diagnostics.snapshot().subscriptions, start + 2);
   spaceDoc.getMap(`ext:${id}:a`).set('no-notification', 1);
   assert.equal(events.length, 4);
   changed.emit('sync', { synced: false, syncRetrying: true });

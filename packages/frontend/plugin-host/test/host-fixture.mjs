@@ -11,8 +11,8 @@ export const memory = () => {
   };
 };
 
-export const createHost = (options = {}) =>
-  new Host({
+export const createHost = (options = {}, Type = Host) =>
+  new Type({
     version: '0.27.5',
     platform: 'web',
     modules: {},

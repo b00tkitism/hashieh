@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 
 import { blockRefs } from './blob-refs';
+import { scopeData } from './transactions';
 
 // A named root already has the same identity on every peer. Creating a
 // nested Y.Map on two offline peers would discard one peer's first edits.
@@ -17,6 +18,8 @@ export function removeBlockData(
   if (!doc) {
     return;
   }
+  // While no plugin is on, nothing else tells Undo about data from elsewhere.
+  scopeData(doc);
   for (const key of doc.share.keys()) {
     if (!key.startsWith('ext:')) {
       continue;
@@ -195,4 +198,5 @@ export function replaceBlockData(
       }
     }
   }
+  scopeData(doc);
 }

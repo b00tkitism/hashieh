@@ -57,7 +57,8 @@ generic `SurfaceBlockModel.createElementData` seam: it returns a detached native
 Y.Map without running editing middleware or registering a live model. Temporary
 models are disposed and decorator state is restored on failure. Inserting the
 prepared maps later invokes normal native observers. Do not replace staging
-with a loop of `addElement` calls; Yjs does not roll back a throwing transaction.
+with a loop of `addElement` calls. A callback that throws inside
+`DocHandle.transact` leaves nothing behind, but writes that bypass it stay.
 
 Unit and browser-fixture evidence is not complete application qualification.
 Live provider/chat tests, mobile integration and combined release/upgrade gates
@@ -397,8 +398,13 @@ to `configure`. See `test/fixtures/matrix.mjs` for a working example.
   Removing a document invalidates its handles and subscriptions even when
   its replacement has the same ID.
 - Use `DocHandle.transact` for writes. Mutations check the live permission
-  and workspace identity. Yjs groups changes for undo; exceptions do not
-  roll back mutations already applied.
+  and workspace identity. `transactions.ts` reverts the writes of a callback
+  that throws, and decides whether they are an Undo step. Host code that
+  changes a document for a plugin must go through `binding.transact`.
+- `observe.ts` turns Yjs transactions into plugin events. Report a change that
+  no block shows, such as lost access, with `binding.invalidate`. Attach
+  document and editor observers with `binding.whileObserving`, so that they cost
+  nothing while no plugin is on.
 - Workspace ZIP imports, exports and document duplication preserve the
   `pluginData` of ordinary blocks even in builds without plugins and in safe mode.
   An archive containing this data includes a recovery note for older

@@ -5,6 +5,7 @@ import {
   readProperties,
 } from './contributions';
 import { PluginError } from './errors';
+import { updateText } from './text-diff';
 
 // Registered plugin blocks and inline fields. Native blocks use blocks.ts.
 export function customBlockAPI(
@@ -67,8 +68,8 @@ export function customBlockAPI(
       if (index === 0) {
         throw new PluginError('not_found', 'Source block removed');
       }
-      // Check both relationships before writing the portable parent. Yjs
-      // transactions batch mutations but do not roll back thrown exceptions.
+      // Check both relationships before writing the portable parent, so that a
+      // plugin can catch the error and go on.
       store.schema.validate('affine:paragraph', container.flavour, [
         input.flavour,
       ]);
@@ -82,7 +83,7 @@ export function customBlockAPI(
       return store.addBlock(input.flavour, child, parent);
     },
     updateCustomBlock(id: string, input: CustomBlock, expected?: CustomBlock) {
-      const { store, Text } = writable();
+      const { store } = writable();
       const values = contributions.validateBlock(input);
       const model = store.getBlock(id)?.model;
       if (!model || model.flavour !== input.flavour) {
@@ -113,22 +114,22 @@ export function customBlockAPI(
           patch[field] = value;
         }
       }
-      const changedText = text(id).toString() !== input.text;
-      if (changedText) {
-        patch.text = new Text(input.text);
-      }
-      if (Object.keys(patch).length === 0) {
-        return;
-      }
-      const parent = changedText ? store.getParent(id) : undefined;
+      const content = text(id);
+      const parent =
+        content.toString() === input.text ? undefined : store.getParent(id);
       const mirror =
         parent?.flavour === 'affine:paragraph' &&
         parent.children.length === 1 &&
         parent.text &&
-        parent.text.toString() === model.text?.toString();
-      store.updateBlock(id, patch);
+        parent.text.toString() === content.toString();
+      if (Object.keys(patch).length) {
+        store.updateBlock(id, patch);
+      }
+      // Another device may be writing in the same text. Keep it, and with it
+      // what is typed there now.
+      updateText(content, input.text);
       if (mirror) {
-        store.updateBlock(parent.id, { text: new Text(input.text) });
+        updateText(text(parent.id), input.text);
       }
     },
   };

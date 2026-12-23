@@ -41,9 +41,10 @@ import { nativeSecrets } from './secrets';
 import { rememberSharedDevice } from './shared-data';
 import { offerSharedData } from './shared-data-review';
 import {
+  convertBlockData,
+  duplicateBlockData,
+  pasteBlockData,
   removeBlockData,
-  replaceBlockData,
-  restoreBlockData,
   restoreWorkspaceData,
   saveWorkspaceData,
   snapshotMiddleware,
@@ -170,9 +171,9 @@ export async function bootPluginHost(
   // Preserve block metadata during imports, copies and type changes, even in
   // default builds and safe mode. These hooks only copy data.
   transferHooks.snapshots.add(snapshot);
-  transferHooks.beforeReplace.add(replaceBlockData);
-  transferHooks.afterCopy.add(replaceBlockData);
-  transferHooks.afterRebuild.add(restoreBlockData);
+  transferHooks.beforeReplace.add(convertBlockData);
+  transferHooks.afterCopy.add(duplicateBlockData);
+  transferHooks.afterRebuild.add(pasteBlockData);
   transferHooks.archiveNotices.set('plugins', archiveNotice);
   transferHooks.archiveData.set('plugins', {
     save: saveWorkspaceData,
@@ -252,6 +253,8 @@ export async function bootPluginHost(
     if (!nativeData) {
       runtime.grants.appOrigins = () => [location.origin];
     }
+    // Loading a plugin that is on starts this.
+    runtime.binding.setObserving(false);
     host = runtime;
     setPluginAIHost(runtime);
     const bridge = new EditorBridge(runtime);

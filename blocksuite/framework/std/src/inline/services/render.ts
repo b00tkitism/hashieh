@@ -9,6 +9,11 @@ import type { InlineEditor } from '../inline-editor.js';
 import type { InlineRange } from '../types.js';
 import { deltaInsertsToChunks } from '../utils/delta-convert.js';
 
+// An embedder sets this key in `transaction.meta` when it edits text by itself.
+// Nobody else moves the caret then, so it has to stay with the text around it,
+// as it does for edits from other devices.
+const externalEdit = 'blocksuite:external-edit';
+
 export class RenderService<TextAttributes extends BaseTextAttributes> {
   private _pendingRemoteInlineRangeSync = false;
 
@@ -69,7 +74,7 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
       );
     }
 
-    if (!transaction.local) {
+    if (!transaction.local || transaction.meta.has(externalEdit)) {
       this._pendingRemoteInlineRangeSync = true;
     }
 

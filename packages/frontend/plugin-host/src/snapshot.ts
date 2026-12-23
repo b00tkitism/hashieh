@@ -1,10 +1,15 @@
-import type { TransformerMiddleware } from '@blocksuite/affine/store';
+import type {
+  BlockSnapshot,
+  TransformerMiddleware,
+} from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 
 import { blockRefs, readBlockRefs, readRefs, retainBlob } from './blob-refs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
-import { recordMaps, recordNamespace } from './records';
+import { recordMaps, recordNamespace, replaceBlockData } from './records';
+import { scopeData } from './transactions';
+import { noteTransfer, type Transfer } from './transfers';
 export { recordMaps, removeBlockData, replaceBlockData } from './records';
 export { restoreWorkspaceData, saveWorkspaceData } from './workspace-archive';
 
@@ -50,11 +55,61 @@ export function restoreBlockData(doc: Y.Doc, id: string, snapshot: object) {
     }
     doc.getMap(key).set(id, new Y.Map(Object.entries(copy(values))));
   }
+  scopeData(doc);
 }
 
+/** Block `to` is about to take the place of block `from`. */
+export function convertBlockData(
+  doc: Y.Doc,
+  from: string,
+  to: string,
+  joined?: boolean
+) {
+  replaceBlockData(doc, from, to, joined);
+  noteTransfer(doc, { from, to, reason: 'convert' });
+}
+
+/** Block `to` is a copy of block `from` in the same document. */
+export function duplicateBlockData(doc: Y.Doc, from: string, to: string) {
+  replaceBlockData(doc, from, to);
+  noteTransfer(doc, { from, to, reason: 'duplicate' });
+}
+
+/** The editor itself made block `id` from a snapshot. */
+export function pasteBlockData(doc: Y.Doc, id: string, snapshot: object) {
+  restoreBlockData(doc, id, snapshot);
+  const from = (snapshot as { id?: unknown }).id;
+  noteTransfer(doc, {
+    ...(typeof from === 'string' ? { from } : {}),
+    to: id,
+    reason: 'paste',
+  });
+}
+
+/** The clipboard of an editor passes the document it is mounted on. */
 export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
   return ({ slots, docCRUD, assetsManager }) => {
     let doc = source;
+    // Imports write new IDs into the snapshot, block by block. The whole
+    // snapshot is announced before that.
+    const origins = new WeakMap<object, Pick<Transfer, 'from' | 'fromDoc'>>();
+    const remember = (snapshot: BlockSnapshot, fromDoc?: string) => {
+      if (!origins.has(snapshot)) {
+        origins.set(snapshot, { from: snapshot.id, fromDoc });
+      }
+      snapshot.children?.forEach(child => remember(child, fromDoc));
+    };
+    let reason: Transfer['reason'] = source ? 'paste' : 'duplicate';
+    const announced = slots.beforeImport.subscribe(e => {
+      if (e.type === 'page') {
+        reason = 'import';
+        remember(e.snapshot.blocks, e.snapshot.meta.id);
+      } else if (e.type === 'slice') {
+        e.snapshot.content.forEach(block => remember(block, e.snapshot.pageId));
+      } else if (e.type === 'block') {
+        remember(e.snapshot);
+      }
+    });
     // A document can have one root per annotated block. Index the plugin
     // names once per export so each block only looks up its own records.
     const namespaces = new Set<string>();
@@ -124,7 +179,19 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
         return;
       }
       const { store, id } = e.model;
-      store.transact(() => restoreBlockData(store.spaceDoc, id, e.snapshot));
+      const { from = id, fromDoc } = origins.get(e.snapshot) ?? {};
+      store.transact(() => {
+        restoreBlockData(store.spaceDoc, id, e.snapshot);
+        const elsewhere = fromDoc !== undefined && fromDoc !== store.id;
+        if (from !== id || elsewhere) {
+          noteTransfer(store.spaceDoc, {
+            from,
+            to: id,
+            reason,
+            ...(elsewhere ? { fromDoc } : {}),
+          });
+        }
+      });
       const assets = assetsManager.getAssets();
       for (const { key, info } of snapshotRefs(e.snapshot)) {
         const file = assets.get(key);
@@ -139,6 +206,7 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
       }
     });
     return () => {
+      announced.unsubscribe();
       before.unsubscribe();
       save.unsubscribe();
       restore.unsubscribe();

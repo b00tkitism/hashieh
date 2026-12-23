@@ -206,6 +206,9 @@ for (const file of [
 ]) {
   seams['../../blocksuite/affine/' + file] = ['deleteJoinedBlock'];
 }
+seams['../../blocksuite/framework/std/src/inline/services/render.ts'] = [
+  'externalEdit',
+];
 seams['../../blocksuite/framework/std/src/inline/range/range-binding.ts'] = [
   'deleteJoinedBlock',
 ];

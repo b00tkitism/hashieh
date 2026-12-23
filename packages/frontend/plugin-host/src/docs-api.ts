@@ -2,6 +2,7 @@ import { type DataContext, documentHandle } from './doc-handle';
 import { PluginError } from './errors';
 import { copy } from './json';
 import type { Signal } from './lifetime';
+import { deliver } from './observe';
 import { readBlocks } from './read-blocks';
 import {
   answered,
@@ -12,7 +13,7 @@ import {
   isDenied,
 } from './read-permission';
 import { scanner } from './scan';
-import type { Change, WorkspaceInfo } from './workspace';
+import type { WorkspaceInfo } from './workspace';
 
 function subscriber({ check, lifetime }: DataContext) {
   return <T>(kind: string, events: Signal<T>, callback: (value: T) => void) => {
@@ -124,13 +125,17 @@ export function docsAPI(context: DataContext) {
         options?.signal
       );
     },
-    onDidChange: (ws: WorkspaceInfo, callback: (event: Change) => void) => {
+    onDidChange: (
+      ws: WorkspaceInfo,
+      callback: (event: ReturnType<typeof deliver>) => void
+    ) => {
       check();
       const bound = binding.require(ws);
+      binding.watchStorage(bound);
       const notify = lifetime.timed('event:docs.change', callback);
       const off = binding.changes.subscribe(event => {
         if (binding.workspace === bound) {
-          return notify(copy(event));
+          return notify(deliver(event, context.id));
         }
       });
       const close = binding.closed.subscribe(() => subscription.dispose());
@@ -174,9 +179,7 @@ export function docsAPI(context: DataContext) {
         binding.access?.refresh(docId);
       }
       validate();
-      return documentHandle(context, docId, bound, canWrite, callback =>
-        docs.onDidChange(ws, callback)
-      );
+      return documentHandle(context, docId, bound, canWrite);
     },
   };
   return docs;

@@ -25,6 +25,8 @@ export const features: ReadonlySet<string> = new Set([
   'tasks',
   'schedules',
   'worker-calls',
+  'transactions',
+  'change-events',
   'local-collections',
   'unsaved-work',
   'views',
