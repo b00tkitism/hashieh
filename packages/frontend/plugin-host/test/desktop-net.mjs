@@ -47,6 +47,7 @@ async function launch() {
       [
         ...['req', '-x509', '-nodes', '-newkey', 'rsa:2048', '-days', '2'],
         ...['-subj', '/CN=127.0.0.1', '-keyout', 'key.pem', '-out', 'cert.pem'],
+        ...['-addext', 'subjectAltName=IP:127.0.0.1,DNS:*.plugin.localhost'],
       ],
       { cwd: root, stdio: 'ignore' }
     );
@@ -60,7 +61,7 @@ async function launch() {
         `--user-data-dir=${root}/data`,
         root,
       ],
-      { stdio: 'inherit', timeout: 100_000 }
+      { stdio: 'inherit', timeout: 220_000 }
     );
     const [code] = await once(child, 'exit');
     assert.equal(code, 0);
@@ -99,8 +100,12 @@ async function check() {
   setTimeout(() => {
     console.error(`Stopped at: ${step}`);
     app.exit(1);
-  }, 90_000);
+  }, 210_000);
   try {
+    // Chromium shares a connection between names only if it trusts the server.
+    app.on('session-created', created =>
+      created.setCertificateVerifyProc((_, callback) => callback(0))
+    );
     await app.whenReady();
     // What protocol.ts does for the servers a user is signed in to.
     const { defaultSession } = session;
@@ -279,9 +284,8 @@ async function check() {
     }
 
     step = 'more unread responses than the app keeps';
-    const [oldest] = await Promise.all(
-      Array.from({ length: 40 }, () => net.fetch(`${first.url}/part`))
-    );
+    const oldest = await net.fetch(`${first.url}/part`);
+    await Promise.all(Array.from({ length: 39 }, status));
     // Eleven seconds later.
     const { now } = Date;
     Date.now = () => now() + 11_000;
@@ -307,7 +311,12 @@ async function check() {
       }
     };
     const pem = name => readFile(new URL(name, import.meta.url));
-    const tls = { key: await pem('key.pem'), cert: await pem('cert.pem') };
+    const tls = {
+      key: await pem('key.pem'),
+      cert: await pem('cert.pem'),
+      // Node refuses streams while it holds more MB than this.
+      maxSessionMemory: 1000,
+    };
     for (const [version, options] of [
       ['1.1', undefined],
       ['2.0', tls],
@@ -378,6 +387,121 @@ async function check() {
     }
     assert.deepEqual(uncaught, []);
 
+    const body = Buffer.alloc(16 * 1024 * 1024, 7);
+    const answer = (request, response) =>
+      response.end(request.url === '/now' ? 'now' : body);
+    const soon = (promise, message) =>
+      Promise.race([
+        promise,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(message)), 20_000).unref()
+        ),
+      ]);
+    // Together they have more than the connections to a server can hold.
+    for (const [version, count, options] of [
+      ['1.1', 6, undefined],
+      ['2.0', 3, tls],
+    ]) {
+      step = `unread responses in ${count} windows, HTTP/${version}`;
+      const { url } = await serve(answer, options);
+      const windows = [];
+      let last;
+      for (let index = 0; index < count; index++) {
+        const tab = new BrowserWindow({ show: false });
+        await tab.loadURL('about:blank');
+        windows.push(tab);
+        const { webContents } = tab;
+        const api = networkAPI({
+          lifetime,
+          platform: 'desktop',
+          send: request => desktopNet(webContents, request),
+          check() {},
+          allowed: () => true,
+          allow: async () => signal,
+          isApp: () => false,
+        });
+        const answers = await soon(
+          Promise.all(Array.from({ length: 32 }, () => api.fetch(url))),
+          `Window ${index + 1} got no answers`
+        );
+        last = answers.at(-1);
+      }
+      const quick = await soon(
+        other.fetch(`${url}/now`).then(value => value.text()),
+        'Another window got no answer'
+      );
+      assert.equal(quick, 'now');
+      // The latest can still be read.
+      const { byteLength } = await soon(
+        last.arrayBuffer(),
+        'The latest response cannot be read'
+      );
+      assert.equal(byteLength, body.length);
+      for (const tab of windows) {
+        tab.destroy();
+      }
+    }
+
+    step = 'responses that the page stops reading';
+    const paused = [];
+    const pausing = await serve((request, response) => {
+      paused.push(response);
+      if (request.url !== '/now') {
+        // Chromium holds back the start of a response whose type it must guess.
+        response.setHeader('content-type', 'application/json');
+        response.write('first');
+      }
+    }, tls);
+    const readers = await Promise.all(
+      Array.from({ length: 160 }, async () => {
+        const { body } = await net.fetch(pausing.url);
+        return body.getReader();
+      })
+    );
+    for (const reader of readers) {
+      assert.equal(String(Buffer.from((await reader.read()).value)), 'first');
+    }
+    // The page waits for more of each, so none is unread when this one starts.
+    const parts = readers.map(reader => reader.read());
+    const waiting = other.fetch(`${pausing.url}/now`);
+    await wait(
+      () => paused.length === 161,
+      () => 'The last request did not reach the server'
+    );
+    await new Promise(resolve => setTimeout(resolve, 11_000));
+    for (const response of paused.slice(0, 160)) {
+      response.end(body);
+    }
+    await soon(Promise.all(parts), 'The page got no more');
+    // Until the servers can send no more.
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    paused[160].end('now');
+    const resumed = await soon(
+      waiting.then(value => value.text()),
+      'The request got no answer'
+    );
+    assert.equal(resumed, 'now');
+    await Promise.all(readers.map(reader => reader.cancel()));
+
+    step = 'unread responses of one server with several names';
+    const named = await serve(answer, tls);
+    const { port } = new URL(named.url);
+    const names = ['a', 'b', 'c', 'd'].map(
+      name => `https://${name}.plugin.localhost:${port}`
+    );
+    for (const url of names) {
+      assert.equal((await net.fetch(url)).status, 200);
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    for (const url of names) {
+      const quick = await soon(
+        other.fetch(`${url}/now`).then(value => value.text()),
+        `No answer from ${url}`
+      );
+      assert.equal(quick, 'now');
+    }
+    assert.deepEqual(uncaught, []);
+
     step = 'refused';
     const refused = await serve(() => {});
     refused.server.close();
@@ -390,6 +514,7 @@ async function check() {
     console.log('desktop requests: passed');
     app.exit(0);
   } catch (error) {
+    console.error(`Failed at: ${step}`);
     console.error(error);
     app.exit(1);
   }

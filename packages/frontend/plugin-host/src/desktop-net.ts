@@ -16,44 +16,75 @@ type Exchange = {
   abort?: () => void;
   body?: AsyncIterator<Buffer>;
 };
+type Unread = {
+  page: DesktopNet;
+  id: string;
+  pool: number;
+  used: number;
+};
 /** What a request occupies until its response has arrived completely. */
 type Connection = { origin: string; pool: number; answered: boolean };
 
 // A page that drops a response does not say so.
 const idleMs = 5 * 60_000;
-// More unread responses than this end early, but not while the page may only be
-// busy with others that arrived together.
-const maxUnread = 32;
+// Unread responses that share a pool end earlier, but not while the page may
+// only be busy with others that arrived together.
 const unreadMs = 10_000;
 const readAhead = 512 * 1024;
 
 // Chromium opens 6 connections to a server, and the streams of one HTTP/2
-// connection share 15 MB. Unread responses would use these up, and the next
-// request to that server, of any plugin, would wait without end. So only a few
-// requests share a pool while there are pools left. No request waits here: how
-// many a server takes at once is up to Chromium and the server.
-const maxPerPool = 2;
+// connection share 15 MB. An unread response takes up to 6 MB of them, and
+// Chromium can keep back another 7.5 MB that ended responses used. So with two
+// unread responses the next request to that server, of any plugin in any tab,
+// could wait without end. That is why requests spread over the pools, and only
+// one response in each may stay unread, of any server, because several names can
+// share a connection. No request waits here: how many a server takes at once is
+// up to Chromium and the server.
 const maxPools = 32;
 const connections = new Set<Connection>();
 
 function connect(origin: string) {
   const used = Array.from({ length: maxPools }, () => 0);
   for (const connection of connections) {
-    if (connection.origin === origin) {
-      used[connection.pool]++;
-    }
+    // Requests to other servers only decide between pools that are equal.
+    used[connection.pool] += connection.origin === origin ? 1e6 : 1;
   }
-  const free = used.findIndex(count => count < maxPerPool);
-  const pool = free < 0 ? used.indexOf(Math.min(...used)) : free;
+  const pool = used.indexOf(Math.min(...used));
   const connection: Connection = { origin, pool, answered: false };
   connections.add(connection);
   return connection;
 }
 
+const pages = new Map<WebContents, DesktopNet>();
+let unreadTimer: NodeJS.Timeout | undefined;
+
+/** Keeps the latest response of each pool that the pages may still read. */
+function closeUnread() {
+  const taken = new Set<number>();
+  const extra = [...pages.values()]
+    .flatMap(page => page.unread())
+    .sort((a, b) => a.used - b.used)
+    .reverse()
+    .filter(({ pool }) => taken.size === taken.add(pool).size);
+  const before = Date.now() - unreadMs;
+  const old = extra.filter(({ used }) => used <= before);
+  for (const { page, id } of old) {
+    page.close(id);
+  }
+  // Requests may be waiting for these connections, so do not rely on another
+  // request to come.
+  clearTimeout(unreadTimer);
+  const next = Math.min(
+    ...extra.filter(({ used }) => used > before).map(({ used }) => used)
+  );
+  if (next < Infinity) {
+    unreadTimer = setTimeout(closeUnread, next - before);
+  }
+}
+
 /** The requests of one page. */
 class DesktopNet {
   private readonly exchanges = new Map<string, Exchange>();
-  private unreadTimer?: NodeJS.Timeout;
 
   // Electron sends only the text of an error to the page, so return a code.
   async run(request: NetRequest): Promise<NetResponse> {
@@ -72,8 +103,10 @@ class DesktopNet {
             'The app closed this response. It was unread for too long, or too many others were.',
         };
       }
-      this.closeIdle();
-      this.closeUnread();
+      for (const page of pages.values()) {
+        page.closeIdle();
+      }
+      closeUnread();
       exchange = { parts: [], busy: false, used: Date.now() };
       this.exchanges.set(id, exchange);
     }
@@ -98,6 +131,8 @@ class DesktopNet {
     } finally {
       exchange.busy = false;
       exchange.used = Date.now();
+      // The page may stop reading here.
+      closeUnread();
     }
   }
 
@@ -107,7 +142,7 @@ class DesktopNet {
     }
   }
 
-  private closeIdle() {
+  closeIdle() {
     const before = Date.now() - idleMs;
     for (const [id, { busy, used }] of this.exchanges) {
       if (!busy && used < before) {
@@ -116,31 +151,16 @@ class DesktopNet {
     }
   }
 
-  /** Keeps the latest responses that the page may still read. */
-  private closeUnread() {
-    const unread = [...this.exchanges].filter(
-      ([, { busy, connection }]) =>
-        !busy && connection?.answered && connections.has(connection)
+  /** The responses that occupy a connection while the page reads none of them. */
+  unread(): Unread[] {
+    return [...this.exchanges].flatMap(([id, { busy, used, connection }]) =>
+      !busy && connection?.answered && connections.has(connection)
+        ? { page: this, id, pool: connection.pool, used }
+        : []
     );
-    unread.sort(([, a], [, b]) => a.used - b.used);
-    const extra = unread.slice(0, -maxUnread);
-    const before = Date.now() - unreadMs;
-    for (const [id, { used }] of extra) {
-      if (used <= before) {
-        this.close(id);
-      }
-    }
-    // Requests may be waiting for these connections, so do not rely on another
-    // request to come.
-    if (extra.some(([id]) => this.exchanges.has(id))) {
-      this.unreadTimer ??= setTimeout(() => {
-        this.unreadTimer = undefined;
-        this.closeUnread();
-      }, unreadMs);
-    }
   }
 
-  private close(id: string) {
+  close(id: string) {
     const exchange = this.exchanges.get(id);
     this.exchanges.delete(id);
     exchange?.abort?.();
@@ -212,7 +232,7 @@ class DesktopNet {
             ),
           });
           connection.answered = true;
-          this.closeUnread();
+          closeUnread();
         });
         request.on('error', fail);
         request.on('abort', () => fail(new Error('Request closed')));
@@ -239,8 +259,6 @@ function failure(error: unknown): NetResponse {
   };
 }
 
-const pages = new WeakMap<WebContents, DesktopNet>();
-
 export function desktopNet(sender: WebContents, request: NetRequest) {
   let page = pages.get(sender);
   if (!page) {
@@ -249,7 +267,10 @@ export function desktopNet(sender: WebContents, request: NetRequest) {
     pages.set(sender, created);
     // A closed or reloaded page cannot read its responses any more.
     sender.on('did-navigate', () => created.closeAll());
-    sender.once('destroyed', () => created.closeAll());
+    sender.once('destroyed', () => {
+      pages.delete(sender);
+      created.closeAll();
+    });
   }
   return page.run(request);
 }
