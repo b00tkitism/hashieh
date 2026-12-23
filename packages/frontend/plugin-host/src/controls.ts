@@ -1,164 +1,104 @@
+// The action controls of ctx.ui.controls: toolbars, menus, searchable lists
+// and columns. menus.ts draws and updates their items.
 import { installControlStyle } from './control-style';
 import { PluginError } from './errors';
-import { type Disposable, invoke, type Lifetime } from './lifetime';
-
-type Action = {
-  label: string;
-  disabled?: boolean;
-  detail?: string;
-  onClick(): unknown;
-};
+import type { Lifetime } from './lifetime';
+import {
+  type Action,
+  checkIcon,
+  consume,
+  drawIcon,
+  type Item,
+  Items,
+  keysOf,
+  modified,
+  paint,
+  popupMenu,
+  run,
+  validate,
+} from './menus';
+import { randomId } from './random-id';
 
 /** Lists stay fast with any number of items: more are added on request. */
 export const pageSize = 100;
 
-const css = `
-.ext-toolbar,.ext-menu,.ext-picker,.ext-layout {
-  box-sizing:border-box; min-inline-size:0; max-inline-size:100%;
-  font:inherit; color:inherit; overflow-wrap:anywhere;
-}
-.ext-layout { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--ext-column)),1fr)) }
-.ext-layout > * { min-inline-size:0 }
-.ext-toolbar { display:flex; flex-wrap:wrap; gap:4px; align-items:center }
-.ext-menu { position:fixed; inset:auto; margin:0; padding:4px; z-index:1000;
-  background:var(--affine-v2-dialog-background-primary,Canvas); color:var(--affine-v2-text-primary,CanvasText);
-  border:1px solid var(--affine-v2-layer-insideBorder-border,#8884); border-radius:10px;
-  box-shadow:var(--affine-menu-shadow,0 8px 32px #0002);
-  inline-size:max-content; max-inline-size:calc(100vw - 16px); max-block-size:min(50dvh,360px);
-  overflow:auto; overscroll-behavior:contain }
-.ext-picker [role=listbox] { max-block-size:min(40dvh,320px); overflow:auto; overscroll-behavior:contain; margin-block-start:6px }
-:is(.ext-toolbar,.ext-menu) > button,.ext-picker [role=option],.ext-menu-trigger {
-  box-sizing:border-box; min-inline-size:0; max-inline-size:100%; min-block-size:34px;
-  border:0; color:inherit; font:inherit; background:none; padding:6px 10px; text-align:start;
-  white-space:normal; overflow-wrap:anywhere; cursor:pointer; border-radius:6px }
-.ext-menu-trigger::after { content:''; display:inline-block; inline-size:6px; block-size:6px;
-  border-inline-end:1.5px solid; border-block-end:1.5px solid; transform:translateY(-3px) rotate(45deg); margin-inline-start:10px }
-.ext-menu-trigger:dir(rtl)::after { transform:translateY(-3px) rotate(-45deg) }
-.ext-menu > button,.ext-picker [role=option] { display:block; inline-size:100% }
-:is(.ext-toolbar,.ext-menu,.ext-picker) small { display:block; color:var(--affine-v2-text-secondary,GrayText); font-size:.88em }
-:is(.ext-toolbar,.ext-menu) > button:disabled,.ext-picker [aria-disabled=true] { opacity:.55; cursor:default }
-:is(.ext-toolbar,.ext-menu) > button:enabled:hover,.ext-menu-trigger:hover,
-.ext-picker [role=option]:hover,.ext-picker [aria-selected=true] { background:var(--affine-v2-layer-background-hoverOverlay,#8882) }
-:is(.ext-toolbar,.ext-menu) > button:focus-visible,.ext-menu-trigger:focus-visible,.ext-picker [aria-selected=true] {
-  outline:2px solid var(--affine-v2-button-primary,#1e96eb); outline-offset:-2px }
-.ext-picker [role=status]:not(:empty) { padding:12px; text-align:center; color:var(--affine-v2-text-secondary,GrayText) }
-@media(pointer:coarse) {
-  :is(.ext-toolbar,.ext-menu) > button,.ext-menu-trigger,.ext-picker [role=option] { min-block-size:44px }
-}`;
-
-function consume(event: KeyboardEvent) {
-  event.preventDefault();
-  event.stopPropagation();
-}
-
-function validate(label: string, actions: Action[]) {
-  if (
-    !label.trim() ||
-    actions.some(a => !a.label.trim() || typeof a.onClick !== 'function')
-  ) {
-    throw new PluginError(
-      'invalid',
-      'Controls require an accessible label and an action'
-    );
-  }
-}
-
-function describe(item: HTMLElement, action: Action) {
-  const label = document.createElement('bdi');
-  label.textContent = action.label;
-  item.append(label);
-  if (action.detail) {
-    const detail = document.createElement('small');
-    detail.dir = 'auto';
-    detail.textContent = action.detail;
-    item.append(detail);
-  }
+/** A list has no submenus, so their items follow each other. */
+function flatten(
+  actions: Action[],
+  path = ''
+): { action: Action; shown: Action }[] {
+  return actions.flatMap(action => {
+    if (action.children) {
+      return flatten(
+        action.children,
+        path ? `${path} › ${action.label}` : action.label
+      );
+    }
+    const detail = [path, action.detail].filter(Boolean).join(' · ');
+    const shown = {
+      label: action.label,
+      detail,
+      icon: action.icon,
+      kind: action.kind,
+      shortcut: action.shortcut,
+    };
+    return [{ action, shown }];
+  });
 }
 
 export function nativeControls(lifetime: Lifetime) {
-  let style: HTMLStyleElement | undefined;
   function prepare() {
     lifetime.assertActive();
     installControlStyle();
-    if (!style) {
-      style = document.createElement('style');
-      style.textContent = css;
-      document.head.append(style);
-      lifetime.add(() => style?.remove(), 'host:style');
-    }
-  }
-  function run(action: Action) {
-    if (!lifetime.disposed && !action.disabled) {
-      invoke(() => action.onClick(), 'Control action failed');
-    }
   }
 
-  function group(
+  function toolbar(
     label: string,
     actions: Action[],
-    menu: true
-  ): HTMLButtonElement;
-  function group(label: string, actions: Action[], menu: false): HTMLDivElement;
-  function group(label: string, actions: Action[], menu: boolean) {
+    options: { iconOnly?: boolean } = {}
+  ) {
     prepare();
     validate(label, actions);
     const root = document.createElement('div');
-    root.className = menu ? 'ext-menu' : 'ext-toolbar';
-    root.setAttribute('role', menu ? 'menu' : 'toolbar');
+    root.className = 'ext-toolbar';
+    root.setAttribute('role', 'toolbar');
     root.setAttribute('aria-label', label);
-    const buttons = actions
-      .map(action => {
-        const item = document.createElement('button');
-        item.type = 'button';
-        if (menu) {
-          item.setAttribute('role', 'menuitem');
-        }
-        item.disabled = !!action.disabled;
-        describe(item, action);
-        item.onclick = () => {
-          close(true);
-          run(action);
+    // The menu of the item that was used last. Only one can be open.
+    let dropdown:
+      | { item: Item; menu: ReturnType<typeof popupMenu> }
+      | undefined;
+    function drop(item: Item, focus: number) {
+      if (dropdown?.item !== item) {
+        dropdown?.menu.close(false);
+        dropdown = {
+          item,
+          menu: popupMenu(lifetime, item.el, () => ({
+            label: item.action.label,
+            actions: item.action.children ?? [],
+          })),
         };
-        root.append(item);
-        return item;
-      })
-      .filter(button => !button.disabled);
-    const rove = (active: HTMLButtonElement) => {
-      for (const button of buttons) {
-        button.tabIndex = button === active ? 0 : -1;
       }
-    };
-    for (const button of buttons) {
-      button.onfocus = () => rove(button);
+      dropdown.menu.show(focus);
     }
-    if (buttons.length) {
-      rove(buttons[0]);
-    }
-    const trigger = document.createElement('button');
-    let open: Disposable | undefined;
-    function close(restore: boolean) {
-      if (open) {
-        open.dispose();
-        if (restore && trigger.isConnected) {
-          trigger.focus();
-        }
+    const items = new Items(root, false, !!options.iconOnly, item => {
+      if (!item.action.children) {
+        run(lifetime, item.action);
+      } else if (dropdown?.item === item && dropdown.menu.isOpen) {
+        dropdown.menu.close(true);
+      } else {
+        drop(item, 0);
       }
-    }
+    });
+    items.set(actions);
     root.onkeydown = event => {
-      if (
-        event.isComposing ||
-        (event.repeat && event.key === 'Escape') ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        !buttons.length
-      ) {
+      const buttons = items.enabled;
+      if (modified(event) || !buttons.length) {
         return;
       }
       const index = buttons.indexOf(
         document.activeElement as HTMLButtonElement
       );
-      const rtl = !menu && getComputedStyle(root).direction === 'rtl';
+      const rtl = getComputedStyle(root).direction === 'rtl';
       let next;
       switch (event.key) {
         case 'Home':
@@ -167,118 +107,261 @@ export function nativeControls(lifetime: Lifetime) {
         case 'End':
           next = buttons.length - 1;
           break;
-        case menu ? 'ArrowDown' : rtl ? 'ArrowLeft' : 'ArrowRight':
+        case rtl ? 'ArrowLeft' : 'ArrowRight':
           next = (index + 1) % buttons.length;
           break;
-        case menu ? 'ArrowUp' : rtl ? 'ArrowRight' : 'ArrowLeft':
+        case rtl ? 'ArrowRight' : 'ArrowLeft':
           next = (index + buttons.length - 1) % buttons.length;
           break;
-        case 'Escape':
-          if (open) {
+        case 'ArrowDown':
+        case 'ArrowUp': {
+          const item = items.items.find(({ el }) => el === buttons[index]);
+          if (item?.action.children) {
             consume(event);
-            close(true);
+            drop(item, event.key === 'ArrowUp' ? -1 : 0);
           }
           return;
-        case 'Tab':
-          close(true);
-          return;
+        }
         default:
           return;
       }
       consume(event);
       buttons[next].focus();
     };
-    if (!menu) {
-      return root;
-    }
-    trigger.type = 'button';
-    trigger.className = 'ext-menu-trigger';
-    trigger.textContent = label;
-    trigger.disabled = !buttons.length;
-    trigger.setAttribute('aria-haspopup', 'menu');
-    trigger.setAttribute('aria-expanded', 'false');
-    root.id = 'menu-' + crypto.randomUUID();
-    function show(last = false) {
-      if (
-        open ||
-        lifetime.disposed ||
-        !trigger.isConnected ||
-        trigger.disabled
-      ) {
-        return;
-      }
-      const position = () => {
-        if (!trigger.isConnected) {
-          close(false);
+    return Object.assign(root, {
+      update(actions: Action[], title = root.getAttribute('aria-label') ?? '') {
+        if (lifetime.disposed) {
           return;
         }
-        const anchor = trigger.getBoundingClientRect();
-        const size = root.getBoundingClientRect();
-        const rtl = getComputedStyle(trigger).direction === 'rtl';
-        const left = rtl ? anchor.right - size.width : anchor.left;
-        const top =
-          anchor.bottom + size.height + 12 > window.innerHeight
-            ? anchor.top - size.height - 4
-            : anchor.bottom + 4;
-        root.style.left = `${Math.max(8, Math.min(left, window.innerWidth - size.width - 8))}px`;
-        root.style.top = `${Math.max(8, Math.min(top, window.innerHeight - size.height - 8))}px`;
-      };
-      const outside = (e: Event) => {
-        if (
-          !e.composedPath().includes(root) &&
-          !e.composedPath().includes(trigger)
-        ) {
-          close(false);
+        validate(title, actions);
+        root.setAttribute('aria-label', title);
+        items.set(actions);
+        const open = dropdown?.item;
+        if (open && items.items.includes(open) && open.action.children) {
+          dropdown?.menu.refresh();
+        } else {
+          dropdown?.menu.close(false);
+          dropdown = undefined;
         }
-      };
-      const owner = trigger.closest('dialog');
-      const dismiss = () => close(false);
-      const observer = new MutationObserver(() => {
-        if (!trigger.isConnected || !root.isConnected) {
-          dismiss();
+      },
+    });
+  }
+
+  function menu(
+    label: string,
+    actions: Action[],
+    options: { icon?: string; iconOnly?: boolean } = {}
+  ) {
+    prepare();
+    validate(label, actions);
+    checkIcon(options.icon);
+    let content = { label, actions };
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'ext-menu-trigger';
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('aria-expanded', 'false');
+    function caption() {
+      const { label } = content;
+      const text = document.createElement('bdi');
+      text.textContent = label;
+      trigger.replaceChildren(text);
+      if (options.icon) {
+        trigger.prepend(drawIcon(options.icon));
+        if (options.iconOnly) {
+          trigger.classList.add('ext-icon-only');
+          trigger.setAttribute('aria-label', label);
+          trigger.title = label;
         }
-      });
-      observer.observe(document, { childList: true, subtree: true });
-      owner?.addEventListener('close', dismiss);
-      document.addEventListener('pointerdown', outside, true);
-      document.addEventListener('focusin', outside, true);
-      window.addEventListener('resize', position);
-      document.addEventListener('scroll', position, true);
-      open = lifetime.add(() => {
-        open = undefined;
-        observer.disconnect();
-        owner?.removeEventListener('close', dismiss);
-        document.removeEventListener('pointerdown', outside, true);
-        document.removeEventListener('focusin', outside, true);
-        window.removeEventListener('resize', position);
-        document.removeEventListener('scroll', position, true);
-        root.remove();
-        trigger.setAttribute('aria-expanded', 'false');
-        trigger.removeAttribute('aria-controls');
-      }, 'menu');
-      trigger.setAttribute('aria-expanded', 'true');
-      trigger.setAttribute('aria-controls', root.id);
-      (owner ?? document.body).append(root);
-      if (typeof root.showPopover === 'function') {
-        root.popover = 'manual';
-        root.showPopover();
       }
-      position();
-      buttons[last ? buttons.length - 1 : 0].focus();
+      trigger.disabled = content.actions.every(action => action.disabled);
     }
-    trigger.onclick = () => (open ? close(true) : show());
+    caption();
+    const popup = popupMenu(lifetime, trigger, () => content);
+    trigger.onclick = () => (popup.isOpen ? popup.close(true) : popup.show());
     trigger.onkeydown = event => {
       if (!event.isComposing && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
         consume(event);
-        show(event.key === 'ArrowUp');
+        popup.show(event.key === 'ArrowUp' ? -1 : 0);
       }
     };
-    return trigger;
+    return Object.assign(trigger, {
+      update(actions: Action[], label = content.label) {
+        if (lifetime.disposed) {
+          return;
+        }
+        validate(label, actions);
+        content = { label, actions };
+        caption();
+        popup.refresh();
+      },
+    });
+  }
+
+  function searchableList(label: string, actions: Action[], empty: string) {
+    prepare();
+    validate(label, actions);
+    const root = document.createElement('div');
+    root.className = 'ext-picker';
+    const input = document.createElement('input');
+    input.className = 'ext-field';
+    input.dir = 'auto';
+    input.autocomplete = 'off';
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    const list = document.createElement('div');
+    list.id = 'list-' + randomId();
+    list.setAttribute('role', 'listbox');
+    input.setAttribute('aria-controls', list.id);
+    const status = document.createElement('div');
+    status.setAttribute('role', 'status');
+    root.append(input, list, status);
+    let entries = flatten(actions);
+    let matches = entries;
+    let options: { key: string; el: HTMLElement }[] = [];
+    let keys: string[] = [];
+    let active = -1;
+    function rename(title: string) {
+      label = title;
+      input.placeholder = title;
+      input.setAttribute('aria-label', title);
+      list.setAttribute('aria-label', title);
+    }
+    function select(index: number) {
+      options[active]?.el.setAttribute('aria-selected', 'false');
+      active = index;
+      const item = options[active]?.el;
+      if (item) {
+        item.setAttribute('aria-selected', 'true');
+        input.setAttribute('aria-activedescendant', item.id);
+        if (document.activeElement === input) {
+          item.scrollIntoView?.({ block: 'nearest' });
+        }
+      } else {
+        input.removeAttribute('aria-activedescendant');
+      }
+    }
+    /** Show what matches, at least as many rows as before. */
+    function render(count = pageSize) {
+      const query = input.value.trim().toLocaleLowerCase();
+      matches = entries.filter(({ shown }) =>
+        `${shown.label} ${shown.detail}`.toLocaleLowerCase().includes(query)
+      );
+      keys = keysOf(matches.map(({ shown }) => shown));
+      list.replaceChildren();
+      options = [];
+      active = -1;
+      // Also once without matches, to say so.
+      do {
+        more();
+      } while (list.childElementCount < Math.min(count, matches.length));
+      select(options.length ? 0 : -1);
+    }
+    // Render a page at a time. Reaching its end adds the next one.
+    function more() {
+      const from = list.childElementCount;
+      for (const [offset, { action, shown }] of matches
+        .slice(from, from + pageSize)
+        .entries()) {
+        const item = document.createElement('div');
+        item.setAttribute('role', 'option');
+        item.id = `${list.id}-${from + offset}`;
+        paint(item, shown);
+        if (action.checked !== undefined) {
+          item.setAttribute('aria-checked', String(!!action.checked));
+          list.classList.add('ext-checkable');
+        }
+        // Lines between groups mean nothing among search results.
+        item.classList.toggle(
+          'ext-separated',
+          !!action.separatorBefore && !input.value && from + offset > 0
+        );
+        if (action.disabled) {
+          item.setAttribute('aria-disabled', 'true');
+        } else {
+          const index =
+            options.push({ key: keys[from + offset], el: item }) - 1;
+          item.onclick = () => {
+            input.focus();
+            select(index);
+            run(lifetime, action);
+          };
+        }
+        list.append(item);
+      }
+      list.hidden = !list.childElementCount;
+      input.setAttribute('aria-expanded', String(!list.hidden));
+      const shown = list.childElementCount;
+      status.textContent = list.hidden
+        ? empty
+        : shown < matches.length
+          ? `${shown.toLocaleString()} / ${matches.length.toLocaleString()}`
+          : '';
+    }
+    list.onscroll = () => {
+      if (
+        list.childElementCount < matches.length &&
+        list.scrollTop + list.clientHeight * 2 > list.scrollHeight
+      ) {
+        more();
+      }
+    };
+    input.oninput = () => render();
+    input.onkeydown = event => {
+      if (modified(event)) {
+        return;
+      }
+      if (event.key === 'Escape' && input.value) {
+        consume(event);
+        input.value = '';
+        render();
+      } else if (event.key === 'Enter') {
+        consume(event);
+        if (!event.repeat) {
+          options[active]?.el.click();
+        }
+      } else if (
+        options.length &&
+        ['ArrowDown', 'ArrowUp'].includes(event.key)
+      ) {
+        consume(event);
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        while (
+          delta > 0 &&
+          active === options.length - 1 &&
+          list.childElementCount < matches.length
+        ) {
+          more();
+        }
+        select((active + delta + options.length) % options.length);
+      }
+    };
+    rename(label);
+    render();
+    return Object.assign(root, {
+      update(actions: Action[], title = label) {
+        if (lifetime.disposed) {
+          return;
+        }
+        validate(title, actions);
+        const chosen = options[active]?.key;
+        const { scrollTop } = list;
+        entries = flatten(actions);
+        rename(title);
+        list.classList.remove('ext-checkable');
+        render(list.childElementCount);
+        const index = options.findIndex(option => option.key === chosen);
+        if (index >= 0) {
+          select(index);
+        }
+        list.scrollTop = scrollTop;
+      },
+    });
   }
 
   return {
-    toolbar: (label: string, actions: Action[]) => group(label, actions, false),
-    menu: (label: string, actions: Action[]) => group(label, actions, true),
+    toolbar,
+    menu,
     layout(children: HTMLElement[], options: { minColumnWidth?: number } = {}) {
       prepare();
       const width = options.minColumnWidth ?? 240;
@@ -291,131 +374,6 @@ export function nativeControls(lifetime: Lifetime) {
       root.append(...children);
       return root;
     },
-    searchableList(label: string, actions: Action[], empty: string) {
-      prepare();
-      validate(label, actions);
-      const root = document.createElement('div');
-      root.className = 'ext-picker';
-      const input = document.createElement('input');
-      input.className = 'ext-field';
-      input.dir = 'auto';
-      input.placeholder = label;
-      input.autocomplete = 'off';
-      input.setAttribute('role', 'combobox');
-      input.setAttribute('aria-autocomplete', 'list');
-      input.setAttribute('aria-label', label);
-      const list = document.createElement('div');
-      list.id = 'list-' + crypto.randomUUID();
-      list.setAttribute('role', 'listbox');
-      list.setAttribute('aria-label', label);
-      input.setAttribute('aria-controls', list.id);
-      const status = document.createElement('div');
-      status.setAttribute('role', 'status');
-      root.append(input, list, status);
-      let options: HTMLElement[] = [];
-      let active = -1;
-      let matches = actions;
-      function select(index: number) {
-        options[active]?.setAttribute('aria-selected', 'false');
-        active = index;
-        const item = options[active];
-        if (item) {
-          item.setAttribute('aria-selected', 'true');
-          input.setAttribute('aria-activedescendant', item.id);
-          if (document.activeElement === input) {
-            item.scrollIntoView?.({ block: 'nearest' });
-          }
-        } else {
-          input.removeAttribute('aria-activedescendant');
-        }
-      }
-      function render() {
-        const query = input.value.trim().toLocaleLowerCase();
-        matches = actions.filter(action =>
-          `${action.label} ${action.detail ?? ''}`
-            .toLocaleLowerCase()
-            .includes(query)
-        );
-        list.replaceChildren();
-        options = [];
-        more();
-        select(options.length ? 0 : -1);
-      }
-      // Render a page at a time. Reaching its end adds the next one.
-      function more() {
-        const from = list.childElementCount;
-        for (const action of matches.slice(from, from + pageSize)) {
-          const item = document.createElement('div');
-          item.setAttribute('role', 'option');
-          item.id = `${list.id}-${list.childElementCount}`;
-          describe(item, action);
-          if (action.disabled) {
-            item.setAttribute('aria-disabled', 'true');
-          } else {
-            const index = options.push(item) - 1;
-            item.onclick = () => {
-              input.focus();
-              select(index);
-              run(action);
-            };
-          }
-          list.append(item);
-        }
-        list.hidden = !list.childElementCount;
-        input.setAttribute('aria-expanded', String(!list.hidden));
-        const shown = list.childElementCount;
-        status.textContent = list.hidden
-          ? empty
-          : shown < matches.length
-            ? `${shown.toLocaleString()} / ${matches.length.toLocaleString()}`
-            : '';
-      }
-      list.onscroll = () => {
-        if (
-          list.childElementCount < matches.length &&
-          list.scrollTop + list.clientHeight * 2 > list.scrollHeight
-        ) {
-          more();
-        }
-      };
-      input.oninput = render;
-      input.onkeydown = event => {
-        if (
-          event.isComposing ||
-          (event.repeat && event.key === 'Escape') ||
-          event.ctrlKey ||
-          event.altKey ||
-          event.metaKey
-        ) {
-          return;
-        }
-        if (event.key === 'Escape' && input.value) {
-          consume(event);
-          input.value = '';
-          render();
-        } else if (event.key === 'Enter') {
-          consume(event);
-          if (!event.repeat) {
-            options[active]?.click();
-          }
-        } else if (
-          options.length &&
-          ['ArrowDown', 'ArrowUp'].includes(event.key)
-        ) {
-          consume(event);
-          const delta = event.key === 'ArrowDown' ? 1 : -1;
-          while (
-            delta > 0 &&
-            active === options.length - 1 &&
-            list.childElementCount < matches.length
-          ) {
-            more();
-          }
-          select((active + delta + options.length) % options.length);
-        }
-      };
-      render();
-      return root;
-    },
+    searchableList,
   };
 }

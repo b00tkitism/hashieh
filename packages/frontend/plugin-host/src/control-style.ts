@@ -34,7 +34,88 @@ select.ext-field, input:is([type=date],[type=time],[type=datetime-local],[type=m
 ${field}:focus { border-color:var(--affine-ext-accent); box-shadow:var(--affine-active-shadow,0 0 0 2px #1e96eb33) }
 ${field}[aria-invalid=true] { border-color:var(--affine-ext-danger) }
 [data-theme=dark] ${field} { color-scheme:dark }
-:is(.ext-button,.ext-accept,.ext-field,.ext-footer)[hidden] { display:none }
+:is(.ext-button,.ext-accept,.ext-field,.ext-footer,.ext-toolbar,.ext-picker,.ext-layout,.ext-menu-trigger,.ext-form-field,
+  .ext-check-row,.ext-tabs,.ext-tabs > [role=tabpanel],.ext-progress)[hidden],
+:is(.ext-toolbar,.ext-menu) > [hidden] { display:none }
+.ext-toolbar,.ext-menu,.ext-picker,.ext-layout {
+  box-sizing:border-box; min-inline-size:0; max-inline-size:100%;
+  color:var(--affine-ext-text); font:400 14px/20px var(--affine-ext-font); overflow-wrap:anywhere;
+}
+.ext-layout { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--ext-column)),1fr)) }
+.ext-layout > * { min-inline-size:0 }
+.ext-toolbar { display:flex; flex-wrap:wrap; gap:4px; align-items:center }
+.ext-toolbar > [role=separator] { align-self:stretch; inline-size:1px; margin-inline:2px; background:var(--affine-ext-line) }
+.ext-menu { position:fixed; inset:auto; margin:0; padding:4px; z-index:1000; text-align:start;
+  background:var(--affine-ext-surface); border:1px solid var(--affine-ext-line); border-radius:10px;
+  box-shadow:var(--affine-menu-shadow,0 8px 32px #0002);
+  inline-size:max-content; max-inline-size:min(360px,calc(100vw - 16px)); max-block-size:min(50dvh,360px);
+  overflow:auto; overscroll-behavior:contain }
+.ext-menu > [role=separator] { block-size:1px; margin:4px 6px; background:var(--affine-ext-line) }
+.ext-picker [role=listbox] { max-block-size:min(40dvh,320px); overflow:auto; overscroll-behavior:contain; margin-block-start:6px }
+:is(.ext-toolbar,.ext-menu) > button,.ext-picker [role=option],button.ext-menu-trigger {
+  box-sizing:border-box; display:flex; align-items:center; gap:8px; min-inline-size:0; max-inline-size:100%;
+  min-block-size:34px; margin:0; border:0; color:inherit; font:inherit; background:none; padding:6px 10px;
+  text-align:start; white-space:normal; overflow-wrap:anywhere; cursor:pointer; border-radius:6px }
+.ext-menu > button,.ext-picker [role=option] { inline-size:100% }
+.ext-picker .ext-separated { border-block-start:1px solid var(--affine-ext-line); border-start-start-radius:0; border-start-end-radius:0 }
+:is(.ext-toolbar,.ext-menu) > button > .ext-text,.ext-picker [role=option] > .ext-text { min-inline-size:0 }
+:is(.ext-toolbar,.ext-menu,.ext-picker) small { color:var(--affine-ext-muted); font-size:.88em }
+:is(.ext-menu,.ext-picker) small { margin-inline-start:auto; text-align:end }
+:is(.ext-toolbar,.ext-menu,.ext-picker) kbd { color:var(--affine-ext-muted); font:inherit; font-size:.88em; white-space:nowrap }
+.ext-menu kbd,.ext-picker kbd { margin-inline-start:auto }
+.ext-menu small + kbd,.ext-picker small + kbd { margin-inline-start:0 }
+svg.ext-icon { flex:none; inline-size:16px; block-size:16px; fill:none; stroke:currentColor;
+  stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
+:is(.ext-toolbar > button,button.ext-menu-trigger).ext-icon-only { justify-content:center; min-inline-size:34px; padding:6px }
+.ext-icon-only > :is(.ext-text,small,kbd) { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.ext-menu-trigger:not(.ext-icon-only)::after,.ext-menu > [aria-haspopup]::after,.ext-toolbar > [aria-haspopup]::after {
+  content:''; flex:none; display:inline-block; inline-size:6px; block-size:6px;
+  border-inline-end:1.5px solid; border-block-end:1.5px solid; transform:translateY(-2px) rotate(45deg); margin-inline-start:4px }
+.ext-menu-trigger:dir(rtl):not(.ext-icon-only)::after,.ext-toolbar > [aria-haspopup]:dir(rtl)::after { transform:translateY(-2px) rotate(-45deg) }
+/* The arrow of a submenu points to where it opens. */
+.ext-menu > [aria-haspopup]::after { margin-inline-start:auto; transform:rotate(-45deg) }
+.ext-menu > [aria-haspopup]:dir(rtl)::after { transform:rotate(45deg) }
+.ext-menu > [aria-haspopup] > :is(small,kbd) ~ ::after,.ext-menu > [aria-haspopup] > :is(small,kbd) { margin-inline-end:0 }
+/* The mark is not part of the name: the item already says that it is checked. */
+.ext-checkable > :is(button,[role=option])::before { content:''; flex:none; inline-size:14px; text-align:center }
+.ext-checkable > :is(button,[role=option])[aria-checked=true]::before { content:'\\2713'; content:'\\2713' / '' }
+.ext-toolbar > [aria-pressed=true] { background:var(--affine-ext-hover); box-shadow:inset 0 0 0 1px var(--affine-ext-accent) }
+:is(.ext-toolbar,.ext-menu,.ext-picker) .ext-danger { color:var(--affine-ext-danger) }
+:is(.ext-toolbar,.ext-menu) > button:disabled,.ext-picker [aria-disabled=true] { opacity:.55; cursor:default }
+:is(.ext-toolbar,.ext-menu) > button:enabled:hover,button.ext-menu-trigger:enabled:hover,
+.ext-menu > [aria-expanded=true],.ext-picker [role=option]:hover,.ext-picker [aria-selected=true] { background:var(--affine-ext-hover) }
+:is(.ext-toolbar,.ext-menu) > button:focus-visible,button.ext-menu-trigger:focus-visible,.ext-picker [aria-selected=true] {
+  outline:2px solid var(--affine-ext-accent); outline-offset:-2px }
+.ext-picker [role=status]:not(:empty) { padding:12px; text-align:center; color:var(--affine-ext-muted) }
+@media (forced-colors:active) {
+  .ext-toolbar > [aria-pressed=true] { background:Highlight; color:HighlightText; forced-color-adjust:none }
+}
+label.ext-check-row { display:flex; align-items:center; gap:8px; min-block-size:32px; margin:0;
+  color:var(--affine-ext-text); font:400 14px/20px var(--affine-ext-font); cursor:pointer; text-align:start }
+/* AFFiNE takes the box away from all inputs. */
+input.ext-check { -webkit-appearance:checkbox; appearance:auto; flex:none; inline-size:16px; block-size:16px; margin:0;
+  accent-color:var(--affine-ext-accent) }
+input.ext-check[role=switch] { -webkit-appearance:none; appearance:none; inline-size:34px; block-size:20px;
+  border-radius:10px; border:1px solid var(--affine-ext-line); background:var(--affine-ext-subtle); position:relative; cursor:pointer }
+input.ext-check[role=switch]::before { content:''; position:absolute; inset-block:2px; inset-inline-start:2px; inline-size:14px;
+  border-radius:50%; background:var(--affine-ext-muted); transition:inset-inline-start .12s }
+input.ext-check[role=switch]:checked { border-color:transparent; background:var(--affine-ext-accent) }
+input.ext-check[role=switch]:checked::before { inset-inline-start:16px; background:var(--affine-ext-on-accent) }
+input.ext-check:focus-visible { outline:2px solid var(--affine-ext-accent); outline-offset:2px }
+input.ext-check:disabled { opacity:.55; cursor:default }
+[data-theme=dark] input.ext-check { color-scheme:dark }
+.ext-tabs { display:block; min-inline-size:0; color:var(--affine-ext-text); font:400 14px/20px var(--affine-ext-font) }
+.ext-tabs > [role=tablist] { display:flex; gap:4px; overflow-x:auto; border-block-end:1px solid var(--affine-ext-line) }
+.ext-tabs > [role=tablist] > button { box-sizing:border-box; display:inline-flex; flex:none; align-items:center; gap:6px;
+  min-block-size:34px; margin:0; padding:6px 10px; border:0; border-block-end:2px solid transparent; border-radius:0;
+  background:none; color:var(--affine-ext-muted); font:inherit; cursor:pointer }
+.ext-tabs > [role=tablist] > button:enabled:hover { background:var(--affine-ext-hover) }
+.ext-tabs > [role=tablist] > button[aria-selected=true] { color:var(--affine-ext-text); border-block-end-color:var(--affine-ext-accent); font-weight:500 }
+.ext-tabs > [role=tablist] > button:disabled { opacity:.55; cursor:default }
+.ext-tabs > [role=tablist] > button:focus-visible, .ext-tabs > [role=tabpanel]:focus-visible { outline:2px solid var(--affine-ext-accent); outline-offset:-2px }
+.ext-tabs > [role=tabpanel] { padding-block-start:12px }
+progress.ext-progress { -webkit-appearance:auto; appearance:auto; display:block; inline-size:100%; block-size:8px;
+  accent-color:var(--affine-ext-accent) }
 .ext-form-field { display:block; min-inline-size:0; margin-block-end:12px;
   font:400 14px/20px var(--affine-ext-font); color:var(--affine-ext-text); text-align:start }
 .ext-form-field > .ext-label { display:block; margin-block-end:4px; font-weight:500; overflow-wrap:anywhere }
@@ -47,6 +128,9 @@ ${field}[aria-invalid=true] { border-color:var(--affine-ext-danger) }
 .ext-footer { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-block-start:20px }
 @media (pointer:coarse), (max-width:600px) {
   ${button}, ${field} { min-block-size:44px }
+  :is(.ext-toolbar,.ext-menu) > button,button.ext-menu-trigger,.ext-picker [role=option],label.ext-check-row,
+  .ext-tabs > [role=tablist] > button { min-block-size:44px }
+  .ext-toolbar > button.ext-icon-only,button.ext-menu-trigger.ext-icon-only { min-inline-size:44px }
   /* A smaller field makes iOS zoom the page. */
   ${field} { font-size:16px }
 }`;

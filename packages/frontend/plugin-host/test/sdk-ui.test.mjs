@@ -1116,3 +1116,339 @@ test('a form field has a visible label, a description and an announced error', a
     error => error.code === 'invalid'
   );
 });
+
+const press = (window, node, key) =>
+  node.dispatchEvent(
+    new window.KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key,
+    })
+  );
+
+test('toolbar toggles and menu choices show their state and update in place', async t => {
+  const { window, document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  const { controls } = ui;
+  const calls = [];
+  let bold = false;
+  const actions = () => [
+    {
+      label: 'Bold',
+      icon: 'M4 4h8v16H4z',
+      checked: bold,
+      shortcut: '$mod+KeyB',
+      onClick: () => {
+        bold = !bold;
+        bar.update(actions());
+      },
+    },
+    { label: 'Clear', separatorBefore: true, kind: 'danger', onClick() {} },
+  ];
+  const bar = controls.toolbar('Format', actions(), { iconOnly: true });
+  document.body.append(bar);
+  const [first, clear] = bar.querySelectorAll('button');
+  assert.equal(first.getAttribute('aria-pressed'), 'false');
+  assert.equal(first.getAttribute('aria-label'), 'Bold');
+  assert.equal(first.getAttribute('aria-keyshortcuts'), 'Control+B');
+  assert(first.querySelector('svg.ext-icon[aria-hidden]'));
+  assert(clear.classList.contains('ext-danger'));
+  assert(bar.querySelector('[role=separator][aria-orientation=vertical]'));
+  first.focus();
+  first.click();
+  // The same button, still focused, now pressed.
+  assert.equal(bar.querySelector('button'), first);
+  assert.equal(document.activeElement, first);
+  assert.equal(first.getAttribute('aria-pressed'), 'true');
+  // A reorder keeps the focus on the same action.
+  bar.update(actions().reverse());
+  assert.equal(document.activeElement, first);
+  assert.equal(bar.querySelector('button:last-of-type'), first);
+  assert.equal(first.tabIndex, 0);
+  // Without the focused action the next one takes the focus.
+  bar.update([{ label: 'Clear', onClick() {} }]);
+  assert.equal(document.activeElement.textContent, 'Clear');
+  bar.update([
+    { label: 'Clear', disabled: true, onClick() {} },
+    { label: 'Undo', onClick: () => calls.push('undo') },
+  ]);
+  assert.equal(document.activeElement.textContent, 'Undo');
+
+  let size = 'S';
+  const sizes = () =>
+    ['S', 'M'].map(label => ({
+      label,
+      radio: true,
+      checked: size === label,
+      onClick: () => (size = label),
+    }));
+  const view = () => [
+    { label: 'Wrap', checked: true, onClick() {} },
+    { label: 'Size', children: sizes() },
+    { label: 'Close', onClick: () => calls.push('close') },
+  ];
+  const menu = controls.menu('View', view());
+  document.body.append(menu);
+  menu.click();
+  const root = document.getElementById(menu.getAttribute('aria-controls'));
+  const item = (label, parent = document) =>
+    [...parent.querySelectorAll('[role^=menuitem]')].find(
+      el => el.querySelector('.ext-text').textContent === label
+    );
+  assert.equal(item('Wrap').getAttribute('role'), 'menuitemcheckbox');
+  assert.equal(item('Wrap').getAttribute('aria-checked'), 'true');
+  const parent = item('Size');
+  assert.equal(parent.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(parent.getAttribute('aria-expanded'), 'false');
+  parent.focus();
+  press(window, parent, 'ArrowRight');
+  assert.equal(parent.getAttribute('aria-expanded'), 'true');
+  const sub = document.getElementById(parent.getAttribute('aria-controls'));
+  assert.equal(sub.getAttribute('aria-label'), 'Size');
+  assert.equal(document.activeElement, item('S', sub));
+  assert.equal(item('S', sub).getAttribute('role'), 'menuitemradio');
+  press(window, document.activeElement, 'ArrowDown');
+  assert.equal(document.activeElement, item('M', sub));
+  // An update keeps both menus and the focus in place.
+  size = 'M';
+  menu.update(view());
+  assert(sub.isConnected);
+  assert.equal(document.activeElement, item('M', sub));
+  assert.equal(item('M', sub).getAttribute('aria-checked'), 'true');
+  assert.equal(item('S', sub).getAttribute('aria-checked'), 'false');
+  press(window, document.activeElement, 'ArrowLeft');
+  assert(!sub.isConnected);
+  assert.equal(document.activeElement, parent);
+  press(window, parent, 'ArrowRight');
+  press(window, document.activeElement, 'Escape');
+  assert.equal(document.activeElement, parent);
+  assert(root.isConnected);
+  // Without its submenu the focus goes back to the menu.
+  press(window, parent, 'ArrowRight');
+  menu.update([{ label: 'Wrap', checked: false, onClick() {} }]);
+  assert.equal(document.querySelectorAll('[role=menu]').length, 1);
+  assert.equal(document.activeElement, item('Wrap'));
+  menu.update(view());
+  // In right-to-left text the arrows are the other way round. The menu follows
+  // its trigger, not the page that it is added to.
+  press(window, document.activeElement, 'Escape');
+  assert(!root.isConnected);
+  menu.style.direction = 'rtl';
+  menu.click();
+  item('Size').focus();
+  press(window, item('Size'), 'ArrowRight');
+  assert.equal(document.querySelectorAll('[role=menu]').length, 1);
+  press(window, item('Size'), 'ArrowLeft');
+  assert.equal(document.querySelectorAll('[role=menu]').length, 2);
+  press(window, document.activeElement, 'ArrowRight');
+  assert.equal(document.querySelectorAll('[role=menu]').length, 1);
+  // Letters go to the item that starts with them.
+  press(window, item('Size'), 'c');
+  assert.equal(document.activeElement, item('Close'));
+  item('Size').click();
+  item('S').click();
+  assert.equal(size, 'S');
+  assert.equal(document.querySelectorAll('[role=menu]').length, 0);
+  assert.equal(document.activeElement, menu);
+  menu.update([], 'Nothing');
+  assert(menu.disabled);
+  assert.equal(menu.textContent, 'Nothing');
+
+  // A toolbar item with children opens them as a menu.
+  bar.update([{ label: 'More', children: sizes() }]);
+  const more = bar.querySelector('button');
+  more.focus();
+  press(window, more, 'ArrowDown');
+  assert.equal(document.activeElement, item('S'));
+  press(window, document.activeElement, 'Escape');
+  assert.equal(document.activeElement, more);
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  for (const bad of [
+    [{ label: 'x' }],
+    [{ label: 'x', icon: '<svg>', onClick() {} }],
+  ]) {
+    assert.throws(
+      () => controls.toolbar('Bad', bad),
+      error => error.code === 'invalid'
+    );
+  }
+});
+
+test('a searchable list updates, keeps its choice and lists the items of submenus', async t => {
+  const { window, document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  const calls = [];
+  const action = label => ({ label, onClick: () => calls.push(label) });
+  const list = ui.controls.searchableList(
+    'Find',
+    [
+      action('One'),
+      { label: 'Colour', children: [action('Red'), action('Blue')] },
+    ],
+    'Nothing'
+  );
+  document.body.append(list);
+  const input = list.querySelector('input');
+  const chosen = () =>
+    list.querySelector('[aria-selected=true] .ext-text')?.textContent;
+  const rows = () =>
+    [...list.querySelectorAll('[role=option]')].map(el => el.textContent);
+  assert.deepEqual(rows(), ['One', 'RedColour', 'BlueColour']);
+  input.focus();
+  press(window, input, 'ArrowDown');
+  assert.equal(chosen(), 'Red');
+  list.update([
+    action('New'),
+    action('One'),
+    { ...action('Red'), checked: true },
+  ]);
+  assert.equal(document.activeElement, input);
+  // The chosen action is still there, so it stays chosen.
+  assert.equal(chosen(), 'Red');
+  list.update([action('New'), action('Green')], 'Look up');
+  assert.equal(chosen(), 'New');
+  assert.equal(input.getAttribute('aria-label'), 'Look up');
+  press(window, input, 'ArrowDown');
+  list.update([action('Green'), action('New')]);
+  assert.equal(chosen(), 'Green');
+  list.update([]);
+  assert.equal(list.querySelector('[role=status]').textContent, 'Nothing');
+});
+
+test('select, checkbox, date, password, tabs and progress controls', async t => {
+  const { window, document, ui, dispose, lifetime } = await uiFixture();
+  t.after(dispose);
+  const { controls } = ui;
+  const seen = [];
+  const change = (node, type = 'change') =>
+    node.dispatchEvent(new window.Event(type, { bubbles: true }));
+
+  const select = controls.select(
+    'Size',
+    [
+      'S',
+      { value: 'm', label: 'Medium', group: 'Big' },
+      { value: 'l', group: 'Big' },
+    ],
+    { value: 'm', onChange: value => seen.push(value) }
+  );
+  assert.equal(select.getAttribute('aria-label'), 'Size');
+  assert.equal(select.value, 'm');
+  assert.equal(select.querySelector('optgroup').label, 'Big');
+  select.value = 'S';
+  change(select);
+  select.update(['S', 'XL']);
+  assert.equal(select.value, 'S');
+  assert.equal(select.querySelectorAll('option').length, 2);
+
+  const box = controls.checkbox('Done', {
+    onChange: checked => seen.push(checked),
+  });
+  assert.equal(box.textContent, 'Done');
+  assert.equal(box.input.type, 'checkbox');
+  assert(box.contains(box.input));
+  box.input.checked = true;
+  change(box.input);
+  const toggle = controls.checkbox('Wrap', { switch: true, checked: true });
+  assert.equal(toggle.input.getAttribute('role'), 'switch');
+  assert(toggle.input.checked);
+
+  const date = controls.date('Due', {
+    value: '2026-05-01',
+    min: '2026-01-01',
+    onChange: value => seen.push(value),
+  });
+  assert.equal(date.type, 'date');
+  assert.equal(date.min, '2026-01-01');
+  date.value = '2026-06-02';
+  change(date);
+  assert.equal(controls.date('At', { type: 'time' }).type, 'time');
+  assert.equal(controls.field('Key', { type: 'password' }).type, 'password');
+  assert.equal(controls.field('Day', { type: 'date' }).type, 'date');
+  assert.deepEqual(seen, ['S', true, '2026-06-02']);
+
+  let built = 0;
+  const panel = document.createElement('p');
+  panel.textContent = 'first';
+  const tabs = controls.tabs(
+    'Sections',
+    [
+      { id: 'a', label: 'First', content: panel },
+      {
+        id: 'b',
+        label: 'Second',
+        content: () => {
+          built++;
+          return document.createElement('input');
+        },
+      },
+      { id: 'c', label: 'Off', disabled: true, content: () => panel },
+    ],
+    { onChange: id => seen.push(id) }
+  );
+  document.body.append(tabs);
+  const [a, b, c] = tabs.querySelectorAll('[role=tab]');
+  const shown = () =>
+    [...tabs.querySelectorAll('[role=tabpanel]')].filter(el => !el.hidden);
+  assert.equal(tabs.selected, 'a');
+  assert.equal(a.getAttribute('aria-selected'), 'true');
+  assert.equal(a.tabIndex, 0);
+  assert.equal(b.tabIndex, -1);
+  assert(c.disabled);
+  assert.equal(shown()[0].id, a.getAttribute('aria-controls'));
+  assert.equal(shown()[0].getAttribute('aria-labelledby'), a.id);
+  assert.equal(built, 0);
+  a.focus();
+  press(window, a, 'ArrowRight');
+  assert.equal(document.activeElement, b);
+  assert.equal(tabs.selected, 'b');
+  assert.equal(built, 1);
+  // The disabled tab is passed over, both ways.
+  press(window, b, 'ArrowRight');
+  assert.equal(document.activeElement, a);
+  press(window, a, 'End');
+  assert.equal(tabs.selected, 'b');
+  assert.equal(built, 1);
+  tabs.style.direction = 'rtl';
+  press(window, b, 'ArrowRight');
+  assert.equal(tabs.selected, 'a');
+  assert.deepEqual(seen.slice(3), ['b', 'a', 'b', 'a']);
+  tabs.select('b');
+  assert.equal(seen.length, 7);
+  const field = shown()[0].querySelector('input');
+  field.focus();
+  tabs.update([
+    { id: 'b', label: 'Renamed', content: () => panel },
+    { id: 'd', label: 'New', content: () => panel },
+  ]);
+  // A panel that stays keeps what the user did in it.
+  assert.equal(shown()[0].querySelector('input'), field);
+  assert.equal(document.activeElement, field);
+  assert.equal(b.textContent, 'Renamed');
+  assert.equal(tabs.querySelectorAll('[role=tab]').length, 2);
+
+  const progress = controls.progress('Upload', { value: 2, max: 4 });
+  assert.equal(progress.getAttribute('aria-label'), 'Upload');
+  assert.equal(progress.position, 0.5);
+  progress.set(3);
+  assert.equal(progress.value, 3);
+  progress.set();
+  assert(!progress.hasAttribute('value'));
+  for (const bad of [
+    () => controls.select('', []),
+    () => controls.select('S', [{ label: 'no value' }]),
+    () => controls.tabs('T', []),
+    () => controls.tabs('T', [{ id: 'a', label: 'A' }]),
+    () => controls.progress('P', { max: 0 }),
+  ]) {
+    assert.throws(bad, error => error.code === 'invalid');
+  }
+  lifetime.dispose();
+  box.input.checked = false;
+  change(box.input);
+  assert.equal(seen.length, 7);
+  assert.throws(
+    () => controls.checkbox('Late'),
+    error => error.code === 'disposed'
+  );
+});

@@ -147,7 +147,8 @@ const measure = page =>
         background: css.backgroundColor,
         border: `${css.borderTopWidth} ${css.borderTopColor}`,
         radius: css.borderTopLeftRadius,
-        height: el.getBoundingClientRect().height,
+        // WebKit measures some 44 pixel boxes as 43.99997.
+        height: Math.round(el.getBoundingClientRect().height),
         color: css.color,
         font: `${css.fontSize} ${css.fontFamily.slice(0, 12)}`,
         padding: `${css.paddingTop} ${css.paddingLeft}`,
@@ -236,6 +237,130 @@ await check('a form field names and describes its control', async page => {
     ];
   });
   assert.equal(red[0], red[1]);
+});
+
+await check(
+  'menus and their submenus work by mouse and keyboard',
+  async page => {
+    await page.evaluate(() => {
+      const { controls } = ui;
+      window.seen = [];
+      window.size = 'S';
+      const actions = () => [
+        { label: 'Wrap', checked: true, onClick: () => seen.push('wrap') },
+        {
+          label: 'Size',
+          separatorBefore: true,
+          children: ['S', 'M'].map(label => ({
+            label,
+            radio: true,
+            checked: size === label,
+            onClick: () => (size = label),
+          })),
+        },
+      ];
+      ui.openPanel('Panel', el => {
+        window.menu = controls.menu('View', actions(), {
+          icon: 'M4 6h16M4 12h16',
+        });
+        window.bar = controls.toolbar('Tools', [
+          { label: 'Bold', icon: 'M6 4h8v16H6z', checked: true, onClick() {} },
+          { label: 'More', children: actions() },
+        ]);
+        el.append(menu, bar);
+        return { dispose() {} };
+      });
+    });
+    const item = name =>
+      page
+        .locator('[role^=menuitem]')
+        .filter({ has: page.getByText(name, { exact: true }) });
+    await page.getByRole('button', { name: 'View' }).click();
+    // Hovering opens the submenu beside its item.
+    await item('Size').hover();
+    if (process.env.BA_DEBUG) {
+      await page.waitForTimeout(500);
+      console.log(
+        await page.evaluate(() =>
+          [...document.querySelectorAll('[role=menu]')].map(el => [
+            el.outerHTML.slice(0, 600),
+            JSON.stringify(el.getBoundingClientRect()),
+          ])
+        )
+      );
+    }
+    const small = page.getByRole('menuitemradio', { name: 'S', exact: true });
+    await small.waitFor();
+    const parent = await item('Size').boundingBox();
+    const beside = await small.boundingBox();
+    assert(beside.x >= parent.x + parent.width - 2, 'beside the item');
+    await page.getByRole('menuitemradio', { name: 'M' }).click();
+    assert.equal(await page.evaluate(() => size), 'M');
+    assert.equal(await page.getByRole('menu').count(), 0);
+    // The keyboard, in both directions of text.
+    for (const [direction, into, out] of [
+      ['ltr', 'ArrowRight', 'ArrowLeft'],
+      ['rtl', 'ArrowLeft', 'ArrowRight'],
+    ]) {
+      await page.evaluate(
+        dir => (document.documentElement.dir = dir),
+        direction
+      );
+      await page.getByRole('button', { name: 'View' }).focus();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press(into);
+      assert(await small.evaluate(el => el === document.activeElement));
+      const at = await item('Size').boundingBox();
+      const inner = await small.boundingBox();
+      assert(
+        direction === 'rtl' ? inner.x < at.x : inner.x > at.x,
+        `side in ${direction}`
+      );
+      await page.keyboard.press(out);
+      assert.equal(await page.getByRole('menu').count(), 1);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.getByRole('menu').count(), 0);
+      // The panel stays.
+      await page.getByRole('dialog').waitFor();
+    }
+    // A toolbar item with children, opened with a click.
+    await page.getByRole('button', { name: 'More' }).click();
+    await item('Wrap').click();
+    assert.deepEqual(await page.evaluate(() => seen), ['wrap']);
+  }
+);
+
+await check('checkboxes, selects and tabs are drawn and usable', async page => {
+  await page.evaluate(() => {
+    const { controls } = ui;
+    document.body.append(
+      controls.checkbox('Done'),
+      controls.checkbox('Wrap', { switch: true }),
+      controls.select('Size', ['S', 'M']),
+      controls.date('Due'),
+      controls.progress('Upload', { value: 1, max: 2 }),
+      controls.tabs('Sections', [
+        { id: 'a', label: 'First', content: () => controls.field('In A') },
+        { id: 'b', label: 'Second', content: () => controls.field('In B') },
+      ])
+    );
+  });
+  for (const name of ['Done', 'Wrap']) {
+    const box = page.getByLabel(name, { exact: true });
+    const size = await box.boundingBox();
+    // AFFiNE takes the box away from every input.
+    assert(size.width >= 16 && size.height >= 16, `${name} is not drawn`);
+    await page.getByText(name, { exact: true }).click();
+    assert(await box.isChecked());
+  }
+  await page.getByRole('combobox', { name: 'Size' }).selectOption('M');
+  await page.getByLabel('Due').fill('2026-03-04');
+  assert.equal(await page.getByRole('progressbar').count(), 1);
+  await page.getByRole('tab', { name: 'First' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await page.getByRole('textbox', { name: 'In B' }).waitFor();
+  assert(!(await page.getByRole('textbox', { name: 'In A' }).isVisible()));
 });
 
 await browser.close();
