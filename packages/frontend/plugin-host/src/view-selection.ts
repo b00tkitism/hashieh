@@ -432,6 +432,41 @@ function keepSelectionApart(viewTag: string) {
 }
 
 /**
+ * Chromium cannot replace several lines with a view between them. It can put the
+ * caret into the view and then never end the composition, so that the note gets
+ * no text any more. So let it replace only the text in the first line. The other
+ * lines stay on the page until the end, when the editor deletes them.
+ */
+function composeInFirstLine({ target }: CompositionEvent, viewTag: string) {
+  const host =
+    target instanceof Element && target.closest<EditorHost>('editor-host');
+  const range = host && host.range.value;
+  if (
+    !range ||
+    // Only with a selection over several lines, which the editor knows by now.
+    !host.range.binding?.isComposing ||
+    ![...host.querySelectorAll(viewTag)].some(view =>
+      range.intersectsNode(view)
+    )
+  ) {
+    return;
+  }
+  const line = host.range.getClosestInlineEditor(range.startContainer);
+  const selected = line?.toInlineRange(range);
+  const text = selected && line?.toDomRange(selected);
+  if (text) {
+    document
+      .getSelection()
+      ?.setBaseAndExtent(
+        text.startContainer,
+        text.startOffset,
+        text.endContainer,
+        text.endOffset
+      );
+  }
+}
+
+/**
  * In an empty editable element, WebKit deletes the edge between the view and
  * the text after it, and leaves the caret there.
  */
@@ -529,6 +564,10 @@ export function separateSelection(viewTag: string) {
       noteExtension(event);
     },
     true
+  );
+  // After the editor, which has to see all that is selected.
+  document.addEventListener('compositionstart', event =>
+    composeInFirstLine(event, viewTag)
   );
   document.addEventListener('selectionchange', () => {
     // The browser is still changing what the pointer selects.

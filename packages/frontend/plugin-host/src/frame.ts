@@ -50,10 +50,9 @@ export class Frame {
   }
 
   /**
-   * Whether the user composes a text that replaces several lines. The browser
-   * has then removed those lines from the page, and maybe the block. Moving the
-   * line with the text would end that. The editor deletes the lines itself
-   * afterwards and renders the note again.
+   * Whether the user composes a text that replaces several lines. Moving the line
+   * with the text would end that. The editor deletes the lines itself afterwards
+   * and renders the note again.
    */
   private get isComposing() {
     return !!this.host?.range.binding?.isComposing;

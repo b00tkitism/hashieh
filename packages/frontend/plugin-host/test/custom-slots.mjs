@@ -16,14 +16,20 @@ import {
 
 /**
  * A note with the lines `above` and `below`, and between them a `box`, which
- * shows lines, or a `callout`, which also shows its text. The view can have more
- * HTML in front of these parts and after them.
+ * shows lines, or a `callout`, which also shows its text. The view begins with the
+ * HTML in `top`, and can have more in front of these parts and after them.
  */
 const open = async (page, name, options = {}) => {
   await page.evaluate(
     async ([
       name,
-      { lines = ['one', 'two'], before = '', after = '', ...options },
+      {
+        lines = ['one', 'two'],
+        top = '<b>Tip</b> <input> <button>flip</button>',
+        before = '',
+        after = '',
+        ...options
+      },
     ]) => {
       window.moreFlavours = ['box', 'callout', 'title'];
       window.mounts = 0;
@@ -31,8 +37,7 @@ const open = async (page, name, options = {}) => {
         const mount = parts => (el, props) => {
           mounts++;
           window.view = { el, props };
-          el.innerHTML =
-            '<div class="box" style="border:1px solid;padding:12px"><b>Tip</b> <input> <button>flip</button></div>';
+          el.innerHTML = `<div class="box" style="border:1px solid;padding:12px">${top}</div>`;
           el.firstChild.insertAdjacentHTML('beforeend', before);
           const slots = parts.map(part => {
             const slot = document.createElement('div');
@@ -488,6 +493,87 @@ await check(
         }
         assert.deepEqual(await tree(page), before, label);
       }
+    }
+  }
+);
+
+// The browser cannot replace such lines itself, and then never ends the input.
+await check(
+  'an input method replaces lines with text of the plugin between them',
+  async page => {
+    if (isWebKit) {
+      return; // Playwright has no input method there.
+    }
+    const label = '<p>a label</p>';
+    const field = '<p contenteditable="true">one field</p><p>a label</p>';
+    const last = { title: 'head', callout: 'two', box: 'two' };
+    for (const [name, html, from, wanted] of [
+      // One Shift+ArrowRight, so to the start of the first line in the view.
+      ['title', { top: label }, 'above', ['abovezhead', '|next', 'below']],
+      [
+        'callout',
+        { top: label },
+        'above',
+        ['abovezhead', 'one', 'two', '|next', 'below'],
+      ],
+      ['box', { top: label }, 'above', ['abovezone', 'two', '|next', 'below']],
+      // From the last line in the view to the start of the text in the next one.
+      ['title', { top: field }, 'last', ['above', '|znext', 'below']],
+      [
+        'title',
+        { top: '', after: '<i>a label</i>' },
+        'last',
+        ['above', '|znext', 'below'],
+      ],
+      [
+        'callout',
+        { top: '', after: '<i>a label</i>' },
+        'last',
+        ['above', '|head', '|one', '|znext', 'below'],
+      ],
+    ]) {
+      const about = `${name} ${JSON.stringify(html)} ${from}`;
+      const lines = name === 'title' ? { lines: [] } : {};
+      await open(page, name, { ...lines, ...html });
+      await page.evaluate(() => {
+        const props = { tone: 'info' };
+        const flavour = 'org.example.cards:title';
+        doc.transact(() => {
+          doc.insertCustomBlock({ flavour, text: 'next', props }, holder);
+        });
+        store.resetHistory();
+      });
+      await settle(page);
+      const before = await tree(page);
+      if (from === 'above') {
+        await caret(page, 'above');
+        await press(page, 'Shift+ArrowRight');
+      } else {
+        await caret(page, last[name], 'Home');
+        await page.evaluate(() => {
+          const { focusNode } = getSelection();
+          const next = [
+            ...document.querySelectorAll('affine-note [data-v-text]'),
+          ].find(el => el.textContent === 'next');
+          const line = next.closest('v-line');
+          getSelection().setBaseAndExtent(focusNode, 0, line, 0);
+        });
+        await settle(page);
+      }
+      assert((await selection(page))[0]?.to, about);
+      await compose(page);
+      assert.deepEqual(await shown(page), wanted, about);
+      // What comes next is in the document too, and not only on the page.
+      await caret(page, 'below');
+      await page.keyboard.type(' more');
+      await settle(page);
+      assert.deepEqual((await shown(page)).at(-1), 'below more', about);
+      assert.deepEqual((await tree(page)).at(-1), 'below more', about);
+      await undo(page);
+      if ((await tree(page)).join() !== before.join()) {
+        await undo(page);
+      }
+      assert.deepEqual(await tree(page), before, about);
     }
   }
 );
