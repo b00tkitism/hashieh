@@ -9,6 +9,7 @@ export type TransactOptions = {
 };
 type Write = { id: string; undo: 'step' | 'merge' | 'none'; key?: string };
 type Changed = Y.Transaction['changed'];
+type Shared = Parameters<Changed['get']>[0];
 type Chain = {
   count: number;
   /** Of the change whose listeners are running now. */
@@ -330,7 +331,7 @@ function rollBack(transaction: Y.Transaction, before: Before) {
   dropTransfers(transaction, before.transfers);
 
   const resize = (item: Y.Item, count: number) => {
-    const parent = item.parent as Y.AbstractType<unknown>;
+    const parent = item.parent as Shared;
     if (item.countable && item.parentSub === null) {
       parent._length += count * item.length;
     }
@@ -340,6 +341,7 @@ function rollBack(transaction: Y.Transaction, before: Before) {
     }
     return parent;
   };
+  const restored: Y.Item[] = [];
   const deletions = Y.createDeleteSet();
   for (const [client, items] of deleteSet.clients) {
     const kept = before.deleted.get(client) ?? 0;
@@ -352,6 +354,7 @@ function rollBack(transaction: Y.Transaction, before: Before) {
     if (item instanceof Y.Item) {
       item.deleted = false;
       resize(item, 1);
+      restored.push(item);
     }
   });
 
@@ -367,6 +370,8 @@ function rollBack(transaction: Y.Transaction, before: Before) {
     }
     const { left, right, parentSub, content } = item;
     const parent = resize(item, -1);
+    // Yjs does not report a write to an object that was deleted before.
+    merge(touched, new Map([[parent, new Set([parentSub])]]));
     if (right) {
       right.left = left;
     }
@@ -398,7 +403,37 @@ function rollBack(transaction: Y.Transaction, before: Before) {
   );
   splits.length = 0;
   parts.forEach(part => splits.push(part));
+  // Nor does it notice when a key is taken off a deleted object, although the
+  // model of the object has lost it. So these are read again completely.
+  for (const { parent, content } of restored) {
+    if (content instanceof Y.ContentType && !isNative(content.type)) {
+      const { type } = content;
+      const keys = type instanceof Y.Map ? [...type.keys()] : [];
+      const inBlock = !!(parent as Shared)._item;
+      // The other fields of a block itself are not part of its model.
+      const read = keys.filter(key => inBlock || key.startsWith('prop:'));
+      merge(touched, new Map([[type, new Set(read)]]));
+    }
+  }
   return touched;
+}
+
+// Canvas elements lie in a box that BlockSuite marks as native. Their models
+// keep no copy, but read the shared data, so they cannot differ from it.
+function isNative(type: Shared) {
+  for (
+    let current: Shared | undefined = type;
+    current;
+    current = current._item?.parent as Shared | undefined
+  ) {
+    if (
+      current instanceof Y.Map &&
+      current.get('type') === '$blocksuite:internal:native$'
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // The models of blocks and canvas elements take over what is written through

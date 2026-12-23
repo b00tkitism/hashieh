@@ -703,6 +703,93 @@ test('the models of the editor forget what a failed write told them', async t =>
   assert.notDeepEqual(read().path, before.path);
 });
 
+test('models forget what they were told after their block was deleted', async t => {
+  const { doc, canvas, spaceDoc, store, surface, frames, parent, history } =
+    await open(t);
+  const frame = (x, w) => ({ kind: 'frame', title: '', bounds: [x, 0, w, w] });
+  doc.transact(() => {
+    canvas.insertElement(doc, frame(0, 1000));
+    canvas.insertElement(doc, frame(100, 400));
+    canvas.insertElement(doc, shape(200));
+    canvas.insertElement(doc, shape(700));
+  });
+  await settled();
+  const [outer, inner] = store
+    .getModelsByFlavour('affine:frame')
+    .sort((a, b) => b.elementBound.w - a.elementBound.w);
+  const [deep, item] = canvas.elements('shape');
+  const note = store.getBlock(parent).model;
+  store.updateBlock(note, { edgeless: { style: { borderSize: 3 } } });
+  history.stopCapturing();
+  const members = ({ id }) =>
+    Object.keys(
+      spaceDoc.getMap('blocks').get(id).get('prop:childElementIds').toJSON()
+    ).sort();
+  const model = ({ childIds, childElements, props }) => {
+    const held = [...childIds].sort();
+    assert.deepEqual(childElements.map(({ id }) => id).sort(), held);
+    assert.deepEqual(Object.keys(props.childElementIds$.value).sort(), held);
+    return held;
+  };
+  assert.deepEqual(model(outer), [inner.id, item].sort());
+  assert.deepEqual(model(inner), [deep]);
+  const { style } = note.props.edgeless;
+  const before = Buffer.from(Y.encodeStateAsUpdate(spaceDoc));
+  const steps = history.undoStack.length;
+  const remove = (id, contents) =>
+    canvas.removeElements(doc, [id], { contents });
+  const get = id => surface.getElementById(id);
+  for (const write of [
+    () => remove(outer.id, 'remove'),
+    () => remove(inner.id, 'remove'),
+    () => remove(outer.id, 'keep'),
+    () => {
+      canvas.updateElement(doc, outer.id, frame(50, 900));
+      remove(outer.id, 'remove');
+    },
+    () => {
+      canvas.insertElement(doc, shape(720));
+      remove(outer.id, 'remove');
+    },
+    () => {
+      store.deleteBlock(inner);
+      inner.addChild(get(item));
+      inner.removeChildren([get(deep)]);
+    },
+    () => {
+      store.deleteBlock(inner);
+      inner.props.childElementIds = {};
+    },
+    () => {
+      store.deleteBlock(note);
+      delete note.props.edgeless.style.borderSize;
+      note.props.xywh = '[1,1,1,1]';
+    },
+    () => {
+      const shape = get(item);
+      surface.deleteElement(item);
+      shape.xywh = '[1,1,1,1]';
+    },
+  ]) {
+    failing(doc, write);
+    await settled();
+    const name = String(write);
+    assert.deepEqual(model(outer), members(outer), name);
+    assert.deepEqual(model(inner), members(inner), name);
+    assert.equal(get(item).group?.id, outer.id, name);
+    assert.equal(get(deep).group?.id, inner.id, name);
+    assert.deepEqual(note.props.edgeless.style, style, name);
+    assert.equal(note.props.edgeless.style.borderSize, 3, name);
+    assert.equal(note.props.xywh, '[0,-2000,400,200]', name);
+    assert.equal(get(item).xywh, '[700,0,100,60]', name);
+    assert.ok(before.equals(Y.encodeStateAsUpdate(spaceDoc)), name);
+    assert.equal(history.undoStack.length, steps, name);
+  }
+  // The editor works with these lists, not with the shared data.
+  frames.removeAllChildrenFromFrame(outer);
+  assert.deepEqual([members(outer), model(outer)], [[], []]);
+});
+
 test('a write after a failed one in the same listener sees the canvas as it is', async t => {
   const { doc, canvas, type, spaceDoc, store } = await open(t);
   const frame = (x, w) => ({ kind: 'frame', title: '', bounds: [x, 0, w, w] });
