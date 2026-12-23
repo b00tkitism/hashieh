@@ -2,6 +2,7 @@ import * as Y from 'yjs';
 
 import { blockAPI } from './blocks';
 import { imageSnapshot } from './canvas';
+import { documentCanvas } from './canvas-content';
 import type { Contributions } from './contributions';
 import {
   type Delivery,
@@ -274,6 +275,24 @@ export function documentHandle(
       }, kind);
     },
     ...blockAPI(blocks, guard, () => binding.editor?.(doc), contributions),
+    canvas: documentCanvas({
+      id,
+      lifetime,
+      guard: () => guard(),
+      check,
+      write: (target, transaction = true) => {
+        if (target !== handle) {
+          throw new PluginError('invalid', 'Expected this document');
+        }
+        guard(transaction);
+        if (!writable()) {
+          throw new PluginError('read_only', 'Read-only document');
+        }
+      },
+      editor: () => binding.editor?.(doc),
+      tools: () => binding.canvasTools,
+      watch: stop => scoped(stop, 'event:doc.canvas'),
+    }),
     presence: presence(id, { open: openPresence, follow: followPresence }),
     blocks() {
       guard();
