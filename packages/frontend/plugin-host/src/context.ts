@@ -73,7 +73,7 @@ export function createContext(
     host.extensions.contributions.get(entry)
   );
   const actions = host.actions.context(manifest, host.binding, lifetime, check);
-  const { run } = entry.tasks.context(lifetime);
+  const { run, runScheduled } = entry.tasks.context(lifetime);
   const search = searchAPI(host, entry, options, check);
 
   return {
@@ -106,7 +106,7 @@ export function createContext(
       ...schedules({
         id,
         lifetime,
-        run,
+        run: runScheduled,
         binding: host.binding,
         account: () => host.dataAccount,
         storage: preferences.scheduleStorage(id),

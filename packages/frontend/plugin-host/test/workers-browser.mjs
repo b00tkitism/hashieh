@@ -90,13 +90,15 @@ async function open() {
         slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
       },
     });
-    const { run } = new host.TaskQueue(timings, { total: 0 }).context(lifetime);
+    const { run, runScheduled } = new host.TaskQueue(timings, {
+      total: 0,
+    }).context(lifetime);
     const tasks = host.schedules({
       id: manifest.id,
       account: () => 'user',
       binding,
       lifetime,
-      run,
+      run: runScheduled,
       storage: {
         get: key => JSON.parse(localStorage.getItem(key)) ?? undefined,
         set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
@@ -235,6 +237,55 @@ try {
   await first.close();
   await second.waitForFunction(() => window.entered && window.runs === 1);
   console.log('Schedules: one window at a time, taken over when it closes');
+
+  // The first page keeps working after its schedule was stopped.
+  const third = await open();
+  await second.evaluate(() => {
+    const options = { minutes: 60, runOnStart: true };
+    window.slow = tasks.every('slow', options, () => {
+      window.started = true;
+      return new Promise(resolve => {
+        window.finish = resolve;
+      });
+    });
+  });
+  await second.waitForFunction(() => window.started);
+  await third.evaluate(() => {
+    localStorage.setItem(
+      'notes:slow',
+      JSON.stringify({ at: 0, failures: 0, waitMs: 0 })
+    );
+    tasks.every('slow', { minutes: 60 }, () => {
+      window.runs++;
+    });
+  });
+  await second.evaluate(() => slow.dispose());
+  await third.waitForTimeout(500);
+  assert.equal(await runs(third), 0);
+  await second.evaluate(() => finish());
+  await third.waitForFunction(() => window.runs === 1);
+  console.log('Schedules: a stopped run keeps its lock until it ends');
+
+  const restarted = await third.evaluate(async () => {
+    let count = 0;
+    for (let i = 1; i <= 20; i++) {
+      const schedule = await new Promise(resolve => {
+        const own = tasks.every(
+          'again',
+          { minutes: 60, runOnStart: true },
+          () => {
+            count++;
+            setTimeout(resolve, 0, own);
+          }
+        );
+        setTimeout(resolve, 3000, own);
+      });
+      schedule.dispose();
+    }
+    return count;
+  });
+  assert.equal(restarted, 20);
+  console.log('Schedules: runOnStart after each restart in one window');
 } finally {
   await browser.close();
   server.close();

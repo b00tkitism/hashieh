@@ -20,6 +20,8 @@ type Job = {
   name: string;
   priority: Priority;
   state: State;
+  /** A scheduled run needs no slot. It can wait for tasks that do. */
+  scheduled: boolean;
   done?: number;
   total?: number;
   start: () => void;
@@ -106,11 +108,16 @@ export class TaskQueue {
     let pending: { priority: Priority; cancel: () => void } | undefined;
     let warned = false;
 
+    const tasks = (state: State) =>
+      [...jobs].filter(job => job.state === state && !job.scheduled);
     const next = () => {
-      const queued = [...jobs].filter(job => job.state === 'queued');
-      const job = queued.find(job => job.priority === 'user') ?? queued[0];
-      const held = jobs.size - queued.length;
-      return job && held < maxRunning[job.priority] ? job : undefined;
+      const held = tasks('running').length + tasks('stalled').length;
+      const ready = [...jobs].filter(
+        job =>
+          job.state === 'queued' &&
+          (job.scheduled || held < maxRunning[job.priority])
+      );
+      return ready.find(job => job.priority === 'user') ?? ready[0];
     };
     const schedule = () => {
       const priority = next()?.priority;
@@ -129,7 +136,7 @@ export class TaskQueue {
       };
     };
     const warnIfStuck = () => {
-      const stuck = [...jobs].filter(job => job.state === 'stalled');
+      const stuck = tasks('stalled');
       if (!warned && stuck.length >= maxRunning.background) {
         warned = true;
         console.warn(
@@ -138,10 +145,11 @@ export class TaskQueue {
       }
     };
 
-    const run = async <T>(
+    const add = async <T>(
       name: string,
       fn: (signal: AbortSignal, task: TaskControl) => T | Promise<T>,
-      options: TaskOptions = {}
+      options: TaskOptions = {},
+      scheduled = false
     ) => {
       lifetime.assertActive();
       checkName(name);
@@ -157,7 +165,7 @@ export class TaskQueue {
       }
       const signal = AbortSignal.any(signals);
       signal.throwIfAborted();
-      if ([...jobs].filter(job => job.state === 'queued').length >= maxQueued) {
+      if (!scheduled && tasks('queued').length >= maxQueued) {
         throw new PluginError('busy', 'Plugin task queue is full');
       }
       if (
@@ -209,7 +217,7 @@ export class TaskQueue {
               remove();
             });
         };
-        const job: Job = { name, priority, state: 'queued', start };
+        const job: Job = { name, priority, state: 'queued', scheduled, start };
         signal.addEventListener('abort', abort, { once: true });
         jobs.add(job);
         this.jobs.add(job);
@@ -217,7 +225,18 @@ export class TaskQueue {
         warnIfStuck();
       });
     };
-    return { run };
+    return {
+      run: <T>(
+        name: string,
+        fn: (signal: AbortSignal, task: TaskControl) => T | Promise<T>,
+        options?: TaskOptions
+      ) => add(name, fn, options),
+      runScheduled: <T>(
+        name: string,
+        fn: (signal: AbortSignal, task: TaskControl) => T | Promise<T>,
+        options: TaskOptions
+      ) => add(name, fn, options, true),
+    };
   }
 }
 

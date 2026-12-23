@@ -6,8 +6,6 @@ import { checkName } from './timings';
 import type { WorkspaceBinding } from './workspace';
 
 const minuteMs = 60_000;
-/** A lock granted within this time was free, not handed over. */
-const handoverMs = 1000;
 const longestMinutes = 366 * 24 * 60;
 
 type Every = {
@@ -29,25 +27,21 @@ type Options = {
     get: (key: string) => Json | undefined;
     set: (key: string, value: Json) => void;
   };
-  run: ReturnType<TaskQueue['context']>['run'];
+  run: ReturnType<TaskQueue['context']>['runScheduled'];
 };
 
 const waiting = new Map<string, Promise<unknown>>();
 
-/**
- * Do `work` while nothing else holds `name`: no other window of this browser
- * profile or app, or no other caller in this window without Web Locks, which
- * need HTTPS. The lock is held until the work settles, also after an abort.
- */
-function withLock<T>(
+// Web Locks need HTTPS.
+const webLocks = () =>
+  typeof navigator === 'undefined' ? undefined : navigator.locks;
+
+/** Do `work` after everything this window started earlier under `name`. */
+function inTurn<T>(
   name: string,
   signal: AbortSignal,
   work: () => Promise<T>
 ): Promise<T> {
-  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
-  if (locks) {
-    return locks.request(name, { signal }, work) as Promise<T>;
-  }
   const result = (waiting.get(name) ?? Promise.resolve()).then(() => {
     signal.throwIfAborted();
     return work();
@@ -61,6 +55,52 @@ function withLock<T>(
     });
   waiting.set(name, done);
   return result;
+}
+
+/**
+ * Do `work` while nothing else holds `name`: no other window of this browser
+ * profile or app, or no other caller in this window without Web Locks. The
+ * lock is held until the work settles, also after an abort.
+ */
+function withLock<T>(
+  name: string,
+  signal: AbortSignal,
+  work: () => Promise<T>
+): Promise<T> {
+  const locks = webLocks();
+  return locks
+    ? (locks.request(name, { signal }, work) as Promise<T>)
+    : inTurn(name, signal, work);
+}
+
+/**
+ * The same, and tell `work` whether it got the lock from another window. What
+ * this window held before, such as for a closed workspace, does not count.
+ */
+function takeOver(
+  name: string,
+  signal: AbortSignal,
+  work: (fromOther: boolean) => Promise<void>
+) {
+  return inTurn(name, signal, async () => {
+    const locks = webLocks();
+    if (!locks) {
+      return work(false);
+    }
+    const free = await locks.request(
+      name,
+      { ifAvailable: true },
+      async lock => {
+        if (lock) {
+          await work(false);
+        }
+        return !!lock;
+      }
+    );
+    if (!free) {
+      await locks.request(name, { signal }, () => work(true));
+    }
+  });
 }
 
 /** Wait, but look again when the device wakes up or reconnects. */
@@ -114,17 +154,23 @@ export function schedules(options: Options) {
     }
     const intervalMs = minutes * minuteMs;
 
+    /** How long the error asks to wait. */
+    function askedMs(error: unknown) {
+      // A plugin throws its own copy of PluginError, so look at the field.
+      const ms = (error as { retryAfterMs?: unknown } | null | undefined)
+        ?.retryAfterMs;
+      return typeof ms === 'number' && Number.isFinite(ms) ? ms : undefined;
+    }
+
     /** Retry soon after one failure, then ever more slowly. */
-    function backoff(failures: number, error?: unknown) {
+    function failed(failures: number, error?: unknown): Saved {
       const first = Math.min(intervalMs, 5 * minuteMs);
       const longest = Math.max(intervalMs, 60 * minuteMs);
-      const waitMs = Math.min(first * 2 ** (failures - 1), longest);
-      // A plugin throws its own copy of PluginError, so look at the field.
-      const asked = (error as { retryAfterMs?: unknown } | undefined)
-        ?.retryAfterMs;
-      return typeof asked === 'number' && Number.isFinite(asked)
-        ? Math.max(asked, waitMs)
-        : waitMs;
+      const waitMs = Math.max(
+        Math.min(first * 2 ** (failures - 1), longest),
+        askedMs(error) ?? 0
+      );
+      return { at: Date.now(), failures, waitMs };
     }
 
     async function lead(workspace: string, signal: AbortSignal, now: boolean) {
@@ -142,20 +188,24 @@ export function schedules(options: Options) {
         const last = saved(storage.get(key));
         // Without locks another window may have run it. If storage is full,
         // only this window knows about its own runs.
-        return own && !(last && last.at > own.at) ? own : last;
+        const newer = own && last && last.at > own.at && last.at <= Date.now();
+        return own && !newer ? own : last;
       };
       const wait = () => {
-        const last = read();
-        if (!last) {
-          save({ at: Date.now(), failures: 0, waitMs: 0 });
-          return intervalMs;
+        const time = Date.now();
+        let last = read();
+        if (!last || last.at > time) {
+          // First seen, or the clock was set back. Save the new start, or the
+          // schedule would wait until the clock passes the old one.
+          last = { failures: 0, waitMs: 0, ...last, at: time };
+          save(last);
         }
-        // The clock can be set back, and an update can change the interval.
-        const at = Math.min(last.at, Date.now());
-        return at + (last.failures ? last.waitMs : intervalMs) - Date.now();
+        // An update can change the interval, so it is not saved.
+        return last.at + (last.failures ? last.waitMs : intervalMs) - time;
       };
       while (!signal.aborted) {
-        const remaining = now ? 0 : wait();
+        // Starting again is no reason to repeat a failure sooner.
+        const remaining = now && !read()?.failures ? 0 : wait();
         const offline =
           requiresOnline &&
           typeof navigator !== 'undefined' &&
@@ -165,36 +215,53 @@ export function schedules(options: Options) {
           continue;
         }
         now = false;
-        const before = read();
-        const failures = (before?.failures ?? 0) + 1;
-        const failed = (error?: unknown) =>
-          save({ at: Date.now(), failures, waitMs: backoff(failures, error) });
+        const before = { failures: 0, waitMs: 0, ...read() };
+        const failures = before.failures + 1;
         // Until it succeeds, a run counts as failed. If it takes the window
         // down with it, the next window does not repeat it at once.
-        failed();
-        let finished: Promise<unknown> = Promise.resolve();
+        const mark = failed(failures);
+        save(mark);
+        let work: Promise<unknown> | undefined;
+        let failure: unknown;
+        let interrupted = false;
         try {
           await run(
             name,
-            (signal, task) => {
-              const work = (async () => fn(signal, task))();
-              finished = work.catch(() => undefined);
-              return work;
-            },
+            (signal, task) => (work = (async () => fn(signal, task))()),
             { signal, timeoutMs }
           );
-          save({ at: Date.now(), failures: 0, waitMs: 0 });
         } catch (error) {
-          if (signal.aborted) {
-            // Closing the workspace says nothing about the work.
-            save(before ?? { at: 0, failures: 0, waitMs: 0 });
+          failure = error;
+          interrupted = signal.aborted;
+          if (!interrupted) {
+            lifetime.report(`schedule:${name}`, error);
+          }
+        }
+        // The work may go on after its time limit or an abort. Keep the lock
+        // until it stops, so that no run overlaps it or repeats what it did.
+        let result: Saved;
+        try {
+          await (work ?? Promise.reject(failure));
+          if (failure && !interrupted) {
+            throw failure;
+          }
+          result = { at: Date.now(), failures: 0, waitMs: 0 };
+        } catch (error) {
+          // Closing the workspace says nothing about the work: it is due.
+          result =
+            interrupted && askedMs(error) === undefined
+              ? { ...before, at: 0 }
+              : failed(failures, error);
+        }
+        if (signal.aborted) {
+          // Meanwhile another account can have signed in, or the plugin's data
+          // can have been deleted. Replace only what this run saved.
+          const last = saved(storage.get(key));
+          if (last?.at !== mark.at || last.failures !== mark.failures) {
             return;
           }
-          lifetime.report(`schedule:${name}`, error);
-          failed(error);
         }
-        // A run past its time limit may ignore its signal. Never overlap it.
-        await abortable(signal, finished).catch(() => undefined);
+        save(result);
       }
     }
 
@@ -205,9 +272,8 @@ export function schedules(options: Options) {
         return;
       }
       const signal = AbortSignal.any([binding.session, controller.signal]);
-      const asked = Date.now();
-      withLock(lockName('schedule', workspace, name), signal, () =>
-        lead(workspace, signal, !!runOnStart && Date.now() - asked < handoverMs)
+      takeOver(lockName('schedule', workspace, name), signal, fromOther =>
+        lead(workspace, signal, !!runOnStart && !fromOther)
       ).catch(error => {
         if (!signal.aborted) {
           console.error(`[${id}] Schedule ${name} stopped`, error);

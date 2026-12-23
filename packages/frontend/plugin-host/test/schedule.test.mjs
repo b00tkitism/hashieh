@@ -35,15 +35,25 @@ function browser() {
     const mine = new Set();
     const locks = {
       request(name, options, callback = options) {
-        const { signal } = options;
+        const { signal, ifAvailable } = options;
         return new Promise((resolve, reject) => {
           signal?.throwIfAborted();
+          assert(!(signal && ifAvailable), 'Browsers refuse both together');
+          if (ifAvailable && queues.get(name)?.length) {
+            resolve(callback(null));
+            return;
+          }
           const request = {
             held: false,
             run() {
               signal?.removeEventListener('abort', abort);
               const work = Promise.resolve().then(() => callback({ name }));
-              work.then(resolve, reject).finally(() => drop());
+              work
+                .catch(() => {})
+                .then(() => {
+                  drop();
+                  work.then(resolve, reject);
+                });
             },
           };
           const drop = () => {
@@ -105,8 +115,8 @@ const flush = async () => {
     await new Promise(setImmediate);
   }
 };
-function clock(t) {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+function clock(t, now = 1e12) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now });
   t.mock.method(console, 'error', () => {});
   return async ms => {
     await flush();
@@ -257,14 +267,34 @@ test('a window that dies during a run does not make the next one repeat it at on
   assert.equal(runs, 2);
 });
 
+/** A run that goes on until its gate opens, whatever its signal says. */
+function slowRuns() {
+  const state = { starts: 0, active: 0, most: 0, gates: [] };
+  const run = async () => {
+    state.starts++;
+    state.most = Math.max(state.most, ++state.active);
+    const gate = Promise.withResolvers();
+    state.gates.push(gate);
+    try {
+      await gate.promise;
+    } finally {
+      state.active--;
+    }
+  };
+  return Object.assign(state, { run });
+}
+
 test('an interrupted run is due again', async t => {
   const pass = clock(t);
-  const storage = memory();
-  const { ctx, runtime } = await open(browser()(), storage);
+  const { ctx, runtime } = await open(browser()(), memory());
   let runs = 0;
-  ctx.tasks.every('sync', { minutes: 60 }, () => {
+  ctx.tasks.every('sync', { minutes: 60 }, signal => {
     runs++;
-    return runs === 1 ? new Promise(() => {}) : undefined;
+    return runs === 1
+      ? new Promise((_, reject) => {
+          signal.onabort = () => reject(signal.reason);
+        })
+      : undefined;
   });
   await pass(61 * minute);
   assert.equal(runs, 1);
@@ -273,6 +303,219 @@ test('an interrupted run is due again', async t => {
   runtime.binding.set(workspace('notes'));
   await pass(minute);
   assert.equal(runs, 2);
+});
+
+for (const insecure of [false, true]) {
+  test(`an interrupted run that goes on is not overlapped or repeated ${insecure ? 'without' : 'with'} Web Locks`, async t => {
+    const pass = clock(t);
+    const window = browser();
+    const storage = memory();
+    const views = [await open(window({ insecure }), storage)];
+    if (!insecure) {
+      views.push(await open(window(), storage));
+    }
+    const slow = slowRuns();
+    for (const { ctx } of views) {
+      ctx.tasks.every('sync', { minutes: 60 }, slow.run);
+      await pass(0);
+    }
+    await pass(61 * minute);
+    const [{ runtime }] = views;
+    runtime.binding.set(workspace('other'));
+    await pass(minute);
+    runtime.binding.set(workspace('notes'));
+    await pass(20 * minute);
+    assert.deepEqual([slow.starts, slow.most], [1, 1]);
+    slow.gates[0].resolve();
+    await pass(50 * minute);
+    assert.equal(slow.starts, 1, 'the work was done');
+    await pass(11 * minute);
+    assert.deepEqual([slow.starts, slow.most], [2, 1]);
+  });
+}
+
+test('work past its time limit keeps its lock when the workspace closes', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  const slow = slowRuns();
+  const views = [await open(window(), storage), await open(window(), storage)];
+  for (const { ctx } of views) {
+    ctx.tasks.every('sync', { minutes: 5, timeoutMs: 1000 }, slow.run);
+    await pass(0);
+  }
+  await pass(6 * minute);
+  views[0].runtime.binding.set();
+  await pass(30 * minute);
+  assert.deepEqual([slow.starts, slow.most], [1, 1]);
+  slow.gates[0].resolve();
+  await pass(4 * minute);
+  assert.equal(slow.starts, 1, 'too slow counts as failed');
+  await pass(2 * minute);
+  assert.deepEqual([slow.starts, slow.most], [2, 1]);
+});
+
+test('an interrupted run that a service refused still waits as asked', async t => {
+  const pass = clock(t);
+  const { ctx, runtime } = await open(browser()(), memory());
+  const slow = slowRuns();
+  ctx.tasks.every('sync', { minutes: 60 }, slow.run);
+  await pass(61 * minute);
+  runtime.binding.set();
+  await flush();
+  slow.gates[0].reject(
+    Object.assign(new Error('slow down'), { retryAfterMs: 300 * minute })
+  );
+  await flush();
+  runtime.binding.set(workspace('notes'));
+  await pass(299 * minute);
+  assert.equal(slow.starts, 1);
+  await pass(2 * minute);
+  assert.equal(slow.starts, 2);
+});
+
+test('an interrupted run that ends later does not touch what replaced its state', async t => {
+  const pass = clock(t);
+  const storage = memory();
+  const { ctx, runtime } = await open(browser()(), storage);
+  const slow = slowRuns();
+  ctx.tasks.every('sync', { minutes: 60 }, slow.run);
+  await pass(61 * minute);
+  runtime.binding.set();
+  const key = `plugin:${id}:device`;
+  assert.match(storage.getItem(key), /schedule:notes:sync/);
+  storage.removeItem(key);
+  slow.gates[0].resolve();
+  await flush();
+  assert.equal(storage.getItem(key), null);
+});
+
+test('a schedule goes on after a clock that was ahead is corrected', async t => {
+  const start = 1e12;
+  const year = 365 * 24 * 60 * minute;
+  for (const failing of [false, true]) {
+    const storage = memory();
+    const window = browser();
+    let pass = clock(t, start + year);
+    const early = window();
+    const { ctx } = await open(early, storage);
+    let runs = 0;
+    const run = () => {
+      runs++;
+      if (failing) {
+        throw new Error('server down');
+      }
+    };
+    ctx.tasks.every('sync', { minutes: 10 }, run);
+    await pass(failing ? 11 * minute : 0);
+    early.close();
+    t.mock.timers.reset();
+    runs = 0;
+    pass = clock(t, start);
+    const next = await open(window(), storage);
+    next.ctx.tasks.every('sync', { minutes: 10 }, run);
+    await pass(95 * minute);
+    assert(runs >= (failing ? 3 : 8), `${runs} runs, failing: ${failing}`);
+    t.mock.timers.reset();
+  }
+});
+
+test('schedules that wait for tasks do not block each other', async t => {
+  const pass = clock(t);
+  const { ctx } = await open(browser()(), memory());
+  const done = [];
+  for (const name of ['mail', 'calendar', 'news']) {
+    ctx.tasks.every(name, { minutes: 15 }, async () => {
+      await ctx.tasks.run(`${name}.index`, () => done.push(name));
+    });
+  }
+  await pass(16 * minute);
+  assert.deepEqual(done.sort(), ['calendar', 'mail', 'news']);
+  assert.deepEqual(ctx.diagnostics.snapshot().tasks, []);
+});
+
+test('a schedule runs while tasks use every slot and place in the queue', async t => {
+  const pass = clock(t);
+  const { ctx } = await open(browser()(), memory());
+  let runs = 0;
+  ctx.tasks.every('sync', { minutes: 5 }, () => runs++);
+  for (const count of [2, 64]) {
+    for (let i = 0; i < count; i++) {
+      ctx.tasks.run('stuck', () => new Promise(() => {})).catch(() => {});
+    }
+    await pass(0);
+  }
+  await pass(6 * minute);
+  assert.equal(runs, 1);
+  const { running, queued } = ctx.diagnostics.snapshot();
+  assert.deepEqual([running, queued], [2, 64]);
+});
+
+test('runOnStart does not depend on how busy the page is at the start', async () => {
+  const { ctx } = await open(browser()(), memory());
+  const { promise: ran, resolve } = Promise.withResolvers();
+  const schedule = ctx.tasks.every(
+    'sync',
+    { minutes: 60, runOnStart: true },
+    () => resolve(true)
+  );
+  const end = performance.now() + 1200;
+  while (performance.now() < end);
+  setTimeout(resolve, 5000, false);
+  assert(await ran);
+  schedule.dispose();
+});
+
+test('runOnStart runs again at once after a restart in the same window, not in a second one', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  const { ctx, runtime } = await open(window(), storage);
+  const runs = [];
+  const options = { minutes: 60, runOnStart: true };
+  ctx.tasks.every('sync', options, () => runs.push(1));
+  await pass(0);
+  const second = await open(window(), storage);
+  second.ctx.tasks.every('sync', options, () => runs.push(2));
+  await pass(minute);
+  assert.deepEqual(runs, [1]);
+  await second.runtime.enable(id, false);
+  // Without a pause between closing and opening.
+  runtime.binding.set();
+  runtime.binding.set(workspace('notes'));
+  await pass(0);
+  assert.deepEqual(runs, [1, 1]);
+});
+
+test('runOnStart does not repeat a failure before it is due', async t => {
+  const pass = clock(t);
+  const { ctx, runtime } = await open(browser()(), memory());
+  let runs = 0;
+  const reopen = async () => {
+    runtime.binding.set(workspace('other'));
+    await pass(0);
+    runtime.binding.set(workspace('notes'));
+    await pass(0);
+  };
+  ctx.tasks.every('sync', { minutes: 60, runOnStart: true }, () => {
+    if (ctx.workspaces.current.id === 'other') {
+      return;
+    }
+    if (++runs === 1) {
+      throw Object.assign(new Error('slow down'), {
+        retryAfterMs: 300 * minute,
+      });
+    }
+  });
+  await pass(0);
+  for (let i = 0; i < 5; i++) {
+    await reopen();
+  }
+  assert.equal(runs, 1);
+  await pass(300 * minute);
+  assert.equal(runs, 2, 'as asked');
+  await reopen();
+  assert.equal(runs, 3, 'after a success it runs at each start');
 });
 
 test('a schedule can wait for a connection, and each workspace has its own', async t => {
