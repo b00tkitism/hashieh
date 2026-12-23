@@ -979,3 +979,216 @@ test('startup never waits for the cleanup of another window', async () => {
   await host.enable(id, true);
   assert.equal(host.entries.get(id).source.offlineReady, true);
 });
+
+const assetsOf = files => files.filter(url => url.includes('/assets/'));
+
+for (const [name, account, prepare] of [
+  [
+    'reinstalled',
+    'alice',
+    async (device, host) => {
+      await host.enable(id, true);
+      await host.removeCatalogPlugin(id);
+    },
+  ],
+  [
+    'removed by another account and installed',
+    'bob',
+    async (device, host) => {
+      await host.enable(id, true);
+      await host.removeCatalogPlugin(id);
+    },
+  ],
+  [
+    'removed by another account and updated',
+    'bob',
+    async (device, host) => {
+      await host.enable(id, true);
+      device.account = 'bob';
+      await (await device.start()).host.enable(id, true);
+      device.account = 'alice';
+      await host.removeCatalogPlugin(id);
+      device.publish(id, '2.0.0', versioned('2.0.0'));
+    },
+  ],
+]) {
+  test(`an interrupted download of a plugin ${name} continues after a restart`, async () => {
+    const device = createDevice(root);
+    device.publish(id, '1.0.0', versioned('1.0.0'));
+    await prepare(device, (await device.start()).host);
+    device.account = account;
+    const before = device.approved(id);
+    const interrupted = await device.start();
+    device.respond = url =>
+      url.includes('renderer.js') ? new Response(null, { status: 503 }) : null;
+    device.requests.length = 0;
+    await interrupted.host.enable(id, true);
+    assert.equal(device.approved(id), before);
+    assert.equal(assetsOf(device.requests).length, 2);
+    const saved = assetsOf(await device.keys(base));
+    assert(saved.length >= 2);
+
+    device.respond = null;
+    device.requests.length = 0;
+    // The app may be closed more than once before the user tries again.
+    await device.start();
+    const { host } = await device.start();
+    assert.deepEqual(assetsOf(await device.keys(base)), saved);
+    await host.enable(id, true);
+    assert.deepEqual(assetsOf(device.requests), []);
+    assert.equal(host.entries.get(id).source.offlineReady, true);
+    assert.equal(host.entries.get(id).status, 'configured');
+  });
+}
+
+function versioned(version) {
+  return { 'assets/a.bin': `a ${version}`, 'assets/b.bin': `b ${version}` };
+}
+
+// Start a window and stop it once its catalog has arrived, but no manifests.
+// The result lets it finish.
+async function startWindow(device, start, respond = () => null) {
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  device.respond = async url => {
+    if (!url.endsWith('index.json')) {
+      arrived.resolve();
+      await release.promise;
+    }
+    return respond(url);
+  };
+  const started = start();
+  await arrived.promise;
+  await settle();
+  return () => {
+    release.resolve();
+    return started;
+  };
+}
+
+// Windows can save their catalogs in any order, whichever was read first.
+const orders = {
+  'saves first': async (one, two) => [await one(), await two()],
+  'saves last': async (one, two) => {
+    const second = await two();
+    return [await one(), second];
+  },
+  'saves at the same time': (one, two) => Promise.all([one(), two()]),
+};
+
+for (const [order, finishBoth] of Object.entries(orders)) {
+  for (const position of ['earlier', 'later']) {
+    test(`a window without the new manifest that starts ${position} and ${order} never hides an update offline`, async t => {
+      t.mock.method(console, 'warn', () => {});
+      const device = createDevice(root);
+      device.publish(id, '1.0.0');
+      await (await device.start()).host.enable(id, true);
+      device.publish(id, '2.0.0');
+      device.publish(other, '1.0.0');
+      const pages = [await device.open(), await device.open()];
+      const failing = url =>
+        url.includes(`${id}/affine-plugin.json`)
+          ? new Response(null, { status: 503 })
+          : null;
+      const windows = {};
+      for (const page of position === 'earlier'
+        ? ['incomplete', 'complete']
+        : ['complete', 'incomplete']) {
+        windows[page] = await startWindow(
+          device,
+          pages.pop(),
+          page === 'incomplete' ? failing : undefined
+        );
+      }
+      device.respond = null;
+      const [, { host }] = await finishBoth(
+        windows.incomplete,
+        windows.complete
+      );
+      assert.equal(host.entries.get(id).manifest.version, '2.0.0');
+      await host.enable(id, true);
+      assert.equal(host.entries.get(id).source.offlineReady, true);
+
+      device.respond = offline;
+      const later = await device.start();
+      assert.deepEqual(later.errors, []);
+      assert.equal(later.host.entries.get(id)?.manifest.version, '2.0.0');
+      assert.equal(later.host.entries.get(id).status, 'configured');
+    });
+  }
+
+  test(`a window with an older catalog that ${order} never hides a new plugin offline`, async () => {
+    const device = createDevice(root);
+    const pages = [await device.open(), await device.open()];
+    device.publish(id, '1.0.0');
+    const older = await startWindow(device, pages[0]);
+    device.publish(other, '1.0.0');
+    const newer = await startWindow(device, pages[1]);
+    device.respond = null;
+    const [, { host }] = await finishBoth(older, newer);
+    await host.enable(other, true);
+    assert.equal(host.entries.get(other).source.offlineReady, true);
+
+    device.respond = offline;
+    const later = await device.start();
+    assert.deepEqual(later.errors, []);
+    assert.equal(later.host.entries.get(other)?.status, 'configured');
+    assert.equal(later.host.entries.size, 2);
+  });
+}
+
+test('the window that read the server last decides whether a catalog is withdrawn', async () => {
+  const gone = url =>
+    url.endsWith('index.json') ? new Response(null, { status: 404 }) : null;
+  for (const restored of [true, false]) {
+    const device = createDevice(root);
+    device.publish(id, '1.0.0');
+    const pages = [await device.open(), await device.open()];
+    const withdraw = async () => {
+      device.respond = gone;
+      await pages[1]();
+    };
+    if (restored) {
+      // The 404 is saved between this window's two reads of the saved catalog.
+      let answered = false;
+      device.respond = async url => {
+        if (url.endsWith('index.json') && !answered) {
+          answered = true;
+          await withdraw();
+          device.respond = null;
+        }
+        return null;
+      };
+      const { host } = await pages[0]();
+      await host.enable(id, true);
+      assert.equal(host.entries.get(id).source.offlineReady, true);
+    } else {
+      const finish = await startWindow(device, pages[0]);
+      await withdraw();
+      device.respond = null;
+      await finish();
+    }
+    device.respond = offline;
+    const { host } = await device.start();
+    assert.equal(host.entries.size, restored ? 1 : 0);
+  }
+});
+
+test('a catalog decided from an outdated record is decided again', async () => {
+  const device = createDevice(root);
+  const url = `${root}index.json`;
+  const { savedIndex, updateIndex } = await loadModule(
+    '../src/saved-index.ts',
+    device.globals
+  );
+  const seen = [];
+  await updateIndex(url, 100, async current => {
+    seen.push(current.value);
+    if (seen.length === 1) {
+      await updateIndex(url, 100, async () => ({ value: '[1]', fetched: 1 }));
+    }
+    return { value: '[2]', fetched: 2 };
+  });
+  assert.deepEqual(seen, [undefined, '[1]']);
+  assert.equal((await savedIndex(url, 100)).value, '[2]');
+});

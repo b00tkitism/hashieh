@@ -246,7 +246,9 @@ or returns something other than a catalog, the host uses the last valid one.
 Settings reports this unless the device is offline. Cached files are rechecked
 against their digests before loading. The host saves a new catalog only after
 the manifests it lists. If one of them cannot be downloaded or saved, the saved
-catalog keeps that plugin's previous entry, so it stays available offline.
+catalog keeps that plugin's previous entry, so it stays available offline until
+any window has the manifest. If several windows start together, the catalog that
+the server sent last is saved, whichever window finishes first.
 Web and mobile web still require a successful session check. A catalog returning
 HTTP 404 or 410 stays withdrawn on the next offline startup.
 
@@ -263,10 +265,11 @@ After a successful start the host deletes saved files that no account on the
 device needs. It keeps the current catalog's files and every approved, pinned
 and rollback revision. **Remove** deletes the plugin's files unless another
 account uses them. If another window is installing a plugin at that moment, a
-later start deletes them. The manifest is kept while the catalog lists the
-plugin, so the plugin can still be shown offline. `source.offlineReady` is false
-when the device could not save every file the app uses. Other listed files, such
-as `THIRD-PARTY.txt`, are neither downloaded nor counted.
+later start deletes them, unless an installation of the removed plugin has begun
+since. The manifest is kept while the catalog lists the plugin, so the plugin can
+still be shown offline. `source.offlineReady` is false when the device could not
+save every file the app uses. Other listed files, such as `THIRD-PARTY.txt`, are
+neither downloaded nor counted.
 Hashes check file integrity against the catalog; they do not establish
 the identity of the publisher.
 

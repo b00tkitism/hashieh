@@ -1,4 +1,5 @@
 import { unlessCleaningFiles, whileUsingFiles } from './catalog-lock';
+import { errorText } from './errors';
 import { fileLimit, limits } from './limits';
 import { identifier, manifest, path } from './manifest';
 import type { DownloadOptions, Source } from './plugin';
@@ -13,6 +14,7 @@ import {
   savedKeys,
   store,
 } from './resource';
+import { type SavedIndex, savedIndex, updateIndex } from './saved-index';
 
 type CatalogEntry = {
   id: string;
@@ -57,17 +59,7 @@ async function parseIndex(index: Blob): Promise<unknown[]> {
   return entries;
 }
 
-/** Undefined if nothing is saved, or if it cannot be read back. */
-async function savedIndex(url: string) {
-  try {
-    const saved = await offline(url, limits.index);
-    return saved instanceof Blob ? await saved.text() : saved;
-  } catch {
-    return;
-  }
-}
-
-function parseSaved(index: string | number | undefined) {
+function parseSaved(index: SavedIndex['value']) {
   return typeof index === 'string'
     ? parseIndex(new Blob([index])).catch(() => [])
     : [];
@@ -75,8 +67,8 @@ function parseSaved(index: string | number | undefined) {
 
 type CatalogIndex = {
   list: CatalogEntry[];
-  /** What was read for each listed plugin, so that it can be saved again. */
-  manifests: Map<CatalogEntry, { key: string; blob: Blob; saved: boolean }>;
+  /** What was read for each manifest key, so that it can be saved again. */
+  manifests: Map<string, { blob: Blob; saved: boolean }>;
   /**
    * Save the catalog if startup could not, for example because storage was
    * full. False means an offline start would not find this plugin revision.
@@ -84,73 +76,123 @@ type CatalogIndex = {
   save: (entry: CatalogEntry) => Promise<boolean>;
 };
 
+function manifestKey(root: string, { id, files }: CatalogEntry) {
+  return fileKey(new URL(`${id}/${metadata}`, root).href, files[metadata]);
+}
+
+/** Another window saved a catalog that it read after this one. */
+function isNewer(current: SavedIndex, fetched: number, before?: SavedIndex) {
+  return current.id !== before?.id && current.fetched > fetched;
+}
+
 /**
  * Decide when a downloaded catalog replaces the saved one. An offline start
  * shows only plugins whose manifests are saved, so those are saved first. A
- * plugin whose new manifest is missing keeps its entry from the saved catalog.
+ * plugin whose new manifest is missing keeps its entry from the saved catalog
+ * until this window or another one has that manifest.
  */
 function indexWriter(
   root: string,
-  value: Blob,
-  entries: unknown[],
-  before: Awaited<ReturnType<typeof savedIndex>>,
-  { list, manifests }: Pick<CatalogIndex, 'list' | 'manifests'>
+  value: string,
+  fetched: number,
+  before: SavedIndex | undefined,
+  manifests: CatalogIndex['manifests']
 ) {
   const url = indexURL(root);
+  let written: string | undefined;
   let complete = false;
 
-  async function findIncomplete() {
+  async function findIncomplete(entries: unknown[]) {
     const keys = new Set(await savedKeys(root).catch(() => []));
     const incomplete = new Set<unknown>();
-    for (const entry of list) {
-      const read = manifests.get(entry);
-      if (read && !(read.saved && keys.has(read.key))) {
-        read.saved = await store(read.key, read.blob, entry.files[metadata]);
+    for (const listed of listedEntries(entries)) {
+      const entry = readEntry(listed);
+      const key = entry && manifestKey(root, entry);
+      const read = key && manifests.get(key);
+      const hash = entry?.files[metadata];
+      if (read && !(read.saved && keys.has(key))) {
+        read.saved = await store(key, read.blob, hash);
       }
-      if (!read?.saved) {
-        incomplete.add(entry);
+      const saved = read
+        ? read.saved
+        : !!key && keys.has(key) && (await isIntact(key, hash));
+      if (!saved) {
+        incomplete.add(listed);
       }
     }
     return incomplete;
+  }
+
+  // The newest catalog stays, but this window may have what it still lacks.
+  async function decide(current: SavedIndex, own: boolean) {
+    const latest = own ? value : current.latest;
+    if (latest === undefined) {
+      return;
+    }
+    const entries = await parseSaved(latest);
+    const incomplete = await findIncomplete(entries);
+    const time = own ? fetched : current.fetched;
+    if (!incomplete.size) {
+      return { value: latest, fetched: time };
+    }
+    const previous = new Map(
+      (await parseSaved(current.value)).map(old => [
+        (old as CatalogEntry)?.id,
+        old,
+      ])
+    );
+    const mixed = JSON.stringify(
+      entries.map(listed =>
+        incomplete.has(listed)
+          ? (previous.get((listed as CatalogEntry).id) ?? listed)
+          : listed
+      )
+    );
+    return own || mixed !== current.value
+      ? { value: mixed, fetched: time, latest }
+      : undefined;
   }
 
   return async (entry?: CatalogEntry) => {
     if (complete) {
       return true;
     }
-    const current = await savedIndex(url);
-    // Another window may have saved a newer catalog or a withdrawal since.
-    if (current !== undefined && current !== before) {
-      return !!entry && lists(await parseSaved(current), entry);
+    let own = false;
+    let saved: SavedIndex['value'];
+    let next: Awaited<ReturnType<typeof decide>>;
+    try {
+      const id = await updateIndex(url, limits.index, async current => {
+        const isWritten = !!written && current.id === written;
+        own = !isWritten && !isNewer(current, fetched, before);
+        saved = current.value;
+        next = await decide(current, own);
+        return next;
+      });
+      if (id) {
+        written = id;
+        saved = next?.value;
+      }
+    } catch (error) {
+      console.warn(error);
     }
-    const incomplete = await findIncomplete();
-    let next = value;
-    let saved = entries;
-    if (incomplete.size) {
-      const previous = new Map(
-        (await parseSaved(current)).map(old => [(old as CatalogEntry)?.id, old])
-      );
-      saved = entries.map(listed =>
-        incomplete.has(listed)
-          ? (previous.get((listed as CatalogEntry).id) ?? listed)
-          : listed
-      );
-      next = new Blob([JSON.stringify(saved)], { type: 'application/json' });
-    }
-    const text = await next.text();
-    if (
-      text !== current &&
-      (next.size > limits.index || !(await store(url, next)))
-    ) {
-      return false;
-    }
-    before = text;
-    complete = !incomplete.size;
+    complete = own && !!next && !next.latest && next.value === saved;
     if (complete) {
       manifests.clear();
+      return true;
     }
-    return !entry || saved.includes(entry);
+    return !!entry && lists(await parseSaved(saved), entry);
   };
+}
+
+async function isIntact(key: string, hash?: string) {
+  try {
+    const saved = await offline(key, limits.manifest);
+    return (
+      saved instanceof Blob && !!(await checked(saved, limits.manifest, hash))
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function lists(entries: unknown[], { id, files }: CatalogEntry) {
@@ -166,7 +208,10 @@ async function lists(entries: unknown[], { id, files }: CatalogEntry) {
 
 /** The catalog of the last start. It works without the server. */
 async function readSavedCatalog(root: string) {
-  const entries = await parseSaved(await savedIndex(indexURL(root)));
+  const index = await savedIndex(indexURL(root), limits.index).catch(
+    console.warn
+  );
+  const entries = await parseSaved(index?.value);
   const list = new Map<string, CatalogEntry | undefined>();
   for (const value of entries) {
     const entry = readEntry(value);
@@ -183,9 +228,11 @@ async function readSavedCatalog(root: string) {
 
 async function readCatalog(root: string, errors: string[]) {
   const url = indexURL(root);
-  const before = await savedIndex(url);
+  const before = await savedIndex(url, limits.index).catch(() => undefined);
+  let fetched = 0;
   const { value, stale, saved } = await resource(url, {
     save: false,
+    onResponse: () => (fetched = Date.now()),
     limit: limits.index,
     deadline: 'index',
     validate: async blob => {
@@ -210,19 +257,32 @@ async function readCatalog(root: string, errors: string[]) {
       : 'Using the saved plugin catalog';
     errors.push(`${state}: ${stale.message}`);
   }
-  const list: CatalogEntry[] = [];
   const manifests: CatalogIndex['manifests'] = new Map();
   if (withdrawn) {
-    return { list, manifests, save: async () => true };
+    if (!saved) {
+      // It must stay withdrawn on the next offline start.
+      await updateIndex(url, limits.index, async current =>
+        isNewer(current, fetched, before) ? undefined : { value, fetched }
+      );
+    }
+    return { list: [], manifests, save: async () => true };
   }
   if (typeof value === 'number') {
     throw new Error(`Plugin catalog HTTP ${value}`);
   }
-  const entries = (await parseIndex(value)) as CatalogEntry[];
+  const list = listedEntries(await parseIndex(value), errors);
+  const save = saved
+    ? async () => true
+    : indexWriter(root, await value.text(), fetched, before, manifests);
+  return { list, manifests, save };
+}
+
+function listedEntries(entries: unknown[], errors: string[] = []) {
+  const list: CatalogEntry[] = [];
   // Never pick the first or last copy of an ambiguous ID. Unrelated
   // packages can still be inspected and installed independently.
   const descriptors = new Map<string, CatalogEntry | undefined>();
-  for (const entry of entries) {
+  for (const entry of entries as CatalogEntry[]) {
     if (!identifier.safeParse(entry?.id).success) {
       errors.push('Invalid plugin catalog descriptor');
       continue;
@@ -242,10 +302,7 @@ async function readCatalog(root: string, errors: string[]) {
       errors.push(`Invalid enabled flag for ${id}`);
     }
   }
-  const save = saved
-    ? async () => true
-    : indexWriter(root, value, entries, before, { list, manifests });
-  return { list, manifests, save };
+  return list;
 }
 
 function validateIntegrity({ id, files, sha256: digest }: CatalogEntry) {
@@ -424,8 +481,7 @@ async function readSource(
     metadata,
     { startup: true }
   );
-  index?.manifests.set(entry, {
-    key: fileKey(new URL(metadata, base).href, entry.files[metadata]),
+  index?.manifests.set(manifestKey(root, entry), {
     blob: metadataBlob,
     saved: metadataSaved,
   });
@@ -653,7 +709,7 @@ async function rememberDescriptor(
 export type SavedReferences = {
   roots: Set<string>;
   approvals: Set<string>;
-  /** Base URLs of the plugins that some account removed. */
+  /** Base URLs of plugins that were removed and not installed again since. */
   removed: Set<string>;
 };
 
@@ -682,9 +738,11 @@ export function pruneFiles(
     for (const root of roots) {
       const url = indexURL(root);
       keep.add(url);
-      const index = await offline(url, limits.index);
-      const entries =
-        index instanceof Blob ? await parseIndex(index).catch(() => []) : [];
+      const index = await savedIndex(url, limits.index);
+      const entries = [
+        ...(await parseSaved(index.value)),
+        ...(await parseSaved(index.latest)),
+      ];
       for (const value of entries) {
         const entry = readEntry(value);
         if (!entry) {
@@ -698,8 +756,7 @@ export function pruneFiles(
         if (approvals.has(approval) || !removed.has(base)) {
           retain(root, base, entry, approval);
         } else {
-          const url = new URL(metadata, base).href;
-          keep.add(fileKey(url, entry.files[metadata]));
+          keep.add(manifestKey(root, entry));
         }
       }
     }
@@ -786,7 +843,7 @@ export async function discover(
       sources.push(result.value);
       continue;
     }
-    errors.push(String(result.reason));
+    errors.push(errorText(result.reason));
     // The catalog still lists the plugin, so it was not withdrawn. What the
     // user approved keeps running until the new revision can be offered.
     const source = await installed?.(index.list[position].id).catch(error => {

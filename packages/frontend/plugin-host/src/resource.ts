@@ -31,7 +31,7 @@ function tooLarge() {
 }
 
 // Capacitor custom origins do not consistently support CacheStorage.
-function transact<T>(
+export function transact<T>(
   mode: IDBTransactionMode,
   run: (files: IDBObjectStore) => IDBRequest<T> | undefined
 ) {
@@ -94,8 +94,14 @@ export async function prune(
   }
 }
 
-export async function offline(url: string, limit: number) {
-  const value = await transact<unknown>('readonly', files => files.get(url));
+/** Read a saved file or HTTP status. Pass `record` if it was already read. */
+export async function offline(url: string, limit: number, record?: unknown) {
+  const saved =
+    record ?? (await transact<unknown>('readonly', files => files.get(url)));
+  const value =
+    saved && typeof saved === 'object' && 'status' in saved
+      ? saved.status
+      : saved;
   if (value === 404 || value === 410 || value instanceof Blob) {
     return value;
   }
@@ -178,6 +184,8 @@ type Transfer = {
    * finish a large file while a dead one still fails quickly.
    */
   deadline?: 'index' | 'asset';
+  /** The server answered. The body may take longer. */
+  onResponse?: () => void;
   /** Decoded bytes of this file received so far. */
   onProgress?: (received: number) => void;
 };
@@ -185,7 +193,7 @@ type Transfer = {
 // Returns the body, or the status of an unsuccessful response.
 async function download(
   url: string,
-  { limit, signal, deadline, onProgress }: Transfer
+  { limit, signal, deadline, onResponse, onProgress }: Transfer
 ) {
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
@@ -206,6 +214,7 @@ async function download(
       credentials: 'omit',
     });
     reached = true;
+    onResponse?.();
     // An adapter may resolve after cancellation. Never read its body.
     controller.signal.throwIfAborted();
     if (!response.ok) {
@@ -295,7 +304,7 @@ export async function resource(
     ...transfer
   }: Partial<Transfer> & {
     cache?: boolean;
-    /** False leaves it to the caller to save a downloaded file. */
+    /** False leaves it to the caller to save a file or its withdrawal. */
     save?: boolean;
     hash?: string;
     /** Throw to refuse a response before it replaces the last good copy. */
@@ -343,7 +352,7 @@ export async function resource(
     failure = error instanceof Error ? error : new Error(String(error));
   }
   if (status !== undefined && !isTransient(status)) {
-    if (cache && !hash && (status === 404 || status === 410)) {
+    if (save && !hash && (status === 404 || status === 410)) {
       // A withdrawn resource must stay withdrawn on the next offline boot.
       await put(cacheKey, status);
     }
