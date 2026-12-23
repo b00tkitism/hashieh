@@ -118,7 +118,7 @@ export function createContext(
         run: runScheduled,
         binding: host.binding,
         account: () => host.dataAccount,
-        storage: account => preferences.scheduleStorage(id, account),
+        storage: preferences.scheduleStorage(id),
       }),
     },
     diagnostics: {
