@@ -1397,7 +1397,7 @@
   "com.affine.plugins.unsaved.failed": "{{name}} could not save its last changes on this device.",
   "com.affine.plugins.unsaved.changes": "changes that could not be saved on this device",
   "com.affine.plugins.unsaved.options": "Options",
-  "com.affine.plugins.unsaved.help": "The changes stay in memory until this page closes. Free some storage space and try again, or save them as a file.",
+  "com.affine.plugins.unsaved.help": "The changes stay in memory until this page closes. Free some storage space and try again, or save them as a file, check it and then choose Discard.",
   "com.affine.plugins.unsaved.retry": "Try again",
   "com.affine.plugins.unsaved.file": "Save as file",
   "com.affine.plugins.unsaved.discard": "Discard",

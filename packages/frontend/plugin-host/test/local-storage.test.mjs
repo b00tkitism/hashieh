@@ -670,6 +670,43 @@ test('closing the choices of a failed batch decides nothing', async t => {
   assert.equal(notices().length, 0);
 });
 
+test('only a file that is known to be stored replaces a failed batch', async t => {
+  const { local, host } = await setup(t, workspace('exported'));
+  let save;
+  host.options.nativeSave = blob => save(blob);
+  await local.open('notes');
+  t.mock.method(console, 'error', () => {});
+  failWrites(t);
+  const writer = local.writer('notes', () => [{ key: 'draft', value: 1 }]);
+  await assert.rejects(writer.close());
+  notices()[0].querySelector('.ext-toast-action').click();
+  const panel = window.document.querySelector('dialog');
+  const [, file] = panel.querySelectorAll('.ext-footer button');
+  for (const [outcome, status] of [
+    // The user copied or shared the file instead, or nobody can tell.
+    [async () => undefined, ''],
+    [async () => ({ saved: false }), ''],
+    [() => Promise.reject(new Error('Disk full')), 'Disk full'],
+  ]) {
+    save = outcome;
+    file.click();
+    assert.equal(file.disabled, true);
+    await until(() => !file.disabled);
+    assert.equal(panel.querySelector('[role=status]').textContent, status);
+    assert.equal(host.unsavedWork.labels().length, 1);
+  }
+  let saved;
+  save = async blob => {
+    saved = blob;
+    return { saved: true };
+  };
+  file.click();
+  await until(() => !host.unsavedWork.labels().length);
+  assert.deepEqual(JSON.parse(await saved.text()).changes, [
+    { key: 'draft', value: 1 },
+  ]);
+});
+
 test('a dismissed failure is tried again with the next flush', async t => {
   const { local, host } = await setup(t, workspace('dismissed'));
   await local.open('notes');

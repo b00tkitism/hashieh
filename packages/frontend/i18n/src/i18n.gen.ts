@@ -5694,7 +5694,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.unsaved.options"](): string;
     /**
-      * `The changes stay in memory until this page closes. Free some storage space and try again, or save them as a file.`
+      * `The changes stay in memory until this page closes. Free some storage space and try again, or save them as a file, check it and then choose Discard.`
       */
     ["com.affine.plugins.unsaved.help"](): string;
     /**

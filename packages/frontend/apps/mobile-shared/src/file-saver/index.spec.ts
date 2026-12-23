@@ -120,6 +120,26 @@ describe('saveBlobWithFileSaver', () => {
     }
   );
 
+  it.each([
+    ['empty', async () => new ArrayBuffer(0)],
+    [
+      'failing',
+      async () => {
+        throw new DOMException('Gone', 'NotFoundError');
+      },
+    ],
+  ])('does not save a file that is gone (%s read)', async (_, arrayBuffer) => {
+    const { plugin } = createPlugin();
+    const blob = new Blob(['data']);
+    blob.slice = () => Object.assign(new Blob(['data']), { arrayBuffer });
+
+    await expect(
+      saveBlobWithFileSaver(plugin, blob, 'a.txt')
+    ).rejects.toMatchObject({ name: 'NotReadableError' });
+    expect(plugin.save).not.toHaveBeenCalled();
+    expect(plugin.discard).toHaveBeenCalledWith({ id: 'staged' });
+  });
+
   it('reports that the user cancelled', async () => {
     const { plugin } = createPlugin({
       save: vi.fn(async () => ({ saved: false })),
@@ -138,8 +158,6 @@ describe('saveBlobWithFileSaver', () => {
     // These complete without storing a file.
     [{ saved: true, activity: copy }, undefined],
     [{ saved: true, activity: '' }, undefined],
-    [{ saved: true, activity: saveToFiles, error: 'Disk full' }, undefined],
-    [{ saved: false, activity: saveToFiles, error: 'Disk full' }, undefined],
     [{ saved: false, activity: '' }, false],
     [{ saved: false, activity: copy }, false],
   ])('maps the share sheet result %o to saved: %s', async (result, saved) => {
@@ -151,6 +169,20 @@ describe('saveBlobWithFileSaver', () => {
       'a.txt'
     );
     expect(outcome).toEqual(saved === undefined ? undefined : { saved });
+  });
+
+  it.each([
+    { saved: false, activity: saveToFiles },
+    { saved: true, activity: saveToFiles },
+    { saved: false, activity: copy },
+  ])('rejects when the share sheet reports an error: %o', async result => {
+    const { plugin } = createPlugin({
+      save: vi.fn(async () => ({ ...result, error: 'Disk full' })),
+    });
+
+    await expect(
+      saveBlobWithFileSaver(plugin, new Blob(['data']), 'a.txt')
+    ).rejects.toThrow('Disk full');
   });
 
   it('stops before the dialog and discards the staged file when aborted', async () => {

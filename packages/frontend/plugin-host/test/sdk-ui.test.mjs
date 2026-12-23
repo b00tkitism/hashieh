@@ -344,6 +344,11 @@ test('save can be cancelled and reports native failures with a code', async t =>
     code: 'unavailable',
     message: 'Failed to save the file.',
   });
+  const unreadable = await uiFixture(async () => {
+    throw new DOMException('The file is gone', 'NotReadableError');
+  });
+  t.after(unreadable.dispose);
+  await assert.rejects(unreadable.files.save('a', blob), { code: 'stale' });
 });
 
 // Stands in for a FileSystemFileHandle. Like a real one, it only replaces the
@@ -420,6 +425,18 @@ test('a chosen file is replaced as a whole, in order, until its handle is dispos
     await assert.rejects(file.write(new Blob(['x'])), { code });
   }
   handle.createWritable = createWritable;
+
+  // Chromium's streams report a source that changed on disk like this.
+  const changed = new Blob(['x']);
+  changed.stream = () =>
+    new ReadableStream({
+      pull(controller) {
+        controller.error(new TypeError('network error'));
+      },
+    });
+  await assert.rejects(file.write(changed), { code: 'stale' });
+  assert.equal(handle.text, 'fourth');
+  assert.equal(handle.open, 0);
 
   const stopped = Promise.withResolvers();
   handle.gate = stopped.promise;
@@ -586,6 +603,58 @@ test('clipboard reads and writes text, HTML and pictures', async t => {
   lifetime.dispose();
   pending.resolve([]);
   await assert.rejects(last, { code: 'disposed' });
+});
+
+test('a newer copy waits for the older one and cancels its picture', async t => {
+  const { navigator, clipboard, dispose } = await uiFixture();
+  t.after(dispose);
+  // Writes in the order in which the content arrives, like Chromium.
+  const contents = [];
+  let gate;
+  navigator.clipboard = {
+    writeText: async text => contents.push(text),
+    write: async ([item]) => {
+      const blobs = await Promise.all(item.types.map(item.getType));
+      await gate?.promise;
+      contents.push(await blobs[0].text());
+    },
+  };
+  const slow = () => {
+    const picture = Promise.withResolvers();
+    const image = new Blob(['x'], { type: 'image/png' });
+    image.slice = () => ({ arrayBuffer: () => picture.promise });
+    return image;
+  };
+  const aborted = { name: 'AbortError' };
+  const older = [
+    clipboard.write({ text: 'one', image: slow() }),
+    clipboard.write({ text: 'two', image: slow() }),
+  ].map(write => assert.rejects(write, aborted));
+  await clipboard.writeText('newest');
+  await Promise.all(older);
+  assert.deepEqual(contents, ['newest']);
+
+  // The browser already has all content of the first one here.
+  gate = Promise.withResolvers();
+  const late = assert.rejects(
+    clipboard.write({ text: 'three', html: 'three' }),
+    aborted
+  );
+  await new Promise(setImmediate);
+  const cancelled = assert.rejects(
+    clipboard.write({ text: 'four', html: 'four' }),
+    aborted
+  );
+  const last = clipboard.write({ text: 'five' });
+  await new Promise(setImmediate);
+  assert.deepEqual(contents, ['newest']);
+  gate.resolve();
+  await Promise.all([late, cancelled, last]);
+  assert.deepEqual(contents, ['newest', 'three', 'five']);
+
+  // Nothing is in the way any more.
+  await clipboard.writeText('six');
+  assert.equal(contents.at(-1), 'six');
 });
 
 test('a picker returns the value of the chosen item and leaves its label alone', async t => {

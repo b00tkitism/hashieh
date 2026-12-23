@@ -137,6 +137,42 @@ try {
     assert.deepEqual(await result(), {
       value: ['short', 'AbortError', 'short', 'AbortError', 'short', 'closed'],
     });
+
+    // A source that changes on disk after the user picked it.
+    await click(async () => {
+      window.target = await files.openForWrite('copy.md');
+      await target.write(new Blob(['old']));
+    });
+    await result();
+    const source = join(root, 'picked.txt');
+    for (const change of [
+      () => writeFile(source, 'longer'),
+      () => rm(source),
+    ]) {
+      await writeFile(source, 'first');
+      chooser = page.waitForEvent('filechooser');
+      await click(async () => {
+        [window.picked] = await files.pick();
+      });
+      await (await chooser).setFiles(source);
+      await result();
+      await change();
+      await click(() => target.write(picked));
+      assert.deepEqual(await result(), { error: 'PluginError stale' });
+      await click(() => clipboard.write({ image: picked }));
+      assert.deepEqual(await result(), { error: 'PluginError stale' });
+    }
+    await click(async () => {
+      const directory = await navigator.storage.getDirectory();
+      const read = async () =>
+        (await (await directory.getFileHandle('copy.md')).getFile()).text();
+      const before = await read();
+      // Writing creates a deleted file again, as files.d.ts says.
+      await directory.removeEntry('copy.md');
+      await target.write(new Blob(['new']));
+      return [before, await read()];
+    });
+    assert.deepEqual(await result(), { value: ['old', 'new'] });
   }
 
   const svg =
@@ -171,6 +207,81 @@ try {
     assert.match(value.html, /<b\b[^>]*>rich<\/b>/);
     assert.deepEqual(value.images, [['image/png', 7, 5]]);
   }
+  // SVGs without a fixed size, as Mermaid writes them.
+  await page.evaluate(() => {
+    // WebKit does not let this page read the clipboard.
+    const NativeItem = ClipboardItem;
+    window.ClipboardItem = function (data) {
+      window.png = data['image/png'];
+      return new NativeItem(data);
+    };
+  });
+  for (const [attributes, size] of [
+    [
+      'width="100%" viewBox="0 0 1400 1000" style="max-width: 1400px"',
+      [1400, 1000],
+    ],
+    ['viewBox="0 0 700 500"', [700, 500]],
+    ['viewBox="10 10 20 20" style="width: 100%; height: auto"', [20, 20]],
+    ['viewBox="0 0 100000 50000"', [4096, 2048]],
+    ['width="70" height="50" viewBox="0 0 7 5"', [70, 50]],
+    ['width="70" viewBox="0 0 7 5"', [70, 50]],
+    ['style="height: 50px" width="100%" viewBox="0 0 7 5"', [70, 50]],
+    ['width="7em" height="5em" viewBox="0 0 7 5"', [112, 80]],
+  ]) {
+    await click(async attributes => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}><rect x="-50%" y="-50%" width="200%" height="200%" fill="red"/></svg>`;
+      const image = new Blob([svg], { type: 'image/svg+xml' });
+      await clipboard.write({ image });
+      const bitmap = await createImageBitmap(await png);
+      const { width, height } = bitmap;
+      const context = document.createElement('canvas').getContext('2d');
+      // The drawing must reach the last pixel.
+      context.drawImage(bitmap, 1 - width, 1 - height);
+      return [width, height, ...context.getImageData(0, 0, 1, 1).data];
+    }, attributes);
+    assert.deepEqual(
+      await result(),
+      { value: [...size, 255, 0, 0, 255] },
+      attributes
+    );
+  }
+
+  // Copies that overlap: the newest wins, however far the older one got.
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 4000;
+    canvas.height = 3000;
+    canvas.getContext('2d').fillRect(9, 9, 999, 999);
+    window.large = await new Promise(resolve =>
+      canvas.toBlob(resolve, 'image/jpeg')
+    );
+    document.body.append(document.createElement('textarea'));
+  });
+  for (const pause of [0, 50, 100, 150, 200, 300]) {
+    await click(async () => {
+      window.older = clipboard
+        .write({ image: large, text: 'picture' })
+        .catch(error => error.name);
+    });
+    await page.waitForTimeout(pause);
+    await click(() => clipboard.writeText('newer text'));
+    assert.deepEqual(await result(), { value: undefined });
+    const older = await page.evaluate(() => window.older);
+    assert([undefined, 'AbortError'].includes(older), older);
+    // Anything late would arrive now.
+    await page.waitForTimeout(400);
+    await page.fill('textarea', '');
+    await page.focus('textarea');
+    await page.keyboard.press('ControlOrMeta+V');
+    await page.waitForTimeout(200);
+    assert.equal(
+      await page.inputValue('textarea'),
+      'newer text',
+      `after ${pause} ms`
+    );
+  }
+
   // Pictures that the plugin labels wrongly or that are damaged.
   await page.evaluate(async () => {
     const canvas = document.createElement('canvas');

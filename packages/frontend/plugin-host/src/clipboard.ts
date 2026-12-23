@@ -1,11 +1,13 @@
 import { PluginError } from './errors';
-import type { Lifetime } from './lifetime';
-import { platformCall } from './platform-call';
+import { abortable, type Lifetime } from './lifetime';
+import { callSignals, platformCall, readSource } from './platform-call';
 
 type Content = { text?: string; html?: string; image?: Blob };
 
 const unavailable = () =>
   new PluginError('unavailable', 'Clipboard unavailable');
+
+const plainText = (text: string) => new Blob([text], { type: 'text/plain' });
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -26,7 +28,51 @@ async function loadSVG(image: Blob) {
     reader.readAsDataURL(image);
   });
   await img.decode();
-  return { source: img, width: img.naturalWidth, height: img.naturalHeight };
+  return { source: img, ...(await svgSize(image, img)) };
+}
+
+// iOS cannot draw on a larger square canvas.
+const MAX_SVG_SIDE = 4096;
+
+// Without a fixed width and height, as Mermaid writes them, Chromium fits an
+// SVG into 300 by 150 pixels, and WebKit ignores the side that is fixed. The
+// view box has the size that the text in the picture is made for.
+async function svgSize(image: Blob, img: HTMLImageElement) {
+  const { documentElement: svg } = new DOMParser().parseFromString(
+    await image.text(),
+    'image/svg+xml'
+  );
+  if (svg instanceof SVGSVGElement) {
+    // Undefined if the side depends on where the SVG is shown. Lengths such as
+    // 7em are 0 here, because this document has no layout.
+    const fixed = (css: string, { baseVal }: SVGAnimatedLength) => {
+      if (css) {
+        return css === 'auto' || css.endsWith('%')
+          ? undefined
+          : css.endsWith('px')
+            ? parseFloat(css)
+            : 0;
+      }
+      return baseVal.unitType === SVGLength.SVG_LENGTHTYPE_PERCENTAGE
+        ? undefined
+        : baseVal.value;
+    };
+    const box = svg.viewBox.baseVal;
+    const width = fixed(svg.style.width, svg.width);
+    const height = fixed(svg.style.height, svg.height);
+    const isOpen = width === undefined || height === undefined;
+    if (isOpen && box?.width > 0 && box.height > 0) {
+      const scale = Math.min(
+        (width ?? 0) / box.width || (height ?? 0) / box.height || 1,
+        MAX_SVG_SIDE / Math.max(box.width, box.height)
+      );
+      return {
+        width: Math.max(1, Math.round(box.width * scale)),
+        height: Math.max(1, Math.round(box.height * scale)),
+      };
+    }
+  }
+  return { width: img.naturalWidth, height: img.naturalHeight };
 }
 
 // createImageBitmap refuses damaged pictures. An <img> shows the part it can
@@ -52,7 +98,7 @@ async function toPNG(image: Blob) {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
-    canvas.getContext('2d')?.drawImage(source, 0, 0);
+    canvas.getContext('2d')?.drawImage(source, 0, 0, width, height);
     const png = await new Promise<Blob | null>(resolve =>
       canvas.toBlob(resolve, 'image/png')
     );
@@ -61,8 +107,54 @@ async function toPNG(image: Blob) {
     }
     return png;
   } catch (error) {
+    // Decoding does not say if a file on disk could not even be read.
+    await readSource(image.arrayBuffer());
     throw new PluginError('invalid', 'Expected a picture', { cause: error });
   }
+}
+
+// The last write that has not finished. All plugins share one clipboard.
+let unfinished: { cancel: () => void; settled: Promise<unknown> } | undefined;
+
+// Must run during the user gesture. The picture can take a while to convert,
+// and browsers do not put overlapping writes in order: a slow one could
+// replace what the user copied after it. So a new write cancels the last one
+// and hands over its own content only when that one can change nothing more.
+async function writeItem(
+  lifetime: Lifetime,
+  content: Record<string, Blob | Promise<Blob>>
+) {
+  const last = unfinished;
+  last?.cancel();
+  const controller = new AbortController();
+  const signal = callSignals(lifetime, controller.signal);
+  const data: typeof content = {};
+  for (const [type, value] of Object.entries(content)) {
+    data[type] =
+      last || value instanceof Promise
+        ? abortable(
+            signal,
+            Promise.all([value, last?.settled]).then(([blob]) => blob)
+          )
+        : value;
+  }
+  const written = navigator.clipboard.write([new ClipboardItem(data)]);
+  const current = {
+    cancel: () => controller.abort(),
+    // A cancelled write can settle before the one that it was waiting for.
+    settled: Promise.allSettled([written, last?.settled]).then(() => {
+      if (unfinished === current) {
+        unfinished = undefined;
+      }
+    }),
+  };
+  unfinished = current;
+  // Browsers hide why a picture failed, so also wait for it directly.
+  await platformCall(
+    lifetime,
+    Promise.all([...Object.values(data), written]).then(() => undefined),
+    signal
+  );
 }
 
 export function clipboardAPI(lifetime: Lifetime) {
@@ -72,6 +164,9 @@ export function clipboardAPI(lifetime: Lifetime) {
     lifetime.assertActive();
     if (!navigator.clipboard?.writeText) {
       throw unavailable();
+    }
+    if (unfinished) {
+      return writeItem(lifetime, { 'text/plain': plainText(value) });
     }
     await platformCall(lifetime, navigator.clipboard.writeText(value));
   };
@@ -98,7 +193,7 @@ export function clipboardAPI(lifetime: Lifetime) {
       }
       const data: Record<string, Blob | Promise<Blob>> = {};
       if (text !== undefined) {
-        data['text/plain'] = new Blob([text], { type: 'text/plain' });
+        data['text/plain'] = plainText(text);
       }
       if (html !== undefined) {
         data['text/html'] = new Blob([html], { type: 'text/html' });
@@ -106,12 +201,7 @@ export function clipboardAPI(lifetime: Lifetime) {
       if (image) {
         data['image/png'] = toPNG(image);
       }
-      // Browsers hide why a picture failed, so also wait for it directly.
-      const written = navigator.clipboard.write([new ClipboardItem(data)]);
-      await platformCall(
-        lifetime,
-        Promise.all([data['image/png'], written]).then(() => undefined)
-      );
+      await writeItem(lifetime, data);
     },
     async read() {
       lifetime.assertActive();

@@ -15,7 +15,8 @@ export interface FileSaverPlugin {
   /**
    * Shows the platform UI for the staged file and deletes it afterwards.
    * `saved` is false when the user dismissed the UI. iOS also names the chosen
-   * activity, because Copy or Print complete too without storing a file.
+   * activity, because Copy or Print complete too without storing a file, and
+   * describes the error if the activity failed.
    */
   save(options: {
     id: string;
@@ -50,9 +51,13 @@ export async function saveBlobWithFileSaver(
   try {
     for (let offset = 0; offset < blob.size; offset += FILE_SAVER_CHUNK_SIZE) {
       const chunk = blob.slice(offset, offset + FILE_SAVER_CHUNK_SIZE);
-      const data = await uint8ArrayToBase64(
-        new Uint8Array(await chunk.arrayBuffer())
-      );
+      // A picked file that was deleted since rejects in WebKit, but Chromium
+      // reads nothing and reports no error.
+      const buffer = await chunk.arrayBuffer().catch(() => undefined);
+      if (buffer?.byteLength !== chunk.size) {
+        throw new DOMException('The file is gone', 'NotReadableError');
+      }
+      const data = await uint8ArrayToBase64(new Uint8Array(buffer));
       signal?.throwIfAborted();
       await plugin.append({ id, data });
       signal?.throwIfAborted();
@@ -60,13 +65,13 @@ export async function saveBlobWithFileSaver(
     }
     signal?.throwIfAborted();
     const { saved, activity, error } = await plugin.save({ id });
+    if (error) {
+      throw new Error(error);
+    }
     // Callers may delete the original after `saved`, so only claim what is
     // certain.
     const stored = activity === undefined || activity === SAVE_TO_FILES;
-    if (error || (saved && !stored)) {
-      return;
-    }
-    return { saved };
+    return saved && !stored ? undefined : { saved };
   } catch (error) {
     // The native side deletes the file once `save` settles; this covers
     // the calls that never got that far.

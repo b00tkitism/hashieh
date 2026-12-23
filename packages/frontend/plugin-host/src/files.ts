@@ -1,7 +1,12 @@
 import { clipboardAPI } from './clipboard';
 import { PluginError } from './errors';
-import { invoke, type Lifetime } from './lifetime';
-import { callSignals, platformCall, platformError } from './platform-call';
+import { abortable, invoke, type Lifetime } from './lifetime';
+import {
+  callSignals,
+  platformCall,
+  platformError,
+  readSource,
+} from './platform-call';
 import type { Options } from './plugin';
 
 type SaveOptions = {
@@ -62,17 +67,26 @@ function fileWriter(lifetime: Lifetime, handle: FileSystemFileHandle) {
 
   async function replace(data: Blob, signal: AbortSignal) {
     signal.throwIfAborted();
-    let stream: FileSystemWritableFileStream | undefined;
+    const reader = data.stream().getReader();
+    let writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
     try {
       // Browsers write to a temporary file. Closing the stream puts it in
-      // place, aborting discards it. A pipe that closes the stream itself
-      // ignores an abort during its last chunk.
-      stream = await handle.createWritable();
-      await data.stream().pipeTo(stream, { signal, preventClose: true });
+      // place, aborting discards it. This does not use pipeTo(), which hides
+      // whether the source or the target failed.
+      writer = (await handle.createWritable()).getWriter();
+      while (true) {
+        const read = readSource(reader.read());
+        const { done, value } = await abortable(signal, read);
+        if (done) {
+          break;
+        }
+        await writer.write(value);
+      }
       signal.throwIfAborted();
-      await stream.close();
+      await writer.close();
     } catch (error) {
-      await stream?.abort().catch(() => {});
+      reader.cancel().catch(() => {});
+      await writer?.abort().catch(() => {});
       if (signal.aborted) {
         throw signal.reason;
       }
@@ -150,8 +164,9 @@ export function platformFiles(
               onProgress &&
               (done => invoke(() => onProgress(done), 'Save progress failed')),
           }).catch(error => {
-            throw signal.aborted
-              ? error
+            const known = platformError(error);
+            throw signal.aborted || known instanceof PluginError
+              ? known
               : new PluginError(
                   'unavailable',
                   error instanceof Error ? error.message : String(error),

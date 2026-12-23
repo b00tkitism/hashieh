@@ -117,7 +117,8 @@ public class FileSaverPlugin: CAPPlugin, CAPBridgedPlugin {
             "saved": completed,
             "activity": type?.rawValue ?? "",
           ]
-          if let error {
+          // Some activities report that the user cancelled them as an error.
+          if let error, (error as? CocoaError)?.code != .userCancelled {
             result["error"] = error.localizedDescription
           }
           call.resolve(result)

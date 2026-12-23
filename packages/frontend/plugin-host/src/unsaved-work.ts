@@ -226,7 +226,9 @@ export function offerUnsavedChanges(
             `${name} – ${collection.slice(0, 80)}.json`,
             unsavedFile(plugin, collection, current())
           );
-          if (result !== 'cancelled') {
+          // Nobody can tell whether a download or a shared copy was stored.
+          // The user can check it and then discard the changes.
+          if (result === 'saved') {
             discard();
           }
         }),
