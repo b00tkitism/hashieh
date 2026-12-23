@@ -20,12 +20,16 @@ export const AttachmentDropOption = FileDropConfigExtension({
     if (!attachmentFiles.length) return false;
 
     if (targetModel && !matchModels(targetModel, [SurfaceBlockModel])) {
-      addSiblingAttachmentBlocks(
-        std,
-        attachmentFiles,
-        targetModel,
-        placement
-      ).catch(console.error);
+      std.clipboard
+        .track(
+          addSiblingAttachmentBlocks(
+            std,
+            attachmentFiles,
+            targetModel,
+            placement
+          )
+        )
+        .catch(console.error);
 
       return true;
     }
@@ -33,7 +37,9 @@ export const AttachmentDropOption = FileDropConfigExtension({
     if (isInsideEdgelessEditor(std.host)) {
       const gfx = std.get(GfxControllerIdentifier);
       point = gfx.viewport.toViewCoordFromClientCoord(point);
-      addAttachments(std, attachmentFiles, point).catch(console.error);
+      std.clipboard
+        .track(addAttachments(std, attachmentFiles, point))
+        .catch(console.error);
 
       std.getOptional(TelemetryProvider)?.track('CanvasElementAdded', {
         control: 'canvas:drop',

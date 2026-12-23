@@ -107,7 +107,7 @@ export class EdgelessClipboardController extends PageClipboard {
     });
 
     this.std.event.add('paste', ctx => {
-      this._onPaste(ctx).catch(console.error);
+      this.std.clipboard.track(this._onPaste(ctx)).catch(console.error);
     });
 
     this.std.event.add('cut', ctx => {

@@ -11,8 +11,17 @@ import rehypeParse from 'rehype-parse';
 import { unified } from 'unified';
 
 import { LifeCycleWatcher } from '../extension/index.js';
+import { TextSelection } from '../selection/index.js';
 import { ClipboardAdapterConfigIdentifier } from './clipboard-adapter.js';
 import { onlyContainImgElement } from './utils.js';
+
+/**
+ * The transformer config with the `PastePlace` of a paste that does not follow
+ * the selection.
+ */
+export const PASTE_PLACE = 'pastePlace';
+
+export type PastePlace = { selection: TextSelection | null };
 
 export class Clipboard extends LifeCycleWatcher {
   static override key = 'clipboard';
@@ -71,7 +80,8 @@ export class Clipboard extends LifeCycleWatcher {
     getItem: (type: string) => string | File[],
     doc: Store,
     parent?: string,
-    index?: number
+    index?: number,
+    place?: PastePlace
   ) => {
     const byPriority = Array.from(this._adapters).sort(
       (a, b) => b.priority - a.priority
@@ -93,7 +103,7 @@ export class Clipboard extends LifeCycleWatcher {
         }
       }
       if (item) {
-        const job = this._getJob();
+        const job = this._getJob(place);
         const adapterInstance = new adapter(job, this.std.store.provider);
         const payload = {
           file: item,
@@ -116,6 +126,9 @@ export class Clipboard extends LifeCycleWatcher {
   };
 
   private _jobMiddlewares: TransformerMiddleware[] = [];
+
+  /** What `follow` waits for, while it starts a paste. */
+  private _followed?: Promise<unknown>[];
 
   copy = async (slice: Slice) => {
     return this.copySlice(slice);
@@ -164,11 +177,48 @@ export class Clipboard extends LifeCycleWatcher {
     );
   };
 
-  paste = async (
+  /**
+   * Run `start`, which sends a paste or a drop to the editor, and wait for its
+   * result. What it pastes goes to the place that is selected then, also if something
+   * else is selected before the content is ready. The caret then stays with
+   * the new selection.
+   */
+  follow = async (start: () => void) => {
+    const followed: Promise<unknown>[] = [];
+    this._followed = followed;
+    try {
+      start();
+    } finally {
+      this._followed = undefined;
+    }
+    await Promise.allSettled(followed);
+  };
+
+  /** Let `follow` wait for something that a paste or a drop has started. */
+  track = <T>(work: Promise<T>) => {
+    // Code blocks have a clipboard of their own.
+    this.std.clipboard._followed?.push(work);
+    return work;
+  };
+
+  private readonly _getPlace = (): PastePlace | undefined =>
+    this.std.clipboard._followed && {
+      selection: this.std.selection.find(TextSelection) ?? null,
+    };
+
+  paste = (
     event: ClipboardEvent,
     doc: Store,
     parent?: string,
     index?: number
+  ) => this.track(this._paste(event, doc, parent, index, this._getPlace()));
+
+  private readonly _paste = async (
+    event: ClipboardEvent,
+    doc: Store,
+    parent?: string,
+    index?: number,
+    place?: PastePlace
   ) => {
     const data = event.clipboardData;
     if (!data) {
@@ -181,7 +231,8 @@ export class Clipboard extends LifeCycleWatcher {
         type => json[type],
         doc,
         parent,
-        index
+        index,
+        place
       );
       if (!slice) {
         throw new BlockSuiteError(
@@ -196,7 +247,8 @@ export class Clipboard extends LifeCycleWatcher {
         type => getDataByType(type),
         doc,
         parent,
-        index
+        index,
+        place
       );
       return slice;
     }
@@ -207,7 +259,15 @@ export class Clipboard extends LifeCycleWatcher {
    * paste event for them: Firefox drops the data of events that a page creates.
    */
   pasteFiles = (files: File[], doc: Store, parent?: string, index?: number) =>
-    this._getSnapshotByPriority(() => files, doc, parent, index);
+    this.track(
+      this._getSnapshotByPriority(
+        () => files,
+        doc,
+        parent,
+        index,
+        this._getPlace()
+      )
+    );
 
   pasteBlockSnapshot = async (
     snapshot: BlockSnapshot,
@@ -247,8 +307,13 @@ export class Clipboard extends LifeCycleWatcher {
     return result.file;
   }
 
-  private _getJob() {
-    return this.std.store.getTransformer(this._jobMiddlewares);
+  private _getJob(place?: PastePlace) {
+    const setPlace: TransformerMiddleware = ({ transformerConfigs }) => {
+      transformerConfigs.set(PASTE_PLACE, place);
+    };
+    return this.std.store.getTransformer(
+      place ? [setPlace, ...this._jobMiddlewares] : this._jobMiddlewares
+    );
   }
 
   readFromClipboard(clipboardData: DataTransfer) {

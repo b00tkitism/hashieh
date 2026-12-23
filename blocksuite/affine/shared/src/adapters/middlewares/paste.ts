@@ -12,6 +12,8 @@ import {
   type BlockComponent,
   BlockSelection,
   type EditorHost,
+  PASTE_PLACE,
+  type PastePlace,
   type TextRangePoint,
   TextSelection,
 } from '@blocksuite/std';
@@ -251,6 +253,9 @@ class PasteTr {
 
   private readonly pointState: PointState;
 
+  /** Of the line, before the paste. */
+  private readonly lineLength: number;
+
   canMerge = () => {
     if (this.snapshot.content.length === 0) {
       return false;
@@ -368,6 +373,50 @@ class PasteTr {
       .catch(console.error);
   };
 
+  /**
+   * Leave the caret with a user who went on elsewhere. In the line of the
+   * paste, it moves with the text that was behind the place of the paste.
+   */
+  keepCaret = (kept: TextSelection) => {
+    const { store, selection } = this.std;
+    const { model, point } = this.pointState;
+    const { from, to, reverse } = kept;
+    const now = selection.find(TextSelection) ?? kept;
+    if (![now.from, now.to].some(at => at?.blockId === model.id)) {
+      return;
+    }
+    const target = this.needCleanup ? this.lastSnapshot : model;
+    const line = target && store.getBlock(target.id)?.model;
+    if (!line?.text) {
+      this.focusPasted();
+      return;
+    }
+    const added = line.text.length - this.lineLength;
+    const move = (at: TextRangePoint): TextRangePoint => {
+      const { blockId, index, length } = at;
+      if (blockId !== model.id || index + length <= point.index) return at;
+      return index > point.index
+        ? { blockId: line.id, index: index + added, length }
+        : { blockId: line.id, index, length: length + added };
+    };
+    const isTorn =
+      line !== model &&
+      from.blockId === model.id &&
+      from.index <= point.index &&
+      from.index + from.length > point.index;
+    if (isTorn) {
+      this.focusPasted();
+      return;
+    }
+    selection.setGroup('note', [
+      selection.create(TextSelection, {
+        from: move(from),
+        to: to && move(to),
+        reverse,
+      }),
+    ]);
+  };
+
   pasted = () => {
     const { store } = this.std;
     const { model } = this.pointState;
@@ -421,6 +470,7 @@ class PasteTr {
     const { from } = text;
 
     this.pointState = new PointState(std, from);
+    this.lineLength = this.pointState.text.length;
 
     this.firstSnapshot = snapshot.content[0];
     this.lastSnapshot = this._findLast();
@@ -582,16 +632,23 @@ function flatNote(snapshot: SliceSnapshot) {
 export const pasteMiddleware = (
   std: EditorHost['std']
 ): TransformerMiddleware => {
-  return ({ slots }) => {
+  return ({ slots, transformerConfigs }) => {
+    const place = transformerConfigs.get(PASTE_PLACE) as PastePlace | undefined;
     let tr: PasteTr | undefined;
+    // What the user has selected instead of the place of the paste.
+    let kept: TextSelection | null | undefined;
     const beforeImportSubscription = slots.beforeImport.subscribe(payload => {
       if (payload.type === 'slice') {
         const { snapshot } = payload;
         flatNote(snapshot);
 
-        const text = std.selection.find(TextSelection);
+        const selected = std.selection.find(TextSelection);
+        const text = place ? place.selection : selected;
         if (!text) {
           return;
+        }
+        if (!selected?.equals(text)) {
+          kept = selected ?? null;
         }
         tr = new PasteTr(std, text, payload.snapshot);
         if (tr.canMerge()) {
@@ -602,8 +659,13 @@ export const pasteMiddleware = (
     const afterImportSubscription = slots.afterImport.subscribe(payload => {
       if (tr && payload.type === 'slice') {
         tr.pasted();
-        tr.focusPasted();
+        if (kept === undefined) {
+          tr.focusPasted();
+        }
         tr.convertToLinkedDoc();
+        if (kept) {
+          tr.keepCaret(kept);
+        }
       }
     });
 
