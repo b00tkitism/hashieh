@@ -538,6 +538,78 @@ test('what fits only in a line stays when the line goes', () => {
   }
 });
 
+test('what fits only in a line is imported in one', async () => {
+  const only = (name: string, parent: string) =>
+    BlockSchemaExtension(
+      defineBlockSchema({
+        flavour: `org.example.raw:${name}`,
+        props: () => ({}),
+        metadata: { version: 1, role: 'content', parent: [parent] },
+      })
+    );
+  const { store, transformer } = open(undefined, [
+    ...native,
+    only('badge', 'affine:paragraph'),
+    only('check', 'affine:list'),
+    only('item', 'org.example.raw:shelf'),
+  ]);
+  const page = store.addBlock('affine:page', {});
+  const parent = store.addBlock('affine:note', {}, page);
+  store.addBlock('affine:paragraph', { text: content('last') }, parent);
+  const block = (name: string) => ({
+    type: 'block' as const,
+    id: `${name}-${store.workspace.idGenerator()}`,
+    flavour: name === 'line' ? 'affine:paragraph' : `org.example.raw:${name}`,
+    props: {},
+    children: [],
+  });
+  const paste = (...names: string[]) =>
+    transformer().snapshotToSlice(
+      {
+        type: 'slice',
+        workspaceId: 'test',
+        pageId: 'home',
+        content: names.map(block),
+      },
+      store,
+      parent,
+      0
+    );
+  const tree = () =>
+    store
+      .getModelById(parent)!
+      .children.map(({ flavour, children }) =>
+        [flavour, ...children.map(({ flavour }) => flavour)]
+          .map(flavour => flavour.split(':')[1])
+          .join(' > ')
+      );
+
+  const names = ['badge', 'badge', 'check', 'item', 'line', 'badge'];
+  const slice = await paste(...names);
+  const pasted = [
+    'paragraph > badge > badge',
+    'list > check',
+    'paragraph',
+    'paragraph > badge',
+  ];
+  expect(tree()).toEqual([...pasted, 'paragraph']);
+  // The caller gets what it gave, not the lines around it.
+  expect(slice?.data.content.map(({ id }) => id.split('-')[0])).toEqual(
+    names.filter(name => name !== 'item')
+  );
+
+  const single = block('check');
+  const model = await transformer().snapshotToBlock(single, store, parent);
+  expect(model?.id).toBe(single.id);
+  expect(tree()).toEqual([...pasted, 'paragraph', 'list > check']);
+
+  // Nothing is left of this one, so the import fails.
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(await paste('item')).toBeUndefined();
+  error.mockRestore();
+  expect(tree()).toHaveLength(6);
+});
+
 test('a block with flat data survives an import without its plugin', async () => {
   const flat = BlockSchemaExtension(
     defineBlockSchema({

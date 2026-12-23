@@ -316,6 +316,20 @@ export class Schema {
   }
 
   /**
+   * Finds the native line that can bring a block to a parent which does not
+   * accept the block itself: one that goes into the parent and can hold it.
+   *
+   * @param child - The child block flavour name.
+   * @param parent - The parent block flavour name.
+   * @returns The flavour of the line, or undefined if no line can.
+   */
+  findLine(child: string, parent: string) {
+    return ['affine:paragraph', 'affine:list'].find(
+      line => this.isValid(child, line) && this.isValid(line, parent)
+    );
+  }
+
+  /**
    * Registers an array of block schemas into the schema manager.
    *
    * @param blockSchema - An array of block schema definitions to register.

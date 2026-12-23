@@ -361,12 +361,13 @@ const turnIntoLinkedDoc = {
     promptDocTitle(std, autofill)
       .then(async title => {
         if (title === null) return;
-        await convertSelectedBlocksToLinkedDoc(
+        const linkedDoc = await convertSelectedBlocksToLinkedDoc(
           std,
           store,
           draftedModels,
           title
         );
+        if (!linkedDoc) return;
         notifyDocCreated(std);
 
         track('DocCreated', {

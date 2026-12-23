@@ -193,7 +193,6 @@ class PasteTr {
     this.snapshot.content.unshift(...this.pasteStartModelChildren);
 
     this._updateSnapshot();
-    this._holdRejected(removedFirstSnapshot);
 
     lastTextSnapshot.delta = [...lastDelta, ...toDelta];
   };
@@ -222,33 +221,6 @@ class PasteTr {
       ? merged.children.filter(this._isHidden)
       : merged.children;
     this.snapshot.content.unshift(...this.pasteStartModelChildren);
-    this._holdRejected(merged);
-  };
-
-  /**
-   * The blocks of the merged line are pasted beside its new line first. What
-   * fits only in a line, such as some plugin blocks, comes in an empty one.
-   */
-  private readonly _holdRejected = (merged?: BlockSnapshot) => {
-    const { schema } = this.std.store;
-    const parent = this.std.store.getParent(this.pointState.model);
-    const rejected = this.pasteStartModelChildren.filter(
-      ({ flavour }) =>
-        parent &&
-        !schema.isUnknown(flavour) &&
-        !schema.isValid(flavour, parent.flavour)
-    );
-    if (!merged || !rejected.length) return;
-    this.holder = {
-      type: 'block',
-      id: merged.id,
-      flavour: this.firstFlavour,
-      props: { text: { ...this._textFromSnapshot(merged), delta: [] } },
-      children: rejected,
-    };
-    const { content } = this.snapshot;
-    content.splice(content.indexOf(rejected[0]), 0, this.holder);
-    this.snapshot.content = content.filter(block => !rejected.includes(block));
   };
 
   private readonly _textFromSnapshot = (snapshot: BlockSnapshot) => {
@@ -267,15 +239,9 @@ class PasteTr {
     this.lastSnapshot = this._findLast();
   };
 
-  /** Of the first line in the clipboard, before it is merged. */
-  private readonly firstFlavour: string;
-
   private firstSnapshot?: BlockSnapshot;
 
   private readonly firstSnapshotIsPlainText: boolean;
-
-  /** An empty line with blocks that cannot be beside it. */
-  private holder?: BlockSnapshot;
 
   private readonly lastIndex: number;
 
@@ -455,15 +421,19 @@ class PasteTr {
     const { store } = this.std;
     const { model } = this.pointState;
     const movePastedChildren = () => {
-      // One by one, because some can come from the holder between the others.
+      const place = store.getParent(model);
       this.pasteStartModelChildren.forEach(({ id }) => {
         const child = store.getModelById(id);
-        if (child && store.schema.isValid(child.flavour, model.flavour)) {
-          store.moveBlocks([child], model);
+        if (!child || !store.schema.isValid(child.flavour, model.flavour)) {
+          return;
+        }
+        // What fits only in a line came in an empty one.
+        const holder = store.getParent(child);
+        store.moveBlocks([child], model);
+        if (holder && holder !== place && !holder.children.length) {
+          store.deleteBlock(holder);
         }
       });
-      const holder = this.holder && store.getModelById(this.holder.id);
-      if (holder && !holder.children.length) store.deleteBlock(holder);
     };
 
     // If only blocks that belong to the line, or hidden ones, were pasted, the
@@ -541,7 +511,6 @@ class PasteTr {
         .reduce((a, b) => a + b + 1, -1);
       this.lastIndex = this.pointState.point.index + Math.max(pastedLength, 0);
     }
-    this.firstFlavour = this.firstSnapshot.flavour;
     this.firstSnapshotIsPlainText =
       this.firstSnapshot.flavour === 'affine:paragraph' &&
       this.firstSnapshot.props.type === 'text';

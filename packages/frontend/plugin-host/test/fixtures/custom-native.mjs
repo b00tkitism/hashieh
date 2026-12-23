@@ -9,7 +9,12 @@ import {
   GeneralSettingSchema,
   VirtualKeyboardProvider,
 } from '@blocksuite/affine/shared/services';
-import { BlockSelection, TextSelection } from '@blocksuite/affine/std';
+import {
+  BlockComponent,
+  BlockSelection,
+  BlockViewExtension,
+  TextSelection,
+} from '@blocksuite/affine/std';
 import {
   BlockSchemaExtension,
   defineBlockSchema,
@@ -22,6 +27,8 @@ import {
   ZipTransformer,
 } from '@blocksuite/affine/widgets/linked-doc';
 import { signal } from '@preact/signals-core';
+import { html } from 'lit';
+import { literal } from 'lit/static-html.js';
 import * as Y from 'yjs';
 
 import { TestAffineEditorContainer } from '../../../../../blocksuite/integration-test/src/editors';
@@ -139,7 +146,7 @@ function newWorkspace(name) {
   collection.storeExtensions = [
     ...getTestStoreManager().get('store'),
     TranscriptionBlockSchemaExtension,
-    BlockSchemaExtension(badgeSchema),
+    ...rawSchemas.map(BlockSchemaExtension),
     through(PluginStoreBridge, 'store'),
   ];
   collection.meta.initialize();
@@ -152,6 +159,35 @@ const badgeSchema = defineBlockSchema({
   props: () => ({}),
   metadata: { version: 1, role: 'content', parent: ['affine:paragraph'] },
 });
+/** A block that is only for the items of the same plugin. */
+const shelfSchema = defineBlockSchema({
+  flavour: 'ext.raw:shelf',
+  props: () => ({}),
+  metadata: {
+    version: 1,
+    role: 'content',
+    parent: ['affine:note'],
+    children: ['ext.raw:item'],
+  },
+});
+const itemSchema = defineBlockSchema({
+  flavour: 'ext.raw:item',
+  props: () => ({}),
+  metadata: { version: 1, role: 'content', parent: ['ext.raw:shelf'] },
+});
+const rawSchemas = [badgeSchema, shelfSchema, itemSchema];
+class RawBlock extends BlockComponent {
+  renderBlock() {
+    return html`<div contenteditable="false" style="padding:4px">
+      ${this.model.flavour}${this.std.host.renderChildren(this.model)}
+    </div>`;
+  }
+}
+customElements.define('raw-block', RawBlock);
+/** Without these, the user does not see the blocks of the other plugin. */
+const rawViews = rawSchemas.map(({ model }) =>
+  BlockViewExtension(model.flavour, literal`raw-block`)
+);
 
 /** Start the plugin, or a host without it, for the editors opened next. */
 window.start = async (withPlugin = true, inlineAttributes = []) => {
@@ -240,6 +276,7 @@ window.openNote = async ({
   mode = 'page',
   scope = mode,
   fill,
+  isRawShown = false,
 } = {}) => {
   const collection = newWorkspace(`notes-${++count}`);
   const store = collection.createDoc('note').getStore();
@@ -278,6 +315,7 @@ window.openNote = async ({
     ...getTestViewManager().get(scope),
     through(PluginViewBridge, scope),
     modeOf(mode),
+    ...(isRawShown ? rawViews : []),
     EditorSettingExtension({
       setting$: signal(GeneralSettingSchema.parse({})),
     }),
@@ -385,7 +423,7 @@ const schemaOf = () =>
   new Schema().register([
     ...AffineSchemas,
     TranscriptionBlockSchema,
-    badgeSchema,
+    ...rawSchemas,
     ...host.extensions.schemas.values(),
   ]);
 window.stateOf = () => Y.encodeStateAsUpdate(store.spaceDoc);

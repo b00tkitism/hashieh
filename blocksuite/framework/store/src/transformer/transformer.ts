@@ -284,6 +284,8 @@ export class Transformer {
       for (const block of content) {
         this._triggerBeforeImportEvent(block, parent, index);
       }
+      // The blocks have their new IDs and flavours now.
+      tmpRootSnapshot.children = this._holdRejected(content, doc, parent);
       const flatSnapshots: FlatSnapshot[] = [];
       this._flattenSnapshot(tmpRootSnapshot, flatSnapshots, parent, index);
 
@@ -310,8 +312,8 @@ export class Transformer {
         await this._insertBlockTree(blockTree.children, doc, parent, index);
       }
 
-      const contentBlocks = blockTree.children
-        .map(tree => doc.getModelById(tree.draft.id))
+      const contentBlocks = content
+        .map(({ id }) => doc.getModelById(id))
         .filter((x): x is BlockModel => x !== null)
         .map(model => toDraftModel(model));
 
@@ -550,6 +552,50 @@ export class Transformer {
     );
   }
 
+  /**
+   * A block can be selected without the line that it is nested in. If it fits
+   * only in a line, such as some plugin blocks, it comes in an empty one. If it
+   * fits only in another block of its plugin, the rest comes without it.
+   */
+  private _holdRejected(
+    content: BlockSnapshot[],
+    doc: Store,
+    parent?: string
+  ): BlockSnapshot[] {
+    const target = parent && doc.getBlock(parent)?.flavour;
+    // Blocks that are in the document already are only moved.
+    if (!target || (content[0] && doc.hasBlock(content[0].id))) return content;
+    const { schema } = doc;
+    const held: BlockSnapshot[] = [];
+    let holder: BlockSnapshot | undefined;
+    for (const block of content) {
+      const { flavour } = block;
+      if (schema.isUnknown(flavour) || schema.isValid(flavour, target)) {
+        holder = undefined;
+        held.push(block);
+        continue;
+      }
+      const line = schema.findLine(flavour, target);
+      if (line && line === holder?.flavour) {
+        holder.children.push(block);
+      } else if (line) {
+        holder = {
+          type: 'block',
+          id: doc.workspace.idGenerator(),
+          flavour: line,
+          props: {},
+          children: [block],
+        };
+        held.push(holder);
+      } else if (isPluginFlavour(flavour)) {
+        this.skipped.add(flavour);
+      } else {
+        held.push(block);
+      }
+    }
+    return held.length ? held : content;
+  }
+
   private async _insertBlockTree(
     nodes: DraftBlockTreeNode[],
     doc: Store,
@@ -659,9 +705,10 @@ export class Transformer {
     replaceExisting = false
   ): Promise<BlockModel | null> {
     this._triggerBeforeImportEvent(snapshot, parent, index);
+    const [held] = this._holdRejected([snapshot], doc, parent);
 
     const flatSnapshots: FlatSnapshot[] = [];
-    this._flattenSnapshot(snapshot, flatSnapshots, parent, index);
+    this._flattenSnapshot(held, flatSnapshots, parent, index);
 
     const blockTree = await this._convertFlatSnapshots(
       flatSnapshots,

@@ -797,11 +797,12 @@ const selectAcross = page =>
  * The line `above` with a block that fits only in a paragraph, and with other
  * lines or a divider beside it.
  */
-const openBadge = (page, parts = ['badge'], text = 'above') =>
+const openBadge = (page, parts = ['badge'], text = 'above', isRawShown) =>
   page.evaluate(
-    async ([parts, text]) => {
+    async ([parts, text, isRawShown]) => {
       await start();
       await openNote({
+        isRawShown,
         fill: (store, note) => {
           const line = (text, id = note) =>
             store.addBlock('affine:paragraph', { text: new YText(text) }, id);
@@ -817,8 +818,43 @@ const openBadge = (page, parts = ['badge'], text = 'above') =>
         },
       });
     },
-    [parts, text]
+    [parts, text, isRawShown]
   );
+/** Go up from the line `below` to the block above it, and `more` lines down. */
+const selectAbove = async (page, flavour, more) => {
+  await caret(page, 'below', 'Home');
+  await press(
+    page,
+    'ArrowUp',
+    ...Array.from({ length: more }, () => 'Shift+ArrowDown')
+  );
+  assert.deepEqual(
+    await page.evaluate(() =>
+      selectedBlocks().map(id => store.getModelById(id).flavour)
+    ),
+    [flavour, ...Array.from({ length: more }, () => 'affine:paragraph')]
+  );
+};
+/** A block with an item that fits only in it, and the lines around it. */
+const openShelf = page =>
+  page.evaluate(async () => {
+    await start();
+    await openNote({
+      isRawShown: true,
+      fill: (store, note) => {
+        const add = (flavour, parent, text) =>
+          store.addBlock(
+            flavour,
+            text ? { text: new YText(text) } : {},
+            parent
+          );
+        window.above = add('affine:paragraph', note, 'above');
+        window.item = add('ext.raw:item', add('ext.raw:shelf', note));
+        window.below = add('affine:paragraph', note, 'below');
+        add('affine:paragraph', note, 'end');
+      },
+    });
+  });
 
 const attached = [
   'attachment: ',
@@ -956,7 +992,138 @@ if (!isWebKit) {
       '    kid',
     ]);
   });
+
+  await check('a block that fits only in a line comes alone', async page => {
+    for (const key of ['x', 'c']) {
+      for (const more of [0, 1]) {
+        const stays = [
+          'above',
+          ...(key === 'c' ? ['  badge: '] : []),
+          ...(key === 'c' || !more ? ['below'] : []),
+        ];
+        const lines = more ? ['below'] : [];
+        // Below a line with text, instead of an empty line, and in a list.
+        for (const [typed, pasted] of [
+          ['end', ['end', '', '  badge: ', ...lines]],
+          ['', ['', '  badge: ', ...lines]],
+          ['- end', ['list: end', '', '  badge: ', ...lines]],
+        ]) {
+          await openBadge(page, ['badge'], 'above', true);
+          await selectAbove(page, 'ext.raw:badge', more);
+          await press(page, `${mod}+${key}`);
+          await page.evaluate(() => {
+            store.addBlock('affine:paragraph', { text: new YText('x') }, note);
+          });
+          await settle(page);
+          await caret(page, 'x');
+          await press(page, 'Backspace');
+          await page.keyboard.type(typed);
+          await settle(page);
+          await press(page, `${mod}+v`);
+          assert.deepEqual(
+            await tree(page),
+            [...stays, ...pasted],
+            `${key} ${more} ${typed}`
+          );
+        }
+      }
+    }
+
+    // Blocks beside each other share the line, also in the place of a block.
+    await openBadge(page, ['badge', 'badge'], 'above', true);
+    await caret(page, 'below');
+    await page.evaluate(() =>
+      selectBlock(...store.getModelById(above).children.map(({ id }) => id))
+    );
+    await press(page, `${mod}+x`);
+    await page.evaluate(() => selectBlock(below));
+    await press(page, `${mod}+v`);
+    assert.deepEqual(await tree(page), ['above', '', '  badge: ', '  badge: ']);
+
+    // A callout takes only lines. A native block comes in one too.
+    await openBadge(page, ['divider']);
+    await page.evaluate(() => {
+      const callout = store.addBlock('affine:callout', {}, note);
+      store.moveBlocks(
+        [store.getModelById(below)],
+        store.getModelById(callout)
+      );
+      selectBlock(store.getModelById(above).children[0].id);
+    });
+    await settle(page);
+    await press(page, `${mod}+x`);
+    await caret(page, 'below');
+    await press(page, `${mod}+v`);
+    assert.deepEqual(await tree(page), [
+      'above',
+      'callout: ',
+      '  below',
+      '  ',
+      '    divider: ',
+    ]);
+  });
+
+  await check('lines come without a block that fits nowhere', async page => {
+    await openShelf(page);
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(item, below));
+    await press(page, `${mod}+x`);
+    await caret(page, 'end');
+    await press(page, `${mod}+v`);
+    assert.deepEqual(await tree(page), ['above', 'shelf: ', 'end', 'below']);
+  });
 }
+
+await check('a linked note takes a block without its line', async page => {
+  // The toolbar has the button only for several blocks.
+  for (const [more, isShortcut] of [
+    [0, true],
+    [1, true],
+    [1, false],
+  ]) {
+    await openBadge(page, ['kid', 'badge'], 'above', true);
+    const before = await tree(page);
+    await selectAbove(page, 'ext.raw:badge', more);
+    if (isShortcut) await press(page, `${mod}+Shift+l`);
+    else await page.getByLabel('Create Linked Doc').click();
+    assert.deepEqual(await linkedTree(page, 2), [
+      'paragraph: ',
+      '  badge: ',
+      ...(more ? ['paragraph: below'] : []),
+    ]);
+    assert.deepEqual(await tree(page), [
+      'above',
+      '  kid',
+      '  embed-linked-doc: ',
+      ...(more ? [] : ['below']),
+    ]);
+    await page.evaluate(() => store.undo());
+    await settle(page);
+    assert.deepEqual(await tree(page), before);
+  }
+});
+
+await check('a linked note leaves a block that it cannot have', async page => {
+  await openShelf(page);
+  await caret(page, 'above');
+  await page.evaluate(() => selectBlock(item, below));
+  await press(page, `${mod}+Shift+l`);
+  assert.deepEqual(await linkedTree(page, 2), ['paragraph: below']);
+  assert.deepEqual(await tree(page), [
+    'above',
+    'shelf: ',
+    '  item: ',
+    'embed-linked-doc: ',
+    'end',
+  ]);
+
+  // Nothing is left for a new note.
+  const before = await tree(page);
+  await page.evaluate(() => selectBlock(item));
+  await press(page, `${mod}+Shift+l`);
+  assert.deepEqual(await tree(page), before);
+  assert.equal(await page.evaluate(() => collection.docs.size), 2);
+});
 
 await check('a linked note takes whole lines of selected text', async page => {
   for (const [from, to, rest] of [

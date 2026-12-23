@@ -185,7 +185,14 @@ export async function convertSelectedBlocksToLinkedDoc(
   selectedModels: DraftModel[] | Promise<DraftModel[]>,
   docTitle?: string
 ) {
-  const models = await selectedModels;
+  const { schema } = doc;
+  // What fits neither in the new note nor in a line of it stays where it is.
+  const models = (await selectedModels).filter(
+    ({ flavour }) =>
+      schema.isUnknown(flavour) ||
+      schema.isValid(flavour, 'affine:note') ||
+      schema.findLine(flavour, 'affine:note')
+  );
   const slice = std.clipboard.sliceToSnapshot(Slice.fromModels(doc, models));
   if (!slice) {
     return;
@@ -204,7 +211,7 @@ export async function convertSelectedBlocksToLinkedDoc(
   // blocks go first, so that none of them needs a new place, but one that shows
   // a part of its line goes with that line: it would take all lines in it along.
   const isShowingLine = ({ id, flavour }: DraftModel) =>
-    !!doc.schema.get(flavour)?.model.frames && !!doc.getMirror(id);
+    !!schema.get(flavour)?.model.frames && !!doc.getMirror(id);
   const deleteDraft = ({ id, children }: DraftModel) => {
     children.filter(child => !isShowingLine(child)).forEach(deleteDraft);
     doc.deleteBlock(id, { deleteChildren: false });
