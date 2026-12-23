@@ -1,4 +1,5 @@
-import { type DataContext, documentHandle } from './doc-handle';
+import { type GetNote, noteEditor } from './doc-edit';
+import { type Bound, type DataContext, documentHandle } from './doc-handle';
 import { lifecycleAPI } from './doc-lifecycle';
 import { linksAPI } from './doc-links';
 import { PluginError } from './errors';
@@ -137,8 +138,51 @@ type CallOptions = { signal?: AbortSignal };
 export function docsAPI(context: DataContext) {
   const { binding, lifetime, check, writer } = context;
   const subscribe = subscriber(context);
+  // Plugins may ask for a handle at every step and never dispose one. All that
+  // stays is one entry for each note, until the plugin or the workspace ends.
+  const kept = new Map<object, { handles: number; end: () => void }>();
+  lifetime.signal.addEventListener('abort', () =>
+    kept.forEach(({ end }) => end())
+  );
+  const keep = ({ document, isOpen, use }: Bound) => {
+    let entry = kept.get(document);
+    if (!entry) {
+      const release = use(true);
+      const end = () => {
+        stops.forEach(stop => stop());
+        if (kept.get(document)?.end === end) {
+          kept.delete(document);
+        }
+        release();
+      };
+      const stops = [
+        binding.closed.subscribe(end),
+        binding.changes.subscribe(() => {
+          if (!isOpen()) {
+            end();
+          }
+        }),
+      ];
+      entry = { handles: 0, end };
+      kept.set(document, entry);
+    }
+    const current = entry;
+    current.handles++;
+    let used = true;
+    return () => {
+      if (used) {
+        used = false;
+        if (--current.handles === 0) {
+          current.end();
+        }
+      }
+    };
+  };
   const docs = {
     ...lifecycleAPI(context),
+    edit: noteEditor(context, (ws, id, options): ReturnType<GetNote> =>
+      docs.get(ws, id, options)
+    ),
     ...linksAPI(context),
     scan: scanner(context),
     versions: (ws: WorkspaceInfo, options?: CallOptions) =>
@@ -253,40 +297,46 @@ export function docsAPI(context: DataContext) {
         assertReadable(binding, workspace, docId);
       };
       validate();
-      if (!document.loaded) {
-        document.load();
-      }
-      await waitForLoad(options?.signal);
-      validate();
-      if (options?.requireContent) {
-        const signal = callSignal(binding, lifetime, options.signal);
-        const { spaceDoc } = document;
-        if (!(await waitForContent(signal, workspace, docId, spaceDoc))) {
-          throw new PluginError(
-            'not_downloaded',
-            'This note is not on this device yet'
+      const release = keep(bound);
+      const restore = workspace.engine.doc.addPriority?.(docId, 100);
+      try {
+        await waitForLoad(options?.signal);
+        validate();
+        if (options?.requireContent) {
+          const signal = callSignal(binding, lifetime, options.signal);
+          const { spaceDoc } = document;
+          if (!(await waitForContent(signal, workspace, docId, spaceDoc))) {
+            throw new PluginError(
+              'not_downloaded',
+              'This note is not on this device yet'
+            );
+          }
+          validate();
+        }
+        const permission = binding.docPermission;
+        let canWrite: (() => boolean) | undefined;
+        if (writer && permission) {
+          let granted: (() => boolean) | undefined;
+          canWrite = () => granted?.() === true;
+          await answered(
+            callSignal(binding, lifetime, options?.signal),
+            async () => {
+              granted = await permission(workspace, docId);
+              // The handle may have been returned without waiting any longer.
+              binding.accessChanged.emit();
+            }
           );
+        } else {
+          binding.access?.refresh(docId);
         }
         validate();
+        return documentHandle(context, docId, bound, canWrite, release);
+      } catch (error) {
+        release();
+        throw error;
+      } finally {
+        restore?.();
       }
-      const permission = binding.docPermission;
-      let canWrite: (() => boolean) | undefined;
-      if (writer && permission) {
-        let granted: (() => boolean) | undefined;
-        canWrite = () => granted?.() === true;
-        await answered(
-          callSignal(binding, lifetime, options?.signal),
-          async () => {
-            granted = await permission(workspace, docId);
-            // The handle may have been returned without waiting any longer.
-            binding.accessChanged.emit();
-          }
-        );
-      } else {
-        binding.access?.refresh(docId);
-      }
-      validate();
-      return documentHandle(context, docId, bound, canWrite);
     },
   };
   return docs;

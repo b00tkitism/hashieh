@@ -138,6 +138,8 @@ export function coreDocuments(source: Workspace) {
     }
   };
 
+  const touched = new Map<string, { again: boolean }>();
+
   return {
     newId: () => docCollection.idGenerator(),
 
@@ -253,6 +255,27 @@ export function coreDocuments(source: Workspace) {
     },
     /** The app then keeps the date of the last change. */
     open: (id: string) => docs().open(id).release,
+    /** A plugin has changed a note, which the app only notices if it is open. */
+    touch(id: string) {
+      if (docs().pool.objects.has(id)) {
+        return;
+      }
+      const recent = touched.get(id);
+      if (recent) {
+        recent.again = true;
+        return;
+      }
+      docCollection.meta.setDocMeta(id, { updatedDate: Date.now() });
+      // As often as the app does it.
+      const entry = { again: false };
+      touched.set(id, entry);
+      setTimeout(() => {
+        touched.delete(id);
+        if (entry.again && docCollection.docs.has(id)) {
+          this.touch(id);
+        }
+      }, 1000);
+    },
 
     tags(): TagRecord[] {
       return (tagOptions()?.toArray() ?? []).flatMap(tag => {

@@ -250,17 +250,23 @@ export async function readNote(
       }
     }
   }
-  await waitForLoad(signal);
-  validate();
-  const clock = versioned && (await ask(currentVersion(workspace, docId)));
-  if (!isReady(workspace, docId, document.spaceDoc)) {
-    return undefined;
+  // A plugin that loaded it can be done with it in the meantime.
+  const release = bound.use();
+  try {
+    await waitForLoad(signal);
+    validate();
+    const clock = versioned && (await ask(currentVersion(workspace, docId)));
+    if (!isReady(workspace, docId, document.spaceDoc)) {
+      return undefined;
+    }
+    return {
+      // Changes of another window can be stored, and not be in this note yet.
+      version: clock && !isUpdating(workspace, docId) ? clock : '',
+      blocks: read(document.spaceDoc),
+    };
+  } finally {
+    release();
   }
-  return {
-    // Changes of another window can be stored, and not be in this note yet.
-    version: clock && !isUpdating(workspace, docId) ? clock : '',
-    blocks: read(document.spaceDoc),
-  };
 }
 
 /** Without an answer the content is still good, only its version is unknown. */

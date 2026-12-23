@@ -295,16 +295,20 @@ export function workspaceBlobs(
         }
       }
     }
+    // A plugin that loaded it can be done with it in the meantime.
+    const release = bound.use();
     try {
       await bound.waitForLoad(signal);
+      return read(document.spaceDoc);
     } catch (error) {
       signal.throwIfAborted();
       if (!bound.isOpen()) {
         return [];
       }
       throw error;
+    } finally {
+      release();
     }
-    return read(document.spaceDoc);
   }
 
   async function inventory(workspace: Workspace, signal: AbortSignal) {

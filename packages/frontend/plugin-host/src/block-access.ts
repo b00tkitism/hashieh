@@ -28,9 +28,9 @@ export function range(text: Y.Text, start: number, length: number) {
   }
 }
 
-export type ActiveEditor = {
-  store: Store;
-  Text: typeof Text;
+/** What changes the blocks of a note, on screen or not. */
+export type BlockEditor = { store: Store; Text: typeof Text };
+export type ActiveEditor = BlockEditor & {
   canvas: CanvasTools;
   /** The canvas of the editor, which it also has in Page mode. */
   gfx?: CanvasSource;
@@ -55,7 +55,7 @@ export type Placement = z.input<typeof placement>;
 export function blockAccess(
   blocks: Y.Map<Y.Map<unknown>>,
   guard: (write?: boolean) => void,
-  active: () => ActiveEditor | undefined
+  active: () => BlockEditor | undefined
 ) {
   const get = (id: string) => {
     const block = blocks.get(id);

@@ -2,11 +2,12 @@ import type { EditorHost } from '@blocksuite/affine/std';
 import type { Store } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 
-import type { ActiveEditor } from './block-access';
+import type { ActiveEditor, BlockEditor } from './block-access';
 import type { CoreDocuments } from './core-documents';
 import type { CoreOrganisation } from './core-organisation';
 import type { UserData } from './core-user-data';
 import { rememberWrites } from './delivery';
+import { ClosedNotes } from './doc-store';
 import { PluginError } from './errors';
 import { Lifetime, Signal } from './lifetime';
 import {
@@ -72,7 +73,16 @@ export type ReadonlyReason =
   | 'shared'
   | 'trash';
 
-type WorkspaceDocument = { spaceDoc: Y.Doc; load(): unknown; loaded: boolean };
+export type WorkspaceDocument = {
+  spaceDoc: Y.Doc;
+  load(): unknown;
+  loaded: boolean;
+  /** Load without keeping the app from freeing the document, see DocImpl. */
+  loadTemporarily?(): void;
+  openTemporaryStore?(): BlockEditor;
+  /** Free it, unless the app uses it. The next `spaceDoc` is another one. */
+  unload?(): boolean;
+};
 type DocMeta = {
   title?: string;
   trash?: boolean;
@@ -113,7 +123,12 @@ export type Workspace = {
       /** This page is creating the note. The list has it before the server. */
       isCreatingDoc?(id: string): boolean;
       /** What this page has done with a loaded note, known at once. */
-      localState?(id: string): { ready: boolean; updating: boolean };
+      localState?(id: string): {
+        ready: boolean;
+        loaded?: boolean;
+        updating: boolean;
+      };
+      addPriority?(id: string, priority: number): () => void;
       waitForDocLoaded(id: string, signal?: AbortSignal): Promise<void>;
       waitForSynced?(
         id: string,
@@ -125,6 +140,11 @@ export type Workspace = {
         getDoc(
           id: string
         ): Promise<{ bin: Uint8Array; timestamp?: Date } | null>;
+        /** Reaches the server and every open copy of the note. */
+        pushDocUpdate(
+          update: { docId: string; bin: Uint8Array },
+          origin?: string
+        ): Promise<unknown>;
         /** When this device last stored something for a note. */
         getDocTimestamp?(id: string): Promise<{ timestamp: Date } | null>;
         getDocTimestamps?(): Promise<Record<string, Date>>;
@@ -367,8 +387,16 @@ export class WorkspaceBinding {
   // Each visible lifetime has a distinct record, even on restore.
   private readonly observed = new Map<
     string,
-    { document: WorkspaceDocument; off: () => void; revision: number }
+    {
+      document: WorkspaceDocument;
+      off: () => void;
+      revision: number;
+      /** Follow the content of the document again after it was freed. */
+      renew: () => void;
+    }
   >();
+  /** The notes that plugins work in without an editor. */
+  readonly notes = new ClosedNotes(id => this.observed.get(id)?.renew());
   // Everything that ends when the workspace closes or the last plugin stops.
   private observation?: Lifetime;
   private storage: 'unused' | 'wanted' | 'watched' = 'unused';
@@ -651,9 +679,21 @@ export class WorkspaceBinding {
     workspace: Workspace,
     id: string,
     document: WorkspaceDocument,
-    orphans: OrphanCleanup
+    orphans: OrphanCleanup,
+    renewed = false
   ) {
     const doc = document.spaceDoc;
+    // Loading a note again brings nothing new. What changed while it was not
+    // loaded has been reported, see watchStorage.
+    const report = (change: Change) => {
+      if (
+        !renewed ||
+        change.source !== 'remote' ||
+        workspace.engine.doc.localState?.(id).loaded !== false
+      ) {
+        this.report(change);
+      }
+    };
     const schedule = () =>
       orphans.schedule(document, async signal => {
         const current = () => this.observed.get(id)?.document === document;
@@ -674,9 +714,23 @@ export class WorkspaceBinding {
         ) {
           return 'done';
         }
-        return removeOrphans(doc) ? 'later' : 'done';
+        return removeOrphans(document.spaceDoc) ? 'later' : 'done';
       });
-    const off = observe(doc, id, this.report, schedule);
+    const record = {
+      document,
+      revision: ++this.revision,
+      off: observe(doc, id, report, schedule),
+      renew: () => {
+        record.off();
+        record.off = this.observeDocument(
+          workspace,
+          id,
+          document,
+          orphans,
+          true
+        ).off;
+      },
+    };
     if (
       document.loaded &&
       [...doc.share.keys()].some(
@@ -685,7 +739,7 @@ export class WorkspaceBinding {
     ) {
       schedule();
     }
-    return { document, revision: ++this.revision, off };
+    return record;
   }
 
   // An unfinished sync can still bring a block back.
@@ -754,7 +808,9 @@ export class WorkspaceBinding {
         off();
       }
     };
-    return { workspace, document, validate, isOpen, waitForLoad };
+    /** Keep the content while this work goes on, see `ClosedNotes`. */
+    const use = (load = false) => this.notes.use(workspace, id, document, load);
+    return { workspace, document, validate, isOpen, waitForLoad, use };
   }
 
   require(ws?: WorkspaceInfo) {

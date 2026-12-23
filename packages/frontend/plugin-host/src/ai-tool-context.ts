@@ -79,8 +79,10 @@ export function toolContext(
     }
   };
 
-  const readOnly = (handle: ReturnType<typeof documentHandle>) =>
-    Object.freeze({
+  const readOnly = (handle: ReturnType<typeof documentHandle>) => {
+    // The signal also aborts at the end of the call.
+    signal.addEventListener('abort', () => handle.dispose(), { once: true });
+    return Object.freeze({
       id: handle.id,
       blocks: () => read(() => handle.blocks()),
       block: (id: string) => read(() => handle.block(id)),
@@ -99,6 +101,7 @@ export function toolContext(
         };
       },
     });
+  };
 
   type Docs = typeof docs;
   type Options = { signal?: AbortSignal };

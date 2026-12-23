@@ -13,7 +13,12 @@ import {
 } from './delivery';
 import { PluginError } from './errors';
 import { copy, type Json } from './json';
-import { assertSynchronous, invoke, type Lifetime } from './lifetime';
+import {
+  assertSynchronous,
+  type Disposable,
+  invoke,
+  type Lifetime,
+} from './lifetime';
 import { causeOf, type Change, deliver } from './observe';
 import { presence, type PresenceAccess, type PresenceEnd } from './presence';
 import type { PresenceRole } from './presence-peers';
@@ -34,7 +39,7 @@ import {
   textRoot,
 } from './shared-text';
 import { updateText } from './text-diff';
-import type { TransactOptions } from './transactions';
+import { runningWrite, type TransactOptions } from './transactions';
 import type { DocState, WorkspaceBinding } from './workspace';
 
 export type DataContext = {
@@ -53,7 +58,7 @@ export type DataContext = {
   writers: WeakMap<Y.Doc, () => void>;
 };
 
-type Bound = NonNullable<ReturnType<WorkspaceBinding['bindDocument']>>;
+export type Bound = NonNullable<ReturnType<WorkspaceBinding['bindDocument']>>;
 
 const publicState = (state: DocState) => ({
   ready: state.ready,
@@ -81,10 +86,20 @@ export function documentHandle(
     writers,
   }: DataContext,
   docId: string,
-  { workspace, document, validate, isOpen }: Bound,
-  canWrite: (() => boolean) | undefined
+  { workspace, document, ...bound }: Bound,
+  canWrite: (() => boolean) | undefined,
+  release: () => void
 ) {
   const doc = document.spaceDoc;
+  let disposed = false;
+  const listeners = new Set<Disposable>();
+  const isOpen = () => !disposed && bound.isOpen();
+  const validate = () => {
+    if (disposed) {
+      throw new PluginError('closed', 'Disposed document handle');
+    }
+    bound.validate();
+  };
   const blocks = doc.getMap<Y.Map<unknown>>('blocks');
   let writing = false;
   // Rights can change without notice. This use still gets the last answer.
@@ -128,10 +143,12 @@ export function documentHandle(
     const changes = binding.changes.subscribe(stale);
     const close = binding.closed.subscribe(() => token.dispose());
     const token = lifetime.add(() => {
+      listeners.delete(token);
       changes();
       close();
       cleanup();
     }, kind);
+    listeners.add(token);
     stale();
     return token;
   };
@@ -214,10 +231,12 @@ export function documentHandle(
     ];
     const unwatch = binding.access?.watch(docId);
     const token = lifetime.add(() => {
+      listeners.delete(token);
       stops.forEach(stop => stop());
       unwatch?.();
       ended(reason);
     }, 'presence');
+    listeners.add(token);
     function end(why: PresenceEnd) {
       reason = why;
       token.dispose();
@@ -227,6 +246,20 @@ export function documentHandle(
   };
   const handle = {
     id: docId,
+    /**
+     * End this handle and its listeners. A note that only plugins have loaded
+     * is freed soon after its last handle.
+     */
+    dispose() {
+      if (writing) {
+        throw new PluginError('invalid', 'A transaction is running');
+      }
+      if (!disposed) {
+        disposed = true;
+        [...listeners].forEach(listener => listener.dispose());
+        release();
+      }
+    },
     /** Whether this device has the content, so that a missing block is gone. */
     get ready() {
       guard();
@@ -274,7 +307,12 @@ export function documentHandle(
         unwatch?.();
       }, kind);
     },
-    ...blockAPI(blocks, guard, () => binding.editor?.(doc), contributions),
+    ...blockAPI(
+      blocks,
+      guard,
+      () => binding.editor?.(doc) ?? binding.notes.editor(document),
+      contributions
+    ),
     canvas: documentCanvas({
       id,
       lifetime,
@@ -289,7 +327,7 @@ export function documentHandle(
           throw new PluginError('read_only', 'Read-only document');
         }
       },
-      editor: () => binding.editor?.(doc),
+      editor: () => binding.editor?.(doc) ?? binding.notes.editor(document),
       tools: () => binding.canvasTools,
       watch: stop => scoped(stop, 'event:doc.canvas'),
     }),
@@ -477,6 +515,7 @@ export function documentHandle(
       if (writing) {
         throw new PluginError('invalid', 'Nested transaction');
       }
+      let changed = false;
       const write = () => {
         writing = true;
         try {
@@ -484,8 +523,20 @@ export function documentHandle(
         } finally {
           writing = false;
         }
+        runningWrite(doc)?.finish.push(result => {
+          changed = result;
+        });
       };
-      binding.transact(doc, id, write, options);
+      try {
+        binding.transact(doc, id, write, options);
+      } catch (error) {
+        // Its models can hold what was taken back.
+        binding.notes.close(document);
+        throw error;
+      }
+      if (changed) {
+        binding.documents?.(workspace).touch(docId);
+      }
     },
     setText(blockId: string, text: string) {
       guard(true);
@@ -595,8 +646,11 @@ export function documentHandle(
       };
     },
   };
+  // For the plugin as a whole, also once this handle is disposed.
   writers.set(doc, () => {
-    guard();
+    bound.validate();
+    refresh();
+    assertReadable(binding, workspace, docId);
     check('workspace.write');
     if (!writable()) {
       throw new PluginError('read_only', 'Read-only document');

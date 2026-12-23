@@ -5,6 +5,7 @@ import {
   type ExtensionType,
   type GetStoreOptions,
   StoreContainer,
+  Text,
   type YBlock,
 } from '@blocksuite/affine/store';
 import { Awareness } from 'y-protocols/awareness.js';
@@ -21,7 +22,12 @@ type DocOptions = {
 export class DocImpl implements Doc {
   private readonly _collection: WorkspaceImpl;
 
-  private readonly _storeContainer: StoreContainer;
+  private _storeContainer: StoreContainer;
+
+  /** Whether the app has used this document, and not only work in the background. */
+  private _retained = false;
+
+  private _isOpeningTemporarily = false;
 
   private readonly _initSpaceDoc = () => {
     if (!this.workspace.usesWorkspaceState) {
@@ -49,17 +55,17 @@ export class DocImpl implements Doc {
   /** Indicate whether the block tree is ready */
   private _ready = false;
 
-  protected readonly _yBlocks: Y.Map<YBlock>;
+  protected _yBlocks: Y.Map<YBlock>;
 
   /**
    * @internal Used for convenient access to the underlying Yjs map,
    * can be used interchangeably with ySpace
    */
-  protected readonly _ySpaceDoc: Y.Doc;
+  protected _ySpaceDoc: Y.Doc;
 
   readonly storeExtensions: ExtensionType[] = [];
 
-  readonly awarenessStore: AwarenessStore;
+  awarenessStore: AwarenessStore;
 
   readonly id: string;
 
@@ -140,6 +146,7 @@ export class DocImpl implements Doc {
     extensions,
     id,
   }: GetStoreOptions = {}) {
+    this._retained ||= !this._isOpeningTemporarily;
     const storeExtensions = getStoreManager()
       .config.init()
       .featureFlag(this.workspace.featureFlagService)
@@ -158,7 +165,61 @@ export class DocImpl implements Doc {
     });
   }
 
+  /**
+   * Load for work in the background. Once that is saved, `unload` frees the
+   * document again, unless the app has loaded it or opened a store meanwhile.
+   */
+  loadTemporarily() {
+    this._isOpeningTemporarily = true;
+    try {
+      this.load();
+    } finally {
+      this._isOpeningTemporarily = false;
+    }
+  }
+
+  /**
+   * A store of its own for work in the background, with the class of its texts.
+   * Dispose it before `unload`.
+   */
+  openTemporaryStore() {
+    this._isOpeningTemporarily = true;
+    try {
+      const id = this.workspace.idGenerator();
+      const store = this.getStore({ id });
+      this._storeContainer.removeStore({ id });
+      return { store: store.load(), Text };
+    } finally {
+      this._isOpeningTemporarily = false;
+    }
+  }
+
+  /**
+   * Free a document that only `loadTemporarily` has loaded. It can be loaded
+   * again, with another `spaceDoc`. Unsaved changes would be lost. Returns
+   * false if the app uses the document.
+   */
+  unload() {
+    if (this._retained || !this._ready) {
+      return false;
+    }
+    const user = this.awarenessStore.awareness.getLocalState()?.user;
+    this._destroy();
+    this._ready = false;
+    // Not with the client ID of before. A change made before the stored content
+    // is back would then reuse numbers that Yjs has already given away.
+    this._ySpaceDoc = new Y.Doc({ guid: this.id });
+    this._yBlocks = this._ySpaceDoc.getMap('blocks');
+    this.awarenessStore = new AwarenessStore(new Awareness(this._ySpaceDoc));
+    if (user) {
+      this.awarenessStore.awareness.setLocalStateField('user', user);
+    }
+    this._storeContainer = new StoreContainer(this);
+    return true;
+  }
+
   load(initFn?: () => void): this {
+    this._retained ||= !this._isOpeningTemporarily;
     if (this.ready) {
       return this;
     }

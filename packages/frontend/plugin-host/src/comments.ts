@@ -324,9 +324,8 @@ export function commentsAPI(context: DataContext) {
     if (!bound) {
       throw new PluginError('not_found', `Unknown document ${docId}`);
     }
-    if (!bound.document.loaded) {
-      bound.document.load();
-    }
+    // Also if a plugin has loaded it, which would free it again.
+    bound.document.load();
     await waitFor(context, inner => bound.waitForLoad(inner), signal);
     const { workspace, document } = bound;
     const { spaceDoc } = document;

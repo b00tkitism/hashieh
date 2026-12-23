@@ -3,8 +3,8 @@ import type * as Y from 'yjs';
 import { z } from 'zod';
 
 import {
-  type ActiveEditor,
   blockAccess,
+  type BlockEditor,
   type Placement,
   range,
 } from './block-access';
@@ -125,7 +125,7 @@ export function newBlocks(input: unknown, depth = 0): NewBlockTree[] {
 export function blockAPI(
   blocks: Y.Map<Y.Map<unknown>>,
   guard: (write?: boolean) => void,
-  active: () => ActiveEditor | undefined,
+  active: () => BlockEditor | undefined,
   contributions?: Contributions
 ) {
   const access = blockAccess(blocks, guard, active);
