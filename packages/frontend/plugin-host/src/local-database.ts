@@ -6,6 +6,10 @@ const databases = 'affine-plugin-local:';
 export const database = (account: string, id: string) =>
   databases + JSON.stringify([account, id]);
 
+/** The account and plugin of a database with this name. */
+export const databaseParts = (name: string): [string, string] =>
+  JSON.parse(name.slice(databases.length));
+
 export type RecordKey = [workspace: string, collection: string, key: string];
 
 /** Every account and plugin with local collections on this device. */
@@ -16,7 +20,7 @@ export async function listDatabases() {
     if (!name?.startsWith(databases)) {
       return [];
     }
-    const [account, id]: string[] = JSON.parse(name.slice(databases.length));
+    const [account, id] = databaseParts(name);
     return [{ account, id }];
   });
 }
@@ -122,11 +126,20 @@ export function keepOpen(name: string) {
   );
   return {
     name,
-    /** Write without waiting for anything first. False if that failed. */
-    async writeNow(write: (store: IDBObjectStore) => void) {
+    /**
+     * Write without waiting for anything first. False if that failed. If one
+     * request fails, the others can stay when the page has ended.
+     */
+    async writeNow(
+      write: (store: IDBObjectStore) => void,
+      interrupt: () => void
+    ) {
       if (!db) {
         return false;
       }
+      // WebKit forgets a transaction that waits for another when the page ends.
+      // The interrupted one is repeated if the page goes on.
+      interrupt();
       const tx = db.transaction('local', 'readwrite', { durability: 'strict' });
       write(tx.objectStore('local'));
       const done = new Promise<boolean>(resolve => {
@@ -146,6 +159,8 @@ export function keepOpen(name: string) {
 /**
  * Run one transaction. `work` may only await its requests. If `ready` returns
  * false once the database is open, nothing runs and the result is undefined.
+ * It is also undefined after a call of the function that `started` receives,
+ * unless that came too late to stop the transaction.
  * A rejection always means that nothing was written.
  */
 export async function transact<T>(
@@ -155,7 +170,12 @@ export async function transact<T>(
   {
     strict = false,
     ready = () => true,
-  }: { strict?: boolean; ready?: () => boolean } = {}
+    started,
+  }: {
+    strict?: boolean;
+    ready?: () => boolean;
+    started?: (interrupt: () => void) => void;
+  } = {}
 ): Promise<{ value: T } | undefined> {
   const db = await open(name);
   let tx: IDBTransaction;
@@ -186,11 +206,24 @@ export async function transact<T>(
             })
       );
   });
+  let isInterrupted = false;
+  started?.(() => {
+    try {
+      tx.abort();
+      isInterrupted = true;
+    } catch {
+      // It is already being committed.
+    }
+  });
   try {
     const value = await work(tx.objectStore('local'));
     await done;
     return { value };
   } catch (error) {
+    if (isInterrupted) {
+      await done.catch(() => undefined);
+      return undefined;
+    }
     let failure = error;
     try {
       tx.abort();
@@ -203,5 +236,74 @@ export async function transact<T>(
     }
     await done.catch(() => undefined);
     throw storageError(failure);
+  }
+}
+
+type Work<T> = (store: IDBObjectStore) => Promise<T>;
+export type Inside = <T>(name: string, work: Work<T>) => Promise<T>;
+
+/** Other windows wait this long at most. */
+const holdLimitMs = 30_000;
+
+/**
+ * Work in several databases as if they were one. Nobody else can read or write
+ * these from the first access until everything is saved, and nothing is saved
+ * if `run` rejects. As in transact(), `work` may only await its requests.
+ */
+export async function hold(
+  names: Iterable<string>,
+  run: (inside: Inside) => Promise<void>
+) {
+  type Held = { jobs: Work<unknown>[]; done: Promise<unknown> };
+  const held = new Map<string, Held>();
+  const deadline = Date.now() + holdLimitMs;
+  let hasEnded = false;
+  let failure: { error: unknown } | undefined;
+
+  function start(name: string): Held {
+    const jobs: Work<unknown>[] = [];
+    const work: Work<void> = async store => {
+      while (jobs.length || !hasEnded) {
+        const job = jobs.shift();
+        // A transaction without requests ends by itself.
+        await (job ? job(store) : read(store.getKey([''])));
+        if (Date.now() > deadline) {
+          throw new PluginError('timeout', 'Local storage is busy');
+        }
+      }
+      if (failure) {
+        throw failure.error;
+      }
+    };
+    return { jobs, done: transact(name, 'readwrite', work, { strict: true }) };
+  }
+
+  const inside: Inside = (name, work) => {
+    const { jobs, done } = held.get(name) ?? start(name);
+    held.set(name, { jobs, done });
+    return new Promise((resolve, reject) => {
+      jobs.push(store => work(store).then(resolve, reject));
+      done.catch(reject);
+    });
+  };
+
+  try {
+    // Always in the same order, so that two windows cannot wait for each other.
+    for (const name of [...new Set(names)].sort()) {
+      await inside(name, async store => read(store.getKey([''])));
+    }
+    await run(inside);
+  } catch (error) {
+    failure = { error };
+  }
+  hasEnded = true;
+  const ended = await Promise.allSettled([...held.values()].map(h => h.done));
+  for (const result of ended) {
+    if (result.status === 'rejected') {
+      throw failure ? failure.error : result.reason;
+    }
+  }
+  if (failure) {
+    throw failure.error;
   }
 }

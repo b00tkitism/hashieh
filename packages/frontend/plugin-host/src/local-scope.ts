@@ -2,63 +2,108 @@ import { PluginError } from './errors';
 import { invoke, Signal } from './lifetime';
 import {
   database,
+  databaseParts,
   enqueue,
+  hold,
+  type Inside,
   listDatabases,
   read,
   transact,
 } from './local-database';
 import {
   claimedKey,
+  type JournalId,
   last,
   type Prefix,
+  type SavedJournal,
   StoredCollection,
 } from './local-format';
 import { flushWriters } from './local-writer';
 
 export type Scope = { account: string; workspace: string };
+export type Place = { db: string; workspace: string };
 type Change = { db: string; prefix: Prefix; keys: string[] };
+/** Where the data of a workspace went, and the journals that went along. */
+type Move = { to: string; account: string; journals: JournalId[] };
 type Message =
   | ({ type: 'changed' } & Change)
-  | { type: 'moved'; from: string; to: string; account: string }
+  | { type: 'moved'; from: string; move: Move }
   | { type: 'deleted'; workspace: string };
 
 /** Saved changes of every window. Messages name keys and never carry values. */
 export const changes = new Signal<Change & { local: boolean }>();
 
 /**
- * Where the data of a workspace went, for sessions that are still open when it
- * is converted or deleted. Undefined for a workspace that no longer exists.
+ * For sessions that are still open when their workspace is converted or
+ * deleted. Undefined for a workspace that no longer exists.
  */
-const relocated = new Map<string, (account: string) => Scope | undefined>();
-/** Workspaces whose data is being copied. */
-const moving = new Map<string, Promise<unknown>>();
+const relocated = new Map<string, Move | undefined>();
+const copied = new Set<string>();
 
 export function locate(account: string, workspace: string): Scope {
-  const relocate = relocated.get(workspace);
-  if (!relocate) {
-    return { account, workspace };
+  const move = relocated.get(workspace);
+  if (move) {
+    return { account: ownerAfter(account, move.account), workspace: move.to };
   }
-  const scope = relocate(account);
-  if (!scope) {
+  if (relocated.has(workspace)) {
     throw new PluginError('closed', 'The workspace was deleted');
   }
-  return scope;
+  return { account, workspace };
 }
 
-export const isMoving = (workspace: string) => moving.has(workspace);
+function relocate(from: string, move: Move) {
+  relocated.set(from, move);
+  for (const id of move.journals) {
+    copied.add(String(id));
+  }
+}
 
-/** Settles when a copy of this workspace's data, if any, has finished. */
-export const settled = (workspace: string) => moving.get(workspace);
+/** Whether this journal is in the new place of its workspace, or was. */
+export const isCopied = (id: JournalId) => copied.has(String(id));
 
-const movedTo = (to: string, target: string) => (account: string) => ({
-  account: ownerAfter(account, target),
-  workspace: to,
-});
+/**
+ * A moved workspace leaves this in every database, in the transaction that
+ * copies its data. So whoever writes there later knows that it is too late,
+ * even in a window that heard of nothing. No workspace has an empty id.
+ */
+const moveKey = (workspace: string) => ['', workspace];
+
+const readMove = (store: IDBObjectStore, workspace: string) =>
+  read<Move | undefined>(store.get(moveKey(workspace)));
 
 // Local workspaces of native clients, and web visitors who are not signed in,
 // share a scope. Converting a workspace gives what is there to one account.
 const ownerAfter = (account: string, target: string) =>
   account === 'local' ? target : account;
+
+/**
+ * Work in one transaction at the place of a workspace. Undefined if its data
+ * is no longer there. locate() then knows the new place.
+ */
+export async function transactAt<T>(
+  { db, workspace }: Place,
+  mode: IDBTransactionMode,
+  work: (store: IDBObjectStore) => Promise<T>,
+  options: Parameters<typeof transact>[3]
+) {
+  let move: Move | undefined;
+  const result = await transact(
+    db,
+    mode,
+    async store => {
+      move = await readMove(store, workspace);
+      return move ? undefined : { value: await work(store) };
+    },
+    options
+  );
+  if (move) {
+    relocate(workspace, move);
+    await followJournals(db, workspace).catch(error =>
+      console.warn('Could not move open plugin data', error)
+    );
+  }
+  return result?.value;
+}
 
 let channel: BroadcastChannel | undefined;
 
@@ -72,10 +117,10 @@ export function connectWindows() {
     if (data.type === 'changed') {
       changes.emit({ ...data, local: false });
     } else if (data.type === 'moved') {
-      relocated.set(data.from, movedTo(data.to, data.account));
+      relocate(data.from, data.move);
       invoke(flushWriters, 'Could not save open plugin data');
     } else if (!relocated.has(data.workspace)) {
-      relocated.set(data.workspace, () => undefined);
+      relocated.set(data.workspace, undefined);
     }
   };
   // Only Node has this. A channel must not keep its tests running.
@@ -97,9 +142,9 @@ export function changed(change: Change) {
 /**
  * Copy the plugin data of a local workspace that becomes a cloud workspace of
  * `account`, for installed and removed plugins alike. Sessions of the old
- * workspace wait, and then continue in the new one. If this rejects, they stay
- * where they are: keep the old workspace. deleteWorkspaceData() removes the
- * originals.
+ * workspace in any window wait, and then continue in the new one. If this
+ * rejects, they stay where they are: keep the old workspace.
+ * deleteWorkspaceData() removes the originals.
  */
 export async function copyWorkspaceData(
   from: string,
@@ -110,77 +155,149 @@ export async function copyWorkspaceData(
     return;
   }
   await flushWriters();
-  // Transactions that started before this line finish before the copy reads.
-  // Everything after it waits.
-  const { promise, resolve } = Promise.withResolvers<void>();
-  moving.set(from, promise);
+  const saved = await listDatabases();
+  // What the account itself wrote is more specific than what it takes over.
+  saved.sort(
+    (a, b) => Number(a.account === 'local') - Number(b.account === 'local')
+  );
+  const sources = saved.map(({ account: owner, id }) => database(owner, id));
+  const move: Move = { to, account, journals: [] };
+  const earlier = new Map<string, Move | undefined>();
+  let isMarked = false;
   try {
-    const saved = await listDatabases();
-    // What the account itself wrote is more specific than what it takes over.
-    saved.sort(
-      (a, b) => Number(a.account === 'local') - Number(b.account === 'local')
-    );
-    for (const { account: owner, id } of saved) {
-      const target = database(ownerAfter(owner, account), id);
-      await copyCollections(database(owner, id), target, from, to);
+    await hold(sources, async inside => {
+      for (const { account: owner, id } of saved) {
+        const source = { db: database(owner, id), workspace: from };
+        const target = {
+          db: database(ownerAfter(owner, account), id),
+          workspace: to,
+        };
+        // After an earlier conversion whose original could not be deleted,
+        // sessions went on in the new workspace.
+        const known = await inside(source.db, store => readMove(store, from));
+        earlier.set(source.db, known);
+        if (known) {
+          source.db = database(ownerAfter(owner, known.account), id);
+          source.workspace = known.to;
+        }
+        if (source.workspace !== to) {
+          move.journals.push(
+            ...(await copyCollections(inside, source, target))
+          );
+        }
+      }
+      isMarked = true;
+      for (const source of sources) {
+        await inside(source, async store => {
+          store.put(move, moveKey(from));
+        });
+      }
+    });
+  } catch (error) {
+    if (isMarked) {
+      // Some of the databases can have been saved.
+      for (const [source, known] of earlier) {
+        await transact(source, 'readwrite', async store => {
+          store.delete(moveKey(from));
+          if (known) {
+            store.put(known, moveKey(from));
+          }
+        }).catch(console.warn);
+      }
     }
-    relocated.set(from, movedTo(to, account));
-    send({ type: 'moved', from, to, account });
-  } finally {
-    moving.delete(from);
-    resolve();
+    throw error;
   }
+  relocate(from, move);
+  send({ type: 'moved', from, move });
 }
 
-async function copyCollections(
-  source: string,
-  target: string,
-  from: string,
-  to: string
-) {
-  const inside = async <T>(
-    db: string,
-    prefix: Prefix,
-    work: (data: StoredCollection) => Promise<T>,
-    mode: IDBTransactionMode = 'readonly'
-  ) => {
-    const result = await transact(
-      db,
-      mode,
-      store => work(new StoredCollection(store, prefix)),
-      { strict: mode === 'readwrite' }
-    );
-    return result?.value as T;
-  };
-  const found = await transact(source, 'readonly', store =>
-    collections(store, from)
+/** Returns the ids of the journals that were there. */
+async function copyCollections(inside: Inside, source: Place, target: Place) {
+  const ids: JournalId[] = [];
+  const found = await inside(source.db, store =>
+    collections(store, source.workspace)
   );
-  for (const { name, version } of found?.value ?? []) {
-    const own = await inside(target, [to, name], data => data.version());
+  for (const { name, version } of found) {
+    const at = <T>(
+      { db, workspace }: Place,
+      work: (data: StoredCollection) => Promise<T>
+    ) =>
+      inside(db, store => work(new StoredCollection(store, [workspace, name])));
+    const journals = await at(source, data => data.journals());
+    ids.push(...journals.map(({ id }) => id));
+    const own = await at(target, data => data.version());
     if (own === undefined) {
-      const entries = await inside(source, [from, name], data =>
-        data.entries()
-      );
-      const add = async (data: StoredCollection) => data.addEntries(entries);
-      await inside(target, [to, name], add, 'readwrite');
+      const entries = await at(source, data => data.entries());
+      await at(target, async data => data.addEntries(entries));
       continue;
     }
-    // The account already has this collection, or an earlier attempt stopped
-    // halfway. Never replace a record that is there.
-    const items = await inside(source, [from, name], data => data.export());
-    const journals = await inside(source, [from, name], data =>
-      data.journals()
-    );
-    const merge = async (data: StoredCollection) => {
+    // The account already has this collection. Never replace a record that is
+    // there.
+    const items = await at(source, data => data.export());
+    await at(target, async data => {
+      const taken = await data.taken();
       await data.add(items, key =>
         own === version ? key : claimedKey(key, version)
       );
-      for (const { id, ...journal } of journals) {
-        data.saveJournal(id, journal);
+      for (const journal of journals) {
+        await data.copyJournal(journal, taken);
       }
-    };
-    await inside(target, [to, name], merge, 'readwrite');
+    });
   }
+  return ids;
+}
+
+/**
+ * A page that ends can still store journals where its workspace was before.
+ * Take them along, and then `remove` the originals of everything.
+ */
+async function followJournals(db: string, from: string, remove = false) {
+  const find = async (store: IDBObjectStore) => {
+    const move = await readMove(store, from);
+    const known = new Set(move?.journals.map(String));
+    const late: { name: string; journals: SavedJournal[] }[] = [];
+    for (const { name } of move ? await collections(store, from) : []) {
+      const data = new StoredCollection(store, [from, name]);
+      const journals = await data.journals();
+      late.push({
+        name,
+        journals: journals.filter(
+          ({ id, version }) => version > 0 && !known.has(String(id))
+        ),
+      });
+    }
+    return { move, late };
+  };
+  const before = await transact(db, 'readonly', find);
+  if (!remove && !before?.value.late.some(({ journals }) => journals.length)) {
+    return;
+  }
+  const move = before?.value.move;
+  const [owner, id] = databaseParts(db);
+  const target = move && database(ownerAfter(owner, move.account), id);
+  await hold(target ? [db, target] : [db], async inside => {
+    const { late } = await inside(db, find);
+    if (move && target) {
+      await inside(target, async store => {
+        for (const { name, journals } of late) {
+          const data = new StoredCollection(store, [move.to, name]);
+          for (const journal of journals) {
+            await data.copyJournal(journal);
+          }
+        }
+      });
+    }
+    await inside(db, async store => {
+      if (remove) {
+        store.delete(IDBKeyRange.bound([from], [from, last], false, true));
+        return;
+      }
+      for (const { name, journals } of late) {
+        const data = new StoredCollection(store, [from, name]);
+        journals.forEach(({ id }) => data.deleteJournal(id));
+      }
+    });
+  });
 }
 
 /** Delete what plugins stored for a workspace, in every account. */
@@ -190,22 +307,19 @@ export async function deleteWorkspaceData(workspace: string) {
   }
   // An open session must not write its last batch after this.
   if (!relocated.has(workspace)) {
-    relocated.set(workspace, () => undefined);
+    relocated.set(workspace, undefined);
   }
   send({ type: 'deleted', workspace });
   for (const { account, id } of await listDatabases()) {
     const name = database(account, id);
-    await enqueue(name, () =>
-      transact(name, 'readwrite', async store => {
-        store.delete(
-          IDBKeyRange.bound([workspace], [workspace, last], false, true)
-        );
-      })
-    );
+    await enqueue(name, () => followJournals(name, workspace, true));
   }
 }
 
-/** Names and format versions of the collections in one workspace. */
+/**
+ * Names and format versions of the collections in one workspace. One can have
+ * only journals, if the page closed before its first batch was saved.
+ */
 export async function collections(store: IDBObjectStore, workspace: string) {
   const found: { name: string; version: number }[] = [];
   let after: IDBValidKey = [workspace];
@@ -216,11 +330,11 @@ export async function collections(store: IDBObjectStore, workspace: string) {
       return found;
     }
     const [, name] = next as string[];
-    const version = await new StoredCollection(store, [
-      workspace,
-      name,
-    ]).version();
-    if (version !== undefined) {
+    const data = new StoredCollection(store, [workspace, name]);
+    const version =
+      (await data.version()) ??
+      Math.max(0, ...(await data.journals()).map(({ version }) => version));
+    if (version) {
       found.push({ name, version });
     }
     after = [workspace, name, last];

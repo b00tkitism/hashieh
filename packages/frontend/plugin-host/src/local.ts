@@ -9,10 +9,13 @@ import {
 } from './local-database';
 import {
   detached,
+  type Journal,
   type JournalId,
   type Migrate,
   type Prefix,
   type Prepared,
+  remaining,
+  type SavedJournal,
   StoredCollection,
   type Value,
 } from './local-format';
@@ -21,14 +24,19 @@ import {
   changes as savedChanges,
   collections,
   connectWindows,
-  isMoving,
+  isCopied,
   locate,
-  settled,
+  type Place,
+  transactAt,
 } from './local-scope';
 import {
   createWriter,
+  isLive,
   type LocalChange,
+  type Outcome,
+  type Unsaved,
   type UnsavedChanges,
+  type Write,
 } from './local-writer';
 import type { WorkspaceBinding } from './workspace';
 
@@ -62,14 +70,31 @@ type Owner = {
   unsaved(changes: UnsavedChanges): { dispose(): void };
 };
 
-/** A journal that no longer fits what the collection has. */
-type Conflict = { batch: Prepared[]; error: unknown };
+/** Journals that this page has shown to the user, who has not decided yet. */
+const offers = new Set<string>();
+
+const isConflict = (error: unknown) =>
+  error instanceof PluginError && error.code === 'conflict';
+
+const newerData = () =>
+  new PluginError('conflict', 'Newer data has been saved');
+
+/** Whether only the user can decide what to do with it. */
+const isRefused = ({ offered, version }: SavedJournal) =>
+  !!offered || version < 0;
+
+const isAt = (a: Place, b: Place) =>
+  a.db === b.db && a.workspace === b.workspace;
+
+const keysOf = (batches: { batch: Prepared[] }[]) =>
+  new Set(batches.flatMap(({ batch }) => batch.map(({ key }) => key)));
 
 type Access<T> = {
   mode: IDBTransactionMode;
   validate: () => void;
   strict?: boolean;
-  work: (store: IDBObjectStore, workspace: string) => Promise<T>;
+  started?: Write['started'];
+  work: (store: IDBObjectStore, place: Place) => Promise<T>;
 };
 
 function checkName(name: string) {
@@ -97,7 +122,10 @@ function prepare(changes: LocalChange[]): Prepared[] {
     return {
       key,
       expected: change.expected,
-      value: 'value' in change ? detached(change.value) : undefined,
+      ...('value' in change && {
+        value: detached(change.value),
+        revision: crypto.randomUUID(),
+      }),
     };
   });
   if (new Set(batch.map(item => item.key)).size !== batch.length) {
@@ -154,7 +182,7 @@ export function localStorageAPI(
     // A handle stays with the account that opened it.
     const scopeAccount = account();
     const session = binding.session;
-    const locateDatabase = () => {
+    const locatePlace = (): Place => {
       const scope = locate(scopeAccount, workspace);
       return { db: database(scope.account, id), workspace: scope.workspace };
     };
@@ -167,30 +195,25 @@ export function localStorageAPI(
       /** The place of this workspace's data, unless it was deleted. */
       find() {
         try {
-          return locateDatabase();
+          return locatePlace();
         } catch {
           return undefined;
         }
       },
-      async access<T>({ mode, validate, strict, work }: Access<T>) {
+      async access<T>({ mode, validate, strict, started, work }: Access<T>) {
         for (;;) {
-          await settled(workspace);
           validate();
-          const place = locateDatabase();
-          const result = await transact(
-            place.db,
+          const place = locatePlace();
+          const result = await transactAt(
+            place,
             mode,
-            store => work(store, place.workspace),
+            store => work(store, place),
             {
               strict,
+              started,
               ready() {
                 validate();
-                // A conversion can begin while the database opens.
-                return (
-                  !isMoving(workspace) &&
-                  locateDatabase().db === place.db &&
-                  locateDatabase().workspace === place.workspace
-                );
+                return isAt(place, locatePlace());
               },
             }
           );
@@ -279,67 +302,127 @@ export function localStorageAPI(
             `Collection ${name} has version ${current}, not ${version}; migration required`
           );
 
+    /** Journals that this handle has tried to save. */
+    const tried = new Set<string>();
+
+    /** Whether the batch of a page that has ended can be saved now. */
+    const isPending = ({ id, version: from, offered }: SavedJournal) =>
+      from > 0 &&
+      !offered &&
+      !isLive(id[1]) &&
+      !tried.has(String(id)) &&
+      canRead(from);
+
+    const canRead = (from: number) =>
+      from === version || (from < version && !!convert);
+
+    const converted = (batch: Prepared[], from: number) =>
+      from === version || !convert
+        ? batch
+        : batch.map(change =>
+            change.value === undefined
+              ? change
+              : { ...change, value: convert(change.key, change.value, from) }
+          );
+
     async function run<T>(
       mode: IDBTransactionMode,
-      work: (data: StoredCollection, touched: Set<string>) => Promise<T>,
+      work: (
+        data: StoredCollection,
+        touched: Set<string>,
+        journals: SavedJournal[],
+        place: Place
+      ) => Promise<T>,
       // The first access may change the version of the collection. A writer
       // may also create it again, and finishes its batches after teardown. No
       // read result or migration callback is exposed after that.
       {
         first = false,
         accepted = false,
-        before,
-      }: { first?: boolean; accepted?: boolean; before?: JournalId } = {}
+        write,
+      }: { first?: boolean; accepted?: boolean; write?: Write } = {}
     ): Promise<T> {
       const validate = accepted ? checkInstallation : guard;
       if (!accepted) {
         await waitForAccepted(scope);
       }
-      let touched = new Set<string>();
-      let conflicts: Conflict[] = [];
-      const { value, db, workspace } = await scope.access({
-        mode,
-        validate,
-        strict: accepted,
-        work: async (store, id) => {
-          const data = new StoredCollection(store, [id, name]);
-          const current = await data.version();
-          validate();
-          if (first || (accepted && current === undefined)) {
-            touched = await initialize(data, current);
-          } else if (current !== version) {
-            throw wrongVersion(current);
-          }
-          if (first || accepted) {
-            for (const key of await data.adopt(version, convert)) {
-              touched.add(key);
+      const access = { validate, started: write?.started };
+      for (;;) {
+        let touched = new Set<string>();
+        let journals: SavedJournal[] = [];
+        const { value, ...place } = await scope.access({
+          ...access,
+          mode,
+          strict: accepted,
+          work: async (store, place) => {
+            touched = new Set();
+            const data = new StoredCollection(store, [place.workspace, name]);
+            const current = await data.version();
+            validate();
+            if (first || (accepted && current === undefined)) {
+              touched = await initialize(data, current);
+            } else if (current !== version) {
+              throw wrongVersion(current);
             }
-            conflicts = await replay(data, touched, before);
-          }
-          const result = await work(data, touched);
+            if (first || accepted) {
+              for (const key of await data.adopt(version, convert)) {
+                touched.add(key);
+              }
+            }
+            journals = mode === 'readonly' ? [] : await data.journals();
+            if (journals.some(isPending)) {
+              return undefined;
+            }
+            for (const journal of journals) {
+              data.expireJournal(journal);
+            }
+            const result = await work(data, touched, journals, place);
+            validate();
+            return { result };
+          },
+        });
+        if (mode === 'readonly') {
           validate();
-          return result;
-        },
-      });
-      if (mode === 'readonly') {
-        validate();
-      } else {
-        // The data is on disk. Whatever happened since, this did not fail.
-        changed({ db, prefix: [workspace, name], keys: [...touched] });
-        conflicts.forEach(report);
+        } else {
+          // The data is on disk. Whatever happened since, this did not fail.
+          changed({ ...prefixed(place), keys: [...touched] });
+          if (first) {
+            journals.filter(({ offered }) => offered).forEach(offer);
+          }
+        }
+        if (value) {
+          return value.result;
+        }
+        // What was stored before comes first, as if its page had not ended.
+        // Without it, for example on a full disk, the rest must still work.
+        try {
+          await replay(access);
+        } catch (error) {
+          console.warn('Could not save plugin data of a closed page', error);
+        }
       }
-      return value;
     }
 
-    /** Writes everything, or nothing if a revision is not the expected one. */
+    const prefixed = ({ db, workspace }: Place) => ({
+      db,
+      prefix: [workspace, name] as Prefix,
+    });
+
+    /**
+     * Writes everything, or nothing if a revision is not the expected one.
+     * `older` are the journals that stay and must not replace this later.
+     */
     async function save(
       data: StoredCollection,
       touched: Set<string>,
-      batch: Prepared[]
+      batch: Prepared[],
+      older: Iterable<SavedJournal> = [],
+      writer?: string
     ) {
       const depth = await data.depth();
       const items = new Map<string, Awaited<ReturnType<typeof data.item>>>();
-      for (const { key, expected } of batch) {
+      for (const { key, expected: revision, base } of batch) {
+        const expected = revision === undefined ? base : revision;
         if (depth === undefined && expected === undefined) {
           continue;
         }
@@ -351,125 +434,368 @@ export function localStorageAPI(
       }
       const deleted = batch.filter(({ value }) => value === undefined);
       await data.deleteClaimed(new Set(deleted.map(({ key }) => key)));
-      return batch.map(({ key, value }) => {
+      const keys = keysOf([{ batch }]);
+      for (const journal of older) {
+        data.replaceInJournal(journal, keys, writer);
+      }
+      return batch.map(({ key, value, revision }) => {
         touched.add(key);
         if (value === undefined) {
           data.delete(key, items.get(key));
           return null;
         }
-        return data.write(key, value, items.get(key), depth);
+        return data.write(key, value, items.get(key), depth, revision);
       });
     }
 
-    /** Save what pages that closed could only store as a journal. */
-    async function replay(
-      data: StoredCollection,
-      touched: Set<string>,
-      before?: JournalId
-    ) {
-      const conflicts: Conflict[] = [];
-      for (const journal of await data.journals(before)) {
-        const { id, version: from } = journal;
-        let { batch } = journal;
-        if (from > version || (from < version && !convert)) {
-          continue;
-        }
-        if (from < version && convert) {
-          try {
-            batch = batch.map(change =>
-              change.value === undefined
-                ? change
-                : { ...change, value: convert(change.key, change.value, from) }
-            );
-          } catch (error) {
-            // Like claimed records, it waits for a release that can.
-            console.warn('Could not migrate older plugin data', error);
-            continue;
-          }
-        }
-        data.deleteJournal(id);
-        try {
-          await save(data, touched, batch);
-        } catch (error) {
-          if (!(error instanceof PluginError && error.code === 'conflict')) {
-            throw error;
-          }
-          conflicts.push({ batch, error });
+    /** Save what pages that ended could only store as a journal. */
+    async function replay(access: Pick<Access<void>, 'validate' | 'started'>) {
+      let touched = new Set<string>();
+      let conflicts: SavedJournal[] = [];
+      const seen = new Set<string>();
+      try {
+        const place = await scope.access({
+          ...access,
+          mode: 'readwrite',
+          strict: true,
+          async work(store, { workspace }) {
+            touched = new Set();
+            conflicts = [];
+            const data = new StoredCollection(store, [workspace, name]);
+            if ((await data.version()) !== version) {
+              return;
+            }
+            const journals = await data.journals();
+            const older: SavedJournal[] = [];
+            for (const [index, journal] of journals.entries()) {
+              if (!isPending(journal)) {
+                older.push(journal);
+                continue;
+              }
+              const { id, version: from } = journal;
+              seen.add(String(id));
+              // A writer's later batches do not know a revision that this one
+              // gets.
+              const replaced = keysOf(
+                journals.slice(index + 1).filter(later => later.id[1] === id[1])
+              );
+              let batch = remaining(journal).filter(
+                ({ key }) => !replaced.has(key)
+              );
+              try {
+                batch = converted(batch, from);
+              } catch (error) {
+                // Like claimed records, it waits for a release that can.
+                console.warn('Could not migrate older plugin data', error);
+                older.push(journal);
+                continue;
+              }
+              try {
+                await save(data, touched, batch, older, id[1]);
+                data.deleteJournal(id);
+              } catch (error) {
+                if (!isConflict(error)) {
+                  throw error;
+                }
+                // It stays on the disk until the user has decided.
+                data.offerJournal(journal);
+                older.push(journal);
+                conflicts.push(journal);
+              }
+            }
+          },
+        });
+        changed({ ...prefixed(place), keys: [...touched] });
+        conflicts.forEach(offer);
+      } finally {
+        for (const id of seen) {
+          tried.add(id);
         }
       }
-      return conflicts;
     }
 
-    /** Another page changed the same keys after this batch was made. */
-    function report({ batch, error }: Conflict) {
-      let notice: { dispose(): void } | undefined;
-      const discard = () => notice?.dispose();
-      notice = owner?.unsaved({
+    /** Someone else changed the same keys after this batch was made. */
+    function offer(journal: SavedJournal) {
+      const { id, version: from } = journal;
+      const key = String(id);
+      const batch = remaining(journal);
+      if (!owner || !batch.length || offers.has(key) || isLive(id[1])) {
+        return;
+      }
+      offers.add(key);
+      const done = () => {
+        offers.delete(key);
+        notice.dispose();
+      };
+      const notice = owner.unsaved({
         collection: name,
-        error,
+        error: newerData(),
         current: () => batch,
         async retry() {
           await accept(scope, () =>
-            run('readwrite', (data, touched) => save(data, touched, batch), {
-              accepted: true,
-            })
+            run(
+              'readwrite',
+              async (data, touched, journals) => {
+                const saved = journals.find(other => String(other.id) === key);
+                // Otherwise it was decided elsewhere.
+                if (saved && saved.version > 0) {
+                  if (!canRead(from)) {
+                    throw wrongVersion(from);
+                  }
+                  const rest = converted(remaining(saved), from);
+                  const older = journals.filter(other => other !== saved);
+                  await save(data, touched, rest, older);
+                  data.deleteJournal(id);
+                }
+              },
+              { accepted: true }
+            )
           );
-          discard();
+          done();
         },
-        discard,
+        discard() {
+          updateJournals(data => data.giveUpJournal(id)).catch(error =>
+            console.warn('Could not delete a journal', error)
+          );
+          done();
+        },
       });
     }
+
+    const updateJournals = (work: (data: StoredCollection) => void) =>
+      accept(scope, () =>
+        scope.access({
+          mode: 'readwrite',
+          validate: checkInstallation,
+          work: async (store, { workspace }) =>
+            work(new StoredCollection(store, [workspace, name])),
+        })
+      );
+
+    const find = (journals: SavedJournal[], id: JournalId) =>
+      journals.find(other => String(other.id) === String(id));
+
+    /**
+     * What to save of a writer's batch. Undefined if another page has saved its
+     * journal. Nobody can add that journal after this transaction.
+     */
+    function claim(
+      data: StoredCollection,
+      { id, batch, journal }: Unsaved,
+      saved: SavedJournal | undefined,
+      place: Place
+    ) {
+      if (!saved && journal && (isAt(journal, place) || isCopied(id))) {
+        return undefined;
+      }
+      if (saved) {
+        data.deleteJournal(id);
+      } else {
+        data.precedeJournal(id);
+      }
+      return saved && saved.version > 0 ? remaining(saved) : batch;
+    }
+
+    /** Save the batches that failed before, as far as they still count. */
+    async function saveEarlier(
+      data: StoredCollection,
+      touched: Set<string>,
+      write: Write,
+      journals: SavedJournal[],
+      place: Place
+    ) {
+      const [at, writer] = write.id;
+      const outcome: Outcome['earlier'] = new Map();
+      const earlier = write.earlier();
+      const others = journals.filter(({ id }) => id[1] !== writer);
+      for (const { id } of journals) {
+        // The rest was saved, or belongs to commits that were rejected.
+        const isOld = id[1] === writer && id[0] < at;
+        if (isOld && !earlier.some(item => item.id[0] === id[0])) {
+          data.deleteJournal(id);
+        }
+      }
+      for (const [index, item] of earlier.entries()) {
+        const { id } = item;
+        const saved = find(journals, id);
+        const conflict =
+          item.conflict ?? (saved && isRefused(saved) && newerData());
+        if (conflict && !write.isRetry) {
+          outcome.set(item, { conflict });
+          if (
+            item.journal &&
+            !saved &&
+            !isAt(item.journal, place) &&
+            !isCopied(id)
+          ) {
+            const { batch } = item;
+            data.addJournal(id, { version, batch, offered: true });
+          }
+          continue;
+        }
+        const claimed = claim(data, item, saved, place);
+        const replaced = keysOf([...earlier.slice(index + 1), write]);
+        try {
+          if (claimed) {
+            const batch = claimed.filter(({ key }) => !replaced.has(key));
+            await save(data, touched, batch, others, writer);
+          }
+          outcome.set(item, {});
+        } catch (error) {
+          if (!claimed || !isConflict(error)) {
+            throw error;
+          }
+          outcome.set(item, { conflict: error });
+          data.deleteJournal(id);
+          if (item.journal || saved) {
+            data.addJournal(id, { version, batch: claimed, offered: true });
+          }
+        }
+      }
+      return outcome;
+    }
+
+    /** What the collection has now, for changes that name no revision. */
+    async function revisions(batch: Prepared[]) {
+      const { value } = await scope.access({
+        mode: 'readonly',
+        validate: checkInstallation,
+        async work(store, { workspace }) {
+          const data = new StoredCollection(store, [workspace, name]);
+          const found = new Map<string, string | null>();
+          for (const { key, expected } of batch) {
+            if (expected === undefined) {
+              found.set(key, (await data.item(key))?.revision ?? null);
+            }
+          }
+          return found;
+        },
+      });
+      return value;
+    }
+
+    async function saveBatch(first: boolean, write: Write): Promise<Outcome> {
+      const { id, batch } = write;
+      const options = { first, accepted: true, write };
+      let place: Place | undefined;
+      const work = async (
+        data: StoredCollection,
+        touched: Set<string>,
+        journals: SavedJournal[],
+        current: Place
+      ): Promise<Outcome> => {
+        place = current;
+        const earlier = await saveEarlier(
+          data,
+          touched,
+          write,
+          journals,
+          current
+        );
+        if (!batch.length) {
+          return { earlier, revisions: [] };
+        }
+        const saved = find(journals, id);
+        if (saved && saved.version < 0) {
+          throw newerData();
+        }
+        const claimed = claim(data, write, saved, current);
+        if (!claimed) {
+          const known = batch.map(({ revision }) => revision ?? null);
+          return { earlier, revisions: known };
+        }
+        const waiting = [...earlier].flatMap(([item, { conflict }]) =>
+          conflict ? (find(journals, item.id) ?? []) : []
+        );
+        const others = journals.filter(other => other.id[1] !== id[1]);
+        const older = [...others, ...waiting];
+        const revisions = await save(data, touched, claimed, older, id[1]);
+        return { earlier, revisions };
+      };
+      try {
+        const outcome = await run('readwrite', work, options);
+        await leaveOldPlace([write, ...outcome.earlier.keys()], place);
+        return outcome;
+      } catch (error) {
+        if (!isConflict(error)) {
+          write.found = await revisions(batch).catch(() => undefined);
+        }
+        throw error;
+      }
+    }
+
+    /** The workspace has moved. These batches are in its new place now. */
+    async function leaveOldPlace(batches: Unsaved[], place?: Place) {
+      for (const item of batches) {
+        if (item.journal && place && !isAt(item.journal, place)) {
+          await deleteJournal(item).catch(error =>
+            console.warn('Could not delete a journal', error)
+          );
+          item.journal = place;
+        }
+      }
+    }
+
+    async function deleteJournal({ id, journal = scope.find() }: Unsaved) {
+      if (journal) {
+        checkInstallation();
+        await transact(journal.db, 'readwrite', async store =>
+          new StoredCollection(store, [journal.workspace, name]).deleteJournal(
+            id
+          )
+        );
+      }
+    }
+
+    /** Hear about saved changes of this collection from any window. */
+    const watch = (fn: (event: LocalEvent) => void) =>
+      savedChanges.subscribe(event => {
+        const place = scope.find();
+        if (
+          place?.db === event.db &&
+          place.workspace === event.prefix[0] &&
+          event.prefix[1] === name
+        ) {
+          return fn({ keys: [...event.keys], local: event.local });
+        }
+      });
 
     return {
       scope,
       open: () => run('readwrite', async () => {}, { first: true }),
+      /** Create or convert the collection for a writer. */
+      initialize: () =>
+        accept(scope, () =>
+          run('readwrite', async () => {}, { first: true, accepted: true })
+        ),
       /** Save a batch. Later calls do not convert the collection again. */
-      accept(
-        batch: Prepared[],
-        first: boolean,
-        id?: JournalId,
-        wasJournaled = () => false
-      ) {
-        const work = async (data: StoredCollection, touched: Set<string>) => {
-          if (id && wasJournaled()) {
-            if (!(await data.hasJournal(id))) {
-              // Another page has replayed it.
-              const items = batch.map(({ key }) => data.item(key));
-              return (await Promise.all(items)).map(
-                item => item?.revision ?? null
-              );
-            }
-            data.deleteJournal(id);
-          }
-          return save(data, touched, batch);
-        };
-        const options = { first, accepted: true, before: id };
-        return accept(scope, () => run('readwrite', work, options));
-      },
-      forget(id: JournalId) {
-        const work = async (data: StoredCollection) => data.deleteJournal(id);
-        const options = { accepted: true, before: id };
-        return accept(scope, () => run('readwrite', work, options));
-      },
+      accept: (first: boolean, write: Write) =>
+        accept(scope, () => saveBatch(first, write)),
+      forget: (item: Unsaved) => accept(scope, () => deleteJournal(item)),
       /** Store the batch without reading anything first. */
       async journal(
         connection: ReturnType<typeof keepOpen>,
-        batch: Prepared[],
-        id: JournalId
-      ) {
+        id: JournalId,
+        journal: Omit<Journal, 'version'>,
+        interrupt: () => void
+      ): Promise<Place | undefined> {
         const target = scope.find();
         if (target?.db !== connection.name) {
-          return false;
+          return undefined;
         }
         checkInstallation();
         const prefix: Prefix = [target.workspace, name];
-        return connection.writeNow(store =>
-          new StoredCollection(store, prefix).saveJournal(id, {
-            version,
-            batch,
-          })
+        const isStored = await connection.writeNow(
+          store =>
+            new StoredCollection(store, prefix).addJournal(id, {
+              ...journal,
+              version,
+            }),
+          interrupt
         );
+        return isStored ? target : undefined;
       },
+      watch,
       store: {
         keys: () => run('readonly', data => data.keys()),
         get: (key: string) => {
@@ -510,23 +836,14 @@ export function localStorageAPI(
         async commit(changes: LocalChange[]) {
           guard();
           const batch = prepare(changes);
-          return run('readwrite', (data, touched) =>
-            save(data, touched, batch)
+          return run('readwrite', (data, touched, journals) =>
+            save(data, touched, batch, journals)
           );
         },
         onDidChange(fn: (event: LocalEvent) => void) {
           guard();
           const notify = owner?.lifetime.timed('event:storage.local', fn) ?? fn;
-          const stop = savedChanges.subscribe(event => {
-            const place = scope.find();
-            if (
-              place?.db === event.db &&
-              place.workspace === event.prefix[0] &&
-              event.prefix[1] === name
-            ) {
-              return notify({ keys: [...event.keys], local: event.local });
-            }
-          });
+          const stop = watch(notify);
           const cleanup = () => {
             stop();
             scope.session.removeEventListener('abort', end);
@@ -570,7 +887,7 @@ export function localStorageAPI(
       const { value } = await scope.access({
         mode: 'readonly',
         validate: scope.guard,
-        work: collections,
+        work: (store, place) => collections(store, place.workspace),
       });
       scope.guard();
       return value;
@@ -583,8 +900,8 @@ export function localStorageAPI(
           mode: 'readwrite',
           validate: scope.guard,
           strict: true,
-          async work(store, id) {
-            const data = new StoredCollection(store, [id, name]);
+          async work(store, place) {
+            const data = new StoredCollection(store, [place.workspace, name]);
             const keys = await data.keys();
             data.drop();
             return keys;
@@ -613,34 +930,32 @@ export function localStorageAPI(
       }
       let connection = keepOpen(current());
       let opened = false;
-      const save = async (
-        batch: Prepared[],
-        id?: JournalId,
-        wasJournaled?: () => boolean
-      ) => {
-        const done = target.accept(batch, !opened, id, wasJournaled);
-        const revisions = await done;
+      const save = async (write: Write) => {
+        const outcome = await target.accept(!opened, write);
         opened = true;
         if (current() && connection.name !== current()) {
           // The workspace became a cloud workspace.
           connection.dispose();
           connection = keepOpen(current());
         }
-        return revisions;
+        return outcome;
       };
       if (options?.migrate) {
         // Convert while the plugin runs. The first commit reports a failure.
-        save([]).catch(() => {});
+        target.initialize().then(
+          () => (opened = true),
+          () => {}
+        );
       }
       return createWriter({
         collection: name,
         capture,
         prepare,
         save,
-        journal: (batch, id) => target.journal(connection, batch, id),
+        journal: (...args) => target.journal(connection, ...args),
         forget: target.forget,
+        watch: fn => target.watch(({ keys }) => fn(keys)),
         released: () => connection.dispose(),
-        accepted: () => acceptedWrites(current()),
         check: target.scope.guard,
         signals: [target.scope.session, plugin],
         unsaved: owner?.unsaved.bind(owner),

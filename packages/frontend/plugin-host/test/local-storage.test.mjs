@@ -27,10 +27,10 @@ const page = () =>
 const main = await page();
 const wait = () => new Promise(resolve => setTimeout(resolve, 20));
 const until = async ready => {
-  for (let turn = 0; !ready() && turn < 200; turn++) {
+  for (let turn = 0; !(await ready()) && turn < 200; turn++) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
-  assert.ok(ready());
+  assert.ok(await ready());
 };
 const text = object => JSON.parse(JSON.stringify(object));
 const full = () => new DOMException('Full', 'QuotaExceededError');
@@ -180,6 +180,40 @@ test('an update can be rolled back and repeated without losing edits', async t =
     ['same', 'c'],
   ]);
 });
+
+for (const again of [false, true]) {
+  const steps = again ? 'two rollbacks' : 'a rollback';
+  test(`a release that follows ${steps} keeps newer edits`, async t => {
+    const name = `steps-${again}`;
+    const open = async version => {
+      const { local } = await setup(t, workspace(name));
+      return local.open('notes', {
+        version,
+        migrate: (_, value, from) => `${value}<${from}`,
+      });
+    };
+    const edit = async (version, ...keys) =>
+      (await open(version)).commit(
+        keys.map(key => ({ key, value: `${key}${version}` }))
+      );
+    await edit(1, 'a', 'b', 'c', 'd');
+    await edit(3, 'a', 'b', 'c', 'made');
+    await edit(1, 'b');
+    // This release is older than the one that was rolled back.
+    await edit(2, 'c', 'e');
+    if (again) {
+      await edit(1, 'd');
+    }
+    assert.deepEqual(await pairs(await open(3)), [
+      ['a', 'a3'],
+      ['b', 'b1<1<2'],
+      ['c', 'c2<2'],
+      ['d', 'd1<1'],
+      ['e', 'e2<2'],
+      ['made', 'made3'],
+    ]);
+  });
+}
 
 test('a release that the user replaced cannot convert the data back', async t => {
   const storage = memory();
@@ -508,7 +542,8 @@ for (const event of ['beforeunload', 'pagehide']) {
     window.dispatchEvent(new window.Event(event));
     await wait();
     stuck.mock.restore();
-    assert.equal((await journals(name)).length, 2);
+    const stored = await journals(name);
+    assert.equal(new Set(stored.map(([, , [, at]]) => at)).size, 2);
     const next = await setup(t, workspace(name));
     const saved = await next.local.open('notes');
     assert.deepEqual(
@@ -603,6 +638,235 @@ test('a journal that conflicts with newer data is offered to the user', async t 
   window.document.querySelector('dialog .ext-accept').click();
   await until(() => !host.unsavedWork.labels().length);
   assert.equal((await store.get('draft')).value, 'mine');
+});
+
+/** Return each batch once, as `capture` must. */
+const once = (...batches) => {
+  return () => batches.shift();
+};
+
+/** End the page. `work` starts with it, and nothing of it can finish. */
+async function endPage(t, work) {
+  const stuck = t.mock.method(IDBFactory.prototype, 'open', () => ({}));
+  work?.();
+  window.dispatchEvent(new window.Event('pagehide'));
+  await wait();
+  stuck.mock.restore();
+}
+
+/** Open the collection when no page can still be ending. */
+async function laterOpen(t, name) {
+  const { now } = Date;
+  t.mock.method(Date, 'now', () => now() + 120_000);
+  const { local } = await setup(t, workspace(name), { module: await page() });
+  await local.open('notes');
+}
+
+/** End the page as soon as its next regular write has a transaction. */
+function endDuringWrite(t) {
+  const { transaction } = IDBDatabase.prototype;
+  const mock = t.mock.method(
+    IDBDatabase.prototype,
+    'transaction',
+    function (...args) {
+      const tx = transaction.apply(this, args);
+      if (args[1] === 'readwrite') {
+        mock.mock.restore();
+        void endPage(t);
+      }
+      return tx;
+    }
+  );
+}
+
+test('a large journal consists of small records', async t => {
+  const name = 'journal-size';
+  const ending = await setup(t, workspace(name), { module: await page() });
+  const scene = {
+    text: 'Größe \ud83d\ude00\n'.repeat(20_000),
+    list: [null, 1.5],
+  };
+  const image = new Uint8Array(200_001).map((_, index) => index % 251);
+  const batch = [
+    { key: 'scene', value: scene },
+    { key: 'image', value: image.buffer },
+    { key: 'old', delete: true },
+    { key: 'empty', value: new ArrayBuffer(0) },
+    { key: 'none', expected: null, value: null },
+  ];
+  ending.local.writer('notes', once(batch));
+  await wait();
+  const { put, add } = IDBObjectStore.prototype;
+  const sizes = [];
+  for (const [method, run] of Object.entries({ put, add })) {
+    t.mock.method(IDBObjectStore.prototype, method, function (value, key) {
+      sizes.push(value.byteLength ?? JSON.stringify(value).length);
+      return run.call(this, value, key);
+    });
+  }
+  await endPage(t);
+  // Chromium stores records from 64 KiB only while the page still runs.
+  assert.ok(sizes.length > 10);
+  assert.ok(Math.max(...sizes) < 40_000, String(Math.max(...sizes)));
+  const { local } = await setup(t, workspace(name));
+  const store = await local.open('notes');
+  assert.deepEqual((await store.get('scene')).value, scene);
+  assert.deepEqual(new Uint8Array((await store.get('image')).value), image);
+  assert.equal((await store.get('empty')).value.byteLength, 0);
+  assert.equal((await store.get('none')).value, null);
+  assert.deepEqual(await journals(name), []);
+});
+
+for (const expected of [undefined, null]) {
+  const kind = expected === null ? 'expected' : 'unconditional';
+  test(`a page that ends during its ${kind} write saves it once`, async t => {
+    const name = `during-${kind}`;
+    const ending = await setup(t, workspace(name), { module: await page() });
+    const { local, host } = await setup(t, workspace(name));
+    const other = await local.open('notes');
+    const writer = ending.local.writer('notes', () => undefined);
+    await writer.commit([{ key: 'before', value: 1 }]);
+    await wait();
+    endDuringWrite(t);
+    await writer.commit([{ key: 'draft', expected, value: 'one' }]);
+    await wait();
+    // Another window goes on with the saved value.
+    const { value, revision } = await other.get('draft');
+    assert.equal(value, 'one');
+    await other.commit([{ key: 'draft', expected: revision, value: 'two' }]);
+    const next = await setup(t, workspace(name), { module: await page() });
+    const store = await next.local.open('notes');
+    assert.equal((await store.get('draft')).value, 'two');
+    assert.deepEqual(host.unsavedWork.labels(), []);
+    assert.deepEqual(next.host.unsavedWork.labels(), []);
+    await laterOpen(t, name);
+    assert.deepEqual(await journals(name), []);
+  });
+}
+
+test('a write that a hidden page interrupts is repeated', async t => {
+  const { local } = await setup(t, workspace('interrupted'));
+  const store = await local.open('notes', { history: 5 });
+  const writer = local.writer('notes', () => undefined);
+  await writer.commit([{ key: 'draft', value: 'one' }]);
+  await wait();
+  const { get } = IDBObjectStore.prototype;
+  const abort = t.mock.method(IDBTransaction.prototype, 'abort');
+  const mock = t.mock.method(IDBObjectStore.prototype, 'get', function (key) {
+    mock.mock.restore();
+    window.dispatchEvent(new window.Event('pagehide'));
+    return get.call(this, key);
+  });
+  const [revision] = await writer.commit([{ key: 'draft', value: 'two' }]);
+  assert.equal(abort.mock.callCount(), 1);
+  assert.deepEqual(await store.get('draft'), { revision, value: 'two' });
+  assert.equal((await store.history('draft')).length, 1);
+  assert.deepEqual(await journals('interrupted'), []);
+});
+
+test('a journal stays until its batch is saved', async t => {
+  const name = 'journal-kept';
+  const old = await setup(t, workspace(name), { module: await page() });
+  const store = await old.local.open('notes');
+  await store.commit([{ key: 'a', value: 'start' }]);
+  const { revision: expected } = await store.get('a');
+  old.local.writer(
+    'notes',
+    once(
+      [
+        { key: 'a', expected, value: 'one' },
+        { key: 'b', value: 'one' },
+      ],
+      [{ key: 'a', expected, value: 'two' }]
+    )
+  );
+  await wait();
+  t.mock.method(console, 'error', () => {});
+  const writes = failWrites(t, (_, key) => typeof key[2] === 'string');
+  window.dispatchEvent(new window.Event('pagehide'));
+  await until(() => old.host.unsavedWork.labels().length);
+  assert.ok((await journals(name)).length);
+  assert.equal((await store.get('a')).value, 'start');
+  // The page was only hidden. It ends with a newer batch.
+  await endPage(t);
+  writes.mock.restore();
+  const next = await setup(t, workspace(name));
+  assert.deepEqual(await pairs(await next.local.open('notes')), [
+    ['a', 'two'],
+    ['b', 'one'],
+  ]);
+  assert.deepEqual(next.host.unsavedWork.labels(), []);
+  assert.deepEqual(await journals(name), []);
+});
+
+for (const how of ['flush', 'discard']) {
+  test(`a page that goes on can ${how} a batch that it stored`, async t => {
+    const name = `journal-${how}`;
+    const { local, host } = await setup(t, workspace(name));
+    const store = await local.open('notes');
+    local.writer('notes', once([{ key: 'draft', value: 'one' }]));
+    await wait();
+    t.mock.method(console, 'error', () => {});
+    const writes = failWrites(t, (_, key) => typeof key[2] === 'string');
+    window.dispatchEvent(new window.Event('pagehide'));
+    await until(() => notices().length);
+    writes.mock.restore();
+    if (how === 'flush') {
+      await main.flushWriters();
+    } else {
+      notices()[0].querySelector('.ext-toast-action').click();
+      window.document.querySelector('dialog .ext-footer button').click();
+    }
+    await wait();
+    assert.deepEqual(host.unsavedWork.labels(), []);
+    assert.equal(notices().length, 0);
+    const saved = how === 'flush' ? [['draft', 'one']] : [];
+    assert.deepEqual(await pairs(store), saved);
+    await laterOpen(t, name);
+    assert.deepEqual(await journals(name), []);
+    assert.deepEqual(await pairs(store), saved);
+  });
+}
+
+test('a rejected commit is not saved from its journal', async t => {
+  const name = 'journal-rejected';
+  const { local } = await setup(t, workspace(name));
+  const store = await local.open('notes');
+  const writer = local.writer('notes', () => undefined);
+  await wait();
+  const writes = failWrites(t, (_, key) => key[2] === 'draft');
+  const rejected = writer.commit([{ key: 'draft', value: 1 }]);
+  const next = writer.commit([{ key: 'next', value: 1 }]);
+  window.dispatchEvent(new window.Event('pagehide'));
+  await assert.rejects(rejected, { code: 'quota' });
+  writes.mock.restore();
+  await next;
+  await wait();
+  await local.open('notes');
+  assert.deepEqual(await pairs(store), [['next', 1]]);
+});
+
+test('closing a writer rejects if an earlier commit fails', async t => {
+  const { local, host } = await setup(t, workspace('close-earlier'));
+  await local.open('notes');
+  t.mock.method(console, 'error', () => {});
+  const writes = failWrites(t, (_, key) => key[2] === 'a');
+  const writer = local.writer('notes', () => undefined);
+  const commit = writer.commit([{ key: 'a', value: 1 }]);
+  commit.catch(() => {});
+  await assert.rejects(writer.close(), { code: 'quota' });
+  await assert.rejects(commit, { code: 'quota' });
+  assert.equal(host.unsavedWork.labels().length, 1);
+  writes.mock.restore();
+  await main.flushWriters();
+  assert.deepEqual(host.unsavedWork.labels(), []);
+  // The final batch replaces a commit that fails.
+  const other = local.writer('notes', once([{ key: 'c', value: 2 }]));
+  failWrites(t, value => value.value === 'fails');
+  const replaced = other.commit([{ key: 'c', value: 'fails' }]);
+  replaced.catch(() => {});
+  await other.close();
+  await assert.rejects(replaced, { code: 'quota' });
 });
 
 for (const how of ['close', 'disable', 'dispose', 'workspace']) {
@@ -903,6 +1167,30 @@ test('plugin data follows a workspace to the cloud', async t => {
   assert.equal((await keys('alice', 'org.example.disabled')).length, 2);
 });
 
+test('a draft that only a journal has follows its workspace', async t => {
+  const old = await setup(t, workspace('draft-old'), { module: await page() });
+  old.local.writer('drafts', once([{ key: 'draft', value: 'precious' }]));
+  await wait();
+  await endPage(t);
+  const reopened = await setup(t, workspace('draft-old'));
+  const drafts = [{ name: 'drafts', version: 1 }];
+  assert.deepEqual(await reopened.local.collections(), drafts);
+  // An attempt whose original was not deleted can be repeated.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal(
+      await main.copyPluginData('draft-old', 'draft-new', 'alice'),
+      true
+    );
+  }
+  await main.deletePluginData('draft-old');
+  const cloud = await setup(t, workspace('draft-new', 'cloud'), {
+    account: 'alice',
+  });
+  assert.deepEqual(await cloud.local.collections(), drafts);
+  const store = await cloud.local.open('drafts');
+  assert.deepEqual(await pairs(store), [['draft', 'precious']]);
+});
+
 test('a copy that fails keeps the old data and can be repeated', async t => {
   const old = await setup(t, workspace('retry-old'));
   const store = await old.local.open('drafts');
@@ -935,6 +1223,518 @@ test('a copy that fails keeps the old data and can be repeated', async t => {
   assert.deepEqual(await pairs(await cloud.local.open('drafts')), [
     ['one', 'own'],
     ['two', 3],
+  ]);
+});
+
+/** Run something once, as soon as a matching record is written. */
+function duringWrite(t, matches, run) {
+  const { put } = IDBObjectStore.prototype;
+  const mock = t.mock.method(
+    IDBObjectStore.prototype,
+    'put',
+    function (...args) {
+      if (matches(...args)) {
+        mock.mock.restore();
+        run();
+      }
+      return put.apply(this, args);
+    }
+  );
+}
+
+const panelButton = (selector = '.ext-accept') => {
+  if (!window.document.querySelector('dialog')) {
+    notices()[0].querySelector('.ext-toast-action').click();
+  }
+  return window.document.querySelector(`dialog ${selector}`);
+};
+
+for (const how of ['close', 'workspace']) {
+  for (const newer of ['saved', 'deleted', 'made and deleted', 'elsewhere']) {
+    test(`a batch that failed on ${how} spares a key that was ${newer} since`, async t => {
+      const name = `stale-${how}-${newer}`;
+      const { local, host } = await setup(t, workspace(name));
+      const store = await local.open('notes');
+      if (newer !== 'made and deleted') {
+        await store.commit([{ key: 'draft', value: 'start' }]);
+      }
+      t.mock.method(console, 'error', () => {});
+      const writes = failWrites(t);
+      const writer = local.writer(
+        'notes',
+        once([{ key: 'draft', value: 'old' }])
+      );
+      if (how === 'close') {
+        await assert.rejects(writer.close(), { code: 'quota' });
+      } else {
+        host.binding.set();
+      }
+      await until(() => host.unsavedWork.labels().length);
+      writes.mock.restore();
+      host.binding.set(workspace(name));
+      const { local: current } =
+        newer === 'elsewhere'
+          ? await setup(t, workspace(name), { module: await page() })
+          : { local };
+      const next = current.writer('notes', () => undefined);
+      if (newer === 'elsewhere') {
+        // Events are lost while a page is suspended.
+        t.mock.method(BroadcastChannel.prototype, 'postMessage', () => {});
+      }
+      if (newer !== 'deleted') {
+        await next.commit([{ key: 'draft', value: 'NEW' }]);
+      }
+      if (newer.endsWith('deleted')) {
+        await next.commit([{ key: 'draft', delete: true }]);
+      }
+      const expected = newer.endsWith('deleted') ? [] : [['draft', 'NEW']];
+      const read = async () => pairs(await local.open('notes'));
+      await main.flushWriters();
+      assert.deepEqual(await read(), expected);
+      // Only the user can say which one counts.
+      assert.equal(host.unsavedWork.labels().length, 1);
+      panelButton().click();
+      const status = panelButton('[role=status]');
+      await until(() => status.textContent);
+      assert.match(status.textContent, /conflict/);
+      assert.deepEqual(await read(), expected);
+      panelButton('.ext-footer button').click();
+      await until(() => !host.unsavedWork.labels().length);
+      await main.flushWriters();
+      await laterOpen(t, name);
+      assert.deepEqual(await read(), expected);
+      assert.deepEqual(await journals(name), []);
+    });
+  }
+}
+
+test('a change that conflicts does not hold up later ones', async t => {
+  const { local, host } = await setup(t, workspace('poison'));
+  const store = await local.open('notes');
+  t.mock.method(console, 'error', () => {});
+  await store.commit([{ key: 'a', value: 'theirs' }]);
+  const writer = local.writer(
+    'notes',
+    once(
+      [{ key: 'a', expected: null, value: 'mine' }],
+      [{ key: 'b', value: 1 }],
+      [{ key: 'c', value: 1 }]
+    )
+  );
+  await main.flushWriters();
+  assert.equal(host.unsavedWork.labels().length, 1);
+  await main.flushWriters();
+  assert.deepEqual(await pairs(store), [
+    ['a', 'theirs'],
+    ['b', 1],
+  ]);
+  // The writer still says that not everything is saved.
+  await assert.rejects(writer.close(), { code: 'conflict' });
+  assert.deepEqual(await store.keys(), ['a', 'b', 'c']);
+  assert.equal(host.unsavedWork.labels().length, 1);
+});
+
+test('a batch that failed before survives the end of the page', async t => {
+  const name = 'failed-ends';
+  const old = await setup(t, workspace(name), { module: await page() });
+  await old.local.open('notes');
+  t.mock.method(console, 'error', () => {});
+  const batch = [{ key: 'draft', value: 'one' }];
+  const writer = old.local.writer('notes', once(batch));
+  await wait();
+  const writes = failWrites(t);
+  await assert.rejects(writer.close(), { code: 'quota' });
+  writes.mock.restore();
+  await endPage(t);
+  const { local } = await setup(t, workspace(name));
+  assert.deepEqual(await pairs(await local.open('notes')), [['draft', 'one']]);
+});
+
+for (const change of [{ value: 'NEW' }, { delete: true }]) {
+  const [kind] = Object.keys(change);
+  test(`a journal comes before a later ${kind} of an open handle`, async t => {
+    const name = `journal-before-${kind}`;
+    const ending = await setup(t, workspace(name), { module: await page() });
+    const { local, host } = await setup(t, workspace(name));
+    const store = await local.open('notes', { history: 2 });
+    ending.local.writer('notes', once([{ key: 'draft', value: 'old' }]));
+    await wait();
+    await endPage(t);
+    assert.ok((await journals(name)).length);
+    await store.commit([{ key: 'draft', ...change }]);
+    const expected = change.value ? [['draft', 'NEW']] : [];
+    assert.deepEqual(await pairs(store), expected);
+    const next = await setup(t, workspace(name), { module: await page() });
+    const reopened = await next.local.open('notes');
+    assert.deepEqual(await pairs(reopened), expected);
+    assert.deepEqual(
+      (await reopened.history('draft')).map(({ value }) => value),
+      change.value ? ['old'] : []
+    );
+    assert.deepEqual(await journals(name), []);
+    assert.deepEqual(host.unsavedWork.labels(), []);
+  });
+}
+
+test('a journal that has to wait does not replace newer data', async t => {
+  const name = 'journal-waits';
+  const ending = await setup(t, workspace(name), { module: await page() });
+  const options = { version: 2, migrate: (_, value) => value };
+  const first = await ending.local.open('notes');
+  await first.commit([{ key: 'draft', value: 'start' }]);
+  ending.local.writer(
+    'notes',
+    once([
+      { key: 'draft', value: 'old' },
+      { key: 'other', value: 'old' },
+    ]),
+    options
+  );
+  await until(async () => (await ending.local.collections())[0].version === 2);
+  await wait();
+  await endPage(t);
+  // The user rolls back to a release that cannot read the journal.
+  const older = await setup(t, workspace(name), { module: await page() });
+  const store = await older.local.open('notes');
+  await store.commit([{ key: 'draft', value: 'newer' }]);
+  const { local, host } = await setup(t, workspace(name));
+  const again = await local.open('notes', options);
+  assert.deepEqual(await pairs(again), [['draft', 'newer']]);
+  assert.equal(host.unsavedWork.labels().length, 1);
+});
+
+test('a conflicting journal stays until the user decides', async t => {
+  const name = 'journal-undecided';
+  const { local } = await setup(t, workspace(name));
+  const store = await local.open('notes');
+  const ending = await setup(t, workspace(name), { module: await page() });
+  const batch = [{ key: 'draft', expected: null, value: 'mine' }];
+  ending.local.writer('notes', once(batch));
+  await wait();
+  // Both write at once, so the journal arrives first and does not fit.
+  await main.transact(main.database('local', id), 'readwrite', async all => {
+    all.put({ revision: 'r', value: 'theirs', history: [] }, [
+      name,
+      'notes',
+      'draft',
+    ]);
+  });
+  await endPage(t);
+  for (let start = 0; start < 2; start++) {
+    const next = await setup(t, workspace(name), { module: await page() });
+    await next.local.open('notes');
+    await next.local.open('notes');
+    assert.equal(next.host.unsavedWork.labels().length, 1);
+    assert.equal(notices().length, 1);
+    assert.ok((await journals(name)).length);
+    dismiss();
+  }
+  // What the user could still choose is no longer current.
+  const last = await setup(t, workspace(name));
+  await last.local.open('notes');
+  panelButton('.ext-footer button').click();
+  await until(() => !last.host.unsavedWork.labels().length);
+  await store.commit([{ key: 'other', value: 1 }]);
+  const after = await setup(t, workspace(name), { module: await page() });
+  await after.local.open('notes');
+  assert.deepEqual(after.host.unsavedWork.labels(), []);
+  assert.equal((await store.get('draft')).value, 'theirs');
+  await laterOpen(t, name);
+  assert.deepEqual(await pairs(store), [
+    ['draft', 'theirs'],
+    ['other', 1],
+  ]);
+});
+
+/**
+ * Databases stop opening. The result ends that for new requests, and returns a
+ * function that lets the others go on.
+ */
+function suspendOpens(t) {
+  const { open } = IDBFactory.prototype;
+  const waiting = [];
+  const mock = t.mock.method(IDBFactory.prototype, 'open', function (...args) {
+    const request = {};
+    waiting.push(() => {
+      const real = open.apply(this, args);
+      real.onsuccess = () => {
+        request.result = real.result;
+        request.onsuccess();
+      };
+    });
+    return request;
+  });
+  return () => {
+    mock.mock.restore();
+    return () => waiting.forEach(run => run());
+  };
+}
+
+for (const outcome of ['replayed', 'refused']) {
+  test(`a resumed page learns that its batch was ${outcome}`, async t => {
+    const name = `resumed-${outcome}`;
+    const { local } = await setup(t, workspace(name));
+    const store = await local.open('notes');
+    const slow = await setup(t, workspace(name), { module: await page() });
+    const writer = slow.local.writer('notes', () => undefined);
+    await wait();
+    // The page is suspended as soon as it stored its batch.
+    const resume = suspendOpens(t);
+    const expected = outcome === 'refused' ? 'gone' : undefined;
+    const commit = writer.commit([{ key: 'draft', expected, value: 'A' }]);
+    commit.catch(() => {});
+    window.dispatchEvent(new window.Event('pagehide'));
+    await wait();
+    const goOn = resume();
+    await store.commit([{ key: 'draft', value: 'from B' }]);
+    goOn();
+    if (outcome === 'refused') {
+      await assert.rejects(commit, { code: 'conflict' });
+    } else {
+      const [revision] = await commit;
+      assert.notEqual(revision, (await store.get('draft')).revision);
+      await assert.rejects(
+        writer.commit([{ key: 'draft', expected: revision, value: 'A2' }]),
+        { code: 'conflict' }
+      );
+    }
+    assert.deepEqual(await pairs(store), [['draft', 'from B']]);
+  });
+}
+
+test('saved data stays readable while a full disk delays a journal', async t => {
+  const name = 'journal-full';
+  const old = await setup(t, workspace(name), { module: await page() });
+  const before = await old.local.open('notes');
+  await before.commit([{ key: 'saved', value: 1 }]);
+  old.local.writer('notes', once([{ key: 'draft', value: 'one' }]));
+  await wait();
+  await endPage(t);
+  const { local } = await setup(t, workspace(name));
+  const writes = failWrites(t);
+  t.mock.method(console, 'warn', () => {});
+  assert.deepEqual(await pairs(await local.open('notes')), [['saved', 1]]);
+  writes.mock.restore();
+  assert.deepEqual(await pairs(await local.open('notes')), [
+    ['draft', 'one'],
+    ['saved', 1],
+  ]);
+});
+
+test('a callback that threw does not hide a later failure', async t => {
+  const { local, host } = await setup(t, workspace('thrown'));
+  await local.open('notes');
+  t.mock.method(console, 'error', () => {});
+  let turn = 0;
+  local.writer('notes', () => {
+    if (!turn++) {
+      throw new Error('Bug');
+    }
+    return turn === 2 ? [{ key: 'draft', value: 1 }] : undefined;
+  });
+  await main.flushWriters();
+  assert.equal(notices().length, 1);
+  assert.deepEqual(host.unsavedWork.labels(), []);
+  const writes = failWrites(t);
+  await main.flushWriters();
+  assert.equal(notices().length, 1);
+  assert.equal(host.unsavedWork.labels().length, 1);
+  writes.mock.restore();
+  panelButton().click();
+  await until(() => !host.unsavedWork.labels().length);
+  assert.deepEqual(await pairs(await local.open('notes')), [['draft', 1]]);
+});
+
+for (const where of ['this window', 'another window', 'a hidden page']) {
+  test(`${where} can commit while its workspace moves`, async t => {
+    const [from, to] = ['old', 'new'].map(end => `${where}-${end}`);
+    const mover = await setup(t, workspace(from));
+    const store = await mover.local.open('drafts');
+    await store.commit([{ key: 'one', value: 1 }]);
+    const { local } =
+      where === 'another window'
+        ? await setup(t, workspace(from), { module: await page() })
+        : mover;
+    const writer = local.writer('drafts', () => undefined);
+    await writer.commit([{ key: 'early', value: 1 }]);
+    await wait();
+    let late;
+    duringWrite(
+      t,
+      (_, key) => key[0] === to,
+      () => {
+        late = writer.commit([{ key: 'late', value: 'precious' }]);
+        if (where === 'a hidden page') {
+          window.dispatchEvent(new window.Event('pagehide'));
+        }
+      }
+    );
+    assert.equal(await main.copyPluginData(from, to, 'alice'), true);
+    const [revision] = await late;
+    await writer.commit([{ key: 'after', value: 1 }]);
+    await main.deletePluginData(from);
+    const cloud = await setup(t, workspace(to, 'cloud'), { account: 'alice' });
+    const moved = await cloud.local.open('drafts');
+    assert.deepEqual(await moved.get('late'), { revision, value: 'precious' });
+    assert.deepEqual(await moved.keys(), ['after', 'early', 'late', 'one']);
+    const { value } = await main.transact(
+      main.database('local', id),
+      'readonly',
+      records => main.read(records.getAllKeys())
+    );
+    assert.deepEqual(
+      value.filter(([ws]) => ws === from),
+      []
+    );
+  });
+}
+
+test('a page that ends while its workspace moves keeps its last batch', async t => {
+  const other = await setup(t, workspace('end-old'), { module: await page() });
+  await other.local.open('drafts');
+  other.local.writer('drafts', once([{ key: 'draft', value: 'last' }]));
+  await wait();
+  // It has not heard of the move, and only its journal can be stored.
+  let ended;
+  duringWrite(
+    t,
+    (_, key) => key[0] === 'end-new',
+    () => (ended = endPage(t))
+  );
+  assert.equal(await main.copyPluginData('end-old', 'end-new', 'alice'), true);
+  await ended;
+  await main.deletePluginData('end-old');
+  const cloud = await setup(t, workspace('end-new', 'cloud'), {
+    account: 'alice',
+  });
+  const store = await cloud.local.open('drafts');
+  assert.deepEqual(await pairs(store), [['draft', 'last']]);
+});
+
+test('a journal left behind by a move does not replace newer data', async t => {
+  const { local } = await setup(t, workspace('behind-old'));
+  await local.open('drafts');
+  const writer = local.writer('drafts', () => undefined);
+  await writer.commit([{ key: 'draft', value: 'start' }]);
+  await wait();
+  let late;
+  let goOn;
+  duringWrite(
+    t,
+    (_, key) => key[0] === 'behind-new',
+    () => {
+      const resume = suspendOpens(t);
+      late = writer.commit([{ key: 'draft', value: 'old' }]);
+      window.dispatchEvent(new window.Event('pagehide'));
+      goOn = resume();
+    }
+  );
+  await main.copyPluginData('behind-old', 'behind-new', 'alice');
+  await wait();
+  goOn();
+  await late;
+  await writer.commit([{ key: 'draft', value: 'newer' }]);
+  await writer.commit([{ key: 'other', value: 1 }]);
+  await main.deletePluginData('behind-old');
+  const cloud = await setup(t, workspace('behind-new', 'cloud'), {
+    account: 'alice',
+    module: await page(),
+  });
+  assert.deepEqual(await pairs(await cloud.local.open('drafts')), [
+    ['draft', 'newer'],
+    ['other', 1],
+  ]);
+});
+
+test('a window that missed the move follows it', async t => {
+  const { local } = await setup(t, workspace('missed-old'), {
+    module: await page(),
+  });
+  const store = await local.open('drafts');
+  t.mock.method(BroadcastChannel.prototype, 'postMessage', () => {});
+  assert.equal(
+    await main.copyPluginData('missed-old', 'missed-new', 'alice'),
+    true
+  );
+  await main.deletePluginData('missed-old');
+  await store.commit([{ key: 'draft', value: 'late' }]);
+  const cloud = await setup(t, workspace('missed-new', 'cloud'), {
+    account: 'alice',
+  });
+  const moved = await cloud.local.open('drafts');
+  assert.deepEqual(await pairs(moved), [['draft', 'late']]);
+});
+
+test('what a page stored where its workspace was is not forgotten', async t => {
+  const [ending, open] = [
+    await setup(t, workspace('late-old'), { module: await page() }),
+    await setup(t, workspace('late-old'), { module: await page() }),
+  ];
+  const store = await open.local.open('drafts');
+  ending.local.writer('drafts', once([{ key: 'draft', value: 'last' }]));
+  await wait();
+  // Neither window hears of the move, and one of them ends after it.
+  t.mock.method(BroadcastChannel.prototype, 'postMessage', () => {});
+  await main.copyPluginData('late-old', 'late-new', 'alice');
+  await main.deletePluginData('late-old');
+  await endPage(t);
+  await store.commit([{ key: 'other', value: 1 }]);
+  assert.deepEqual(await pairs(store), [
+    ['draft', 'last'],
+    ['other', 1],
+  ]);
+  assert.deepEqual(await journals('late-old'), []);
+});
+
+test('a copy that fails for one plugin moves nothing', async t => {
+  const { local } = await setup(t, workspace('part-old'));
+  const store = await local.open('drafts');
+  await store.commit([{ key: 'one', value: 1 }]);
+  const disabled = main.database('local', 'org.example.disabled');
+  await main.transact(disabled, 'readwrite', async records => {
+    records.put(1, ['part-old', 'notes']);
+    records.put({ revision: 'r', value: 'kept', history: [] }, [
+      'part-old',
+      'notes',
+      'kept',
+    ]);
+  });
+  t.mock.method(console, 'error', () => {});
+  let during;
+  const writes = failWrites(t, (_, [ws, , key]) => {
+    if (ws === 'part-new') {
+      during ??= store.commit([{ key: 'during', value: 1 }]);
+    }
+    return ws === 'part-new' && key === 'kept';
+  });
+  assert.equal(
+    await main.copyPluginData('part-old', 'part-new', 'alice'),
+    false
+  );
+  writes.mock.restore();
+  await during;
+  assert.deepEqual(await store.keys(), ['during', 'one']);
+  const cloud = await setup(t, workspace('part-new', 'cloud'), {
+    account: 'alice',
+  });
+  assert.deepEqual(await cloud.local.collections(), []);
+});
+
+test('a workspace that is converted again takes what came since', async t => {
+  const { local } = await setup(t, workspace('twice-old'));
+  const store = await local.open('drafts');
+  await store.commit([{ key: 'one', value: 1 }]);
+  await main.copyPluginData('twice-old', 'twice-new', 'alice');
+  // The original could not be deleted, and the user goes on there.
+  await store.commit([{ key: 'one', value: 2 }]);
+  await main.copyPluginData('twice-old', 'twice-again', 'alice');
+  await store.commit([{ key: 'two', value: 1 }]);
+  const cloud = await setup(t, workspace('twice-again', 'cloud'), {
+    account: 'alice',
+  });
+  assert.deepEqual(await pairs(await cloud.local.open('drafts')), [
+    ['one', 2],
+    ['two', 1],
   ]);
 });
 

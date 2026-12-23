@@ -542,6 +542,9 @@ node packages/frontend/plugin-host/test/files-browser.mjs
 node packages/frontend/plugin-host/test/files-browser.mjs --webkit
 node packages/frontend/plugin-host/test/recovery-browser.mjs
 node packages/frontend/plugin-host/test/recovery-browser.mjs --webkit
+node packages/frontend/plugin-host/test/writer-browser.mjs
+node packages/frontend/plugin-host/test/writer-browser.mjs --webkit
+node packages/frontend/plugin-host/test/move-browser.mjs
 node packages/frontend/plugin-host/test/e2e.mjs
 node packages/frontend/plugin-host/test/e2e.mjs --desktop
 node packages/frontend/plugin-host/test/mobile.mjs

@@ -32,15 +32,103 @@ export type Prefix = [workspace: string, collection: string];
 type Parked = Map<number, { since: number; base?: Map<string, string> }>;
 
 /** One change, detached from the plugin. Without a value it is a deletion. */
-export type Prepared = { key: string; expected?: string | null; value?: Value };
+export type Prepared = {
+  key: string;
+  expected?: string | null;
+  /**
+   * What a change without `expected` may replace, if it could not be saved at
+   * once. Something else is newer than the change.
+   */
+  base?: string | null;
+  value?: Value;
+  /** Chosen in advance, so a page knows it even if another one saves this. */
+  revision?: string;
+};
+
+/** No record has this revision. */
+const outdated = '';
+
+/** Someone else has saved this key, so an older change must not replace it. */
+export const outdate = (change: Prepared) => (change.base = outdated);
 
 /**
  * A batch that a page stored in one step because it might be closing. The
  * regular write deletes it. If there was none, the next page saves it.
  */
-export type Journal = { version: number; batch: Prepared[] };
+export type Journal = {
+  /** Or `preceded` or `givenUp`, for one without a batch. */
+  version: number;
+  batch: Prepared[];
+  /** It did not fit newer data. Only the user can say what to do with it. */
+  offered?: boolean;
+};
+/** The regular write came first, so the journal must not be added any more. */
+const preceded = 0;
+/** The user does not want the batch. Its page may still be suspended. */
+const givenUp = -1;
 /** Sorts by time. */
-export type JournalId = [at: number, id: string];
+export type JournalId = [at: number, writer: string];
+
+export type SavedJournal = Journal & {
+  id: JournalId;
+  /** Keys that were saved after it, with the writer that did, if any. */
+  replaced: Map<string, string>;
+};
+
+/** How long a page can still be ending after one of its batches was saved. */
+const endingPageMs = 60_000;
+
+/** What of a journal is still to be saved. */
+export const remaining = ({ id: [, writer], batch, replaced }: SavedJournal) =>
+  batch
+    .filter(({ key }) => replaced.get(key) !== writer)
+    .map(change =>
+      replaced.has(change.key) ? { ...change, base: outdated } : change
+    );
+
+/**
+ * Browsers fetch larger records from the page after it asked to store them.
+ * Chromium does from 64 KiB, and a page that ends cannot answer.
+ */
+const pieceSize = 30_000;
+type Piece = string | ArrayBuffer;
+
+function slices<T extends Piece>(whole: T, length: number) {
+  return Array.from(
+    { length: Math.ceil(length / pieceSize) },
+    (_, index) => whole.slice(index * pieceSize, (index + 1) * pieceSize) as T
+  );
+}
+
+function toPieces(batch: Prepared[]): Piece[] {
+  const buffers: ArrayBuffer[] = [];
+  const text = JSON.stringify(
+    batch.map(({ value, ...change }) => {
+      if (!(value instanceof ArrayBuffer)) {
+        return { ...change, value };
+      }
+      buffers.push(...slices(value, value.byteLength));
+      return { ...change, bytes: value.byteLength };
+    })
+  );
+  return [...slices(text, text.length), ...buffers];
+}
+
+function fromPieces(pieces: Piece[]): Prepared[] {
+  const buffers = pieces.filter(piece => typeof piece !== 'string');
+  const text = pieces.filter(piece => typeof piece === 'string').join('');
+  const batch: (Prepared & { bytes?: number })[] = JSON.parse(text || '[]');
+  return batch.map(({ bytes, ...change }) => {
+    if (bytes === undefined) {
+      return change;
+    }
+    const value = new Uint8Array(bytes);
+    for (let start = 0; start < bytes; start += pieceSize) {
+      value.set(new Uint8Array(buffers.shift() as ArrayBuffer), start);
+    }
+    return { ...change, value: value.buffer };
+  });
+}
 
 /** How long the records of the previous format stay after a migration. */
 const keepPreviousMs = 30 * 24 * 60 * 60_000;
@@ -115,12 +203,77 @@ export class StoredCollection {
     this.store.put(depth, this.reserved('depth'));
   }
 
-  saveJournal(id: JournalId, journal: Journal) {
-    this.store.put(journal, this.reserved('journal', ...id));
+  /**
+   * If this id is in use, the version that is there stays. The transaction then
+   * fails, but Chromium still stores the pieces if the page has ended.
+   */
+  addJournal(id: JournalId, { version, batch, offered }: Journal) {
+    this.store.add(
+      offered ? { version } : version,
+      this.reserved('journal', ...id)
+    );
+    for (const [index, piece] of toPieces(batch).entries()) {
+      this.store.put(piece, this.reserved('journal', ...id, index));
+    }
+  }
+
+  /** Nobody can add this journal later. */
+  precedeJournal(id: JournalId) {
+    this.deleteJournal(id);
+    this.store.put(preceded, this.reserved('journal', ...id));
+  }
+
+  giveUpJournal(id: JournalId) {
+    this.deleteJournal(id);
+    this.store.put(givenUp, this.reserved('journal', ...id));
+  }
+
+  offerJournal({ id, version }: SavedJournal) {
+    this.store.put({ version }, this.reserved('journal', ...id));
+  }
+
+  /** Delete what nobody needs, or only a page that has certainly ended. */
+  expireJournal(journal: SavedJournal) {
+    const { id, version } = journal;
+    const age = Date.now() - id[0];
+    if (
+      version > 0
+        ? !remaining(journal).length
+        : age > (version === preceded ? endingPageMs : keepPreviousMs)
+    ) {
+      this.deleteJournal(id);
+    }
+  }
+
+  /** `writer` is saving these keys. What the journal has for them is older. */
+  replaceInJournal(journal: SavedJournal, keys: Set<string>, writer = '') {
+    const { batch, id, replaced } = journal;
+    for (const { key } of batch) {
+      if (keys.has(key) && replaced.get(key) !== id[1]) {
+        replaced.set(key, writer);
+        this.store.put({ writer }, this.reserved('journal', ...id, key));
+      }
+    }
+  }
+
+  /** Add a journal of another collection, unless it is known here. */
+  async copyJournal(journal: SavedJournal, taken?: Set<string>) {
+    if (journal.version > 0 && !(await this.hasJournal(journal.id))) {
+      const copy = { ...journal, batch: remaining(journal) };
+      this.addJournal(journal.id, copy);
+      if (taken) {
+        this.replaceInJournal({ ...copy, replaced: new Map() }, taken);
+      }
+    }
   }
 
   deleteJournal(id: JournalId) {
-    this.store.delete(this.reserved('journal', ...id));
+    this.store.delete(
+      IDBKeyRange.bound(
+        this.reserved('journal', ...id),
+        this.reserved('journal', ...id, [])
+      )
+    );
   }
 
   async hasJournal(id: JournalId) {
@@ -128,21 +281,42 @@ export class StoredCollection {
     return (await read(this.store.getKey(key))) !== undefined;
   }
 
-  /** The journals from before this one, or all of them, the oldest first. */
-  async journals(before?: JournalId) {
+  /** The oldest first. */
+  async journals(): Promise<SavedJournal[]> {
     const range = IDBKeyRange.bound(
       this.reserved('journal'),
-      this.reserved('journal', ...(before ?? [[]])),
+      this.reserved('journal', []),
       false,
       true
     );
     const keys = await read(this.store.getAllKeys(range));
-    const values = await read<Journal[]>(this.store.getAll(range));
-    return keys.map((key, index) => ({
-      id: (key as [string, string, [unknown, ...JournalId]])[2].slice(
-        1
-      ) as JournalId,
-      ...values[index],
+    if (!keys.length) {
+      return [];
+    }
+    const values = await read<unknown[]>(this.store.getAll(range));
+    const found: (Omit<SavedJournal, 'batch'> & { pieces: Piece[] })[] = [];
+    for (const [index, key] of keys.entries()) {
+      const [, at, writer, part] = (
+        key as [string, string, [unknown, ...JournalId, (number | string)?]]
+      )[2];
+      const value = values[index];
+      if (part === undefined) {
+        const offered = typeof value !== 'number';
+        const { version } = offered
+          ? (value as { version: number })
+          : { version: value };
+        const id: JournalId = [at, writer];
+        found.push({ id, version, offered, pieces: [], replaced: new Map() });
+      } else if (typeof part === 'number') {
+        found.at(-1)?.pieces.push(value as Piece);
+      } else {
+        const { writer } = value as { writer: string };
+        found.at(-1)?.replaced.set(part, writer);
+      }
+    }
+    return found.map(({ pieces, ...journal }) => ({
+      ...journal,
+      batch: fromPieces(pieces),
     }));
   }
 
@@ -233,8 +407,13 @@ export class StoredCollection {
     }
   }
 
-  write(key: string, value: Value, old?: Item, depth = 0) {
-    const revision = crypto.randomUUID();
+  write(
+    key: string,
+    value: Value,
+    old?: Item,
+    depth = 0,
+    revision: string = crypto.randomUUID()
+  ) {
     if (depth) {
       const versions = [revision, ...this.separate(key, old, depth)];
       this.store.put(value, this.reserved('value', key, revision));
@@ -321,23 +500,30 @@ export class StoredCollection {
   async upgrade(from: number, to: number, migrate: Migrate) {
     const parked = await this.parked();
     const depth = await this.depth();
-    const newer = Math.max(
-      0,
-      ...[...parked.keys()].filter(version => version > from && version <= to)
-    );
-    const base = parked.get(newer)?.base;
-    const touched = new Set([
-      ...(await this.keys()),
-      ...(newer ? await this.parkedKeys(newer) : []),
-    ]);
+    const newer = [...parked.keys()]
+      .filter(version => version > from && version <= to)
+      .sort((a, b) => a - b);
+    const touched = new Set(await this.keys());
+    for (const version of newer) {
+      for (const key of await this.parkedKeys(version)) {
+        touched.add(key);
+      }
+    }
     for (const key of touched) {
       const item = await this.item(key);
-      const saved = this.reserved('parked', newer, key);
-      const other: Item | undefined = newer
-        ? await read(this.store.get(saved))
-        : undefined;
-      const unchanged = newer && item?.revision === base?.get(key);
-      const [source, format] = unchanged ? [other, newer] : [item, from];
+      let source = item;
+      let format = from;
+      // Each format was set aside for the one below it.
+      const others: { saved: IDBValidKey; other?: Item }[] = [];
+      for (const version of newer) {
+        const saved = this.reserved('parked', version, key);
+        const other: Item | undefined = await read(this.store.get(saved));
+        others.push({ saved, other });
+        if (source?.revision === parked.get(version)?.base?.get(key)) {
+          source = other;
+          format = version;
+        }
+      }
       const value =
         source && format !== to
           ? migrate(key, await this.valueOf(key, source), format)
@@ -345,25 +531,32 @@ export class StoredCollection {
       if (item) {
         this.store.put(item, this.reserved('parked', from, key));
       }
+      let revision = source?.revision;
       if (value !== undefined) {
-        this.write(key, value, undefined, depth);
+        revision = this.write(key, value, undefined, depth);
       } else if (source) {
         this.store.put(source, this.key(key));
       } else {
         this.store.delete(this.key(key));
       }
-      if (other) {
+      for (const { saved, other } of others) {
         this.store.delete(saved);
-        if (value !== undefined || !source) {
-          this.forget(key, other.versions);
+        if (other !== source || value !== undefined) {
+          this.forget(key, other?.versions);
+        }
+      }
+      // Converting a record is no edit to a format that is newer still.
+      for (const [version, { base }] of parked) {
+        if (version > to && source && base?.get(key) === source.revision) {
+          base.set(key, revision as string);
         }
       }
     }
     for (const version of parked.keys()) {
       if (version <= to) {
         parked.delete(version);
-        // This one was emptied above.
-        if (version !== newer) {
+        // The newer ones were emptied above.
+        if (!newer.includes(version)) {
           await this.discard(version);
         }
       }
