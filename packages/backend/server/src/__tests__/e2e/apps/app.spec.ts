@@ -1,5 +1,5 @@
 import { getCurrentUserQuery } from '@affine/graphql';
-import type { RawBodyRequest } from '@nestjs/common';
+import { Body, Controller, Post, type RawBodyRequest } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { Request, Response } from 'express';
@@ -97,6 +97,34 @@ e2e('plugin AI requests can hold 10 MB of files', async t => {
     const files = 14 * 1024 * 1024;
     t.is((await send(path, files)).body.size, files);
     t.is((await send(path, 17 * 1024 * 1024)).status, 413);
+  } finally {
+    await http.close();
+  }
+});
+
+@Controller()
+class EchoController {
+  @Post('/echo')
+  echo(@Body() body: unknown) {
+    return { body };
+  }
+}
+
+e2e('own body limits leave ordinary requests readable', async t => {
+  const module = await Test.createTestingModule({
+    controllers: [EchoController],
+  }).compile();
+  const http = module.createNestApplication<NestExpressApplication>({
+    logger: false,
+    rawBody: true,
+  });
+  configureBodyParsers(http, '');
+  await http.init();
+  await http.listen(0);
+  try {
+    const sent = { query: '{serverConfig{initialized}}' };
+    const reply = await request(http.getHttpServer()).post('/echo').send(sent);
+    t.deepEqual(reply.body, { body: sent });
   } finally {
     await http.close();
   }
