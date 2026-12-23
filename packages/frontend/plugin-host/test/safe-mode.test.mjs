@@ -133,6 +133,17 @@ test('an old saved catalog does not hide what the server lists now', async t => 
   }
 });
 
+test('safe mode lists approved plugins although a web page replaces the catalog', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const device = await installed(id);
+  await device.forget(key => key.endsWith('index.json'));
+  device.respond = () =>
+    new Response('<html>', { headers: { 'content-type': 'text/html' } });
+  const { host } = await startSafely(device);
+  assert.deepEqual([...host.entries.keys()], [id]);
+  assert.match(host.errors.join(), /unexpected text\/html/);
+});
+
 test('safe mode does not list what the server withdrew or never offered', async () => {
   const device = await installed(id);
   device.publish(dependencyId, '1.0.0');

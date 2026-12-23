@@ -1808,6 +1808,19 @@ export class Host {
     const published = new Map<string, ListedRevision>();
     const unlisted = new Set<string>();
     const stopped: Entry[] = [];
+    // The next start may be offline, with a catalog from before this answer. It
+    // may also run a revision that is not loaded here.
+    const remember = (id: string, { base }: Source) => {
+      const { storage } = this.options;
+      const hashes = listed.revoked.get(id);
+      if (hashes?.length) {
+        rememberRevoked(storage, id, hashes);
+      }
+      rememberWithdrawn(storage, id, base, !listed.ids.has(id));
+    };
+    for (const [id, { source }] of this.withdrawn) {
+      remember(id, source);
+    }
     for (const [id, entry] of this.entries) {
       const { source, status } = entry;
       const { alternate, keep } = source;
@@ -1832,12 +1845,7 @@ export class Host {
       if (!source.recorded && !source.installed) {
         continue;
       }
-      if (hashes.length) {
-        // The next start may run a revision that is not loaded here.
-        rememberRevoked(this.options.storage, id, hashes);
-      }
-      const isListed = listed.ids.has(id);
-      rememberWithdrawn(this.options.storage, id, source.base, !isListed);
+      remember(id, source);
       const revision = listed.revisions.get(id);
       const known = [
         source.approval,
@@ -1847,7 +1855,7 @@ export class Host {
       ];
       if (revision && !known.includes(revision.approval)) {
         published.set(id, revision);
-      } else if (!isListed) {
+      } else if (!listed.ids.has(id)) {
         unlisted.add(id);
       }
     }

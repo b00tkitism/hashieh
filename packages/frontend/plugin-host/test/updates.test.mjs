@@ -549,6 +549,52 @@ test('a plugin that an open window finds withdrawn stays off offline', async () 
   assert.deepEqual(state(await device.start()), ['1.0.0', 'configured']);
 });
 
+test('a web page instead of the catalog withdraws nothing', async () => {
+  const device = await installed(id, dependencyId);
+  const { host } = await device.start();
+  const page = answerIndex(
+    () => new Response('<html>', { headers: { 'content-type': 'text/html' } })
+  );
+  const down = answerIndex(() => new Response(null, { status: 503 }));
+  device.respond = page;
+  await assert.rejects(host.checkForUpdates(), /unexpected text\/html/);
+  assert.equal(host.unlisted.size, 0);
+  for (const respond of [page, down, offline]) {
+    device.respond = respond;
+    const next = await device.start();
+    assert.equal(next.host.withdrawn.size, 0);
+    assert.deepEqual(state(next), ['1.0.0', 'configured']);
+    assert.deepEqual(state(next, dependencyId), ['1.0.0', 'configured']);
+  }
+});
+
+test('a window that started without a withdrawn plugin sees it listed again', async () => {
+  const device = await installed(id);
+  const { host } = await device.start();
+  const missing = answerIndex(() => new Response(null, { status: 404 }));
+  device.respond = missing;
+  await host.checkForUpdates();
+  const startOffline = async () => {
+    device.respond = offline;
+    return device.start();
+  };
+  const window = await startOffline();
+  assert.deepEqual([...window.host.withdrawn.keys()], [id]);
+  const check = respond => {
+    device.respond = respond;
+    return window.host.checkForUpdates();
+  };
+  await check(null);
+  assert.deepEqual(state(await startOffline()), ['1.0.0', 'configured']);
+  // The same window also sees it go again.
+  await check(missing);
+  assert.deepEqual([...(await startOffline()).host.withdrawn.keys()], [id]);
+  // It is back, but the approved version is revoked now.
+  device.revoked.set(id, [device.approval(id, '1.0.0')]);
+  await check(null);
+  assert.deepEqual(state(await startOffline()), ['1.0.0', 'disabled']);
+});
+
 test('a plugin that one server withdrew still runs from another', async () => {
   const other = 'https://other.test/plugins/';
   const device = await installed(id);

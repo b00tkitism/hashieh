@@ -272,7 +272,8 @@ async function readCatalog(root: string, errors: string[]) {
         isNewer(current, fetched, before) ? undefined : { value, fetched }
       ).catch(console.warn);
     }
-    const listing = { ...readListing([]), missing: true };
+    // A web page instead of the catalog counts as saved: it withdraws nothing.
+    const listing = { ...readListing([]), missing: true, fresh: !saved };
     return { list: [], listing, manifests, save: async () => true };
   }
   if (typeof value === 'number') {
@@ -834,7 +835,10 @@ export async function cachedSource(root: string, id: string, approval: string) {
   return readSource(entry, root);
 }
 
-/** The server's index now, without saving it. Undefined if there is none. */
+/**
+ * The server's index now, without saving it. Undefined if there is none. A web
+ * page instead of it is a fault here, as it is for a start with a saved catalog.
+ */
 async function readServerIndex(root: string) {
   const { value } = await resource(indexURL(root), {
     cache: false,
@@ -843,11 +847,6 @@ async function readServerIndex(root: string) {
     validate: async blob => {
       await parseIndex(blob);
     },
-  }).catch(error => {
-    if (error instanceof MissingCatalog) {
-      return { value: 404 };
-    }
-    throw error;
   });
   if (value === 404 || value === 410) {
     return undefined;

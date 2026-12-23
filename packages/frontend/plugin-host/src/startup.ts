@@ -471,12 +471,12 @@ async function findWithdrawn({ root, platform, storage, listing }: Selection) {
     if (!keys?.has(descriptorKey(new URL(`${id}/`, root).href, approval))) {
       continue;
     }
-    if (listing.fresh || listing.missing) {
+    if (listing.fresh) {
       rememberWithdrawn(storage, id, `${root}${id}/`, true);
     }
     // The user kept a version of what the server offers. It offers none now. A
     // catalog that is missing as a whole can be a fault, and says nothing.
-    if (listing.fresh) {
+    if (listing.fresh && !listing.missing) {
       storage.removeItem(`hold:${id}`);
       storage.removeItem(`pin:${id}`);
     }

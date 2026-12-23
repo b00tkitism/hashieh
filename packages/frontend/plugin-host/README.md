@@ -217,6 +217,10 @@ A revocation or withdrawal also counts offline from the moment that this device
 sees it, even if the new catalog could not be saved. Each account remembers what
 it has seen of the plugins that it approved.
 
+Only an index without the plugin, or HTTP 404 or 410 for `index.json`, withdraws
+it. A web page instead of the index, for example during a deployment, is a fault:
+the saved catalog still counts, and an update check fails.
+
 A paused plugin can be disabled or removed without approving or downloading the
 new version. Its cards stay in documents as inert blocks. `whileUpdateWaits` in
 `revisions.ts` holds the pause as a policy: `'run'` would keep the approved
