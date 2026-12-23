@@ -550,7 +550,8 @@ function assetReader(
   entry: CatalogEntry,
   root: string,
   base: string,
-  cached = false
+  cached = false,
+  ephemeral = false
 ) {
   const folder = entry.path && new URL(entry.path, root).href;
   return async (
@@ -575,6 +576,7 @@ function assetReader(
         }
       : await resource(url, {
           from: folder && new URL(file, folder).href,
+          cache: !ephemeral,
           hash,
           limit,
           signal,
@@ -666,16 +668,18 @@ async function importRenderer(blob: Blob, signal: AbortSignal) {
 async function readSource(
   entry: CatalogEntry,
   root: string,
-  index?: CatalogIndex
+  index?: CatalogIndex,
+  /** Read from the server only, and save nothing. */
+  ephemeral = false
 ): Promise<Source> {
-  const cached = !index;
+  const cached = !index && !ephemeral;
   const saveIndex = async () =>
     !index || whileUsingFiles(() => index.save(entry));
   const id = identifier.parse(entry.id);
   validateIntegrity(entry);
   const base = new URL(`${id}/`, root).href;
   const approval = await catalogApproval(base, entry);
-  const readFile = assetReader(entry, root, base, cached);
+  const readFile = assetReader(entry, root, base, cached, ephemeral);
   const { blob: metadataBlob, saved: metadataSaved } = await readFile(
     metadata,
     { startup: true }
@@ -921,7 +925,10 @@ async function readSource(
       return importRenderer(script, signal);
     },
   };
-  if (!cached) {
+  if (ephemeral) {
+    delete source.verifyFiles;
+    delete source.checkOffline;
+  } else if (!cached) {
     await rememberDescriptor(entry, base, approval);
   }
   return source;
@@ -1113,6 +1120,27 @@ async function readServerIndex(root: string) {
     throw new DownloadFailed(`HTTP ${value}`);
   }
   return parseIndex(value);
+}
+
+/** The IDs that a developer mode server lists now. Nothing is saved. */
+export async function developmentListing(root: string) {
+  const entries = await readServerIndex(root);
+  return listedEntries(entries ?? []).map(({ id }) => id);
+}
+
+/**
+ * One plugin of a catalog that is read anew each time and never saved, for
+ * developer mode. The caller decides which addresses that may be.
+ */
+export async function developmentSource(root: string, id: string) {
+  const entries = await readServerIndex(root);
+  const entry = readEntry(
+    listedEntries(entries ?? []).find(listed => listed.id === id)
+  );
+  if (!entry) {
+    throw new Error(`${root} does not list ${id}`);
+  }
+  return readSource(entry, root, undefined, true);
 }
 
 export type ListedRevision = { approval: string; version?: string };

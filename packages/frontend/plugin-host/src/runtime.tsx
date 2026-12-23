@@ -18,6 +18,7 @@ import { presentAIReview } from './ai-review';
 import { archiveNotice } from './archive-notice';
 import { connectWindows } from './cross-window';
 import { claimDesktop, reportPageWork } from './desktop-bridge';
+import { watchDeveloper, withDeveloper } from './dev-mode';
 import { EditorBridge } from './editor';
 import { errorText, PluginError } from './errors';
 import { Host } from './host';
@@ -280,12 +281,11 @@ export async function bootPluginHost(
     bindPermissions(runtime);
     transferHooks.beforeDelete.add(removeBlockData);
 
-    const { sources, withdrawn, account, server } = await discoverSources(
-      platform,
-      storage,
-      runtime.errors,
-      { version: pkg.version }
-    );
+    const found = await discoverSources(platform, storage, runtime.errors, {
+      version: pkg.version,
+    });
+    const { sources, withdrawn, account, server, developer } =
+      await withDeveloper(found, storage, runtime.errors);
     runtime.account = account;
     runtime.server = server;
     if (sources.length) {
@@ -337,6 +337,9 @@ export async function bootPluginHost(
       await connectSecrets(runtime, api?.secrets ?? native.secrets);
       connectWindows(runtime);
       await runtime.load([], withdrawn);
+    }
+    if (developer) {
+      watchDeveloper(runtime, storage, developer);
     }
   } catch (error) {
     host?.errors.push(errorText(error));

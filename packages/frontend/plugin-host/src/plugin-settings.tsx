@@ -5,7 +5,7 @@ import { errorText } from './errors';
 import { Glyph } from './glyph';
 import { type Entry, hasUpdate, isEnabled } from './plugin';
 import { UnlistedPluginData } from './plugin-data';
-import { TrustedServer } from './plugin-install';
+import { DeveloperMode, TrustedServer } from './plugin-install';
 import { PluginRow } from './plugin-row';
 import { reviewChanges } from './review-dialog';
 import { host, safeModeHost, usePluginRevision } from './runtime';
@@ -259,6 +259,9 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
           busy={busy}
           reload={() => unsavedWork.reload()}
         />
+      )}
+      {runtime.server && installing && (
+        <DeveloperMode runtime={runtime} perform={perform} busy={busy} />
       )}
       {issue && <p role="alert">{issue}</p>}
       {entries.length > 0 && (

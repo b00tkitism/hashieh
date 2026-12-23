@@ -46,8 +46,8 @@ import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
 import { compileSettings } from './settings-schema';
 import { Shortcuts } from './shortcuts';
-import type { CatalogServer } from './startup';
 import { publisherStorageKey } from './signature';
+import type { CatalogServer } from './startup';
 import { type StalledJobs, TaskQueue } from './tasks';
 import { Timings } from './timings';
 import type { Notice, NotifyOptions } from './toasts';
@@ -112,6 +112,9 @@ export type BrokenDependent = {
   provider: Manifest;
   range: string;
 };
+
+/** How long the code of a developer build may take, breakpoints included. */
+const developmentTimeout = 600_000;
 
 /** What else is saved about the decisions that end with a removal. */
 const removedKeys = [
@@ -340,6 +343,8 @@ export class Host {
       !entry.source.awaitingFiles?.() &&
       // Nor does a published page, where nothing can be written.
       !this.isShared &&
+      // A build that is being written fails often, and is soon replaced.
+      !entry.source.development &&
       !isTransient(error)
   ) {
     if (entry.status === 'failed' || entry.lifetime.disposed) {
@@ -454,8 +459,15 @@ export class Host {
   }
 
   /** The host keeps it off after failed or unfinished starts. */
-  private isSwitchedOff({ failures, crashes }: Entry) {
-    return failures >= maxStrikes || crashes >= maxCrashes;
+  private isSwitchedOff({ failures, crashes, source }: Entry) {
+    return (
+      (failures >= maxStrikes && !source.development) || crashes >= maxCrashes
+    );
+  }
+
+  /** A developer may stop its code at a breakpoint for a long time. */
+  private timeoutFor({ source }: Entry) {
+    return source.development ? developmentTimeout : this.options.timeout;
   }
 
   private createEntry(source: Source, manifest: Manifest): Entry {
@@ -710,7 +722,7 @@ export class Host {
       phase,
       () =>
         timings.measure('load', () =>
-          bounded(() => source.load(lifetime.signal), this.options.timeout)
+          bounded(() => source.load(lifetime.signal), this.timeoutFor(entry))
         )
     );
     if (lifetime.disposed || entry.lifetime !== lifetime) {
@@ -863,7 +875,7 @@ export class Host {
           entry.timings.measure('configure', () =>
             bounded(
               () => this.extensions.configure(entry),
-              this.options.timeout
+              this.timeoutFor(entry)
             )
           )
         );
@@ -1107,7 +1119,7 @@ export class Host {
             entry.timings.measure('activate', () =>
               bounded(
                 () => entry.plugin?.activate?.(this.context(entry)),
-                this.options.timeout
+                this.timeoutFor(entry)
               )
             )
         );
@@ -1296,6 +1308,13 @@ export class Host {
     }
     if (stopping && !entry.source.installed && !entry.source.recorded) {
       throw new Error('Plugin is not installed');
+    }
+    // It was never saved, and its data belongs to the installed version.
+    if (action === 'remove' && entry.source.development) {
+      throw new PluginError(
+        'unavailable',
+        'Leave developer mode before you remove this plugin.'
+      );
     }
     try {
       if (stopping) {
@@ -2065,6 +2084,10 @@ export class Host {
     }
     for (const [id, entry] of this.entries) {
       const { source, status } = entry;
+      // The catalog says nothing about a developer build.
+      if (source.development) {
+        continue;
+      }
       const { alternate, keep } = source;
       const hashes = listed.revoked.get(id) ?? [];
       const isRevoked = (revision?: Pick<Source, 'hashes'>) =>
@@ -2123,6 +2146,36 @@ export class Host {
     );
   }
 
+  /**
+   * The user accepts that a new release is not from the publisher of the one
+   * they approved: it is signed with another key, or not at all. This approves
+   * nothing. The release is offered as usual after a reload.
+   */
+  trustPublisher(id: string) {
+    return this.enqueue(() =>
+      catalogTransition(async () => {
+        const entry = this.requireEntry(id);
+        const { source } = entry;
+        const next = source.publisherIssue ? source : source.alternate;
+        if (!next?.publisherIssue) {
+          throw new Error('Plugin changed. Reload to retry.');
+        }
+        await this.server?.checkInstall();
+        this.checkDecision(entry);
+        this.options.storage.setItem(
+          publisherStorageKey(id),
+          next.publisher?.key ?? ''
+        );
+        this.update();
+      })
+    );
+  }
+
+  /** The key that this account expects the plugin's releases to be signed with. */
+  publisherKey(id: string) {
+    return this.options.storage.getItem(publisherStorageKey(id)) || undefined;
+  }
+
   /** Keep the version on this device whatever the server lists from now on. */
   keepVersion(id: string) {
     return this.enqueue(async () => {
@@ -2175,6 +2228,56 @@ export class Host {
     await this.options.setEnabled?.(id, true, entry.source);
     this.approve(entry);
     await this.launch([entry]);
+  }
+
+  /**
+   * Replace a developer mode plugin with its new build. Resolves to false if
+   * only a reload can do that, because the editor or another plugin holds on
+   * to the build that runs.
+   */
+  async reloadDevelopment(source: Source) {
+    let replaced: Entry | undefined;
+    let active = false;
+    await this.enqueue(async () => {
+      const manifest = manifestSchema.parse(source.manifest);
+      const { id } = manifest;
+      const entry = this.entries.get(id);
+      const editor = ({ contributes }: Manifest) =>
+        contributes.blockFlavours.length || contributes.inlineAttributes.length;
+      if (
+        !entry?.source.development ||
+        !source.development ||
+        entry.plugin?.configure ||
+        editor(entry.manifest) ||
+        editor(manifest) ||
+        entry.status === 'pending reload' ||
+        this.dependents(id).length
+      ) {
+        return;
+      }
+      active = entry.status === 'active';
+      this.dispose(entry);
+      replaced = this.createEntry(source, manifest);
+      this.entries.set(id, replaced);
+      replaced.status = 'disabled';
+      try {
+        if (source.installed && source.enabled) {
+          await this.launch([replaced]);
+        }
+      } finally {
+        this.updateReasons();
+        this.update();
+      }
+    });
+    if (!replaced) {
+      return false;
+    }
+    // It ran because of something that may not happen again.
+    if (active && isEnabled(replaced.status)) {
+      await this.activate(replaced.manifest.id).catch(console.warn);
+    }
+    // The new build may turn out to need `configure`.
+    return replaced.status !== 'pending reload';
   }
 
   /** The listed revision of this plugin has just been saved as approved. */
@@ -2314,35 +2417,5 @@ export class Host {
     this.checkDecision(this.requireKnown(id), true);
     this.preferences.clearDeviceData(id);
     this.guard.forget(id);
-  }
-
-  /**
-   * The user accepts that a new release is not from the publisher of the one
-   * they approved: it is signed with another key, or not at all. This approves
-   * nothing. The release is offered as usual after a reload.
-   */
-  trustPublisher(id: string) {
-    return this.enqueue(() =>
-      catalogTransition(async () => {
-        const entry = this.requireEntry(id);
-        const { source } = entry;
-        const next = source.publisherIssue ? source : source.alternate;
-        if (!next?.publisherIssue) {
-          throw new Error('Plugin changed. Reload to retry.');
-        }
-        await this.server?.checkInstall();
-        this.checkDecision(entry);
-        this.options.storage.setItem(
-          publisherStorageKey(id),
-          next.publisher?.key ?? ''
-        );
-        this.update();
-      })
-    );
-  }
-
-  /** The key that this account expects the plugin's releases to be signed with. */
-  publisherKey(id: string) {
-    return this.options.storage.getItem(publisherStorageKey(id)) || undefined;
   }
 }

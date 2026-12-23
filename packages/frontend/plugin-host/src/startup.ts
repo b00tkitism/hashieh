@@ -321,6 +321,11 @@ export function setSourceEnabled(
   enabled: boolean,
   source: Source
 ) {
+  // A developer build leaves every normal decision as it is.
+  if (source.decide) {
+    source.decide(enabled);
+    return;
+  }
   // Turning a plugin off approves nothing, so it remembers no key.
   if (enabled) {
     rememberPublisher(storage, id, source.publisher, true);

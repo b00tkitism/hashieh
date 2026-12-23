@@ -170,6 +170,40 @@ that selection. For a selection in one block, you can also choose
 **Count words** in the toolbar.
 Disable the plugin in Settings and confirm the command disappears.
 
+## Developer mode
+
+Developer mode loads a plugin from a server on the same device, so that an
+author needs no HTTPS server and no new approval for each edit. It is off by
+default. Run `affine-plugin dev --serve` in the plugin's folder, paste the
+printed address under **Settings → Plugins → Add plugin → Developer mode**,
+choose **Connect** and confirm.
+
+- Only `http://localhost`, `http://127.0.0.1` and `http://[::1]` are accepted,
+  and only here. Every other catalog still needs HTTPS.
+- The choice is saved per account and device, never synced. A banner stays on
+  screen while the mode is on, with **Leave developer mode**.
+- Approval is bound to the address and to each plugin ID that was confirmed.
+  A new build runs without asking while its tier, capabilities, hosts, AI
+  actions and dependencies are within what was approved. Anything more, or a new
+  ID on the server, waits for **Review**.
+- A developer build replaces the installed plugin with the same ID and uses its
+  settings, secrets and local data. The normal approval, saved files and
+  publisher key are never written, so leaving the mode brings the installed
+  version back. Data that a build has already converted stays converted: a
+  higher local storage version keeps the older build from opening it.
+- The host reads `revision.json` every second (every five in a hidden tab). A
+  plugin without `configure`, blocks, inline attributes or running dependents is
+  swapped in place. Otherwise the page reloads once unsaved plugin work is done.
+- Activation may take ten minutes, so breakpoints work, and failed starts do
+  not switch a developer build off. A crash that takes the page down still does.
+- If the server does not answer at startup, the installed versions run, and the
+  page reloads when the server is back.
+
+For Android, forward the port with `adb reverse tcp:8791 tcp:8791`; the app
+allows cleartext traffic. A browser may ask for permission to reach the local
+network: allow it and connect again. Neither has been verified on a device, and
+iOS and Safari may refuse plain HTTP from the app's own secure page.
+
 ## Publishing a catalog
 
 For distribution, use an array of `{ id, version, files }` entries in

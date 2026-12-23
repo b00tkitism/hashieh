@@ -1,0 +1,541 @@
+/**
+ * Developer mode loads the plugins of a catalog on this device, such as the one
+ * that `affine-plugin dev --serve` publishes. Each new build of an approved
+ * plugin runs without a new approval until it asks for more access. The choice
+ * is per account and per device. It never writes the normal approval of a
+ * plugin, so leaving the mode brings the installed version back.
+ */
+import { I18n } from '@affine/i18n';
+
+import { developmentListing, developmentSource } from './catalog';
+import { errorText } from './errors';
+import type { Host } from './host';
+import type { Manifest } from './manifest';
+import { requestedAccess } from './permissions';
+import type { Source } from './plugin';
+import { reviewPlugins } from './review-dialog';
+import type { CatalogServer } from './startup';
+import { notify } from './toasts';
+
+const key = 'developer';
+
+type Storage = {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+};
+
+export type Developer = {
+  root: string;
+  /** What the user approved for each plugin, and whether it is turned off. */
+  plugins: Record<string, { access: string[]; off?: boolean }>;
+};
+
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * The catalog folder of a server on this device, or undefined. Developer mode
+ * accepts plain HTTP, so no other address may pass.
+ */
+export function loopbackRoot(value: string) {
+  if (!/^http:\/\/[^/\\\s@]+(\/|$)/i.test(value) || /[\\?#\s]/.test(value)) {
+    return;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return;
+  }
+  // Also as written: the parser would read `2130706433` as 127.0.0.1.
+  const written = value.slice('http://'.length).split('/')[0];
+  const host = written.replace(/:\d*$/, '').toLowerCase();
+  if (!loopbackHosts.has(host) || url.hostname !== host) {
+    return;
+  }
+  if (url.pathname.endsWith('/index.json')) {
+    return new URL('.', url).href;
+  }
+  return url.href.endsWith('/') ? url.href : url.href + '/';
+}
+
+export function readDeveloper(storage: Storage): Developer | undefined {
+  try {
+    const value = JSON.parse(storage.getItem(key) ?? 'null') as Developer;
+    const root = value && loopbackRoot(value.root);
+    return root ? { root, plugins: { ...value.plugins } } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeDeveloper(storage: Storage, value?: Developer) {
+  if (value) {
+    storage.setItem(key, JSON.stringify(value));
+  } else {
+    storage.removeItem(key);
+  }
+}
+
+/** Everything that a build may do which the user has to agree to. */
+export function accessOf(manifest: Manifest) {
+  return [
+    ...(manifest.tier === 'internals'
+      ? [`internals:${manifest.engines?.affine}`]
+      : []),
+    ...requestedAccess(manifest),
+    ...Object.keys(manifest.dependencies).map(id => `dependency:${id}`),
+    ...Object.keys(manifest.optionalDependencies ?? {}).map(
+      id => `optionalDependency:${id}`
+    ),
+  ];
+}
+
+function covers(approved: string[], wanted: string[]) {
+  return wanted.every(
+    item =>
+      approved.includes(item) ||
+      // What it required, it may now merely offer to use.
+      approved.includes(item.replace(/ \(optional\)$/, ''))
+  );
+}
+
+/** Keep the user's answer about a plugin that developer mode loaded. */
+export function decideDeveloper(
+  storage: Storage,
+  manifest: Manifest,
+  enabled: boolean
+) {
+  const developer = readDeveloper(storage);
+  if (!developer) {
+    throw new Error('Developer mode changed. Reload to retry.');
+  }
+  const { id } = manifest;
+  // Turning it off approves nothing.
+  developer.plugins[id] = enabled
+    ? { access: accessOf(manifest) }
+    : { access: developer.plugins[id]?.access ?? [], off: true };
+  writeDeveloper(storage, developer);
+}
+
+/** Every plugin that the server lists now, as sources that are never saved. */
+export async function developerSources(
+  root: string,
+  storage: Storage,
+  server: CatalogServer,
+  errors: string[]
+) {
+  const ids = await developmentListing(root);
+  const sources = await Promise.all(
+    ids.map(async id => {
+      try {
+        const source = await developmentSource(root, id);
+        adopt(source, root, storage, server);
+        return source;
+      } catch (error) {
+        errors.push(`Developer plugin ${id}: ${errorText(error)}`);
+        return undefined;
+      }
+    })
+  );
+  return sources.filter(source => source !== undefined);
+}
+
+function adopt(
+  source: Source,
+  root: string,
+  storage: Storage,
+  server: CatalogServer
+) {
+  const manifest = source.manifest as Manifest;
+  const { id } = manifest;
+  const access = accessOf(manifest);
+  const decision = readDeveloper(storage)?.plugins[id];
+  source.development = true;
+  source.decide = enabled => decideDeveloper(storage, manifest, enabled);
+  source.installed = source.recorded =
+    !!decision && covers(decision.access, access);
+  source.enabled = source.installed && !decision?.off;
+  source.checkSession = server.checkInstall;
+  source.checkImport = server.checkImport;
+  source.checkApproval = () => {
+    server.checkServer();
+    const now = readDeveloper(storage);
+    const current = now?.plugins[id];
+    if (
+      now?.root !== root ||
+      !current ||
+      current.off ||
+      !covers(current.access, access)
+    ) {
+      throw new Error('Developer mode changed. Reload to retry.');
+    }
+  };
+}
+
+/**
+ * The time of the server's last build. Null if the server does not answer, and
+ * undefined if it says nothing about builds.
+ */
+async function readBuild(root: string) {
+  let response: Response;
+  try {
+    response = await fetch(new URL('revision.json', root).href, {
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+  } catch {
+    return null;
+  }
+  try {
+    const { time } = response.ok ? await response.json() : {};
+    return Number.isSafeInteger(time) ? (time as number) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type Discovery = {
+  sources: Source[];
+  withdrawn?: Source[];
+  server?: CatalogServer;
+};
+
+/**
+ * Put the developer plugins in place of the installed ones with the same ID.
+ * Without a server that answers, the installed ones stay.
+ */
+export async function withDeveloper<T extends Discovery>(
+  found: T,
+  storage: Storage,
+  errors: string[]
+) {
+  const developer = readDeveloper(storage);
+  const { server } = found;
+  // Without a server object the session could not be confirmed.
+  if (!developer || !server) {
+    return { ...found, developer: undefined };
+  }
+  const { root } = developer;
+  const build = await readBuild(root);
+  let sources: Source[] = [];
+  try {
+    if (build !== null) {
+      sources = await developerSources(root, storage, server, errors);
+    }
+  } catch (error) {
+    errors.push(`Developer mode: ${errorText(error)}`);
+  }
+  if (!sources.length) {
+    errors.push(
+      `Developer mode: nothing was loaded from ${root}. Installed versions run instead.`
+    );
+  }
+  const loaded = new Set(sources.map(idOf));
+  return {
+    ...found,
+    sources: [
+      ...found.sources.filter(source => !loaded.has(idOf(source))),
+      ...sources,
+    ],
+    withdrawn: found.withdrawn?.filter(source => !loaded.has(idOf(source))),
+    developer: { root, build, failed: !sources.length },
+  };
+}
+
+function idOf({ manifest }: Source) {
+  return (manifest as Manifest).id;
+}
+
+const bannerStyle = `
+.ext-developer {
+  position: fixed;
+  left: calc(8px + env(safe-area-inset-left));
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  z-index: 1000;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  max-width: calc(100vw - 16px);
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--affine-warning-color, #b76e00);
+  border-radius: 8px;
+  background: var(--affine-background-overlay-panel-color, #fff);
+  color: var(--affine-text-primary-color, #222);
+  font: 12px/1.4 var(--affine-font-family, sans-serif);
+  overflow-wrap: anywhere;
+}
+.ext-developer button {
+  min-height: 32px;
+  cursor: pointer;
+}
+`;
+
+/** Always on screen while the mode is on, with the way out. */
+function showBanner(leave: () => void) {
+  const node = document.createElement('div');
+  node.className = 'ext-developer';
+  const style = document.createElement('style');
+  style.textContent = bannerStyle;
+  const text = document.createElement('span');
+  text.setAttribute('role', 'status');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = I18n['com.affine.plugins.developer.leave']();
+  button.onclick = leave;
+  node.append(style, text, button);
+  document.body.append(node);
+  return (message: string) => {
+    // A status that is set again is read out again.
+    if (text.textContent !== message) {
+      text.textContent = message;
+    }
+  };
+}
+
+/**
+ * Ask about what a server on this device publishes, and keep the answer.
+ * Resolves to false if the user declines.
+ */
+export async function connectDeveloper(
+  host: Host,
+  address: string,
+  review = reviewDeveloper
+) {
+  const root = loopbackRoot(address.trim());
+  if (!root) {
+    throw new Error(I18n['com.affine.plugins.developer.invalid']());
+  }
+  const { server, storage } = host;
+  if (!server) {
+    throw new Error('The session could not be confirmed. Reload to retry.');
+  }
+  const errors: string[] = [];
+  const sources = await developerSources(root, storage, server, errors);
+  if (!sources.length) {
+    throw new Error(errors.join('\n') || `${root} lists no plugins`);
+  }
+  const approved = await review(host, root, sources);
+  if (!approved?.length) {
+    return false;
+  }
+  await server.checkInstall();
+  writeDeveloper(storage, { root, plugins: {} });
+  for (const source of sources) {
+    const manifest = source.manifest as Manifest;
+    if (approved.includes(manifest.id)) {
+      decideDeveloper(storage, manifest, true);
+    }
+  }
+  return true;
+}
+
+/**
+ * Show the banner and follow the server's builds. A build of an approved plugin
+ * replaces the running one. More access is asked for first.
+ */
+export function watchDeveloper(
+  host: Host,
+  storage: Storage,
+  {
+    root,
+    build,
+    failed,
+  }: { root: string; build?: number | null; failed: boolean },
+  { interval = 1000 } = {}
+) {
+  const { origin } = new URL(root);
+  const controller = new AbortController();
+  const { signal } = controller;
+  let last = build;
+  let approvedSince = false;
+  let notice: ReturnType<typeof notify> | undefined;
+  let warned: number | undefined;
+  let timer: ReturnType<typeof setTimeout>;
+
+  const reload = () => {
+    controller.abort();
+    clearTimeout(timer);
+    host.unsavedWork.reload().catch(console.error);
+  };
+  const show = showBanner(() => {
+    writeDeveloper(storage);
+    reload();
+  });
+  const connected = () => {
+    const names = [...host.entries.values()]
+      .filter(({ source }) => source.development)
+      .map(({ manifest }) => manifest.name)
+      .join(', ');
+    show(I18n['com.affine.plugins.developer.banner']({ names, origin }));
+  };
+  const unreachable = () =>
+    show(I18n['com.affine.plugins.developer.offline']({ origin }));
+  if (build === null) {
+    unreachable();
+  } else {
+    connected();
+  }
+
+  async function listedNow() {
+    const { server } = host;
+    if (!server) {
+      throw new Error('The session could not be confirmed. Reload to retry.');
+    }
+    return developerSources(root, storage, server, host.errors);
+  }
+
+  async function replace(sources: Source[]) {
+    for (const source of sources) {
+      if (signal.aborted) {
+        return;
+      }
+      const id = idOf(source);
+      if (host.entries.get(id)?.source.approval === source.approval) {
+        continue;
+      }
+      if (!(await host.reloadDevelopment(source))) {
+        reload();
+      }
+    }
+  }
+
+  async function review(sources: Source[]) {
+    const approved = await reviewDeveloper(host, root, sources);
+    if (!approved?.length || signal.aborted) {
+      return;
+    }
+    for (const source of sources) {
+      const manifest = source.manifest as Manifest;
+      if (approved.includes(manifest.id)) {
+        decideDeveloper(storage, manifest, true);
+      }
+    }
+    // The next round reads the server again, which may be newer by now.
+    approvedSince = true;
+  }
+
+  async function apply() {
+    const sources = await listedNow();
+    const decisions = readDeveloper(storage)?.plugins ?? {};
+    // A plugin that is new on the server, or an approved one that wants more.
+    // One that the user turned off or left out stays quiet.
+    const asking = sources.filter(source => {
+      const id = idOf(source);
+      const decision = decisions[id];
+      return (
+        !source.installed && (decision ? !decision.off : !host.entries.has(id))
+      );
+    });
+    notice?.dispose();
+    notice = undefined;
+    await replace(sources.filter(source => !asking.includes(source)));
+    if (asking.length && !signal.aborted) {
+      const names = asking
+        .map(source => (source.manifest as Manifest).name)
+        .join(', ');
+      notice = notify(I18n['com.affine.plugins.developer.access']({ names }), {
+        kind: 'warning',
+        durationMs: null,
+        action: {
+          label: I18n['com.affine.plugins.developer.review'](),
+          run: () => {
+            review(asking).catch(error =>
+              notify(errorText(error), { kind: 'warning' })
+            );
+          },
+        },
+      });
+    }
+    connected();
+  }
+
+  async function poll() {
+    // Left, or connected elsewhere, in another window.
+    if (readDeveloper(storage)?.root !== root) {
+      return reload();
+    }
+    const current = await readBuild(root);
+    if (signal.aborted) {
+      return;
+    }
+    if (current === null) {
+      return unreachable();
+    }
+    connected();
+    if (current === last && !approvedSince) {
+      return;
+    }
+    // Nothing was loaded at this start, so only a new one can load it.
+    if (failed) {
+      return reload();
+    }
+    const approvals = approvedSince;
+    approvedSince = false;
+    try {
+      await apply();
+    } catch (error) {
+      approvedSince ||= approvals;
+      throw error;
+    }
+    last = current;
+  }
+
+  const schedule = () => {
+    timer = setTimeout(
+      () => {
+        poll()
+          .catch(error => {
+            // The next round tries again. Say it once for each build.
+            if (warned !== last) {
+              warned = last ?? undefined;
+              console.warn('Developer mode:', error);
+            }
+          })
+          .finally(() => {
+            if (!signal.aborted) {
+              schedule();
+            }
+          });
+      },
+      document.visibilityState === 'hidden' ? interval * 5 : interval
+    );
+  };
+  schedule();
+
+  return {
+    dispose() {
+      controller.abort();
+      clearTimeout(timer);
+      notice?.dispose();
+    },
+  };
+}
+
+/** The user agrees to run what this server sends. Resolves to the chosen IDs. */
+export function reviewDeveloper(host: Host, root: string, sources: Source[]) {
+  return reviewPlugins({
+    title: I18n['com.affine.plugins.developer.review-title']({
+      origin: new URL(root).origin,
+    }),
+    confirmLabel: I18n['com.affine.plugins.developer.load'](),
+    note: I18n['com.affine.plugins.developer.review-note'](),
+    items: sources.map(source => {
+      const manifest = source.manifest as Manifest;
+      const entry = host.entries.get(manifest.id);
+      return {
+        id: manifest.id,
+        because: 'chosen' as const,
+        manifest,
+        approval: source.approval,
+        base: source.base,
+        previous: entry?.source.installed ? entry.manifest : undefined,
+        change: entry?.source.installed ? ('rebuild' as const) : 'install',
+      };
+    }),
+    check: () => ({ issues: [], warnings: [] }),
+  });
+}

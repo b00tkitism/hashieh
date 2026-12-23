@@ -63,6 +63,10 @@ export type Source = {
   publisher?: Publisher;
   /** Why the remembered publisher key does not allow this release. */
   publisherIssue?: PublisherProblem;
+  /** Loaded in developer mode: never saved, and approved by its access. */
+  development?: boolean;
+  /** Keep the user's answer somewhere else than the normal approval. */
+  decide?: (enabled: boolean) => void;
   /** Removed catalog entries are offered again only under Add plugin. */
   removed?: boolean;
   /** Only the approval is known. The manifest is a stand-in with its ID. */

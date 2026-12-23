@@ -388,6 +388,14 @@ export function PluginRow({
                 {source.updateFrom && `${source.updateFrom} → `}
                 {manifest.version}
               </small>
+              {source.development && (
+                <>
+                  {' '}
+                  <small className="ext-development">
+                    {t['com.affine.plugins.developer.badge']()}
+                  </small>
+                </>
+              )}
             </strong>
             <small>
               {manifest.description ??
@@ -595,7 +603,8 @@ export function PluginRow({
               name={manifest.name}
             />
           )}
-          {(source.installed || source.recorded) && (
+          {/* Leaving developer mode takes a developer build away. */}
+          {(source.installed || source.recorded) && !source.development && (
             <button className="ext-danger" disabled={busy} onClick={remove}>
               {t['com.affine.plugins.remove']()}
             </button>
