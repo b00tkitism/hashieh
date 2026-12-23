@@ -23,12 +23,20 @@ const { outputFiles } = await build({
     contents: `
       export { Host } from './host';
       export { accountStorage, setSourceEnabled } from './startup';
-      export * from './dev-mode';`,
+      export * from './dev-mode';
+      export { DeveloperMode } from './plugin-install';
+      export { getOrCreateI18n, I18nextProvider } from '@affine/i18n';
+      export { createElement } from 'react';
+      export { createRoot } from 'react-dom/client';`,
     resolveDir: resolve(import.meta.dirname, '../src'),
     loader: 'ts',
   },
   bundle: true,
-  define: { BUILD_CONFIG: '{"debug":false}' },
+  define: {
+    BUILD_CONFIG: '{"debug":false}',
+    'process.env.NODE_ENV': '"production"',
+  },
+  jsx: 'automatic',
   format: 'esm',
   write: false,
 });
@@ -142,30 +150,41 @@ try {
 
   await start();
   assert.equal(await page.evaluate(() => window.builds), undefined);
-  const connect = () =>
-    page.evaluate(value => {
-      window.connected = undefined;
-      void window.m.connectDeveloper(window.host, value).then(
-        connected => (window.connected = connected),
-        error => (window.connected = String(error))
-      );
-    }, address);
+  // The same part of Settings that the app shows under Add plugin.
+  await page.evaluate(() => {
+    const { m, host } = window;
+    const node = document.createElement('div');
+    document.body.append(node);
+    const section = m.createElement(m.DeveloperMode, {
+      runtime: host,
+      busy: false,
+      perform: operation => {
+        operation().catch(error => (window.refused = error.message));
+      },
+    });
+    m.createRoot(node).render(
+      m.createElement(m.I18nextProvider, { i18n: m.getOrCreateI18n() }, section)
+    );
+    window.sameDocument = true;
+  });
+  const field = page.getByRole('textbox', { name: 'Server address' });
+  await field.fill(address);
+  const connect = page.getByRole('button', { name: 'Connect' });
   // Chrome lets a public page reach this device only with a permission.
-  await connect();
-  await page.waitForFunction(() => window.connected !== undefined);
+  await connect.click();
+  await page.waitForFunction(() => window.refused !== undefined);
   assert.match(
-    await page.evaluate(() => window.connected),
+    await page.evaluate(() => window.refused),
     /Could not reach http:\/\/127\.0\.0\.1:\d+\. .*local network/
   );
   assert.ok(failures.some(text => text.includes('loopback')));
   failures.length = 0;
   await context.grantPermissions(['local-network-access'], { origin: app });
-  await connect();
+  await connect.click();
   await page.getByRole('button', { name: 'Load', exact: true }).click();
-  await page.waitForFunction(() => window.connected !== undefined);
-  assert.equal(await page.evaluate(() => window.connected), true);
+  // It reloads by itself.
+  await page.waitForFunction(() => window.sameDocument === undefined);
 
-  await page.reload();
   await start();
   await page.waitForFunction(() => window.builds?.length === 1);
   const banner = page.locator('.ext-developer [role=status]');
