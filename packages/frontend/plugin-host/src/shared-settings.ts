@@ -84,9 +84,15 @@ type State = {
 };
 
 /** How many edits of a setting are kept: fewer if their values are long. */
-const isTooMuch = (edits: Edit[]) =>
-  edits.length > 17 ||
-  (edits.length > 5 && JSON.stringify(edits).length > 2000);
+const isTooMuch = (edits: Edit[]) => {
+  const isLongerThan = (length: number) =>
+    JSON.stringify(edits).length > length;
+  return (
+    edits.length > 17 ||
+    (edits.length > 9 && isLongerThan(2000)) ||
+    (edits.length > 5 && isLongerThan(20_000))
+  );
+};
 
 const root = (doc: Y.Doc) => doc.getMap<unknown>('plugin-settings');
 const versionKey = (id: string) => `${id}@version`;
@@ -306,14 +312,19 @@ export function readShared(
 }
 
 /**
- * Drops edits that are too many. If no other version changed anything between
- * two of them, the later one can stand for both, unless it only takes back the
- * other: that still replaces what a newer version had set before. For the same
- * reason the first of several in a row stays if possible.
+ * Drops edits that are too many: first the oldest that the object has. Joining
+ * recent ones instead could replace what a newer version, which has seen only
+ * one of them, sets at the same time.
+ *
+ * Of those that the object lacks, two become one if no other version changed
+ * anything between them. The later one then stands for both, unless it only
+ * takes back the other: that still replaces what a newer version had set
+ * before. For the same reason the first of several in a row stays if possible.
  */
-function shorten(edits: Edit[], known: Edit[]) {
+function shorten(edits: Edit[], known: Edit[], seen?: string) {
   const result = [...edits];
   while (isTooMuch(result)) {
+    const isSeen = result.some(edit => nameOf(edit) === seen);
     const follows = result.map((next, index) => {
       const last = result[index - 1];
       return (
@@ -333,7 +344,8 @@ function shorten(edits: Edit[], known: Edit[]) {
         )
     );
     const third = canJoin.findIndex((is, index) => is && follows[index - 1]);
-    const found = third < 0 ? canJoin.indexOf(true) : third;
+    const joined = third < 0 ? canJoin.indexOf(true) : third;
+    const found = isSeen ? -1 : joined;
     const at = Math.max(1, found);
     const [edit, next] = result.slice(at - 1);
     // Without the oldest one, the next only needs the value before.
@@ -388,7 +400,7 @@ export function writeShared(
         by: doc.clientID,
       };
       const kept = last && !secrets.includes(name) ? editsOf(last) : [];
-      const was = shorten([...kept, edit], known);
+      const was = shorten([...kept, edit], known, state.seen[name]);
       const change: Change = { ...edit, ...was.pop(), was };
       changes.set(name, change);
       map.set(changedKey(id) + name, change);

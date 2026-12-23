@@ -949,6 +949,135 @@ for (const client of [2, 9])
     assert.deepEqual(settingsOf(current), expected);
   });
 
+const parts = count =>
+  Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [`color${index}`, '#000000'])
+  );
+const splitColors = ({ colors, ...rest }) => ({ ...rest, ...colors });
+/** 1.0.0 has one setting for all colors, 2.0.0 one for each. */
+const withColors = async (client, count) => {
+  const older = texts('k');
+  older.properties.colors = { type: 'object' };
+  const names = texts(...Object.keys(parts(count)), 'k');
+  const old = await memberOf(3, '1.0.0', older);
+  const current = await memberOf(client, '2.0.0', names, splitColors);
+  let colors = parts(count);
+  const paint = more => {
+    colors = { ...colors, ...more };
+    change(old, 'colors', colors);
+  };
+  paint({});
+  sync(old, current);
+  return { old, current, paint };
+};
+
+for (const count of [2, 12])
+  for (const client of [2, 9])
+    test(`a part changed at the same time as others stays after many turns (${count} parts, client ${client})`, async () => {
+      const { old, current, paint } = await withColors(client, count);
+      for (let turn = 0; turn < 20; turn++) {
+        paint({ color0: `#1000${turn}` });
+        sync(old, current);
+        change(current, 'k', turn);
+        sync(old, current);
+        const color1 = `#2000${turn}`;
+        paint({ color1 });
+        sync(old, current);
+        assert.equal(settingsOf(current).color1, color1);
+        // Both go on without seeing each other.
+        change(current, 'color1', '#0000ff');
+        for (let index = 0; index < 4; index++) {
+          paint({ color0: `#3${turn}${index}` });
+        }
+        sync(old, current);
+        const { color0, color1: actual } = settingsOf(current);
+        assert.deepEqual([color0, actual], [`#3${turn}3`, '#0000ff']);
+      }
+      noProblems(old, current);
+    });
+
+for (const client of [2, 9])
+  test(`many changes of one part do not take back another one (client ${client})`, async () => {
+    const { old, current, paint } = await withColors(client, 12);
+    change(current, 'color0', '#0000ff');
+    sync(old, current);
+    paint({ color0: '#ff0000' });
+    for (let index = 0; index < 40; index++) {
+      paint({ color1: `#1000${index}` });
+      sync(old, current);
+      const { color0, color1 } = settingsOf(current);
+      assert.deepEqual([color0, color1], ['#ff0000', `#1000${index}`]);
+    }
+    noProblems(old, current);
+  });
+
+for (const length of [1, 500])
+  test(`two versions keep each part when only some members meet (${length} characters)`, async () => {
+    let seed = 7;
+    const random = limit => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % limit;
+    };
+    const text = value => String(value).repeat(length);
+    const older = texts('k');
+    older.properties.colors = { type: 'object' };
+    for (let run = 0; run < 40; run++) {
+      const members = [];
+      for (let index = 0; index < 4; index++) {
+        const client = 1 + index + 10 * random(9);
+        members.push(
+          await (index % 2
+            ? memberOf(client, '2.0.0', texts('a', 'b', 'k'), splitColors)
+            : memberOf(client, '1.0.0', older))
+        );
+      }
+      const [first] = members;
+      change(first, 'colors', { a: text(1), b: text(1) });
+      sync(...members);
+      const [old, current] = [
+        { a: 1, b: 1 },
+        { a: 1, b: 1 },
+      ];
+      for (let round = 1; round <= 12; round++) {
+        // While apart, each part has one writer.
+        const writers = { a: random(4), b: random(4) };
+        if (writers.a % 2 === 0 && writers.b % 2 === 0) {
+          writers.b = writers.a;
+        }
+        const counter = random(4);
+        for (let step = 0; step < 5; step++) {
+          for (const [part, index] of Object.entries(writers)) {
+            const value = 1 + random(4);
+            const shown = index % 2 ? current : old;
+            if (random(2) && value !== shown[part]) {
+              current[part] = value;
+              if (index % 2) {
+                change(members[index], part, text(value));
+              } else {
+                old[part] = value;
+                const colors = { a: text(old.a), b: text(old.b) };
+                change(members[index], 'colors', colors);
+              }
+            }
+          }
+          if (random(2)) {
+            change(members[counter], 'k', 10 * round + step);
+          }
+          sync(members[random(4)], members[random(4)]);
+        }
+        sync(...members);
+        members.forEach((member, index) => {
+          const values = settingsOf(member);
+          const { a, b } = index % 2 ? values : values.colors;
+          const shown = index % 2 ? current : old;
+          const at = `run ${run}, round ${round}, member ${index}`;
+          assert.ok(a === text(shown.a) && b === text(shown.b), at);
+        });
+      }
+      noProblems(...members);
+    }
+  });
+
 test('a newer version that changes the same setting does not hide what an older one changed', async () => {
   // The theme is still there in 2.0.0, which also takes an accent from it.
   const convert = ({ theme, ...rest }) => ({ ...rest, theme, accent: theme });
