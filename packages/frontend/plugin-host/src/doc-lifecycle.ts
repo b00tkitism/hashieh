@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 
-import { newBlocks } from './blocks';
+import { referencesOf } from './block-references';
+import { type NewBlock, newBlocks } from './block-types';
 import type { DataContext } from './doc-handle';
 import { newMeta, titleOf, writeMeta } from './doc-metadata';
 import {
@@ -15,12 +16,6 @@ import { abortable, bounded } from './lifetime';
 import { callSignal } from './read-permission';
 import type { WorkspaceInfo } from './workspace';
 
-type NewBlock = {
-  flavour: string;
-  text?: string;
-  props?: Record<string, unknown>;
-  children?: NewBlock[];
-};
 type NewDoc = {
   title?: string;
   blocks?: NewBlock[];
@@ -104,9 +99,13 @@ export function lifecycleAPI(context: DataContext) {
         mode,
         ...meta
       } = parse(newMeta, input);
-      const content = newBlocks(blocks ?? []);
       assertChangeable(context, binding.require(ws));
       const core = await readyServices(context, ws, signal);
+      const content = newBlocks(
+        blocks ?? [],
+        referencesOf(context, binding.require(ws)),
+        core.newId
+      );
       await authorize(context, ws, 'Workspace_CreateDoc', undefined, signal);
       signal?.throwIfAborted();
       const workspace = binding.require(ws);

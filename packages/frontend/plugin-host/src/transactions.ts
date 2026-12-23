@@ -35,6 +35,8 @@ const writes = new WeakMap<Y.Transaction, Write>();
 // The running write of `transact`, with what to do before it ends.
 type Running = {
   undoable: boolean;
+  /** Something wrote into blocks without their models. */
+  isDirect: boolean;
   finish: ((changed: boolean) => void)[];
   failed: (() => void)[];
 };
@@ -247,6 +249,7 @@ export function transact(
     const since = remember(transaction);
     const running: Running = {
       undoable: write.undo !== 'none',
+      isDirect: false,
       finish: [],
       failed: [],
     };
@@ -255,6 +258,11 @@ export function transact(
       fn();
       const changed = transaction.changed.size > 0;
       running.finish.forEach(finish => finish(changed));
+      if (running.isDirect) {
+        // Models can answer with writes of their own.
+        writing.delete(doc);
+        refreshModels(transaction, new Map(transaction.changed));
+      }
     } catch (error) {
       if (own) {
         writes.delete(transaction);
@@ -279,6 +287,18 @@ export function transact(
  * fails, those in `failed` run instead, once the document is as it was.
  */
 export const runningWrite = (doc: Y.Doc) => writing.get(doc);
+
+/**
+ * Call this when a write of `transact` changes shared data inside of blocks
+ * itself. The models of an open editor take such changes from other devices,
+ * but expect local ones to go through them, and are told before it ends.
+ */
+export function writesDirectly(doc: Y.Doc | null) {
+  const running = doc && writing.get(doc);
+  if (running) {
+    running.isDirect = true;
+  }
+}
 
 type Before = ReturnType<typeof remember>;
 

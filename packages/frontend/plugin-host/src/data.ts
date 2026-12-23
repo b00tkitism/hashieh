@@ -28,6 +28,7 @@ export function dataAPI(
     contributions,
     authorizations: new WeakMap(),
     writers: new WeakMap(),
+    files: new Map(),
   };
   const { docs: metadata, tags, properties } = metadataAPI(context);
   const docs = { ...docsAPI(context), ...metadata };

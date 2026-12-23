@@ -95,13 +95,9 @@ async function upload(
 }
 
 export function workspaceBlobs(
-  { binding, id, lifetime, check, writers }: DataContext,
+  { binding, id, lifetime, check, writers, files: seen }: DataContext,
   openDocument: (ws: WorkspaceInfo, docId: string) => Promise<unknown>
 ) {
-  // Files that this plugin stored, read or released. A file moves with retain
-  // and release, in either order, and must not lose its type on the way.
-  const seen = new Map<string, BlobInfo>();
-
   /** Size and type of a file, as far as known without waiting for storage. */
   function describe(workspace: Workspace, key: string): BlobInfo {
     const known = seen.get(key);

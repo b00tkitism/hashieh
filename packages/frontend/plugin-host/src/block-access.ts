@@ -51,6 +51,15 @@ const placement = z
   );
 export type Placement = z.input<typeof placement>;
 
+const parents = new Set([
+  'affine:note',
+  'affine:paragraph',
+  'affine:list',
+  'affine:callout',
+  // Its lines are the rows.
+  'affine:database',
+]);
+
 // The lookups and checks shared by native and custom block methods.
 export function blockAccess(
   blocks: Y.Map<Y.Map<unknown>>,
@@ -116,7 +125,7 @@ export function blockAccess(
     const isOutside = around === holder && before !== at;
     const to = (isOutside && parent(holder)) || holder;
     const flavour = String(get(to).get('sys:flavour'));
-    if (!['affine:note', 'affine:paragraph', 'affine:list'].includes(flavour)) {
+    if (!parents.has(flavour)) {
       throw new PluginError('invalid', 'Unsupported parent');
     }
     const list = children(to);

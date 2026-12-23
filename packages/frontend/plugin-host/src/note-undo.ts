@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 import { PluginError } from './errors';
 import { recordBlock } from './records';
 import { parseTextRoot } from './shared-text';
+import { writesDirectly } from './transactions';
 
 // Undo in Yjs needs the note to stay loaded, with all that was deleted. A note
 // that is not on screen is freed after an edit, so this remembers the values on
@@ -346,6 +347,7 @@ function restoreChildren(
  * values there now. Call it in a transaction that is taken back in that case.
  */
 export function restore(doc: Y.Doc, changes: Difference[]) {
+  writesDirectly(doc);
   // A block that comes back has to exist before the list that names it.
   for (const { path, before, after, isData } of changes) {
     const [name, ...keys] = path;

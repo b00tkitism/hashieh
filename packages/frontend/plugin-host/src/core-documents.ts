@@ -13,7 +13,7 @@ import { databaseTagColorToAffineLabel } from '../../core/src/modules/tag/entiti
 import { WorkspacesService } from '../../core/src/modules/workspace';
 import { WorkspacePropertyService } from '../../core/src/modules/workspace-property';
 import { affineWorkspace } from './affine-workspace';
-import type { NewBlockTree } from './blocks';
+import { addBlocks, type NewBlockTree } from './block-types';
 import { type Cause, causeOf } from './observe';
 import type { Workspace } from './workspace';
 
@@ -208,25 +208,8 @@ export function coreDocuments(source: Workspace) {
             if (!blocks.length) {
               return;
             }
-            const add = (children: NewBlockTree[], parent: string) => {
-              for (const {
-                flavour,
-                props,
-                text,
-                children: nested,
-              } of children) {
-                add(
-                  nested,
-                  note.addBlock(
-                    flavour,
-                    { ...props, text: new Text(text) },
-                    parent
-                  )
-                );
-              }
-            };
             note.transact(() => {
-              add(blocks, noteId);
+              addBlocks(note, Text, blocks, noteId);
               const empty = note.getBlock(paragraphId);
               if (empty) {
                 note.deleteBlock(empty.model);

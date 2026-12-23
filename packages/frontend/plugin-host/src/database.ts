@@ -1,0 +1,613 @@
+import * as Y from 'yjs';
+import { z } from 'zod';
+
+import type { BlockAccess } from './block-access';
+import {
+  colorName,
+  type Column,
+  type ColumnKind,
+  columnKinds,
+  hasOptions,
+  newOptions,
+  numberFormats,
+  type Option,
+  storedOptions,
+} from './database-columns';
+import { parse, PluginError } from './errors';
+import { copy, type Json } from './json';
+import type { Disposable } from './lifetime';
+import type { deliver } from './observe';
+import { updateText } from './text-diff';
+import { writesDirectly } from './transactions';
+
+export const databaseFlavour = 'affine:database';
+// AFFiNE shows the first line of a row as this column, even without a column.
+const titleId = 'title';
+const reserved = new Set(['__proto__', 'constructor', 'prototype']);
+
+const columnSpec = z
+  .object({
+    id: z.string().min(1).max(256).optional(),
+    name: z.string().max(1000),
+    type: z.string().min(1).max(256),
+    options: newOptions.optional(),
+    format: z.enum(numberFormats).optional(),
+    decimal: z.number().int().min(0).max(20).optional(),
+  })
+  .strict();
+export type NewColumn = z.input<typeof columnSpec>;
+const columnPatch = columnSpec.omit({ id: true }).partial();
+const viewSpec = z
+  .object({
+    type: z.enum(['table', 'kanban']),
+    name: z.string().max(1000).optional(),
+    groupBy: z.string().optional(),
+  })
+  .strict();
+export type NewView = z.input<typeof viewSpec>;
+
+// The names that AFFiNE gives to groups by the type of their column.
+const groups: Record<string, string> = {
+  select: 'select',
+  'multi-select': 'multi-select',
+  checkbox: 'boolean',
+  'rich-text': 'text',
+  number: 'number',
+  date: 'date',
+};
+
+export type Row = { id: string; title: string; cells: Record<string, Json> };
+export type View = { id: string; name: string; type: string; groupBy?: string };
+
+/** A detached value as shared types, as AFFiNE stores it. */
+export function share(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    const list = new Y.Array<unknown>();
+    list.push(value.map(share));
+    return list;
+  }
+  if (value && Object.getPrototypeOf(value) === Object.prototype) {
+    return new Y.Map(
+      Object.entries(value)
+        .filter(([, item]) => item !== undefined)
+        .map(([key, item]) => [key, share(item)] as const)
+    );
+  }
+  return value;
+}
+
+const plain = (value: unknown): unknown =>
+  value instanceof Y.Text
+    ? value.toString()
+    : value instanceof Y.AbstractType
+      ? value.toJSON()
+      : value;
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+
+function newColumnData(
+  { type, options, format, decimal }: z.infer<typeof columnSpec>,
+  newId: () => string
+): Record<string, unknown> {
+  if (options && !hasOptions(type)) {
+    throw new PluginError('invalid', `A ${type} column has no options`);
+  }
+  if ((format !== undefined || decimal !== undefined) && type !== 'number') {
+    throw new PluginError('invalid', `A ${type} column has no number format`);
+  }
+  if (hasOptions(type)) {
+    return { options: storedOptions(options ?? [], newId) };
+  }
+  return type === 'number'
+    ? { decimal: decimal ?? 0, format: format ?? 'number' }
+    : {};
+}
+
+/** The stored form of a view, as the app creates it. */
+export function newView(
+  input: NewView,
+  columns: { id: string; type: string }[],
+  newId: () => string
+) {
+  const { type, name, groupBy } = parse<z.infer<typeof viewSpec>>(
+    viewSpec,
+    input
+  );
+  const column = columns.find(({ id }) => id === groupBy);
+  if (type === 'kanban' ? !groups[column?.type ?? ''] : groupBy !== undefined) {
+    throw new PluginError(
+      'invalid',
+      type === 'kanban'
+        ? 'A kanban view needs groupBy, a column with values to group by'
+        : 'Only a kanban view takes groupBy'
+    );
+  }
+  const header = { titleColumn: titleId, iconColumn: 'type' };
+  const filter = { type: 'group', op: 'and', conditions: [] };
+  const view = { id: newId(), mode: type, filter, header };
+  return column
+    ? {
+        ...view,
+        name: name ?? 'Kanban View',
+        columns: [titleId, ...columns.map(({ id }) => id)].map(id => ({ id })),
+        groupBy: {
+          type: 'groupBy',
+          columnId: column.id,
+          name: groups[column.type],
+          hideEmpty: false,
+        },
+        groupProperties: [],
+      }
+    : { ...view, name: name ?? 'Table View', columns: [] };
+}
+
+export function newColumn(
+  input: NewColumn,
+  newId: () => string,
+  kinds: (type: string) => ColumnKind | undefined = type =>
+    columnKinds.get(type)
+) {
+  const spec = parse<z.infer<typeof columnSpec>>(columnSpec, input);
+  if (!kinds(spec.type) || spec.type === titleId) {
+    throw new PluginError('invalid', `Unknown column type: ${spec.type}`);
+  }
+  const { id = newId(), name, type } = spec;
+  if (reserved.has(id) || id === titleId || id === 'type') {
+    throw new PluginError('invalid', `Reserved column ID: ${id}`);
+  }
+  return { id, name, type, data: newColumnData(spec, newId) };
+}
+
+type OnChange = (event: ReturnType<typeof deliver>) => void;
+export type DatabaseContext = {
+  access: BlockAccess;
+  deleteBlock(id: string): void;
+  onDidChange(
+    callback: OnChange,
+    isAbout: (ids: string[]) => boolean
+  ): Disposable;
+};
+
+/** One database block. AFFiNE merges changes to different cells and columns. */
+export function databaseAPI(
+  { access, deleteBlock, onDidChange }: DatabaseContext,
+  database: string
+) {
+  const { blocks, get, guard, writable, children, text } = access;
+  const kindOf = (type: string) => columnKinds.get(type);
+
+  const block = () => {
+    const found = get(database);
+    if (found.get('sys:flavour') !== databaseFlavour) {
+      throw new PluginError('invalid', 'This block is not a database');
+    }
+    return found;
+  };
+  const stored = <T extends Y.Array<unknown> | Y.Map<unknown>>(
+    key: string,
+    create: () => T
+  ): T => {
+    const value = block().get(`prop:${key}`);
+    if (value instanceof Y.AbstractType) {
+      return value as T;
+    }
+    const next = create();
+    block().set(`prop:${key}`, next);
+    return next;
+  };
+  const list = (key: string) => {
+    const value = block().get(`prop:${key}`);
+    return value instanceof Y.Array
+      ? (value.toArray() as unknown[]).filter(
+          (item): item is Y.Map<unknown> => item instanceof Y.Map
+        )
+      : [];
+  };
+
+  const describe = (column: Y.Map<unknown>): Column => {
+    const type = String(column.get('type'));
+    const raw = plain(column.get('data'));
+    const { options, ...data } = isObject(raw) ? raw : {};
+    return {
+      id: String(column.get('id')),
+      name: String(column.get('name') ?? ''),
+      type,
+      ...(hasOptions(type) && {
+        options: (Array.isArray(options) ? options : []).map(
+          (item): Option => ({
+            id: String(item.id),
+            name: String(item.value),
+            color: colorName(String(item.color)),
+          })
+        ),
+      }),
+      data: copy(data as Record<string, Json>),
+    };
+  };
+  const columns = () => {
+    const own = list('columns').map(describe);
+    return own.some(({ type }) => type === titleId)
+      ? own
+      : [{ id: titleId, name: 'Title', type: titleId, data: {} }, ...own];
+  };
+  const column = (id: string) => {
+    const found = columns().find(item => item.id === id);
+    if (!found) {
+      throw new PluginError('not_found', `Unknown column: ${id}`);
+    }
+    return found;
+  };
+  const rowIds = () => {
+    block();
+    return children(database).filter(id => blocks.has(id));
+  };
+  const assertRow = (id: string) => {
+    if (!rowIds().includes(id)) {
+      throw new PluginError('not_found', `Unknown row: ${id}`);
+    }
+  };
+  const cellsOf = (row: string) => {
+    const cells = block().get('prop:cells');
+    const own = cells instanceof Y.Map ? cells.get(row) : undefined;
+    return own instanceof Y.Map ? (own as Y.Map<unknown>) : undefined;
+  };
+  const storedCell = (row: string, id: string) => {
+    const cell = cellsOf(row)?.get(id);
+    return cell instanceof Y.Map ? cell.get('value') : undefined;
+  };
+  const read = (row: string, of: Column): Json => {
+    if (of.type === titleId) {
+      return String(get(row).get('prop:text') ?? '');
+    }
+    const value =
+      of.type === 'created-time'
+        ? get(row).get('prop:meta:createdAt')
+        : of.type === 'created-by'
+          ? get(row).get('prop:meta:createdBy')
+          : plain(storedCell(row, of.id));
+    const kind = kindOf(of.type);
+    // What a type means that this host does not know is up to the plugin.
+    return copy(kind ? kind.read(value, of) : ((value ?? null) as Json));
+  };
+  const readRow = (id: string, all = columns()): Row => ({
+    id,
+    title: String(get(id).get('prop:text') ?? ''),
+    cells: Object.fromEntries(all.map(of => [of.id, read(id, of)])),
+  });
+
+  const writeCell = (row: string, of: Column, value: Json) => {
+    if (of.type === titleId) {
+      updateText(text(row), value as string);
+      return;
+    }
+    const cells = stored('cells', () => new Y.Map());
+    let own = cellsOf(row);
+    if (!own) {
+      own = new Y.Map();
+      cells.set(row, own);
+    }
+    const old = storedCell(row, of.id);
+    if (of.type === 'rich-text' && old instanceof Y.Text) {
+      // Other people can be typing in it.
+      updateText(old, value as string);
+      return;
+    }
+    own.set(
+      of.id,
+      share({
+        columnId: of.id,
+        value: of.type === 'rich-text' ? new Y.Text(value as string) : value,
+      })
+    );
+  };
+  const checked = (of: Column, value: Json) => {
+    const kind = kindOf(of.type);
+    if (!kind) {
+      throw new PluginError(
+        'invalid',
+        `This device does not know the column type ${of.type}`
+      );
+    }
+    if (kind.readonly) {
+      throw new PluginError('invalid', `AFFiNE sets the column "${of.name}"`);
+    }
+    return kind.check(copy(value), of);
+  };
+  const same = (a: Json, b: Json) => JSON.stringify(a) === JSON.stringify(b);
+  const findIndex = (key: string, id: string) => {
+    const value = block().get(`prop:${key}`);
+    const index =
+      value instanceof Y.Array
+        ? (value.toArray() as unknown[]).findIndex(
+            item => item instanceof Y.Map && item.get('id') === id
+          )
+        : -1;
+    if (index < 0) {
+      throw new PluginError('not_found', `Unknown ID in ${key}: ${id}`);
+    }
+    return index;
+  };
+  const insert = (key: string, value: unknown, before?: string) => {
+    const items = stored(key, () => new Y.Array());
+    const index = before === undefined ? items.length : findIndex(key, before);
+    (items as Y.Array<unknown>).insert(index, [share(value)]);
+  };
+  const assertWritable = () => {
+    guard(true);
+    writesDirectly(blocks.doc);
+  };
+  const newId = () => writable().store.workspace.idGenerator();
+
+  /** Give a column its options. Cells keep the IDs of those that go. */
+  const setOptions = (
+    target: Y.Map<unknown>,
+    options: z.infer<typeof newOptions>
+  ) => {
+    let data = target.get('data');
+    if (!(data instanceof Y.Map)) {
+      data = new Y.Map();
+      target.set('data', data);
+    }
+    const old = plain((data as Y.Map<unknown>).get('options'));
+    const next = storedOptions(
+      options,
+      newId,
+      Array.isArray(old) ? old : undefined
+    );
+    if (!same(next as Json, (old ?? []) as Json)) {
+      (data as Y.Map<unknown>).set('options', share(next));
+    }
+  };
+
+  const convert = (
+    target: Y.Map<unknown>,
+    patch: z.infer<typeof columnPatch>
+  ) => {
+    const from = describe(target);
+    const { type = from.type, name = from.name, options, ...rest } = patch;
+    const kind = kindOf(type);
+    if (!kind || type === titleId || from.type === titleId) {
+      throw new PluginError('invalid', `Cannot convert to ${type}`);
+    }
+    const old = kindOf(from.type);
+    const texts = rowIds().map(row => {
+      const value = read(row, from);
+      const shown = old
+        ? old.toText(value, from)
+        : typeof value === 'string'
+          ? value
+          : '';
+      return [row, shown ? kind.fromText(shown) : undefined] as const;
+    });
+    const used = hasOptions(type)
+      ? texts.flatMap(([, value]) => (value ?? []) as string | string[])
+      : [];
+    const named = (options ?? from.options ?? []).map(item =>
+      typeof item === 'string' ? { name: item } : item
+    );
+    const missing = [...new Set(used)].filter(
+      item => !named.some(option => option.name === item)
+    );
+    const data = newColumnData(
+      {
+        ...rest,
+        name,
+        type,
+        ...(hasOptions(type) && {
+          options: [
+            // Colors that AFFiNE does not offer anymore get a new one.
+            ...(options ??
+              named.map(({ name, ...option }) => ({
+                name,
+                ...('id' in option && { id: option.id }),
+              }))),
+            ...missing,
+          ],
+        }),
+      },
+      newId
+    );
+    target.set('type', type);
+    target.set('data', share(data));
+    const next = describe(target);
+    for (const [row, value] of texts) {
+      cellsOf(row)?.delete(next.id);
+      if (value !== undefined && !kind.readonly) {
+        writeCell(row, next, kind.check(value, next));
+      }
+    }
+  };
+
+  const api = {
+    id: database,
+    get title() {
+      guard();
+      return String(block().get('prop:title') ?? '');
+    },
+    setTitle(value: string) {
+      assertWritable();
+      if (typeof value !== 'string') {
+        throw new PluginError('invalid', 'Expected text');
+      }
+      const title = block().get('prop:title');
+      if (title instanceof Y.Text) {
+        updateText(title, value);
+      } else {
+        block().set('prop:title', new Y.Text(value));
+      }
+    },
+    columns() {
+      guard();
+      return columns();
+    },
+    rows(): Row[] {
+      guard();
+      const all = columns();
+      return rowIds().map(id => readRow(id, all));
+    },
+    row(id: string): Row | undefined {
+      guard();
+      return rowIds().includes(id) ? readRow(id) : undefined;
+    },
+    views(): View[] {
+      guard();
+      return list('views').map(view => {
+        const group = plain(view.get('groupBy'));
+        return {
+          id: String(view.get('id')),
+          name: String(view.get('name') ?? ''),
+          type: String(view.get('mode')),
+          ...(isObject(group) && { groupBy: String(group.columnId) }),
+        };
+      });
+    },
+    cell(row: string, id: string): Json {
+      guard();
+      assertRow(row);
+      return read(row, column(id));
+    },
+    setCell(row: string, id: string, value: Json, expected?: Json) {
+      assertWritable();
+      assertRow(row);
+      const of = column(id);
+      const next = checked(of, value);
+      const current = read(row, of);
+      if (expected !== undefined && !same(current, copy(expected))) {
+        throw new PluginError('stale', 'The cell has changed');
+      }
+      if (!same(current, next)) {
+        writeCell(row, of, next);
+      }
+    },
+    insertRow(cells: Record<string, Json> = {}, before?: string) {
+      assertWritable();
+      const { store, Text } = writable();
+      block();
+      if (before !== undefined) {
+        assertRow(before);
+      }
+      const values = Object.entries(cells).map(([id, value]) => {
+        const of = column(id);
+        return [of, checked(of, value)] as const;
+      });
+      const title = values.find(([of]) => of.type === titleId)?.[1] ?? '';
+      const row = store.addBlock(
+        'affine:paragraph',
+        { text: new Text(title as string) },
+        database,
+        before === undefined ? undefined : children(database).indexOf(before)
+      );
+      // Two devices that fill different cells must not both create this map.
+      stored('cells', () => new Y.Map()).set(row, new Y.Map());
+      for (const [of, value] of values) {
+        if (of.type !== titleId) {
+          writeCell(row, of, value);
+        }
+      }
+      return row;
+    },
+    moveRow(row: string, before?: string) {
+      const { store } = writable();
+      assertRow(row);
+      if (before !== undefined) {
+        assertRow(before);
+      }
+      const ids = children(database);
+      const at = before === undefined ? ids.length : ids.indexOf(before);
+      if (before === row || ids.indexOf(row) === at - 1) {
+        return;
+      }
+      const model = store.getBlock(row)?.model;
+      const parent = store.getBlock(database)?.model;
+      const next = before && store.getBlock(before)?.model;
+      if (!model || !parent || (before !== undefined && !next)) {
+        throw new PluginError('unavailable', 'Missing block model');
+      }
+      store.moveBlocks([model], parent, next || null);
+    },
+    /** With the blocks in it. */
+    deleteRow(row: string) {
+      assertWritable();
+      writable();
+      assertRow(row);
+      deleteBlock(row);
+      const cells = block().get('prop:cells');
+      if (cells instanceof Y.Map) {
+        cells.delete(row);
+      }
+    },
+    addColumn(spec: NewColumn, before?: string) {
+      assertWritable();
+      block();
+      const next = newColumn(spec, newId, kindOf);
+      if (columns().some(({ id }) => id === next.id)) {
+        throw new PluginError('invalid', `This column exists: ${next.id}`);
+      }
+      insert('columns', next, before);
+      return next.id;
+    },
+    updateColumn(id: string, input: z.input<typeof columnPatch>) {
+      assertWritable();
+      const patch = parse<z.infer<typeof columnPatch>>(columnPatch, input);
+      const target = list('columns')[findIndex('columns', id)];
+      const { type } = describe(target);
+      if (patch.type !== undefined && patch.type !== type) {
+        convert(target, patch);
+      } else {
+        // Checks what does not belong to this type.
+        newColumnData({ ...patch, name: '', type }, newId);
+        if (patch.options) {
+          setOptions(target, patch.options);
+        }
+        for (const key of ['format', 'decimal'] as const) {
+          const data = target.get('data');
+          if (patch[key] !== undefined && data instanceof Y.Map) {
+            data.set(key, patch[key]);
+          }
+        }
+      }
+      if (patch.name !== undefined && patch.name !== target.get('name')) {
+        target.set('name', patch.name);
+      }
+    },
+    deleteColumn(id: string) {
+      assertWritable();
+      const index = findIndex('columns', id);
+      if (column(id).type === titleId) {
+        throw new PluginError('invalid', 'The title column has to stay');
+      }
+      stored('columns', () => new Y.Array()).delete(index as never);
+      for (const row of rowIds()) {
+        cellsOf(row)?.delete(id);
+      }
+    },
+    addView(spec: NewView, before?: string) {
+      assertWritable();
+      const own = list('columns').map(describe);
+      const next = newView(spec, own, newId);
+      insert('views', next, before);
+      return next.id;
+    },
+    deleteView(id: string) {
+      assertWritable();
+      const index = findIndex('views', id);
+      if (list('views').length < 2) {
+        throw new PluginError('invalid', 'A database needs a view');
+      }
+      stored('views', () => new Y.Array()).delete(index as never);
+    },
+    onDidChange(callback: OnChange) {
+      guard();
+      let known = new Set([database, ...rowIds()]);
+      return onDidChange(callback, ids => {
+        const now = blocks.has(database) ? rowIds() : [];
+        const about = ids.some(id => known.has(id) || now.includes(id));
+        known = new Set([database, ...now]);
+        return about;
+      });
+    },
+  };
+  guard();
+  block();
+  return api;
+}

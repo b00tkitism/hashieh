@@ -1,0 +1,318 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { app, openWorkspace } from './documents-fixture.mjs';
+import { Y } from './load-module.mjs';
+
+const columns = [
+  { id: 'status', name: 'Status', type: 'select', options: ['Todo', 'Done'] },
+  { id: 'tags', name: 'Tags', type: 'multi-select', options: ['a', 'b', 'c'] },
+  { id: 'count', name: 'Count', type: 'number' },
+  { id: 'due', name: 'Due', type: 'date' },
+  { id: 'ok', name: 'OK', type: 'checkbox' },
+  { id: 'part', name: 'Part', type: 'progress' },
+  { id: 'text', name: 'Text', type: 'rich-text' },
+  { id: 'link', name: 'Link', type: 'link' },
+];
+const invalid = { code: 'invalid' };
+
+async function open(t, props = {}) {
+  const page = await openWorkspace(t);
+  const id = await page.ctx.docs.create(page.ws, {
+    title: 'Note',
+    blocks: [
+      {
+        flavour: 'affine:database',
+        props: { title: 'Tasks', columns, ...props },
+      },
+    ],
+  });
+  const doc = await page.ctx.docs.get(page.ws, id);
+  const block = doc
+    .blocks()
+    .find(({ flavour }) => flavour === 'affine:database').id;
+  const document = page.workspace.docCollection.docs.get(id);
+  /** What the app itself makes of the stored database. */
+  const native = () => {
+    const store = document.getStore({ id }).load();
+    return new app.DatabaseBlockDataSource(store.getBlock(block).model);
+  };
+  return { ...page, id, doc, block, document, native, db: doc.database(block) };
+}
+const optionOf = (db, column, name) =>
+  db
+    .columns()
+    .find(({ id }) => id === column)
+    .options.find(option => option.name === name).id;
+
+test('rows and cells can be written, and the app reads the same', async t => {
+  const { doc, db, native } = await open(t);
+  const due = Date.UTC(2026, 0, 2);
+  let row;
+  doc.transact(() => {
+    row = db.insertRow({ title: 'Write', status: 'Done', tags: ['a', 'c'] });
+    db.setCell(row, 'count', 3);
+    db.setCell(row, 'due', due);
+    db.setCell(row, 'ok', true);
+    db.setCell(row, 'part', 40);
+    db.setCell(row, 'text', 'Some text');
+    db.setCell(row, 'link', 'https://example.test/');
+  });
+  const expected = {
+    status: optionOf(db, 'status', 'Done'),
+    tags: [optionOf(db, 'tags', 'a'), optionOf(db, 'tags', 'c')],
+    count: 3,
+    due,
+    ok: true,
+    part: 40,
+    text: 'Some text',
+    link: 'https://example.test/',
+  };
+  const [read] = db.rows();
+  assert.equal(read.title, 'Write');
+  const { title, ...cells } = read.cells;
+  assert.equal(title, 'Write');
+  assert.deepEqual(cells, expected);
+  const source = native();
+  assert.deepEqual(source.rows$.value, [row]);
+  for (const [key, value] of Object.entries(expected)) {
+    const stored = source.cellValueGet(row, key);
+    assert.deepEqual(key === 'text' ? stored.toString() : stored, value, key);
+  }
+  assert.equal(source.cellValueGet(row, 'title').toString(), 'Write');
+  assert.equal(source.viewDataList$.value[0].mode, 'table');
+  source.viewManager.viewGet(source.viewDataList$.value[0].id);
+});
+
+test('a plugin reads and changes what the app wrote', async t => {
+  const { doc, db, native } = await open(t);
+  const source = native();
+  const row = source.rowAdd('end');
+  source.cellValueChange(row, 'count', 5);
+  const added = source.propertyAdd('end', { type: 'number', name: 'More' });
+  assert.equal(db.cell(row, 'count'), 5);
+  assert(db.columns().some(({ id, name }) => id === added && name === 'More'));
+  doc.transact(() => {
+    db.setCell(row, added, 7);
+    db.setCell(row, 'title', 'Named');
+    db.setTitle('Other');
+  });
+  assert.equal(source.cellValueGet(row, added), 7);
+  assert.equal(source.cellValueGet(row, 'title').toString(), 'Named');
+  assert.equal(db.title, 'Other');
+});
+
+test('wrong values are refused and a stale value is noticed', async t => {
+  const { doc, db } = await open(t, { rows: [{ title: 'One', Count: 1 }] });
+  const [{ id: row }] = db.rows();
+  doc.transact(() => {
+    for (const [column, value] of [
+      ['count', '1'],
+      ['status', 'Unknown'],
+      ['tags', 'a'],
+      ['ok', 1],
+      ['part', 101],
+      ['due', 'today'],
+      ['text', 1],
+    ]) {
+      assert.throws(() => db.setCell(row, column, value), invalid, column);
+    }
+    const missing = { code: 'not_found' };
+    assert.throws(() => db.setCell(row, 'none', 1), missing);
+    assert.throws(() => db.setCell('none', 'count', 1), missing);
+    assert.throws(() => db.insertRow({ count: 'x' }), invalid);
+    assert.throws(() => db.setCell(row, 'count', 3, 2), { code: 'stale' });
+    db.setCell(row, 'count', 2, 1);
+  });
+  assert.equal(db.rows().length, 1);
+  assert.equal(db.cell(row, 'count'), 2);
+  assert.throws(() => db.setCell(row, 'count', 3), invalid);
+});
+
+test('columns can be added, changed, converted and deleted', async t => {
+  const { doc, db, native } = await open(t, {
+    rows: [
+      { title: 'One', Status: 'Todo', Count: 1 },
+      { title: 'Two', Status: 'Done' },
+    ],
+  });
+  const [one, two] = db.rows().map(({ id }) => id);
+  const todo = optionOf(db, 'status', 'Todo');
+  let price;
+  doc.transact(() => {
+    price = db.addColumn(
+      { name: 'Price', type: 'number', format: 'currencyEUR', decimal: 2 },
+      'status'
+    );
+    db.updateColumn('status', {
+      name: 'State',
+      options: [{ id: todo, name: 'Open' }, 'Done', 'Later'],
+    });
+    db.updateColumn('count', { type: 'rich-text' });
+    assert.throws(() => db.addColumn({ name: 'X', type: 'none' }), invalid);
+    assert.throws(() => db.updateColumn('ok', { options: ['a'] }), invalid);
+    assert.throws(() => db.deleteColumn('title'), { code: 'not_found' });
+  });
+  const source = native();
+  assert.deepEqual(source.propertyDataGet(price), {
+    decimal: 2,
+    format: 'currencyEUR',
+  });
+  assert.equal(db.columns()[1].id, price);
+  assert.equal(db.cell(one, 'status'), todo);
+  assert.equal(optionOf(db, 'status', 'Open'), todo);
+  assert.equal(source.cellValueGet(one, 'count').toString(), '1');
+  doc.transact(() => {
+    db.updateColumn('status', { type: 'multi-select' });
+    db.updateColumn('count', { type: 'number' });
+    db.deleteColumn('ok');
+  });
+  assert.deepEqual(db.cell(one, 'status'), [todo]);
+  assert.deepEqual(db.cell(two, 'status'), [optionOf(db, 'status', 'Done')]);
+  assert.equal(db.cell(one, 'count'), 1);
+  assert(!db.columns().some(({ id }) => id === 'ok'));
+});
+
+test('rows can be moved and deleted, with what is in them', async t => {
+  const { doc, db, document, native } = await open(t, {
+    rows: ['a', 'b', 'c'].map(title => ({ title, Count: 1 })),
+  });
+  const titles = () => db.rows().map(({ title }) => title);
+  const [a, b, c] = db.rows().map(({ id }) => id);
+  doc.transact(() => {
+    db.moveRow(c, a);
+    db.insertRow({ title: 'new' }, b);
+    doc.insertBlock(b, { flavour: 'affine:paragraph', text: 'inside' });
+  });
+  assert.deepEqual(titles(), ['c', 'a', 'new', 'b']);
+  doc.transact(() => db.deleteRow(b));
+  assert.deepEqual(titles(), ['c', 'a', 'new']);
+  assert(!doc.blocks().some(({ text }) => text === 'inside'));
+  const cells = document.spaceDoc.getMap('blocks').get(db.id).get('prop:cells');
+  assert(!cells.has(b));
+  assert.equal(native().rows$.value.length, 3);
+});
+
+test('two devices that fill different cells keep both', async t => {
+  const { doc, db, document } = await open(t, { rows: [{ title: 'One' }] });
+  const [{ id: row }] = db.rows();
+  const other = new Y.Doc();
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(document.spaceDoc));
+  const cells = other.getMap('blocks').get(db.id).get('prop:cells');
+  const cell = new Y.Map([
+    ['columnId', 'count'],
+    ['value', 9],
+  ]);
+  cells.get(row).set('count', cell);
+  doc.transact(() => db.setCell(row, 'ok', true));
+  Y.applyUpdate(document.spaceDoc, Y.encodeStateAsUpdate(other));
+  assert.equal(db.cell(row, 'count'), 9);
+  assert.equal(db.cell(row, 'ok'), true);
+});
+
+test('views are listed, added and deleted, and the app opens them', async t => {
+  const { doc, db, native } = await open(t, {
+    rows: [{ title: 'One', Status: 'Done' }],
+    views: [{ type: 'table' }, { type: 'kanban', groupBy: 'Status' }],
+  });
+  const source = native();
+  const kanban = source.viewManager.viewGet(db.views()[1].id);
+  assert.equal(db.views()[1].groupBy, 'status');
+  assert.equal(kanban.groupTrait.groupInfo$.value.config.name, 'select');
+  let id;
+  doc.transact(() => {
+    assert.throws(
+      () => db.addView({ type: 'kanban', groupBy: 'link' }),
+      invalid
+    );
+    id = db.addView({ type: 'table', name: 'Second' });
+  });
+  assert.equal(source.viewDataGet(id).name, 'Second');
+  doc.transact(() => {
+    for (const view of db.views().slice(1)) {
+      db.deleteView(view.id);
+    }
+    assert.throws(() => db.deleteView(db.views()[0].id), invalid);
+  });
+  assert.equal(db.views().length, 1);
+});
+
+test('changes to rows and cells are reported, others are not', async t => {
+  const { doc, db } = await open(t, { rows: [{ title: 'One' }] });
+  const [{ id: row }] = db.rows();
+  const events = [];
+  const watch = db.onDidChange(event => events.push(event));
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  const note = doc.parent(db.id);
+  doc.transact(() =>
+    doc.insertBlock(note, { flavour: 'affine:paragraph', text: 'x' })
+  );
+  await settle();
+  // The note is not a part of the database.
+  assert.equal(events.length, 0);
+  doc.transact(() => db.setCell(row, 'count', 1));
+  doc.transact(() => doc.setText(row, 'Two'));
+  await settle();
+  assert.equal(events.length, 2);
+  assert(events.every(({ self }) => self));
+  watch.dispose();
+  doc.transact(() => db.setCell(row, 'count', 2));
+  await settle();
+  assert.equal(events.length, 2);
+});
+
+test('an edit of a database in a closed note can be undone', async t => {
+  const { ctx, ws, id, doc, db, block } = await open(t, {
+    rows: [{ title: 'One', Count: 1 }],
+  });
+  const before = db.rows();
+  const edit = await ctx.docs.edit(ws, id, target => {
+    const same = target.database(block);
+    same.setCell(before[0].id, 'count', 2);
+    same.insertRow({ title: 'Two' });
+  });
+  assert.equal(db.rows().length, 2);
+  await edit.undo();
+  assert.deepEqual(db.rows(), before);
+  assert.throws(() => doc.database(before[0].id), invalid);
+});
+
+test('an open editor shows what a plugin changes, and its Undo', async t => {
+  const { ctx, ws, id, db, block, document, native } = await open(t, {
+    rows: [{ title: 'One', Status: 'Todo', Count: 1 }],
+  });
+  const source = native();
+  const { model } = document.getStore({ id }).load().getBlock(block);
+  const [{ id: row }] = db.rows();
+  const shown = () => ({
+    cells: ['status', 'count', 'text'].map(column =>
+      String(source.cellValueGet(row, column))
+    ),
+    plain: String(model.props.cells[row].count?.value),
+    columns: model.props.columns.map(({ name }) => name),
+    signals: model.props.columns$.value.map(({ name }) => name),
+    title: model.props.title.toString(),
+  });
+  const before = shown();
+  const seen = [];
+  const watch = model.propsUpdated.subscribe(({ key }) => seen.push(key));
+  const edit = await ctx.docs.edit(ws, id, doc => {
+    const same = doc.database(block);
+    same.setCell(row, 'count', 2);
+    same.setCell(row, 'text', 'new');
+    same.setCell(row, 'status', 'Done');
+    same.updateColumn('count', { name: 'Amount' });
+    same.addColumn({ name: 'Last', type: 'number' });
+    same.setTitle('Changed');
+  });
+  const after = shown();
+  assert.deepEqual(after.cells, [optionOf(db, 'status', 'Done'), '2', 'new']);
+  assert.equal(after.plain, '2');
+  assert(after.columns.includes('Amount') && after.columns.includes('Last'));
+  assert.deepEqual(after.signals, after.columns);
+  assert.equal(after.title, 'Changed');
+  assert(seen.includes('cells') && seen.includes('columns'));
+  await edit.undo();
+  assert.deepEqual(shown(), before);
+  watch.unsubscribe();
+});

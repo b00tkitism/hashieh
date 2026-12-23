@@ -24,5 +24,6 @@ export { coreUserData, userDataServices } from '../src/core-user-data';
 export { connectWorkspaces } from '../src/known-workspaces';
 export { bindNavigation } from '../src/navigation';
 export * from './core-services';
+export { DatabaseBlockDataSource } from '@blocksuite/affine/blocks/database';
 export { LiveData } from '@toeverything/infra';
 export { OpClient, OpConsumer } from '@toeverything/infra/op';

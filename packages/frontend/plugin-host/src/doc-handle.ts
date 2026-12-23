@@ -1,9 +1,12 @@
 import * as Y from 'yjs';
 
+import type { BlobInfo } from './blob-refs';
+import { referencesOf } from './block-references';
 import { blockAPI } from './blocks';
 import { imageSnapshot } from './canvas';
 import { documentCanvas } from './canvas-content';
 import type { Contributions } from './contributions';
+import type { DatabaseContext } from './database';
 import {
   type Delivery,
   ownWrites,
@@ -56,6 +59,9 @@ export type DataContext = {
   authorizations: WeakMap<object, (doc: Y.Doc, transaction: boolean) => void>;
   /** The documents this plugin has opened, with a check that it may write. */
   writers: WeakMap<Y.Doc, () => void>;
+  /** Files that the plugin has stored, read or released, by key. A file moves
+   * with retain and release, in either order, and keeps its type that way. */
+  files: Map<string, BlobInfo>;
 };
 
 export type Bound = NonNullable<ReturnType<WorkspaceBinding['bindDocument']>>;
@@ -84,6 +90,7 @@ export function documentHandle(
     contributions,
     authorizations,
     writers,
+    files,
   }: DataContext,
   docId: string,
   { workspace, document, ...bound }: Bound,
@@ -160,6 +167,24 @@ export function documentHandle(
     }
     const store = binding.editor?.(doc)?.store;
     return store && binding.activeDocId === docId ? [store] : [];
+  };
+  const onDatabaseChange: DatabaseContext['onDidChange'] = (
+    callback,
+    isAbout
+  ) => {
+    const kind = 'event:doc.database';
+    const notify = lifetime.timed(kind, callback);
+    const off = binding.changes.subscribe(event => {
+      const { added, changed, removed } = event;
+      if (
+        event.docId === docId &&
+        isOpen() &&
+        isAbout([...added, ...changed, ...removed])
+      ) {
+        return notify(deliver(event, id));
+      }
+    });
+    return scoped(off, kind);
   };
   const awarenessOf = (store: ReturnType<typeof editors>[number]) =>
     store.awarenessStore.awareness;
@@ -311,7 +336,9 @@ export function documentHandle(
       blocks,
       guard,
       () => binding.editor?.(doc) ?? binding.notes.editor(document),
-      contributions
+      contributions,
+      referencesOf({ binding, files }, workspace, blocks),
+      onDatabaseChange
     ),
     canvas: documentCanvas({
       id,

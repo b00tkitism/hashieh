@@ -17,6 +17,7 @@ import {
 } from './read-permission';
 import { recordMaps } from './records';
 import { textEntries } from './shared-text';
+import { readTable, tableFlavour } from './tables';
 import type { Workspace, WorkspaceInfo } from './workspace';
 
 export type TextRun = { insert: Json; attributes?: Record<string, Json> };
@@ -151,6 +152,8 @@ export function snapshot(
       Object.entries(raw)
         .filter(([key]) => key.startsWith('prop:'))
         .map(([key, value]) => [key.slice(5), value])
+        // The stored fields of a table say nothing without their order.
+        .concat(flavour === tableFlavour ? [['cells', readTable(block)]] : [])
     ),
     ...(records &&
       block.doc && {

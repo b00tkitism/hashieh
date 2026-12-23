@@ -1,4 +1,4 @@
-import { deleteBlankLine } from '@blocksuite/affine/store';
+import { deleteBlankLine, type Store } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 import { z } from 'zod';
 
@@ -8,30 +8,21 @@ import {
   type Placement,
   range,
 } from './block-access';
+import {
+  addBlocks,
+  changedProps,
+  type NewBlock,
+  newBlocks,
+  type References,
+} from './block-types';
 import type { Contributions, CustomBlock } from './contributions';
 import { customBlockAPI } from './custom-blocks';
+import { databaseAPI, type DatabaseContext } from './database';
 import { parse, PluginError } from './errors';
 import type { TextRun } from './read-blocks';
+import { rectangle, tableFlavour, updateTable } from './tables';
 import { formatAt } from './text-diff';
 
-// Keep this list deliberately narrower than the schema registry. Unknown
-// flavours, geometry, references and structured props need a native adapter.
-const shapes = {
-  'affine:paragraph': z
-    .object({
-      type: z
-        .enum(['text', 'quote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
-        .optional(),
-    })
-    .strict(),
-  'affine:list': z
-    .object({
-      type: z.enum(['bulleted', 'numbered', 'todo', 'toggle']).optional(),
-      checked: z.boolean().optional(),
-    })
-    .strict(),
-  'affine:code': z.object({ language: z.string().max(80).optional() }).strict(),
-};
 const marks = z
   .object({
     bold: z.boolean().optional(),
@@ -48,11 +39,6 @@ const marks = z
       .optional(),
   })
   .strict();
-type Input = {
-  flavour: string;
-  text?: string;
-  props?: Record<string, unknown>;
-};
 type Inherit = 'none' | 'left' | 'replaced';
 type TextEdit = {
   id: string;
@@ -82,64 +68,75 @@ function replace(
     content.delete(start + value.length, length);
   }
 }
-const props = (flavour: string, values: unknown) => {
-  if (!Object.hasOwn(shapes, flavour)) {
-    throw new PluginError('invalid', 'Unsupported block type');
-  }
-  return parse<Record<string, unknown>>(
-    shapes[flavour as keyof typeof shapes],
-    values
-  );
-};
-
-/** A checked block for a new note, with the blocks below it. */
-export type NewBlockTree = {
-  flavour: string;
-  text: string;
-  props: Record<string, unknown>;
-  children: NewBlockTree[];
-};
-const deepest = 100;
-
-export function newBlocks(input: unknown, depth = 0): NewBlockTree[] {
-  if (!Array.isArray(input)) {
-    throw new PluginError('invalid', 'Expected a list of blocks');
-  }
-  if (depth > deepest) {
-    throw new PluginError('limit', `Blocks nest deeper than ${deepest}`);
-  }
-  return input.map((block: Partial<Input> & { children?: unknown }) => {
-    const { flavour, text = '', children = [] } = block ?? {};
-    const values = props(String(flavour), block?.props ?? {});
-    if (typeof text !== 'string') {
-      throw new PluginError('invalid', 'Expected text');
-    }
-    const nested = newBlocks(children, depth + 1);
-    if (nested.length && flavour === 'affine:code') {
-      throw new PluginError('invalid', 'A code block has no blocks below it');
-    }
-    return { flavour: String(flavour), text, props: values, children: nested };
-  });
-}
+// Notes and canvases are not content, and the rest of a canvas has an API of its
+// own, which knows about locks and connectors.
+const fixed = new Set(['affine:page', 'affine:surface', 'affine:note']);
 
 export function blockAPI(
   blocks: Y.Map<Y.Map<unknown>>,
   guard: (write?: boolean) => void,
   active: () => BlockEditor | undefined,
-  contributions?: Contributions
+  contributions: Contributions | undefined,
+  references: References,
+  onDidChange: DatabaseContext['onDidChange']
 ) {
   const access = blockAccess(blocks, guard, active);
   const { get, text, children, parent, writable, container, position, place } =
     access;
   const custom = customBlockAPI(access, contributions);
+  const flavourOf = (id: string) => String(get(id).get('sys:flavour'));
   /** Whether this plugin registered the block. Others must be native. */
   const isOwn = (id: string) => {
-    const flavour = String(get(id).get('sys:flavour'));
+    const flavour = flavourOf(id);
     const own = !!contributions?.blocks.has(flavour);
-    if (!own) {
-      props(flavour, {});
+    const around = own ? undefined : parent(id);
+    if (
+      !own &&
+      (!flavour.startsWith('affine:') ||
+        fixed.has(flavour) ||
+        (around && flavourOf(around) === 'affine:surface'))
+    ) {
+      throw new PluginError('invalid', `Unsupported block type: ${flavour}`);
     }
     return own;
+  };
+  /** The store does not say when a block does not fit there. */
+  const assertFits = ({ schema }: Store, flavour: string, at: string) => {
+    if (!schema.safeValidate(flavour, at)) {
+      throw new PluginError('invalid', `${at} cannot contain ${flavour}`);
+    }
+  };
+  const deleteBlock = (
+    id: string,
+    options?: { recursive?: boolean; expected?: CustomBlock }
+  ) => {
+    const { store } = writable();
+    const own = isOwn(id);
+    if (options?.expected) {
+      const current = own ? custom.customBlock(id) : undefined;
+      if (!current) {
+        throw new PluginError(
+          'invalid',
+          'Only a custom block can be compared with an expected one'
+        );
+      }
+      contributions?.assertUnchanged(current, options.expected);
+      // Reading it ran code of the plugin, which can close the note.
+      guard(true);
+    }
+    if (!parent(id)) {
+      throw new PluginError('invalid', 'Cannot remove a root');
+    }
+    const below = container(id);
+    // The block itself is in there too, if that is another one.
+    const others = children(below).length - (below === id ? 0 : 1);
+    if (others && options?.recursive !== true) {
+      throw new PluginError(
+        'invalid',
+        'Block has children; request recursive deletion explicitly'
+      );
+    }
+    store.deleteBlock(id);
   };
   return {
     ...custom,
@@ -226,31 +223,44 @@ export function blockAPI(
         content.format(start, length, attributes);
       }
     },
-    insertBlock(at: string, input: Input, before?: string) {
+    insertBlock(at: string, input: NewBlock, before?: string) {
       const { store, Text } = writable();
-      const { parent, index } = position(at, before);
-      const values = props(input.flavour, input.props ?? {});
-      if (input.text !== undefined && typeof input.text !== 'string') {
-        throw new PluginError('invalid', 'Expected text');
-      }
-      return store.addBlock(
-        input.flavour,
-        { ...values, text: new Text(input.text ?? '') },
-        parent,
-        index
+      const { parent, flavour, index } = position(at, before);
+      const [tree] = newBlocks([input], references, () =>
+        store.workspace.idGenerator()
       );
+      assertFits(store, tree.flavour, flavour);
+      return addBlocks(store, Text, [tree], parent, index)[0];
     },
-    updateBlock(id: string, patch: Record<string, unknown>) {
+    updateBlock(id: string, patch: object) {
       const { store } = writable();
-      const values = props(String(get(id).get('sys:flavour')), patch);
+      const values = changedProps(flavourOf(id), patch, references);
       if (!store.getBlock(id)) {
         throw new PluginError(
           'unavailable',
           'Wait for the block to mount before updating it'
         );
       }
+      if (flavourOf(id) === tableFlavour) {
+        if (values.cells) {
+          updateTable(get(id), rectangle(values.cells as string[][]), () =>
+            store.workspace.idGenerator()
+          );
+        }
+        return;
+      }
       store.updateBlock(id, values);
     },
+    /** The columns, rows and cells of a database block. */
+    database: (id: string) =>
+      databaseAPI(
+        {
+          access,
+          deleteBlock: row => deleteBlock(row, { recursive: true }),
+          onDidChange,
+        },
+        id
+      ),
     moveBlock(id: string, at: string | Placement, before?: string) {
       const { store } = writable();
       isOwn(id);
@@ -284,42 +294,16 @@ export function blockAPI(
       if (!model || !destination || (next && !sibling) || !parent(id)) {
         throw new PluginError('unavailable', 'Missing block model');
       }
+      assertFits(
+        store,
+        moved === id ? model.flavour : flavourOf(moved),
+        flavourOf(to)
+      );
       store.moveBlocks([model], destination, sibling);
       if (blank && blank.id !== id) {
         deleteBlankLine(blank, id);
       }
     },
-    deleteBlock(
-      id: string,
-      options?: { recursive?: boolean; expected?: CustomBlock }
-    ) {
-      const { store } = writable();
-      const own = isOwn(id);
-      if (options?.expected) {
-        const current = own ? custom.customBlock(id) : undefined;
-        if (!current) {
-          throw new PluginError(
-            'invalid',
-            'Only a custom block can be compared with an expected one'
-          );
-        }
-        contributions?.assertUnchanged(current, options.expected);
-        // Reading it ran code of the plugin, which can close the note.
-        guard(true);
-      }
-      if (!parent(id)) {
-        throw new PluginError('invalid', 'Cannot remove a root');
-      }
-      const below = container(id);
-      // The block itself is in there too, if that is another one.
-      const others = children(below).length - (below === id ? 0 : 1);
-      if (others && options?.recursive !== true) {
-        throw new PluginError(
-          'invalid',
-          'Block has children; request recursive deletion explicitly'
-        );
-      }
-      store.deleteBlock(id);
-    },
+    deleteBlock,
   };
 }
