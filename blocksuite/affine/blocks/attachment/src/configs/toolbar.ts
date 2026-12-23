@@ -28,7 +28,7 @@ import {
   ResetIcon,
 } from '@blocksuite/icons/lit';
 import { BlockFlavourIdentifier } from '@blocksuite/std';
-import { addBlockCopy, type ExtensionType } from '@blocksuite/store';
+import { addBlockCopy, type ExtensionType, Slice } from '@blocksuite/store';
 import { flip, offset } from '@floating-ui/dom';
 import { computed } from '@preact/signals-core';
 import { html } from 'lit';
@@ -261,6 +261,27 @@ const builtinToolbarConfig = {
           run(ctx) {
             const model = ctx.getCurrentModelByType(AttachmentBlockModel);
             if (!model) return;
+
+            const { clipboard } = ctx.std;
+            const parent = ctx.store.getParent(model);
+            // A copy of the block alone would not have the transcript.
+            const [snapshot] =
+              (model.children.length > 0 &&
+                clipboard.sliceToSnapshot(Slice.fromModels(ctx.store, [model]))
+                  ?.content) ||
+              [];
+            if (snapshot && parent) {
+              ctx.store.captureSync();
+              clipboard
+                .pasteBlockSnapshot(
+                  snapshot,
+                  ctx.store,
+                  parent.id,
+                  parent.children.indexOf(model) + 1
+                )
+                .catch(console.error);
+              return;
+            }
 
             // TODO(@fundon): unify `duplicate` method
             addBlockCopy(model, getBlockProps(model));

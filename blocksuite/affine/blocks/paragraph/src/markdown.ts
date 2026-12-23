@@ -6,7 +6,7 @@ import {
 } from '@blocksuite/affine-model';
 import { focusTextModel } from '@blocksuite/affine-rich-text';
 import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
-import { matchModels } from '@blocksuite/affine-shared/utils';
+import { getChildrenFor, matchModels } from '@blocksuite/affine-shared/utils';
 import type { BlockComponent } from '@blocksuite/std';
 import { InlineMarkdownExtension } from '@blocksuite/std/inline';
 import { deleteReplacedBlocks } from '@blocksuite/store';
@@ -51,7 +51,7 @@ export const ParagraphMarkdownExtension =
           {
             type: type,
             text: model.text?.clone(),
-            children: model.children,
+            children: getChildrenFor(model, ParagraphBlockSchema.model.flavour),
           },
           parent,
           index

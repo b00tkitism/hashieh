@@ -6,17 +6,18 @@ import {
   NoteDisplayMode,
   ParagraphBlockModel,
 } from '@blocksuite/affine-model';
+import { REFERENCE_NODE } from '@blocksuite/affine-shared/consts';
 import { NotificationProvider } from '@blocksuite/affine-shared/services';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { BlockStdScope } from '@blocksuite/std';
 import {
   type BlockModel,
   type BlockSnapshot,
+  type DeltaInsert,
   type DraftModel,
   Slice,
   type Store,
   Text,
-  toDraftModel,
 } from '@blocksuite/store';
 
 // Throttle delay for block updates to reduce unnecessary re-renders
@@ -149,52 +150,31 @@ export function notifyDocCreated(std: BlockStdScope) {
 }
 
 /**
- * Complete the drafts with the blocks that are only a part of a selected one,
- * so that they go along: a block that fits in no block that stays, such as the
- * transcript of an attachment, and what nobody can select by itself, such as
- * lines nested in a row of a database or in the block of an absent plugin.
+ * Add a link to the new doc before the first block that moves there: a card,
+ * or a line with the link in a container that takes only lines, such as a
+ * callout. If a container takes neither, the link goes before the container.
  */
-function withParts(doc: Store, drafts: DraftModel[]) {
-  const taken = new Set<string>();
-  const take = ({ id, children }: DraftModel) => {
-    taken.add(id);
-    children.forEach(take);
-  };
-  drafts.forEach(take);
-
-  const canStay = (model: BlockModel) => {
-    let parent = doc.getParent(model);
-    while (parent && parent.role !== 'root') {
-      if (!taken.has(parent.id)) {
-        if (doc.schema.isValid(model.flavour, parent.flavour)) return true;
-      } else if (parent.flavour === 'affine:database' || parent.isUnknown) {
-        return false;
-      }
-      parent = doc.getParent(parent);
+function addDocLink(doc: Store, model: BlockModel, pageId: string) {
+  const card = 'affine:embed-linked-doc';
+  const line = 'affine:paragraph';
+  let before: BlockModel | null = doc.getAnchor(model);
+  while (before) {
+    const parent = doc.getParent(before);
+    if (!parent || parent.role === 'root') return;
+    if (doc.schema.isValid(card, parent.flavour)) {
+      doc.addSiblingBlocks(before, [{ flavour: card, pageId }], 'before');
+      return;
     }
-    return false;
-  };
-  const parts = new Set<string>();
-  const complete = (draft: DraftModel): DraftModel => {
-    const children = doc.getModelById(draft.id)?.children ?? [];
-    return {
-      ...draft,
-      children: children.flatMap(child => {
-        const drafted = draft.children.find(({ id }) => id === child.id);
-        if (drafted) return complete(drafted);
-        if (taken.has(child.id) || canStay(child)) return [];
-        const part = toDraftModel(child);
-        const add = ({ id, children }: DraftModel) => {
-          parts.add(id);
-          children.forEach(add);
-        };
-        add(part);
-        return part;
-      }),
-    };
-  };
-  // A part can have selected lines in it, which are drafts of their own.
-  return drafts.map(complete).filter(({ id }) => !parts.has(id));
+    if (doc.schema.isValid(line, parent.flavour)) {
+      const reference = { type: 'LinkedPage', pageId };
+      const text = new Text([
+        { insert: REFERENCE_NODE, attributes: { reference } },
+      ] as DeltaInsert[]);
+      doc.addSiblingBlocks(before, [{ flavour: line, text }], 'before');
+      return;
+    }
+    before = parent;
+  }
 }
 
 export async function convertSelectedBlocksToLinkedDoc(
@@ -203,7 +183,7 @@ export async function convertSelectedBlocksToLinkedDoc(
   selectedModels: DraftModel[] | Promise<DraftModel[]>,
   docTitle?: string
 ) {
-  const models = withParts(doc, await selectedModels);
+  const models = await selectedModels;
   const slice = std.clipboard.sliceToSnapshot(Slice.fromModels(doc, models));
   if (!slice) {
     return;
@@ -216,21 +196,16 @@ export async function convertSelectedBlocksToLinkedDoc(
   const title = docTitle || getTitleFromSelectedModels(models);
   const linkedDoc = createLinkedDocFromSlice(std, doc, slice.content, title);
   // insert linked doc card
-  doc.addSiblingBlocks(
-    doc.getBlock(firstBlock.id)!.model,
-    [
-      {
-        flavour: 'affine:embed-linked-doc',
-        pageId: linkedDoc.id,
-      },
-    ],
-    'before'
-  );
+  addDocLink(doc, doc.getBlock(firstBlock.id)!.model, linkedDoc.id);
   // Delete what the new doc has. A line below that was not selected stays, for
-  // example one below a card, whose draft comes in the line around it.
+  // example one below a card, whose draft comes in the line around it. Nested
+  // blocks go first, so that none of them needs a new place, but a frame goes
+  // with its line: without the line it would take all lines in it along.
   const deleteDraft = ({ id, children }: DraftModel) => {
+    children
+      .filter(child => !doc.getModelById(child.id)?.isFrame)
+      .forEach(deleteDraft);
     doc.deleteBlock(id, { deleteChildren: false });
-    children.forEach(deleteDraft);
   };
   doc.transact(() => models.forEach(deleteDraft));
   return linkedDoc;

@@ -6,6 +6,7 @@ import type { YBlock } from '../model/block/types.js';
 import { defineBlockSchema } from '../model/index.js';
 import { Text } from '../reactive/index.js';
 import { TestWorkspace } from '../test/test-workspace.js';
+import { deleteJoinedBlock, deleteReplacedBlocks } from '../transfer-hooks.js';
 import { type DocSnapshot, Slice, Transformer } from '../transformer/index.js';
 import {
   ListBlockSchemaExtension,
@@ -486,6 +487,54 @@ test('a part that fits only in its owner is deleted with it', () => {
     store.undo();
     expect(children()).toEqual([first, file]);
     expect(store.getParent(text)?.id).toBe(transcript);
+  }
+});
+
+test('what fits only in a line stays when the line goes', () => {
+  const badge = BlockSchemaExtension(
+    defineBlockSchema({
+      flavour: 'test:badge',
+      props: () => ({}),
+      metadata: { version: 1, role: 'content', parent: ['affine:paragraph'] },
+    })
+  );
+  const { store } = open(undefined, [...native, badge]);
+  const page = store.addBlock('affine:page', {});
+  const parent = store.addBlock('affine:note', {}, page);
+  const add = (text: string, flavour = 'affine:paragraph') =>
+    store.addBlock(flavour, { text: content(text) }, parent);
+  const list = add('list', 'affine:list');
+  const line = add('line');
+  const first = store.addBlock('test:badge', {}, line);
+  const nested = store.addBlock('affine:paragraph', {}, line);
+  const second = store.addBlock('test:badge', {}, line);
+  const last = add('last');
+  const model = (id: string) => store.getModelById(id)!;
+  const childrenOf = (id: string) => model(id).children.map(({ id }) => id);
+  const before = childrenOf(parent);
+  const inList = { bringChildrenTo: model(list) };
+  for (const [name, remove, taken] of [
+    ['delete', () => store.deleteBlock(line, { deleteChildren: false }), []],
+    ['join', () => deleteJoinedBlock(model(line), list, inList), [nested]],
+    [
+      'replace',
+      () => deleteReplacedBlocks(model(line), list, inList),
+      [nested],
+    ],
+  ] as const) {
+    store.resetHistory();
+    remove();
+    const rest = childrenOf(parent).filter(id => id !== nested);
+    const holder = rest[1];
+    expect(rest, name).toEqual([list, holder, last]);
+    expect(before).not.toContain(holder);
+    expect(model(holder).flavour).toBe('affine:paragraph');
+    expect(model(holder).text?.toString()).toBe('');
+    expect(childrenOf(holder), name).toEqual([first, second]);
+    expect(childrenOf(list), name).toEqual(taken);
+    store.undo();
+    expect(childrenOf(parent)).toEqual(before);
+    expect(childrenOf(line)).toEqual([first, nested, second]);
   }
 });
 

@@ -587,7 +587,9 @@ export class Store {
       this._schema.register([schema]);
     });
     this._doc = this._provider.get(DocIdentifier);
-    this._crud = new DocCRUD(this._yBlocks, this._schema);
+    this._crud = new DocCRUD(this._yBlocks, this._schema, () =>
+      this._doc.workspace.idGenerator()
+    );
     if (readonly !== undefined) {
       this._readonly.value = readonly;
     }

@@ -81,6 +81,11 @@ function replaceBlocks(
   const replaced = Array.isArray(models) ? models : [models];
   const store = replaced[0]?.store;
   if (!store) return;
+  if (options?.bringChildrenTo) {
+    // Or a child that it does not accept would keep the old block, too.
+    const bringRejectedTo = store.getModelById(newId) ?? undefined;
+    options = { bringRejectedTo, ...options };
+  }
   store.transact(() => {
     // Deleting a parent can delete a later block of this list.
     replaced.forEach(({ id }) => {

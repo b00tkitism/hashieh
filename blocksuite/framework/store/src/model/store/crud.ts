@@ -26,7 +26,8 @@ export class DocCRUD {
 
   constructor(
     private readonly _yBlocks: Y.Map<YBlock>,
-    private readonly _schema: Schema
+    private readonly _schema: Schema,
+    private readonly _newId: () => string
   ) {}
 
   private _getSiblings<T>(
@@ -49,15 +50,18 @@ export class DocCRUD {
    * A block without a parent is lost for the user, although it stays in the
    * document. Give the children of a deleted block a place, unless another
    * block already lists them: at the position of the deleted block, or after
-   * the nearest container that does not accept them. A block that belongs only
-   * into the deleted type, such as the transcript of an attachment, is a part
-   * of it and goes with it.
+   * the nearest container that does not accept them.
+   *
+   * A block that belongs only into the deleted type has no such place. The
+   * transcript of an attachment is a part of it and goes with it. What is
+   * nested in a line is not: the line often only changes its type or joins
+   * another one. An empty line of the old type then holds the block.
    */
   private _keepDetachedChildren(
     children: string[],
     parent: string,
     index: number,
-    deletedFlavour: string
+    deleted: string
   ) {
     const { root } = this;
     if (children.length === 0 || !root) return;
@@ -74,6 +78,11 @@ export class DocCRUD {
     );
     const flavourOf = (id: string) =>
       this._yBlocks.get(id)?.get('sys:flavour') as string;
+    const deletedFlavour = flavourOf(deleted);
+    const isLine =
+      this._yBlocks.get(deleted)?.get('prop:text') instanceof Y.Text &&
+      this._schema.isValid(deletedFlavour, flavourOf(parent));
+    let holder: string | undefined;
     // Insert from last to first, so that the position stays the same.
     detached.reverse().forEach(id => {
       let target = parent;
@@ -84,8 +93,17 @@ export class DocCRUD {
         if (!next || next === root) {
           const owners = this._modelSchemaOf(id)?.parent;
           if (owners?.length && owners.every(own => own === deletedFlavour)) {
-            this._deleteNested(id);
-            return;
+            if (!isLine) {
+              this._deleteNested(id);
+              return;
+            }
+            if (!holder) {
+              holder = this._newId();
+              this.addBlock(holder, deletedFlavour, {}, parent, index);
+            }
+            target = holder;
+            position = 0;
+            break;
           }
           // No container accepts it. Keep it close to where it was.
           target = parent;
@@ -170,7 +188,7 @@ export class DocCRUD {
       others,
       parent,
       siblings.toArray().indexOf(mirror) + 1,
-      this._yBlocks.get(mirror)!.get('sys:flavour') as string
+      mirror
     );
   }
 
@@ -300,7 +318,6 @@ export class DocCRUD {
     const modelIndex = yParentChildren.toArray().indexOf(id);
     const flavourOf = (id: string) =>
       this._yBlocks.get(id)?.get('sys:flavour') as string;
-    const flavour = flavourOf(id);
     const isRejected = (child: string, target: string) =>
       this._yBlocks.has(child) &&
       !this._schema.isValid(flavourOf(child), flavourOf(target));
@@ -374,7 +391,7 @@ export class DocCRUD {
             rejected.filter(child => !isRejected(child, bringRejectedTo))
           );
         }
-        this._keepDetachedChildren(rejected, parent, modelIndex, flavour);
+        this._keepDetachedChildren(rejected, parent, modelIndex, id);
         return;
       }
 
@@ -388,7 +405,7 @@ export class DocCRUD {
           return kept;
         };
         yModelChildren.forEach(id => this._deleteNested(id, isKept));
-        this._keepDetachedChildren(hidden, parent, modelIndex, flavour);
+        this._keepDetachedChildren(hidden, parent, modelIndex, id);
         return;
       }
 
@@ -396,7 +413,7 @@ export class DocCRUD {
         yModelChildren.toArray(),
         parent,
         modelIndex,
-        flavour
+        id
       );
     };
 

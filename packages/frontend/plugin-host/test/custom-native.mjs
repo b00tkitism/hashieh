@@ -783,6 +783,193 @@ await check(
   }
 );
 
+/** Select text from inside the line `above` to inside the line `below`. */
+const selectAcross = page =>
+  page.evaluate(() =>
+    std.selection.setGroup('note', [
+      std.selection.create(TextSelection, {
+        from: { blockId: above, index: 2, length: 3 },
+        to: { blockId: below, index: 0, length: 2 },
+      }),
+    ])
+  );
+/** The line `above` with a block that fits only in a paragraph. */
+const openBadge = page =>
+  page.evaluate(async () => {
+    await start();
+    await openNote({
+      fill: (store, note) => {
+        const line = text =>
+          store.addBlock('affine:paragraph', { text: new YText(text) }, note);
+        window.above = line('above');
+        window.badge = store.addBlock('ext.raw:badge', {}, above);
+        window.below = line('below');
+      },
+    });
+  });
+
+const attached = [
+  'attachment: ',
+  '  transcription: ',
+  '    callout: ',
+  '      hello',
+];
+
+if (!isWebKit) {
+  await check('a cut attachment comes back with its transcript', async page => {
+    await openParts(page);
+    const before = await tree(page);
+    await caret(page, 'above');
+    await selectAcross(page);
+    await settle(page);
+    await press(page, `${mod}+x`);
+    assert.deepEqual(await tree(page), ['ablow']);
+    await press(page, `${mod}+v`);
+    assert.deepEqual(await tree(page), before);
+
+    for (const [cut, name] of [
+      [true, 'file'],
+      [true, 'table'],
+      [false, 'file'],
+    ]) {
+      await openParts(page);
+      const all = await tree(page);
+      const part =
+        name === 'file' ? attached : ['database: ', '  row', '    nested'];
+      const rest = all.filter(line => !part.includes(line));
+      await caret(page, 'above');
+      await page.evaluate(name => selectBlock(window[name]), name);
+      await press(page, `${mod}+${cut ? 'x' : 'c'}`);
+      if (cut) assert.deepEqual(await tree(page), rest);
+      await caret(page, 'below');
+      await press(page, 'Enter', `${mod}+v`);
+      const lines = cut ? rest : all;
+      const pasted = (await tree(page)).filter(Boolean);
+      assert.deepEqual(pasted, [...lines, ...part], name);
+    }
+  });
+
+  await check('a copied word leaves the parts of its line', async page => {
+    await openBadge(page);
+    await caret(page, 'above');
+    await page.evaluate(() =>
+      std.selection.setGroup('note', [
+        std.selection.create(TextSelection, {
+          from: { blockId: above, index: 0, length: 2 },
+          to: null,
+        }),
+      ])
+    );
+    await settle(page);
+    await press(page, `${mod}+c`);
+    await caret(page, 'below');
+    await press(page, `${mod}+v`);
+    assert.deepEqual(await tree(page), ['above', '  badge: ', 'belowab']);
+  });
+}
+
+await check(
+  'Duplicate copies an attachment with its transcript',
+  async page => {
+    await openParts(page);
+    const before = await tree(page);
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(file));
+    const toolbar = page.locator('affine-toolbar-widget editor-toolbar');
+    await toolbar.getByLabel('More', { exact: true }).click();
+    await toolbar.getByText('Duplicate', { exact: true }).click();
+    await settle(page);
+    assert.deepEqual(await tree(page), [
+      'above',
+      ...attached,
+      ...attached,
+      ...before.slice(5),
+    ]);
+    assert.equal(
+      await page.evaluate(() => new Set(store.getAllModels()).size),
+      await page.evaluate(() => store.spaceDoc.getMap('blocks').size)
+    );
+    await undo(page);
+    assert.deepEqual(await tree(page), before);
+  }
+);
+
+await check('a line that changes its type keeps what is in it', async page => {
+  for (const how of ['shortcut', '- ', '1. ']) {
+    await openBadge(page);
+    const before = await tree(page);
+    await caret(page, 'above', 'Home');
+    if (how === 'shortcut') await press(page, `${mod}+Alt+8`);
+    else {
+      await page.keyboard.type(how);
+      await settle(page);
+    }
+    // A list does not accept the block, so an empty line has it.
+    const after = ['list: above', '', '  badge: ', 'below'];
+    assert.deepEqual(await tree(page), after, how);
+    assert(await page.evaluate(() => !!store.getModelById(badge)));
+    if (how === 'shortcut') {
+      await undo(page);
+      assert.deepEqual(await tree(page), before);
+      await page.evaluate(() => store.redo());
+      await settle(page);
+      assert.deepEqual(await tree(page), after);
+    }
+    // An export of the note can be imported again.
+    await page.evaluate(async () => importNote(await exportNote('zip')));
+    assert.deepEqual(await tree(page), after, how);
+  }
+});
+
+await check('a linked note leaves a link in a callout', async page => {
+  for (const button of [false, true]) {
+    await page.evaluate(async () => {
+      await start();
+      await openNote({
+        fill: (store, note) => {
+          const line = (parent, text) =>
+            store.addBlock(
+              'affine:paragraph',
+              { text: new YText(text) },
+              parent
+            );
+          window.above = line(note, 'above');
+          const callout = store.addBlock('affine:callout', {}, note);
+          window.inner = line(callout, 'inner');
+          line(inner, 'inner2');
+          window.last = line(callout, 'last');
+        },
+      });
+    });
+    const before = await tree(page);
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(inner));
+    if (button) await page.getByLabel('Create Linked Doc').click();
+    else await press(page, `${mod}+Shift+l`);
+    assert.deepEqual(await linkedTree(page, 2), [
+      'paragraph: inner',
+      '  paragraph: inner2',
+    ]);
+    assert.deepEqual(await tree(page), ['above', 'callout: ', '   ', '  last']);
+    const [link, id] = await page.evaluate(() => {
+      const [callout] = store.getModelsByFlavour('affine:callout');
+      return [
+        callout.children[0].text.toDelta(),
+        [...collection.docs.keys()].at(-1),
+      ];
+    });
+    assert.deepEqual(link, [
+      {
+        insert: ' ',
+        attributes: { reference: { type: 'LinkedPage', pageId: id } },
+      },
+    ]);
+    assert.equal(await page.locator('affine-reference').count(), 1);
+    await undo(page);
+    assert.deepEqual(await tree(page), before);
+  }
+});
+
 await check('a card becomes code without the lines below it', async page => {
   await page.evaluate(() => openCard());
   await caret(page, 'below', 'Home');

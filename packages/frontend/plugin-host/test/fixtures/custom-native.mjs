@@ -10,7 +10,12 @@ import {
   VirtualKeyboardProvider,
 } from '@blocksuite/affine/shared/services';
 import { BlockSelection, TextSelection } from '@blocksuite/affine/std';
-import { Schema, Text } from '@blocksuite/affine/store';
+import {
+  BlockSchemaExtension,
+  defineBlockSchema,
+  Schema,
+  Text,
+} from '@blocksuite/affine/store';
 import { TestWorkspace } from '@blocksuite/affine/store/test';
 import {
   MarkdownTransformer,
@@ -28,8 +33,8 @@ import {
   TranscriptionBlockSchemaExtension,
 } from '../../../core/src/blocksuite/ai/blocks/transcription-block/model';
 import { ActiveViews } from '../../src/active-views';
-import { EditorBridge } from '../../src/editor';
 import { databaseExtensions } from '../../src/database-views';
+import { EditorBridge } from '../../src/editor';
 import {
   PluginStoreBridge,
   PluginViewBridge,
@@ -134,11 +139,19 @@ function newWorkspace(name) {
   collection.storeExtensions = [
     ...getTestStoreManager().get('store'),
     TranscriptionBlockSchemaExtension,
+    BlockSchemaExtension(badgeSchema),
     through(PluginStoreBridge, 'store'),
   ];
   collection.meta.initialize();
   return collection;
 }
+
+/** A block of a plugin that uses the editor itself. It fits only in a line. */
+const badgeSchema = defineBlockSchema({
+  flavour: 'ext.raw:badge',
+  props: () => ({}),
+  metadata: { version: 1, role: 'content', parent: ['affine:paragraph'] },
+});
 
 /** Start the plugin, or a host without it, for the editors opened next. */
 window.start = async (withPlugin = true, inlineAttributes = []) => {
@@ -372,6 +385,7 @@ const schemaOf = () =>
   new Schema().register([
     ...AffineSchemas,
     TranscriptionBlockSchema,
+    badgeSchema,
     ...host.extensions.schemas.values(),
   ]);
 window.stateOf = () => Y.encodeStateAsUpdate(store.spaceDoc);
