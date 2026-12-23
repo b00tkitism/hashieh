@@ -1859,7 +1859,7 @@ export class AIChatInput extends SignalWatcher(
         onBeforeStream: pending?.onBeforeStream,
         onDelivered: pending?.onDelivered,
         sourceCheck: messageSources.isEmpty ? undefined : messageSources,
-        onPersisted: () => {
+        onPersisted: sent => {
           if (
             pending ||
             this.connectionVersion !== connectionVersion ||
@@ -1869,8 +1869,8 @@ export class AIChatInput extends SignalWatcher(
             (isContextCurrent && !isContextCurrent())
           )
             return;
-          captured?.consume();
-          if (context.consume()) onPersisted?.();
+          captured?.consume(sent);
+          if (context.consume(sent)) onPersisted?.();
         },
         input: text,
         contexts: this._getMatchedContexts(context.value, !pending),

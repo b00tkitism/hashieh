@@ -199,9 +199,13 @@ function device() {
         isCurrent: () => draft.isCurrent(),
         isUnchanged: () =>
           captured.isUnchanged(element.chatContextValue as ChatContextValue),
-        consume: () => {
-          captured.consume(element.chatContextValue as ChatContextValue);
-          return true;
+        consume: sent => {
+          const update = captured.consume(
+            element.chatContextValue as ChatContextValue,
+            sent
+          );
+          if (update) element.chatContextValue = update.value;
+          return !!update;
         },
       };
     };
@@ -1990,11 +1994,14 @@ test('a draft whose images exceed the export limit names the images it leaves ou
   const page = await user.open();
   await type(page, 'important text');
   await settled(page.draft);
-  const size = Math.ceil(DRAFT_RECOVERY_LIMITS.imageBytes / 2) + 1;
+  const image = (name: string, size: number) =>
+    new File([new Uint8Array(size)], name, { type: 'image/png' });
+  // Each of them fits alone. The one that is left out is never encoded.
   page.element.updateContext({
-    images: ['one.png', 'two.png'].map(
-      name => new File([new Uint8Array(size)], name, { type: 'image/png' })
-    ),
+    images: [
+      image('one.png', 1024),
+      image('two.png', DRAFT_RECOVERY_LIMITS.imageBytes),
+    ],
   });
   await page.element.updateComplete;
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
@@ -2005,4 +2012,218 @@ test('a draft whose images exceed the export limit names the images it leaves ou
     expect.stringContaining('two.png')
   );
   expect(toast.mock.calls[0][0]).not.toContain('one.png');
+});
+
+const outcome = (
+  page: Page,
+  result: 'accepted' | 'unsupported' | 'withdrawn'
+) => {
+  const withdraw = vi.fn().mockResolvedValue(result);
+  page.runtime['options'].request.withdrawMessage = withdraw;
+  return withdraw;
+};
+const failAfterCreation = (user: ReturnType<typeof device>) =>
+  user.executeAction.mockImplementationOnce(async (_action, options) => {
+    options.onMessageCreated?.('message');
+    throw new Error('provider error');
+  });
+const removeFromRetry = async (page: Page, name: string) => {
+  await page.input.updateComplete;
+  button(
+    retryNotice(page)!,
+    `Remove ${name} from the unanswered question`
+  ).click();
+  await page.input.updateComplete;
+};
+const regenerated = (user: ReturnType<typeof device>) =>
+  user.executeAction.mock.calls.filter(
+    ([, options]) => (options as { retry?: boolean }).retry
+  );
+
+test.each(['Retry list', 'composer'])(
+  'Retry does not use a source that was removed in the %s after the server accepted the question',
+  async place => {
+    const user = device();
+    const page = await user.open();
+    await settled(page.draft);
+    outcome(page, 'accepted');
+    await add(page, doc('doc-one'), doc('doc-two'));
+    await type(page, 'question');
+    failAfterCreation(user);
+    await send(page);
+    if (place === 'composer')
+      await page.element['removeChip'](page.element.chips[0]);
+    else await removeFromRetry(page, 'Plan');
+    user.executeAction.mockClear();
+    await retry(page);
+    expect(user.executeAction).not.toHaveBeenCalled();
+    expect(page.runtime.getSnapshot().error).toMatchObject({
+      type: 'SentSourcesChanged',
+    });
+    await page.input.updateComplete;
+    expect(retrySources(page)).toEqual(['Document: Notes']);
+    await page.runtime.dispatch({ type: 'retry', messageId: '', asNew: true });
+    expect(user.executeAction).toHaveBeenCalledOnce();
+    expect(regenerated(user)).toEqual([]);
+    expect(sent(user)).toEqual({
+      docs: ['doc-two'],
+      files: [],
+      messageId: undefined,
+    });
+    expect(page.runtime.getSnapshot().status).toBe('success');
+  }
+);
+
+test('an accepted question is answered again only while its sources are the ones it was sent with', async () => {
+  const user = device();
+  const page = await user.open();
+  await settled(page.draft);
+  const withdraw = outcome(page, 'accepted');
+  await add(page, doc('doc-one'), doc('doc-two'));
+  await type(page, 'question');
+  failAfterCreation(user);
+  await send(page);
+  user.executeAction.mockClear();
+  // The answer fails again before it starts, so the question still waits.
+  loseConnection(user);
+  await retry(page);
+  expect(regenerated(user)).toHaveLength(1);
+  await page.input.updateComplete;
+  expect(retrySources(page)).toEqual(['Document: Plan', 'Document: Notes']);
+  await page.element['removeChip'](page.element.chips[0]);
+  await retry(page);
+  expect(user.executeAction).toHaveBeenCalledOnce();
+  expect(page.runtime.getSnapshot().status).toBe('error');
+  await add(page, doc('doc-one'));
+  await retry(page);
+  expect(regenerated(user)).toHaveLength(2);
+  expect(page.runtime.getSnapshot().status).toBe('success');
+  // The server already decided, so it is not asked again.
+  expect(withdraw).toHaveBeenCalledOnce();
+  await page.input.updateComplete;
+  expect(retryNotice(page)).toBeNull();
+});
+
+test('a question whose file was exchanged for another one has changed', async () => {
+  const user = device();
+  const page = await user.open();
+  await settled(page.draft);
+  outcome(page, 'accepted');
+  const files = [pdf('one', 'one.pdf'), pdf('two', 'two.pdf')];
+  await add(page, ...files.map(file => ({ file, state: 'finished' }) as const));
+  await type(page, 'question');
+  loseConnection(user);
+  await send(page);
+  await page.element['removeChip'](page.element.chips[0]);
+  failAfterCreation(user);
+  await retry(page);
+  expect(sent(user).files).toEqual(['two.pdf']);
+  await page.element['removeChip'](page.element.chips[0]);
+  await add(page, { file: files[0], state: 'finished' });
+  user.executeAction.mockClear();
+  await retry(page);
+  expect(user.executeAction).not.toHaveBeenCalled();
+  expect(page.runtime.getSnapshot().error).toMatchObject({
+    type: 'SentSourcesChanged',
+  });
+});
+
+test.each([false, true])(
+  'a source added again while Retry checks the others is checked too (available: %s)',
+  async available => {
+    const user = device();
+    const page = await user.open();
+    await settled(page.draft);
+    await add(page, doc('doc-one'), doc('doc-two'));
+    await type(page, 'question');
+    loseConnection(user);
+    await send(page);
+    await page.element['removeChip'](page.element.chips[0]);
+    const slow = Promise.withResolvers<boolean>();
+    user.executeAction.mockClear();
+    user.isSourceAvailable.mockClear();
+    user.isSourceAvailable.mockImplementation(async ({ id }) =>
+      id === 'doc-two' ? slow.promise : available
+    );
+    const retrying = retry(page);
+    await vi.waitFor(() => expect(user.isSourceAvailable).toHaveBeenCalled());
+    await add(page, doc('doc-one'));
+    slow.resolve(true);
+    await retrying;
+    if (available) expect(sent(user).docs).toEqual(['doc-one', 'doc-two']);
+    else {
+      expect(user.executeAction).not.toHaveBeenCalled();
+      expect(failed(page)).toEqual(['doc:doc-one']);
+    }
+    expect(page.runtime.getSnapshot().status).toBe(
+      available ? 'success' : 'error'
+    );
+  }
+);
+
+test.each(['first attempt', 'Retry'])(
+  'a source removed while the documents are prepared is not sent (%s)',
+  async attempt => {
+    const user = device();
+    const page = await user.open();
+    await settled(page.draft);
+    await add(page, doc('doc-one'), doc('doc-two'));
+    await type(page, 'question');
+    if (attempt === 'Retry') {
+      loseConnection(user);
+      await send(page);
+      user.executeAction.mockClear();
+    }
+    user.waitForSelectedSources.mockImplementationOnce(async () => {
+      await page.element['removeChip'](page.element.chips[0]);
+    });
+    await (attempt === 'Retry' ? retry(page) : send(page));
+    expect(user.executeAction).toHaveBeenCalledOnce();
+    expect(sent(user).docs).toEqual(['doc-two']);
+  }
+);
+
+test('what was removed only from the Retry list stays selected and saved', async () => {
+  const user = device();
+  const page = await user.open();
+  await settled(page.draft);
+  await add(page, doc('doc-one'), { file: pdf(), state: 'finished' });
+  page.element.updateContext({
+    docs: ['context-one', 'context-two'],
+    attachments: [
+      { sourceId: 'blob-one', name: 'scan.pdf' },
+      { sourceId: 'blob-two', name: 'photo.pdf' },
+    ],
+  });
+  user.library.docs['context-one'] = 'First';
+  user.library.docs['context-two'] = 'Second';
+  await page.element.updateComplete;
+  await type(page, 'question');
+  loseConnection(user);
+  await send(page);
+  await removeFromRetry(page, 'report.pdf');
+  await removeFromRetry(page, 'Second');
+  await removeFromRetry(page, 'photo.pdf');
+  await retry(page);
+  expect(sent(user)).toMatchObject({
+    docs: ['doc-one', 'context-one'],
+    files: ['blob-one'],
+  });
+  await page.element.updateComplete;
+  await settled(page.draft);
+  expect(labels(page)).toEqual(['file:report.pdf', 'doc:context-two', 'other']);
+  expect(page.element.chatContextValue.attachments).toEqual([
+    { sourceId: 'blob-two', name: 'photo.pdf' },
+  ]);
+  const { sources } = await page.draft.getDraft();
+  expect(sources?.map(({ name }) => name)).toEqual(['report.pdf']);
+  // It is part of the next question.
+  await type(page, 'next question');
+  await send(page);
+  expect(sent(user)).toMatchObject({
+    docs: ['context-two'],
+    files: ['report.pdf', 'blob-two'],
+  });
+  await page.element.updateComplete;
+  expect(labels(page)).toEqual([]);
 });

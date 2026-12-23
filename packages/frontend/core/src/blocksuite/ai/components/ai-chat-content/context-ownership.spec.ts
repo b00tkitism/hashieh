@@ -274,3 +274,26 @@ test.each(['reset', 'replacement'] as const)(
     ).toBeUndefined();
   }
 );
+
+test('an acknowledgement keeps the documents and attachments that were not sent', () => {
+  const { owner, value } = setup();
+  const kept = { sourceId: 'kept-blob', name: 'kept.pdf' };
+  const current = owner.update(value, {
+    docs: ['sent', 'kept'],
+    attachments: [{ sourceId: 'sent-blob', name: 'sent.pdf' }, kept],
+  });
+  const captured = owner.capture(current);
+  const consumed = captured.consume(current, {
+    docIds: ['sent'],
+    blobIds: ['sent-blob'],
+  })!;
+  expect(consumed.value).toMatchObject({
+    quote: '',
+    docs: ['kept'],
+    attachments: [kept],
+  });
+  const unsent = owner.capture(consumed.value);
+  expect(
+    unsent.consume(consumed.value, { docIds: [], blobIds: [] })!.patch
+  ).toEqual({});
+});

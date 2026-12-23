@@ -279,9 +279,9 @@ export class AIChatContent extends SignalWatcher(
       isCurrent,
       isUnchanged: () =>
         isCurrent() && captured.isUnchanged(this.chatContextValue),
-      consume: () => {
+      consume: sent => {
         if (!isCurrent()) return false;
-        const update = captured.consume(this.chatContextValue);
+        const update = captured.consume(this.chatContextValue, sent);
         if (!update) return false;
         if (update.value !== this.chatContextValue) {
           this.contextVersion++;

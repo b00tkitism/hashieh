@@ -17,9 +17,13 @@ export type AIChatSourcePlan = {
   /** What still belongs to it from `selectedSources`. */
   readonly docIds: readonly string[];
   readonly blobIds: readonly string[];
+  /** The `selection` of the check that all of this belongs to. */
+  readonly selection: string;
 };
 
 export interface AIChatSourceCheck {
+  /** Identifies what belongs to the message now. */
+  readonly selection: string;
   /** What belongs to the message now. The same array until that changes. */
   list(): readonly AIChatRetrySource[];
   /** Takes one source out or back in. Returns whether anything changed. */
@@ -38,7 +42,8 @@ export type AIChatSendOptions = {
    */
   sourceCheck?: AIChatSourceCheck;
   contextMode?: 'composer' | 'isolated';
-  onPersisted?: () => void | Promise<void>;
+  /** Called with the sources that the saved message has. */
+  onPersisted?: (plan?: AIChatSourcePlan) => void | Promise<void>;
   /** Awaited before the server can add the message to the chat. */
   onBeforeStream?: (message: AICreatedMessage) => void | Promise<void>;
   /** The server is answering, so the message is part of the chat. */

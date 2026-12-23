@@ -233,6 +233,10 @@ export class MessageSources implements AIChatSourceCheck {
     return this.listed;
   }
 
+  get selection() {
+    return JSON.stringify(this.list().map(({ key }) => key));
+  }
+
   setIncluded(key: string, isIncluded: boolean) {
     const { items, docIds, attachments } = this.options;
     if (
@@ -313,12 +317,24 @@ export class MessageSources implements AIChatSourceCheck {
 
   async resolve(signal: AbortSignal): Promise<AIChatSourcePlan> {
     const { config, observe } = this.options;
-    const checked = this.librarySources;
-    const { unavailable, unchecked } = await checkSources(checked, {
-      config,
-      signal,
-      observer: observe?.(checked),
-    });
+    const checked = new Map<string, LibrarySource>();
+    const unavailable: LibrarySource[] = [];
+    const unchecked: LibrarySource[] = [];
+    // The user can add a source again while the others are checked.
+    for (;;) {
+      const added = this.librarySources.filter(
+        source => !checked.has(sourceKey(source))
+      );
+      if (!added.length) break;
+      const result = await checkSources(added, {
+        config,
+        signal,
+        observer: observe?.(added),
+      });
+      for (const source of added) checked.set(sourceKey(source), source);
+      unavailable.push(...result.unavailable);
+      unchecked.push(...result.unchecked);
+    }
     // Removing a source while it is checked withdraws it from the message.
     const remains = (source: LibrarySource) =>
       this.isIncluded(sourceKey(source));
@@ -326,7 +342,7 @@ export class MessageSources implements AIChatSourceCheck {
     if (gone.length) throw new SourcesUnavailableError(gone);
     const unknown = unchecked.filter(remains);
     if (unknown.length) throw new SourcesUncheckedError(unknown);
-    this.checked = checked.filter(remains);
+    this.checked = [...checked.values()].filter(remains);
     this.assertPresent();
     this.listed = undefined;
     const { items, docIds, attachments } = this.remaining;
@@ -355,6 +371,7 @@ export class MessageSources implements AIChatSourceCheck {
       ),
       docIds,
       blobIds: attachments.map(({ sourceId }) => sourceId),
+      selection: this.selection,
     };
   }
 

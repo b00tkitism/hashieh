@@ -5,7 +5,11 @@ import {
   DRAFT_CONTEXT_LIMITS,
 } from '@affine/core/modules/ai-button/services/ai-draft-context';
 
-import type { AIChatRuntime, AIChatScopeSelector } from '../../runtime/chat';
+import type {
+  AIChatRuntime,
+  AIChatScopeSelector,
+  AIChatSourcePlan,
+} from '../../runtime/chat';
 import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { LibrarySource } from '../ai-chat-chips/type';
 import {
@@ -94,8 +98,8 @@ export type BlockingSource = {
 
 export type CapturedSources = {
   readonly items: readonly AIChatScopeSelector[];
-  /** The server has the message, so the draft must not offer it again. */
-  consume(): void;
+  /** The server has these sources, so the draft must not offer them again. */
+  consume(sent: AIChatSourcePlan | undefined): void;
 };
 
 /**
@@ -564,8 +568,9 @@ export class ComposerSources {
     const { items } = this;
     return {
       items,
-      consume: () => {
-        for (const item of items) delivered.add(item);
+      consume: sent => {
+        for (const item of items)
+          if (sent?.items.has(item)) delivered.add(item);
         this.persist();
       },
     };

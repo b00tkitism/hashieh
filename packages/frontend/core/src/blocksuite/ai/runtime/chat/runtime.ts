@@ -32,8 +32,21 @@ type RuntimeOptions = {
 
 type CreatedChatMessage = AICreatedMessage & {
   /** The sources the server stored with it. */
-  readonly selectionKey: string;
+  readonly selection: string | undefined;
+  /** It is part of the chat, so only its answer can still be requested. */
+  readonly isAccepted?: boolean;
 };
+
+/** The server answers a message with the sources it was created with. */
+function assertSameSources(
+  message: CreatedChatMessage | undefined,
+  selection: string | undefined
+) {
+  if (message && message.selection !== selection)
+    throw new SentSourcesChangedError(
+      'The sources of the message changed after it was created'
+    );
+}
 
 type ComposerAttachment = {
   readonly value: string | Blob | File;
@@ -585,15 +598,14 @@ export class AIChatRuntime {
           .filter(item => !items.includes(item))
           .map(item => this.getScopeSelectorKey(item))
       );
+      const sentAttachments = isolated
+        ? []
+        : composerAttachments.filter(
+            ({ selectorKey }) =>
+              selectorKey === undefined || !removedKeys.has(selectorKey)
+          );
       const attachments = [
-        ...(isolated
-          ? []
-          : composerAttachments
-              .filter(
-                ({ selectorKey }) =>
-                  selectorKey === undefined || !removedKeys.has(selectorKey)
-              )
-              .map(({ value }) => value)),
+        ...sentAttachments.map(({ value }) => value),
         ...extraAttachments,
       ];
       for (const blobId of plan?.blobIds ?? blobIds) {
@@ -607,10 +619,11 @@ export class AIChatRuntime {
       ]);
       for (const { id } of scopeSelectors) removedDocs.delete(id);
       return {
-        selectionKey: JSON.stringify([
-          scopeSelectors.map(({ kind, id }) => [kind, id]),
-          attachments.length,
-        ]),
+        plan,
+        selection: plan ? plan.selection : options.sourceCheck?.selection,
+        /** What the composer held of it. Everything else stays selected. */
+        sentItems: items,
+        sentAttachments,
         scopeSelectors,
         attachments,
         contexts: contexts?.docs
@@ -639,10 +652,8 @@ export class AIChatRuntime {
     };
     const { attachments, contexts: _contexts, ...selection } = select();
     const prepared = {
-      composer,
       isolated,
       composerTextRevision: this.composerTextRevision,
-      composerAttachments,
       content,
       onPersisted: options.onPersisted,
       onBeforeStream: options.onBeforeStream,
@@ -698,7 +709,7 @@ export class AIChatRuntime {
     message?: CreatedChatMessage
   ) {
     const prepared = retained ?? this.captureSend(options);
-    const { composer, content, focusSelectors, sourceCheck } = prepared;
+    const { content, focusSelectors, sourceCheck } = prepared;
     if (!content.trim() || !(retryExisting || this.snapshot.uiPolicy.canSend))
       return;
     const { seq, signal } = this.beginRequest();
@@ -745,19 +756,16 @@ export class AIChatRuntime {
     } catch {
       if (!signal.aborted) console.warn('AI chat acceptance callback failed.');
     }
+    const resolveSources = async () => {
+      if (!sourceCheck) return;
+      const plan = await sourceCheck.resolve(signal);
+      signal.throwIfAborted();
+      prepared.applyPlan(plan);
+      assertSameSources(message, prepared.selection);
+    };
     try {
       signal.throwIfAborted();
-      if (isRepeated && sourceCheck) {
-        const plan = await sourceCheck.resolve(signal);
-        if (seq !== this.requestSeq) return;
-        // The server would answer the message with the sources it already has.
-        prepared.applyPlan(plan);
-        if (message && message.selectionKey !== prepared.selectionKey)
-          throw new SentSourcesChangedError(
-            'The sources of the message changed after it was created'
-          );
-      }
-      const { scopeSelectors, selectedDocIds } = prepared;
+      if (isRepeated) await resolveSources();
       const session = await this.ensureSession(signal);
       if (seq !== this.requestSeq) return;
       if (!session) {
@@ -772,19 +780,23 @@ export class AIChatRuntime {
         ? undefined
         : await this.activateEditorContext(session.sessionId, signal);
       if (seq !== this.requestSeq) return;
-      if (scopeSelectors.length || focusSelectors.length) {
-        if (!prepared.isolated)
-          this.updateScopeSelection({ syncing: true, error: null });
+      for (;;) {
+        if (prepared.scopeSelectors.length || focusSelectors.length) {
+          if (!prepared.isolated)
+            this.updateScopeSelection({ syncing: true, error: null });
+          signal.throwIfAborted();
+          await this.options.request.waitForSelectedSources(
+            [...new Set(prepared.selectedDocIds)],
+            signal
+          );
+          if (seq !== this.requestSeq) return;
+          if (!prepared.isolated) this.updateScopeSelection({ syncing: false });
+        }
         signal.throwIfAborted();
-        await this.options.request.waitForSelectedSources(
-          [...new Set(selectedDocIds)],
-          signal
-        );
-        if (seq !== this.requestSeq) return;
-        if (!prepared.isolated) this.updateScopeSelection({ syncing: false });
+        // The user can still change the sources while they are prepared.
+        if (sourceCheck?.selection === prepared.selection) break;
+        await resolveSources();
       }
-
-      signal.throwIfAborted();
       sourceCheck?.assertPresent();
       const stream = (await this.options.request.executeAction('chat', {
         ...prepared.options,
@@ -794,7 +806,7 @@ export class AIChatRuntime {
             ? this.snapshot.scope.docId
             : undefined,
         sessionId: session.sessionId,
-        scopeSelectors,
+        scopeSelectors: prepared.scopeSelectors,
         focusSelectors,
         liveEditorContext,
         messageId: message?.messageId,
@@ -804,17 +816,18 @@ export class AIChatRuntime {
           retryState.message = {
             sessionId: session.sessionId,
             messageId,
-            selectionKey: prepared.selectionKey,
+            selection: prepared.selection,
           };
           if (prepared.isPersisted) return;
           prepared.isPersisted = true;
+          const { plan } = prepared;
           Promise.resolve()
             .then(() => {
               if (
                 retryState.isScopeCurrent() &&
                 this.getLastUserMessage() === retryState.userMessage
               )
-                return prepared.onPersisted?.();
+                return prepared.onPersisted?.(plan);
             })
             .catch(() => console.warn('AI chat persistence callback failed.'));
         },
@@ -837,7 +850,7 @@ export class AIChatRuntime {
       if (clearText) this.composerTextRevision++;
       if (!prepared.isolated) {
         this.composerAttachments = this.composerAttachments.filter(
-          attachment => !prepared.composerAttachments.includes(attachment)
+          attachment => !prepared.sentAttachments.includes(attachment)
         );
       }
       this.commit({
@@ -854,7 +867,7 @@ export class AIChatRuntime {
               scopeSelection: {
                 ...this.snapshot.composer.scopeSelection,
                 items: this.snapshot.composer.scopeSelection.items.filter(
-                  item => !composer.scopeSelection.items.includes(item)
+                  item => !prepared.sentItems.includes(item)
                 ),
                 syncing: false,
                 error: null,
@@ -902,7 +915,9 @@ export class AIChatRuntime {
   private async checkDelivery(
     retained: NonNullable<typeof this.retrySend>
   ): Promise<AIWithdrawOutcome | undefined> {
-    if (!retained.message) return 'withdrawn';
+    const { message } = retained;
+    if (!message) return 'withdrawn';
+    if (message.isAccepted) return 'accepted';
     const { seq, signal } = this.beginRequest();
     if (signal.aborted) return;
     this.commit({
@@ -912,7 +927,7 @@ export class AIChatRuntime {
     });
     try {
       signal.throwIfAborted();
-      const { sessionId, messageId } = retained.message;
+      const { sessionId, messageId } = message;
       const outcome = await this.withdrawMessage(
         { sessionId, messageId },
         signal
@@ -920,7 +935,8 @@ export class AIChatRuntime {
       if (seq !== this.requestSeq || this.getRetrySend() !== retained) return;
       if (outcome === 'withdrawn') retained.message = undefined;
       if (outcome === 'accepted') {
-        this.retrySend = undefined;
+        // Its sources stay listed until an answer starts to use them.
+        retained.message = { ...message, isAccepted: true };
         this.reportDelivered(retained.prepared);
       }
       return outcome;
@@ -991,6 +1007,14 @@ export class AIChatRuntime {
         signal
       );
       if (seq !== this.requestSeq) return;
+      assertSameSources(
+        retained?.message,
+        retained?.prepared.sourceCheck?.selection
+      );
+      const finishRetry = () => {
+        if (retained && this.getRetrySend() === retained)
+          this.retrySend = undefined;
+      };
       const stream = (await this.options.request.executeAction('chat', {
         workspaceId: this.snapshot.scope.workspaceId,
         sessionId: this.snapshot.activeSessionId,
@@ -1001,11 +1025,13 @@ export class AIChatRuntime {
       })) as AsyncIterable<string>;
       for await (const chunk of stream) {
         if (seq !== this.requestSeq) return;
+        finishRetry();
         this.appendAssistantContent(chunk);
         if (seq !== this.requestSeq) return;
         this.commit({ status: 'transmitting' });
       }
       if (seq === this.requestSeq) {
+        finishRetry();
         this.commit({ status: 'success' });
         await this.refreshLastMessageId(
           this.snapshot.activeSessionId,

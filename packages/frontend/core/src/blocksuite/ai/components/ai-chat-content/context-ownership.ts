@@ -1,3 +1,4 @@
+import type { AIChatSourcePlan } from '../../runtime/chat';
 import { MAX_IMAGE_COUNT } from '../ai-chat-input/const';
 import type { ChatContextValue } from './type';
 
@@ -9,7 +10,8 @@ export type ChatContextCapture = {
   readonly value: ChatContextValue;
   readonly isCurrent: () => boolean;
   readonly isUnchanged: () => boolean;
-  readonly consume: () => boolean;
+  /** Keeps the documents and attachments that were not sent, if it is known. */
+  readonly consume: (sent?: AIChatSourcePlan) => boolean;
 };
 
 const sourceFields = [
@@ -141,7 +143,10 @@ export class ChatContextOwnership<
         this.synchronize(current);
         return !consumed && this.selectionOwner === selectionOwner;
       },
-      consume: (current: Context): ContextUpdate<Context> | undefined => {
+      consume: (
+        current: Context,
+        sent?: Pick<AIChatSourcePlan, 'docIds' | 'blobIds'>
+      ): ContextUpdate<Context> | undefined => {
         if (consumed) return;
         consumed = true;
         this.synchronize(current);
@@ -163,9 +168,19 @@ export class ChatContextOwnership<
         )
           patch.combinedElementsMarkdown = null;
         if (owns('html') && current.html != null) patch.html = null;
-        if (owns('docs') && current.docs?.length) patch.docs = [];
-        if (owns('attachments') && current.attachments?.length)
-          patch.attachments = [];
+        if (owns('docs') && current.docs?.length) {
+          const docs = current.docs.filter(
+            id => sent && !sent.docIds.includes(id)
+          );
+          if (docs.length !== current.docs.length) patch.docs = docs;
+        }
+        if (owns('attachments') && current.attachments?.length) {
+          const attachments = current.attachments.filter(
+            ({ sourceId }) => sent && !sent.blobIds.includes(sourceId)
+          );
+          if (attachments.length !== current.attachments.length)
+            patch.attachments = attachments;
+        }
         const remaining = this.images.filter(image => !images.has(image));
         if (remaining.length !== this.images.length) {
           this.images = remaining;

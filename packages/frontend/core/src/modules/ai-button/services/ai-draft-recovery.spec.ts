@@ -422,14 +422,17 @@ test('an older recovery file still loads and cannot smuggle in sources', async (
 test('images that do not fit are named and left out, and everything else is exported', async () => {
   const image = (name: string, size: number) =>
     new File([new Uint8Array(size)], name, { type: 'image/png' });
-  const third = Math.floor(DRAFT_RECOVERY_LIMITS.imageBytes / 3);
+  // Images that are left out are never read, so only they are large here:
+  // encoding many MiB can take longer than a test may on a busy machine.
+  const { imageBytes } = DRAFT_RECOVERY_LIMITS;
   const original = {
     ...state(),
     images: [
-      image('huge.png', DRAFT_RECOVERY_LIMITS.imageBytes + 1),
-      image('one.png', third + 1),
-      image('two.png', third + 1),
-      image('three.png', third + 1),
+      image('huge.png', imageBytes + 1),
+      image('one.png', 1024),
+      image('two.png', 1024),
+      // It would fit without the two images before it.
+      image('three.png', imageBytes - 1024),
       image('small.png', 8),
     ],
     sources: [...librarySources(), fileSource()],
@@ -450,8 +453,8 @@ test('images that do not fit are named and left out, and everything else is expo
   ]);
   expect(recovered.missingImages.map(({ name, size }) => [name, size])).toEqual(
     [
-      ['huge.png', DRAFT_RECOVERY_LIMITS.imageBytes + 1],
-      ['three.png', third + 1],
+      ['huge.png', imageBytes + 1],
+      ['three.png', imageBytes - 1024],
     ]
   );
   expect(recovered.sources).toHaveLength(librarySources().length + 1);
