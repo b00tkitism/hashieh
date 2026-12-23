@@ -66,8 +66,9 @@ export const deleteTextCommand: Command<{
         // Only content blocks are copied from a text selection, not a note.
         .filter(el => el.model.role === 'content')
         .flatMap(el => el.model.children)
-        .filter(({ id }) =>
-          isHiddenBlockInTextSelection(store, id, textSelection)
+        .filter(
+          ({ id, isFrame }) =>
+            !isFrame && isHiddenBlockInTextSelection(store, id, textSelection)
         )
     : [];
   const setCaret = () =>
@@ -99,7 +100,12 @@ export const deleteTextCommand: Command<{
   const bringRejectedTo = fromElement.model;
   const bringRejectedAt = bringRejectedTo.children.length;
   selectedElements
-    .filter(el => el.model.id !== fromElement.model.id)
+    // Deleting the frame around the first line would delete that line too.
+    .filter(
+      ({ model }) =>
+        model !== fromElement.model &&
+        store.getMirror(model) !== fromElement.model
+    )
     // Delete from lowest to highest. Children still left in a block were not
     // selected, such as a hidden block of an absent plugin, so keep them.
     .reverse()

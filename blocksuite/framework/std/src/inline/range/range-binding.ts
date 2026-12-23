@@ -36,7 +36,11 @@ export class RangeBinding {
   /** Delete the other blocks of a range after the first took over their text. */
   private readonly _deleteJoinedBlocks = (blocks: BlockComponent[]) => {
     const { store, view } = this.host.std;
-    const [start, ...rest] = blocks;
+    const [start, ...others] = blocks;
+    // Deleting the frame around the first line would delete that line too.
+    const rest = others.filter(
+      ({ model }) => store.getMirror(model) !== start.model
+    );
     const end = rest.at(-1);
     // A callout does not accept every block that a line in it can own. Such
     // blocks go to the first line, below its own and in their old order.

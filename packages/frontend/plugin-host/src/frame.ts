@@ -1,3 +1,5 @@
+import type { EditorHost } from '@blocksuite/affine/std';
+
 import type { Disposable } from './lifetime';
 
 /** What of its line a block can show in its view. */
@@ -25,10 +27,14 @@ export class Frame {
   private readonly slots = new Map<Part, HTMLElement>();
   /** The parts that are in a slot, with a mark at the place they left. */
   private readonly moved = new Map<HTMLElement, Comment>();
+  private readonly host: EditorHost | null;
   private readonly fenced = new WeakSet<Element>();
   private readonly observer = new MutationObserver(changes => {
     // Not each time that the user edits a line.
-    if (changes.some(({ target }) => !this.slotAround(target))) {
+    if (
+      !this.isComposing &&
+      changes.some(({ target }) => !this.slotAround(target))
+    ) {
       this.settle();
     }
   });
@@ -37,9 +43,20 @@ export class Frame {
     readonly line: HTMLElement,
     private readonly fail: (error: Error) => void
   ) {
+    this.host = line.closest<EditorHost>('editor-host');
     this.element.className = 'affine-ext-frame';
     line.prepend(this.element);
     this.observer.observe(this.element, { childList: true, subtree: true });
+  }
+
+  /**
+   * Whether the user composes a text that replaces several lines. The browser
+   * has then removed those lines from the page, and maybe the block. Moving the
+   * line with the text would end that. The editor deletes the lines itself
+   * afterwards and renders the note again.
+   */
+  private get isComposing() {
+    return !!this.host?.range.binding?.isComposing;
   }
 
   /** The slot in the view that shows a node of the note, if one does. */
@@ -94,6 +111,13 @@ export class Frame {
   }
 
   dispose() {
+    if (this.isComposing) {
+      this.host?.addEventListener('compositionend', () => this.dispose(), {
+        capture: true,
+        once: true,
+      });
+      return;
+    }
     this.observer.disconnect();
     for (const slot of this.slots.values()) {
       slot.removeAttribute(slotAttribute);

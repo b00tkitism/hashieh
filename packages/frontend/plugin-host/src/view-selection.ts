@@ -291,8 +291,11 @@ function selectAllIn(view: HTMLElement, target: EventTarget | undefined) {
   }
 }
 
-function fieldAt(node: Node | null, viewTag: string) {
-  const element = node instanceof Element ? node : node?.parentElement;
+const elementAt = (node: Node) =>
+  node instanceof Element ? node : node.parentElement;
+
+function fieldAt(node: Node, viewTag: string) {
+  const element = elementAt(node);
   const view = viewAround(element, viewTag);
   const field =
     element &&
@@ -312,18 +315,23 @@ function linesAround(element: Element | null, host: EditorHost) {
   );
 }
 
-/** The places in the note's own text just before and just after a view. */
-function textAround(view: HTMLElement, viewTag: string, host: EditorHost) {
+/**
+ * The places in the note's own text just before and just after a place in a
+ * view. They can be in lines that the view shows.
+ */
+function textAround(
+  place: Range,
+  view: HTMLElement,
+  viewTag: string,
+  host: EditorHost
+) {
   // Not the cells of a table or another note on the canvas.
   const lines = linesAround(
     (view.closest('[data-v-token]') ?? view).parentElement,
     host
   );
   const texts = [...lines.querySelectorAll('[data-v-text]')];
-  const isAfter = (element: Element) =>
-    !!(
-      view.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING
-    );
+  const isAfter = (element: Element) => place.comparePoint(element, 0) > 0;
   const isUsable = (element: Element) =>
     !viewAround(element, viewTag) &&
     !element.closest('[data-v-token]') &&
@@ -365,8 +373,8 @@ function noteExtension({ shiftKey }: KeyboardEvent) {
  * that element, or at the view if it comes from the note.
  *
  * The editor knows only selections that end in its own text. So one from the
- * note ends in the text beside the view. A key that gets no further that way
- * takes it to the text on the other side.
+ * note ends in the text beside that place in the view. A key that gets no
+ * further that way takes it to the text on the other side.
  */
 function keepSelectionApart(viewTag: string) {
   const selection = document.getSelection();
@@ -379,11 +387,6 @@ function keepSelectionApart(viewTag: string) {
   if (!selection || !anchorNode || !focusNode) {
     return;
   }
-  const isAfter = (element: Element, node: Node, offset: number) => {
-    const inside = document.createRange();
-    inside.selectNodeContents(element);
-    return inside.comparePoint(node, offset) > 0;
-  };
   const endAt = (node: Node, offset: number) =>
     selection.setBaseAndExtent(anchorNode, anchorOffset, node, offset);
   const endIn = (element: Element, atEnd: boolean) =>
@@ -393,32 +396,37 @@ function keepSelectionApart(viewTag: string) {
   if (from) {
     const { field } = from;
     if (!field.contains(focusNode)) {
-      endIn(field, isAfter(field, focusNode, focusOffset));
+      const inside = document.createRange();
+      inside.selectNodeContents(field);
+      endIn(field, inside.comparePoint(focusNode, focusOffset) > 0);
     }
     return;
   }
-  const element =
-    focusNode instanceof Element ? focusNode : focusNode.parentElement;
+  const element = elementAt(focusNode);
   const view = viewAround(element, viewTag);
   const host = view && editorAround(element, view);
   if (
     !host ||
-    view.contains(anchorNode) ||
+    viewAround(elementAt(anchorNode), viewTag) === view ||
     // The editor itself can end a selection at an inline view.
     (view.closest('[data-v-token]') && !editableAround(element, view))
   ) {
     return;
   }
-  const isBelow = isAfter(view, anchorNode, anchorOffset);
-  const { before, after } = textAround(view, viewTag, host);
+  const place = document.createRange();
+  place.setStart(focusNode, focusOffset);
+  const isBelow = place.comparePoint(anchorNode, anchorOffset) > 0;
+  const { before, after } = textAround(place, view, viewTag, host);
   const [near, far] = isBelow ? [after, before] : [before, after];
   const isStuck =
     near && extended?.node === near.node && extended.offset === near.offset;
   extended = undefined;
   const end = (isStuck && far) || near;
   if (end) {
-    endAt(end.node, end.offset);
-  } else {
+    // WebKit reports no change if it already took the text there for the end.
+    selection.collapse(anchorNode, anchorOffset);
+    selection.extend(end.node, end.offset);
+  } else if (!view.contains(anchorNode)) {
     endIn(view, isBelow);
   }
 }

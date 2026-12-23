@@ -16,11 +16,15 @@ import {
 
 /**
  * A note with the lines `above` and `below`, and between them a `box`, which
- * shows lines, or a `callout`, which also shows its text.
+ * shows lines, or a `callout`, which also shows its text. The view can have more
+ * HTML in front of these parts and after them.
  */
 const open = async (page, name, options = {}) => {
   await page.evaluate(
-    async ([name, { lines = ['one', 'two'], ...options }]) => {
+    async ([
+      name,
+      { lines = ['one', 'two'], before = '', after = '', ...options },
+    ]) => {
       window.moreFlavours = ['box', 'callout', 'title'];
       window.mounts = 0;
       window.registerMore = api => {
@@ -29,6 +33,7 @@ const open = async (page, name, options = {}) => {
           window.view = { el, props };
           el.innerHTML =
             '<div class="box" style="border:1px solid;padding:12px"><b>Tip</b> <input> <button>flip</button></div>';
+          el.firstChild.insertAdjacentHTML('beforeend', before);
           const slots = parts.map(part => {
             const slot = document.createElement('div');
             slot.className = `slot-${part}`;
@@ -37,6 +42,7 @@ const open = async (page, name, options = {}) => {
               slot
             );
           });
+          el.firstChild.insertAdjacentHTML('beforeend', after);
           return {
             update: next => void (window.view.props = next),
             dispose: () => slots.forEach(slot => slot.dispose()),
@@ -112,7 +118,7 @@ const shown = page =>
       .map(
         el =>
           (el.closest('.box') ? '|' : '') +
-          el.textContent.replaceAll(/[\u200b\ufeff]/g, '').trim()
+          el.textContent.replaceAll(/[\u200b\u200c\ufeff]/g, '').trim()
       )
   );
 const selection = page =>
@@ -416,6 +422,189 @@ await check('a selection over a part of a view is deleted', async page => {
   assert.deepEqual(await tree(page), callout);
   assert.equal((await shown(page))[1], '|head');
 });
+
+/** Select from a place in one line, by its name on the page, to another. */
+const selectText = async (page, from, index, to, length) => {
+  await caret(page, 'above');
+  await page.evaluate(
+    ([from, index, to, length]) => {
+      const [, one, two] = store.getModelById(holder).children;
+      const ids = { above, below, head: holder, one: one?.id, two: two?.id };
+      const rest = store.getModelById(ids[from]).text.length - index;
+      std.selection.setGroup('note', [
+        std.selection.create(TextSelection, {
+          from: { blockId: ids[from], index, length: rest },
+          to: { blockId: ids[to], index: 0, length },
+        }),
+      ]);
+    },
+    [from, index, to, length]
+  );
+  await settle(page);
+};
+const compose = async page => {
+  const client = await page.context().newCDPSession(page);
+  await client.send('Input.imeSetComposition', {
+    text: 'z',
+    selectionStart: 1,
+    selectionEnd: 1,
+  });
+  await settle(page);
+  await client.send('Input.insertText', { text: 'z' });
+  await settle(page);
+};
+
+await check(
+  'a key replaces a selection that starts in the text of a view',
+  async page => {
+    // The text stays in its frame, as the text of a list item stays one.
+    for (const [name, selected, wanted] of [
+      ['callout', ['head', 0, 'below', 2], ['|<>low']],
+      ['callout', ['head', 2, 'below', 2], ['|he<>low']],
+      ['callout', ['head', 2, 'one', 1], ['|he<>ne', '|two', 'below']],
+      ['callout', ['head', 0, 'two', 3], ['|<>', 'below']],
+      ['title', ['head', 0, 'below', 2], ['|<>low']],
+      ['box', ['one', 1, 'below', 2], ['|o<>low']],
+    ]) {
+      const keys = ['Backspace', 'Delete', `${mod}+x`, 'z'];
+      for (const key of isWebKit ? keys : [...keys, 'compose']) {
+        const label = `${name} ${selected.join(' ')} ${key}`;
+        await open(page, name, name === 'title' ? { lines: [] } : {});
+        const before = await tree(page);
+        await selectText(page, ...selected);
+        await (key === 'compose' ? compose(page) : press(page, key));
+        const typed = key === 'z' || key === 'compose' ? 'z' : '';
+        const lines = wanted.map(line => line.replace('<>', typed));
+        assert.deepEqual(await shown(page), ['above', ...lines], label);
+        assert.equal(await page.locator('.box').count(), 1, label);
+        // The caret is where the selection began.
+        await page.keyboard.type('+');
+        await settle(page);
+        const next = wanted.map(line => line.replace('<>', `${typed}+`));
+        assert.deepEqual(await shown(page), ['above', ...next], label);
+        await undo(page);
+        if ((await tree(page)).join() !== before.join()) {
+          await undo(page);
+        }
+        assert.deepEqual(await tree(page), before, label);
+      }
+    }
+  }
+);
+
+// Text of the plugin around the lines, which the user can edit or only read.
+const around = {
+  editable: {
+    before: '<p class="before" contenteditable="true">one field</p>',
+    after: '<p class="after" contenteditable="true">one field</p>',
+  },
+  plain: {
+    before: '<p class="before">a label</p>',
+    after: '<p class="after">a label</p>',
+  },
+};
+const presses = [
+  // From the line, the key, and what Backspace leaves after one press and two.
+  ['below', 'ArrowUp', ['two', 'elow'], ['twoelow']],
+  ['two', 'ArrowDown', ['t', 'below'], ['tbelow']],
+];
+
+await check(
+  'Shift and an arrow key go past the text around the lines of a view',
+  async page => {
+    for (const name of ['callout', 'box']) {
+      for (const [from, key, ...wanted] of presses) {
+        for (const [i, [last, below]] of wanted.entries()) {
+          const label = `${name} ${from} ${key} ${i + 1}`;
+          await open(page, name, around.editable);
+          await caret(page, from, 'Home');
+          await press(
+            page,
+            'ArrowRight',
+            ...Array.from({ length: i + 1 }, () => `Shift+${key}`)
+          );
+          assert.equal((await selection(page))[0]?.type, 'text', label);
+          await press(page, 'Backspace');
+          assert.deepEqual(
+            await shown(page),
+            [
+              'above',
+              ...(name === 'callout' ? ['|head'] : []),
+              '|one',
+              `|${last}`,
+              ...(below ? [below] : []),
+            ],
+            label
+          );
+          assert.equal(await page.locator('.after').count(), 1, label);
+        }
+      }
+      // Up from the first line, over the text of the plugin before it.
+      const first = name === 'box' ? 'one' : 'head';
+      await open(page, name, around.editable);
+      await caret(page, first, 'Home');
+      await press(page, 'ArrowRight', 'Shift+ArrowUp', 'z');
+      assert.equal((await shown(page))[1], `|z${first.slice(1)}`);
+    }
+  }
+);
+
+await check(
+  'dragging into the text around the lines of a view selects only the lines',
+  async page => {
+    // It can cover the view, and then the pointer is not over that text.
+    await page.addStyleTag({
+      content: 'affine-toolbar-widget { display: none }',
+    });
+    for (const [kind, html] of Object.entries(around)) {
+      for (const name of ['callout', 'box']) {
+        const first = name === 'box' ? 'one' : 'head';
+        for (const [from, to] of [
+          ['below', '.after'],
+          ['two', '.after'],
+          [first, '.before'],
+          ['above', '.before'],
+        ]) {
+          for (const key of [`${mod}+x`, 'z']) {
+            const label = `${kind} ${name} ${from} ${to} ${key}`;
+            await open(page, name, html);
+            const before = await shown(page);
+            const line = await page
+              .locator('affine-note v-line')
+              .filter({ hasText: from, visible: true })
+              .last()
+              .boundingBox();
+            const text = await page.locator(to).boundingBox();
+            await page.mouse.move(line.x + 14, line.y + line.height / 2);
+            await page.mouse.down();
+            await page.mouse.move(text.x + 20, text.y + text.height / 2, {
+              steps: 6,
+            });
+            await page.mouse.up();
+            await settle(page);
+            const at = await page.evaluate(() => getSelection().anchorOffset);
+            assert(at > 0 && at < from.length, label);
+            assert.equal((await selection(page)).length, 1, label);
+            await press(page, key);
+            const typed = key === 'z' ? 'z' : '';
+            const isUp = from === 'below' || to === '.before';
+            const left =
+              isUp && from !== 'above'
+                ? typed + from.slice(at)
+                : from.slice(0, at) + typed;
+            assert.deepEqual(
+              await shown(page),
+              before.map(line =>
+                line.replace('|', '') === from ? line.replace(from, left) : line
+              ),
+              label
+            );
+          }
+        }
+      }
+    }
+  }
+);
 
 await check('a line that becomes a list has no frame', async page => {
   await open(page, 'callout');
