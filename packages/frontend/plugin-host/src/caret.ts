@@ -342,6 +342,10 @@ export class KeptSelection {
         if (drawn) {
           range.set(drawn);
         }
+      } else {
+        // By now it has also put the caret at the place of the paste, and
+        // would select that instead of the block of the user.
+        document.getSelection()?.removeAllRanges();
       }
     }
     await inline?.waitForUpdate();

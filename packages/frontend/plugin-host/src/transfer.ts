@@ -126,7 +126,7 @@ function wake(note: EditorHost) {
 
 const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 
-/** An input method loses its text when the caret moves. */
+/** An input method loses its text when the caret moves or the line changes. */
 async function whenComposed(note: EditorHost) {
   for (let wait = isComposingIn(note); wait && note.isConnected;) {
     // The editor takes over the text shortly after the end.
@@ -266,7 +266,6 @@ export class Transfers {
     const place = new KeptSelection(note);
     const withPointer = keepPointer(note);
     return async () => {
-      await whenComposed(note);
       const page = this.page();
       if (!page?.canReturn(note)) {
         return false;
@@ -357,9 +356,12 @@ export class Transfers {
     }
   }
 
-  /** One after the other, so that each finds its place as the last left it. */
-  private insert(run: () => void | Promise<void>) {
-    const turn = this.inserted.then(run);
+  /**
+   * One after the other, so that each finds its place as the last left it. The
+   * place can still change until `run`, which has to check it.
+   */
+  private insert(note: EditorHost, run: () => void | Promise<void>) {
+    const turn = this.inserted.then(() => whenComposed(note)).then(run);
     this.inserted = turn.catch(() => {});
     return turn;
   }
@@ -387,7 +389,7 @@ export class Transfers {
         }
         if (edit && !lifetime.disposed) {
           const doc = await owner.open(note.store.id);
-          await this.insert(() => {
+          await this.insert(note, () => {
             owner.checkWrite();
             if (!isValid()) {
               notify(I18n['com.affine.plugins.doc-changed']());
@@ -410,7 +412,7 @@ export class Transfers {
       const following = run.next();
       next = following.done ? undefined : following.value;
     }
-    await this.insert(async () => {
+    await this.insert(note, async () => {
       if (!isValid()) {
         notify(I18n['com.affine.plugins.doc-changed']());
       } else if (!(await pass())) {

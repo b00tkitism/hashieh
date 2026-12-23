@@ -144,6 +144,19 @@ const decideLater = (page, options) =>
     });
   }, options);
 const release = page => page.evaluate(() => go());
+/** Two lines with a picture between them that takes a while to load. */
+const withPicture = {
+  'text/plain': 'x',
+  'text/html': '<p>1</p><img src="https://a.test/slow.png"><p>2</p>',
+};
+const slowPicture = page =>
+  page.route(/slow\.png$/, async route => {
+    await new Promise(resolve => setTimeout(resolve, 800));
+    await route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from(png, 'base64'),
+    });
+  });
 
 await check('keys reach a plugin before the editor', async page => {
   await single(page);
@@ -1059,6 +1072,8 @@ await check('a declined paste leaves the caret in a cell', async page => {
     // The editor drops the caret of the first click after one in a line.
     await settle(page);
     await cells.nth(index).click();
+    // The editor puts the caret at the end a little later, also after a key.
+    await settle(page);
     await page.keyboard.press('End');
   };
   const goOn = async start => {
@@ -1181,6 +1196,62 @@ await check('a declined paste waits for an input method', async page => {
   await waitForText(page, 1, 'second line你!');
 });
 
+await check('a paste is refused if its line was composed in', async page => {
+  if (isWebKit) return;
+  await single(page);
+  await decideLater(page, { types: ['text/plain'] });
+  const cdp = await page.context().newCDPSession(page);
+  const composeWhile = async (index, change) => {
+    await line(page, 'left', index).click();
+    await page.keyboard.press('Home');
+    await cdp.send('Input.imeSetComposition', {
+      text: 'ni',
+      selectionStart: 2,
+      selectionEnd: 2,
+    });
+    await release(page);
+    await settle(page);
+    await change?.();
+    await cdp.send('Input.insertText', { text: '你好' });
+    await notice(page, 'Document changed');
+    await settle(page);
+    await page.evaluate(() => hold());
+  };
+  // Selected text, which is no longer where it was.
+  await select(page, 'left', 0, 6, 4);
+  await transfer(page, 'paste', { 'text/plain': '[P]' });
+  await composeWhile(0);
+  assert.deepEqual(await texts(page), ['你好first line', 'second line']);
+  await page.waitForFunction(
+    () => !document.body.textContent.includes('Document changed')
+  );
+  // Someone else changes the line, while the user composes in another one.
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await transfer(page, 'paste', { 'text/plain': '[P]' });
+  await composeWhile(1, () =>
+    page.evaluate(() =>
+      remote('a', 0, block => block.get('prop:text').insert(0, 'PEER '))
+    )
+  );
+  assert.deepEqual(await texts(page), [
+    'PEER 你好first line',
+    '你好second line',
+  ]);
+  await page.waitForFunction(
+    () => !document.body.textContent.includes('Document changed')
+  );
+  // The edit of a plugin would take the composed text away.
+  await page.evaluate(() => {
+    window.edit = doc => doc.replaceText(blocks.a[0], 0, 0, '[E]');
+  });
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await transfer(page, 'paste', { 'text/plain': '[P]' });
+  await composeWhile(0);
+  assert.equal((await texts(page))[0], '你好PEER 你好first line');
+});
+
 await check('a declined paste into code leaves the caret alone', async page => {
   await single(page);
   await addCode(page, 'int x;');
@@ -1205,20 +1276,11 @@ await check('a declined paste into code leaves the caret alone', async page => {
 
 await check('a slow picture does not take the caret along', async page => {
   await single(page);
-  await page.route(/slow\.png$/, async route => {
-    await new Promise(resolve => setTimeout(resolve, 800));
-    await route.fulfill({
-      contentType: 'image/png',
-      body: Buffer.from(png, 'base64'),
-    });
-  });
+  await slowPicture(page);
   await decideLater(page, { types: ['text/plain'] });
   await line(page, 'left').click();
   await page.keyboard.press('End');
-  await transfer(page, 'paste', {
-    'text/plain': 'x',
-    'text/html': '<p>1</p><img src="https://a.test/slow.png"><p>2</p>',
-  });
+  await transfer(page, 'paste', withPicture);
   await line(page, 'left', 1).click();
   await page.keyboard.press('End');
   await release(page);
@@ -1237,6 +1299,167 @@ await check('a slow picture does not take the caret along', async page => {
     '2',
     'second line typed while it loads!',
   ]);
+});
+
+for (const [name, edit, expected, index = 0] of [
+  [
+    'becomes shorter',
+    async ({ keyboard }) => {
+      for (let i = 0; i < 5; i++) await keyboard.press('Backspace');
+    },
+    ['first1', 'affine:image', '2', 'second line'],
+  ],
+  [
+    'gets text in front',
+    async ({ keyboard }) => {
+      await keyboard.press('Home');
+      await keyboard.type('abc ');
+    },
+    ['abc first line1', 'affine:image', '2', 'second line'],
+  ],
+  [
+    'is split',
+    async page => {
+      await page.keyboard.press('Home');
+      await page.keyboard.press('ArrowRight');
+      await settle(page);
+      await page.keyboard.press('Enter');
+    },
+    ['f', 'irst line1', 'affine:image', '2', 'second line'],
+  ],
+  [
+    'is joined with the line above',
+    async ({ keyboard }) => {
+      await keyboard.press('Home');
+      await keyboard.press('Backspace');
+    },
+    ['first linesecond line1', 'affine:image', '2'],
+    1,
+  ],
+  [
+    'becomes a list',
+    async ({ keyboard }) => {
+      await keyboard.press('Home');
+      await keyboard.type('- ');
+    },
+    ['first line1', 'affine:image', '2', 'second line'],
+  ],
+  [
+    'gets a line above',
+    async page => {
+      await line(page, 'left').click();
+      await page.keyboard.press('End');
+      await settle(page);
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('new');
+    },
+    ['first line', 'new', 'second line1', 'affine:image', '2'],
+    1,
+  ],
+  [
+    'is deleted',
+    page =>
+      page.evaluate(() => {
+        stores.a.deleteBlock(stores.a.getModelById(blocks.a[1]));
+      }),
+    ['first line', '1', 'affine:image', '2'],
+    1,
+  ],
+]) {
+  await check(
+    `a slow paste keeps its place when its line ${name}`,
+    async page => {
+      await single(page);
+      await slowPicture(page);
+      await decideLater(page, { types: ['text/plain'] });
+      await line(page, 'left', index).click();
+      await page.keyboard.press('End');
+      await transfer(page, 'paste', withPicture);
+      await release(page);
+      await settle(page);
+      await edit(page);
+      assert.ok(!(await lines(page)).includes('affine:image'));
+      await page.waitForFunction(() =>
+        stores.a
+          .getModelById(blocks.a.note)
+          .children.some(({ flavour }) => flavour === 'affine:image')
+      );
+      await settle(page);
+      assert.deepEqual(await lines(page), expected);
+    }
+  );
+}
+
+await check('a declined paste leaves a selected block selected', async page => {
+  await single(page);
+  await page.evaluate(() => {
+    blocks.a.divider = stores.a.addBlock('affine:divider', {}, blocks.a.note);
+    stores.a.addBlock(
+      'affine:paragraph',
+      { text: new modulesStore.Text('last line') },
+      blocks.a.note
+    );
+  });
+  await decideLater(page, { types: ['text/plain'] });
+  const selected = () =>
+    page.evaluate(() =>
+      document
+        .querySelector('editor-host')
+        .std.selection.value.filter(({ type }) => type !== 'cursor')
+        .map(({ type, blockId }) => [type, blockId])
+    );
+  // The toolbar of the selected block can cover the middle of a line.
+  const enter = async index => {
+    await line(page, 'left', index).click({ position: { x: 2, y: 5 } });
+    await settle(page);
+  };
+  const paste = async (index, content = { 'text/plain': '[P]' }) => {
+    await page.evaluate(() => hold());
+    await enter(index);
+    await page.keyboard.press('End');
+    await transfer(page, 'paste', content);
+  };
+  const [first, second, divider] = await page.evaluate(() => [
+    ...blocks.a,
+    blocks.a.divider,
+  ]);
+  // The last line, a line above and one with new lines behind it.
+  await paste(2);
+  await page.locator('affine-divider').click();
+  assert.deepEqual(await selected(), [['block', divider]]);
+  await release(page);
+  await settle(page);
+  assert.deepEqual(await selected(), [['block', divider]]);
+  await paste(0);
+  await enter(1);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await selected(), [['block', second]]);
+  await release(page);
+  await settle(page);
+  assert.deepEqual(await selected(), [['block', second]]);
+  await slowPicture(page);
+  await paste(0, withPicture);
+  await page.locator('affine-divider').click();
+  await release(page);
+  await page.locator('affine-image').waitFor();
+  await settle(page);
+  assert.deepEqual(await selected(), [['block', divider]]);
+  await page.keyboard.press('Backspace');
+  await settle(page);
+  assert.deepEqual(await lines(page), [
+    'first line[P]1',
+    'affine:image',
+    '2',
+    'second line',
+    'last line[P]',
+  ]);
+  // The line of the paste itself.
+  await paste(0);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await selected(), [['block', first]]);
+  await release(page);
+  await settle(page);
+  assert.deepEqual(await selected(), [['block', first]]);
 });
 
 for (const kind of ['paste', 'drop']) {
