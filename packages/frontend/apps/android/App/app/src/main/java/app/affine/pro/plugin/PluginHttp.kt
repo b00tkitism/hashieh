@@ -16,9 +16,12 @@ import okio.Buffer
 import okio.Pipe
 import java.io.File
 import java.io.IOException
+import java.util.Timer
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.schedule
 
 /**
  * The requests of editor plugins, over a client without cookies, AFFiNE headers or logs. It
@@ -60,6 +63,7 @@ internal class PluginHttp(
     }
 
     private val exchanges = ConcurrentHashMap<String, Exchange>()
+    private val closesUnread = AtomicBoolean()
 
     init {
         // Bodies that a stopped app left behind.
@@ -156,18 +160,30 @@ internal class PluginHttp(
     fun closeAll() = exchanges.keys.forEach(::close)
 
     /** Keeps the latest responses that the page may still read, so that requests can go on. */
-    private fun closeUnread() = exchanges.entries
-        .filter { (_, value) -> value.receiving && !value.busy }
-        .map { (key, value) -> key to value.used }
-        .sortedBy { (_, used) -> used }
-        .dropLast(MAX_UNREAD)
-        .forEach { (key) -> close(key) }
+    private fun closeUnread() {
+        val (recent, old) = exchanges.entries
+            .filter { (_, value) -> value.receiving && !value.busy }
+            .map { (key, value) -> key to value.used }
+            .sortedBy { (_, used) -> used }
+            .dropLast(MAX_UNREAD)
+            // The page may only be busy with others that arrived together.
+            .partition { (_, used) -> now() - used < TimeUnit.MILLISECONDS.toNanos(UNREAD_MILLIS) }
+        old.forEach { (key) -> close(key) }
+        // Requests may be waiting for these connections, so do not rely on another one to come.
+        if (recent.isNotEmpty() && closesUnread.compareAndSet(false, true)) {
+            TIMER.schedule(UNREAD_MILLIS) {
+                closesUnread.set(false)
+                closeUnread()
+            }
+        }
+    }
 
     private fun exchange(id: String) = exchanges[id] ?: run {
         // A page that drops a response does not say so.
         exchanges.forEach { (key, value) ->
             if (!value.busy && now() - value.used > IDLE_NANOS) close(key)
         }
+        closeUnread()
         Exchange().also { exchanges[id] = it }
     }
 
@@ -180,7 +196,10 @@ internal class PluginHttp(
     private companion object {
         const val PART_SIZE = 1024L * 1024
         const val MAX_UNREAD = 32
+        const val UNREAD_MILLIS = 10_000L
         val IDLE_NANOS: Long = TimeUnit.MINUTES.toNanos(5)
+
+        val TIMER by lazy { Timer("plugin-http", true) }
 
         val CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder()

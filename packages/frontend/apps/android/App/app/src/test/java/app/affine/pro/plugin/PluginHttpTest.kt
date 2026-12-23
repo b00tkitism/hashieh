@@ -211,15 +211,38 @@ class PluginHttpTest {
             it.send("HTTP/1.1 200 OK\r\nContent-Length: $size\r\n\r\n")
             it.getOutputStream().write(ByteArray(size))
         }
-        repeat(70) { assertEquals(200, http.request("$it").status) }
-        assertThrows(IOException::class.java) { http.read("0") }
+        var now = 0L
+        val slow = PluginHttp(uploads, now = { now })
+        repeat(70) {
+            assertEquals(200, slow.request("$it").status)
+            now += TimeUnit.SECONDS.toNanos(1)
+        }
+        assertThrows(IOException::class.java) { slow.read("0") }
         // The latest ones can still be read.
-        assertEquals(size, generateSequence { http.read("60") }.sumOf { it.size })
+        assertEquals(size, generateSequence { slow.read("60") }.sumOf { it.size })
+        slow.closeAll()
 
-        // More at once than one server gets.
+        // More at once than one server gets. The oldest end after a while, without another request.
         val answers = LinkedBlockingQueue<Result<PluginHttp.Answer>>()
         repeat(100) { http.open("at once $it", url, "GET", emptyList(), answers::add) }
-        repeat(100) { assertEquals(200, answers.poll(10, TimeUnit.SECONDS)!!.getOrThrow().status) }
+        repeat(100) { assertEquals(200, answers.poll(30, TimeUnit.SECONDS)!!.getOrThrow().status) }
+    }
+
+    @Test
+    fun responsesThatArriveTogetherCanAllBeRead() {
+        val size = 3 * 1024 * 1024
+        val count = 60
+        val arrived = CountDownLatch(count)
+        respond = {
+            arrived.countDown()
+            arrived.await()
+            it.send("HTTP/1.1 200 OK\r\nContent-Length: $size\r\n\r\n")
+            it.getOutputStream().write(ByteArray(size))
+        }
+        val answers = LinkedBlockingQueue<Result<PluginHttp.Answer>>()
+        repeat(count) { http.open("$it", url, "GET", emptyList(), answers::add) }
+        repeat(count) { assertEquals(200, answers.poll(10, TimeUnit.SECONDS)!!.getOrThrow().status) }
+        repeat(count) { id -> assertEquals(size, generateSequence { http.read("$id") }.sumOf { it.size }) }
     }
 
     @Test

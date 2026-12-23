@@ -1,10 +1,11 @@
 // Runs the desktop client's requests in a real Electron main process:
 //   xvfb-run -a node test/desktop-net.mjs
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createSecureServer } from 'node:http2';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,11 +41,26 @@ async function launch() {
       join(root, 'package.json'),
       JSON.stringify({ name: 'plugin-desktop-net', main: 'main.mjs' })
     );
+    // For the HTTP/2 server, which needs TLS.
+    execFileSync(
+      'openssl',
+      [
+        ...['req', '-x509', '-nodes', '-newkey', 'rsa:2048', '-days', '2'],
+        ...['-subj', '/CN=127.0.0.1', '-keyout', 'key.pem', '-out', 'cert.pem'],
+      ],
+      { cwd: root, stdio: 'ignore' }
+    );
     const electron = createRequire(import.meta.url)('electron');
     const child = spawn(
       electron,
-      ['--no-sandbox', '--disable-gpu', `--user-data-dir=${root}/data`, root],
-      { stdio: 'inherit', timeout: 60_000 }
+      [
+        '--no-sandbox',
+        '--disable-gpu',
+        '--ignore-certificate-errors',
+        `--user-data-dir=${root}/data`,
+        root,
+      ],
+      { stdio: 'inherit', timeout: 100_000 }
     );
     const [code] = await once(child, 'exit');
     assert.equal(code, 0);
@@ -53,11 +69,12 @@ async function launch() {
   }
 }
 
-async function serve(handler) {
-  const server = createServer(handler);
+async function serve(handler, tls) {
+  const server = tls ? createSecureServer(tls, handler) : createServer(handler);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return { server, url: `http://127.0.0.1:${server.address().port}` };
+  const { port } = server.address();
+  return { server, url: `${tls ? 'https' : 'http'}://127.0.0.1:${port}` };
 }
 
 async function read(request) {
@@ -82,7 +99,7 @@ async function check() {
   setTimeout(() => {
     console.error(`Stopped at: ${step}`);
     app.exit(1);
-  }, 50_000);
+  }, 90_000);
   try {
     await app.whenReady();
     // What protocol.ts does for the servers a user is signed in to.
@@ -265,7 +282,11 @@ async function check() {
     const [oldest] = await Promise.all(
       Array.from({ length: 40 }, () => net.fetch(`${first.url}/part`))
     );
+    // Eleven seconds later.
+    const { now } = Date;
+    Date.now = () => now() + 11_000;
     const newest = await net.fetch(`${first.url}/part`);
+    Date.now = now;
     await assert.rejects(oldest.text(), {
       name: 'PluginError',
       code: 'unavailable',
@@ -273,32 +294,88 @@ async function check() {
     });
     assert.equal((await newest.arrayBuffer()).byteLength, part);
 
-    step = 'a request that waits for others';
-    const waiting = [];
-    const cancel = new AbortController();
-    const silent = await serve((_, response) => waiting.push(response));
-    const asked = Array.from({ length: 8 }, () =>
-      net.fetch(silent.url, { signal: cancel.signal }).catch(({ name }) => name)
-    );
-    while (waiting.length < 6) {
-      await new Promise(resolve => setTimeout(resolve, 10));
+    step = 'unread responses that use up every connection';
+    // More than all pools have. The app then ends the oldest without being asked.
+    const many = await Promise.all(Array.from({ length: 200 }, status));
+    assert.deepEqual(new Set(many), new Set([200]));
+    await window.loadURL('about:blank#dropped');
+
+    const wait = async (condition, message) => {
+      for (let tries = 0; !condition(); tries++) {
+        assert.ok(tries < 500, message());
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    const pem = name => readFile(new URL(name, import.meta.url));
+    const tls = { key: await pem('key.pem'), cert: await pem('cert.pem') };
+    for (const [version, options] of [
+      ['1.1', undefined],
+      ['2.0', tls],
+    ]) {
+      step = `requests that wait for their answers, HTTP/${version}`;
+      const held = [];
+      const slow = await serve((request, response) => {
+        assert.equal(request.httpVersion, version);
+        if (request.url === '/now') {
+          response.end('now');
+        } else {
+          held.push(response);
+        }
+      }, options);
+      const cancel = new AbortController();
+      const cancelled = Array.from({ length: 24 }, () =>
+        net.fetch(slow.url, { signal: cancel.signal }).catch(({ name }) => name)
+      );
+      await wait(
+        () => held.length === 24,
+        () => `Only ${held.length} of 24 requests reached the server`
+      );
+      const ended = Promise.all(held.map(value => once(value, 'close')));
+      cancel.abort();
+      assert.deepEqual(
+        new Set(await Promise.all(cancelled)),
+        new Set(['AbortError'])
+      );
+      await ended;
+
+      // A page needs a moment to read when it has many responses.
+      const busy = networkAPI({
+        lifetime,
+        platform: 'desktop',
+        send: async request => {
+          if (request.type === 'read') {
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          return desktopNet(window.webContents, request);
+        },
+        check() {},
+        allowed: () => true,
+        allow: async () => signal,
+        isApp: () => false,
+      });
+
+      // More than two for each pool. The server answers all at the same time.
+      held.length = 0;
+      const size = 700 * 1024;
+      const texts = Array.from({ length: 100 }, async () =>
+        (await busy.fetch(slow.url)).text()
+      );
+      await wait(
+        () => held.length === 100,
+        () => `Only ${held.length} of 100 requests reached the server`
+      );
+      // They hold up neither this window nor another one.
+      for (const api of [net, other]) {
+        const quick = await api.fetch(`${slow.url}/now`);
+        assert.equal(await quick.text(), 'now');
+      }
+      for (const response of held) {
+        response.end('a'.repeat(size));
+      }
+      for (const text of await Promise.all(texts)) {
+        assert.equal(text.length, size);
+      }
     }
-    await new Promise(resolve => setTimeout(resolve, 200));
-    assert.equal(waiting.length, 6);
-    cancel.abort();
-    assert.deepEqual(
-      new Set(await Promise.all(asked)),
-      new Set(['AbortError'])
-    );
-    const answered = net.fetch(silent.url);
-    while (waiting.length < 7) {
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    await new Promise(resolve => setTimeout(resolve, 200));
-    // What was aborted before its turn never reached the server.
-    assert.equal(waiting.length, 7);
-    waiting[6].end('done');
-    assert.equal(await (await answered).text(), 'done');
     assert.deepEqual(uncaught, []);
 
     step = 'refused';
