@@ -20,11 +20,11 @@ new handle. Both changes emit a document invalidation via `onDidChange`.
 
 `ctx.secrets` keeps values by plugin and account, outside settings, exports and
 logs. Desktop encrypts them with Electron `safeStorage` in
-`plugin-secrets.json`, and Android with a Keystore key. Web, iOS and Linux
-without a keyring use an unencrypted IndexedDB database. When the keyring
-returns, the host moves the values into the encrypted file. Removing a plugin
-deletes its secrets. Other plugins run with the same privileges, so this is no
-barrier between them.
+`plugin-secrets.json`, and Android with a Keystore key for each value. Web, iOS
+and Linux without a keyring use an unencrypted IndexedDB database. When the
+keyring returns, the host moves the values into the encrypted file. Removing a
+plugin deletes its secrets. Other plugins run with the same privileges, so this
+is no barrier between them.
 
 The Electron and Capacitor bridges log simple arguments in development. Send
 secrets only as one request object, and never add its value to an error.
@@ -36,6 +36,11 @@ secrets only as one request object, and never add its value to an error.
 - **Desktop and mobile:** `<scheme>://plugin/<id>/callback`. The app's link
   handler gives it to the host and never opens it as a page. The host keeps
   answers in memory for 15 minutes, for an app or tab that is still starting.
+
+A sign-in that outlives its page is saved with its PKCE verifier beside the
+secrets. `onDidResume` gets the answer only while the account that started the
+sign-in is active. Until then, and after its handler is disposed, the answer
+waits. Expired sign-ins are deleted when the plugin starts for their account.
 
 ## AI integration candidate
 

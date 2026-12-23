@@ -129,12 +129,15 @@ try {
   await answer(second);
   assert(!second.popup.isClosed() && !second.popup.url().includes('code='));
   await page.evaluate(() => {
+    window.stopped = 0;
+    context.auth.onDidResume(() => window.stopped++).dispose();
     window.resumed = new Promise(resolve => {
       context.auth.onDidResume(resolve);
     });
   });
   const resumed = await page.evaluate(() => window.resumed);
   assert.deepEqual(resumed.params, { code: 'not-a-real-code' });
+  assert.equal(await page.evaluate(() => window.stopped), 0);
 
   await page.evaluate(async () => {
     window.seen = new Promise(resolve => {

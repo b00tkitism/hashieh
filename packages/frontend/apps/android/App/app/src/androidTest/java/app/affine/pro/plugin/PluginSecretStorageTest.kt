@@ -11,8 +11,10 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.security.ProviderException
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -20,7 +22,8 @@ class PluginSecretStorageTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val file = context.filesDir.resolve("datastore/${UUID.randomUUID()}.preferences_pb")
     private val store = PreferenceDataStoreFactory.create { file }
-    private val secrets = PluginSecretStorage(store)
+    private val cipher = UnreliableCipher()
+    private val secrets = PluginSecretStorage(store, cipher)
 
     @After
     fun tearDown() = runBlocking {
@@ -54,5 +57,67 @@ class PluginSecretStorageTest {
         }.awaitAll()
 
         repeat(8) { assertEquals("value-$it", secrets.get("org.example.a", "alice", "key-$it")) }
+    }
+
+    @Test
+    fun failedEncryptionKeepsEveryOtherValue() = runBlocking {
+        secrets.set("org.example.a", "alice", "refresh", "secret-one")
+        secrets.set("org.example.a", "alice", "access", "secret-two")
+
+        cipher.failures = 1
+        secrets.set("org.example.a", "alice", "access", "secret-three")
+        assertEquals("secret-one", secrets.get("org.example.a", "alice", "refresh"))
+        assertEquals("secret-three", secrets.get("org.example.a", "alice", "access"))
+
+        cipher.failures = 2
+        assertThrows(ProviderException::class.java) {
+            runBlocking { secrets.set("org.example.a", "alice", "access", "secret-four") }
+        }
+        cipher.failures = 0
+        assertEquals("secret-one", secrets.get("org.example.a", "alice", "refresh"))
+        assertEquals("secret-three", secrets.get("org.example.a", "alice", "access"))
+    }
+
+    @Test
+    fun onlyLostKeysLookLikeMissingValues() = runBlocking {
+        secrets.set("org.example.a", "alice", "token", "secret-one")
+
+        cipher.failures = 1
+        assertThrows(ProviderException::class.java) {
+            runBlocking { secrets.get("org.example.a", "alice", "token") }
+        }
+        assertEquals("secret-one", secrets.get("org.example.a", "alice", "token"))
+
+        cipher.resetAll()
+        assertNull(secrets.get("org.example.a", "alice", "token"))
+        secrets.set("org.example.a", "alice", "token", "secret-two")
+        assertEquals("secret-two", secrets.get("org.example.a", "alice", "token"))
+    }
+
+    /** The real Keystore, which fails the next [failures] times. */
+    private class UnreliableCipher : TokenCipher() {
+        var failures = 0
+        private val used = mutableSetOf<String>()
+
+        override fun encryptWithAlias(alias: String, plaintext: String): String {
+            failIfAsked()
+            return super.encryptWithAlias(alias, plaintext)
+        }
+
+        override fun decryptOrThrow(endpoint: String, encoded: String): String {
+            failIfAsked()
+            used.add(endpoint)
+            return super.decryptOrThrow(endpoint, encoded)
+        }
+
+        /** What restoring a backup on another device does. */
+        fun resetAll() = used.forEach { reset(it) }
+
+        private fun failIfAsked() {
+            if (failures > 0) {
+                failures--
+                throw ProviderException("Keystore is busy")
+            }
+        }
     }
 }

@@ -181,7 +181,8 @@ export class PluginSecrets {
   protection: 'os' | 'browser' = 'browser';
   private readonly page = Math.random();
   private readonly changed = new Signal<Change>();
-  private readonly accountChanged = new Signal<string>();
+  /** Emits the previous account. Only native clients switch in place. */
+  readonly accountChanged = new Signal<string>();
 
   constructor(private readonly account: () => string) {}
 

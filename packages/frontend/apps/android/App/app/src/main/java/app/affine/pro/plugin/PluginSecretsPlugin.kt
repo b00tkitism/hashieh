@@ -2,6 +2,7 @@ package app.affine.pro.plugin
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -20,6 +21,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import timber.log.Timber
+import java.util.UUID
+import javax.crypto.AEADBadTagException
 
 private val Context.pluginSecretStore: DataStore<Preferences> by preferencesDataStore(
     name = "plugin-secrets",
@@ -27,27 +30,38 @@ private val Context.pluginSecretStore: DataStore<Preferences> by preferencesData
 )
 
 /**
- * Credentials of editor plugins, encrypted with a Keystore key for each plugin and account.
+ * Credentials of editor plugins, each encrypted with a Keystore key of its own. TokenCipher
+ * replaces a key that fails, so a shared key would take the other values with it.
  * Device backups contain only ciphertext, which another device cannot read.
  */
-internal class PluginSecretStorage(private val store: DataStore<Preferences>) {
-    private val cipher = TokenCipher()
+internal class PluginSecretStorage(
+    private val store: DataStore<Preferences>,
+    private val cipher: TokenCipher = TokenCipher(),
+) {
+    // A read must not lose its key to a write that replaces the value.
+    private val lock = Mutex()
 
-    // Two first writes at once must not each create a key.
-    private val writing = Mutex()
-
-    /** Null also if the key is gone, for example after restoring a backup. */
-    suspend fun get(plugin: String, account: String, key: String): String? =
-        store.data.first()[name(plugin, account, key)]?.let { cipher.decrypt(alias(plugin, account), it) }
-
-    suspend fun set(plugin: String, account: String, key: String, value: String) = writing.withLock {
-        val encrypted = cipher.encrypt(alias(plugin, account), value)
-        store.edit { it[name(plugin, account, key)] = encrypted }
-        Unit
+    /** Null also if the key is gone, for example after restoring a backup. Other failures throw. */
+    suspend fun get(plugin: String, account: String, key: String): String? = lock.withLock {
+        val saved = store.data.first()[name(plugin, account, key)] ?: return@withLock null
+        try {
+            cipher.decryptOrThrow(alias(saved), saved.substringAfter(':'))
+        } catch (_: AEADBadTagException) {
+            null
+        }
     }
 
-    suspend fun delete(plugin: String, account: String, key: String) {
-        store.edit { it.remove(name(plugin, account, key)) }
+    suspend fun set(plugin: String, account: String, key: String, value: String) = lock.withLock {
+        // The previous value and its key stay until this one is saved.
+        val id = UUID.randomUUID().toString()
+        val saved = "$id:${cipher.encrypt(alias(id), value)}"
+        val name = name(plugin, account, key)
+        edit { values -> listOfNotNull(values[name]).also { values[name] = saved } }
+    }
+
+    suspend fun delete(plugin: String, account: String, key: String) = lock.withLock {
+        val name = name(plugin, account, key)
+        edit { values -> listOfNotNull(values[name]).also { values.remove(name) } }
     }
 
     suspend fun keys(plugin: String, account: String): List<String> =
@@ -56,25 +70,32 @@ internal class PluginSecretStorage(private val store: DataStore<Preferences>) {
             .map { it.getString(2) }
 
     /** Without an account, this deletes the values of every account. */
-    suspend fun clear(plugin: String, account: String?) = writing.withLock {
-        val accounts = mutableSetOf<String>()
-        store.edit { values ->
-            for (key in values.asMap().keys.toList()) {
-                val (owner, scope) = JSONArray(key.name).let { it.getString(0) to it.getString(1) }
-                if (owner == plugin && (account == null || account == scope)) {
-                    accounts.add(scope)
-                    values -= key
-                }
+    suspend fun clear(plugin: String, account: String?) = lock.withLock {
+        edit { values ->
+            val owned = values.asMap().filterKeys { key ->
+                val owner = JSONArray(key.name)
+                owner.getString(0) == plugin && (account == null || owner.getString(1) == account)
             }
+            owned.keys.forEach { values -= it }
+            owned.values.map { it.toString() }
         }
-        accounts.forEach { cipher.reset(alias(plugin, it)) }
+    }
+
+    /** [change] returns the values that it removed. Their keys are deleted once that is saved. */
+    private suspend fun edit(change: (MutablePreferences) -> List<String>) {
+        var removed = emptyList<String>()
+        store.edit { removed = change(it) }
+        for (saved in removed) {
+            // A leftover key protects nothing, so it is no reason to report a failure.
+            runCatching { cipher.reset(alias(saved)) }
+        }
     }
 
     private fun name(plugin: String, account: String, key: String) =
         stringPreferencesKey(JSONArray(listOf(plugin, account, key)).toString())
 
-    private fun alias(plugin: String, account: String) =
-        "plugin-secrets:${JSONArray(listOf(plugin, account))}"
+    /** A saved value starts with the ID of its key. */
+    private fun alias(saved: String) = "plugin-secret:${saved.substringBefore(':')}"
 }
 
 /** Answers the requests of plugin-host/types/preload.d.ts. Never log their values. */

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout } from 'node:timers/promises';
 
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { Window } from 'happy-dom';
@@ -119,6 +119,29 @@ const answer = (query, extra = {}) =>
     state: query.get('state'),
     ...extra,
   })}`;
+
+/** Start a sign-in and lose the page. Returns the address with its answer. */
+async function interrupted(device, account) {
+  const count = device.opened.length;
+  const { context } = await device.page({ account });
+  context.auth.authorize({ url }).catch(() => {});
+  const query = await device.next(count + 1);
+  device.close();
+  return answer(query);
+}
+
+/** Long enough for everything that is going to happen. */
+const quiet = () => setTimeout(50);
+
+/** What the documented handler does: it saves under the current account. */
+function saveResumed({ auth, secrets }) {
+  const results = [];
+  const subscription = auth.onDidResume(async result => {
+    results.push(result.params.code);
+    await secrets.set('tokens', result.params.code);
+  });
+  return { results, subscription };
+}
 
 test('a sign-in adds state and PKCE and returns the answer', async () => {
   const device = desktop();
@@ -278,6 +301,107 @@ test('a sign-in does not cross to another account', async () => {
   await assert.rejects(signIn, { code: 'stale' });
 });
 
+for (const early of [true, false]) {
+  test(`a resumed sign-in waits for its own account, answer ${early ? 'before' : 'after'} the switch`, async () => {
+    const device = desktop();
+    const address = await interrupted(device);
+    const { host, context } = await device.page();
+    const { results } = saveResumed(context);
+    await quiet();
+    if (early) {
+      device.inbox.receive(address);
+      host.setDataAccount('bob');
+    } else {
+      host.setDataAccount('bob');
+      device.inbox.receive(address);
+    }
+    await quiet();
+    assert.deepEqual(results, []);
+    assert.equal(await context.secrets.get('tokens'), undefined);
+
+    host.setDataAccount('alice');
+    await quiet();
+    assert.deepEqual(results, [code]);
+    assert.equal(await context.secrets.get('tokens'), code);
+    host.setDataAccount('bob');
+    host.setDataAccount('alice');
+    await quiet();
+    assert.deepEqual(results, [code]);
+  });
+}
+
+test("a sign-in resumes when its account's workspace opens later", async () => {
+  const device = desktop();
+  const address = await interrupted(device);
+  const { host, context } = await device.page({ account: 'local' });
+  const { results } = saveResumed(context);
+  device.inbox.receive(address);
+  await quiet();
+  assert.deepEqual(results, []);
+  host.setDataAccount('alice');
+  await quiet();
+  assert.deepEqual(results, [code]);
+});
+
+test('an answer goes to the handler that is registered when it arrives', async () => {
+  const device = desktop();
+  const address = await interrupted(device);
+  const { context } = await device.page();
+  const first = saveResumed(context);
+  first.subscription.dispose();
+  const second = saveResumed(context);
+  await quiet();
+  second.subscription.dispose();
+  device.inbox.receive(address);
+  await quiet();
+  const third = saveResumed(context);
+  await quiet();
+  assert.deepEqual(
+    [first, second, third].map(({ results }) => results),
+    [[], [], [code]]
+  );
+});
+
+test('disposing a handler as the answer arrives keeps it for the next one', async () => {
+  const device = desktop();
+  const address = await interrupted(device);
+  const { context } = await device.page();
+  const first = saveResumed(context);
+  await quiet();
+  device.inbox.receive(address);
+  first.subscription.dispose();
+  const second = saveResumed(context);
+  await quiet();
+  assert.deepEqual([first.results, second.results], [[], [code]]);
+});
+
+test('expired sign-ins are removed without a handler', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const device = desktop();
+  await interrupted(device);
+  await interrupted(device);
+  await interrupted(device, 'bob');
+  t.mock.timers.tick(14 * 60_000);
+  const saved = async (host, account) =>
+    (await host.secrets.store.keys({ plugin: id, account })).length;
+
+  const early = await device.page();
+  await quiet();
+  assert.equal(await saved(early.host, 'alice'), 2);
+  device.close();
+
+  t.mock.timers.tick(60_000);
+  const { host, context } = await device.page();
+  await context.secrets.set('auth:mine', 'kept');
+  await quiet();
+  assert.deepEqual(await context.secrets.keys(), ['auth:mine']);
+  assert.equal(await saved(host, 'alice'), 1);
+  assert.equal(await saved(host, 'bob'), 1);
+  host.setDataAccount('bob');
+  await quiet();
+  assert.equal(await saved(host, 'bob'), 0);
+});
+
 test('a sign-in that nobody finishes times out', async t => {
   const device = desktop();
   const { context } = await device.page();
@@ -428,6 +552,18 @@ test('the web callback page answers a tab that is not ready yet', async () => {
   const address = `https://notes.example.org/plugin-callback.html?code=${code}&state=web`;
   const page = await callbackPage(address);
   const callbacks = browserCallbacks();
+  const stopped = new AbortController();
+  const replaced = new AbortController();
+  const waits = [stopped, replaced].map(({ signal }) =>
+    callbacks.wait(id, 'other', signal)
+  );
+  const last = callbacks.wait(id, 'other');
+  replaced.abort();
+  stopped.abort();
+  assert.deepEqual(await Promise.all(waits), [undefined, undefined]);
+  callbacks.drop(id, 'other');
+  assert.equal(await last, undefined);
+
   assert.equal(await callbacks.wait(id, 'web'), address);
   assert.equal(page.closed, false);
   callbacks.drop(id, 'web');

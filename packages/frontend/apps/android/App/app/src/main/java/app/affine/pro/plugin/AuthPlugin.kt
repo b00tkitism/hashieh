@@ -464,7 +464,7 @@ private class AndroidAuthCredentialStorage : AuthCredentialStorage {
     private fun key(endpoint: String) = "auth-token:$endpoint"
 }
 
-internal class TokenCipher {
+internal open class TokenCipher {
     fun encrypt(endpoint: String, plaintext: String): String {
         return runCatching { encryptWithAlias(alias(endpoint), plaintext) }.getOrElse {
             reset(endpoint)
@@ -472,7 +472,7 @@ internal class TokenCipher {
         }
     }
 
-    private fun encryptWithAlias(alias: String, plaintext: String): String {
+    protected open fun encryptWithAlias(alias: String, plaintext: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey(alias))
         return listOf(
@@ -481,7 +481,11 @@ internal class TokenCipher {
         ).joinToString(":")
     }
 
-    fun decrypt(endpoint: String, encoded: String): String? = runCatching {
+    fun decrypt(endpoint: String, encoded: String): String? =
+        runCatching { decryptOrThrow(endpoint, encoded) }.getOrNull()
+
+    /** Throws AEADBadTagException if the value was encrypted with another key. */
+    open fun decryptOrThrow(endpoint: String, encoded: String): String {
         val parts = encoded.split(":")
         require(parts.size == 3 && parts[0] == "v1")
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -489,8 +493,8 @@ internal class TokenCipher {
             Cipher.DECRYPT_MODE, secretKey(alias(endpoint)),
             GCMParameterSpec(128, Base64.decode(parts[1], Base64.NO_WRAP)),
         )
-        String(cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)))
-    }.getOrNull()
+        return String(cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)))
+    }
 
     fun reset(endpoint: String) {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
