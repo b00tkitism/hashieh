@@ -1,9 +1,14 @@
 import type { FrameworkProvider } from '@toeverything/infra';
 
+import type {
+  Workbench,
+  WorkbenchOpenOptions,
+} from '../../core/src/modules/workbench/entities/workbench';
 import { affineWorkspace } from './affine-workspace';
 import type { EditorBridge } from './editor';
 import { PluginError } from './errors';
 import type { Host } from './host';
+import type { ViewPlace } from './view-registry';
 
 // The services and editor belong to the mounted document, so read them late.
 export async function bindNavigation(
@@ -47,40 +52,63 @@ export async function bindNavigation(
       },
     };
   };
-  runtime.binding.openDoc = (docId, blockId) => {
+  // Like links: browsers have tabs instead of a split view, phones neither.
+  const show = (
+    place: ViewPlace,
+    open: (current: Workbench, options: WorkbenchOpenOptions) => void
+  ) => {
+    const current = workbench();
+    if (place === 'beside' && BUILD_CONFIG.isElectron) {
+      const index = current.activeViewIndex$.value + 1;
+      open(current, { at: 'beside' });
+      current.active(index);
+    } else {
+      open(current, { at: place === 'active' ? place : 'new-tab' });
+    }
+  };
+  runtime.binding.openDoc = (docId, { blockId, at = 'active', mode } = {}) => {
+    const place = BUILD_CONFIG.isMobileEdition ? 'active' : at;
     if (
+      place === 'active' &&
       docId === runtime.binding.activeDocId &&
       blockId &&
+      (!mode || mode === runtime.binding.view?.()?.mode) &&
       bridge()?.reveal(blockId)
     ) {
       // The note can be in the preview itself.
       uncoverPage(scope(), { keepPreview: true });
       return;
     }
-    uncoverPage(scope());
     if (runtime.views.openNote) {
-      runtime.views.openNote(docId, blockId);
+      if (place !== 'active') {
+        const link = { doc: docId, block: blockId, mode };
+        const { binding } = runtime;
+        window.open(
+          binding.documents?.(binding.require()).link(link),
+          '_blank'
+        );
+        return;
+      }
+      uncoverPage(scope());
+      runtime.views.openNote(docId, blockId, mode);
       return;
     }
-    workbench().openDoc({
-      docId,
-      blockIds: blockId ? [blockId] : undefined,
-    });
-  };
-  runtime.views.navigate = (path, place) => {
-    const current = workbench();
-    // Like links: browsers have tabs instead of a split view, phones neither.
-    if (place === 'active' || BUILD_CONFIG.isMobileEdition) {
-      uncover();
-      current.open(path, { at: 'active' });
-    } else if (place === 'beside' && BUILD_CONFIG.isElectron) {
-      uncover();
-      const index = current.activeViewIndex$.value + 1;
-      current.open(path, { at: 'beside' });
-      current.active(index);
-    } else {
-      current.open(path, { at: 'new-tab' });
+    if (place !== 'new-tab') {
+      uncoverPage(scope());
     }
+    show(place, (current, options) =>
+      current.openDoc(
+        { docId, mode, blockIds: blockId ? [blockId] : undefined },
+        options
+      )
+    );
+  };
+  runtime.views.navigate = (path, at) => {
+    const place = BUILD_CONFIG.isMobileEdition ? 'active' : at;
+    if (place === 'active' || (place === 'beside' && BUILD_CONFIG.isElectron)) {
+      uncover();
+    }
+    show(place, (current, options) => current.open(path, options));
   };
   runtime.views.showTab = tab => {
     if (BUILD_CONFIG.isMobileEdition) {

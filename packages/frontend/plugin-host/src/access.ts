@@ -3,7 +3,7 @@ import type { Subscription } from 'rxjs';
 import type { GuardService } from '../../core/src/modules/permissions';
 import { affineWorkspace } from './affine-workspace';
 import type { Host } from './host';
-import { patience } from './read-permission';
+import { answered, patience } from './read-permission';
 import type { Access, Workspace, WorkspaceBinding } from './workspace';
 
 // Ask again when an older answer is used. The server announces new rights to
@@ -143,6 +143,18 @@ class AccessTracker {
   /** Always asks, and rejects if there is no answer. */
   canRead(id: string) {
     return this.guard.confirm('Doc_Read', id);
+  }
+
+  /** Without an answer, the last one stands. */
+  async may(action: string, id?: string) {
+    // The guard types the ID by the action, which is only known by the caller.
+    const guard = this.guard as unknown as {
+      can(action: string, id?: string): Promise<boolean>;
+      known(action: string, id?: string): boolean | undefined;
+    };
+    const { signal } = new AbortController();
+    const allowed = await answered(signal, () => guard.can(action, id));
+    return allowed ?? guard.known(action, id);
   }
 
   /** Ask in the background, unless the answer is recent or on its way. */
@@ -610,6 +622,14 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
     }
     const tracker = await track(workspace);
     return tracker.canRead(id);
+  };
+  binding.permission = async (workspace, action, id) => {
+    const access = fixed(workspace);
+    if (access) {
+      return access.write === 'allowed';
+    }
+    const tracker = await track(workspace);
+    return tracker.may(action, id);
   };
   binding.docPermission = async (workspace, id) => {
     if (!fixed(workspace)) {

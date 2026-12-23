@@ -1248,3 +1248,26 @@ for (const [name, revoke] of Object.entries({
     await eventually(() => assert.equal(askedNotes(lab), 31));
   });
 }
+
+test('actions ask the server, and offline its last answer stands', async t => {
+  const { runtime, server, workspace } = await setup(t, {
+    docs: { known: editor, refused: { ...editor, Doc_Trash: false } },
+  });
+  server.docs.known = { ...editor, Doc_Trash: true };
+  server.workspace.Workspace_CreateDoc = true;
+  const may = (action, key) =>
+    runtime.binding.permission(workspace, action, key);
+  assert.equal(await may('Workspace_CreateDoc'), true);
+  assert.equal(await may('Doc_Trash', 'known'), true);
+  assert.equal(await may('Doc_Trash', 'refused'), false);
+
+  server.reply = offline;
+  assert.equal(await may('Workspace_CreateDoc'), true);
+  assert.equal(await may('Doc_Trash', 'known'), true);
+  // Nobody has asked for this one yet.
+  assert.equal(await may('Doc_Trash', 'other'), undefined);
+
+  server.reply = undefined;
+  server.workspace.Workspace_CreateDoc = false;
+  assert.equal(await may('Workspace_CreateDoc'), false);
+});

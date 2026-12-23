@@ -1,6 +1,7 @@
 import { canvasAPI } from './canvas';
 import type { Contributions } from './contributions';
 import type { DataContext } from './doc-handle';
+import { metadataAPI } from './doc-metadata';
 import { docsAPI, workspacesAPI } from './docs-api';
 import { PluginError } from './errors';
 import type { Lifetime } from './lifetime';
@@ -27,10 +28,13 @@ export function dataAPI(
     authorizations: new WeakMap(),
     writers: new WeakMap(),
   };
-  const docs = docsAPI(context);
+  const { docs: metadata, tags, properties } = metadataAPI(context);
+  const docs = { ...docsAPI(context), ...metadata };
 
   return {
     docs,
+    tags,
+    properties,
     canvas: canvasAPI(
       binding,
       lifetime,

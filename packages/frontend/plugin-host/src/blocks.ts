@@ -86,6 +86,36 @@ const props = (flavour: string, values: unknown) => {
   );
 };
 
+/** A checked block for a new note, with the blocks below it. */
+export type NewBlockTree = {
+  flavour: string;
+  text: string;
+  props: Record<string, unknown>;
+  children: NewBlockTree[];
+};
+const deepest = 100;
+
+export function newBlocks(input: unknown, depth = 0): NewBlockTree[] {
+  if (!Array.isArray(input)) {
+    throw new PluginError('invalid', 'Expected a list of blocks');
+  }
+  if (depth > deepest) {
+    throw new PluginError('limit', `Blocks nest deeper than ${deepest}`);
+  }
+  return input.map((block: Partial<Input> & { children?: unknown }) => {
+    const { flavour, text = '', children = [] } = block ?? {};
+    const values = props(String(flavour), block?.props ?? {});
+    if (typeof text !== 'string') {
+      throw new PluginError('invalid', 'Expected text');
+    }
+    const nested = newBlocks(children, depth + 1);
+    if (nested.length && flavour === 'affine:code') {
+      throw new PluginError('invalid', 'A code block has no blocks below it');
+    }
+    return { flavour: String(flavour), text, props: values, children: nested };
+  });
+}
+
 export function blockAPI(
   blocks: Y.Map<Y.Map<unknown>>,
   guard: (write?: boolean) => void,

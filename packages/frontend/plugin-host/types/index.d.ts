@@ -35,7 +35,11 @@ export function PluginStartup(): ReactElement | null;
 /** Without a workbench, the page has to pass `openNote`. */
 export function usePluginWorkspace(
   workspace: unknown,
-  openNote?: (docId: string, blockId?: string) => void
+  openNote?: (
+    docId: string,
+    blockId?: string,
+    mode?: 'page' | 'edgeless'
+  ) => void
 ): void;
 
 export function PluginDocument(props: {

@@ -1,4 +1,6 @@
 import { type DataContext, documentHandle } from './doc-handle';
+import { lifecycleAPI } from './doc-lifecycle';
+import { linksAPI } from './doc-links';
 import { PluginError } from './errors';
 import { copy } from './json';
 import type { Signal } from './lifetime';
@@ -13,7 +15,7 @@ import {
   isDenied,
 } from './read-permission';
 import { scanner } from './scan';
-import type { WorkspaceInfo } from './workspace';
+import type { KnownWorkspace, OpenTarget, WorkspaceInfo } from './workspace';
 
 function subscriber({ check, lifetime }: DataContext) {
   return <T>(kind: string, events: Signal<T>, callback: (value: T) => void) => {
@@ -26,24 +28,99 @@ function subscriber({ check, lifetime }: DataContext) {
   };
 }
 
+function isPlace(value: unknown): value is OpenTarget['at'] {
+  return [undefined, 'active', 'beside', 'new-tab'].includes(value as string);
+}
+
 export function workspacesAPI(context: DataContext) {
-  const { binding, check } = context;
+  const { binding, check, lifetime } = context;
   const subscribe = subscriber(context);
+  const describe = ({ id, activeDocId, flavour, name }: KnownWorkspace) => {
+    const { workspace } = binding;
+    const open = workspace?.id === id;
+    const shared = open && !!workspace.openOptions?.isSharedMode;
+    const kind = open ? workspace.flavour : flavour;
+    const known = (open && workspace.docCollection.meta?.name) || name;
+    return {
+      id,
+      activeDocId,
+      ...(known && { name: known }),
+      kind:
+        !shared && (!kind || kind === 'local')
+          ? ('local' as const)
+          : ('cloud' as const),
+      open,
+      shared,
+      writable: open && !shared && binding.canWriteWorkspace,
+    };
+  };
+  const list = () => {
+    const known = binding.listWorkspaces?.() ?? [];
+    const { current } = binding;
+    // A published page belongs to a workspace that is not in the list.
+    return (
+      current && !known.some(({ id }) => id === current.id)
+        ? [current, ...known]
+        : known
+    ).map(describe);
+  };
   return {
     get current() {
       check();
-      return binding.current;
+      const { current } = binding;
+      const known = binding
+        .listWorkspaces?.()
+        .find(({ id }) => id === current?.id);
+      return current && describe({ ...known, ...current });
     },
     list: () => {
       check();
-      return (
-        binding.listWorkspaces?.() ?? (binding.current ? [binding.current] : [])
-      );
+      return list();
     },
-    onDidOpen: (callback: (ws: WorkspaceInfo) => void) =>
-      subscribe('workspaces.open', binding.opened, callback),
+    onDidOpen: (callback: (ws: ReturnType<typeof describe>) => void) =>
+      subscribe('workspaces.open', binding.opened, ws =>
+        callback(describe(ws))
+      ),
     onDidClose: (callback: (ws: WorkspaceInfo) => void) =>
       subscribe('workspaces.close', binding.closed, callback),
+    onDidChange(callback: () => void) {
+      check();
+      const kind = 'event:workspaces.change';
+      const notify = lifetime.timed(kind, callback);
+      const snapshot = () =>
+        JSON.stringify(list().map(ws => ({ ...ws, activeDocId: undefined })));
+      let last = snapshot();
+      let queued = false;
+      // Several of these can fire for one change. Compare when it is complete.
+      const compare = () => {
+        if (queued) {
+          return;
+        }
+        queued = true;
+        queueMicrotask(() => {
+          queued = false;
+          if (lifetime.disposed || !active) {
+            return;
+          }
+          const next = snapshot();
+          if (next !== last) {
+            last = next;
+            notify();
+          }
+        });
+      };
+      let active = true;
+      const stops = [
+        binding.opened,
+        binding.closed,
+        binding.workspacesChanged,
+        binding.accessChanged,
+      ].map(event => (event as Signal<unknown>).subscribe(compare));
+      return lifetime.add(() => {
+        active = false;
+        stops.forEach(stop => stop());
+      }, kind);
+    },
   };
 }
 
@@ -53,6 +130,8 @@ export function docsAPI(context: DataContext) {
   const { binding, lifetime, check, writer } = context;
   const subscribe = subscriber(context);
   const docs = {
+    ...lifecycleAPI(context),
+    ...linksAPI(context),
     scan: scanner(binding, lifetime),
     async access(ws: WorkspaceInfo, id: string, options?: CallOptions) {
       check();
@@ -91,21 +170,33 @@ export function docsAPI(context: DataContext) {
         throw error;
       }
     },
-    open(ws: WorkspaceInfo, id: string, blockId?: string) {
+    open(ws: WorkspaceInfo, id: string, target: string | OpenTarget = {}) {
       check();
       binding.require(ws);
       if (!binding.hasDocument(id)) {
         throw new PluginError('not_found', 'Document no longer available');
       }
+      const { blockId, at, mode } =
+        typeof target === 'string' ? { blockId: target } : target;
+      if (
+        !isPlace(at) ||
+        ![undefined, 'page', 'edgeless'].includes(mode) ||
+        !['undefined', 'string'].includes(typeof blockId)
+      ) {
+        throw new PluginError('invalid', 'Unknown place, mode or block');
+      }
       if (!binding.openDoc) {
         throw new PluginError('unavailable', 'Navigation unavailable');
       }
-      binding.openDoc(id, blockId);
+      binding.openDoc(id, { blockId, at, mode });
     },
-    list: (ws: WorkspaceInfo) => {
+    list: (ws: WorkspaceInfo, options?: { trashed?: boolean }) => {
       check();
-      return [...binding.require(ws).docCollection.docs.keys()].filter(id =>
-        binding.hasDocument(id)
+      const { docs, meta } = binding.require(ws).docCollection;
+      return [...docs.keys()].filter(id =>
+        options?.trashed
+          ? !!meta?.getDocMeta(id)?.trash
+          : binding.hasDocument(id)
       );
     },
 
@@ -132,6 +223,7 @@ export function docsAPI(context: DataContext) {
       check();
       const bound = binding.require(ws);
       binding.watchStorage(bound);
+      binding.watchMetadata(bound);
       const notify = lifetime.timed('event:docs.change', callback);
       const off = binding.changes.subscribe(event => {
         if (binding.workspace === bound) {

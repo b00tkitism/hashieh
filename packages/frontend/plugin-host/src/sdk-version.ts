@@ -34,4 +34,8 @@ export const features: ReadonlySet<string> = new Set([
   'doc-menus',
   'published-pages',
   'canvas-structure',
+  'doc-lifecycle',
+  'doc-metadata',
+  'doc-links',
+  'workspace-info',
 ]);

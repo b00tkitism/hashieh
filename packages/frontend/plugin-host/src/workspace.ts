@@ -2,6 +2,7 @@ import type { EditorHost } from '@blocksuite/affine/std';
 import type * as Y from 'yjs';
 
 import type { blockAPI } from './blocks';
+import type { CoreDocuments } from './core-documents';
 import { PluginError } from './errors';
 import { Lifetime, Signal } from './lifetime';
 import {
@@ -23,6 +24,16 @@ import {
 export type { Change } from './observe';
 
 export type WorkspaceInfo = { id: string; activeDocId?: string };
+export type KnownWorkspace = WorkspaceInfo & {
+  flavour?: string;
+  name?: string;
+};
+/** Where a note opens. A block or a mode only applies to that note. */
+export type OpenTarget = {
+  blockId?: string;
+  at?: 'active' | 'beside' | 'new-tab';
+  mode?: 'page' | 'edgeless';
+};
 export type DocState = {
   ready: boolean;
   loaded: boolean;
@@ -49,7 +60,14 @@ export type BlobState = {
 };
 
 type WorkspaceDocument = { spaceDoc: Y.Doc; load(): unknown; loaded: boolean };
-type DocMeta = { title?: string; trash?: boolean; tags?: readonly string[] };
+type DocMeta = {
+  title?: string;
+  trash?: boolean;
+  trashDate?: number;
+  tags?: readonly string[];
+  createDate?: number;
+  updatedDate?: number;
+};
 type Listed = { document: WorkspaceDocument; trashed: boolean; label: string };
 
 export type Workspace = {
@@ -59,6 +77,7 @@ export type Workspace = {
   rootYDoc: Y.Doc;
   docCollection: {
     meta?: {
+      name?: string;
       getDocMeta(id: string): DocMeta | undefined;
     };
     docs: Map<string, WorkspaceDocument>;
@@ -151,9 +170,13 @@ export class WorkspaceBinding {
       }
     | undefined;
   editor?: (doc: Y.Doc) => ReturnType<Parameters<typeof blockAPI>[2]>;
-  openDoc?: (docId: string, blockId?: string) => void;
+  openDoc?: (docId: string, target?: OpenTarget) => void;
+  /** The app's services for notes, tags and properties. */
+  documents?: (workspace: Workspace) => CoreDocuments;
   activeChanged = new Signal<WorkspaceInfo | undefined>();
-  listWorkspaces?: () => WorkspaceInfo[];
+  listWorkspaces?: () => KnownWorkspace[];
+  /** A workspace was added, removed or renamed. */
+  readonly workspacesChanged = new Signal<void>();
   /** The last known rights may have changed. Compare them before acting. */
   readonly accessChanged = new Signal<void>();
   /** Rights to single notes, without waiting for the server. */
@@ -182,6 +205,15 @@ export class WorkspaceBinding {
   canWriteWorkspace = true;
   docPermission?: (workspace: Workspace, id: string) => Promise<() => boolean>;
   docReadPermission?: (workspace: Workspace, id: string) => Promise<boolean>;
+  /**
+   * Whether the account may do this, such as Doc_Trash. Asks the server, and
+   * gives undefined if there is no answer now nor from before.
+   */
+  permission?: (
+    workspace: Workspace,
+    action: string,
+    id?: string
+  ) => Promise<boolean | undefined>;
 
   writable() {
     const workspace = this.require();
@@ -247,6 +279,33 @@ export class WorkspaceBinding {
     }
   }
 
+  private readonly authors = new Map<string, string>();
+
+  /**
+   * Name the plugin behind changes that the app's own services make to these
+   * notes until the returned function is called. They do not say for whom they
+   * work, so these changes would look like the user's.
+   */
+  attribute(docIds: Iterable<string>, plugin: string) {
+    const ids = [...docIds];
+    ids.forEach(id => this.authors.set(id, plugin));
+    return () => {
+      for (const id of ids) {
+        if (this.authors.get(id) === plugin) {
+          this.authors.delete(id);
+        }
+      }
+    };
+  }
+
+  private readonly report = (change: Change) => {
+    const origin = this.authors.get(change.docId);
+    const own = change.source === 'user' || change.source === 'unknown';
+    this.changes.emit(
+      origin && own ? { ...change, source: 'plugin', origin } : change
+    );
+  };
+
   opened = new Signal<WorkspaceInfo>();
   closed = new Signal<WorkspaceInfo>();
   selected = new Signal<WorkspaceInfo>();
@@ -295,7 +354,7 @@ export class WorkspaceBinding {
     cause: Cause = { source: 'unknown' }
   ) {
     const none = { added: [], changed: [], removed: [] };
-    this.changes.emit({ docId, ...none, kind, ...cause });
+    this.report({ docId, ...none, kind, ...cause });
   }
 
   // Closed notes have no live Yjs updates. Subscribe on demand, and again
@@ -337,6 +396,34 @@ export class WorkspaceBinding {
       observation.add(storage.subscribeDocDelete(id => updated(id)));
     }
     this.storage = 'watched';
+  }
+
+  private metadata: 'unused' | 'watched' = 'unused';
+
+  /**
+   * Titles and tags are in the note list. Properties and favorites are stored
+   * apart, so they are only followed for a plugin that listens.
+   */
+  watchMetadata(workspace: Workspace) {
+    const { observation } = this;
+    if (
+      this.workspace !== workspace ||
+      !observation ||
+      !this.documents ||
+      this.metadata === 'watched'
+    ) {
+      return;
+    }
+    this.metadata = 'watched';
+    observation.add(
+      this.documents(workspace).watch((ids, cause) => {
+        for (const id of ids) {
+          if (this.hasDocument(id)) {
+            this.invalidate(id, 'metadata', cause);
+          }
+        }
+      })
+    );
   }
 
   workspace?: Workspace;
@@ -399,6 +486,7 @@ export class WorkspaceBinding {
     const observation = new Lifetime();
     this.observation = observation;
     this.storage = 'unused';
+    this.metadata = 'unused';
     const orphans = new OrphanCleanup();
     observation.add(() => orphans.dispose());
 
@@ -436,6 +524,15 @@ export class WorkspaceBinding {
       rootYDoc.off('beforeObserverCalls', begin);
       rootYDoc.off('afterTransaction', end);
     });
+
+    const info = rootYDoc.getMap('meta');
+    const renamed = ({ keysChanged }: Y.YMapEvent<unknown>) => {
+      if (keysChanged.has('name')) {
+        this.workspacesChanged.emit();
+      }
+    };
+    info.observe(renamed);
+    observation.add(() => info.unobserve(renamed));
 
     let listed = new Map<string, Listed>();
     const refresh = (initial = false) => {
@@ -537,7 +634,7 @@ export class WorkspaceBinding {
         }
         return removeOrphans(doc) ? 'later' : 'done';
       });
-    const off = observe(doc, id, this.changes.emit, schedule);
+    const off = observe(doc, id, this.report, schedule);
     if (
       document.loaded &&
       [...doc.share.keys()].some(key => key.startsWith('ext:'))

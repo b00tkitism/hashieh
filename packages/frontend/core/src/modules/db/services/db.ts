@@ -25,6 +25,8 @@ const WorkspaceUserdataDBClient = createORMClient(
 
 export class WorkspaceDBService extends Service {
   db: WorkspaceDBWithTables<AFFiNEWorkspaceDbSchema>;
+  /** The docs behind the tables, by ID. They tell who made a change. */
+  readonly tableDocs = new Map<string, YDoc>();
   userdataDBPool = new ObjectPool<
     string,
     WorkspaceDB<AFFiNEWorkspaceUserdataDbSchema>
@@ -49,6 +51,7 @@ export class WorkspaceDBService extends Service {
                 // guid format: db${guid}
                 guid: `db$${guid}`,
               });
+              this.tableDocs.set(ydoc.guid, ydoc);
               this.workspaceService.workspace.engine.doc.connectDoc(ydoc);
               this.workspaceService.workspace.engine.doc.addPriority(
                 ydoc.guid,
@@ -81,6 +84,7 @@ export class WorkspaceDBService extends Service {
                 // guid format: userdata${userId}${guid}
                 guid: `userdata$${userId}$${guid}`,
               });
+              this.tableDocs.set(ydoc.guid, ydoc);
               this.workspaceService.workspace.engine.doc.connectDoc(ydoc);
               this.workspaceService.workspace.engine.doc.addPriority(
                 ydoc.guid,

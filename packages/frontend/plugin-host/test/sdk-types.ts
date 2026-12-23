@@ -70,6 +70,8 @@ export function contract(
   storage.workspace satisfies Strict<SDK.WorkspaceStorage>;
   storage.blobs satisfies Strict<SDK.Blobs>;
   docs satisfies Strict<SDK.Docs>;
+  context.tags satisfies Strict<SDK.Tags>;
+  context.properties satisfies Strict<SDK.Properties>;
   services satisfies Strict<SDK.PluginServices>;
   ui satisfies Strict<Omit<SDK.PluginUI, 'slots' | 'controls'>>;
   ui.controls satisfies Strict<SDK.Controls>;

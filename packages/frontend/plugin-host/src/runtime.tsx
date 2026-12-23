@@ -311,11 +311,15 @@ export async function bootPluginHost(
       await runtime.load(sources, withdrawn);
 
       if (runtime.entries.size) {
-        await bindNavigation(
-          runtime,
-          () => views?.current?.provider,
-          () => editor
-        );
+        const [{ documentServices }] = await Promise.all([
+          import('./core-documents'),
+          bindNavigation(
+            runtime,
+            () => views?.current?.provider,
+            () => editor
+          ),
+        ]);
+        runtime.binding.documents = documentServices();
       }
     } else if (withdrawn?.length) {
       // Nothing can run, but Settings can remove them with their data.
@@ -358,20 +362,27 @@ export function PluginStartup() {
     let accounts: ReturnType<typeof connectAccounts> | undefined;
     let updates: ReturnType<typeof connectUpdates> | undefined;
     let list: WorkspacesService['list'] | undefined;
+    let watching: { unsubscribe(): void } | undefined;
     import('../../core/src/modules/workspace')
       .then(({ WorkspacesService }) => {
         if (!active) {
           return;
         }
-        const { workspaces$ } = (list = provider.get(WorkspacesService).list);
+        const workspaces = provider.get(WorkspacesService);
+        const { workspaces$ } = (list = workspaces.list);
         runtime.binding.listWorkspaces = () =>
-          workspaces$.value.map(({ id }) => ({
-            id,
+          workspaces$.value.map(metadata => ({
+            id: metadata.id,
+            flavour: metadata.flavour,
+            name: workspaces.getProfile(metadata).name$.value,
             activeDocId:
-              id === runtime.binding.current?.id
+              metadata.id === runtime.binding.current?.id
                 ? runtime.binding.activeDocId
                 : undefined,
           }));
+        watching = workspaces$.subscribe(() =>
+          runtime.binding.workspacesChanged.emit()
+        );
       })
       .catch(console.warn);
     const disconnectIndex = connectIndex(runtime);
@@ -425,6 +436,7 @@ export function PluginStartup() {
       active = false;
       updates?.dispose();
       accounts?.dispose();
+      watching?.unsubscribe();
       rootServices = undefined;
       runtime.binding.listWorkspaces = undefined;
       disconnectIndex();
@@ -436,7 +448,7 @@ export function PluginStartup() {
 /** Without a workbench, the page has to pass `openNote`. */
 export function usePluginWorkspace(
   workspace: unknown,
-  openNote?: (docId: string, blockId?: string) => void
+  openNote?: Host['views']['openNote']
 ) {
   useEffect(() => {
     const views = host?.views;

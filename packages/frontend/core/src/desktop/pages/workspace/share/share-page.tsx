@@ -326,9 +326,9 @@ const SharePageInner = ({
   const pageTitle = useLiveData(page?.title$);
   const { jumpToPageBlock, openPage } = useNavigateHelper();
   const openNote = useCallback(
-    (id: string, blockId?: string) => {
-      if (blockId) {
-        jumpToPageBlock(workspaceId, id, undefined, [blockId]);
+    (id: string, blockId?: string, mode?: DocMode) => {
+      if (blockId || mode) {
+        jumpToPageBlock(workspaceId, id, mode, blockId ? [blockId] : undefined);
       } else if (id !== docId) {
         openPage(workspaceId, id);
       }
