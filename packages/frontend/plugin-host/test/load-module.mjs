@@ -7,7 +7,7 @@ import { build } from 'esbuild';
 const require = createRequire(import.meta.url);
 export const Y = require('yjs');
 
-export async function loadModule(path, globals = {}, mocks = {}) {
+export async function loadModule(path, globals = {}, mocks = {}, options = {}) {
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL(path, import.meta.url))],
     format: 'cjs',
@@ -15,6 +15,7 @@ export async function loadModule(path, globals = {}, mocks = {}) {
     bundle: true,
     external: ['yjs', ...Object.keys(mocks)],
     write: false,
+    ...options,
   });
   const module = { exports: {} };
   const evaluate = new Function(

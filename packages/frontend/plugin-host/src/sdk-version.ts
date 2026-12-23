@@ -10,4 +10,4 @@ export type SdkVersion = (typeof supportedSdkVersions)[number];
 
 // Names answered by ctx.env.supports(). Add one with each public addition
 // that a plugin might want to detect, and document it beside its types.
-export const features: ReadonlySet<string> = new Set(['errors']);
+export const features: ReadonlySet<string> = new Set(['errors', 'access']);

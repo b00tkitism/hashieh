@@ -3,7 +3,14 @@ import { PluginError } from './errors';
 import { copy } from './json';
 import type { Signal } from './lifetime';
 import { readBlocks } from './read-blocks';
-import { canReadDocument } from './read-permission';
+import {
+  answered,
+  assertReadable,
+  callSignal,
+  canReadDocument,
+  documentAccess,
+  isDenied,
+} from './read-permission';
 import { scanner } from './scan';
 import type { Change, WorkspaceInfo } from './workspace';
 
@@ -35,32 +42,49 @@ export function workspacesAPI(context: DataContext) {
   };
 }
 
+type CallOptions = { signal?: AbortSignal };
+
 export function docsAPI(context: DataContext) {
   const { binding, lifetime, check, writer } = context;
   const subscribe = subscriber(context);
   const docs = {
     scan: scanner(binding, lifetime),
-    canRead(ws: WorkspaceInfo, id: string, options?: { signal?: AbortSignal }) {
+    async access(ws: WorkspaceInfo, id: string, options?: CallOptions) {
+      check();
+      return documentAccess(binding, lifetime, ws, id, options?.signal);
+    },
+    canRead(ws: WorkspaceInfo, id: string, options?: CallOptions) {
       check();
       return canReadDocument(binding, lifetime, ws, id, options?.signal);
     },
     title(ws: WorkspaceInfo, id: string) {
       check();
-      const { docCollection } = binding.require(ws);
-      return binding.hasDocument(id)
-        ? docCollection.meta?.getDocMeta(id)?.title
+      const workspace = binding.require(ws);
+      return binding.hasDocument(id) && !isDenied(binding, workspace, id)
+        ? workspace.docCollection.meta?.getDocMeta(id)?.title
         : undefined;
     },
     onDidChangeActive: (callback: (ws?: WorkspaceInfo) => void) =>
       subscribe(binding.activeChanged, callback),
-    current: async () => {
+    current: async (options?: CallOptions) => {
       check();
       const ws = binding.current;
       if (!ws?.activeDocId || !binding.hasDocument(ws.activeDocId)) {
         return;
       }
-      const handle = await docs.get(ws, ws.activeDocId);
-      return binding.activeDocId === ws.activeDocId ? handle : undefined;
+      try {
+        const handle = await docs.get(ws, ws.activeDocId, options);
+        return binding.activeDocId === ws.activeDocId ? handle : undefined;
+      } catch (error) {
+        // The app shows no note either.
+        if (
+          error instanceof PluginError &&
+          error.code === 'permission_denied'
+        ) {
+          return undefined;
+        }
+        throw error;
+      }
     },
     open(ws: WorkspaceInfo, id: string, blockId?: string) {
       check();
@@ -84,7 +108,7 @@ export function docsAPI(context: DataContext) {
       ws: WorkspaceInfo,
       docId: string,
       ids?: string[],
-      options?: { textRuns?: boolean }
+      options?: { textRuns?: boolean; signal?: AbortSignal }
     ) {
       return readBlocks(
         binding,
@@ -92,7 +116,8 @@ export function docsAPI(context: DataContext) {
         ws,
         docId,
         ids,
-        options?.textRuns === true
+        options?.textRuns === true,
+        options?.signal
       );
     },
     onDidChange: (ws: WorkspaceInfo, callback: (event: Change) => void) => {
@@ -110,20 +135,39 @@ export function docsAPI(context: DataContext) {
       });
       return subscription;
     },
-    async get(ws: WorkspaceInfo, docId: string) {
+    async get(ws: WorkspaceInfo, docId: string, options?: CallOptions) {
+      options?.signal?.throwIfAborted();
       const bound = binding.bindDocument(ws, docId, lifetime);
       if (!bound) {
         throw new PluginError('not_found', `Unknown document ${docId}`);
       }
-      const { workspace, document, validate, waitForLoad } = bound;
+      const { workspace, document, waitForLoad } = bound;
+      const validate = () => {
+        bound.validate();
+        assertReadable(binding, workspace, docId);
+      };
+      validate();
       if (!document.loaded) {
         document.load();
       }
-      await waitForLoad();
+      await waitForLoad(options?.signal);
       validate();
-      const canWrite = writer
-        ? await binding.docPermission?.(workspace, docId)
-        : undefined;
+      const permission = binding.docPermission;
+      let canWrite: (() => boolean) | undefined;
+      if (writer && permission) {
+        let granted: (() => boolean) | undefined;
+        canWrite = () => granted?.() === true;
+        await answered(
+          callSignal(binding, lifetime, options?.signal),
+          async () => {
+            granted = await permission(workspace, docId);
+            // The handle may have been returned without waiting any longer.
+            binding.accessChanged.emit();
+          }
+        );
+      } else {
+        binding.access?.refresh(docId);
+      }
       validate();
       return documentHandle(context, docId, bound, canWrite, callback =>
         docs.onDidChange(ws, callback)

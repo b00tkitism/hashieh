@@ -84,6 +84,9 @@ export type Workspace = {
   };
 };
 
+/** Unknown means that the server has not answered, for example offline. */
+export type Access = 'allowed' | 'denied' | 'unknown';
+
 export class WorkspaceBinding {
   readonly viewChanged = new Signal<void>();
   view?: () =>
@@ -98,7 +101,27 @@ export class WorkspaceBinding {
   openDoc?: (docId: string, blockId?: string) => void;
   activeChanged = new Signal<WorkspaceInfo | undefined>();
   listWorkspaces?: () => WorkspaceInfo[];
-  readOnly = false;
+  /** The last known rights may have changed. Compare them before acting. */
+  readonly accessChanged = new Signal<void>();
+  /** Rights to single notes, without waiting for the server. */
+  access?: {
+    known(workspace: Workspace, id: string): { read: Access; write: Access };
+    /** Check in the background, unless that was done recently. */
+    refresh(id: string): void;
+    /** Keep the answer current until the returned function is called. */
+    watch(id: string): () => void;
+  };
+  private activeReadOnly = false;
+  /** The editor of the active document does not accept changes. */
+  get readOnly() {
+    return this.activeReadOnly;
+  }
+  set readOnly(value: boolean) {
+    if (this.activeReadOnly !== value) {
+      this.activeReadOnly = value;
+      this.accessChanged.emit();
+    }
+  }
   canWriteWorkspace = true;
   docPermission?: (workspace: Workspace, id: string) => Promise<() => boolean>;
   docReadPermission?: (workspace: Workspace, id: string) => Promise<boolean>;

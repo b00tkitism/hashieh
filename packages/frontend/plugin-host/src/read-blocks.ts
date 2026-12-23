@@ -1,7 +1,8 @@
 import * as Y from 'yjs';
 
 import { copy, type Json } from './json';
-import type { Lifetime } from './lifetime';
+import { abortable, type Lifetime } from './lifetime';
+import { assertReadable, callSignal } from './read-permission';
 import type { WorkspaceBinding, WorkspaceInfo } from './workspace';
 
 export type TextRun = { insert: Json; attributes?: Record<string, Json> };
@@ -52,7 +53,13 @@ export async function readBlocks(
   if (!bound) {
     return undefined;
   }
-  const { workspace, document, validate, waitForLoad } = bound;
+  const { workspace, document, waitForLoad } = bound;
+  // Access can be lost while the note loads.
+  const validate = () => {
+    bound.validate();
+    assertReadable(binding, workspace, docId);
+  };
+  validate();
   const keys = ids && new Set(ids);
   const read = (doc: Y.Doc) => {
     const blocks = doc.getMap<Y.Map<unknown>>('blocks');
@@ -67,11 +74,20 @@ export async function readBlocks(
   };
   if (!document.loaded) {
     binding.watchStorage(workspace);
-    const record = await workspace.engine.doc.storage.getDoc(docId);
-    // Local storage reads are not interruptible. Avoid decoding a large
-    // snapshot after the requesting panel has already gone away.
-    signal?.throwIfAborted();
-    validate();
+    // Local storage reads are not interruptible, only abandoned. Avoid
+    // decoding a large snapshot after the requesting panel has gone away.
+    const check = () => {
+      signal?.throwIfAborted();
+      validate();
+    };
+    const record = await abortable(
+      callSignal(binding, lifetime, signal),
+      workspace.engine.doc.storage.getDoc(docId)
+    ).catch(error => {
+      check();
+      throw error;
+    });
+    check();
     // An editor may have opened during the storage read. Prefer its
     // current state, including edits that have not been flushed yet.
     if (!document.loaded) {

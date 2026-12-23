@@ -14,6 +14,7 @@ import {
 } from './lifetime';
 import { presence } from './presence';
 import { snapshot } from './read-blocks';
+import { assertReadable } from './read-permission';
 import type { Change, DocState, WorkspaceBinding } from './workspace';
 
 export type DataContext = {
@@ -49,6 +50,14 @@ export function documentHandle(
   const doc = document.spaceDoc;
   const blocks = doc.getMap<Y.Map<unknown>>('blocks');
   let writing = false;
+  const permitted = () => {
+    if (!canWrite) {
+      return true;
+    }
+    // A role can change without notice. This use still gets the last answer.
+    binding.access?.refresh(docId);
+    return canWrite();
+  };
   const writable = () =>
     writer &&
     !workspace.openOptions?.isSharedMode &&
@@ -56,9 +65,10 @@ export function documentHandle(
       binding.activeDocId === docId &&
       (binding.readOnly || binding.editor?.(doc)?.store.readonly)
     ) &&
-    (!canWrite || canWrite());
+    permitted();
   const guard = (write = false) => {
     validate();
+    assertReadable(binding, workspace, docId);
     if (!write) {
       return;
     }
@@ -109,8 +119,44 @@ export function documentHandle(
   const handle = {
     id: docId,
     get canWrite() {
-      guard();
+      validate();
       return writable();
+    },
+    onDidChangeWritable(callback: (writable: boolean) => void) {
+      validate();
+      let last = writable();
+      let queued = false;
+      // Several of these can fire for one change, some before the binding is
+      // consistent again. Compare once, when the host is done.
+      const compare = () => {
+        if (queued) {
+          return;
+        }
+        queued = true;
+        queueMicrotask(() => {
+          queued = false;
+          if (lifetime.disposed || !isOpen()) {
+            return;
+          }
+          const next = writable();
+          if (active && next !== last) {
+            last = next;
+            invoke(() => callback(next), 'Write access listener failed');
+          }
+        });
+      };
+      let active = true;
+      const stops = [
+        binding.accessChanged.subscribe(compare),
+        binding.activeChanged.subscribe(compare),
+        binding.viewChanged.subscribe(compare),
+      ];
+      const unwatch = writer ? binding.access?.watch(docId) : undefined;
+      return scoped(() => {
+        active = false;
+        stops.forEach(stop => stop());
+        unwatch?.();
+      });
     },
     ...blockAPI(blocks, guard, () => binding.editor?.(doc), contributions),
     presence: presence(

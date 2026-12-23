@@ -100,6 +100,29 @@ export class Signal<T> {
   };
 }
 
+// Settles with the work, or rejects as soon as the signal aborts. The work
+// itself may go on, so it must not have effects after an abort.
+export async function abortable<T>(
+  signal: AbortSignal,
+  work: Promise<T>
+): Promise<T> {
+  let abort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) {
+      abort();
+    }
+  });
+  try {
+    return await Promise.race([aborted, work]);
+  } finally {
+    if (abort) {
+      signal.removeEventListener('abort', abort);
+    }
+  }
+}
+
 export async function bounded<T>(
   run: () => Promise<T> | T,
   ms = 10000

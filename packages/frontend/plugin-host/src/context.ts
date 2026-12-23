@@ -5,12 +5,14 @@ import { PluginError } from './errors';
 import { platformFiles } from './files';
 import type { Host } from './host';
 import type { Json } from './json';
+import { abortable } from './lifetime';
 import { localStorageAPI } from './local';
 import { pluginLog } from './log';
 import { networkAPI } from './net';
 import { platformUI } from './platform-ui';
 import type { Entry, Handler, Mount, Options } from './plugin';
 import type { PluginPreferences } from './preferences';
+import { callSignal, isDenied } from './read-permission';
 import { features, type SdkVersion } from './sdk-version';
 import type { Request as ContentRequest } from './search';
 import { services } from './services';
@@ -137,19 +139,33 @@ export function createContext(
       query: async (
         ws: WorkspaceInfo,
         text: string,
-        queryOptions?: unknown
+        queryOptions?: { prefer?: 'local' | 'remote'; signal?: AbortSignal }
       ) => {
         check();
         const workspace = host.binding.require(ws);
         if (!options.search) {
           throw new PluginError('unavailable', 'Search unavailable');
         }
-        const results = await options.search(ws, text, queryOptions);
-        check();
-        if (host.binding.workspace !== workspace) {
-          throw new PluginError('closed', 'Closed workspace');
-        }
-        return results.filter(hit => host.binding.hasDocument(hit.docId));
+        const validate = () => {
+          check();
+          if (host.binding.workspace !== workspace) {
+            throw new PluginError('closed', 'Closed workspace');
+          }
+        };
+        queryOptions?.signal?.throwIfAborted();
+        const results = await abortable(
+          callSignal(host.binding, lifetime, queryOptions?.signal),
+          options.search(ws, text, queryOptions)
+        ).catch(error => {
+          validate();
+          throw error;
+        });
+        validate();
+        return results.filter(
+          hit =>
+            host.binding.hasDocument(hit.docId) &&
+            !isDenied(host.binding, workspace, hit.docId)
+        );
       },
       registerContentProvider: (
         fn: (request: ContentRequest) => string | Promise<string>

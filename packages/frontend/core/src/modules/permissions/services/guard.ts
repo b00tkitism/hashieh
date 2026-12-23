@@ -13,6 +13,7 @@ import {
   map,
   mergeMap,
   Observable,
+  Subject,
 } from 'rxjs';
 
 import type { WorkspaceService } from '../../workspace';
@@ -40,6 +41,8 @@ export class GuardService extends Service {
     Record<string, Partial<Record<DocPermissionActions, boolean>> | false>
   >({});
 
+  private lastRole: boolean | null = null;
+
   private readonly isAdmin$ = LiveData.computed(get => {
     const isOwner = get(this.workspacePermissionService.permission.isOwner$);
     const isAdmin = get(this.workspacePermissionService.permission.isAdmin$);
@@ -48,6 +51,62 @@ export class GuardService extends Service {
     }
     return isOwner || isAdmin;
   });
+
+  /**
+   * Emits after an answer arrives from the server: the ID of the doc it is for,
+   * or undefined for the workspace.
+   */
+  readonly answered$ = new Subject<string | undefined>();
+
+  /**
+   * Emits after the role of the user was fetched again, changed or not. The
+   * known permissions may be out of date from then on.
+   */
+  readonly roleChecked$ = new Subject<void>();
+
+  // Subscribe before anything else can, so that `can$` never combines the
+  // new role with permissions from before it.
+  private readonly roleSubscription = this.isAdmin$.subscribe(isAdmin => {
+    const previous = this.lastRole;
+    this.lastRole = isAdmin;
+    if (previous && !isAdmin) {
+      // These were loaded before the user became an admin.
+      this.workspacePermissions$.next({});
+      this.docPermissions$.next({});
+    }
+    if (previous !== null) {
+      this.roleChecked$.next();
+    }
+  });
+
+  /**
+   * The last known answer, or undefined when there is none. Never asks the
+   * server.
+   */
+  known<T extends WorkspacePermissionActions | DocPermissionActions>(
+    action: T,
+    ...args: T extends DocPermissionActions ? [string] : []
+  ): boolean | undefined {
+    const docId = args[0];
+    return this.resolve(
+      action,
+      this.isAdmin$.value,
+      docId
+        ? this.docPermissions$.value[docId]
+        : this.workspacePermissions$.value
+    );
+  }
+
+  private resolve(
+    action: string,
+    isAdmin: boolean | null,
+    permissions: Partial<Record<string, boolean>> | false | undefined
+  ) {
+    if (isAdmin) {
+      return true;
+    }
+    return permissions === false ? false : permissions?.[action];
+  }
 
   /**
    * @example
@@ -65,26 +124,27 @@ export class GuardService extends Service {
     const docId = args[0];
     return LiveData.from(
       new Observable(subscriber => {
-        let prev: boolean | undefined = undefined;
+        // null until the first value. LiveData keeps the value from an earlier
+        // subscription, so the first one is always sent, even if undefined.
+        let prev: boolean | undefined | null = null;
+        let wasAdmin: boolean | null = null;
 
         const subscription = combineLatest([
-          (docId
-            ? this.docPermissions$.pipe(
-                map(permissions => permissions[docId] ?? {})
-              )
-            : this.workspacePermissions$.asObservable()) as Observable<
-            Record<string, boolean> | false
-          >,
+          docId
+            ? this.docPermissions$.pipe(map(permissions => permissions[docId]))
+            : this.workspacePermissions$.asObservable(),
           this.isAdmin$,
         ]).subscribe(([permissions, isAdmin]) => {
-          if (isAdmin) {
-            return subscriber.next(true);
-          }
-          const current =
-            permissions === false ? false : (permissions[action] ?? undefined);
+          const demoted = wasAdmin === true && !isAdmin;
+          wasAdmin = isAdmin;
+          const current = this.resolve(action, isAdmin, permissions);
           if (current !== prev) {
             prev = current;
             subscriber.next(current);
+          }
+          // Nobody asked for these permissions while the user was an admin.
+          if (demoted) {
+            this.revalidateCan(action, ...args);
           }
         });
 
@@ -144,7 +204,7 @@ export class GuardService extends Service {
 
   private readonly revalidateWorkspacePermission = effect(
     exhaustMapWithTrailing(() =>
-      fromPromise(() => this.guardStore.getWorkspacePermissions()).pipe(
+      fromPromise(() => this.loadWorkspacePermission()).pipe(
         backoffRetry({
           count: Infinity,
         })
@@ -176,6 +236,7 @@ export class GuardService extends Service {
     }
     const permissions = await this.guardStore.getWorkspacePermissions();
     this.workspacePermissions$.next(permissions);
+    this.answered$.next(undefined);
     return permissions;
   };
 
@@ -191,10 +252,14 @@ export class GuardService extends Service {
       ...this.docPermissions$.value,
       [docId]: permissions,
     });
+    this.answered$.next(docId);
     return permissions;
   };
 
   override dispose() {
+    this.roleSubscription.unsubscribe();
+    this.answered$.complete();
+    this.roleChecked$.complete();
     this.revalidateWorkspacePermission.unsubscribe();
     this.revalidateDocPermission.unsubscribe();
   }

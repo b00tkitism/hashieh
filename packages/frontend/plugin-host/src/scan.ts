@@ -1,6 +1,7 @@
 import { PluginError } from './errors';
-import type { Lifetime } from './lifetime';
+import { abortable, type Lifetime } from './lifetime';
 import { readBlocks } from './read-blocks';
+import { callSignal, isDenied } from './read-permission';
 import type { WorkspaceBinding, WorkspaceInfo } from './workspace';
 
 type Options = {
@@ -16,11 +17,7 @@ export function scanner(binding: WorkspaceBinding, lifetime: Lifetime) {
   return function scan(ws: WorkspaceInfo, options: Options = {}) {
     lifetime.assertActive();
     const workspace = binding.require(ws);
-    const signals = [binding.session, lifetime.signal];
-    if (options.signal) {
-      signals.push(options.signal);
-    }
-    const signal = AbortSignal.any(signals);
+    const signal = callSignal(binding, lifetime, options.signal);
     const { concurrency = 4, textRuns = false } = options;
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
       throw new PluginError('invalid', 'Expected concurrency between 1 and 8');
@@ -28,39 +25,27 @@ export function scanner(binding: WorkspaceBinding, lifetime: Lifetime) {
     const ids = [
       ...new Set(options.ids ?? workspace.docCollection.docs.keys()),
     ].filter(id => binding.hasDocument(id));
-    async function read(batch: string[]) {
-      const reads = Promise.allSettled(
-        batch.map(id =>
-          readBlocks(binding, lifetime, ws, id, undefined, textRuns, signal)
-        )
-      );
-      let abort: (() => void) | undefined;
-      const cancelled = new Promise<never>((_, reject) => {
-        abort = () => reject(signal.reason);
-        signal.addEventListener('abort', abort, { once: true });
-        if (signal.aborted) {
-          abort();
-        }
-      });
-      try {
-        return await Promise.race([reads, cancelled]);
-      } finally {
-        if (abort) {
-          signal.removeEventListener('abort', abort);
-        }
-      }
-    }
     async function* results() {
       signal.throwIfAborted();
       for (let offset = 0; offset < ids.length; offset += concurrency) {
         signal.throwIfAborted();
         const batch = ids.slice(offset, offset + concurrency);
         const revisions = batch.map(id => binding.documentRevision(id));
-        const reads = await read(batch);
+        const reads = await abortable(
+          signal,
+          Promise.allSettled(
+            batch.map(id =>
+              readBlocks(binding, lifetime, ws, id, undefined, textRuns, signal)
+            )
+          )
+        );
         for (const [index, result] of reads.entries()) {
           signal.throwIfAborted();
           const id = batch[index];
-          if (
+          if (binding.hasDocument(id) && isDenied(binding, workspace, id)) {
+            // Losing access also changes the revision. Say which it was.
+            yield { id, status: 'denied' as const };
+          } else if (
             revisions[index] !== binding.documentRevision(id) ||
             !binding.hasDocument(id)
           ) {

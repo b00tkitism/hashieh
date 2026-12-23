@@ -1,60 +1,427 @@
+import type { GuardService } from '../../core/src/modules/permissions';
 import { affineWorkspace } from './affine-workspace';
 import type { Host } from './host';
+import { patience } from './read-permission';
+import type { Access, Workspace, WorkspaceBinding } from './workspace';
 
-export function bindPermissions(runtime: Host) {
-  runtime.binding.docReadPermission = async (workspace, id) => {
-    const ws = affineWorkspace(workspace);
-    if (ws.openOptions.isSharedMode) {
-      return false;
-    }
-    if (ws.flavour === 'local') {
-      return true;
-    }
-    const { GuardService } = await import('../../core/src/modules/permissions');
-    return ws.scope.get(GuardService).can('Doc_Read', id);
-  };
-  runtime.binding.docPermission = async (workspace, id) => {
-    const ws = affineWorkspace(workspace);
-    if (ws.openOptions.isSharedMode) {
-      return () => false;
-    }
-    if (ws.flavour === 'local') {
-      return () => true;
-    }
-    const { GuardService } = await import('../../core/src/modules/permissions');
-    const guard = ws.scope.get(GuardService);
-    const permission = guard.can$('Doc_Update', id);
-    if (permission.value === undefined) {
-      await guard.can('Doc_Update', id).catch(() => false);
-    }
-    return () => permission.value === true;
-  };
-  runtime.binding.opened.subscribe(() => {
-    const ws = affineWorkspace(runtime.binding.require());
-    if (ws.flavour === 'local' || ws.openOptions.isSharedMode) {
+// Ask again before relying on an older answer. Nothing announces a changed
+// role on one note, so this limits how long a revoked grant can last.
+const freshFor = 60_000;
+const firstRetry = 1000;
+const slowestRetry = 30_000;
+
+const level = (allowed: boolean | undefined): Access =>
+  allowed === undefined ? 'unknown' : allowed ? 'allowed' : 'denied';
+
+// The rights of the user in one open cloud workspace. The answers themselves
+// live in GuardService, shared with the app. This decides when to ask.
+class AccessTracker {
+  // Undefined stands for the workspace itself.
+  private readonly checked = new Map<string | undefined, number>();
+  private readonly pending = new Map<
+    string | undefined,
+    { since: number; answer: Promise<boolean> }
+  >();
+  /** To ask one after the other. A question without an answer stays here. */
+  private readonly queue = new Set<string | undefined>();
+  /** The notes that plugins have used in this session. */
+  private readonly used = new Set<string>();
+  /** Answers from before the user got a different role. */
+  private readonly outdated = new Set<string>();
+  private readonly watched = new Map<string, number>();
+  private readonly denied = new Set<string>();
+  private readonly subscriptions: { unsubscribe(): void }[];
+  private retryIn = firstRetry;
+  private timer?: ReturnType<typeof setTimeout>;
+  private round = 0;
+  private rights?: string;
+  private asking = false;
+  private draining = false;
+  private disposed = false;
+
+  constructor(
+    private readonly guard: GuardService,
+    private readonly binding: WorkspaceBinding,
+    private readonly workspace: Workspace
+  ) {
+    this.subscriptions = [
+      guard.answered$.subscribe(this.answered),
+      guard.roleChecked$.subscribe(this.roleChecked),
+    ];
+    globalThis.addEventListener?.('online', this.reconnected);
+    this.request(undefined);
+  }
+
+  known(id: string) {
+    return {
+      read: level(this.guard.known('Doc_Read', id)),
+      write: this.outdated.has(id)
+        ? 'unknown'
+        : level(this.guard.known('Doc_Update', id)),
+    };
+  }
+
+  /** Always asks, and rejects if there is no answer. */
+  canRead(id: string) {
+    return this.guard.can('Doc_Read', id);
+  }
+
+  /** Ask in the background, unless the answer is recent or on its way. */
+  refresh(id: string) {
+    if (this.disposed) {
       return;
     }
-    runtime.binding.canWriteWorkspace = false;
-    import('../../core/src/modules/permissions')
-      .then(async ({ GuardService }) => {
-        const guard = ws.scope.get(GuardService);
-        if (!Object.is(ws, runtime.binding.workspace)) {
+    this.used.add(id);
+    if (this.pending.has(id) || this.queue.has(id)) {
+      return;
+    }
+    if (Date.now() - (this.checked.get(id) ?? 0) >= freshFor) {
+      this.enqueue([id]);
+    }
+  }
+
+  /** Keep the answer current even if nobody uses the note. */
+  watch(id: string) {
+    this.watched.set(id, (this.watched.get(id) ?? 0) + 1);
+    this.refresh(id);
+    return () => {
+      const count = this.watched.get(id) ?? 0;
+      if (count > 1) {
+        this.watched.set(id, count - 1);
+      } else {
+        this.watched.delete(id);
+      }
+    };
+  }
+
+  /** Wait for a first answer, but not behind a server that has stopped. */
+  async settle(id: string) {
+    this.used.add(id);
+    if (this.known(id).write !== 'unknown') {
+      this.refresh(id);
+      return;
+    }
+    const now = Date.now();
+    const stalled = [...this.pending.values()].some(
+      ({ since }) => now - since >= patience
+    );
+    const answer = this.ask(id);
+    if (!stalled) {
+      await answer;
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+    clearTimeout(this.timer);
+    globalThis.removeEventListener?.('online', this.reconnected);
+    for (const subscription of this.subscriptions) {
+      subscription.unsubscribe();
+    }
+  }
+
+  private request(id: string | undefined) {
+    this.ask(id).catch(console.warn);
+  }
+
+  // Gives false without an answer, and asks again later. Never rejects.
+  private ask(id: string | undefined): Promise<boolean> {
+    const running = this.pending.get(id);
+    if (running) {
+      return running.answer;
+    }
+    const { round } = this;
+    const request =
+      id === undefined
+        ? this.guard.can('Workspace_Properties_Update')
+        : this.guard.can('Doc_Update', id);
+    const answer = request.then(
+      () => {
+        this.pending.delete(id);
+        if (this.disposed) {
+          return true;
+        }
+        this.settled(id);
+        if (round !== this.round) {
+          // The role changed meanwhile, so this can be the previous answer.
+          this.checked.delete(id);
+          if (this.needed(id)) {
+            this.request(id);
+          }
+        }
+        this.retryIn = firstRetry;
+        // For an admin nothing was sent, and nothing else reports an answer.
+        this.changed();
+        return true;
+      },
+      () => {
+        this.pending.delete(id);
+        // Move it to the end, so one bad note cannot hold up the others.
+        this.queue.delete(id);
+        this.queue.add(id);
+        this.schedule();
+        return false;
+      }
+    );
+    this.pending.set(id, { since: Date.now(), answer });
+    return answer;
+  }
+
+  private settled(id: string | undefined) {
+    this.checked.set(id, Date.now());
+    this.queue.delete(id);
+    if (id !== undefined) {
+      this.outdated.delete(id);
+    }
+  }
+
+  private needed(id: string | undefined) {
+    return id === undefined || this.used.has(id) || this.denied.has(id);
+  }
+
+  private schedule() {
+    if (this.disposed || this.timer !== undefined) {
+      return;
+    }
+    this.timer = setTimeout(this.retry, this.retryIn);
+    this.retryIn = Math.min(this.retryIn * 2, slowestRetry);
+  }
+
+  private enqueue(ids: Iterable<string>) {
+    for (const id of ids) {
+      this.queue.add(id);
+    }
+    this.drain().catch(console.warn);
+  }
+
+  // One at a time, stopping at the first failure. While offline this is a
+  // single request per round, however many notes are waiting.
+  private async drain() {
+    if (this.draining) {
+      return;
+    }
+    this.draining = true;
+    try {
+      while (!this.disposed && this.queue.size) {
+        const [id] = this.queue;
+        if (id !== undefined && !this.binding.hasDocument(id)) {
+          this.queue.delete(id);
+          this.outdated.delete(id);
+        } else if (!(await this.ask(id))) {
           return;
         }
-        const permission = guard.can$('Workspace_Properties_Update');
-        const sub = permission.subscribe(value => {
-          if (Object.is(ws, runtime.binding.workspace)) {
-            runtime.binding.canWriteWorkspace = value === true;
-          }
-        });
-        const off = runtime.binding.closed.subscribe(() => {
-          sub.unsubscribe();
-          off();
-        });
-        if (permission.value === undefined) {
-          await guard.can('Workspace_Properties_Update');
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  private readonly retry = () => {
+    this.timer = undefined;
+    this.drain().catch(console.warn);
+  };
+
+  private readonly reconnected = () => {
+    clearTimeout(this.timer);
+    this.retryIn = firstRetry;
+    this.retry();
+  };
+
+  private readonly answered = (id: string | undefined) => {
+    this.settled(id);
+    if (id === undefined) {
+      this.compareRights();
+    } else {
+      this.updateDenied(id);
+    }
+    this.changed();
+  };
+
+  private readonly roleChecked = () => {
+    this.round++;
+    this.checked.clear();
+    for (const id of this.denied) {
+      this.updateDenied(id);
+    }
+    // This also happens when only the storage in use changed. Other notes are
+    // checked on their next use, or if the role turns out to be new.
+    for (const id of [...this.watched.keys(), ...this.denied]) {
+      this.queue.add(id);
+    }
+    // First, so that a demoted user cannot write while the server is asked.
+    this.changed();
+    if (this.asking) {
+      return;
+    }
+    this.asking = true;
+    // One change of role can arrive in two steps.
+    queueMicrotask(() => {
+      this.asking = false;
+      if (this.disposed) {
+        return;
+      }
+      this.request(undefined);
+      this.drain().catch(console.warn);
+    });
+  };
+
+  // Nothing says which role a user has below admin, or that it changed. What
+  // the user may do in the workspace shows it. Rights to notes follow from it.
+  private compareRights() {
+    const previous = this.rights;
+    this.rights = JSON.stringify([
+      this.guard.known('Workspace_CreateDoc'),
+      this.guard.known('Workspace_Properties_Update'),
+    ]);
+    if (previous === undefined || previous === this.rights) {
+      return;
+    }
+    for (const id of this.used) {
+      this.outdated.add(id);
+    }
+    this.enqueue(this.used);
+  }
+
+  // Plugins drop or restore what they show from this note.
+  private updateDenied(id: string) {
+    const denied = this.known(id).read === 'denied';
+    if (denied === this.denied.has(id)) {
+      return;
+    }
+    if (denied) {
+      this.denied.add(id);
+    } else {
+      this.denied.delete(id);
+    }
+    if (this.binding.hasDocument(id)) {
+      this.binding.changes.emit({
+        docId: id,
+        added: [],
+        changed: [],
+        removed: [],
+      });
+    }
+  }
+
+  private changed() {
+    if (this.binding.workspace !== this.workspace) {
+      return;
+    }
+    this.binding.canWriteWorkspace =
+      this.guard.known('Workspace_Properties_Update') === true;
+    this.binding.accessChanged.emit();
+  }
+}
+
+export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
+  let session:
+    | {
+        workspace: Workspace;
+        tracker?: AccessTracker;
+        loading?: Promise<AccessTracker>;
+      }
+    | undefined;
+
+  const fixed = (workspace: Workspace) => {
+    if (workspace.openOptions?.isSharedMode) {
+      // Visitors have no role to ask about, only a page that was given to them.
+      return { read: 'unknown', write: 'denied' } as const;
+    }
+    if (!workspace.flavour || workspace.flavour === 'local') {
+      return { read: 'allowed', write: 'allowed' } as const;
+    }
+    return;
+  };
+
+  const track = (workspace: Workspace) => {
+    if (binding.workspace !== workspace) {
+      return Promise.reject(new Error('Workspace closed'));
+    }
+    if (session?.workspace !== workspace) {
+      session?.tracker?.dispose();
+      session = { workspace };
+    }
+    const owner = session;
+    owner.loading ??= import('../../core/src/modules/permissions').then(
+      ({ GuardService }) => {
+        if (session !== owner) {
+          throw new Error('Workspace closed');
         }
-      })
-      .catch(console.warn);
+        owner.tracker = new AccessTracker(
+          affineWorkspace(workspace).scope.get(GuardService),
+          binding,
+          workspace
+        );
+        return owner.tracker;
+      }
+    );
+    // The next caller can load the module again.
+    owner.loading.catch(() => {
+      owner.loading = undefined;
+    });
+    return owner.loading;
+  };
+  const background = (use: (tracker: AccessTracker) => void) => {
+    const { workspace } = binding;
+    if (!workspace || fixed(workspace)) {
+      return;
+    }
+    if (session?.workspace === workspace && session.tracker) {
+      use(session.tracker);
+    } else {
+      track(workspace).then(use).catch(console.warn);
+    }
+  };
+
+  binding.access = {
+    known(workspace, id) {
+      const tracker =
+        session?.workspace === workspace ? session.tracker : undefined;
+      return (
+        fixed(workspace) ??
+        tracker?.known(id) ?? { read: 'unknown', write: 'unknown' }
+      );
+    },
+    refresh: id => background(tracker => tracker.refresh(id)),
+    watch(id) {
+      let stopped = false;
+      let stop: (() => void) | undefined;
+      background(tracker => {
+        if (!stopped) {
+          stop = tracker.watch(id);
+        }
+      });
+      return () => {
+        stopped = true;
+        stop?.();
+      };
+    },
+  };
+  binding.docReadPermission = async (workspace, id) => {
+    const access = fixed(workspace);
+    if (access) {
+      return access.read === 'allowed';
+    }
+    const tracker = await track(workspace);
+    return tracker.canRead(id);
+  };
+  binding.docPermission = async (workspace, id) => {
+    if (!fixed(workspace)) {
+      await track(workspace)
+        .then(tracker => tracker.settle(id))
+        .catch(console.warn);
+    }
+    return () => binding.access?.known(workspace, id).write === 'allowed';
+  };
+
+  binding.opened.subscribe(() => {
+    const workspace = binding.require();
+    if (!fixed(workspace)) {
+      track(workspace).catch(console.warn);
+    }
+  });
+  binding.closed.subscribe(() => {
+    session?.tracker?.dispose();
+    session = undefined;
   });
 }
