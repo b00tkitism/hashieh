@@ -237,6 +237,7 @@ const workspace = {
   id: 'notes',
   rootYDoc: new Y.Doc(),
   docCollection: {
+    meta: { name: 'Notes', getDocMeta: () => undefined },
     docs: new Map([['note', { loaded: true, spaceDoc: document }]]),
     slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
   },
