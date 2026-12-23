@@ -115,9 +115,11 @@ class DesktopNet {
       });
       request.on('response', response => {
         const { rawHeaders, statusCode, statusMessage } = response;
-        exchange.body = (response as unknown as Readable)[
-          Symbol.asyncIterator
-        ]();
+        const body = response as unknown as Readable;
+        // The iterator listens only once the page reads, and an error that
+        // nobody hears ends the app. The next read still reports it.
+        body.on('error', () => {});
+        exchange.body = body[Symbol.asyncIterator]();
         resolve({
           status: statusCode,
           statusText: statusMessage,

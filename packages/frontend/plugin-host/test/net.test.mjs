@@ -220,6 +220,8 @@ test('a server that no manifest names needs the consent of the user', async t =>
   for (const hosts of [undefined, ['*']]) {
     const answers = user();
     const { context } = await install({ hosts }, answers);
+    const changes = [];
+    context.permissions.onDidChange(names => changes.push(names));
     assert.equal(context.permissions.has('net:nas.local'), false);
     await Promise.all([
       context.net.fetch('https://nas.local/a'),
@@ -228,6 +230,7 @@ test('a server that no manifest names needs the consent of the user', async t =>
     await context.net.fetch('https://nas.local/c');
     await context.net.fetch('http://localhost:11434/');
     assert.deepEqual(answers.asked, ['net:nas.local', 'net:localhost:11434']);
+    assert.deepEqual(changes, [['net:nas.local'], ['net:localhost:11434']]);
     assert.equal(context.permissions.has('net:nas.local'), true);
     assert.equal(context.permissions.has('net:nas.local:8443'), false);
   }
@@ -239,28 +242,84 @@ test('a server that no manifest names needs the consent of the user', async t =>
   assert.equal(calls.length, before);
 });
 
-test('after a refusal only a click asks again, also after a restart', async t => {
+/** A page whose input events the test sends, as the user would. */
+function page(t) {
+  const listeners = [];
+  globalThis.window = {
+    addEventListener: (type, fn) => listeners.push({ type, fn }),
+  };
+  t.after(() => delete globalThis.window);
+  return (type, fields) => {
+    for (const listener of listeners) {
+      if (listener.type === type) {
+        listener.fn({ type, isTrusted: true, ...fields });
+      }
+    }
+  };
+}
+
+test('a request never asks again after a refusal, also after a restart', async t => {
   browser(t);
-  const activation = { isActive: false };
+  // What Chromium reports for seconds after any click or letter.
   t.mock.getter(globalThis, 'navigator', () => ({
-    userActivation: activation,
+    userActivation: { isActive: true },
     onLine: true,
   }));
+  const input = page(t);
   const storage = memory();
   const answers = user(false);
   const first = await install({ hosts: ['*'] }, { ...answers, storage });
-  const attempt = ({ context }) =>
-    assert.rejects(context.net.fetch('https://nas.local/'), {
+  const second = () => install({ hosts: ['*'] }, { ...answers, storage });
+  for (const { context } of [first, first, await second()]) {
+    input('click');
+    await assert.rejects(context.net.fetch('https://nas.local/'), {
       code: 'permission_denied',
     });
-  await attempt(first);
-  await attempt(first);
-  const second = await install({ hosts: ['*'] }, { ...answers, storage });
-  await attempt(second);
-  assert.equal(answers.asked.length, 1);
-  activation.isActive = true;
-  await attempt(second);
-  assert.equal(answers.asked.length, 2);
+    await assert.rejects(context.net.connect('wss://nas.local/'), {
+      code: 'permission_denied',
+    });
+  }
+  assert.deepEqual(answers.asked, ['net:nas.local']);
+});
+
+test('after a refusal a plugin can ask again only for a new click', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const input = page(t);
+  const answers = user(false);
+  const { context } = await install(
+    { hosts: ['*'] },
+    {
+      asked: answers.asked,
+      askPermission: async question => {
+        // The user presses "Don't allow".
+        input('click');
+        return answers.askPermission(question);
+      },
+    }
+  );
+  const ask = () => context.permissions.request('net:nas.local');
+  const expectAsked = async (count, message) => {
+    assert.equal(await ask(), false);
+    assert.equal(answers.asked.length, count, message);
+  };
+  await expectAsked(1, 'the first time');
+  await expectAsked(1, 'the refusing click');
+  input('keydown', { key: 'a' });
+  input('keydown', { key: 'Shift', shiftKey: true });
+  input('keydown', { key: 'Enter', repeat: true });
+  input('click', { isTrusted: false });
+  await expectAsked(1, 'typing, a held key and a click made by a script');
+  input('click');
+  await expectAsked(2, 'a click');
+  await expectAsked(2, 'the same click');
+  input('keydown', { key: 'Enter' });
+  await expectAsked(3, 'a command chosen with Enter');
+  input('keydown', { key: 'k', ctrlKey: true });
+  await expectAsked(4, 'a shortcut');
+  input('click');
+  now += 6000;
+  await expectAsked(4, 'an old click');
 });
 
 test('an optional capability is off until the user allows it', async t => {
@@ -303,6 +362,24 @@ test('an optional capability is off until the user allows it', async t => {
   assert.equal(answers.asked.length, 2);
   assert.equal((await context.net.fetch(service)).status, 200);
   assert.deepEqual(changes, [['net'], ['net']]);
+});
+
+test('Settings can allow a server that the user refused', async t => {
+  browser(t);
+  const { runtime, context, entry } = await install(
+    { capabilities: [], optionalCapabilities: ['net'], hosts: ['*'] },
+    user(false)
+  );
+  assert.equal(await context.permissions.request('net:nas.local'), false);
+  const listed = () => runtime.grants.list(entry);
+  assert.deepEqual(listed(), [
+    { permission: 'net', allowed: false },
+    { permission: 'net:nas.local', allowed: false },
+  ]);
+  // A server is no use without the network.
+  runtime.grants.set(entry, ['net:nas.local'], true);
+  assert(listed().every(({ allowed }) => allowed));
+  assert.equal((await context.net.fetch('https://nas.local/')).status, 200);
 });
 
 test('decisions end with an update, a removal and another approval', async t => {
@@ -361,10 +438,13 @@ test('taking a permission away ends the work that used it', async t => {
     message: /nas\.local/,
   });
   assert.equal(updates, 1);
-  assert.deepEqual(
-    runtime.grants.list(entry).map(({ permission }) => permission),
-    ['net:other.test']
-  );
+  // Settings keeps the server, so that the user can allow it again.
+  assert.deepEqual(runtime.grants.list(entry), [
+    { permission: 'net:nas.local', allowed: false },
+    { permission: 'net:other.test', allowed: true },
+  ]);
+  runtime.grants.set(entry, ['net:nas.local'], true);
+  assert.equal(context.permissions.has('net:nas.local'), true);
   await runtime.enable(id, false);
   await assert.rejects(other, { name: 'AbortError' });
 });

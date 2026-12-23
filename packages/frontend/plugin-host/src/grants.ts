@@ -18,7 +18,7 @@ export type PermissionRequest = {
 type State = 'allowed' | 'ask' | 'undeclared';
 
 // The decisions belong to one approved package, so an update asks again.
-// False is a refusal, which only a click of the user can reopen.
+// False is a refusal. Work of the plugin alone can never reopen it.
 type Allowed = Record<string, boolean>;
 type Saved = { approval: string; allowed: Allowed };
 
@@ -56,10 +56,22 @@ function parseServer(permission: string) {
   }
 }
 
-/** Chromium reports a click for a few seconds. Others may not tell. */
-const clicked = () =>
-  typeof navigator === 'undefined' ||
-  (navigator.userActivation?.isActive ?? true);
+// As long as Chromium lets a page act on a click.
+const commandMs = 5000;
+
+/**
+ * Whether the user clicked or ran something with a key. The browser's own
+ * `userActivation` also counts each letter that is typed into a note.
+ */
+function isCommand(event: Event) {
+  if (!event.isTrusted || event.type === 'click') {
+    return event.isTrusted;
+  }
+  const { key, repeat, ctrlKey, metaKey, altKey } = event as KeyboardEvent;
+  return (
+    !repeat && (ctrlKey || metaKey || altKey || /^(Enter|F\d+)$/.test(key))
+  );
+}
 
 /** What the user allowed each plugin beyond its installation. */
 export class Grants {
@@ -76,6 +88,8 @@ export class Grants {
   >();
   /** One question at a time, whichever plugin asks. */
   private questions: Promise<unknown> = Promise.resolve();
+  /** When the user last clicked, unless that click answered a question. */
+  private commandAt = -Infinity;
 
   /** Origins of the AFFiNE servers this client uses. */
   appOrigins: () => string[] = () => [];
@@ -93,6 +107,13 @@ export class Grants {
           this.refresh();
         }
       });
+      const note = (event: Event) => {
+        if (isCommand(event)) {
+          this.commandAt = performance.now();
+        }
+      };
+      window.addEventListener('click', note, true);
+      window.addEventListener('keydown', note, true);
     }
   }
 
@@ -255,7 +276,12 @@ export class Grants {
   /** The user's decision, for this package only. */
   set(entry: Entry, names: string[], allow: boolean) {
     const allowed = this.allowed(entry);
-    for (const name of names) {
+    // Allowing a server means that the plugin may use the network.
+    const net =
+      allow &&
+      names.some(name => name.startsWith(prefix)) &&
+      !this.has(entry, 'net');
+    for (const name of net ? ['net', ...names] : names) {
       allowed[name] = allow;
     }
     const saved: Saved = { approval: entry.source.approval, allowed };
@@ -270,11 +296,15 @@ export class Grants {
     this.refresh();
   }
 
-  /** What Settings shows: optional capabilities and the servers added since. */
+  /**
+   * What Settings shows: optional capabilities and every server that the user
+   * decided about. A refused one stays, because it can be allowed only there
+   * if the plugin has no button for it.
+   */
   list(entry: Entry): { permission: Permission; allowed: boolean }[] {
     const { optionalCapabilities = [] } = entry.manifest;
-    const servers = Object.entries(this.allowed(entry)).flatMap(
-      ([name, allow]) => (allow && name.startsWith(prefix) ? [name] : [])
+    const servers = Object.keys(this.allowed(entry)).filter(name =>
+      name.startsWith(prefix)
     );
     return [...optionalCapabilities, ...servers].map(name => ({
       permission: name as Permission,
@@ -288,10 +318,15 @@ export class Grants {
   }
 
   /**
-   * Asks the user, unless the answer is known. After a no, only a click opens
-   * the question again, so background work cannot insist.
+   * Asks the user, unless the answer is known. A no stays, so that a plugin
+   * which tries again cannot insist. Pass `reopen` if the user wants to be
+   * asked once more.
    */
-  async request(entry: Entry, target: string | URL): Promise<boolean> {
+  async request(
+    entry: Entry,
+    target: string | URL,
+    reopen = false
+  ): Promise<boolean> {
     const { lifetime, manifest } = entry;
     const state = this.state(entry, target);
     if (state === 'undeclared') {
@@ -313,7 +348,7 @@ export class Grants {
         pattern => pattern !== '*' && coversServer(pattern, url)
       );
     const name = server ? prefix + url.host : url ? 'net' : String(target);
-    if (this.allowed(entry)[name] === false && !clicked()) {
+    if (this.allowed(entry)[name] === false && !reopen) {
       return false;
     }
     const pending = this.pending.get(lifetime) ?? new Map();
@@ -338,13 +373,12 @@ export class Grants {
         return true;
       }
       const allow = await this.ask({ plugin: manifest, permission, signal });
+      // The click on "Don't allow" is no wish to be asked again.
+      this.commandAt = -Infinity;
       if (signal.aborted) {
         return false;
       }
-      // Allowing a server means that the plugin may use the network.
-      const names = allow && !this.has(entry, 'net') ? ['net'] : [];
-      const server = permission.startsWith(prefix);
-      this.set(entry, [...(server ? names : []), permission], allow);
+      this.set(entry, [permission], allow);
       return allow;
     });
     this.questions = answer.catch(() => undefined);
@@ -360,7 +394,11 @@ export class Grants {
       },
       request: async (permission: Permission) => {
         check();
-        return this.request(entry, permission);
+        // Outside a browser, as in the test kit, nobody can click.
+        const reopen =
+          typeof window === 'undefined' ||
+          performance.now() - this.commandAt < commandMs;
+        return this.request(entry, permission, reopen);
       },
       onDidChange: (fn: (permissions: Permission[]) => void) => {
         lifetime.assertActive();

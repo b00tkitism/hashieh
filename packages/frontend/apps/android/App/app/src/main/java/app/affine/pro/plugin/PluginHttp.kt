@@ -39,8 +39,15 @@ internal class PluginHttp(
 
         @Volatile var call: Call? = null
         @Volatile var failure: IOException? = null
-        @Volatile var reading = false
+
+        /** Whether the page waits for this exchange, which then is not idle. */
+        @Volatile var busy = false
         @Volatile var used = now()
+
+        fun rest() {
+            used = now()
+            busy = false
+        }
 
         fun close() {
             call?.cancel()
@@ -60,7 +67,7 @@ internal class PluginHttp(
         val exchange = exchange(id)
         uploads.mkdirs()
         exchange.upload.appendBytes(data)
-        exchange.used = now()
+        exchange.rest()
     }
 
     /** Throws if the request is not valid, and otherwise calls [done] once. */
@@ -81,6 +88,8 @@ internal class PluginHttp(
             throw error
         }
         exchange.call = call
+        // Sending a large body or waiting for the answer can take many minutes.
+        exchange.busy = true
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 close(id)
@@ -89,7 +98,7 @@ internal class PluginHttp(
 
             override fun onResponse(call: Call, response: Response) = response.use {
                 exchange.upload.delete()
-                exchange.used = now()
+                exchange.rest()
                 done(Result.success(Answer(it.code, it.message, it.headers)))
                 try {
                     val source = it.body!!.source()
@@ -114,7 +123,7 @@ internal class PluginHttp(
     /** Waits for the next part of the response and takes all that has arrived. Null at the end. */
     fun read(id: String): ByteArray? {
         val exchange = exchanges[id] ?: throw IOException("Response closed")
-        exchange.reading = true
+        exchange.busy = true
         try {
             val part = Buffer()
             if (exchange.response.source.read(part, PART_SIZE) != -1L) {
@@ -128,8 +137,7 @@ internal class PluginHttp(
             close(id)
             throw error
         } finally {
-            exchange.used = now()
-            exchange.reading = false
+            exchange.rest()
         }
     }
 
@@ -142,7 +150,7 @@ internal class PluginHttp(
     private fun exchange(id: String) = exchanges[id] ?: run {
         // A page that drops a response does not say so.
         exchanges.forEach { (key, value) ->
-            if (!value.reading && now() - value.used > IDLE_NANOS) close(key)
+            if (!value.busy && now() - value.used > IDLE_NANOS) close(key)
         }
         Exchange().also { exchanges[id] = it }
     }

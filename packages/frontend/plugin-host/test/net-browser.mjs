@@ -22,9 +22,16 @@ const { outputFiles } = await build({
         document.body.append(el);
         const { host } = window;
         const [entry] = host.entries.values();
-        createRoot(el).render(
-          createElement(PluginGrants, { runtime: host, entry })
-        );
+        const root = createRoot(el);
+        const render = () =>
+          root.render(createElement(PluginGrants, { runtime: host, entry }));
+        render();
+        const updates = host.updates.subscribe(render);
+        window.hideSettings = () => {
+          updates();
+          root.unmount();
+          el.remove();
+        };
       };
       window.start = async hosts => {
         const id = 'org.example.test';
@@ -187,6 +194,46 @@ try {
   const redirected = await request(`http://${address(open)}/away`);
   assert.equal(redirected.code, 'permission_denied');
   assert.match(redirected.message, /localhost/);
+
+  // A plugin that tries again and again must not bring a question back. Only
+  // real input counts here: evaluate() acts as a click of its own.
+  const nas = 'nas.example:8443';
+  await page.evaluate(url => {
+    window.attempts = 0;
+    window.retries = setInterval(() => {
+      window.attempts++;
+      window.context.net.fetch(url).catch(() => {});
+    }, 100);
+  }, `https://${nas}/`);
+  const question = page.locator('dialog');
+  const attempts = async count => {
+    const start = await page.evaluate(() => window.attempts);
+    await page.waitForFunction(end => window.attempts >= end, start + count);
+  };
+  await question.waitFor();
+  assert.match(await question.innerText(), /nas\.example:8443/);
+  await question.locator('.ext-button').first().click();
+  await attempts(10);
+  assert.equal(await question.count(), 0, 'asked again after "Don\'t allow"');
+  await page.keyboard.press('a');
+  await page.mouse.click(5, 5);
+  await attempts(10);
+  assert.equal(await question.count(), 0, 'asked again while the user works');
+  await page.evaluate(() => clearInterval(window.retries));
+  // The refused server can be allowed in the settings.
+  await page.evaluate(() => window.showSettings());
+  const refusedServer = page.getByLabel(nas);
+  assert.equal(await refusedServer.isChecked(), false);
+  await refusedServer.click();
+  assert.equal(await refusedServer.isChecked(), true);
+  assert.equal(
+    await page.evaluate(
+      host => window.context.permissions.has(`net:${host}`),
+      nas
+    ),
+    true
+  );
+  await page.evaluate(() => window.hideSettings());
 
   // The first question is refused by closing it. The second answer is kept.
   const local = `http://localhost:${port}/`;

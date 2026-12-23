@@ -16,6 +16,7 @@ import java.io.InputStream
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -201,6 +202,26 @@ class PluginHttpTest {
         http.request("c")
         assertThrows(IOException::class.java) { http.read("a") }
         assertEquals("first", http.read("b")!!.decodeToString())
+    }
+
+    @Test
+    fun aRequestThatStillWaitsIsNotForgotten() {
+        var now = 0L
+        val http = PluginHttp(uploads, now = { now })
+        val answer = CountDownLatch(1)
+        respond = {
+            answer.await()
+            it.send("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone")
+        }
+        val answers = LinkedBlockingQueue<Result<PluginHttp.Answer>>()
+        http.write("a", ByteArray(3))
+        http.open("a", url, "PUT", emptyList(), answers::add)
+        received.take()
+        now = TimeUnit.MINUTES.toNanos(6)
+        http.write("b", ByteArray(3))
+        answer.countDown()
+        assertEquals(200, answers.poll(10, TimeUnit.SECONDS)!!.getOrThrow().status)
+        assertEquals("done", http.text("a"))
     }
 
     @Test

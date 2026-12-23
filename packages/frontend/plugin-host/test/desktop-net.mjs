@@ -76,6 +76,9 @@ async function check() {
     )
   );
   let step = 'start';
+  // The app has no handler either: Electron shows people an error box.
+  const uncaught = [];
+  process.on('uncaughtException', error => uncaught.push(error.message));
   setTimeout(() => {
     console.error(`Stopped at: ${step}`);
     app.exit(1);
@@ -112,6 +115,17 @@ async function check() {
           }
         }
         response.end();
+      } else if (pathname === '/gzip') {
+        response.writeHead(200, { 'content-encoding': 'gzip' });
+        response.end('this is not compressed'.repeat(100));
+      } else if (pathname === '/short') {
+        response.writeHead(429, { 'content-length': 100 });
+        response.flushHeaders();
+        setTimeout(() => request.socket.destroy(), 50);
+      } else if (pathname === '/dropped') {
+        response.setHeader('content-type', 'text/event-stream');
+        response.flushHeaders();
+        setTimeout(() => request.socket.destroy(), 50);
       } else if (pathname === '/stream') {
         closed = once(response, 'close');
         // Chromium holds back the first KB of a type that it has to guess.
@@ -194,6 +208,22 @@ async function check() {
     window.webContents.reload();
     await closed;
 
+    step = 'a body that fails before the page reads it';
+    for (const [path, message] of [
+      ['/gzip', /ERR_CONTENT_DECODING_FAILED/],
+      ['/short', /ERR_CONTENT_LENGTH_MISMATCH/],
+      ['/dropped', /ERR_INCOMPLETE_CHUNKED_ENCODING/],
+    ]) {
+      const failed = await net.fetch(first.url + path);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await assert.rejects(failed.text(), {
+        name: 'PluginError',
+        code: 'unavailable',
+        message,
+      });
+    }
+    assert.deepEqual(uncaught, []);
+
     step = 'refused';
     const refused = await serve(() => {});
     refused.server.close();
@@ -202,6 +232,7 @@ async function check() {
       code: 'unavailable',
       message: /ERR_CONNECTION_REFUSED/,
     });
+    assert.deepEqual(uncaught, []);
     console.log('desktop requests: passed');
     app.exit(0);
   } catch (error) {
