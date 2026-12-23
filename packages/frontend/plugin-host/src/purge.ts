@@ -124,21 +124,57 @@ function inNote(doc: Y.Doc, plugin: string) {
 }
 
 /**
+ * Whether an entry of a root in a note belongs to a plugin. Null stands for
+ * what is not in a map.
+ */
+function belongsTo(plugin: string, name: string, entry: string | null) {
+  return name.startsWith(blockRefs + ':')
+    ? entry !== null && refOwner(entry) === plugin
+    : parseTextRoot(name)?.plugin === plugin ||
+        recordNamespace(name) === 'ext:' + plugin;
+}
+
+// An edit of a note that can be undone keeps what it changed outside of the
+// note, see note-undo.ts. So this remembers when the data of a plugin was
+// deleted from which note.
+const purges = new WeakMap<Workspace, Map<string, Map<string, number>>>();
+let clock = 0;
+
+/** For wasPurged(). */
+export const purgeTime = () => clock;
+
+function markPurged(workspace: Workspace, note: string, plugin: string) {
+  const notes = purges.get(workspace) ?? new Map<string, Map<string, number>>();
+  purges.set(workspace, notes);
+  const plugins = notes.get(note) ?? new Map<string, number>();
+  notes.set(note, plugins);
+  plugins.set(plugin, ++clock);
+}
+
+/** Whether the user has deleted the data at this place in a note since then. */
+export function wasPurged(
+  workspace: Workspace,
+  note: string,
+  [name, entry]: string[],
+  since: number
+) {
+  const plugins = purges.get(workspace)?.get(note) ?? [];
+  return [...plugins].some(
+    ([plugin, time]) => time > since && belongsTo(plugin, name, entry ?? null)
+  );
+}
+
+/**
  * Undo in any editor of this note, also one that is closed now, could bring
  * back what was changed or deleted before. Yjs keeps such values for it, so this
  * frees them, as Yjs does with deleted values that no history needs. For other
  * devices nothing changes. Call it outside of transactions.
  */
 function forget(doc: Y.Doc, plugin: string) {
-  const roots = new Map<unknown, (entry: string | null) => boolean>();
+  const roots = new Map<unknown, string>();
   for (const [name, root] of doc.share) {
-    if (name.startsWith(blockRefs + ':')) {
-      roots.set(root, entry => entry !== null && refOwner(entry) === plugin);
-    } else if (
-      parseTextRoot(name)?.plugin === plugin ||
-      recordNamespace(name) === 'ext:' + plugin
-    ) {
-      roots.set(root, () => true);
+    if (name.startsWith('ext')) {
+      roots.set(root, name);
     }
   }
   if (!roots.size) {
@@ -156,7 +192,8 @@ function forget(doc: Y.Doc, plugin: string) {
         top = parent._item;
         parent = top.parent as Y.AbstractType<unknown>;
       }
-      if (roots.get(parent)?.(top.parentSub)) {
+      const name = roots.get(parent);
+      if (name !== undefined && belongsTo(plugin, name, top.parentSub)) {
         item.keep = false;
         item.gc(doc.store, false);
       }
@@ -315,9 +352,18 @@ export async function pluginData(
       return permission ? permission() : binding.canWriteWorkspace;
     };
     try {
-      const data = isDenied(binding, workspace, id)
-        ? 'denied'
-        : await visit(workspace, id, plugin, remove ? approve : undefined);
+      let data: Awaited<ReturnType<typeof visit>> = 'denied';
+      if (!isDenied(binding, workspace, id)) {
+        // Before, for an Undo while this reads the note, and after, for an edit
+        // that still found the data.
+        if (remove) {
+          markPurged(workspace, id, plugin);
+        }
+        data = await visit(workspace, id, plugin, remove ? approve : undefined);
+        if (remove && typeof data !== 'string') {
+          markPurged(workspace, id, plugin);
+        }
+      }
       if (typeof data === 'string') {
         result.left.push({ id, reason: data });
         return;

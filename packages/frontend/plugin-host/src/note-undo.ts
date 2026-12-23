@@ -157,6 +157,8 @@ function locate(type: Shared, names: ReadonlyMap<unknown, string>) {
 function dataPaths(doc: Y.Doc, block: string): Path[] {
   return [...doc.share].flatMap(([name, root]) => {
     if (parseTextRoot(name)?.block === block) {
+      // It has no type yet if nobody has asked for this text.
+      doc.getText(name);
       return [[name]];
     }
     if (!name.startsWith('ext:')) {

@@ -279,6 +279,44 @@ test('Undo does not bring back data that was gone before the purge', async t => 
   }
 });
 
+for (const isOpen of [true, false])
+  test(`undo() of an edit keeps deleted plugin data deleted (${isOpen ? 'open' : 'closed'} note)`, async t => {
+    const page = await filled(t);
+    const { ctx, ws, host, notes, workspace, engine } = page;
+    const note = isOpen ? notes.open : notes.closed;
+    const read = async () =>
+      isOpen ? live(page, note) : await stored({ engine }, note);
+    const original = await read();
+    const line = lineOf(original);
+    const blocks = blocksOf(original);
+    const others = kept(original, id);
+    const mine = await ctx.docs.edit(ws, note, doc => doc.deleteBlock(line));
+    // The app keeps files of deleted blocks, for Undo.
+    assert.deepEqual(Object.keys(kept(await read(), other)), [
+      `ext:$blobs:${line}`,
+    ]);
+    await host.pluginData(other, { remove: true, signal });
+    await mine.undo();
+    await engine.waitForUpdated();
+    const after = await read();
+    // The block and the data of other plugins come back.
+    assert.deepEqual(blocksOf(after), blocks);
+    assert.deepEqual(kept(after, id), others);
+    assert.equal(kept(after, other), undefined);
+    assert.equal(kept(await stored({ engine }, note), other), undefined);
+    // What the plugin saves later is not deleted data.
+    const doc = await ctx.docs.get(ws, note);
+    t.after(() => doc.dispose());
+    const content = workspace.docCollection.docs.get(note).spaceDoc;
+    content.getMap(`ext:${other}:${line}`).set('color', 'new');
+    const next = await ctx.docs.edit(ws, note, doc => doc.deleteBlock(line));
+    assert.equal(kept(content, other), undefined);
+    await next.undo();
+    assert.deepEqual(kept(content, other), {
+      [`ext:${other}:${line}`]: { color: 'new' },
+    });
+  });
+
 test('a member who can only read deletes nothing', async t => {
   const { host, notes, ...page } = await filled(t);
   await host.enable(id, false);

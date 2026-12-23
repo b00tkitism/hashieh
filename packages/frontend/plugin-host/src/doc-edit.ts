@@ -2,6 +2,7 @@ import type { DataContext, documentHandle } from './doc-handle';
 import { whenSaved } from './doc-writes';
 import { PluginError } from './errors';
 import { differences, restore } from './note-undo';
+import { purgeTime, wasPurged } from './purge';
 import { runningWrite, type TransactOptions } from './transactions';
 import type { Workspace, WorkspaceInfo } from './workspace';
 
@@ -34,6 +35,7 @@ export function noteEditor(context: DataContext, get: GetNote) {
     const doc = await get(ws, id, { signal, requireContent: true });
     const workspace = binding.require(ws);
     let changes: ReturnType<typeof differences> = [];
+    let time = 0;
     const restorePriority = workspace.engine.doc.addPriority?.(id, 100);
     try {
       try {
@@ -45,6 +47,7 @@ export function noteEditor(context: DataContext, get: GetNote) {
           runningWrite(content)?.finish.push(() => {
             if (content._transaction) {
               changes = differences(content._transaction);
+              time = purgeTime();
             }
           });
           return result;
@@ -59,7 +62,7 @@ export function noteEditor(context: DataContext, get: GetNote) {
     } finally {
       restorePriority?.();
     }
-    return changes;
+    return { changes, time };
   }
 
   return async (
@@ -72,7 +75,8 @@ export function noteEditor(context: DataContext, get: GetNote) {
     if (typeof fn !== 'function') {
       throw new PluginError('invalid', 'Expected a function');
     }
-    let changes = await edit(ws, id, fn, options);
+    const edited = await edit(ws, id, fn, options);
+    let { changes } = edited;
     let undoing: Promise<void> | undefined;
     const { signal: _, ...rest } = options;
     return {
@@ -81,7 +85,14 @@ export function noteEditor(context: DataContext, get: GetNote) {
         undoing ??= (async () => {
           if (changes.length) {
             const workspace = binding.require(ws);
-            const work = () => restore(contentOf(workspace, id), changes);
+            const work = () =>
+              restore(
+                contentOf(workspace, id),
+                // What the user has deleted since stays deleted.
+                changes.filter(
+                  ({ path }) => !wasPurged(workspace, id, path, edited.time)
+                )
+              );
             await edit(ws, id, work, rest);
             changes = [];
           }
