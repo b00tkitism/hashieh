@@ -57,7 +57,11 @@ const installed = new WeakMap<Document, HTMLStyleElement>();
  * which come later, win where they are as specific.
  */
 export function installControlStyle() {
-  const { head } = document;
+  // The host also runs without a page, as in tests of plugins.
+  const head = typeof document === 'undefined' ? undefined : document.head;
+  if (!head) {
+    return;
+  }
   let style = installed.get(document);
   if (!style?.isConnected) {
     style = document.createElement('style');
