@@ -36,6 +36,7 @@ export type AIToolSchema = BaseSchema &
 
 const forbidden = new Set(['__proto__', 'prototype', 'constructor']);
 
+/** Leaves out undefined properties, which TypeScript allows as optional ones. */
 export function copyAIJson(
   input: unknown,
   maximumBytes: number,
@@ -115,7 +116,6 @@ export function copyAIJson(
         throw new AIError('limit_exceeded');
       }
       for (const [key, descriptor] of entries) {
-        countCharacters(key.length);
         if (
           forbidden.has(key) ||
           !descriptor.enumerable ||
@@ -123,6 +123,10 @@ export function copyAIJson(
         ) {
           throw new AIError('invalid_request');
         }
+        if (descriptor.value === undefined) {
+          continue;
+        }
+        countCharacters(key.length);
         result[key] = visit(descriptor.value, depth + 1);
       }
       return result;

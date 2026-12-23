@@ -104,6 +104,19 @@ test('AI JSON copying is detached, bounded in bytes and does not execute accesso
   assert.equal({}.polluted, undefined);
 });
 
+test('AI JSON copying leaves out undefined properties and nothing else', () => {
+  const copy = copyAIJson({ a: undefined, b: [{ c: undefined, d: null }] }, 24);
+  assert.deepEqual(copy, { b: [{ d: null }] });
+  assert.deepEqual(Object.keys(copy), ['b']);
+  for (const value of [
+    [undefined],
+    { a: () => {} },
+    { constructor: undefined },
+  ]) {
+    assert.throws(() => copyAIJson(value, 100), { code: 'invalid_request' });
+  }
+});
+
 test('AI schemas count Unicode characters and remain immutable relative to author objects', () => {
   const input = { type: 'string', maxLength: 1, enum: ['😀'] };
   const compiled = compileAIToolSchema(input);

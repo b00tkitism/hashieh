@@ -728,6 +728,36 @@ test('a failing tool is counted once and logged without its arguments', async co
   assert.deepEqual([series.count, series.errors], [3, 3]);
 });
 
+test('an undefined optional field of a result or a schema counts as absent', async context => {
+  const state = await setup(context);
+  const text = { type: 'string', minLength: undefined, maxLength: 100 };
+  const outputSchema = {
+    ...schema(),
+    description: undefined,
+    properties: { query: text, title: text },
+  };
+  state.plugin.ai.registerTool({
+    ...tool(({ query }) =>
+      query === 'none'
+        ? { query: undefined, title: 'a' }
+        : { query, title: undefined }
+    ),
+    outputSchema,
+  });
+  const [descriptor] = state.list();
+  const result = await state.invoke(descriptor);
+  assert.deepEqual(result, { query: 'hello' });
+  assert(!('title' in result));
+  assert.deepEqual(state.entry.problems.records, []);
+  await assert.rejects(state.invoke(descriptor, { query: 'none' }), {
+    code: 'tool_failed',
+  });
+  assert.match(
+    state.entry.problems.records[0].error.message,
+    /does not match outputSchema\. query: /
+  );
+});
+
 test('registration names the part of a schema that is wrong', async context => {
   const { plugin } = await setup(context);
   const bad = schema();
