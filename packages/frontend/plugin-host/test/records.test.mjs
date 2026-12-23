@@ -143,6 +143,13 @@ function device(t, source) {
   return {
     doc,
     history,
+    write(values) {
+      doc.transact(() => {
+        for (const [key, value] of Object.entries(values)) {
+          recordsForWriting(doc, cards, 'upper').set(key, value);
+        }
+      }, 'user');
+    },
     join(from) {
       doc.transact(() => {
         replaceBlockData(doc, from, 'upper', true);
@@ -215,6 +222,122 @@ test('Undo of a line join leaves the card of the same plugin that joined at once
       assert.deepEqual(seen(side.doc, cards, first), { question: first });
     }
   }
+});
+
+// Two devices can put a card on one line at the same time. One is hidden.
+const meetings = {
+  'an own card and a joined one': (a, b) => {
+    a.join('one');
+    b.write({ question: 'own', answer: 'own' });
+  },
+  'two joined cards': (a, b) => {
+    a.join('one');
+    b.join('two');
+  },
+};
+
+function twoCards(t) {
+  const doc = page();
+  for (const id of ['one', 'two']) {
+    for (const key of ['question', 'answer']) {
+      doc.getMap(`${cards}:${id}`).set(key, id);
+    }
+  }
+  return [device(t, doc), device(t, doc)];
+}
+
+for (const [name, meet] of Object.entries(meetings)) {
+  test(`Undo of an added record keeps showing the same card: ${name}`, t => {
+    // The other card can also arrive after the edit.
+    for (const late of [false, true]) {
+      for (const editor of [0, 1]) {
+        const sides = twoCards(t);
+        const side = sides[editor];
+        const shown = () => sides.map(({ doc }) => seen(doc, cards, 'upper'));
+        const meets = () => sync(...sides.map(({ doc }) => doc));
+        meet(...sides);
+        if (!late) {
+          meets();
+        }
+        const before = shown();
+        side.write({ due: 1 });
+        meets();
+        const [edited] = shown();
+        const { due, ...card } = edited;
+        side.history.undo();
+        meets();
+        assert.deepEqual(shown(), [card, card]);
+        if (!late) {
+          assert.equal(due, 1);
+          assert.deepEqual(shown(), before);
+        }
+        side.history.redo();
+        meets();
+        assert.deepEqual(shown(), [edited, edited]);
+        side.history.undo();
+
+        // The next write keeps this card, not the other one.
+        side.write({ due: 2 });
+        meets();
+        assert.deepEqual(shown(), [
+          { ...card, due: 2 },
+          { ...card, due: 2 },
+        ]);
+      }
+    }
+  });
+}
+
+test('a card with a removed optional record is not a leftover', t => {
+  const [a, b] = twoCards(t);
+  a.join('one');
+  const card = { question: 'own', answer: 'own' };
+  b.write({ ...card, due: 1 });
+  recordsForWriting(b.doc, cards, 'upper').delete('due');
+  sync(a.doc, b.doc);
+  assert.deepEqual(seen(a.doc, cards, 'upper'), card);
+  assert.deepEqual(seen(b.doc, cards, 'upper'), card);
+});
+
+test('Undo keeps a new card on a line whose older card had the same record', t => {
+  const doc = page();
+  const upper = doc.getMap(`${cards}:upper`);
+  for (const key of ['question', 'answer', 'due']) {
+    upper.set(key, 'old');
+  }
+  upper.clear();
+  doc.getMap(`${cards}:one`).set('question', 'one');
+  const a = device(t, doc);
+  const b = device(t, doc);
+  a.join('one');
+  const card = { question: 'new', answer: 'new' };
+  b.write(card);
+  b.write({ due: 1 });
+  sync(a.doc, b.doc);
+  assert.deepEqual(seen(a.doc, cards, 'upper'), { ...card, due: 1 });
+  b.history.undo();
+  sync(a.doc, b.doc);
+  assert.deepEqual(seen(a.doc, cards, 'upper'), card);
+  assert.deepEqual(seen(b.doc, cards, 'upper'), card);
+});
+
+test('Undo of a write next to a leftover keeps the joined card', t => {
+  const doc = page();
+  doc.getMap(`${cards}:one`).set('question', 'Q');
+  for (const key of ['question', 'due']) {
+    doc.getMap(`${cards}:upper`).set(key, 'old');
+  }
+  const a = device(t, doc);
+  const b = device(t, doc);
+  b.write({ due: 'later' });
+  recordMaps(a.doc, cards, 'upper').forEach(map => map.clear());
+  a.join('one');
+  sync(a.doc, b.doc);
+  a.write({ due: 1 });
+  a.history.undo();
+  sync(a.doc, b.doc);
+  assert.deepEqual(seen(a.doc, cards, 'upper'), { question: 'Q' });
+  assert.deepEqual(seen(b.doc, cards, 'upper'), { question: 'Q' });
 });
 
 test('what an offline device changed in a removed card never hides a joined one', () => {

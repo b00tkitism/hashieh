@@ -34,6 +34,7 @@ export function removeBlockData(
 }
 
 const joinedSuffix = '$joined';
+const removedSuffix = '$removed';
 
 /**
  * The root for records that moved with the text of lines to the existing block
@@ -70,46 +71,73 @@ const ownMaps = (doc: Y.Doc, namespace: string, block: string) =>
     isMap
   );
 
-// Every device must see the entries in the same order.
-const joinedMaps = (doc: Y.Doc, namespace: string, block: string) =>
-  [...(read(doc, joinedRoot(namespace, block)) ?? [])]
-    .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([, map]) => map)
-    .filter(isMap);
+type Card = {
+  maps: Y.Map<unknown>[];
+  /** Only for a joined card, see `lastWrites`. */
+  removed?: unknown;
+};
 
-// A device can change a card that another device is removing. Only that change
-// survives. Yjs remembers the removed keys, so such a leftover is recognizable
-// by the share of its keys that is still there.
-function completeness(maps: Y.Map<unknown>[]) {
-  const keys = [...new Set(maps.flatMap(({ _map }) => [..._map.keys()]))];
-  return (
-    keys.filter(key => maps.some(map => map.has(key))).length / keys.length
-  );
+/**
+ * The last write of each key, also of removed ones, which Yjs remembers. A line
+ * only joins a block whose cards have been removed, and the entry
+ * `<line>$removed` keeps the last writes of those cards. It tells a leftover of
+ * a removed card from a card that lost a key in another way, such as Undo.
+ */
+const lastWrites = (maps: Y.Map<unknown>[]) =>
+  maps.flatMap(({ _map }) => [..._map.values()].map(writeId));
+const writeId = ({ lastId: { client, clock } }: Y.Item) => `${client}:${clock}`;
+
+// All cards of a plugin for a block, in the same order on every device. More
+// than one has records only after concurrent edits.
+function allCards(doc: Y.Doc, namespace: string, block: string): Card[] {
+  const root = read(doc, joinedRoot(namespace, block));
+  return [
+    { maps: ownMaps(doc, namespace, block) },
+    ...[...(root ?? [])]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .flatMap(([from, map]) =>
+        isMap(map)
+          ? [{ maps: [map], removed: root?.get(from + removedSuffix) }]
+          : []
+      ),
+  ];
 }
 
-// All cards of a plugin for a block. More than one only after concurrent edits.
 const cardsOf = (doc: Y.Doc, namespace: string, block: string) =>
-  [
-    ownMaps(doc, namespace, block),
-    ...joinedMaps(doc, namespace, block).map(map => [map]),
-  ].filter(maps => maps.some(({ size }) => size));
+  allCards(doc, namespace, block).filter(({ maps }) =>
+    maps.some(({ size }) => size)
+  );
+
+// A device can change a card that another device is removing. Only that change
+// survives. The other keys of such a leftover are still removed, and nobody has
+// written them since.
+function isLeftover({ maps }: Card, { removed }: Card) {
+  if (!Array.isArray(removed)) {
+    return false;
+  }
+  const known = new Set<unknown>(removed);
+  return maps
+    .flatMap(({ _map }) => [..._map.keys()])
+    .some(key =>
+      maps.every(({ _map }) => {
+        const item = _map.get(key);
+        return !item || (item.deleted && known.has(writeId(item)));
+      })
+    );
+}
 
 /**
  * The maps that hold a plugin's records for a block. Later maps win. The
  * namespace is `ext:<plugin ID>`. Of several whole cards, the block's own comes
- * before joined ones. A leftover never hides a whole card.
+ * before joined ones. A leftover never hides the card that joined after it was
+ * removed.
  */
 export function recordMaps(doc: Y.Doc, namespace: string, block: string) {
-  const [first = [], ...others] = cardsOf(doc, namespace, block);
-  let maps = first;
-  if (others.length && completeness(first) < 1) {
-    for (const card of others) {
-      if (completeness(card) >= completeness(maps)) {
-        maps = card;
-      }
-    }
-  }
-  return maps.filter(({ size }) => size);
+  const cards = cardsOf(doc, namespace, block);
+  const visible =
+    cards.find(card => !cards.some(other => isLeftover(card, other))) ??
+    cards[0];
+  return visible?.maps.filter(({ size }) => size) ?? [];
 }
 
 /** Whether a block has records of the plugin in another card than `map`. */
@@ -119,7 +147,9 @@ export const hasOtherCard = (
   block: string,
   map: unknown
 ) =>
-  cardsOf(doc, namespace, block).some(maps => !maps.some(item => item === map));
+  cardsOf(doc, namespace, block).some(
+    ({ maps }) => !maps.some(item => item === map)
+  );
 
 /** The map for changes to the records that `recordMaps` returns. */
 export function recordsForWriting(
@@ -128,16 +158,18 @@ export function recordsForWriting(
   block: string
 ) {
   const [visible] = recordMaps(doc, namespace, block);
-  const joined = joinedMaps(doc, namespace, block).find(map => map === visible);
+  const own = ownMaps(doc, namespace, block);
+  const joined = own.some(map => map === visible) ? undefined : visible;
   // Hidden records must not come back once the others are deleted.
   if (joined) {
-    // The maps stay, see `completeness`.
-    ownMaps(doc, namespace, block).forEach(map => map.clear());
+    // The maps stay, see `lastWrites`.
+    own.forEach(map => map.clear());
   }
   const root = read(doc, joinedRoot(namespace, block));
-  for (const [key, map] of [...(root ?? [])]) {
+  for (const [key, map] of root ?? []) {
     if (map !== joined && isMap(map) && map.size) {
       root?.delete(key);
+      root?.delete(key + removedSuffix);
     }
   }
   return joined ?? doc.getMap(`${namespace}:${block}`);
@@ -154,7 +186,16 @@ function joinRecords(
   for (const [name, value] of records.flatMap(map => [...map])) {
     joined.set(name, value instanceof Y.AbstractType ? value.clone() : value);
   }
-  doc.getMap(joinedRoot(namespace, to)).set(from, joined);
+  const root = doc.getMap(joinedRoot(namespace, to));
+  const removed = allCards(doc, namespace, to).flatMap(({ maps }) =>
+    lastWrites(maps)
+  );
+  root.set(from, joined);
+  if (removed.length) {
+    root.set(from + removedSuffix, removed);
+  } else {
+    root.delete(from + removedSuffix);
+  }
 }
 
 /**

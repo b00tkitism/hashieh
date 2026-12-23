@@ -51,6 +51,11 @@ async function open(t) {
   return {
     doc,
     events,
+    history() {
+      const history = new Y.UndoManager(blocks);
+      t.after(runtime.binding.attach(spaceDoc, history));
+      return history;
+    },
     records: doc.records('upper'),
     set(block, values) {
       doc.transact(() => {
@@ -146,4 +151,27 @@ test('a leftover of a removed card neither hides nor deletes a joined card', asy
   assert(events.length > 0);
   doc.transact(() => records.keys().forEach(key => records.delete(key)));
   assert.deepEqual(records.entries(), {});
+});
+
+test('Undo of a plugin edit does not swap the card for a hidden one', async t => {
+  const { events, records, set, join, fork, history } = await open(t);
+  set('lower', { question: 'L', answer: 'L' });
+  const peer = fork();
+  const card = { question: 'U', answer: 'U' };
+  Object.entries(card).forEach(([key, value]) => peer.set(key, value));
+  join();
+  peer.merge();
+  const undo = history();
+  assert.deepEqual(records.entries(), card);
+  set('upper', { due: 1 });
+  assert.deepEqual(records.entries(), { ...card, due: 1 });
+  events.length = 0;
+  undo.undo();
+  assert.deepEqual(records.entries(), card);
+  assert(events.length > 0);
+  undo.redo();
+  assert.deepEqual(records.entries(), { ...card, due: 1 });
+  undo.undo();
+  set('upper', { due: 2 });
+  assert.deepEqual(records.entries(), { ...card, due: 2 });
 });
