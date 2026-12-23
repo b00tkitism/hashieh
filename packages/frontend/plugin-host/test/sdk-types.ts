@@ -152,3 +152,17 @@ export function drift(
   // @ts-expect-error A method is missing.
   missing satisfies SDK.Canvas;
 }
+
+// sdk-contract.mjs must report each of these.
+export function loose(value: {
+  plain: any;
+  promise: Promise<any>;
+  record: Record<string, any>;
+  nested: Record<'usage', any>;
+  picked: Pick<{ id: any; name: string }, 'id'>;
+  optional: Partial<{ id: any }>;
+  settled: PromiseSettledResult<any>;
+  result(): Promise<Map<string, any>>;
+}) {
+  return value;
+}

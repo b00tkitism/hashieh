@@ -80,11 +80,22 @@ const checker = program.getTypeChecker();
     // TypeScript's own default for what an iterator returns when it ends.
     'context.ai.stream()<AsyncIterableIterator>',
   ]);
+  // Prove that the walk finds one wherever a type can hold it.
+  assert.deepEqual(untyped(signatures, source, root, 'loose'), [
+    'value.plain',
+    'value.promise<Promise>',
+    'value.record[]',
+    'value.nested.usage',
+    'value.picked.id',
+    'value.optional.id',
+    'value.settled<PromiseFulfilledResult>',
+    'value.result()<Promise><Map>',
+  ]);
 }
 
 // An inferred 'any' satisfies every published type, so the comparison above
 // cannot see it. List the members where the host has one.
-function untyped(program, source, root) {
+function untyped(program, source, root, name = 'contract') {
   const checker = program.getTypeChecker();
   const seen = new Set();
   const found = new Set();
@@ -104,9 +115,11 @@ function untyped(program, source, root) {
       return;
     }
     // Library and upstream types are not the host's to declare, but their
-    // arguments are, as in Promise<any>.
+    // arguments are, as in Promise<any>. A mapped type such as Record has no
+    // arguments to list; its members are the host's.
     const file = type.symbol?.declarations?.[0].getSourceFile().fileName;
-    if (file && !file.startsWith(root + '/')) {
+    const mapped = type.objectFlags & ts.ObjectFlags.Mapped;
+    if (file && !file.startsWith(root + '/') && !mapped) {
       for (const argument of checker.getTypeArguments(type)) {
         visit(argument, `${path}<${type.symbol.name}>`);
       }
@@ -133,7 +146,7 @@ function untyped(program, source, root) {
     }
   }
   const contract = source.statements.find(
-    node => ts.isFunctionDeclaration(node) && node.name.text === 'contract'
+    node => ts.isFunctionDeclaration(node) && node.name.text === name
   );
   for (const parameter of contract.parameters) {
     visit(checker.getTypeAtLocation(parameter), parameter.name.getText());
