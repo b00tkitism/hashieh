@@ -1,16 +1,15 @@
 import type * as Y from 'yjs';
 
 import { workspaceBlobs } from './blobs';
+import type { DataContext } from './doc-handle';
 import { copy, type Json } from './json';
-import { type Lifetime, Signal } from './lifetime';
-import type { WorkspaceBinding } from './workspace';
+import { Signal } from './lifetime';
 
 export function workspaceStorage(
-  binding: WorkspaceBinding,
-  id: string,
-  lifetime: Lifetime,
-  check: (capability: string) => void
+  context: DataContext,
+  openDocument: Parameters<typeof workspaceBlobs>[1]
 ) {
+  const { binding, id, lifetime, check } = context;
   const map = (write = false) => {
     check('storage');
     if (write) {
@@ -59,6 +58,6 @@ export function workspaceStorage(
       },
       delete: (key: string) => map(true).delete(key),
     },
-    blobs: workspaceBlobs(binding, lifetime, check),
+    blobs: workspaceBlobs(context, openDocument),
   };
 }

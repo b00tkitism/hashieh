@@ -27,6 +27,8 @@ export type DataContext = {
   contributions?: Contributions;
   /** Proves to other APIs that a handle came from this plugin and may write. */
   authorizations: WeakMap<object, (doc: Y.Doc, transaction: boolean) => void>;
+  /** The documents this plugin has opened, with a check that it may write. */
+  writers: WeakMap<Y.Doc, () => void>;
 };
 
 type Bound = NonNullable<ReturnType<WorkspaceBinding['bindDocument']>>;
@@ -41,6 +43,7 @@ export function documentHandle(
     writer,
     contributions,
     authorizations,
+    writers,
   }: DataContext,
   docId: string,
   { workspace, document, validate, isOpen }: Bound,
@@ -364,6 +367,13 @@ export function documentHandle(
       };
     },
   };
+  writers.set(doc, () => {
+    guard();
+    check('workspace.write');
+    if (!writable()) {
+      throw new PluginError('read_only', 'Read-only document');
+    }
+  });
   authorizations.set(handle, (source, transaction) => {
     guard(transaction);
     if (source !== doc || !writable()) {

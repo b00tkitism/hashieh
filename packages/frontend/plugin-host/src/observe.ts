@@ -36,7 +36,10 @@ export function observe(
       if (id === null || blocks.has(id)) {
         continue;
       }
-      removeBlockData(doc, id);
+      // Yjs runs this in a transaction of its own, which Undo does not see. If
+      // Undo removed the block, Redo must still find the files it needs.
+      // References without a block do not count, see blob-refs.ts.
+      removeBlockData(doc, id, true);
     }
   };
   const onChange = (transaction: Y.Transaction) => {

@@ -23,10 +23,12 @@ export function dataAPI(
     writer,
     contributions,
     authorizations: new WeakMap(),
+    writers: new WeakMap(),
   };
+  const docs = docsAPI(context);
 
   return {
-    docs: docsAPI(context),
+    docs,
     canvas: canvasAPI(
       binding,
       lifetime,
@@ -43,6 +45,6 @@ export function dataAPI(
       check
     ),
     workspaces: workspacesAPI(context),
-    storage: workspaceStorage(binding, id, lifetime, check),
+    storage: workspaceStorage(context, docs.get),
   };
 }

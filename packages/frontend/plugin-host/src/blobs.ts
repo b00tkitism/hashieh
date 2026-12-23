@@ -1,15 +1,242 @@
 import { sha } from '@blocksuite/global/utils';
+import * as Y from 'yjs';
 
+import {
+  type BlobInfo,
+  heldBlobs,
+  mayHoldBlobs,
+  releaseBlob,
+  retainBlob,
+  validKey,
+} from './blob-refs';
+import type { DataContext } from './doc-handle';
 import { PluginError, stored } from './errors';
 import { copy } from './json';
-import type { Lifetime } from './lifetime';
-import type { BlobState, WorkspaceBinding } from './workspace';
+import { abortable } from './lifetime';
+import { callSignal, isDenied } from './read-permission';
+import type { BlobState, Workspace, WorkspaceInfo } from './workspace';
+
+type BlobRef = 'workspace' | { doc: string; block: string };
+type HeldBlob = BlobInfo & { key: string; refs: BlobRef[] };
+type Held = BlobInfo & { key: string; block?: string };
+
+function parseRef(ref: BlobRef) {
+  // Plugins pass this without type checks. A misspelled field must not turn a
+  // file that belongs to one block into one that is never cleaned up.
+  if (ref === 'workspace') {
+    return undefined;
+  }
+  if (typeof ref?.doc !== 'string' || typeof ref.block !== 'string') {
+    throw new PluginError(
+      'invalid',
+      "Expected 'workspace' or a document and block ID"
+    );
+  }
+  return { doc: ref.doc, block: ref.block };
+}
+
+function firstState(workspace: Workspace, key: string) {
+  return new Promise<BlobState | undefined>(resolve => {
+    const states = workspace.engine.blob.blobState$?.(key);
+    if (!states) {
+      resolve(undefined);
+      return;
+    }
+    const done = (state?: BlobState) => {
+      clearTimeout(timer);
+      resolve(state);
+      queueMicrotask(() => subscription.unsubscribe());
+    };
+    const timer = setTimeout(done, 1000);
+    const subscription = states.subscribe(done);
+  });
+}
+
+async function upload(workspace: Workspace, key: string, signal: AbortSignal) {
+  if (workspace.flavour === 'local') {
+    // The engine reports success when there is nowhere to upload to.
+    throw new PluginError('unavailable', 'This workspace has no server');
+  }
+  try {
+    const { blob } = workspace.engine;
+    // Only the wait can be cancelled. The upload itself goes on.
+    if (blob.upload && (await abortable(signal, blob.upload(key)))) {
+      return;
+    }
+  } catch (cause) {
+    signal.throwIfAborted();
+    // The storage worker passes on the message of an error, not its class.
+    const message = cause instanceof Error ? cause.message : String(cause);
+    const state = await abortable(signal, firstState(workspace, key));
+    const code = state?.overSize
+      ? 'limit'
+      : /over capacity/i.test(message)
+        ? 'quota'
+        : /^Blob .* not found$/.test(message)
+          ? 'not_found'
+          : globalThis.navigator?.onLine === false
+            ? 'offline'
+            : 'unavailable';
+    throw new PluginError(code, message, { cause });
+  }
+  throw new PluginError('unavailable', 'Upload unavailable');
+}
 
 export function workspaceBlobs(
-  binding: WorkspaceBinding,
-  lifetime: Lifetime,
-  check: (capability: string) => void
+  { binding, id, lifetime, check, writers }: DataContext,
+  openDocument: (ws: WorkspaceInfo, docId: string) => Promise<unknown>
 ) {
+  /** Wait for work, but not longer than the plugin, workspace and caller. */
+  async function during<T>(
+    workspace: Workspace,
+    external: AbortSignal | undefined,
+    work: (signal: AbortSignal) => Promise<T>
+  ) {
+    const validate = () => {
+      check('storage');
+      if (binding.workspace !== workspace) {
+        throw new PluginError('closed', 'Closed workspace');
+      }
+      external?.throwIfAborted();
+    };
+    validate();
+    try {
+      return await work(callSignal(binding, lifetime, external));
+    } finally {
+      // Say why the wait ended instead of a plain AbortError.
+      validate();
+    }
+  }
+
+  /** The root and block of a reference, if this plugin may change it now. */
+  function target(ref: BlobRef, workspace: Workspace, add: boolean) {
+    const place = parseRef(ref);
+    if (!place) {
+      binding.writable();
+      return { doc: workspace.rootYDoc };
+    }
+    const document = binding.hasDocument(place.doc)
+      ? workspace.docCollection.docs.get(place.doc)
+      : undefined;
+    if (!document) {
+      throw new PluginError('not_found', `Unknown document ${place.doc}`);
+    }
+    const assertWritable = writers.get(document.spaceDoc);
+    if (!assertWritable) {
+      throw new PluginError(
+        'closed',
+        'Open the document with ctx.docs.get first'
+      );
+    }
+    assertWritable();
+    if (add && !document.spaceDoc.getMap('blocks').has(place.block)) {
+      throw new PluginError('not_found', 'Unknown block');
+    }
+    return { doc: document.spaceDoc, block: place.block };
+  }
+
+  function hold(
+    ref: BlobRef,
+    workspace: Workspace,
+    key: string,
+    details?: BlobInfo
+  ) {
+    const { doc, block } = target(ref, workspace, true);
+    // Inside DocHandle.transact this joins the plugin's own Undo step. By
+    // itself it is no step: Undo would appear to do nothing.
+    doc.transact(() => retainBlob(doc, block, id, key, details), id);
+  }
+
+  function changing(key: string) {
+    check('storage');
+    check('workspace.write');
+    if (!validKey(key)) {
+      throw new PluginError('invalid', 'Expected a blob key');
+    }
+    return binding.require();
+  }
+
+  /** References in one document, without opening it. */
+  async function held(
+    workspace: Workspace,
+    docId: string,
+    signal: AbortSignal
+  ) {
+    const read = (doc: Y.Doc) => [...heldBlobs(doc, id)];
+    const bound = binding.bindDocument({ id: workspace.id }, docId, lifetime);
+    if (!bound || isDenied(binding, workspace, docId)) {
+      return [];
+    }
+    const { document } = bound;
+    if (!document.loaded) {
+      const record = await workspace.engine.doc.storage.getDoc(docId);
+      signal.throwIfAborted();
+      if (!bound.isOpen()) {
+        return [];
+      }
+      if (!document.loaded) {
+        if (!record || !mayHoldBlobs(record.bin)) {
+          return [];
+        }
+        const temporary = new Y.Doc({ guid: docId });
+        try {
+          Y.applyUpdate(temporary, record.bin);
+          return read(temporary);
+        } finally {
+          temporary.destroy();
+        }
+      }
+    }
+    try {
+      await bound.waitForLoad(signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!bound.isOpen()) {
+        return [];
+      }
+      throw error;
+    }
+    return read(document.spaceDoc);
+  }
+
+  async function inventory(workspace: Workspace, signal: AbortSignal) {
+    const files = new Map<string, HeldBlob>();
+    const add = (docId: string, refs: Iterable<Held>) => {
+      for (const { key, block, size, mime } of refs) {
+        const file = files.get(key) ?? { key, refs: [] };
+        files.set(key, file);
+        file.size ??= size;
+        file.mime ??= mime;
+        file.refs.push(
+          block === undefined ? 'workspace' : { doc: docId, block }
+        );
+      }
+    };
+    add('', heldBlobs(workspace.rootYDoc, id));
+    const ids = [...workspace.docCollection.docs.keys()];
+    for (let offset = 0; offset < ids.length; offset += 4) {
+      const batch = ids.slice(offset, offset + 4);
+      const results = await abortable(
+        signal,
+        Promise.all(batch.map(docId => held(workspace, docId, signal)))
+      );
+      results.forEach((refs, index) => add(batch[index], refs));
+    }
+    const result = [...files.values()];
+    if (
+      result.some(({ size, mime }) => size === undefined || mime === undefined)
+    ) {
+      const { storage } = workspace.engine.blob;
+      const local = storage ? await abortable(signal, storage.list()) : [];
+      const known = new Map(local.map(item => [item.key, item]));
+      for (const file of result) {
+        file.size ??= known.get(file.key)?.size;
+        file.mime ??= known.get(file.key)?.mime;
+      }
+    }
+    return result.sort((a, b) => (a.key < b.key ? -1 : 1));
+  }
+
   return {
     watch(key: string, callback: (state: BlobState) => void) {
       check('storage');
@@ -28,17 +255,13 @@ export function workspaceBlobs(
       });
       return handle;
     },
-    async retry(key: string) {
+    async retry(key: string, options?: { signal?: AbortSignal }) {
       check('storage');
       check('workspace.write');
       const workspace = binding.writable();
-      if (!(await workspace.engine.blob.upload?.(key))) {
-        throw new PluginError('unavailable', 'Upload unavailable');
-      }
-      check('workspace.write');
-      if (binding.writable() !== workspace) {
-        throw new PluginError('closed', 'Closed workspace');
-      }
+      await during(workspace, options?.signal, signal =>
+        upload(workspace, key, signal)
+      );
     },
     async listLocal() {
       check('storage');
@@ -67,17 +290,40 @@ export function workspaceBlobs(
         ? new Blob([new Uint8Array(result.data)], { type: result.mime })
         : undefined;
     },
-    async put(blob: Blob) {
+    async put(
+      blob: Blob,
+      options: {
+        ref?: BlobRef;
+        waitForUpload?: boolean;
+        signal?: AbortSignal;
+      } = {}
+    ) {
       check('storage');
       check('workspace.write');
       const workspace = binding.writable();
+      const { ref, waitForUpload } = options;
+      options.signal?.throwIfAborted();
+      const validate = () => {
+        check('workspace.write');
+        if (binding.workspace !== workspace) {
+          throw new PluginError('closed', 'Closed workspace');
+        }
+        options.signal?.throwIfAborted();
+      };
+      if (ref !== undefined) {
+        // Fail before storing a file that nothing would hold.
+        const place = parseRef(ref);
+        if (place) {
+          await openDocument({ id: workspace.id }, place.doc);
+          validate();
+        }
+        target(ref, workspace, true);
+      }
       const bytes = await blob.arrayBuffer();
       // The sync server checks the native BlockSuite blob ID on upload.
       const key = await sha(bytes);
-      check('workspace.write');
-      if (binding.writable() !== workspace) {
-        throw new PluginError('closed', 'Closed workspace');
-      }
+      validate();
+      binding.writable();
       await stored(
         workspace.engine.blob.set({
           key,
@@ -85,11 +331,30 @@ export function workspaceBlobs(
           mime: blob.type,
         })
       );
-      check('workspace.write');
-      if (binding.workspace !== workspace) {
-        throw new PluginError('closed', 'Closed workspace');
+      validate();
+      if (ref !== undefined) {
+        hold(ref, workspace, key, { size: blob.size, mime: blob.type });
+      }
+      if (waitForUpload) {
+        await during(workspace, options.signal, signal =>
+          upload(workspace, key, signal)
+        );
       }
       return key;
+    },
+    retain(key: string, ref: BlobRef) {
+      hold(ref, changing(key), key);
+    },
+    release(key: string, ref: BlobRef) {
+      const { doc, block } = target(ref, changing(key), false);
+      doc.transact(() => releaseBlob(doc, block, id, key), id);
+    },
+    async list(options?: { signal?: AbortSignal }) {
+      check('storage');
+      const workspace = binding.require();
+      return during(workspace, options?.signal, signal =>
+        inventory(workspace, signal)
+      );
     },
   };
 }

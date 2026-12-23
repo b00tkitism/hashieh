@@ -1,0 +1,380 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { createHost, fixture } from './host-fixture.mjs';
+import { loadModule, Y } from './load-module.mjs';
+
+const { pluginBlobKeys } = await loadModule('../src/blob-refs.ts');
+const { removeBlockData, replaceBlockData } =
+  await loadModule('../src/snapshot.ts');
+const cards = 'org.example.cards';
+const other = 'org.example.other';
+
+const code = expected => error => {
+  assert.equal(error.name, 'PluginError');
+  assert.equal(error.code, expected);
+  return true;
+};
+
+function note(...blocks) {
+  const doc = new Y.Doc();
+  for (const id of blocks) {
+    doc
+      .getMap('blocks')
+      .set(id, new Y.Map([['sys:flavour', 'affine:paragraph']]));
+  }
+  return doc;
+}
+
+// Two documents are open in the editor's collection; `closed` was never loaded.
+async function setup(t, { upload, state = {} } = {}) {
+  const runtime = createHost();
+  const files = new Map();
+  const saved = new Map([
+    ['closed', Y.encodeStateAsUpdate(note('card', 'text'))],
+  ]);
+  const docs = new Map(
+    ['note', 'closed'].map(id => {
+      const spaceDoc = id === 'closed' ? new Y.Doc() : note('card', 'text');
+      const document = {
+        spaceDoc,
+        loaded: id !== 'closed',
+        load() {
+          Y.applyUpdate(spaceDoc, saved.get(id));
+          document.loaded = true;
+        },
+      };
+      return [id, document];
+    })
+  );
+  const workspace = {
+    id: 'notes',
+    rootYDoc: new Y.Doc(),
+    docCollection: {
+      docs,
+      slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
+    },
+    engine: {
+      doc: {
+        waitForDocLoaded: async () => {},
+        storage: { getDoc: async id => ({ bin: saved.get(id) }) },
+      },
+      blob: {
+        set: async record => files.set(record.key, record),
+        get: async key => files.get(key),
+        storage: {
+          list: async () =>
+            [...files.values()].map(({ key, data, mime }) => ({
+              key,
+              mime,
+              size: data.length,
+            })),
+        },
+        upload,
+        blobState$: () => ({
+          subscribe(next) {
+            next(state);
+            return { unsubscribe() {} };
+          },
+        }),
+      },
+    },
+  };
+  runtime.binding.set(workspace, 'note');
+  await runtime.load(
+    [cards, other].map(id =>
+      fixture(
+        id,
+        { capabilities: ['storage', 'workspace.write'] },
+        { activate: context => context }
+      )
+    )
+  );
+  await runtime.start();
+  t.after(() => runtime.binding.set());
+  return {
+    runtime,
+    workspace,
+    files,
+    saved,
+    ctx: await runtime.activate(cards),
+    second: await runtime.activate(other),
+  };
+}
+
+const file = (text = 'drawing') => new Blob([text], { type: 'image/png' });
+const used = (doc, key) => pluginBlobKeys(doc, new Set([key])).has(key);
+
+test('a held file is in use until every plugin and block releases it', async t => {
+  const { ctx, second, workspace } = await setup(t);
+  const { blobs } = ctx.storage;
+  const ref = { doc: 'note', block: 'card' };
+  const doc = workspace.docCollection.docs.get('note').spaceDoc;
+
+  const key = await blobs.put(file(), { ref });
+  assert.equal(used(doc, key), true);
+  blobs.retain(key, 'workspace');
+  assert.equal(used(workspace.rootYDoc, key), true);
+  await second.docs.get(second.workspaces.current, 'note');
+  second.storage.blobs.retain(key, ref);
+
+  assert.deepEqual(await blobs.list(), [
+    { key, size: 7, mime: 'image/png', refs: ['workspace', ref] },
+  ]);
+  assert.deepEqual(await second.storage.blobs.list(), [
+    { key, size: 7, mime: 'image/png', refs: [ref] },
+  ]);
+
+  blobs.release(key, ref);
+  blobs.release(key, ref);
+  blobs.release(key, 'workspace');
+  assert.deepEqual(await blobs.list(), []);
+  assert.equal(used(workspace.rootYDoc, key), false);
+  assert.equal(used(doc, key), true);
+  second.storage.blobs.release(key, ref);
+  assert.equal(used(doc, key), false);
+  // Releasing never deletes: a native image can have the same bytes.
+  assert.ok(await blobs.get(key));
+});
+
+test('put holds a file for a closed document, and list finds it unopened', async t => {
+  const { ctx, workspace, saved } = await setup(t);
+  const { blobs } = ctx.storage;
+  const ref = { doc: 'closed', block: 'text' };
+  const closed = workspace.docCollection.docs.get('closed');
+  assert.throws(() => blobs.retain('key', ref), code('closed'));
+
+  const key = await blobs.put(file(), { ref });
+  assert.equal(closed.loaded, true);
+  saved.set('closed', Y.encodeStateAsUpdate(closed.spaceDoc));
+  closed.loaded = false;
+  assert.deepEqual(
+    (await blobs.list()).map(({ refs }) => refs),
+    [[ref]]
+  );
+  assert.equal(closed.loaded, false);
+  assert.ok(key);
+});
+
+test('references need write access, a known place and a valid key', async t => {
+  const { ctx, runtime, workspace, files } = await setup(t);
+  const { blobs } = ctx.storage;
+  const ref = { doc: 'note', block: 'card' };
+  await ctx.docs.get(ctx.workspaces.current, 'note');
+
+  for (const [bad, expected] of [
+    [{ doc: 'note', block: 'gone' }, 'not_found'],
+    [{ doc: 'gone', block: 'card' }, 'not_found'],
+    [{ doc: 'note' }, 'invalid'],
+    ['Workspace', 'invalid'],
+    [null, 'invalid'],
+  ]) {
+    assert.throws(() => blobs.retain('key', bad), code(expected));
+    await assert.rejects(blobs.put(file(), { ref: bad }), code(expected));
+  }
+  assert.throws(() => blobs.retain('', ref), code('invalid'));
+  assert.equal(files.size, 0, 'a refused reference stores no file');
+
+  runtime.binding.readOnly = true;
+  assert.throws(() => blobs.retain('key', ref), code('read_only'));
+  assert.throws(() => blobs.release('key', ref), code('read_only'));
+  runtime.binding.readOnly = false;
+  runtime.binding.canWriteWorkspace = false;
+  assert.throws(() => blobs.retain('key', 'workspace'), code('read_only'));
+  runtime.binding.canWriteWorkspace = true;
+  await runtime.enable(cards, false);
+  assert.throws(() => blobs.retain('key', ref), code('disposed'));
+  await assert.rejects(blobs.list(), code('disposed'));
+  assert.equal(workspace.rootYDoc.share.has('plugin:$blobs'), false);
+});
+
+test('references join a transaction, and follow Undo of a deleted block', async t => {
+  const { ctx, runtime, workspace } = await setup(t);
+  const { blobs } = ctx.storage;
+  const ref = { doc: 'note', block: 'card' };
+  const { spaceDoc } = workspace.docCollection.docs.get('note');
+  const blocks = spaceDoc.getMap('blocks');
+  const history = new Y.UndoManager(blocks, {
+    trackedOrigins: new Set(['user']),
+    captureTimeout: 0,
+  });
+  t.after(runtime.binding.attach(spaceDoc, history));
+  const doc = await ctx.docs.get(ctx.workspaces.current, 'note');
+  const refs = async () => (await blobs.list()).map(({ key }) => key);
+
+  doc.transact(() => {
+    doc.records('card').set('file', { name: 'a' });
+    blobs.retain('a', ref);
+  });
+  assert.equal(history.undoStack.length, 1);
+  history.undo();
+  assert.deepEqual(await refs(), []);
+  history.redo();
+  assert.deepEqual(await refs(), ['a']);
+
+  // By itself a reference is nothing a user could undo.
+  const steps = history.undoStack.length;
+  blobs.retain('b', ref);
+  assert.equal(history.undoStack.length, steps);
+
+  // The editor removes the data of a block together with the block.
+  spaceDoc.transact(() => {
+    removeBlockData(spaceDoc, 'card');
+    blocks.delete('card');
+  }, 'user');
+  assert.deepEqual(await refs(), []);
+  history.undo();
+  assert.deepEqual(await refs(), ['a', 'b']);
+});
+
+test('Redo of an inserted block finds a file that was held outside Undo', async t => {
+  const { ctx, runtime, workspace } = await setup(t);
+  const { blobs } = ctx.storage;
+  const { spaceDoc } = workspace.docCollection.docs.get('note');
+  const blocks = spaceDoc.getMap('blocks');
+  const history = new Y.UndoManager(blocks, {
+    trackedOrigins: new Set(['user']),
+    captureTimeout: 0,
+  });
+  t.after(runtime.binding.attach(spaceDoc, history));
+  spaceDoc.transact(() => {
+    blocks.set('new', new Y.Map([['sys:flavour', 'affine:paragraph']]));
+  }, 'user');
+  const key = await blobs.put(file(), { ref: { doc: 'note', block: 'new' } });
+  history.undo();
+  assert.deepEqual(await blobs.list(), []);
+  assert.equal(used(spaceDoc, key), false);
+  history.redo();
+  assert.equal(used(spaceDoc, key), true);
+  assert.equal((await blobs.list()).length, 1);
+});
+
+test('repeating a reference writes nothing, and offline changes merge', async t => {
+  const { ctx, workspace } = await setup(t);
+  const { blobs } = ctx.storage;
+  const ref = { doc: 'note', block: 'card' };
+  const { spaceDoc } = workspace.docCollection.docs.get('note');
+  const key = await blobs.put(file(), { ref });
+  let updates = 0;
+  spaceDoc.on('update', () => updates++);
+  blobs.retain(key, ref);
+  await blobs.put(file(), { ref });
+  assert.equal(updates, 0);
+
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(spaceDoc));
+  peer.getMap('ext:$blobs:card').set(`${cards}:from-peer`, {});
+  blobs.release(key, ref);
+  Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(peer));
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(spaceDoc));
+  assert.deepEqual(
+    (await blobs.list()).map(item => item.key),
+    ['from-peer']
+  );
+  assert.deepEqual(peer.getMap('ext:$blobs:card').toJSON(), {
+    [`${cards}:from-peer`]: {},
+  });
+});
+
+test('merged and copied blocks keep the files of every source', () => {
+  const doc = new Y.Doc();
+  doc.getMap('ext:$blobs:a').set(`${cards}:1`, { size: 1 });
+  doc.getMap('ext:$blobs:b').set(`${cards}:2`, {});
+  for (const id of ['a', 'b']) {
+    replaceBlockData(doc, id, 'merged');
+    removeBlockData(doc, id);
+  }
+  assert.deepEqual(doc.getMap('ext:$blobs:merged').toJSON(), {
+    [`${cards}:1`]: { size: 1 },
+    [`${cards}:2`]: {},
+  });
+  assert.equal(doc.getMap('ext:$blobs:a').size, 0);
+});
+
+test('put confirms local storage only, unless it waits for the upload', async t => {
+  const started = Promise.withResolvers();
+  let result = started.promise;
+  const { ctx, files } = await setup(t, {
+    upload: () => result,
+    state: { overSize: true, errorMessage: 'Too large' },
+  });
+  const { blobs } = ctx.storage;
+  const key = await blobs.put(file());
+  assert.ok(files.has(key), 'resolved while nothing is uploaded');
+
+  let settled = false;
+  const waiting = blobs.put(file(), { waitForUpload: true });
+  void waiting.finally(() => (settled = true));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(settled, false);
+  started.resolve(true);
+  assert.equal(await waiting, key);
+
+  const fail = message => {
+    result = Promise.reject(new Error(message));
+    result.catch(() => {});
+  };
+  fail('Too large');
+  assert.equal(await blobs.put(file()), key);
+  const seen = [];
+  blobs.watch(key, state => seen.push(state.errorMessage));
+  assert.deepEqual(seen, ['Too large']);
+  await assert.rejects(
+    blobs.put(file(), { waitForUpload: true }),
+    code('limit')
+  );
+  await assert.rejects(blobs.retry(key), code('limit'));
+
+  // Cancelling stops the wait. The stored file and its reference stay.
+  result = new Promise(() => {});
+  const controller = new AbortController();
+  const ref = { doc: 'note', block: 'card' };
+  const cancelled = blobs.put(file('second'), {
+    ref,
+    waitForUpload: true,
+    signal: controller.signal,
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  assert.deepEqual(
+    (await blobs.list()).map(({ refs }) => refs),
+    [[ref]]
+  );
+  await assert.rejects(
+    blobs.put(file('third'), { signal: controller.signal }),
+    { name: 'AbortError' }
+  );
+  assert.equal(files.size, 2);
+});
+
+test('upload failures say what the plugin can do', async t => {
+  let message = 'Storage over capacity.';
+  const { ctx } = await setup(t, {
+    upload: async () => {
+      throw new Error(message);
+    },
+  });
+  await assert.rejects(ctx.storage.blobs.retry('key'), code('quota'));
+  message = 'Failed to fetch';
+  await assert.rejects(ctx.storage.blobs.retry('key'), code('unavailable'));
+  // What BlobFrontend.upload says about a file that is not on this device.
+  message = 'Blob key not found';
+  await assert.rejects(ctx.storage.blobs.retry('key'), code('not_found'));
+});
+
+test('a wait for the upload never succeeds in a workspace without a server', async t => {
+  // The storage engine reports success when there is nowhere to upload to.
+  const { ctx, workspace, files } = await setup(t, {
+    upload: async () => true,
+  });
+  workspace.flavour = 'local';
+  const { blobs } = ctx.storage;
+  await assert.rejects(
+    blobs.put(file(), { ref: 'workspace', waitForUpload: true }),
+    code('unavailable')
+  );
+  assert.equal(files.size, 1);
+  assert.equal((await blobs.list()).length, 1);
+  await assert.rejects(blobs.retry([...files.keys()][0]), code('unavailable'));
+});

@@ -1,5 +1,7 @@
 import * as Y from 'yjs';
 
+import { blockRefs } from './blob-refs';
+
 // A named root already has the same identity on every peer. Creating a
 // nested Y.Map on two offline peers would discard one peer's first edits.
 export function recordBlock(name: string) {
@@ -7,7 +9,11 @@ export function recordBlock(name: string) {
   return index < 0 ? undefined : name.slice(index + 1);
 }
 
-export function removeBlockData(doc: Y.Doc | null, id: string) {
+export function removeBlockData(
+  doc: Y.Doc | null,
+  id: string,
+  keepFiles = false
+) {
   if (!doc) {
     return;
   }
@@ -18,7 +24,7 @@ export function removeBlockData(doc: Y.Doc | null, id: string) {
     const block = recordBlock(key);
     if (block === undefined) {
       doc.getMap(key).delete(id);
-    } else if (block === id) {
+    } else if (block === id && !(keepFiles && key === `${blockRefs}:${id}`)) {
       doc.getMap(key).clear();
     }
   }
@@ -48,7 +54,11 @@ export function replaceBlockData(doc: Y.Doc, from: string, to: string) {
     const read = (name: string) =>
       doc.share.has(name) ? doc.getMap(name) : undefined;
     const nested = read(namespace);
-    if (read(`${namespace}:${to}`)?.size || nested?.has(to)) {
+    // Holding files for two merged blocks only keeps more of them.
+    if (
+      namespace !== blockRefs &&
+      (read(`${namespace}:${to}`)?.size || nested?.has(to))
+    ) {
       continue;
     }
     for (const [name, value] of read(`${namespace}:${from}`) ?? []) {

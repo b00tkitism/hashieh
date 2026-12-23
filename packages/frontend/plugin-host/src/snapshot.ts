@@ -1,18 +1,34 @@
 import type { TransformerMiddleware } from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 
+import { blockRefs, readBlockRefs, readRefs, retainBlob } from './blob-refs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
 import { recordBlock } from './records';
 export { removeBlockData, replaceBlockData } from './records';
+export { restoreWorkspaceData, saveWorkspaceData } from './workspace-archive';
 
 type Extra = { pluginData?: Record<string, Record<string, Json>> };
+// Hosts that do not know this name skip it, as it is no plugin's.
+const refsKey = blockRefs + ':records';
+
+function snapshotRefs(snapshot: object) {
+  const refs = (snapshot as Extra).pluginData?.[refsKey];
+  return refs && typeof refs === 'object' && !Array.isArray(refs)
+    ? readRefs(Object.entries(refs)).filter(
+        ({ plugin }) => identifier.safeParse(plugin).success
+      )
+    : [];
+}
 
 /** Write the records a snapshot carries to the block created from it. */
 export function restoreBlockData(doc: Y.Doc, id: string, snapshot: object) {
   const data = (snapshot as Extra).pluginData;
   if (!data || typeof data !== 'object') {
     return;
+  }
+  for (const { plugin, key, info } of snapshotRefs(snapshot)) {
+    retainBlob(doc, id, plugin, key, info);
   }
   for (const [key, values] of Object.entries(data)) {
     const namespace = key.replace(/:records$/, '');
@@ -37,7 +53,7 @@ export function restoreBlockData(doc: Y.Doc, id: string, snapshot: object) {
 }
 
 export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
-  return ({ slots, docCRUD }) => {
+  return ({ slots, docCRUD, assetsManager }) => {
     let doc = source;
     // A document can have one root per annotated block. Index the plugin
     // names once per export so each block only looks up its own records.
@@ -98,6 +114,16 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
           extra[key] = copy(Object.fromEntries(values));
         }
       }
+      const refs = readBlockRefs(doc, e.model.id);
+      if (refs.length) {
+        extra[refsKey] = Object.fromEntries(
+          refs.map(({ plugin, key, info }) => [`${plugin}:${key}`, info])
+        );
+        // An archive stores the files that this map lists.
+        for (const { key } of refs) {
+          assetsManager.getPathBlobIdMap().set(`plugin:${key}`, key);
+        }
+      }
       if (Object.keys(extra).length) {
         (e.snapshot as Extra).pluginData = extra;
       }
@@ -108,6 +134,18 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
       }
       const { store, id } = e.model;
       store.transact(() => restoreBlockData(store.spaceDoc, id, e.snapshot));
+      const assets = assetsManager.getAssets();
+      for (const { key, info } of snapshotRefs(e.snapshot)) {
+        const file = assets.get(key);
+        if (!file) {
+          continue;
+        }
+        // File names in an archive cannot express every type.
+        if (info.mime && file.type !== info.mime) {
+          assets.set(key, new Blob([file], { type: info.mime }));
+        }
+        assetsManager.getPathBlobIdMap().set(`plugin:${key}`, key);
+      }
     });
     return () => {
       before.unsubscribe();

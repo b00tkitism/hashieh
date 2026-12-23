@@ -20,6 +20,10 @@
       "types": "./types/preload.d.ts",
       "default": "./src/preload.ts"
     },
+    "./blob-refs": {
+      "types": "./types/blob-refs.d.ts",
+      "default": "./src/blob-refs.ts"
+    },
     "./snapshot": {
       "types": "./types/snapshot.d.ts",
       "default": "./src/snapshot.ts"
