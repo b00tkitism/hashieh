@@ -1,3 +1,4 @@
+export { isTypingOutside } from './active.js';
 export * from './consts.js';
 export * from './inline-range-provider.js';
 export * from './range-binding.js';

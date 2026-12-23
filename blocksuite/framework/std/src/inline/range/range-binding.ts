@@ -304,6 +304,11 @@ export class RangeBinding {
   };
 
   private readonly _onStdSelectionChanged = (selections: BaseSelection[]) => {
+    if (this._leavesCaret) {
+      // The next selection has to reach the page, even if it is the same.
+      this._prevTextSelection = null;
+      return;
+    }
     // TODO(@mirone): this is a trade-off, we need to use separate awareness store for every store to make sure the selection is isolated.
     const closestHost = document.activeElement?.closest('editor-host');
     if (closestHost && closestHost !== this.host) return;
@@ -374,6 +379,18 @@ export class RangeBinding {
   } | null = null;
 
   isComposing = false;
+
+  private _leavesCaret = false;
+
+  /** Change the selection, but not the caret of a user who types in a field. */
+  leaveCaret(change: () => void) {
+    this._leavesCaret = true;
+    try {
+      change();
+    } finally {
+      this._leavesCaret = false;
+    }
+  }
 
   get host() {
     return this.manager.std.host;

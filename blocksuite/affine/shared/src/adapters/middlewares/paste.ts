@@ -17,7 +17,9 @@ import {
   type TextRangePoint,
   TextSelection,
 } from '@blocksuite/std';
+import { isTypingOutside } from '@blocksuite/std/inline';
 import {
+  type BaseSelection,
   type BlockModel,
   type BlockSnapshot,
   type DeltaOperation,
@@ -326,6 +328,17 @@ class PasteTr {
     });
   };
 
+  /** The user may type in a field, such as Ask AI, while the paste loads. */
+  private readonly _select = (selected: BaseSelection) => {
+    const { host, range, selection } = this.std;
+    const select = () => selection.setGroup('note', [selected]);
+    if (isTypingOutside(host)) {
+      range.binding?.leaveCaret(select);
+    } else {
+      select();
+    }
+  };
+
   focusPasted = () => {
     const host = this.std.host;
 
@@ -351,13 +364,13 @@ class PasteTr {
             const selection = this.std.selection.create(ImageSelection, {
               blockId: target.blockId,
             });
-            this.std.selection.setGroup('note', [selection]);
+            this._select(selection);
             return;
           }
           const selection = this.std.selection.create(BlockSelection, {
             blockId: target.blockId,
           });
-          this.std.selection.setGroup('note', [selection]);
+          this._select(selection);
           return;
         }
         const selection = this.std.selection.create(TextSelection, {
@@ -368,7 +381,7 @@ class PasteTr {
           },
           to: null,
         });
-        this.std.selection.setGroup('note', [selection]);
+        this._select(selection);
       })
       .catch(console.error);
   };
@@ -408,13 +421,13 @@ class PasteTr {
       this.focusPasted();
       return;
     }
-    selection.setGroup('note', [
+    this._select(
       selection.create(TextSelection, {
         from: move(from),
         to: to && move(to),
         reverse,
-      }),
-    ]);
+      })
+    );
   };
 
   pasted = () => {

@@ -72,7 +72,10 @@ export const getInlineRangeProvider: (
     return null;
   };
 
-  const setInlineRange = (inlineRange: InlineRange | null) => {
+  const setInlineRange = (
+    inlineRange: InlineRange | null,
+    leaveCaret = false
+  ) => {
     // skip `setInlineRange` from `inlineEditor` when composing happens across blocks,
     // selection will be updated in `range-binding`
     if (rangeManager.binding?.isComposing) return;
@@ -88,7 +91,15 @@ export const getInlineRangeProvider: (
         },
         to: null,
       });
-      selectionManager.setGroup('note', [textSelection]);
+      const { binding } = rangeManager;
+      if (binding && leaveCaret) {
+        binding.leaveCaret(() =>
+          selectionManager.setGroup('note', [textSelection])
+        );
+        inlineRange$.value = inlineRange;
+      } else {
+        selectionManager.setGroup('note', [textSelection]);
+      }
     }
   };
   const inlineRange$: InlineRangeProvider['inlineRange$'] = signal(null);

@@ -29,7 +29,11 @@ export type InlineRootElement<
 
 export interface InlineRangeProvider {
   inlineRange$: Signal<InlineRange | null>;
-  setInlineRange(inlineRange: InlineRange | null): void;
+  /**
+   * @param leaveCaret - Only remember the range, because the user types in
+   * another field.
+   */
+  setInlineRange(inlineRange: InlineRange | null, leaveCaret?: boolean): void;
 }
 
 export class InlineEditor<
@@ -150,8 +154,8 @@ export class InlineEditor<
   get inlineRange$() {
     return this.inlineRangeProvider.inlineRange$;
   }
-  setInlineRange = (inlineRange: InlineRange | null) => {
-    this.inlineRangeProvider.setInlineRange(inlineRange);
+  setInlineRange = (inlineRange: InlineRange | null, leaveCaret = false) => {
+    this.inlineRangeProvider.setInlineRange(inlineRange, leaveCaret);
   };
   getInlineRange = () => {
     return this.inlineRange$.peek();

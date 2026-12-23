@@ -1357,61 +1357,178 @@ await check(
   }
 );
 
-await check(
-  'a line that changes later leaves the focus in a field',
-  async page => {
-    await single(page);
-    await slowPicture(page);
-    await decideLater(page, { types: ['text/plain'] });
+/** Text fields as a Lit component has them, which the document cannot see. */
+const defineField = page =>
+  page.evaluate(() => {
+    if (customElements.get('shadow-field')) return;
+    customElements.define(
+      'shadow-field',
+      class extends HTMLElement {
+        constructor() {
+          super();
+          this.attachShadow({ mode: 'open' }).innerHTML =
+            '<textarea id="field"></textarea>';
+        }
+      }
+    );
+  });
+/** Places where the user can type while the note keeps its selection. */
+const fields = {
+  'a field': async page => {
     await page.evaluate(() =>
       document.body.insertAdjacentHTML('beforeend', '<input id="field">')
     );
-    const field = page.locator('#field');
-    await line(page, 'left').click();
-    await page.keyboard.press('End');
-    await transfer(page, 'paste', withPicture);
-    await release(page);
-    await settle(page);
-    await field.click();
-    await page.keyboard.type('ab');
-    assert.ok(!(await lines(page)).includes('affine:image'));
-    await page.waitForFunction(() =>
-      stores.a
-        .getModelById(blocks.a.note)
-        .children.some(({ flavour }) => flavour === 'affine:image')
-    );
-    await settle(page);
-    await page.keyboard.type('cd');
-    await settle(page);
-    assert.equal(await field.inputValue(), 'abcd');
-    assert.deepEqual(await lines(page), [
-      'first line1',
-      'affine:image',
-      '2',
-      'second line',
-    ]);
-    // Another client changes the line that the user has just left.
-    await line(page, 'left').click();
-    await page.keyboard.press('End');
-    await settle(page);
-    await field.click();
-    await page.keyboard.press('End');
-    await page.evaluate(() =>
-      remote('a', 0, block => block.get('prop:text').insert(0, 'PEER '))
-    );
-    await settle(page);
-    await page.keyboard.type('ef');
-    await settle(page);
-    assert.equal(await field.inputValue(), 'abcdef');
-    assert.equal((await texts(page))[0], 'PEER first line1');
-    // Back in the line, the caret is where the user puts it.
-    await line(page, 'left').click();
-    await page.keyboard.press('End');
-    await page.keyboard.type('!');
-    await settle(page);
-    assert.equal((await texts(page))[0], 'PEER first line1!');
-  }
-);
+    return page.locator('#field').last();
+  },
+  'a popover of a plugin': async page => {
+    await defineField(page);
+    await page.evaluate(() => {
+      window.panel?.dispose();
+      window.panel = ctx.ui.openPanel(
+        'Form',
+        el => {
+          el.append(document.createElement('shadow-field'));
+          return { dispose() {} };
+        },
+        { presentation: 'popover' }
+      );
+    });
+    return page.locator('#field').last();
+  },
+  // As the box of Ask AI.
+  'a box in the page': async page => {
+    await defineField(page);
+    await page.evaluate(() => {
+      const box = document.createElement('shadow-field');
+      box.contentEditable = 'false';
+      box.dataset.rangeSyncExclude = 'true';
+      document.querySelector('affine-page-root').append(box);
+    });
+    return page.locator('#field').last();
+  },
+  'a frame': async page => {
+    await page.evaluate(() => {
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<input id="field">';
+      document.body.append(frame);
+    });
+    return page.frameLocator('iframe >> nth=-1').locator('#field');
+  },
+};
+/** Where the editor has the caret, also while the user types elsewhere. */
+const selectedAt = page =>
+  page.evaluate(() => {
+    const [at] = document.querySelector('editor-host').selection.value;
+    return at?.from && [blocks.a.indexOf(at.from.blockId), at.from.index];
+  });
+
+for (const [name, open] of Object.entries(fields)) {
+  await check(
+    `a line that changes later leaves the focus in ${name}`,
+    async page => {
+      await single(page);
+      await slowPicture(page);
+      await decideLater(page, { types: ['text/plain'] });
+      await line(page, 'left').click();
+      await page.keyboard.press('End');
+      await transfer(page, 'paste', withPicture);
+      await release(page);
+      await settle(page);
+      let field = await open(page);
+      await field.click();
+      await page.keyboard.type('ab');
+      assert.ok(!(await lines(page)).includes('affine:image'));
+      await page.waitForFunction(() =>
+        stores.a
+          .getModelById(blocks.a.note)
+          .children.some(({ flavour }) => flavour === 'affine:image')
+      );
+      await settle(page);
+      await page.keyboard.type('cd');
+      await settle(page);
+      assert.equal(await field.inputValue(), 'abcd');
+      assert.deepEqual(await lines(page), [
+        'first line1',
+        'affine:image',
+        '2',
+        'second line',
+      ]);
+      // Another client changes the line that the user has just left.
+      await line(page, 'left').click();
+      await page.keyboard.press('End');
+      await settle(page);
+      field = await open(page);
+      await field.click();
+      await page.keyboard.type('ab');
+      for (let i = 1; i < 3; i++) {
+        await page.evaluate(() =>
+          remote('a', 0, block => block.get('prop:text').insert(0, 'PEER '))
+        );
+        await settle(page);
+        // The caret of the editor stays with the text around it.
+        assert.deepEqual(await selectedAt(page), [0, 11 + 5 * i]);
+        await page.keyboard.type('cd');
+      }
+      await settle(page);
+      assert.equal(await field.inputValue(), 'abcdcd');
+      assert.equal((await texts(page))[0], 'PEER PEER first line1');
+      // Back in the line, the caret is where the user puts it.
+      await line(page, 'left').click();
+      await page.keyboard.press('End');
+      await page.keyboard.type('!');
+      await settle(page);
+      assert.equal((await texts(page))[0], 'PEER PEER first line1!');
+    }
+  );
+
+  await check(
+    `a cell that changes later leaves the focus in ${name}`,
+    async page => {
+      await single(page);
+      const table = await page.evaluate(() => addTable('a'));
+      await page.locator('affine-table-cell rich-text').first().click();
+      await page.keyboard.press('End');
+      await page.keyboard.type('!');
+      await settle(page);
+      const field = await open(page);
+      await field.click();
+      await page.keyboard.type('ab');
+      await page.evaluate(table => {
+        blocks.a.push(table);
+        remote('a', blocks.a.length - 1, block =>
+          block.get('prop:cells.r:c.text').insert(0, 'PEER ')
+        );
+      }, table);
+      await settle(page);
+      await page.keyboard.type('cd');
+      await settle(page);
+      assert.equal(await field.inputValue(), 'abcd');
+      assert.equal((await cellTexts(page, table))[0], 'PEER one cell!');
+    }
+  );
+}
+
+await check('a box in the page can give the caret back', async page => {
+  await single(page);
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await settle(page);
+  const field = await fields['a box in the page'](page);
+  await field.click();
+  await page.evaluate(() =>
+    remote('a', 0, block => block.get('prop:text').insert(0, 'PEER '))
+  );
+  await settle(page);
+  // Ask AI does this when it starts, with the focus still in its box.
+  await page.evaluate(() => {
+    const { selection } = document.querySelector('editor-host');
+    selection.set([...selection.value]);
+  });
+  await settle(page);
+  await page.keyboard.type('!');
+  await waitForText(page, 0, 'PEER first line!');
+  assert.equal(await field.inputValue(), '');
+});
 
 for (const [name, edit, expected, index = 0] of [
   [

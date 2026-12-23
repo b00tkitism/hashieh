@@ -6,6 +6,7 @@ import * as Y from 'yjs';
 
 import type { VLine } from '../components/v-line.js';
 import type { InlineEditor } from '../inline-editor.js';
+import { isTypingOutside } from '../range/active.js';
 import type { InlineRange } from '../types.js';
 import { deltaInsertsToChunks } from '../utils/delta-convert.js';
 
@@ -53,7 +54,11 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
     };
     if (!this.editor.isValidInlineRange(newInlineRange)) return;
 
-    this.editor.setInlineRange(newInlineRange);
+    if (!isTypingOutside(this.editor.rootElement)) {
+      this.editor.setInlineRange(newInlineRange);
+      return;
+    }
+    this.editor.rangeService.keepInlineRange(newInlineRange);
   };
 
   private readonly _onYTextChange = (
@@ -92,17 +97,6 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
         this._pendingRemoteInlineRangeSync = false;
       },
     });
-  };
-
-  /** Text can change by itself, which must not take the focus out of a field. */
-  private readonly _isTypingElsewhere = () => {
-    const { activeElement } = document;
-    return (
-      activeElement instanceof HTMLElement &&
-      (activeElement.isContentEditable ||
-        activeElement.matches('input, textarea')) &&
-      !activeElement.contains(this.editor.rootElement)
-    );
   };
 
   private _rendering = false;
@@ -191,7 +185,10 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
         }
         this._rendering = false;
         this.editor.slots.renderComplete.next();
-        if (!this._isTypingElsewhere()) this.editor.syncInlineRange();
+        // Text can change by itself, which must not take the focus out of a field.
+        if (!isTypingOutside(this.editor.rootElement)) {
+          this.editor.syncInlineRange();
+        }
       })
       .catch(error => {
         if (renderVersion === this._renderVersion) {

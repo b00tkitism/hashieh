@@ -43,6 +43,24 @@ export function shouldDeactivateEditorOnFocusOut(
 }
 
 /**
+ * Whether the user types in a field that is not a part of `root`, which is a
+ * line or an editor host, and does not contain it either.
+ */
+export function isTypingOutside(root: HTMLElement | null) {
+  // The document only knows the outermost element around a shadow root.
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  if (!(active instanceof HTMLElement)) return false;
+  if (active.matches('input, textarea, iframe')) return true;
+  const isInHost =
+    active.closest<HTMLElement>('editor-host') === root &&
+    !isRangeSyncExcludedTarget(active);
+  return active.isContentEditable && !active.contains(root) && !isInHost;
+}
+
+/**
  * Check if the active element is in the editor host.
  * TODO(@mirone): this is a trade-off, we need to use separate awareness store for every store to make sure the selection is isolated.
  *

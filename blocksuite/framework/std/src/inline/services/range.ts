@@ -255,6 +255,8 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
         }
 
         if (editor.inlineRangeProviderOverride) return;
+        // A sync that waits for the text to be drawn would miss the lock.
+        if (this._syncInlineRangeLock) return;
 
         if (this.editor.renderService.rendering) {
           const subscription = editor.slots.renderComplete.subscribe(() => {
@@ -281,6 +283,13 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
   };
   unlockSyncInlineRange = () => {
     this._syncInlineRangeLock = false;
+  };
+  /** Set the range, but leave the caret to a user who types in a field. */
+  keepInlineRange = (inlineRange: InlineRange) => {
+    const isLocked = this._syncInlineRangeLock;
+    this._syncInlineRangeLock = true;
+    this.editor.setInlineRange(inlineRange, true);
+    this._syncInlineRangeLock = isLocked;
   };
   /**
    * sync the dom selection from inline range for **this Editor**
