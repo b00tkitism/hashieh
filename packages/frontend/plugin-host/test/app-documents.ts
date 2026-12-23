@@ -21,16 +21,17 @@ export { WorkspaceService } from '../../core/src/modules/workspace/services/work
 export { WorkspacesService } from '../../core/src/modules/workspace/services/workspaces';
 export { blockAdapters } from '../src/block-adapters';
 export { Contributions } from '../src/contributions';
-export { exportNote, readContent } from '../src/convert';
+export { exportNote, markdownReader, readContent } from '../src/convert';
 export { documentServices } from '../src/core-documents';
-export { databaseExtensions } from '../src/database-views';
-export { modules } from '../src/shared';
 export { organisationServices } from '../src/core-organisation';
 export { coreUserData, userDataServices } from '../src/core-user-data';
+export { databaseExtensions } from '../src/database-views';
 export { connectWorkspaces } from '../src/known-workspaces';
 export { Lifetime } from '../src/lifetime';
 export { MountPoint } from '../src/mount';
 export { bindNavigation } from '../src/navigation';
+export { markdownView } from '../src/render-markdown';
+export { modules } from '../src/shared';
 export * from './core-services';
 export { DatabaseBlockDataSource } from '@blocksuite/affine/blocks/database';
 export {

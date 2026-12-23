@@ -91,7 +91,51 @@ export type Content = {
   isWhole: boolean;
   /** The IDs that blocks had where they came from. */
   origins: ReadonlyMap<string, string>;
+  /** What blocks showed of a canvas, by their IDs here. */
+  references: ReadonlyMap<string, string>;
 };
+
+const elementsOf = (surface: Block) => {
+  const elements = surface.get('prop:elements');
+  const value = elements instanceof Y.Map ? elements.get('value') : undefined;
+  return value instanceof Y.Map ? (value as Y.Map<unknown>) : undefined;
+};
+const surfaces = (doc: Y.Doc) =>
+  [...blocksOf(doc).values()].filter(
+    block => block.get('sys:flavour') === 'affine:surface'
+  );
+/** How many things lie on the canvas, without the notes. */
+export const canvasSize = (doc: Y.Doc) =>
+  surfaces(doc).reduce(
+    (sum, surface) =>
+      sum +
+      (elementsOf(surface)?.size ?? 0) +
+      (childrenOf(surface)?.length ?? 0),
+    0
+  );
+
+/**
+ * Let blocks that show a part of a canvas find it in `holder`, the note they
+ * will be in. Without it there they name the original again, which AFFiNE also
+ * finds in other notes. Returns those that `holder` does not have.
+ */
+export function linkCanvas({ doc, references }: Content, holder = doc) {
+  const isThere = (id: string) =>
+    blocksOf(holder).has(id) ||
+    surfaces(holder).some(surface => elementsOf(surface)?.has(id));
+  const missing = new Set<string>();
+  for (const [id, original] of references) {
+    const block = blocksOf(doc).get(id);
+    if (!block || isThere(String(block.get('prop:reference')))) {
+      continue;
+    }
+    block.set('prop:reference', original);
+    if (!isThere(original)) {
+      missing.add(original);
+    }
+  }
+  return [...missing];
+}
 
 /** Put the blocks into another note. Call it in a transaction of that note. */
 export function insertContent(

@@ -16,6 +16,7 @@ import {
   type ExtensionType,
   getAssetName,
   nanoid,
+  type Store,
   Transformer,
   type TransformerMiddleware,
 } from '@blocksuite/affine/store';
@@ -125,18 +126,33 @@ function filesOf(root: BlockSnapshot) {
   return keys;
 }
 
+/**
+ * A custom block with the hidden line around it, which can hold its text and
+ * the blocks in it. The same as `draftWithMirror` in BlockSuite.
+ */
+function withLine(store: Store, block: BlockSnapshot, parent?: BlockSnapshot) {
+  if (!parent || store.getMirror(block.id)?.id !== parent.id) {
+    return block;
+  }
+  const { frames } = store.schema.get(block.flavour)?.model ?? {};
+  return frames?.includes('children')
+    ? parent
+    : { ...parent, children: [block] };
+}
+
 /** Only these blocks, with what is below them, in the order of the note. */
-function select(root: BlockSnapshot, ids: string[]) {
+function select(store: Store, root: BlockSnapshot, ids: string[]) {
   const wanted = new Set(ids);
   const found: BlockSnapshot[] = [];
-  const visit = (block: BlockSnapshot) => {
+  const visit = (block: BlockSnapshot, parent?: BlockSnapshot) => {
     if (wanted.has(block.id)) {
-      found.push(block);
-      for (const { id } of walk(block)) {
+      const whole = withLine(store, block, parent);
+      found.push(whole);
+      for (const { id } of walk(whole)) {
         wanted.delete(id);
       }
     } else {
-      block.children.forEach(visit);
+      block.children.forEach(child => visit(child, block));
     }
   };
   visit(root);
@@ -176,16 +192,17 @@ export async function exportNote(
     document.load();
     Y.applyUpdate(document.spaceDoc, content);
     const job = newJob();
-    const snapshot = job.docToSnapshot(
-      document.getStore({ id, extensions: source.extensions }).load()
-    );
+    const store = document
+      .getStore({ id, extensions: source.extensions })
+      .load();
+    const snapshot = job.docToSnapshot(store);
     if (!snapshot) {
       throw new PluginError('unavailable', 'The note could not be read');
     }
     const title = source.titles.find(meta => meta.id === id)?.title ?? '';
     snapshot.meta = { ...snapshot.meta, id, title };
     if (blockIds) {
-      snapshot.blocks = select(snapshot.blocks, blockIds);
+      snapshot.blocks = select(store, snapshot.blocks, blockIds);
     }
     const warnings: string[] = [];
     const { assetsManager: assets } = job;
@@ -307,6 +324,7 @@ export async function readContent(
   try {
     const warnings: string[] = [];
     const origins = new Map<string, string>();
+    const references = new Map<string, string>();
     const isWhole = format === 'snapshot';
     const job = newJob(
       defaultImageProxyMiddleware,
@@ -326,6 +344,10 @@ export async function readContent(
             event.type === 'block' ? known.get(event.snapshot) : undefined;
           if (event.type === 'block' && from !== undefined) {
             origins.set(event.model.id, from);
+            const { flavour, props } = event.snapshot;
+            if (flavour === 'affine:surface-ref' && props.reference) {
+              references.set(event.model.id, String(props.reference));
+            }
           }
         });
         return () => {
@@ -408,6 +430,7 @@ export async function readContent(
       blocks: notes.flatMap(note => note.children.map(({ id }) => id)),
       isWhole,
       origins,
+      references,
       title: found ?? '',
       files,
       warnings,

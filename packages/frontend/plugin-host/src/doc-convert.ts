@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { blockAccess } from './block-access';
 import type { Asset, Format } from './convert';
-import { insertContent } from './copy-blocks';
+import { canvasSize, insertContent, linkCanvas } from './copy-blocks';
 import type { noteEditor } from './doc-edit';
 import type { DataContext } from './doc-handle';
 import type { lifecycleAPI } from './doc-lifecycle';
@@ -252,7 +252,10 @@ export function convertAPI(
           context.files.set(key, { size: file.size, mime: file.type });
         }
         const { blocks: blockIds, warnings } = content;
+        const warnMissing = (ids: string[]) =>
+          warnings.push(...ids.map(id => `Missing canvas element: ${id}`));
         if (!into) {
+          warnMissing(linkCanvas(content));
           const docId = await make(ws, {
             title: content.title,
             content,
@@ -261,6 +264,10 @@ export function convertAPI(
           return { docId, blockIds, warnings };
         }
         const { doc: docId, parent, before } = into;
+        const size = canvasSize(content.doc);
+        if (size) {
+          warnings.push(`Left out: the canvas (${size})`);
+        }
         const write = () => {
           const document = documentOf(workspace, docId);
           const { spaceDoc } = document;
@@ -285,6 +292,7 @@ export function convertAPI(
               );
             }
           }
+          warnMissing(linkCanvas(content, spaceDoc));
           writesDirectly(spaceDoc);
           insertContent(content, spaceDoc, place.parent, place.index);
         };

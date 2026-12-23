@@ -44,11 +44,6 @@ type Place = {
   parent: { node: BlockSnapshot } | null;
   index: number | null;
 };
-/** The hidden line around a card. It holds the text for clients without it. */
-const lineOf = ({ parent, index }: Place) =>
-  index === 0 && parent?.node.flavour === 'affine:paragraph'
-    ? parent.node
-    : undefined;
 
 function call<T>(run: () => T, what: string): T | undefined {
   try {
@@ -81,6 +76,17 @@ export function blockAdapters(
   lifetime: Lifetime
 ): ExtensionType {
   const { flavour } = spec;
+  /**
+   * The hidden line around a card, which holds the text for clients without it.
+   * If someone changed the text there, it is a line like others. See `getMirror`
+   * in the store of BlockSuite.
+   */
+  const lineOf = ({ node, parent, index }: Place) =>
+    index === 0 &&
+    parent?.node.flavour === 'affine:paragraph' &&
+    (spec.editableText || readText(parent.node) === readText(node))
+      ? parent.node
+      : undefined;
   const write = (format: 'markdown' | 'html', place: Place) => {
     const convert = spec.export?.[format];
     if (!convert || lifetime.disposed) {

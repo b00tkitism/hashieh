@@ -271,6 +271,77 @@ test('a snapshot brings back everything, with new IDs', async t => {
   assert.equal(text.warnings.length > 0, true);
 });
 
+test('a snapshot goes into a note without its canvas, and says so', async t => {
+  const page = await open(t);
+  const { ctx, ws, workspace } = page;
+  const snapshot = { format: 'snapshot' };
+  const id = await ctx.docs.create(ws, { title: 'Canvas' });
+  const other = await ctx.docs.create(ws, { title: 'Other' });
+  const store = workspace.docCollection.docs.get(id).getStore({ id }).load();
+  const [surface] = store.getModelsByFlavour('affine:surface');
+  const shape = surface.addElement({ type: 'shape', xywh: '[0,0,10,10]' });
+  const frame = store.addBlock(
+    'affine:frame',
+    { xywh: '[0,0,9,9]' },
+    surface.id
+  );
+  const doc = await ctx.docs.get(ws, id);
+  const noteOf = async id =>
+    (await ctx.docs.readBlocks(ws, id)).find(
+      ({ flavour }) => flavour === 'affine:note'
+    ).id;
+  const parent = await noteOf(id);
+  doc.transact(() => {
+    for (const reference of [shape, frame]) {
+      doc.insertBlock(parent, {
+        flavour: 'affine:surface-ref',
+        props: { reference },
+      });
+    }
+  });
+  const refs = doc.block(parent).children.slice(-2);
+  const shown = async (id, blockIds) =>
+    (await ctx.docs.readBlocks(ws, id))
+      .filter(
+        ({ id, flavour }) =>
+          flavour === 'affine:surface-ref' &&
+          (!blockIds || blockIds.includes(id))
+      )
+      .map(({ props }) => props.reference);
+  const whole = await exported(page, id, snapshot);
+  // A note of its own has the canvas.
+  const own = await ctx.docs.import(ws, whole.text, snapshot);
+  assert.deepEqual(own.warnings, []);
+  const elements = (await ctx.docs.readBlocks(ws, own.docId)).map(
+    ({ id }) => id
+  );
+  const [ownShape, ownFrame] = await shown(own.docId);
+  assert.equal(ownShape, shape);
+  assert(ownFrame !== frame && elements.includes(ownFrame));
+  // AFFiNE finds the original in the other note, unless that is gone.
+  const missing = [shape, frame].map(id => `Missing canvas element: ${id}`);
+  const elsewhere = await ctx.docs.import(ws, whole.text, {
+    ...snapshot,
+    into: { doc: other, parent: await noteOf(other) },
+  });
+  assert.deepEqual(elsewhere.warnings, [
+    'Left out: the canvas (2)',
+    ...missing,
+  ]);
+  assert.deepEqual(await shown(other), [shape, frame]);
+  // Here they are.
+  const same = await ctx.docs.import(ws, whole.text, {
+    ...snapshot,
+    into: { doc: id, parent },
+  });
+  assert.deepEqual(same.warnings, ['Left out: the canvas (2)']);
+  assert.deepEqual(await shown(id, same.blockIds), [shape, frame]);
+  const part = await exported(page, id, { ...snapshot, blockIds: refs });
+  const alone = await ctx.docs.import(ws, part.text, snapshot);
+  assert.deepEqual(alone.warnings, missing);
+  assert.deepEqual(await shown(alone.docId), [shape, frame]);
+});
+
 test('what cannot be imported leaves nothing behind', async t => {
   const page = await open(t);
   const { ctx, ws } = page;

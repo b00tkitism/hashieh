@@ -249,7 +249,7 @@ function single(block: BlockSnapshot, context: Context): Node[] {
       }
       // The line around a custom block has the text of that block.
       const below = draw(
-        children.filter(({ flavour }) => !flavour.startsWith('ext:')),
+        children.filter(({ flavour }) => flavour.startsWith('affine:')),
         context
       );
       const lines = [...(line.hasChildNodes() ? [line] : []), ...below];
