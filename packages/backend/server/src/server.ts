@@ -4,7 +4,7 @@ import type { RawBodyRequest } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
-import { raw } from 'express';
+import { json, raw } from 'express';
 import graphqlUploadExpress from 'graphql-upload/graphqlUploadExpress.mjs';
 
 import {
@@ -46,6 +46,11 @@ export function configureBodyParsers(
         req.rawBody = buffer;
       },
     })
+  );
+  app.use(
+    `${serverPrefix ? `/${serverPrefix}` : ''}/api/copilot/plugins/generate`,
+    // 10 MB of files as base64, and the text.
+    json({ limit: 16 * OneMB })
   );
   app.useBodyParser('raw', { limit: 100 * OneMB });
 }

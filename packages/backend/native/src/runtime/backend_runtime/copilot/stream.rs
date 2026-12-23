@@ -13,7 +13,7 @@ use llm_adapter::{
   router::ExecutableRequest,
 };
 use llm_runtime::{
-  AccumulatedToolCall, RuntimeRouteEvent, ToolCallbackRequest, ToolCallbackResponse, ToolExecutionResult,
+  AccumulatedToolCall, RoundOutcome, RuntimeRouteEvent, ToolCallbackRequest, ToolCallbackResponse, ToolExecutionResult,
   ToolLoopEvent, run_tool_loop,
 };
 use napi::{
@@ -40,6 +40,12 @@ pub(super) type PreparedCopilotExecution = (
   AuthorizedRouteTargets,
   Option<Zeroizing<String>>,
 );
+
+/// Version of streams whose caller runs the tools. Since version 1 a stream with
+/// `max_steps` 0 ends after one round: with every tool call, then `done`.
+#[napi_derive::napi]
+#[cfg_attr(test, allow(dead_code))]
+pub const COPILOT_CLIENT_TOOLS_VERSION: u32 = 1;
 
 const STREAM_END: &str = "__AFFINE_COPILOT_STREAM_END__";
 const TOOL_CALLBACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -88,7 +94,7 @@ impl BackendRuntime {
       let result = run_stream(
         &mut execution,
         messages,
-        max_steps.max(1) as usize,
+        max_steps as usize,
         &callback,
         &tool_callback,
         &worker_aborted,
@@ -123,22 +129,31 @@ fn run_stream(
 ) -> std::result::Result<(), String> {
   let result = run_tool_loop(
     &mut messages,
-    max_steps,
+    max_steps.max(1),
     |messages| {
       let mut route_events = Vec::new();
+      let mut announced = 0;
       let result = dispatch_round(
         DefaultHttpClient::default(),
         &mut execution.plan,
         messages,
         || aborted.load(Ordering::Relaxed) || Instant::now() >= deadline,
-        |event| emit_json(callback, event).map_err(transport_error),
+        |event| {
+          announced += usize::from(matches!(event, ToolLoopEvent::ToolCall { .. }));
+          emit_json(callback, event).map_err(transport_error)
+        },
         |event: RuntimeRouteEvent| route_events.push(event),
       );
       for event in route_events {
         let event = execution.project(event).map_err(|error| error.to_string())?;
         emit_json(callback, &event)?;
       }
-      result.map_err(|error| error.to_string())
+      let outcome = result.map_err(|error| error.to_string())?;
+      if max_steps == 0 {
+        hand_over(outcome, announced, |event| emit_json(callback, event))
+      } else {
+        Ok(outcome)
+      }
     },
     |call: &AccumulatedToolCall| execute_tool(tool_callback, call, aborted, deadline),
     |event: &ToolLoopEvent| emit_json(callback, event),
@@ -149,6 +164,22 @@ fn run_stream(
   } else {
     result
   }
+}
+
+/// Leaves the tool calls of a round to the caller, so that the run ends with
+/// `done`. A call that the provider never finished was not announced yet.
+fn hand_over(
+  outcome: RoundOutcome,
+  announced: usize,
+  mut emit: impl FnMut(&ToolLoopEvent) -> std::result::Result<(), String>,
+) -> std::result::Result<RoundOutcome, String> {
+  for call in outcome.tool_calls.into_iter().skip(announced) {
+    emit(&call.into())?;
+  }
+  Ok(RoundOutcome {
+    tool_calls: Vec::new(),
+    final_done: outcome.final_done,
+  })
 }
 
 fn emit_json(
@@ -256,5 +287,59 @@ type ToolResultSender = Arc<Mutex<Option<mpsc::SyncSender<std::result::Result<To
 fn send_tool_result(sender: &ToolResultSender, result: std::result::Result<ToolCallbackResponse, String>) {
   if let Some(sender) = sender.lock().expect("tool callback sender poisoned").take() {
     let _ = sender.send(result);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::*;
+
+  #[test]
+  fn caller_gets_every_tool_call_and_then_the_reason() {
+    let call = |id: &str, error: Option<&str>| AccumulatedToolCall {
+      id: id.into(),
+      name: "find".into(),
+      args: json!({}),
+      raw_arguments_text: None,
+      argument_parse_error: error.map(Into::into),
+      thought: None,
+    };
+    let mut events = Vec::new();
+    let mut done = serde_json::Value::Null;
+    let mut rounds = 0;
+    let mut messages = Vec::new();
+    run_tool_loop(
+      &mut messages,
+      1,
+      |_| {
+        rounds += 1;
+        // The first call was announced while it streamed. The second was cut off.
+        let outcome = RoundOutcome {
+          tool_calls: vec![call("a", None), call("b", Some("EOF"))],
+          final_done: Some(ToolLoopEvent::Done {
+            finish_reason: Some("length".into()),
+            usage: None,
+          }),
+        };
+        hand_over(outcome, 1, |event| {
+          events.push(serde_json::to_value(event).unwrap());
+          Ok(())
+        })
+      },
+      |_: &AccumulatedToolCall| Err::<ToolExecutionResult, _>("the caller runs the tools".to_string()),
+      |event: &ToolLoopEvent| {
+        done = serde_json::to_value(event).unwrap();
+        Ok(())
+      },
+      || "tool loop reached max steps".to_string(),
+    )
+    .unwrap();
+    assert_eq!(rounds, 1);
+    assert_eq!(done, json!({ "type": "done", "finish_reason": "length" }));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["call_id"], "b");
+    assert_eq!(events[0]["arguments_error"], "EOF");
   }
 }

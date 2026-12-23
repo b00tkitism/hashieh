@@ -208,6 +208,9 @@ import type {
 /** Undefined for a native build that reports `stop` also for a lost stream. */
 export const copilotFinishReasonVersion = (): number | undefined =>
   serverNativeModule.COPILOT_FINISH_REASON_VERSION;
+/** Undefined for a native build that cannot leave the tools to the caller. */
+export const copilotClientToolsVersion = (): number | undefined =>
+  serverNativeModule.COPILOT_CLIENT_TOOLS_VERSION;
 export const mergeUpdates = serverNativeModule.mergeUpdates;
 export const diffDocUpdateV1 = serverNativeModule.diffDocUpdateV1;
 export const encodeStateVectorFromUpdateV1 =
@@ -720,6 +723,7 @@ export type LlmToolLoopStreamEvent =
   | { type: 'provider_selected'; provider_id: string }
   | { type: 'text_delta'; text: string }
   | { type: 'reasoning_delta'; text: string }
+  | { type: 'refusal_delta'; text: string }
   | {
       type: 'tool_call';
       call_id: string;

@@ -264,6 +264,36 @@ export class DocumentRetrievalService {
     } as const;
   }
 
+  /**
+   * Passages that mean the same as the query, under the note IDs that clients
+   * use. Undefined if this server can only compare words.
+   */
+  async searchMeaning(
+    options: DocumentSearchContext & object,
+    query: string,
+    limit: number,
+    signal?: AbortSignal
+  ) {
+    if (!options.workspace || !this.context.canEmbedding) return;
+    let result: Awaited<ReturnType<DocumentRetrievalService['search']>>;
+    try {
+      result = await this.search(options, query, undefined, limit, signal);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'SEARCH_UNAVAILABLE') {
+        return;
+      }
+      throw error;
+    }
+    const { retrievalMode, hits } = result;
+    if (retrievalMode !== 'hybrid' && retrievalMode !== 'vector') return;
+    const aliases = await this.docReader.getDocIdAliases(options.workspace);
+    const logical = new Map([...aliases].map(([id, stored]) => [stored, id]));
+    return hits.map(({ docId, ...hit }) => ({
+      ...hit,
+      docId: logical.get(docId) ?? docId,
+    }));
+  }
+
   private async readable<T extends { docId: string }>(
     userId: string,
     workspaceId: string,

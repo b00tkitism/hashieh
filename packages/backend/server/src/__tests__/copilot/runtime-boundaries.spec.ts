@@ -2384,6 +2384,10 @@ test('plugin generation disables every tool and emits completion only after succ
       routeCheck: 1,
       finishReason,
       ephemeral: 1,
+      search: 1,
+      ...(serverNativeModule.COPILOT_CLIENT_TOOLS_VERSION
+        ? { chat: 1, chatInputChars: 262_144 }
+        : {}),
     });
   }
   const execute = async () =>

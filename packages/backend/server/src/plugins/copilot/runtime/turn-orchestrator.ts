@@ -16,7 +16,11 @@ import { CapabilityRuntime } from './capability-runtime';
 import { ConversationHost } from './hosts/conversation-host';
 import { ImageResultHost } from './hosts/image-result-host';
 import { TurnPersistence } from './hosts/turn-persistence';
-import type { GenerationFinish } from './tool/native-adapter';
+import {
+  PLUGIN_ROUTE_PROMPT,
+  type PluginChatInput,
+  preparePluginChat,
+} from './plugin-chat';
 
 @Injectable()
 export class TurnOrchestrator {
@@ -241,10 +245,54 @@ export class TurnOrchestrator {
     }
   }
 
-  private async *thenDiscard(
-    stream: AsyncGenerator<StreamObject, GenerationFinish>,
+  /**
+   * Answers one round of a plugin's chat. The request comes whole, so nothing
+   * of it is stored: only an empty record, for what it costs.
+   */
+  async streamPluginChat(
+    userId: string,
+    input: PluginChatInput,
+    signal: AbortSignal
+  ) {
+    signal.throwIfAborted();
+    const chat = preparePluginChat(input);
+    const { workspaceId, byokLeaseId, routeTargetId } = input;
+    const sessionId = await this.conversations.openEphemeral(
+      userId,
+      workspaceId,
+      PLUGIN_ROUTE_PROMPT
+    );
+    const discard = () =>
+      this.conversations.discardEphemeral(sessionId, userId);
+    try {
+      const options: Record<string, unknown> = {
+        user: userId,
+        session: sessionId,
+        workspace: workspaceId,
+        byokLeaseId,
+        builtInRouteId: PLUGIN_ROUTE_PROMPT,
+        managedTargetId: routeTargetId,
+        featureKind: 'action',
+        signal,
+      };
+      const ownKey = await this.runtime.usesOwnKey({}, options);
+      signal.throwIfAborted();
+      if (!ownKey) await this.conversations.chargeEphemeral(sessionId, userId);
+      options.quotaBackedRoutesAllowed = !ownKey;
+      return this.thenDiscard(
+        this.runtime.streamPluginChat(chat, options),
+        discard
+      );
+    } catch (error) {
+      await discard();
+      throw error;
+    }
+  }
+
+  private async *thenDiscard<Chunk, End>(
+    stream: AsyncGenerator<Chunk, End>,
     discard: () => Promise<void>
-  ): AsyncGenerator<StreamObject, GenerationFinish> {
+  ): AsyncGenerator<Chunk, End> {
     try {
       return yield* stream;
     } finally {

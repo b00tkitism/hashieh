@@ -76,6 +76,32 @@ for (const [serverPath, prefix] of [
   );
 }
 
+e2e('plugin AI requests can hold 10 MB of files', async t => {
+  const module = await Test.createTestingModule({}).compile();
+  const http = module.createNestApplication<NestExpressApplication>({
+    logger: false,
+    rawBody: true,
+  });
+  configureBodyParsers(http, '/affine');
+  http.use((req: Request, res: Response) =>
+    res.json({ size: req.body.data.length })
+  );
+  await http.init();
+  await http.listen(0);
+  const send = async (path: string, size: number) =>
+    await request(http.getHttpServer())
+      .post(path)
+      .send({ data: 'x'.repeat(size) });
+  try {
+    const path = '/affine/api/copilot/plugins/generate';
+    const files = 14 * 1024 * 1024;
+    t.is((await send(path, files)).body.size, files);
+    t.is((await send(path, 17 * 1024 * 1024)).status, 413);
+  } finally {
+    await http.close();
+  }
+});
+
 e2e('should create workspace with owner', async t => {
   const user = await app.signup();
   const workspace = await app.create(Mockers.Workspace, {

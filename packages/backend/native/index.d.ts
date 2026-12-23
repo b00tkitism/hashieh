@@ -538,6 +538,12 @@ export interface ContentPolicyScanResult {
 }
 
 /**
+ * Version of streams whose caller runs the tools. Since version 1 a stream with
+ * `max_steps` 0 ends after one round: with every tool call, then `done`.
+ */
+export const COPILOT_CLIENT_TOOLS_VERSION: number
+
+/**
  * Version of the finish reasons in copilot streams. Since version 1 a `done`
  * event names a reason only if the provider gave one.
  */

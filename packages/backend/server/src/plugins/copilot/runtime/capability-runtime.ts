@@ -12,6 +12,7 @@ import {
   buildLlmImageRequestFromMessages,
   buildLlmRerankRequest,
   type LlmImageResponse,
+  type LlmRequest,
   type LlmToolCallbackRequest,
   type LlmToolLoopStreamEvent,
   llmValidateJsonSchema,
@@ -38,6 +39,7 @@ import {
   type PromptMessage,
   type StreamObject,
 } from '../providers/types';
+import type { CopilotToolSet } from '../tools';
 import type { DocSource } from '../tools/types';
 import {
   buildToolContracts,
@@ -55,6 +57,12 @@ import {
   buildCanonicalNativeStructuredRequest,
   preparePromptMessagesForNativeRequest,
 } from './native-request-runtime';
+import {
+  type PluginChatChunk,
+  type PluginChatEnd,
+  type PreparedPluginChat,
+  projectPluginChat,
+} from './plugin-chat';
 import { executeToolCall } from './tool/bridge';
 import { formatDocumentFootnotes } from './tool/footnotes';
 import {
@@ -275,6 +283,32 @@ export class CapabilityRuntime {
     options: RuntimeOptions
   ) {
     const { request, toolSet } = await this.prepareChat(messages, options);
+    return {
+      request,
+      stream: await this.dispatch(slot, cond, request, options, {
+        maxSteps: this.generationLimits.maxToolSteps,
+        messages,
+        toolSet,
+      }),
+    };
+  }
+
+  private async dispatch(
+    slot: string,
+    cond: ModelConditions,
+    request: LlmRequest,
+    options: RuntimeOptions,
+    {
+      maxSteps,
+      messages = [],
+      toolSet = {},
+    }: {
+      /** 0 for one round, whose tool calls are left to the client. */
+      maxSteps: number;
+      messages?: PromptMessage[];
+      toolSet?: CopilotToolSet;
+    }
+  ) {
     const runId = randomUUID();
     const rawStream = this.backend.streamCopilot<
       LlmToolLoopStreamEvent | CopilotRuntimeEvent
@@ -302,7 +336,7 @@ export class CapabilityRuntime {
         );
       },
       {
-        maxSteps: this.generationLimits.maxToolSteps,
+        maxSteps,
         signal: options.signal,
       }
     );
@@ -325,7 +359,46 @@ export class CapabilityRuntime {
         }
       }
     }
-    return { request, stream: productEvents() };
+    return productEvents();
+  }
+
+  /** One round of a plugin's chat. The plugin runs the tools itself. */
+  async *streamPluginChat(
+    chat: PreparedPluginChat,
+    options: CopilotChatOptions
+  ): AsyncGenerator<PluginChatChunk, PluginChatEnd> {
+    const build = async (messages: PromptMessage[]) =>
+      await buildCanonicalNativeRequest({
+        model: 'route-selected',
+        messages: await this.prepareMessages(messages, options ?? {}),
+        options: this.generationOptions(options ?? {}),
+        toolContracts: chat.tools,
+        attachmentCapability,
+        responseContract: { responseSchemaJson: chat.responseSchema },
+      });
+    const { request } = await build([chat.system]);
+    for (const message of chat.messages) {
+      if (typeof message.content === 'string') {
+        // The builder knows how each kind of file is sent.
+        const built = await build([message as PromptMessage]);
+        request.messages.push(...built.request.messages);
+      } else {
+        request.messages.push(message as LlmRequest['messages'][number]);
+      }
+    }
+    // The runtime reads these names and ignores those of the builder.
+    const limits = {
+      max_tokens: request.maxTokens,
+      response_schema: request.responseSchema,
+    };
+    const events = await this.dispatch(
+      'chat.default',
+      {},
+      { ...request, ...limits, stream: true },
+      options ?? {},
+      { maxSteps: 0 }
+    );
+    return yield* projectPluginChat(events, chat.parse);
   }
 
   async text(

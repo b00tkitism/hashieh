@@ -43,7 +43,7 @@ export type NativeProviderAdapterOptions = {
 export type GenerationFinish = 'stop' | 'length' | 'filtered' | 'interrupted';
 
 /** The native layer passes on the names that providers use themselves. */
-const FINISH_REASONS = new Map<string | undefined, GenerationFinish>([
+export const FINISH_REASONS = new Map<string | undefined, GenerationFinish>([
   ['stop', 'stop'],
   ['end_turn', 'stop'],
   ['stop_sequence', 'stop'],

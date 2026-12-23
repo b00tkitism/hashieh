@@ -1,13 +1,17 @@
 import {
   BeforeApplicationShutdown,
+  Body,
   Controller,
   Get,
+  HttpCode,
   Param,
   Query,
   Req,
+  RequestMethod,
   Res,
   Sse,
 } from '@nestjs/common';
+import { METHOD_METADATA } from '@nestjs/common/constants.js';
 import type { Request, Response } from 'express';
 import {
   BehaviorSubject,
@@ -31,6 +35,7 @@ import {
 } from 'rxjs';
 
 import {
+  BadRequest,
   CallMetric,
   Config,
   mapSseError,
@@ -38,13 +43,21 @@ import {
   UnsplashIsNotConfigured,
 } from '../../base';
 import { CurrentUser } from '../../core/auth';
-import { copilotFinishReasonVersion } from '../../native';
+import {
+  copilotClientToolsVersion,
+  copilotFinishReasonVersion,
+} from '../../native';
 import { CopilotEnabled } from './feature';
 import {
   ActionStreamHost,
   projectActionEventToChatEvent,
 } from './runtime/hosts/action-stream-host';
-import type { GenerationFinish } from './runtime/tool/native-adapter';
+import {
+  PLUGIN_CHAT_INPUT_CHARS,
+  type PluginChatChunk,
+  type PluginChatEnd,
+  PluginChatSchema,
+} from './runtime/plugin-chat';
 import { TurnOrchestrator } from './runtime/turn-orchestrator';
 import { getSignal } from './utils';
 
@@ -81,7 +94,7 @@ export class CopilotController implements BeforeApplicationShutdown {
     messageId: string | undefined,
     source$: Observable<ChatEvent>,
     signal: AbortSignal,
-    completion: () => { finishReason?: GenerationFinish } = () => ({})
+    completion: () => Partial<PluginChatEnd> = () => ({})
   ): Observable<ChatEvent> {
     return defer(() => {
       let failed = false;
@@ -123,14 +136,19 @@ export class CopilotController implements BeforeApplicationShutdown {
   }
 
   private pluginError(error: unknown): Observable<ChatEvent> {
-    const status =
-      error &&
-      typeof error === 'object' &&
-      'status' in error &&
-      typeof error.status === 'number' &&
-      [400, 401, 402, 403, 404, 408, 429, 500, 501, 503, 504].includes(
-        error.status
-      )
+    // The provider's own refusal is known only by the text of the native error.
+    const isRateLimited =
+      error instanceof Error &&
+      /^(?:\[[^\]]*\] )?upstream returned status 429\b/.test(error.message);
+    const status = isRateLimited
+      ? 429
+      : error &&
+          typeof error === 'object' &&
+          'status' in error &&
+          typeof error.status === 'number' &&
+          [400, 401, 402, 403, 404, 408, 429, 500, 501, 503, 504].includes(
+            error.status
+          )
         ? error.status
         : 500;
     return of({ type: 'error', data: { status } });
@@ -143,7 +161,59 @@ export class CopilotController implements BeforeApplicationShutdown {
       routeCheck: 1,
       finishReason: copilotFinishReasonVersion() ?? 0,
       ephemeral: 1,
+      search: 1,
+      ...(copilotClientToolsVersion()
+        ? { chat: 1, chatInputChars: PLUGIN_CHAT_INPUT_CHARS }
+        : {}),
     };
+  }
+
+  /**
+   * One whole request of a plugin in one call. Every refusal except that of
+   * the session is an `error` event with a status, also before the answer.
+   */
+  @Sse('/plugins/generate', { [METHOD_METADATA]: RequestMethod.POST })
+  @HttpCode(200)
+  @CallMetric('ai', 'plugin_chat', { timer: true })
+  async pluginChat(
+    @CurrentUser() user: CurrentUser,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: unknown
+  ): Promise<Observable<ChatEvent>> {
+    const input = PluginChatSchema.safeParse(body);
+    if (!input.success) return this.pluginError(new BadRequest());
+    // Nobody but the plugin reads the answer, so it ends with the connection.
+    const closed = new AbortController();
+    if (req.socket.destroyed) closed.abort();
+    res.once('close', () => closed.abort());
+    let stream: AsyncGenerator<PluginChatChunk, PluginChatEnd>;
+    try {
+      stream = await this.orchestrator.streamPluginChat(
+        user.id,
+        input.data,
+        closed.signal
+      );
+    } catch (error) {
+      return this.pluginError(error);
+    }
+    this.ongoingStreamCount$.next(this.ongoingStreamCount$.value + 1);
+    const completion: Partial<PluginChatEnd> = {};
+    const chunks = async function* () {
+      Object.assign(completion, yield* stream);
+    };
+    return this.mergePingStream(
+      undefined,
+      from(chunks()).pipe(
+        map(data => this.toMessageEvent(undefined, data)),
+        catchError(error => this.pluginError(error)),
+        finalize(() => {
+          this.ongoingStreamCount$.next(this.ongoingStreamCount$.value - 1);
+        })
+      ),
+      closed.signal,
+      () => completion
+    );
   }
 
   @Sse('/chat/:sessionId/plugin-stream')
@@ -261,7 +331,7 @@ export class CopilotController implements BeforeApplicationShutdown {
       metrics.ai.counter('chat_object_stream_calls').add(1);
       this.ongoingStreamCount$.next(this.ongoingStreamCount$.value + 1);
 
-      const completion: { finishReason?: GenerationFinish } = {};
+      const completion: Partial<PluginChatEnd> = {};
       const { stream } = prepared;
       const pluginChunks = async function* () {
         const finishReason = yield* stream;

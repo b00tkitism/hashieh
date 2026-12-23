@@ -517,6 +517,34 @@ export class ConversationHost {
     };
   }
 
+  /**
+   * Makes and claims the record of one request that has no chat. It holds no
+   * text, only what the request costs.
+   */
+  async openEphemeral(
+    userId: string,
+    workspaceId: string,
+    promptName: string
+  ): Promise<string> {
+    const mode = await this.access.sessionCollection({
+      userId,
+      workspaceId,
+      action: 'Workspace.Copilot',
+    });
+    const sessionId = await this.sessions.create({
+      userId,
+      workspaceId,
+      docId: null,
+      promptName,
+      pinned: false,
+      reuseLatestChat: false,
+      personal: mode === 'personal',
+      ephemeral: true,
+    });
+    await this.claimEphemeral(sessionId, userId);
+    return sessionId;
+  }
+
   async claimEphemeral(sessionId: string, userId: string) {
     await this.sessions.claimEphemeral(sessionId, userId);
   }
