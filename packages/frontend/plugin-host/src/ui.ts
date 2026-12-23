@@ -15,7 +15,7 @@ import {
   type PickOptions,
   type PickSource,
 } from './quick-pick';
-import { notify, type NotifyOptions, topModal } from './toasts';
+import { keepScrolling, notify, type NotifyOptions, topModal } from './toasts';
 
 export { notify };
 
@@ -187,9 +187,19 @@ export function ui(
     const dialog = document.createElement('dialog');
     const controller = new AbortController();
     const previous = rememberFocus();
-    document.addEventListener('selectionchange', previous.update, {
-      signal: controller.signal,
-    });
+    // The first event comes late, on a busy page after the focus has moved. By
+    // focusout WebKit has already cleared the selection.
+    for (const name of [
+      'selectionchange',
+      'input',
+      'pointerdown',
+      'focusout',
+    ]) {
+      document.addEventListener(name, previous.update, {
+        capture: true,
+        signal: controller.signal,
+      });
+    }
     const style = document.createElement('style');
     const header = document.createElement('div');
     const body = document.createElement('div');
@@ -264,12 +274,13 @@ export function ui(
     body.addEventListener('focusin', event => {
       used = event.target as HTMLElement;
     });
-    function stay() {
+    function stay(asked = false) {
       const { activeElement: now } = document;
       if (
         now === dialog ||
         now === close ||
-        (!popover && now === document.body)
+        // The page keeps the focus next to a popover that only refused.
+        ((asked || !popover) && now === document.body)
       ) {
         used?.focus({ preventScroll: true });
       }
@@ -304,7 +315,7 @@ export function ui(
               .then(allowed => {
                 asking = false;
                 if (allowed === false) {
-                  stay();
+                  stay(true);
                 } else {
                   next();
                 }
@@ -327,6 +338,7 @@ export function ui(
       dispose: cleanup.dispose,
       close: cleanup.dispose,
       focus() {
+        acceptFocus();
         if (dialog.open) {
           const target =
             body.querySelector<HTMLElement>(
@@ -380,14 +392,22 @@ export function ui(
     }
     // Let modal content work inside an existing preview or sheet without
     // triggering the underlying editor's outside-click and Escape handlers.
-    dialog.addEventListener('pointerdown', event => event.stopPropagation());
+    let pressed: EventTarget | null = null;
+    dialog.addEventListener('pointerdown', event => {
+      event.stopPropagation();
+      pressed = event.target;
+      acceptFocus();
+    });
+    keepScrolling(dialog);
     dialog.addEventListener('keydown', event => {
       event.stopPropagation();
       onKeyDown(event);
     });
     close.onclick = () => requestClose('button');
     dialog.addEventListener('click', event => {
-      if (event.target !== dialog || popover) {
+      // Only a press that also started on the backdrop is meant for it. Others
+      // have selected text up to there, or opened this panel.
+      if (event.target !== dialog || pressed !== dialog || popover) {
         return;
       }
       const { left, right, top, bottom } = dialog.getBoundingClientRect();
@@ -435,6 +455,27 @@ export function ui(
       }
     });
 
+    const layer = {
+      dialog,
+      popover,
+      onKeyDown,
+      requestClose,
+      asks: () => guards.size > 0,
+    };
+    // WebKit follows the autofocus attribute in the next frame even when the
+    // user is typing elsewhere. It is meant for panel.focus() here.
+    function refuseAutofocus() {
+      body.addEventListener('focusin', refuse);
+      requestAnimationFrame(() => requestAnimationFrame(acceptFocus));
+    }
+    function refuse(event: FocusEvent) {
+      if ((event.target as Element).matches('[autofocus]')) {
+        previous.prepare()();
+      }
+    }
+    function acceptFocus() {
+      body.removeEventListener('focusin', refuse);
+    }
     function openPopover() {
       // show() would move the focus into the dialog.
       dialog.setAttribute('open', '');
@@ -442,7 +483,7 @@ export function ui(
         previous.element === document.body
           ? undefined
           : (previous.element?.closest('editor-host') ?? previous.element);
-      ending.push(openLayer({ dialog, origin, onKeyDown, requestClose }));
+      ending.push(openLayer({ ...layer, origin }));
       if (navigated) {
         ending.push(navigated(() => panel.dispose()));
       }
@@ -466,6 +507,8 @@ export function ui(
       });
       if (options.focus) {
         panel.focus();
+      } else {
+        refuseAutofocus();
       }
     }
 
@@ -481,6 +524,7 @@ export function ui(
         openPopover();
       } else {
         dialog.showModal();
+        ending.push(openLayer(layer));
       }
       if (place) {
         ending.push(

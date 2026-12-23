@@ -31,7 +31,8 @@ const css = `
   width: 400px;
   max-width: calc(100vw - 32px);
   height: auto;
-  max-height: calc(100dvh - 96px);
+  /* Leaves most of the window free. The rest of the messages wait for room. */
+  max-height: max(60dvh, 160px);
   margin: 0;
   padding: 0;
   border: 0;
@@ -115,6 +116,7 @@ const css = `
     inset-inline: 12px;
     width: auto;
     max-width: 480px;
+    max-height: max(40dvh, 160px);
     margin-inline: auto;
   }
   .affine-ext-toasts.affine-ext-toasts button { min-width: 44px; min-height: 44px }
@@ -146,6 +148,15 @@ export function topModal() {
   );
 }
 
+/** The app stops scrolling outside its own modal dialogs, on the document. */
+export function keepScrolling(element: HTMLElement) {
+  for (const name of ['wheel', 'touchstart', 'touchmove']) {
+    element.addEventListener(name, event => event.stopPropagation(), {
+      passive: true,
+    });
+  }
+}
+
 function region(role: 'status' | 'alert') {
   const element = document.createElement('div');
   element.setAttribute('role', role);
@@ -172,6 +183,7 @@ function createStack() {
   // A message is not part of the panel or menu that it covers. Keep the
   // editor's focus and selection when someone presses a button in it.
   root.addEventListener('pointerdown', event => event.stopPropagation());
+  keepScrolling(root);
   root.addEventListener('mousedown', event => {
     if ((event.target as Element).closest('button')) {
       event.preventDefault();
@@ -189,6 +201,8 @@ function createStack() {
       root.popover = 'manual';
       root.showPopover();
     }
+    // Moving an element resets its scroll position.
+    list.scrollTop = list.scrollHeight;
   }
   // iOS moves the page up behind its keyboard without scrolling it.
   function followView() {
@@ -212,6 +226,19 @@ function createStack() {
       followView();
     }
   }
+  // Scroll only this list, and not under the pointer of someone who reads it.
+  function reveal(toast: HTMLElement) {
+    if (list.matches(':hover,:focus-within')) {
+      return;
+    }
+    const box = toast.getBoundingClientRect();
+    const view = list.getBoundingClientRect();
+    if (box.bottom > view.bottom) {
+      list.scrollTop += box.bottom - view.bottom + 12;
+    } else if (box.top < view.top) {
+      list.scrollTop -= view.top - box.top + 12;
+    }
+  }
   function settle() {
     if (!list.childElementCount && !announcing) {
       watching = false;
@@ -224,6 +251,7 @@ function createStack() {
   return {
     list,
     show,
+    reveal,
     settle,
     // Screen readers report changes to a region they already know, so one
     // that has just been added or moved needs a moment before its text.
@@ -270,13 +298,16 @@ export function notify(
     console.warn(message);
     return { dispose() {}, update: text => console.warn(text) };
   }
-  const { list, show, settle, announce } = (stack ??= createStack());
+  const { list, show, reveal, settle, announce } = (stack ??= createStack());
   const toast = document.createElement('div');
   toast.className = 'ext-toast';
   let current = options;
   let body = document.createElement('div');
   let open = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let visible = true;
+  let left = 0;
+  let since = 0;
   let speaking: ReturnType<typeof setTimeout> | undefined;
   let cameFrom: EventTarget | null = null;
   toast.addEventListener('focusin', event => {
@@ -291,6 +322,7 @@ export function notify(
     }
     open = false;
     clearTimeout(timer);
+    observer?.disconnect();
     clearTimeout(speaking);
     const focused = toast.contains(document.activeElement);
     toast.remove();
@@ -299,6 +331,33 @@ export function notify(
     }
     settle();
     closed?.();
+  }
+  // The time of a message runs only while there is room for it in the list.
+  const observer =
+    typeof IntersectionObserver === 'undefined'
+      ? undefined
+      : new IntersectionObserver(
+          entries => {
+            const next = (entries.at(-1)?.intersectionRatio ?? 1) >= 0.5;
+            if (next === visible) {
+              return;
+            }
+            visible = next;
+            if (visible) {
+              resume();
+            } else {
+              clearTimeout(timer);
+              left -= performance.now() - since;
+            }
+          },
+          { root: list, threshold: 0.5 }
+        );
+  function resume() {
+    clearTimeout(timer);
+    if (visible && left < Infinity) {
+      since = performance.now();
+      timer = setTimeout(expire, Math.min(left, 2 ** 31 - 1));
+    }
   }
   function expire() {
     // Someone is reading or about to press it, or has not seen it yet.
@@ -353,13 +412,11 @@ export function notify(
     toast.append(dismiss);
   }
   function restart() {
-    clearTimeout(timer);
     const { kind, action, durationMs } = current;
-    if (durationMs !== null) {
-      // Errors and actions need time to read and to reach.
-      const time = durationMs ?? (action || kind === 'error' ? 12_000 : 6000);
-      timer = setTimeout(expire, Math.min(time, 2 ** 31 - 1));
-    }
+    // Errors and actions need time to read and to reach.
+    const time = durationMs ?? (action || kind === 'error' ? 12_000 : 6000);
+    left = durationMs === null ? Infinity : time;
+    resume();
   }
   const speak = (text: string) =>
     announce(current.kind === 'error' ? 'alert' : 'status', text);
@@ -369,6 +426,8 @@ export function notify(
   restart();
   list.append(toast);
   show();
+  observer?.observe(toast);
+  reveal(toast);
   speak(message);
   return {
     dispose: close,
@@ -383,6 +442,7 @@ export function notify(
       if (changes) {
         current = changes;
         render(text);
+        reveal(toast);
       } else {
         // Progress can change many times a second. Keep the buttons, and
         // with them the keyboard focus, in place.

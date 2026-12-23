@@ -23,7 +23,35 @@ const { outputFiles } = await build({
       import { ui, notify } from './src/ui';
       import { platformUI } from './src/platform-ui';
       import { observeNativeDialogs } from '../core/src/mobile/modules/back-coordinator/native-dialogs';
-      Object.assign(window, { notify, observeNativeDialogs, create(anchor, navigated) {
+      import * as Dialog from '@radix-ui/react-dialog';
+      import { createElement as h, useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+      // The parts of AFFiNE's Modal that concern focus, keys and scrolling.
+      // Peek view keeps Radix from closing it and answers Escape by itself.
+      function AppModal({ peek }) {
+        const [open, setOpen] = useState(true);
+        window.closeAppModal = () => setOpen(false);
+        return h(Dialog.Root, { open, onOpenChange: setOpen },
+          h(Dialog.Portal, null,
+            h(Dialog.Overlay, { style: { position: 'fixed', inset: 0 } },
+              h(Dialog.Content, {
+                className: 'app-modal',
+                'aria-describedby': undefined,
+                onEscapeKeyDown: peek ? event => event.preventDefault() : undefined,
+                style: { position: 'fixed', inset: '40px 300px auto 40px', height: 200, overflow: 'hidden', transform: 'translateX(0)' },
+              },
+              h(Dialog.Title, null, 'App'),
+              h('div', { id: 'edit', contentEditable: true, suppressContentEditableWarning: true }, 'text')))));
+      }
+      function openAppModal(peek) {
+        const root = document.createElement('div');
+        document.body.append(root);
+        createRoot(root).render(h(AppModal, { peek }));
+        if (peek) document.addEventListener('keydown', event => {
+          if (event.key === 'Escape') closeAppModal();
+        });
+      }
+      Object.assign(window, { notify, observeNativeDialogs, openAppModal, create(anchor, navigated) {
         const lifetime = new Lifetime();
         return { lifetime, ui: { ...ui(lifetime, anchor, navigated), ...platformUI(lifetime) } };
       } });`,
@@ -31,6 +59,7 @@ const { outputFiles } = await build({
     loader: 'ts',
   },
   bundle: true,
+  define: { 'process.env.NODE_ENV': '"production"' },
   format: 'iife',
   write: false,
   plugins: [
@@ -364,6 +393,69 @@ test('typing goes on under a popover, which follows its place and answers keys',
   assert.equal(await page.locator('#note').innerText(), 'Hello me!?');
 });
 
+test('the caret returns to where it was before the browser reported it', async t => {
+  const page = await open(t);
+  await page.locator('#note').click();
+  await page.keyboard.press('End');
+  await page.evaluate(() => {
+    ui.openPanel(
+      'Card',
+      el => {
+        el.innerHTML = '<input id="inside">';
+        return { dispose() {} };
+      },
+      { presentation: 'popover' }
+    );
+    // Browsers send this event late, on a busy page after the focus has moved.
+    window.addEventListener(
+      'selectionchange',
+      event => event.stopImmediatePropagation(),
+      true
+    );
+  });
+  await page.keyboard.type(' me');
+  await page.locator('#inside').click();
+  await page.keyboard.type('x');
+  await page.keyboard.press('Escape');
+  await page.keyboard.type('?');
+  assert.equal(await page.locator('#note').innerText(), 'Hello me?');
+});
+
+test('a popover takes the focus only when asked, whatever its fields say', async t => {
+  for (const how of ['never', 'option', 'method', 'click']) {
+    // Browsers follow the attribute once per page.
+    const page = await open(t);
+    await page.locator('#note').click();
+    await page.keyboard.press('End');
+    await page.evaluate(how => {
+      window.panel = ui.openPanel(
+        'Card',
+        el => {
+          el.innerHTML = '<input id="inside" autofocus>';
+          return { dispose() {} };
+        },
+        { presentation: 'popover', focus: how === 'option' }
+      );
+      if (how === 'method') {
+        panel.focus();
+      }
+    }, how);
+    if (how === 'click') {
+      await page.locator('#inside').click();
+    }
+    await page.waitForTimeout(150);
+    await page.keyboard.type('!');
+    const [note, inside] = await Promise.all([
+      page.locator('#note').innerText(),
+      page.locator('#inside').inputValue(),
+    ]);
+    assert.deepEqual(
+      [how, note, inside],
+      how === 'never' ? [how, 'Hello!', ''] : [how, 'Hello', '!']
+    );
+  }
+});
+
 test('a popover closes outside, with Escape, without its place, on navigation and on disable', async t => {
   const page = await open(t);
   await page.evaluate(() => {
@@ -486,6 +578,393 @@ test('a finger can scroll without closing a popover, and a tap closes it', async
   assert.equal(await popover.count(), 1);
   await page.locator('#other').tap();
   assert.equal(await popover.count(), 0);
+});
+
+// A popover with a draft that asks before it closes, as the types recommend.
+const openDraft = page =>
+  page.evaluate(() => {
+    window.answers = [];
+    window.panel = ui.openPanel(
+      'Draft',
+      el => {
+        el.innerHTML = '<textarea autofocus>Half a card</textarea>';
+        return { dispose() {} };
+      },
+      { presentation: 'popover', focus: true }
+    );
+    panel.onBeforeClose(async () => {
+      const answer = await ui.confirm({
+        title: 'Discard the card?',
+        confirmLabel: 'Discard',
+        cancelLabel: 'Keep editing',
+        danger: true,
+        signal: panel.signal,
+      });
+      answers.push(answer);
+      return answer;
+    });
+  });
+
+for (const [name, options, press] of [
+  ['a tap', { hasTouch: true }, (page, x, y) => page.touchscreen.tap(x, y)],
+  ['a click', {}, (page, x, y) => page.mouse.click(x, y)],
+  [
+    'a drag',
+    {},
+    async (page, x, y) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 200, y + 40, { steps: 3 });
+      await page.mouse.up();
+    },
+  ],
+]) {
+  test(`${name} outside a popover leaves its question open and ready for keys`, async t => {
+    const page = await open(t, options);
+    const prompt = page.getByRole('alertdialog', { name: 'Discard the card?' });
+    const focused = () =>
+      page.evaluate(() => document.activeElement.textContent.trim());
+    await openDraft(page);
+    // Learn where the answers will be: the press may be at the same place.
+    await page.keyboard.press('Escape');
+    const { x, y, width, height } = await prompt
+      .getByRole('button', { name: 'Discard' })
+      .boundingBox();
+    await page.keyboard.press('Escape');
+    await prompt.waitFor({ state: 'detached' });
+    await page.evaluate(() => (window.answers = []));
+    for (const at of [
+      [500, 100],
+      [x + width / 2, y + height / 2],
+    ]) {
+      await press(page, ...at);
+      await prompt.waitFor();
+      // Longer than any event that can still belong to the press.
+      await page.waitForTimeout(700);
+      assert.deepEqual(await page.evaluate(() => answers), []);
+      assert.equal(await prompt.count(), 1);
+      assert.equal(await focused(), 'Keep editing');
+      await page.keyboard.press('Enter');
+      await prompt.waitFor({ state: 'detached' });
+      assert.deepEqual(await page.evaluate(() => answers.splice(0)), [false]);
+      assert.equal(await page.locator('textarea').inputValue(), 'Half a card');
+      assert.equal(await focused(), 'Half a card');
+    }
+    await press(page, 500, 100);
+    await prompt.getByRole('button', { name: 'Discard' }).click();
+    await page.locator('textarea').waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => answers), [true]);
+  });
+}
+
+test('selecting text from inside a panel to outside it does not close it', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    ui.openPanel('Text', el => {
+      el.innerHTML = '<p id="words">Some words to select</p>';
+      return { dispose() {} };
+    });
+  });
+  const box = await page.locator('#words').boundingBox();
+  await page.mouse.move(box.x + 60, box.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(5, box.y + 5, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(await page.getByRole('dialog', { name: 'Text' }).count(), 1);
+  await page.mouse.click(5, 5);
+  assert.equal(await page.getByRole('dialog', { name: 'Text' }).count(), 0);
+});
+
+test('the tap that opens a panel does not close it', async t => {
+  const page = await open(t, { hasTouch: true });
+  await page.evaluate(() => {
+    document.querySelector('#note').onpointerup = () =>
+      ui.openPanel('Opened', () => ({ dispose() {} }));
+  });
+  await page.locator('#note').tap({ position: { x: 5, y: 5 } });
+  await page.waitForTimeout(700);
+  const panel = page.getByRole('dialog', { name: 'Opened' });
+  assert.equal(await panel.count(), 1);
+  await page.touchscreen.tap(5, 5);
+  await panel.waitFor({ state: 'detached' });
+});
+
+// Radix moves the focus into its dialog a moment after showing it.
+const openApp = async (page, peek) => {
+  await page.evaluate(peek => openAppModal(peek), peek);
+  await page.waitForFunction(() =>
+    document.querySelector('.app-modal')?.contains(document.activeElement)
+  );
+};
+
+for (const peek of [false, true]) {
+  const modal = peek ? 'peek view' : 'an app dialog';
+  test(`a popover over ${modal} can be typed in and scrolled`, async t => {
+    const page = await open(t);
+    await openApp(page, peek);
+    await page.locator('#edit').click();
+    await page.keyboard.press('End');
+    await page.evaluate(() => {
+      window.left = [];
+      document.addEventListener('focusout', event =>
+        left.push(document.querySelector('#edit').contains(event.relatedTarget))
+      );
+      window.show = focus =>
+        ui.openPanel(
+          'Card',
+          el => {
+            el.innerHTML =
+              '<input id="inside" autofocus><input id="second"><div style="height:2000px">Long</div>';
+            return { dispose() {} };
+          },
+          { presentation: 'popover', focus }
+        );
+      show(false);
+    });
+    const popover = page.getByRole('dialog', { name: 'Card' });
+    const app = page.locator('.app-modal');
+    const active = () => page.evaluate(() => document.activeElement.id);
+    // The page keeps the caret until a field is used.
+    await page.keyboard.type('1');
+    assert.equal(await page.locator('#edit').innerText(), 'text1');
+    await page.locator('#inside').click();
+    await page.keyboard.type('abc');
+    assert.equal(await page.locator('#inside').inputValue(), 'abc');
+    await page.keyboard.press('Tab');
+    assert.equal(await active(), 'second');
+    assert.equal(await page.locator('#edit').innerText(), 'text1');
+    // The editor has to learn that the focus has left it.
+    assert.equal(await page.evaluate(() => left[0]), false);
+    await page.locator('#inside').hover();
+    await page.mouse.wheel(0, 300);
+    await page.waitForFunction(
+      () => document.querySelector('.ext-popover .ext-content').scrollTop > 0
+    );
+    await page.keyboard.press('Escape');
+    assert.equal(await popover.count(), 0);
+    assert.equal(await app.count(), 1);
+    await page.keyboard.type('2');
+    assert.equal(await page.locator('#edit').innerText(), 'text12');
+
+    await page.evaluate(() => void show(true));
+    assert.equal(await active(), 'inside');
+    // The editor under the popover: Escape is for the popover first.
+    await page.locator('#edit').evaluate(element => element.focus());
+    await page.keyboard.press('Escape');
+    assert.equal(await popover.count(), 0);
+    assert.equal(await app.count(), 1);
+    // The same from any other control of the dialog that is below it.
+    await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.id = 'control';
+      document.querySelector('.app-modal').append(button);
+      void show(false);
+      button.focus();
+    });
+    await page.keyboard.press('Escape');
+    assert.equal(await popover.count(), 0);
+    assert.equal(await app.count(), 1);
+    await page.keyboard.press('Escape');
+    await app.waitFor({ state: 'detached' });
+  });
+
+  test(`Escape answers a question over ${modal}, not the dialog below`, async t => {
+    const page = await open(t);
+    await openApp(page, peek);
+    const app = page.locator('.app-modal');
+    const prompt = page.getByRole('alertdialog', { name: 'Sure?' });
+    await app.waitFor();
+    for (const blurred of [false, true]) {
+      await page.evaluate(blurred => {
+        window.answer = undefined;
+        void ui.confirm('Sure?').then(value => (window.answer = value));
+        if (blurred) {
+          document.activeElement.blur();
+        }
+      }, blurred);
+      await prompt.waitFor();
+      await page.keyboard.press('Escape');
+      await prompt.waitFor({ state: 'detached', timeout: 2000 });
+      assert.equal(await page.evaluate(() => window.answer), false);
+      assert.equal(await app.count(), 1);
+    }
+    // What is in a panel still sees the key and can use it first.
+    await page.evaluate(() => {
+      window.keys = [];
+      ui.openPanel('Search', el => {
+        el.innerHTML = '<input autofocus>';
+        el.firstChild.addEventListener('keydown', event => {
+          if (keys.push(event.key) === 1) {
+            event.preventDefault();
+          }
+        });
+        return { dispose() {} };
+      });
+    });
+    const panel = page.getByRole('dialog', { name: 'Search' });
+    await page.keyboard.press('Escape');
+    assert.equal(await panel.count(), 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await panel.count(), 0);
+    assert.deepEqual(await page.evaluate(() => keys), ['Escape', 'Escape']);
+    assert.equal(await app.count(), 1);
+    await page.keyboard.press('Escape');
+    await app.waitFor({ state: 'detached' });
+  });
+}
+
+test('Escape closes a popover from wherever the user went on working', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    const host = document.createElement('editor-host');
+    host.innerHTML = '<p id="block" contenteditable="true">Block</p>';
+    // The real editor uses Escape to select the block.
+    host.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        window.selected = true;
+      }
+    });
+    document.querySelector('#scroller').prepend(host);
+    window.show = () => {
+      window.keys = [];
+      window.panel = ui.openPanel('Pinned', () => ({ dispose() {} }), {
+        presentation: 'popover',
+      });
+      panel.onBeforeClose(reason => reason !== 'backdrop');
+      panel.onKeyDown(event => keys.push(event.key));
+    };
+  });
+  const popover = page.getByRole('dialog', { name: 'Pinned' });
+  for (const id of ['#block', '#note', '#other']) {
+    await page.evaluate(() => {
+      document.activeElement.blur();
+      show();
+    });
+    await page.locator(id).click();
+    await page.keyboard.type('a');
+    assert.equal(await popover.count(), 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await popover.count(), 0, `Still open from ${id}`);
+    // Other keys stay with the place they were typed in.
+    assert.deepEqual(await page.evaluate(() => keys), ['Escape']);
+  }
+  assert.equal(await page.evaluate(() => window.selected), undefined);
+
+  // A menu or dialog that opened later comes first.
+  await page.evaluate(() => {
+    show();
+    const menu = document.createElement('input');
+    menu.id = 'menu';
+    menu.onkeydown = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        menu.remove();
+      }
+    };
+    document.body.append(menu);
+    menu.focus();
+  });
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#menu').count(), 0);
+  assert.equal(await popover.count(), 1);
+  await openApp(page, true);
+  await page.locator('#edit').focus();
+  await page.keyboard.press('Escape');
+  await page.locator('.app-modal').waitFor({ state: 'detached' });
+  assert.equal(await popover.count(), 1);
+});
+
+test('a popover survives an anchor callback that fails for a moment', async t => {
+  const page = await open(t);
+  const logged = [];
+  page.on('console', message => logged.push(message.text()));
+  await page.evaluate(() => {
+    window.calls = 0;
+    window.broken = () => calls > 3 && calls < 8;
+    ui.openPanel('Card', () => ({ dispose() {} }), {
+      presentation: 'popover',
+      anchor: () => {
+        calls++;
+        if (broken()) {
+          throw new Error('anchor boom');
+        }
+        return new DOMRect(100, calls < 4 ? 100 : 300, 20, 20);
+      },
+    });
+  });
+  const popover = page.getByRole('dialog', { name: 'Card' });
+  await page.waitForFunction(() => calls > 20);
+  assert((await popover.boundingBox()).y > 300, 'It no longer follows');
+  assert.equal(logged.filter(text => text.includes('anchor boom')).length, 1);
+  // One that keeps failing has lost its place.
+  await page.evaluate(() => (window.broken = () => true));
+  await popover.waitFor({ state: 'detached', timeout: 5000 });
+  const last = await page.evaluate(() => window.calls);
+  await frames(page);
+  assert.equal(await page.evaluate(() => window.calls), last);
+});
+
+for (const [width, height] of [
+  [1000, 800],
+  [390, 800],
+  [800, 360],
+]) {
+  test(`every message is seen when many arrive at ${width}x${height}`, async t => {
+    const page = await open(t, { viewport: { width, height } });
+    const seen = await page.evaluate(async () => {
+      const visible = new Set();
+      const count = 25;
+      for (let i = 1; i <= count; i++) {
+        ui.notify(`File ${i} failed`, { kind: 'error', durationMs: 700 });
+      }
+      const texts = () =>
+        [...document.querySelectorAll('.ext-toast-text')].filter(text => {
+          const { left, top, width, height } = text.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            left + width / 2,
+            top + height / 2
+          );
+          return text.contains(hit);
+        });
+      const first = texts().map(text => text.textContent);
+      const list = document.querySelector('.ext-toast-list');
+      const share = list.getBoundingClientRect().height / innerHeight;
+      const end = performance.now() + 30_000;
+      while (list.childElementCount && performance.now() < end) {
+        texts().forEach(text => visible.add(text.textContent));
+        await new Promise(done => setTimeout(done, 30));
+      }
+      return {
+        first,
+        share,
+        visible: visible.size,
+        left: list.childElementCount,
+      };
+    });
+    assert(seen.first.includes('File 25 failed'), JSON.stringify(seen.first));
+    assert(seen.share < 0.7, `Covers ${seen.share} of the window`);
+    assert.deepEqual([seen.visible, seen.left], [25, 0]);
+  });
+}
+
+test('a message out of view returns when its result changes', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    window.first = ui.notify('Importing', { durationMs: null });
+    for (let i = 0; i < 20; i++) {
+      ui.notify(`Other ${i}`, { durationMs: null });
+    }
+  });
+  assert.equal(await onTop(toast(page, 'Importing')), false);
+  await page.evaluate(() => first.update('Import failed', { kind: 'error' }));
+  assert(await onTop(toast(page, 'Import failed')));
+  // A dialog that opens takes the messages along, still at the newest.
+  await page.evaluate(() => {
+    ui.openPanel('Later', () => ({ dispose() {} }));
+    ui.notify('Newest');
+  });
+  assert(await onTop(toast(page, 'Newest')));
 });
 
 test('fullscreen fills the window and auto becomes a sheet on a phone', async t => {
