@@ -41,7 +41,22 @@ const healthy = ['org.example.one', 'org.example.two'];
 const crowd = Array.from({ length: 7 }, (_, index) => `org.example.p${index}`);
 
 /** Runs in every new page: one start of the app with three plugins or more. */
-function boot({ id, healthy, more = [], phase, action, plainEvents = true }) {
+function boot({
+  id,
+  healthy,
+  more = [],
+  phase,
+  action,
+  plainEvents = true,
+  hidden,
+}) {
+  if (location.pathname === '/elsewhere') {
+    return;
+  }
+  if (hidden) {
+    // Like a tab that was opened in the background.
+    Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' });
+  }
   if (!plainEvents) {
     // Like browsers that do not announce navigations.
     delete window.navigation;
@@ -212,19 +227,63 @@ async function follow(page, expected = off) {
 }
 
 /** The app hangs, so the user closes it and starts it again. */
-async function hang(phase, action, limit = 3) {
+async function hang(phase, action, { limit = 3, ...config } = {}) {
   const context = await browser.newContext();
   let launch = 0;
   let found;
   do {
-    const page = await open(context, { phase, action });
+    const page = await open(context, { phase, action, ...config });
     found = await follow(page);
     await page.close();
   } while (++launch < limit && found.frozen);
   await context.close();
-  assert.deepEqual(found.statuses, off, `${phase}: ${action}: ${launch}`);
-  assert.equal(launch, limit, `${phase}: ${action}`);
-  console.log(`${phase}: ${action} is off at launch ${launch}`);
+  const name = `${phase}: ${action} ${JSON.stringify(config)}`;
+  assert.deepEqual(found.statuses, off, `${name}: ${launch}`);
+  assert.equal(launch, limit, name);
+  console.log(`${name} is off at launch ${launch}`);
+}
+
+/** The user goes back while the plugins settle, which only looks like code. */
+async function goBack(from, config = {}) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const seen = [];
+  page.on('console', message => {
+    if (message.text().startsWith('{"starts"')) {
+      seen.push(JSON.parse(message.text()));
+    }
+  });
+  await page.addInitScript(boot, {
+    id,
+    healthy,
+    phase: 'activate',
+    action: 'none',
+    ...config,
+  });
+  const active = Object.fromEntries(
+    [healthy[0], id, healthy[1]].map(key => [key, 'active'])
+  );
+  const name = `going back to ${from} ${JSON.stringify(config)}`;
+  // Without the Navigation API, another address so soon looks like a reload.
+  const settle = () => config.plainEvents === false && wait(11_000);
+  await page.goto(origin + from);
+  await settle();
+  for (let launch = 1; launch <= 3; launch++) {
+    seen.length = 0;
+    await page.goto(`${origin}workspace/a/b`);
+    // Do not look into the page, because that counts as input by the user.
+    await wait(1500);
+    assert.deepEqual(seen.at(-1)?.statuses, active, `${name}: ${launch}`);
+    await page.goBack();
+    await wait(1000);
+    const crashes = await page.evaluate(() =>
+      Object.keys(localStorage).filter(key => key.includes(':crashes:'))
+    );
+    assert.deepEqual(crashes, [], `${name}: ${launch}`);
+    await settle();
+  }
+  await context.close();
+  console.log(`${name} is not held against a plugin`);
 }
 
 const checking = page =>
@@ -330,6 +389,12 @@ try {
     () => hang('activate', 'loop afterwards'),
     () => hang('activate', 'loop after waiting'),
     () => hang('activate', 'loop after a second'),
+  ]);
+  await all([
+    () => hang('configure', 'loop', { hidden: true }),
+    () => goBack('elsewhere'),
+    () => goBack('workspace/a/c'),
+    () => goBack('workspace/a/c', { plainEvents: false }),
   ]);
   await all([hangInCrowd, reloadByHand]);
 

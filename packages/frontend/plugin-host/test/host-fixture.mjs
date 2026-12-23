@@ -17,6 +17,7 @@ export const page = (changes = {}) => ({
   window: crypto.randomUUID(),
   startedAt: Date.now(),
   seesReloads: true,
+  endsHidden: true,
   lateMs: 0,
   settleMs: 0,
   beatMs: 100,

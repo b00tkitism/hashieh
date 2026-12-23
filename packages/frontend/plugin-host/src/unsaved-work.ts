@@ -1,5 +1,6 @@
 import { I18n } from '@affine/i18n';
 
+import type { BootGuard } from './boot-guard';
 import { errorText } from './errors';
 import { platformFiles } from './files';
 import { type Disposable, Lifetime, Signal } from './lifetime';
@@ -19,11 +20,13 @@ type Hold = { plugin: Plugin; label: string };
 export type PageWork = {
   /** What the user would lose, to show in a question. */
   plugins: string[];
-  /** Whether to call flushWriters() first. */
+  /** Whether to call `__flushPluginWriters` before it closes. */
   flush: boolean;
 };
 
 const maxLabel = 200;
+/** Closing can wait for other tabs and for the user's answer. */
+const closingMs = 60_000;
 
 /** Work of plugins that would be lost with the page. */
 export class UnsavedWork {
@@ -32,8 +35,8 @@ export class UnsavedWork {
   private guarded = false;
   private leaving = false;
 
-  /** `leave` hears that the page is about to be loaded again. */
-  constructor(private readonly leave?: () => void) {}
+  /** The guard must not blame plugins when the page goes away from here. */
+  constructor(private readonly guard?: BootGuard) {}
 
   /** Keep the page from closing without a question, until `release` runs. */
   hold(plugin: Plugin, label: string) {
@@ -84,7 +87,7 @@ export class UnsavedWork {
     setTimeout(() => {
       this.leaving = false;
     }, 1000);
-    this.leave?.();
+    this.guard?.leave();
     location.reload();
     return true;
   }
@@ -94,14 +97,27 @@ export class UnsavedWork {
    * asks the user and calls the global function that this adds.
    */
   connectDesktop(send: (work: PageWork) => void) {
-    const report = () => send({ plugins: this.labels(), flush: hasWriters() });
-    Object.assign(globalThis, { __flushPluginWriters: flushWriters });
+    const { guard } = this;
+    const report = () =>
+      send({
+        plugins: this.labels(),
+        flush: hasWriters() || !!guard?.isStarting,
+      });
+    Object.assign(globalThis, {
+      __flushPluginWriters() {
+        // A page that is frozen cannot do this, and its plugins stay marked.
+        guard?.leave(closingMs);
+        return flushWriters();
+      },
+    });
     const offHolds = this.changed.subscribe(report);
     const offWriters = writersChanged.subscribe(report);
+    const offGuard = guard?.changed.subscribe(report);
     report();
     return () => {
       offHolds();
       offWriters();
+      offGuard?.();
     };
   }
 

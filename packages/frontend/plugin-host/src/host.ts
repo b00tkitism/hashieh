@@ -79,8 +79,8 @@ export class Host {
   readonly auth: PluginAuth;
   readonly views = new ViewRegistry(this);
   readonly docMenus = new DocMenus(this);
-  readonly unsavedWork = new UnsavedWork(() => this.guard.leave());
   readonly grants: Grants;
+  readonly unsavedWork: UnsavedWork;
   /**
    * The web session whose catalog, approvals and data this page uses. Native
    * clients leave it undefined: there, approvals belong to the device.
@@ -131,7 +131,8 @@ export class Host {
       this.proposals = proposals;
       this.ai.prepareProposal = (...args) => proposals.prepare(...args);
     }
-    this.guard = new BootGuard(options.storage, options.page);
+    this.guard = new BootGuard(options.storage, options.platform, options.page);
+    this.unsavedWork = new UnsavedWork(this.guard);
     this.extensions = new ExtensionRegistry(
       options,
       (entry, reason) => this.fail(entry, reason, 'setup'),

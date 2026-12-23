@@ -333,8 +333,18 @@ going on. If there are too many suspects for that, several start together, and
 the next start tells them apart. A plugin that could not be told from others four
 times stays off as well.
 
-Closing the app, putting it in the background or starting several windows does
-not count. Browsers without the Navigation API do not announce a reload that
+Closing the app, going back to another page, putting the app in the background
+or starting several windows does not count. A page that nobody has seen yet can
+count, because desktop windows and background tabs load before they are shown.
+If a web page freezes after the user left it for another tab, only its next
+start shows that.
+
+Closing a desktop window raises no event in its pages. The main process
+therefore calls `__flushPluginWriters` in pages that hold markers or unsaved
+data, which also removes the markers. A frozen page cannot answer within three
+seconds, so its plugins stay marked.
+
+Browsers without the Navigation API do not announce a reload that
 code asks for. There, a reload counts only if it comes at the same time after the
 plugin's start as the last one, to half a second. From the third time on, plugins
 start a little later each time, so that a user who reloads the app regularly does
@@ -545,4 +555,5 @@ node packages/frontend/plugin-host/test/net-browser.mjs --webkit
 node packages/frontend/plugin-host/test/net-bodies-browser.mjs
 node packages/frontend/plugin-host/test/net-bodies-browser.mjs --webkit
 xvfb-run -a node packages/frontend/plugin-host/test/desktop-net.mjs
+xvfb-run -a node packages/frontend/plugin-host/test/recovery-desktop.mjs
 ```

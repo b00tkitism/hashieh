@@ -265,7 +265,7 @@ function launches(options = {}) {
       const startedAt = Date.now();
       const target = new EventTarget();
       const document = Object.assign(new EventTarget(), {
-        visibilityState: 'visible',
+        visibilityState: visibility,
       });
       const navigation = new EventTarget();
       const location = new URL('https://app.test/');
@@ -418,7 +418,7 @@ test('the app may go elsewhere while plugins start', async () => {
   assert.equal(markers(storage), 1);
 });
 
-test('nothing that begins in the background is held against a plugin', async () => {
+test('nothing that begins after the user put the app away is held against a plugin', async () => {
   const { launch, storage } = launches();
   for (let start = 0; start < 3; start++) {
     const runtime = await launch(
@@ -447,6 +447,133 @@ test('nothing that begins in the background is held against a plugin', async () 
       finish();
     }
   );
+});
+
+test('a page that was never shown still notices what freezes it', async () => {
+  // A desktop window or a tab in the background loads before it is shown.
+  for (const phase of ['load', 'configure', 'activate']) {
+    const { launch } = launches();
+    const plugins = ({ finish }) => {
+      const freeze = () => {
+        finish();
+        return phase === 'configure' ? undefined : forever();
+      };
+      const source = fixture(
+        id,
+        { ...tier, ...onStartup },
+        phase === 'load' ? {} : { [phase]: freeze }
+      );
+      return [
+        fixture(dependencyId, onStartup),
+        phase === 'load' ? { ...source, load: freeze } : source,
+      ];
+    };
+    const start = async () => {
+      const { entries } = await launch(plugins, undefined, {
+        visibility: 'hidden',
+      });
+      return entries.get(id).status;
+    };
+    assert.notEqual(await start(), 'disabled', phase);
+    assert.notEqual(await start(), 'disabled', phase);
+    assert.equal(await start(), 'disabled', phase);
+  }
+});
+
+test('closing a tab that was never shown is no crash', async () => {
+  const { launch, storage } = launches();
+  const plugins = () => [fixture(id, onStartup)];
+  const hidden = { visibility: 'hidden' };
+  const close = ({ target, finish }) => {
+    assert.equal(markers(storage), 1);
+    target.dispatchEvent(new Event('pagehide'));
+    finish();
+  };
+  await launch(plugins, close, hidden);
+  assert.equal(markers(storage), 0);
+  // Once the user has seen it, the system can end it in the background.
+  await launch(
+    plugins,
+    ({ show, finish }) => {
+      show('visible');
+      assert.equal(markers(storage), 1);
+      show('hidden');
+      assert.equal(markers(storage), 0);
+      finish();
+    },
+    hidden
+  );
+  // It never does so on desktop.
+  await launch(
+    plugins,
+    ({ show, finish }) => {
+      show('hidden');
+      assert.equal(markers(storage), 1);
+      finish();
+    },
+    { endsHidden: false }
+  );
+});
+
+test('closing the desktop app during a start is no crash', async () => {
+  const { launch, storage } = launches({ endsHidden: false });
+  let reports;
+  const plugins = ({ runtime }) => {
+    // Earlier pages go on in this test and must not report here.
+    const own = (reports = []);
+    runtime.unsavedWork.connectDesktop(({ flush }) => own.push(flush));
+    return [fixture(dependencyId, onStartup), fixture(id, onStartup)];
+  };
+  const visibility = 'hidden';
+  for (let start = 0; start < 4; start++) {
+    const { entries } = await launch(
+      plugins,
+      async ({ target, finish }) => {
+        // The main process asks only pages that said there is something to do.
+        assert.equal(reports.at(-1), true);
+        assert.equal(markers(storage), 1);
+        await target.__flushPluginWriters();
+        finish();
+      },
+      { visibility }
+    );
+    assert.equal(markers(storage), 0);
+    assert.deepEqual(
+      [dependencyId, id].map(key => [
+        entries.get(key).status,
+        entries.get(key).crashes,
+      ]),
+      [
+        ['active', 0],
+        ['active', 0],
+      ]
+    );
+  }
+  // Nothing is left to do once the plugins have settled.
+  await launch(plugins, async ({ finish }) => {
+    await wait(200);
+    assert.equal(reports.at(-1), false);
+    finish();
+  });
+});
+
+test('going back or forward in the browser is no crash', async () => {
+  const { launch, storage } = launches();
+  for (let start = 0; start < 3; start++) {
+    const { entries } = await launch(
+      () => [fixture(id, onStartup)],
+      ({ location, navigate, target, finish }) => {
+        location.pathname = '/workspace/a/b';
+        navigate('https://app.test/workspace/a/c', {
+          navigationType: 'traverse',
+        });
+        target.dispatchEvent(new Event('pagehide'));
+        finish();
+      }
+    );
+    assert.equal(markers(storage), 0);
+    assert.equal(entries.get(id).crashes, 0);
+  }
 });
 
 test('without news of reloads, only a page that follows at once counts', async () => {

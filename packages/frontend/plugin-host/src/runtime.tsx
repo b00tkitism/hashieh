@@ -17,13 +17,13 @@ import { lazyAI } from './ai-lazy';
 import { presentAIReview } from './ai-review';
 import { archiveNotice } from './archive-notice';
 import { connectWindows } from './cross-window';
-import { claimDesktop } from './desktop-bridge';
+import { claimDesktop, reportPageWork } from './desktop-bridge';
 import { EditorBridge } from './editor';
 import { errorText, PluginError } from './errors';
 import { Host } from './host';
+import { flushWriters } from './local-writer';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
-import { flushWriters } from './local-writer';
 import { bindNavigation } from './navigation';
 import type { SendRequest } from './net';
 import { authPlatform } from './oauth';
@@ -257,6 +257,10 @@ export async function bootPluginHost(
     }
     // Loading a plugin that is on starts this.
     runtime.binding.setObserving(false);
+    if (api) {
+      // Before any plugin loads, because the user can close the app meanwhile.
+      runtime.unsavedWork.connectDesktop(reportPageWork);
+    }
     host = runtime;
     setPluginAIHost(runtime);
     const bridge = new EditorBridge(runtime);
@@ -350,19 +354,6 @@ export function PluginStartup() {
       })
       .catch(console.warn);
     const disconnectIndex = connectIndex(runtime);
-    let disconnectDesktop: (() => void) | undefined;
-    if (BUILD_CONFIG.isElectron) {
-      import('../../core/src/modules/desktop-api')
-        .then(({ DesktopApiService }) => {
-          const app = provider.getOptional(DesktopApiService);
-          if (active && app) {
-            disconnectDesktop = runtime.unsavedWork.connectDesktop(work => {
-              app.handler.ui.setUnsavedWork(work).catch(console.error);
-            });
-          }
-        })
-        .catch(console.error);
-    }
     const start = async () => {
       const cloud = await import('../../core/src/modules/cloud');
       if (!active) {
@@ -412,7 +403,6 @@ export function PluginStartup() {
       rootServices = undefined;
       runtime.binding.listWorkspaces = undefined;
       disconnectIndex();
-      disconnectDesktop?.();
     };
   }, [provider]);
   return host?.entries.size ? <style>{markerStyle}</style> : null;

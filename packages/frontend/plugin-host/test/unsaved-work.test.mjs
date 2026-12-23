@@ -177,6 +177,8 @@ test('a reload waits for the last batch of every writer, for a limited time', as
 
 test('the desktop app learns what to ask and whether to flush', async t => {
   const { ctx, host } = await setup(t);
+  // Until its plugins have settled, the page also has to hear of its end.
+  await new Promise(resolve => setTimeout(resolve, 20));
   const sent = [];
   const stop = host.unsavedWork.connectDesktop(work => sent.push(work));
   const hold = ctx.ui.unsavedWork('Drawing');

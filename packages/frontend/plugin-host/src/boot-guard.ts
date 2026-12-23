@@ -1,3 +1,4 @@
+import { Signal } from './lifetime';
 import type { Options } from './plugin';
 
 type Marker = {
@@ -37,6 +38,11 @@ type Crash = {
   windows: string[];
 };
 type Destination = { url: string; sameDocument: boolean };
+type Navigation = Event & {
+  destination: Destination;
+  downloadRequest?: string | null;
+  navigationType: string;
+};
 type Running = { id: string; marker: Marker; cleared?: boolean };
 type Pause = { id: string; ms: number };
 
@@ -54,6 +60,11 @@ export type Page = {
   stay(name: string): Promise<() => void>;
   /** The browser tells the page before its own code loads it again. */
   seesReloads: boolean;
+  /**
+   * The system can freeze or end the app once the user has put it away. It
+   * never does so on desktop, where the app also loads before it is shown.
+   */
+  endsHidden: boolean;
   /**
    * Until then, a failure is taken for one of the phase itself. WebKit reports
    * a reload this late, and other windows see a change of the storage.
@@ -89,13 +100,16 @@ function previousWindow(window: string) {
     const key = 'affine:plugin-window';
     const previous = sessionStorage.getItem(key) ?? undefined;
     sessionStorage.setItem(key, window);
-    return previous;
+    const [navigation] = performance.getEntriesByType('navigation');
+    // The user went back or forward to this page, so it is no reload.
+    const { type } = (navigation ?? {}) as { type?: string };
+    return type === 'back_forward' ? undefined : previous;
   } catch {
     return;
   }
 }
 
-function browserPage(): Page {
+function browserPage(platform?: Options['platform']): Page {
   const locks = globalThis.navigator?.locks;
   const window = Math.random().toString(36).slice(2);
   return {
@@ -103,6 +117,7 @@ function browserPage(): Page {
     previous: previousWindow(window),
     startedAt: performance.timeOrigin,
     seesReloads: 'navigation' in globalThis,
+    endsHidden: platform !== 'desktop',
     lateMs: 300,
     settleMs: 10_000,
     beatMs: 500,
@@ -174,6 +189,8 @@ function isUnexpected({ url }: Destination) {
  * changes late, so a shared one would bring back markers that are gone.
  */
 export class BootGuard {
+  /** `isStarting` changed. */
+  readonly changed = new Signal<void>();
   /** Phases of this page, and those that ended less than settleMs ago. */
   private readonly running = new Set<Running>();
   private readonly checks = new Set<() => void>();
@@ -189,16 +206,36 @@ export class BootGuard {
   private beat?: ReturnType<typeof setInterval>;
   private users = 0;
   private staying?: Promise<() => void>;
-  private leaving = false;
+  private leaving?: ReturnType<typeof setTimeout>;
   /** When the user closed the page or put the app away. */
   private away?: number;
+  /**
+   * The user has seen this page. A tab in the background or a desktop window
+   * can load first, and must not hide that a plugin froze it meanwhile.
+   */
+  private shown = true;
   private stopWatching?: () => void;
 
   constructor(
     private readonly storage: Options['storage'],
-    private readonly page = browserPage()
+    platform?: Options['platform'],
+    private readonly page = browserPage(platform)
   ) {
     this.spare = page.settleMs;
+    if (typeof document !== 'undefined') {
+      this.shown = document.visibilityState !== 'hidden';
+      if (!this.shown) {
+        const show = () => {
+          this.shown = true;
+        };
+        document.addEventListener('visibilitychange', show, { once: true });
+      }
+    }
+  }
+
+  /** Whether a plugin that starts here could be blamed if the page ended. */
+  get isStarting() {
+    return this.users > 0;
   }
 
   /** Count the unfinished starts. Call before reading crashes(). */
@@ -238,14 +275,17 @@ export class BootGuard {
     this.write(`crashes:${id}`);
   }
 
-  /** The host loads the page again itself. No plugin is to blame. */
-  leave() {
-    this.leaving = true;
-    this.save();
-    setTimeout(() => {
-      this.leaving = false;
+  /**
+   * The host loads the page again itself, or the desktop app closes it, which
+   * raises no event here. No plugin is to blame. After `ms` the page stayed.
+   */
+  leave(ms = reloadMs) {
+    clearTimeout(this.leaving);
+    this.leaving = setTimeout(() => {
+      this.leaving = undefined;
       this.save();
-    }, reloadMs);
+    }, ms);
+    this.save();
   }
 
   /** Wait until nothing that another plugin started can still fail. */
@@ -399,7 +439,9 @@ export class BootGuard {
 
   /** Keep the sign of life over several phases. */
   async stay() {
-    this.users++;
+    if (this.users++ === 0) {
+      this.changed.emit();
+    }
     this.staying ??= this.page.stay(this.page.window);
     const stop = await this.staying;
     let active = true;
@@ -409,6 +451,7 @@ export class BootGuard {
         if (--this.users === 0) {
           this.staying = undefined;
           stop();
+          this.changed.emit();
         }
       }
     };
@@ -633,10 +676,8 @@ export class BootGuard {
   };
 
   private readonly navigated = (event: Event) => {
-    const { destination, downloadRequest } = event as Event & {
-      destination: Destination;
-      downloadRequest?: string | null;
-    };
+    const { destination, downloadRequest, navigationType } =
+      event as Navigation;
     const { onStack } = this;
     if (
       this.leaving ||
@@ -645,10 +686,14 @@ export class BootGuard {
     ) {
       return;
     }
-    // Browsers do not report their own reload button here, only code. After
-    // a click, that is more likely a button of the app than a plugin.
+    // Of the browser's own buttons, only Back and Forward are reported here.
+    // WebKit does not tell them from code, which cannot use them to load the
+    // app over and over. After a click, code is more likely a button of the
+    // app than a plugin.
     const byCode =
-      !navigator.userActivation?.isActive && isUnexpected(destination);
+      navigationType !== 'traverse' &&
+      !navigator.userActivation?.isActive &&
+      isUnexpected(destination);
     const suspects = onStack ? [onStack] : byCode ? [...this.running] : [];
     // Only the last phase of each plugin, which its next start repeats.
     const last = new Map(suspects.map(running => [running.id, running]));
@@ -673,8 +718,13 @@ export class BootGuard {
     }
     const controller = new AbortController();
     const { signal } = controller;
-    const changed = () =>
-      document.visibilityState === 'hidden' ? this.hide() : this.show();
+    const changed = () => {
+      if (document.visibilityState !== 'hidden') {
+        this.show();
+      } else if (this.shown && this.page.endsHidden) {
+        this.hide();
+      }
+    };
     document.addEventListener('visibilitychange', changed, { signal });
     globalThis.addEventListener?.('pagehide', this.hide, { signal });
     globalThis.addEventListener?.('pageshow', this.show, { signal });

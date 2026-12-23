@@ -11,7 +11,10 @@ type Work = {
   requests?: boolean;
   /** What each plugin would lose, in words for the user. */
   plugins?: string[];
-  /** Plugins hold changes that they save when asked to. */
+  /**
+   * Plugins hold changes that they save when asked to, or are starting, and
+   * the page must note that it did not end because of them.
+   */
   flush?: boolean;
 };
 const reported = new WeakMap<WebContents, Work>();
@@ -101,8 +104,9 @@ function approve(contents: WebContents) {
 
 /**
  * Closing a window or view raises no event in the page. Let plugins there save
- * what they have not written yet. Undefined if there is nothing to wait for,
- * so callers can go on at once, for example while the system shuts down.
+ * what they have not written yet, and the host note that this is no crash.
+ * Undefined if there is nothing to wait for, so callers can go on at once, for
+ * example while the system shuts down.
  */
 export function flushPluginWork(
   targets: readonly WebContents[] = webContents.getAllWebContents()
