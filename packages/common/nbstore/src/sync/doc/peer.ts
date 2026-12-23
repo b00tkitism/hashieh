@@ -67,6 +67,7 @@ interface Status {
   retrying: boolean;
   skipped: boolean;
   errorMessage: string | null;
+  errorName: string | null;
 }
 
 interface PeerState {
@@ -83,6 +84,8 @@ interface PeerDocState {
   synced: boolean;
   retrying: boolean;
   errorMessage: string | null;
+  errorName: string | null;
+  removed: boolean;
 }
 
 interface DocSyncPeerOptions {
@@ -360,6 +363,7 @@ export class DocSyncPeer {
     retrying: false,
     skipped: false,
     errorMessage: null,
+    errorName: null,
   };
   private readonly statusUpdatedSubject$ = new Subject<string | true>();
 
@@ -461,14 +465,16 @@ export class DocSyncPeer {
   docState$(docId: string) {
     return new Observable<PeerDocState>(subscribe => {
       const next = () => {
-        const docErrorMessage =
-          this.status.docErrors.get(docId)?.message ?? null;
+        const docError = this.status.docErrors.get(docId);
+        const docErrorMessage = docError?.message ?? null;
         if (this.status.skipped) {
           subscribe.next({
             syncing: false,
             synced: true,
             retrying: false,
             errorMessage: null,
+            errorName: null,
+            removed: false,
           });
           return;
         }
@@ -490,6 +496,8 @@ export class DocSyncPeer {
           errorMessage: removed
             ? null
             : (docErrorMessage ?? this.status.errorMessage),
+          errorName: removed ? null : (docError?.name ?? this.status.errorName),
+          removed,
         });
       };
       next();
@@ -882,6 +890,7 @@ export class DocSyncPeer {
         );
         this.status.errorMessage =
           err instanceof Error ? err.message : `${err}`;
+        this.status.errorName = err instanceof Error ? err.name : null;
         this.status.retrying = shouldRetry;
         this.statusUpdatedSubject$.next(true);
       } finally {
@@ -902,6 +911,7 @@ export class DocSyncPeer {
           retrying: shouldRetry,
           // error message from last retry
           errorMessage: this.status.errorMessage,
+          errorName: this.status.errorName,
         };
         this.statusUpdatedSubject$.next(true);
       }
@@ -986,6 +996,7 @@ export class DocSyncPeer {
       // reset retrying flag after connected with server
       this.status.retrying = false;
       this.status.errorMessage = null;
+      this.status.errorName = null;
       this.statusUpdatedSubject$.next(true);
 
       // subscribe local doc updates

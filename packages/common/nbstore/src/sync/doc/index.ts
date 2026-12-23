@@ -40,6 +40,21 @@ export interface DocSyncDocState {
   syncing: boolean;
   retrying: boolean;
   errorMessage: string | null;
+  /** The name of that error, such as DOC_ACTION_DENIED. */
+  errorName?: string | null;
+  /**
+   * A remote no longer has this doc, or no longer grants access to it. `synced`
+   * is true then, because nothing is left to do.
+   */
+  removed?: boolean;
+}
+
+export interface WaitForSyncedOptions {
+  /**
+   * Reject with an error named DOC_REMOVED if a remote no longer accepts this
+   * doc. Without this, waiting ends as if everything had been delivered.
+   */
+  delivered?: boolean;
 }
 
 const RESET_SYNC_CONNECT_TIMEOUT_MS = 30_000;
@@ -50,7 +65,11 @@ export interface DocSync {
   refreshWorkspaceState(): Promise<void>;
   readonly state$: Observable<DocSyncState>;
   docState$(docId: string): Observable<DocSyncDocState>;
-  waitForSynced(docId?: string, abort?: AbortSignal): Promise<void>;
+  waitForSynced(
+    docId?: string,
+    abort?: AbortSignal,
+    options?: WaitForSyncedOptions
+  ): Promise<void>;
   addPriority(id: string, priority: number): () => void;
   resetSync(): Promise<void>;
 }
@@ -192,9 +211,11 @@ export class DocSyncImpl implements DocSync {
           : of([])
       ),
       map(allPeers => {
+        const failed = allPeers.find(peer => peer.errorMessage);
         return {
-          errorMessage:
-            allPeers.find(peer => peer.errorMessage)?.errorMessage ?? null,
+          errorMessage: failed?.errorMessage ?? null,
+          errorName: failed?.errorName ?? null,
+          removed: allPeers.some(peer => peer.removed),
           retrying: allPeers.some(peer => peer.retrying),
           syncing: allPeers.some(peer => peer.syncing),
           synced: allPeers.every(peer => peer.synced),
@@ -213,17 +234,28 @@ export class DocSyncImpl implements DocSync {
     );
   }
 
-  async waitForSynced(docId?: string, abort?: AbortSignal): Promise<void> {
-    const source$: Observable<DocSyncDocState | DocSyncState> = docId
+  async waitForSynced(
+    docId?: string,
+    abort?: AbortSignal,
+    { delivered = false }: WaitForSyncedOptions = {}
+  ): Promise<void> {
+    const source$: Observable<DocSyncState | DocSyncDocState> = docId
       ? this._docState$(docId)
       : this._state$;
-    await lastValueFrom(
+    const last = await lastValueFrom(
       source$.pipe(
         filter(state => state.synced),
         takeUntilAbort(abort),
         first()
       )
     );
+    if (delivered && 'removed' in last && last.removed) {
+      const error = new Error(
+        'The server no longer has this document, or access to it ended'
+      );
+      error.name = 'DOC_REMOVED';
+      throw error;
+    }
   }
 
   start() {

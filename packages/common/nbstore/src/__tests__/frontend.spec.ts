@@ -350,3 +350,99 @@ test('doc priority requests accumulate and deletion discards a late load', async
   expect((await firstValueFrom(frontend.docState$('low'))).loaded).toBe(false);
   frontend.stop();
 });
+
+test('a doc that this device cannot load or save is kept and tried again, while others go on', async () => {
+  const options = {
+    id: 'ws-held',
+    flavour: 'held',
+    type: 'workspace' as const,
+  };
+  const storage = new IndexedDBDocStorage(options);
+  storage.connection.connect();
+  await storage.connection.waitForConnected();
+  const stored = new YDoc();
+  stored.getMap('test').set('stored', 1);
+  await storage.pushDocUpdate({
+    docId: 'held',
+    bin: encodeStateAsUpdate(stored),
+  });
+  const full = Object.assign(new Error('Disk full'), {
+    name: 'QuotaExceededError',
+  });
+  let broken: string | undefined = 'load';
+  const getDoc = storage.getDoc.bind(storage);
+  vitest.spyOn(storage, 'getDoc').mockImplementation(async docId => {
+    if (docId === 'held' && broken === 'load') throw full;
+    return getDoc(docId);
+  });
+  const push = storage.pushDocUpdate.bind(storage);
+  const pushes = vitest
+    .spyOn(storage, 'pushDocUpdate')
+    .mockImplementation(async (update, origin) => {
+      if (update.docId === 'held' && broken === 'save') throw full;
+      return push(update, origin);
+    });
+  const logged = vitest.spyOn(console, 'error').mockImplementation(() => {});
+  const frontend = new DocFrontend(storage, DocSyncImpl.dummy);
+  const state = () => firstValueFrom(frontend.docState$('held'));
+  const held = new YDoc({ guid: 'held' });
+  const other = new YDoc({ guid: 'other' });
+  try {
+    frontend.start();
+    frontend.connectDoc(held);
+    await vitest.waitFor(async () =>
+      expect((await state()).localError?.name).toBe('QuotaExceededError')
+    );
+    // An edit before the content is there must not get lost.
+    held.getMap('test').set('early', 2);
+    frontend.connectDoc(other);
+    other.getMap('test').set('hello', 'world');
+    await frontend.waitForUpdated('other');
+    expectYjsEqual((await getDoc('other'))!.bin, { test: { hello: 'world' } });
+    expect(await state()).toMatchObject({ loaded: false, updating: true });
+    broken = undefined;
+    await frontend.waitForUpdated('held');
+    expect(await state()).toMatchObject({
+      loaded: true,
+      updating: false,
+      localError: null,
+    });
+    expectYjsEqual(held, { test: { stored: 1, early: 2 } });
+
+    broken = 'save';
+    held.getMap('test').set('late', 3);
+    await vitest.waitFor(async () =>
+      expect((await state()).localError).toEqual({
+        name: 'QuotaExceededError',
+        message: 'Disk full',
+      })
+    );
+    const attempts = pushes.mock.calls.length;
+    // Typing on does not try a full disk with every key.
+    for (let i = 0; i < 5; i++) {
+      held.getMap('test').set('late', i);
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(pushes.mock.calls.length).toBe(attempts);
+    expect(logged).toHaveBeenCalledTimes(2);
+    broken = undefined;
+    await frontend.waitForUpdated('held');
+    expectYjsEqual((await getDoc('held'))!.bin, {
+      test: { stored: 1, early: 2, late: 4 },
+    });
+
+    broken = 'save';
+    held.getMap('test').set('late', 5);
+    await vitest.waitFor(async () =>
+      expect((await state()).localError).not.toBeNull()
+    );
+    held.destroy();
+    expect(await state()).toMatchObject({ updating: false, localError: null });
+  } finally {
+    logged.mockRestore();
+    frontend.stop();
+    held.destroy();
+    other.destroy();
+    storage.connection.disconnect();
+  }
+});

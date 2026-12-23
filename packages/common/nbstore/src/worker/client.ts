@@ -40,7 +40,7 @@ import {
 } from '../storage';
 import type { AwarenessSync } from '../sync/awareness';
 import type { BlobSync } from '../sync/blob';
-import type { DocSync } from '../sync/doc';
+import type { DocSync, WaitForSyncedOptions } from '../sync/doc';
 import type { IndexerPreferOptions, IndexerSync } from '../sync/indexer';
 import type {
   TelemetryAck,
@@ -448,8 +448,16 @@ class WorkerDocSync implements DocSync {
     return this.client.ob$('docSync.docState', docId);
   }
 
-  async waitForSynced(docId?: string, abort?: AbortSignal): Promise<void> {
-    await this.client.call('docSync.waitForSynced', docId ?? null, abort);
+  async waitForSynced(
+    docId?: string,
+    abort?: AbortSignal,
+    options?: WaitForSyncedOptions
+  ): Promise<void> {
+    if (docId !== undefined && options?.delivered) {
+      await this.client.call('docSync.waitForDelivered', docId, abort);
+    } else {
+      await this.client.call('docSync.waitForSynced', docId ?? null, abort);
+    }
   }
 
   addPriority(docId: string, priority: number) {

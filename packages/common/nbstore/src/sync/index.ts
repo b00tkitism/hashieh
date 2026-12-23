@@ -8,7 +8,11 @@ import { IndexerSyncImpl } from './indexer';
 import type { PeerStorageOptions } from './types';
 
 export type { BlobSyncState } from './blob';
-export type { DocSyncDocState, DocSyncState } from './doc';
+export type {
+  DocSyncDocState,
+  DocSyncState,
+  WaitForSyncedOptions,
+} from './doc';
 export type {
   IndexerDocSyncState,
   IndexerPreferOptions,

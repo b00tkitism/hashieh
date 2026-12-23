@@ -101,6 +101,7 @@ interface GroupedWorkerOps {
     state: [void, DocSyncState];
     docState: [string, DocSyncDocState];
     waitForSynced: [string | null, void];
+    waitForDelivered: [string, void];
     addPriority: [{ docId: string; priority: number }, boolean];
     resetSync: [void, void];
   };
