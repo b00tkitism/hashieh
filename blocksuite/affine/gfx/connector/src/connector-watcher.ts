@@ -5,6 +5,7 @@ import {
   surfaceMiddlewareExtension,
 } from '@blocksuite/affine-block-surface';
 import type { ConnectorElementModel } from '@blocksuite/affine-model';
+import { Bound, isUnplacedBound } from '@blocksuite/global/gfx';
 import { getGfxBlockById, type GfxModel } from '@blocksuite/std/gfx';
 
 import { ConnectorPathGenerator } from './connector-manager';
@@ -17,12 +18,23 @@ export const connectorWatcher: SurfaceMiddleware = (
   const elementGetter = (id: string) =>
     (surface.getElementById(id) ??
       getGfxBlockById(surface.store, id)) as GfxModel;
-  const hasElementById = (id: string) => !!elementGetter(id);
+  // While a note opens, a group of blocks has no size: they come after it. Its
+  // connectors are routed once it gets one.
+  const hasPlacedElement = (id: string) => {
+    const element = elementGetter(id);
+    return (
+      !!element &&
+      !(
+        element instanceof SurfaceGroupLikeModel &&
+        isUnplacedBound(Bound.deserialize(element.xywh))
+      )
+    );
+  };
   const updateConnectorPath = (connector: ConnectorElementModel) => {
     if (
-      ((connector.source?.id && hasElementById(connector.source.id)) ||
+      ((connector.source?.id && hasPlacedElement(connector.source.id)) ||
         (!connector.source?.id && connector.source?.position)) &&
-      ((connector.target?.id && hasElementById(connector.target.id)) ||
+      ((connector.target?.id && hasPlacedElement(connector.target.id)) ||
         (!connector.target?.id && connector.target?.position))
     ) {
       ConnectorPathGenerator.updatePath(connector, null, elementGetter);
@@ -90,7 +102,12 @@ export const connectorWatcher: SurfaceMiddleware = (
       if (visit < maxVisits / 2 && endsAtUnsettledGroup(connector)) {
         addPending(connector);
       } else {
-        updateConnectorPath(connector);
+        try {
+          updateConnectorPath(connector);
+        } catch (error) {
+          // The others must still be routed, now and later.
+          console.error(error);
+        }
       }
     });
     holders = undefined;

@@ -78,6 +78,9 @@ type Label = {
   labelStyle: Font;
   labelXYWH?: number[];
   labelConstraints?: { hasMaxWidth: boolean; maxWidth: number };
+  labelOffset: { distance: number };
+  absolutePath: unknown[];
+  getPointByOffsetDistance(distance: number): number[];
 };
 type TextModel = Font & { hasMaxWidth: boolean; text: Y.Text; xywh: string };
 
@@ -390,7 +393,11 @@ export function canvasElements(
     const free = canvas.measure(text, labelStyle, most, false);
     const { w, h } =
       free.w < most ? free : canvas.measure(text, labelStyle, most, true);
-    const [x, y, oldW, oldH] = model.labelXYWH ?? [0, 0, w, h];
+    // The editor places the label again only if the connector gets a new route.
+    const [left, top] = model.absolutePath.length
+      ? model.getPointByOffsetDistance(model.labelOffset.distance)
+      : [0, 0];
+    const [x, y, oldW, oldH] = model.labelXYWH ?? [left, top, 0, 0];
     set(id, {
       labelXYWH: [x + (oldW - w) / 2, y + (oldH - h) / 2, w, h],
     });
@@ -480,6 +487,9 @@ export function canvasElements(
     return [...holders][0] ?? null;
   }
   function insertGroup(children: string[], title = 'Group') {
+    if (!children.length) {
+      throw new PluginError('invalid', 'A group needs an element');
+    }
     const holder = checkGroup(children);
     const id = surface.addElement({
       type: 'group',

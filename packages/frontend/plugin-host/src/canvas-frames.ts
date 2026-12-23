@@ -303,6 +303,7 @@ export function canvasFrames(
       const bottom = Math.max(...parts.map(part => part.y + part.h));
       return { x, y, w: right - x, h: bottom - y };
     }
+    const sized = (id: string) => Object.values(measure(id)).some(Boolean);
     /** Nothing if the editor will leave the connector as it is. */
     function route(id: string) {
       const model = surface.getElementById(id);
@@ -323,6 +324,10 @@ export function canvasFrames(
             key => key && (state?.moved.has(key) || (state && isGroup(key)))
           ))
       ) {
+        return undefined;
+      }
+      // Nothing in the group exists, or none of it has a place yet.
+      if (ends.some(end => end.id && isGroup(end.id) && !sized(end.id))) {
         return undefined;
       }
       const end = (key: string) => {
@@ -437,9 +442,9 @@ export function canvasFrames(
 
   // Follows EdgelessFrameManager: the last presented frame under the centre,
   // unless it is locked. The margin is the one its hit test uses. A frame does
-  // not join one that it covers or contains. Once placed, an element stays in
-  // its frame while that is under it, except that a frame drawn inside it takes
-  // over.
+  // not join one that it covers, and nothing joins a frame that it contains, or
+  // one below that. Once placed, an element stays in its frame while that is
+  // under it, except that a frame drawn inside it takes over.
   function frameUnder(id: string, areas: { frame: string; area: Box }[]) {
     if (!areas.some(({ frame }) => frame !== id)) {
       return null;
@@ -453,18 +458,19 @@ export function canvasFrames(
         x < area.x + area.w - 0.01 &&
         y > area.y + 0.01 &&
         y < area.y + area.h - 0.01 &&
-        !(isFrame(id) && (contains(own, area) || inside(frame, id)))
+        !(isFrame(id) && contains(own, area))
     );
     const top = under.at(-1);
+    const holdsTop = !!top && inside(top.frame, id);
     const current = pending()?.parents.get(id);
     if (
       current &&
       under.some(({ frame }) => frame === current) &&
-      !(top && inside(top.frame, current))
+      (holdsTop || !(top && inside(top.frame, current)))
     ) {
       return current;
     }
-    return !top || isLocked(top.frame) ? null : top.frame;
+    return !top || holdsTop || isLocked(top.frame) ? null : top.frame;
   }
   /** Put new elements where the editor will look for them. */
   function place(ids: Iterable<string> = pending()?.added.keys() ?? []) {
