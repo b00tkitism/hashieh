@@ -183,7 +183,7 @@ function batches(
       if (retry !== undefined) {
         clearTimeout(retry);
         backoff = 1000;
-        void drain();
+        retry = setTimeout(() => void drain());
       }
     },
     stop: () => clearTimeout(retry),
