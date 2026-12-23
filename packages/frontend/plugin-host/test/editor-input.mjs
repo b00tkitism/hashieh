@@ -15,7 +15,21 @@ import {
   single,
 } from './editor-page.mjs';
 
+const png =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const texts = page => page.evaluate(() => textOf('a'));
+/** All lines of the note, and the flavours of other blocks. */
+const lines = page =>
+  page.evaluate(() =>
+    stores.a
+      .getModelById(blocks.a.note)
+      .children.map(({ flavour, text }) => text?.toString() ?? flavour)
+  );
+const cellTexts = (page, table) =>
+  page.evaluate(id => {
+    const { cells } = stores.a.getModelById(id).props;
+    return ['r:c', 'r:d'].map(key => cells[key].text.toString());
+  }, table);
 const caret = page =>
   page.evaluate(() => {
     const at = ctx.selection.get();
@@ -895,7 +909,8 @@ await check('a declined paste goes where it was pasted', async page => {
   await release(page);
   await waitForText(page, 0, 'one,first line');
   assert.equal((await texts(page))[1], 'typed second line');
-  assert.deepEqual(await caret(page), [0, 4, 0]);
+  // The user stays in the line where they went on.
+  assert.deepEqual(await caret(page), [1, 6, 0]);
   // Selected text is replaced, also after a click into nothing.
   await page.evaluate(() => hold());
   await select(page, 'left', 0, 0, 3);
@@ -933,6 +948,357 @@ await check('a declined paste goes where it was pasted', async page => {
   );
 });
 
+await check('a declined paste leaves the caret with the user', async page => {
+  await single(page);
+  await decideLater(page, { types: ['text/plain'] });
+  const paste = async (index, content) => {
+    await page.evaluate(() => hold());
+    await line(page, 'left', index).click();
+    await page.keyboard.press('End');
+    await transfer(page, 'paste', content);
+  };
+  await paste(0, { 'text/plain': ' LINK' });
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Call Anna ');
+  await release(page);
+  // The very next key already belongs to the line of the user.
+  await page.keyboard.type('on Monday');
+  await waitForText(page, 0, 'first line LINK');
+  await page.keyboard.type(' at 9');
+  await settle(page);
+  assert.deepEqual(await lines(page), [
+    'first line LINK',
+    'Call Anna on Monday at 9',
+    'second line',
+  ]);
+  // Several lines with formats, while text in another line is selected.
+  await paste(0, {
+    'text/plain': 'x',
+    'text/html': '<p>one <b>two</b></p><p>three</p>',
+  });
+  await select(page, 'left', 1, 0, 4);
+  await release(page);
+  await page.waitForFunction(
+    () => stores.a.getModelById(blocks.a.note).children.length === 4
+  );
+  await settle(page);
+  await page.keyboard.type('Ring');
+  await settle(page);
+  assert.deepEqual(await lines(page), [
+    'first line LINKone two',
+    'three',
+    'Ring Anna on Monday at 9',
+    'second line',
+  ]);
+});
+
+await check('the caret moves with the text behind a paste', async page => {
+  await single(page);
+  await decideLater(page, { types: ['text/plain'], multiple: true });
+  const pasteAt = async (offset, length, content, keys) => {
+    await page.evaluate(() => hold());
+    await select(page, 'left', 0, offset, length);
+    await transfer(page, 'paste', content);
+    for (const key of keys) await page.keyboard.press(key);
+    await settle(page);
+    await release(page);
+  };
+  await pasteAt(0, 5, { 'text/plain': 'the 1st' }, ['End', 'ArrowLeft']);
+  await waitForText(page, 0, 'the 1st line');
+  await settle(page);
+  await page.keyboard.type('_');
+  await waitForText(page, 0, 'the 1st lin_e');
+  await pasteAt(4, 0, { 'text/plain': 'very-' }, ['Home']);
+  await waitForText(page, 0, 'the very-1st lin_e');
+  await settle(page);
+  await page.keyboard.type('_');
+  await waitForText(page, 0, '_the very-1st lin_e');
+  // What is behind the paste goes to the last new line.
+  const html = '<p>a</p><p>b</p>';
+  await pasteAt(4, 0, { 'text/plain': 'x', 'text/html': html }, ['End']);
+  await waitForText(page, 0, '_thea');
+  await settle(page);
+  await page.keyboard.type('!');
+  await settle(page);
+  assert.deepEqual(await lines(page), [
+    '_thea',
+    'b very-1st lin_e!',
+    'second line',
+  ]);
+  // Both ends of a paste over several lines are in the first one afterwards.
+  await page.evaluate(() => hold());
+  await select(page, 'left', 0, 4, 0);
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.waitForFunction(() => ctx.selection.getAll().length === 2);
+  await transfer(page, 'paste', { 'text/plain': 'X' });
+  await line(page, 'left', 1).click();
+  await page.keyboard.press('End');
+  await settle(page);
+  await release(page);
+  await page.waitForFunction(
+    () => stores.a.getModelById(blocks.a.note).children.length === 2
+  );
+  await settle(page);
+  await page.keyboard.type('?');
+  await settle(page);
+  const [joined, second] = await lines(page);
+  assert.match(joined, /^_theX.*lin_e!\?$/);
+  assert.equal(second, 'second line');
+});
+
+await check('a declined paste leaves the caret in a cell', async page => {
+  await single(page);
+  const table = await page.evaluate(() => addTable('a'));
+  await decideLater(page, {
+    types: ['text/plain'],
+    flavours: ['affine:paragraph', 'affine:table'],
+  });
+  const cells = page.locator('affine-table-cell rich-text');
+  const enter = async index => {
+    await cells.nth(index).click();
+    // The editor drops the caret of the first click after one in a line.
+    await settle(page);
+    await cells.nth(index).click();
+    await page.keyboard.press('End');
+  };
+  const goOn = async start => {
+    await page.keyboard.type(start);
+    await release(page);
+    await page.keyboard.type(' on');
+    await settle(page);
+    await page.keyboard.type('!');
+    await settle(page);
+    await page.evaluate(() => hold());
+  };
+  // From a line to a cell, from there to another one, and back to a line.
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await transfer(page, 'paste', { 'text/plain': '-1' });
+  await enter(0);
+  await goOn(' go');
+  assert.deepEqual(await texts(page), ['first line-1', 'second line']);
+  assert.deepEqual(await cellTexts(page, table), [
+    'one cell go on!',
+    'other cell',
+  ]);
+  await transfer(page, 'paste', { 'text/plain': '-2' });
+  await enter(1);
+  // After a change to the table, the paste would be refused.
+  await goOn('');
+  assert.deepEqual(await cellTexts(page, table), [
+    'one cell go on!-2',
+    'other cell on!',
+  ]);
+  await transfer(page, 'paste', { 'text/plain': '-3' });
+  await line(page, 'left', 1).click();
+  await page.keyboard.press('End');
+  await goOn(' go');
+  assert.deepEqual(await cellTexts(page, table), [
+    'one cell go on!-2',
+    'other cell on!-3',
+  ]);
+  assert.deepEqual(await texts(page), ['first line-1', 'second line go on!']);
+  // Behind the paste in the same cell.
+  await enter(0);
+  await page.keyboard.press('Home');
+  await transfer(page, 'paste', { 'text/plain': 'a ' });
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowLeft');
+  await goOn('');
+  assert.equal((await cellTexts(page, table))[0], 'a one cell go on!- on!2');
+});
+
+await check(
+  'pastes that are declined together keep their places',
+  async page => {
+    await single(page);
+    await decideLater(page, { types: ['text/plain'] });
+    const paste = async (index, text, html) => {
+      await line(page, 'left', index).click();
+      await page.keyboard.press('End');
+      await transfer(page, 'paste', {
+        'text/plain': text,
+        ...(html && { 'text/html': html }),
+      });
+    };
+    await paste(0, 'AAA');
+    await paste(1, 'BBB');
+    await release(page);
+    await waitForText(page, 0, 'first lineAAA');
+    await waitForText(page, 1, 'second lineBBB');
+    await settle(page);
+    assert.deepEqual(await caret(page), [1, 14, 0]);
+    // New lines of the first paste move the place of the second.
+    await page.evaluate(() => hold());
+    await paste(0, 'x', '<p>1</p><p>2</p>');
+    await paste(1, 'x', '<p>3</p><p>4</p>');
+    await release(page);
+    await page
+      .waitForFunction(
+        () => stores.a.getModelById(blocks.a.note).children.length === 4
+      )
+      .catch(() => {});
+    await settle(page);
+    assert.deepEqual(await lines(page), [
+      'first lineAAA1',
+      '2',
+      'second lineBBB3',
+      '4',
+    ]);
+    // The second one no longer finds its line as it was.
+    await page.evaluate(() => hold());
+    await paste(0, 'C');
+    await transfer(page, 'paste', { 'text/plain': 'D' });
+    await release(page);
+    await notice(page, 'Document changed');
+    await settle(page);
+    assert.equal((await lines(page))[0], 'first lineAAA1C');
+  }
+);
+
+await check('a declined paste waits for an input method', async page => {
+  if (isWebKit) return;
+  await single(page);
+  await decideLater(page, { types: ['text/plain'] });
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await transfer(page, 'paste', { 'text/plain': '-1' });
+  await line(page, 'left', 1).click();
+  await page.keyboard.press('End');
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', {
+    text: 'ni',
+    selectionStart: 2,
+    selectionEnd: 2,
+  });
+  await release(page);
+  await settle(page);
+  assert.equal((await texts(page))[0], 'first line');
+  await cdp.send('Input.insertText', { text: '你' });
+  await waitForText(page, 0, 'first line-1');
+  await settle(page);
+  await page.keyboard.type('!');
+  await waitForText(page, 1, 'second line你!');
+});
+
+await check('a declined paste into code leaves the caret alone', async page => {
+  await single(page);
+  await addCode(page, 'int x;');
+  await decideLater(page, { types: ['text/plain'], flavours: ['affine:code'] });
+  await codeLine(page).click();
+  await page.keyboard.press('End');
+  await transfer(page, 'paste', { 'text/plain': ' // y' });
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' go');
+  await release(page);
+  await page.keyboard.type(' on');
+  await settle(page);
+  await page.keyboard.type('!');
+  await settle(page);
+  assert.deepEqual(await texts(page), [
+    'first line go on!',
+    'second line',
+    'int x; // y',
+  ]);
+});
+
+await check('a slow picture does not take the caret along', async page => {
+  await single(page);
+  await page.route(/slow\.png$/, async route => {
+    await new Promise(resolve => setTimeout(resolve, 800));
+    await route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from(png, 'base64'),
+    });
+  });
+  await decideLater(page, { types: ['text/plain'] });
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await transfer(page, 'paste', {
+    'text/plain': 'x',
+    'text/html': '<p>1</p><img src="https://a.test/slow.png"><p>2</p>',
+  });
+  await line(page, 'left', 1).click();
+  await page.keyboard.press('End');
+  await release(page);
+  await page.keyboard.type(' typed while it loads', { delay: 60 });
+  await page
+    .waitForFunction(
+      () => stores.a.getModelById(blocks.a.note).children.length === 4
+    )
+    .catch(() => {});
+  await settle(page);
+  await page.keyboard.type('!');
+  await settle(page);
+  assert.deepEqual(await lines(page), [
+    'first line1',
+    'affine:image',
+    '2',
+    'second line typed while it loads!',
+  ]);
+});
+
+for (const kind of ['paste', 'drop']) {
+  await check(
+    `a declined ${kind} on a canvas leaves the user in the text`,
+    async page => {
+      await page.evaluate(async () => {
+        addNote('a');
+        stores.a.addBlock(
+          'affine:bookmark',
+          { xywh: '[0,200,364,120]', index: 'a5', url: 'https://a.test' },
+          stores.a.getModelsByFlavour('affine:surface')[0]
+        );
+        activate('a');
+        await start();
+        await openEditor('a', 'left', 'edgeless');
+      });
+      await decideLater(page, { types: ['Files', 'text/plain'] });
+      const card = page.locator('affine-edgeless-bookmark');
+      const until = async (kind, x, y) => {
+        // The first click only selects the note.
+        for (let i = 0; i < 8; i++) {
+          await page.mouse.click(x, y);
+          await page.waitForTimeout(400);
+          if (await page.evaluate(k => ctx.selection.get()?.kind === k, kind)) {
+            return;
+          }
+        }
+        assert.fail(`No ${kind} was selected`);
+      };
+      const added = () =>
+        page.evaluate(() =>
+          stores.a.getModelsByFlavour('affine:attachment').map(({ props }) => {
+            const [x, y, w, h] = JSON.parse(props.xywh);
+            return [x + w / 2, y + h / 2];
+          })
+        );
+      await card.waitFor();
+      const box = await card.boundingBox();
+      const at = [box.x + 30, box.y + 30];
+      await until('canvas', ...at);
+      const files = [['a.bin', 'application/x-cards']];
+      await transfer(page, kind, { files }, at);
+      const text = await line(page, 'left', 1).boundingBox();
+      await until('text', text.x + 20, text.y + text.height / 2);
+      await page.keyboard.press('End');
+      await page.keyboard.type(' go');
+      await release(page);
+      await page.keyboard.type(' on');
+      await page.waitForFunction(
+        () => stores.a.getModelsByFlavour('affine:attachment').length
+      );
+      await settle(page);
+      await page.keyboard.type('!');
+      await waitForText(page, 1, 'second line go on!');
+      // It is where the pointer was then, on the card.
+      const [[, y]] = await added();
+      assert.ok(y > 200 && y < 320, `at ${y}`);
+    }
+  );
+}
+
 await check('a declined paste stays out of other fields', async page => {
   await single(page);
   await decideLater(page, { types: ['text/plain'] });
@@ -959,11 +1325,6 @@ await check('a declined paste goes into its own cell', async page => {
     flavours: ['affine:table'],
   });
   const cells = page.locator('affine-table-cell rich-text');
-  const words = () =>
-    page.evaluate(id => {
-      const { cells } = stores.a.getModelById(id).props;
-      return ['r:c', 'r:d'].map(key => cells[key].text.toString());
-    }, table);
   const paste = async (text, elsewhere) => {
     await page.evaluate(() => hold());
     await cells.first().click();
@@ -986,11 +1347,17 @@ await check('a declined paste goes into its own cell', async page => {
       .catch(() => {});
   };
   await paste('-1');
-  assert.deepEqual(await words(), ['one cell-1', 'other cell']);
+  assert.deepEqual(await cellTexts(page, table), ['one cell-1', 'other cell']);
   await paste('-2', cells.nth(1));
-  assert.deepEqual(await words(), ['one cell-1-2', 'other cell']);
+  assert.deepEqual(await cellTexts(page, table), [
+    'one cell-1-2',
+    'other cell',
+  ]);
   await paste('-3', line(page, 'left'));
-  assert.deepEqual(await words(), ['one cell-1-2-3', 'other cell']);
+  assert.deepEqual(await cellTexts(page, table), [
+    'one cell-1-2-3',
+    'other cell',
+  ]);
   assert.deepEqual(await texts(page), ['first line', 'second line']);
 });
 

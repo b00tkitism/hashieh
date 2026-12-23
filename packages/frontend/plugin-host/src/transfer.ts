@@ -1,7 +1,8 @@
 import { I18n } from '@affine/i18n';
 import type { EditorHost } from '@blocksuite/affine/std';
+import { GfxControllerIdentifier } from '@blocksuite/affine/std/gfx';
 
-import { keepSelection } from './caret';
+import { isComposingIn, keepText, KeptSelection } from './caret';
 import { errorText, PluginError } from './errors';
 import {
   accepts,
@@ -49,7 +50,7 @@ type Transfer = {
   targets: Target[];
   data: Omit<TransferData, 'signal'>;
   /** Do what the app would have done. False if the user has moved on. */
-  pass(): boolean;
+  pass(): Promise<boolean>;
 };
 type Content = { strings: Map<string, string>; files: File[] };
 
@@ -94,9 +95,44 @@ function eventWith(
   return event;
 }
 
+/** A canvas pastes to where the pointer was last. */
+function keepPointer(note: EditorHost) {
+  const gfx = note.std.getOptional(GfxControllerIdentifier);
+  // Pages have none.
+  const tool = gfx && 'tool' in gfx ? gfx.tool : undefined;
+  const before = tool?.lastMousePos$.peek();
+  return (send: () => void) => {
+    if (!gfx || !tool || !before) {
+      send();
+      return;
+    }
+    const pointer = tool.lastMouseViewPos$;
+    const now = pointer.peek();
+    // The user can have scrolled.
+    const [x, y] = gfx.viewport.toViewCoord(before.x, before.y);
+    pointer.value = { x, y };
+    try {
+      send();
+    } finally {
+      pointer.value = now;
+    }
+  };
+}
+
 /** An editor ignores events in a hidden tab, and while the focus is elsewhere. */
 function wake(note: EditorHost) {
   note.dispatchEvent(new FocusEvent('focusin'));
+}
+
+const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+
+/** An input method loses its text when the caret moves. */
+async function whenComposed(note: EditorHost) {
+  for (let wait = isComposingIn(note); wait && note.isConnected;) {
+    // The editor takes over the text shortly after the end.
+    await pause(50);
+    wait = isComposingIn(note);
+  }
 }
 
 /** Pastes and drops in notes that a plugin turns into something else. */
@@ -105,6 +141,8 @@ export class Transfers {
   private readonly passed = new WeakSet<Event>();
   /** Something of the app is being dragged, such as a block. */
   private dragging = false;
+  /** Ends when what plugins and the app have to insert is in the notes. */
+  private inserted = Promise.resolve();
 
   constructor(
     private readonly page: () => Page | undefined,
@@ -199,7 +237,7 @@ export class Transfers {
       },
       pass:
         event instanceof ClipboardEvent
-          ? this.paster(note, content)
+          ? this.paster(note, content, targets)
           : this.dropper(note, content, event, targets[0]),
     };
     const run = this.ask(transfer, handlers);
@@ -223,11 +261,20 @@ export class Transfers {
     return !target.dispatchEvent(event);
   }
 
-  /** The user can be anywhere when a plugin declines. */
-  private paster(note: EditorHost, content: Content) {
-    const select = keepSelection(note);
-    return () => {
-      if (!this.page()?.canReturn(note) || !select()) {
+  /** The user can be anywhere when a plugin declines, and stays there. */
+  private paster(note: EditorHost, content: Content, targets: Target[]) {
+    const place = new KeptSelection(note);
+    const withPointer = keepPointer(note);
+    return async () => {
+      await whenComposed(note);
+      const page = this.page();
+      if (!page?.canReturn(note)) {
+        return false;
+      }
+      // The editor learns of the last keys a little later.
+      page.selected(note);
+      const user = new KeptSelection(note);
+      if (!place.select()) {
         return false;
       }
       wake(note);
@@ -235,10 +282,20 @@ export class Transfers {
       const element = start instanceof Element ? start : start?.parentElement;
       const target = element && note.contains(element) ? element : note;
       const text = content.strings.get('text/plain');
-      if (!this.send(target, eventWith(content, 'paste')) && text) {
-        // What the browser would do with the original.
-        document.execCommand('insertText', false, text);
-      }
+      const send = () =>
+        note.std.clipboard.follow(() =>
+          withPointer(() => {
+            if (!this.send(target, eventWith(content, 'paste')) && text) {
+              // What the browser would do with the original.
+              document.execCommand('insertText', false, text);
+            }
+          })
+        );
+      const sent = user.isElsewhere(place)
+        ? user.stay(place, targets, send)
+        : send();
+      // Pictures can load slowly. They go to the right place all the same.
+      await Promise.race([sent, pause(10_000)]);
       return true;
     };
   }
@@ -251,7 +308,7 @@ export class Transfers {
   ) {
     const corner = () => note.view.getBlock(id)?.getBoundingClientRect();
     const before = corner();
-    return () => {
+    return async () => {
       const now = corner();
       if (!before || !now) {
         return false;
@@ -270,7 +327,11 @@ export class Transfers {
       }
       wake(note);
       // Browsers insert nothing of their own into a note.
-      this.send(target, eventWith(content, 'drop', at));
+      const send = () =>
+        note.std.clipboard.follow(() => {
+          this.send(target, eventWith(content, 'drop', at));
+        });
+      await Promise.race([keepText(note, send), pause(10_000)]);
       return true;
     };
   }
@@ -296,6 +357,13 @@ export class Transfers {
     }
   }
 
+  /** One after the other, so that each finds its place as the last left it. */
+  private insert(run: () => void | Promise<void>) {
+    const turn = this.inserted.then(run);
+    this.inserted = turn.catch(() => {});
+    return turn;
+  }
+
   private async finish(
     transfer: Transfer,
     run: ReturnType<Transfers['ask']>,
@@ -319,16 +387,19 @@ export class Transfers {
         }
         if (edit && !lifetime.disposed) {
           const doc = await owner.open(note.store.id);
-          owner.checkWrite();
-          if (!isValid()) {
-            break;
-          }
-          try {
-            doc.transact(() => assertSynchronous(edit(doc), 'A paste'));
-          } catch (error) {
-            lifetime.report('editor:transfer', error);
-            notify(errorText(error));
-          }
+          await this.insert(() => {
+            owner.checkWrite();
+            if (!isValid()) {
+              notify(I18n['com.affine.plugins.doc-changed']());
+              return;
+            }
+            try {
+              doc.transact(() => assertSynchronous(edit(doc), 'A paste'));
+            } catch (error) {
+              lifetime.report('editor:transfer', error);
+              notify(errorText(error));
+            }
+          });
           return;
         }
       } catch (error) {
@@ -339,10 +410,12 @@ export class Transfers {
       const following = run.next();
       next = following.done ? undefined : following.value;
     }
-    if (!isValid()) {
-      notify(I18n['com.affine.plugins.doc-changed']());
-    } else if (!pass()) {
-      notify(I18n['com.affine.plugins.transfer-lost']());
-    }
+    await this.insert(async () => {
+      if (!isValid()) {
+        notify(I18n['com.affine.plugins.doc-changed']());
+      } else if (!(await pass())) {
+        notify(I18n['com.affine.plugins.transfer-lost']());
+      }
+    });
   }
 }

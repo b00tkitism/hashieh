@@ -1,5 +1,13 @@
-import { type EditorHost, TextSelection } from '@blocksuite/affine/std';
+import {
+  CursorSelection,
+  type EditorHost,
+  SurfaceSelection,
+  type TextRangePoint,
+  TextSelection,
+} from '@blocksuite/affine/std';
 import type { InlineRootElement } from '@blocksuite/affine/std/inline';
+
+import type { Target } from './targets';
 
 /** The caret in the own text of a block. */
 export type Caret = {
@@ -192,25 +200,52 @@ export function drawTextAgain(editor: EditorHost) {
   }
 }
 
-/**
- * Returns a function that selects again what is selected now, also in a cell.
- * It returns false if that is no longer possible.
- */
-export function keepSelection(editor: EditorHost) {
-  const { range, selection } = editor.std;
-  const selected = selection.value;
-  const text = selected.find(item => item instanceof TextSelection);
-  const native = range.value;
-  const start = native?.startContainer;
-  const element = start instanceof Element ? start : start?.parentElement;
-  // The editor does not know where the caret is in the text of a cell.
-  const cell =
-    text || !element || !editor.contains(element)
-      ? undefined
-      : element.closest<InlineRootElement>('[data-v-root]')?.inlineEditor;
-  // What the cell knows lags behind the keys.
-  const at = native && cell?.toInlineRange(native);
-  return () => {
+/** What is selected now, also in a cell, to select it again later. */
+export class KeptSelection {
+  private readonly selected;
+  private readonly text;
+  private readonly cell;
+  private readonly at;
+
+  constructor(private readonly editor: EditorHost) {
+    const { range, selection } = editor.std;
+    this.selected = selection.value.filter(
+      item => !(item instanceof CursorSelection)
+    );
+    this.text = this.selected.find(item => item instanceof TextSelection);
+    const native = range.value;
+    const start = native?.startContainer;
+    const element = start instanceof Element ? start : start?.parentElement;
+    // The editor does not know where the caret is in the text of a cell.
+    this.cell =
+      this.text || !element || !editor.contains(element)
+        ? undefined
+        : element.closest<InlineRootElement>('[data-v-root]')?.inlineEditor;
+    // What the cell knows lags behind the keys.
+    this.at = (native && this.cell?.toInlineRange(native)) || undefined;
+  }
+
+  get isInText() {
+    return !!this.text || !!this.cell;
+  }
+
+  /** False also if nothing is selected here. */
+  isElsewhere({ selected, cell, at }: KeptSelection) {
+    return (
+      (!!this.cell || this.selected.length > 0) &&
+      (this.cell !== cell ||
+        this.at?.index !== at?.index ||
+        this.at?.length !== at?.length ||
+        this.selected.length !== selected.length ||
+        this.selected.some((item, i) => !item.equals(selected[i])))
+    );
+  }
+
+  /** False if that is no longer possible. */
+  select(selected = this.selected, at = this.at) {
+    const { editor, cell } = this;
+    const text = selected.find(item => item instanceof TextSelection);
+    const { range, selection } = editor.std;
     // A cell of a database is only edited while it is selected.
     const drawn =
       at && cell?.mounted && !cell.isReadonly ? cell.toDomRange(at) : null;
@@ -231,7 +266,127 @@ export function keepSelection(editor: EditorHost) {
       document.getSelection()?.removeAllRanges();
     }
     return true;
+  }
+
+  /**
+   * Select this again after `send` has started a paste into `place`, which
+   * covers `targets` and is selected now. A caret behind the paste moves with
+   * the text around it. In what was replaced, there is no way back.
+   */
+  async stay(
+    place: KeptSelection,
+    targets: Target[],
+    send: () => Promise<unknown>
+  ) {
+    const { editor, selected, text, cell, at } = this;
+    const { selection, range } = editor.std;
+    const [first] = targets;
+    const last = targets[targets.length - 1];
+    const lengthOf = (id: string) =>
+      place.cell?.yTextLength ??
+      editor.store.getBlock(id)?.model.text?.length ??
+      0;
+    const before = lengthOf(last.id);
+    const follow = <T extends { index: number; length: number }>(
+      span: T,
+      start: number,
+      end: number
+    ): T | undefined => {
+      if (span.index + span.length <= start) {
+        return span;
+      }
+      const index = span.index + lengthOf(first.id) - before;
+      return span.index < end ? undefined : { ...span, index };
+    };
+    const move = (point: TextRangePoint) => {
+      const { blockId } = point;
+      if (!targets.some(({ id }) => id === blockId)) {
+        return point;
+      }
+      const moved = follow(
+        point,
+        blockId === first.id ? first.offset : -1,
+        blockId === last.id ? last.offset + last.length : Infinity
+      );
+      return moved && { ...moved, blockId: first.id };
+    };
+
+    const inline =
+      place.cell ?? inlineEditorAt(editor, range.value?.startContainer);
+    const isSameCell = !!cell && cell === place.cell;
+    if (!isSameCell) {
+      // It would take the caret back when it has drawn the text.
+      inline?.rangeService.lockSyncInlineRange();
+    }
+    const sent = keepText(editor, send);
+    if (text) {
+      const from = move(text.from);
+      const to = text.to && move(text.to);
+      if (from && to !== undefined) {
+        const { reverse } = text;
+        this.select(
+          selected.map(item =>
+            item === text
+              ? selection.create(TextSelection, { from, to, reverse })
+              : item
+          )
+        );
+      }
+    } else if (!isSameCell) {
+      this.select();
+      // The editor clears the caret when no text of a block is selected.
+      await editor.updateComplete;
+      if (cell && at) {
+        const drawn = cell.toDomRange(at);
+        editor.focus({ preventScroll: true });
+        if (drawn) {
+          range.set(drawn);
+        }
+      }
+    }
+    await inline?.waitForUpdate();
+    if (!isSameCell) {
+      inline?.rangeService.unlockSyncInlineRange();
+    } else if (at && place.at) {
+      const { index, length } = place.at;
+      const moved = follow(at, index, index + length);
+      if (moved) {
+        this.select(selected, moved);
+      }
+    }
+    await sent;
+  }
+}
+
+/**
+ * A canvas selects what has been put on it. Go back to the text in which the
+ * user is, unless `send` or the user leaves it at once.
+ */
+export async function keepText(
+  editor: EditorHost,
+  send: () => Promise<unknown>
+) {
+  const { selection } = editor.std;
+  const sent = send();
+  let latest: KeptSelection | undefined;
+  const isOnCanvas = () =>
+    selection.value.some(
+      item => item instanceof SurfaceSelection && !item.editing
+    );
+  const update = () => {
+    if (!isOnCanvas()) {
+      latest = new KeptSelection(editor);
+    }
   };
+  // The caller first selects the text again.
+  await Promise.resolve();
+  update();
+  const subscription = selection.slots.changed.subscribe(update);
+  await sent;
+  subscription.unsubscribe();
+  if (isOnCanvas() && latest?.isInText) {
+    latest.select();
+  }
 }
 
 /** The block, and the offset in its own text, under a point of the window. */
