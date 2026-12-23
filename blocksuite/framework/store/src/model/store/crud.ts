@@ -96,6 +96,44 @@ export class DocCRUD {
     });
   }
 
+  /**
+   * The parent that only repeats the text of this block for clients without
+   * its schema: this block is its first child, and nobody changed the text.
+   */
+  getMirror(id: string): string | null {
+    const block = this._yBlocks.get(id);
+    const flavour = this._schema.get(block?.get('sys:flavour') as string)?.model
+      .mirror;
+    if (!block || !flavour) return null;
+    const parentId = this.getParent(id);
+    const parent = parentId ? this._yBlocks.get(parentId) : undefined;
+    const text = block.get('prop:text')?.toString();
+    return parent?.get('sys:flavour') === flavour &&
+      parent.get('sys:children').get(0) === id &&
+      text !== undefined &&
+      parent.get('prop:text')?.toString() === text
+      ? parentId
+      : null;
+  }
+
+  /** Move what else a mirror holds out of it, to the lines after it. */
+  private _emptyMirror(mirror: string, id: string) {
+    const parent = this.getParent(mirror);
+    if (!parent) return;
+    const children = this._yBlocks.get(mirror)!.get('sys:children');
+    const others = children.toArray().filter(child => child !== id);
+    if (!others.length) return;
+    others.forEach(child =>
+      children.delete(children.toArray().indexOf(child), 1)
+    );
+    const siblings = this._yBlocks.get(parent)!.get('sys:children');
+    this._keepDetachedChildren(
+      others,
+      parent,
+      siblings.toArray().indexOf(mirror) + 1
+    );
+  }
+
   addBlock(
     id: string,
     flavour: string,
@@ -207,6 +245,7 @@ export class DocCRUD {
 
     const yModel = this._yBlocks.get(id);
     if (!yModel) return;
+    const mirror = this.getMirror(id);
 
     const yModelChildren = yModel.get('sys:children') as Y.Array<string>;
 
@@ -317,6 +356,12 @@ export class DocCRUD {
 
     transferHooks.beforeDelete.forEach(fn => fn(this._yBlocks.doc, id));
     this._yBlocks.delete(id);
+
+    // Without this block, its fallback text would appear in the note.
+    if (mirror) {
+      this._emptyMirror(mirror, id);
+      this.deleteBlock(mirror);
+    }
   }
 
   getNext(id: string) {
@@ -370,6 +415,33 @@ export class DocCRUD {
     targetSibling: string | null = null,
     shouldInsertBeforeSibling = true
   ) {
+    // A block moves with its mirror, and other blocks go beside that mirror,
+    // not between the two.
+    const mirrors = new Map<string, string>();
+    blocksToMove = blocksToMove.flatMap(id => {
+      const mirror = this.getMirror(id);
+      if (!mirror) return [id];
+      if (blocksToMove.includes(mirror)) return [];
+      mirrors.set(mirror, id);
+      return [mirror];
+    });
+    const sibling = targetSibling && this.getMirror(targetSibling);
+    if (sibling && sibling === newParent) {
+      const { length } = this._yBlocks.get(sibling)!.get('sys:children');
+      if (shouldInsertBeforeSibling || length === 1 || mirrors.has(sibling)) {
+        targetSibling = sibling;
+      }
+    }
+    if (mirrors.has(newParent) && !targetSibling) {
+      const last = this._yBlocks.get(newParent)!.get('sys:children').toArray();
+      if (last.length === 1) return;
+      targetSibling = last.at(-1)!;
+      shouldInsertBeforeSibling = false;
+    }
+    if (mirrors.has(newParent) || targetSibling === newParent) {
+      newParent = this.getParent(newParent) ?? newParent;
+    }
+
     if (
       blocksToMove.length > 1 &&
       targetSibling &&
@@ -445,6 +517,8 @@ export class DocCRUD {
         blockId
       );
     });
+
+    mirrors.forEach((id, mirror) => this._emptyMirror(mirror, id));
 
     let insertIndex = 0;
     Array.from(childBlocksPerParent.entries()).forEach(

@@ -815,6 +815,7 @@ export class Store {
     placement: 'after' | 'before' = 'after'
   ): string[] {
     if (!props.length) return [];
+    targetModel = this.getAnchor(targetModel);
     const parent = this.getParent(targetModel);
     if (!parent) return [];
 
@@ -1064,6 +1065,45 @@ export class Store {
   }
 
   /**
+   * Get the parent that only repeats the text of a block, for clients without
+   * its schema. Such a parent is not shown. Deleting or moving the block takes
+   * the parent along, and leaves the lines nested below the block in place.
+   * @param block - Block model or block ID to find the mirror for
+   * @returns The parent, or null if it is a block of its own
+   *
+   * @category Block CRUD
+   */
+  getMirror(block: BlockModel | string): BlockModel | null {
+    const id = typeof block === 'string' ? block : block.id;
+    const mirror = this._crud.getMirror(id);
+    return mirror ? this.getModelById(mirror) : null;
+  }
+
+  /**
+   * Get the block that is shown in place of a parent. See {@link getMirror}.
+   * @param parent - Block model that can be the mirror of its first child
+   * @returns That child, or null if the parent is shown itself
+   *
+   * @category Block CRUD
+   */
+  getMirrored(parent: BlockModel): BlockModel | null {
+    const [child] = parent.children;
+    return child && this.getMirror(child) === parent ? child : null;
+  }
+
+  /**
+   * Get the block beside which a sibling of a given block goes: its mirror, if
+   * nothing else is in there, or the block itself. See {@link getMirror}.
+   * @param block - Block model to find the anchor for
+   *
+   * @category Block CRUD
+   */
+  getAnchor(block: BlockModel): BlockModel {
+    const mirror = this.getMirror(block);
+    return mirror?.children.length === 1 ? mirror : block;
+  }
+
+  /**
    * Get the previous sibling block of a given block, skipping blocks of absent plugins
    * @param block - Block model or block ID to find previous sibling for
    * @returns The previous sibling block model if found, null otherwise
@@ -1072,7 +1112,8 @@ export class Store {
    */
   getPrev(block: BlockModel | string) {
     return this._getSiblings(
-      block,
+      // A block with a mirror is always the first one in there.
+      this.getMirror(block) ?? block,
       (parent, index) =>
         parent.children.slice(0, index).findLast(child => !child.isUnknown) ??
         null
@@ -1101,9 +1142,10 @@ export class Store {
    *
    * @category Block CRUD
    */
-  getNext(block: BlockModel | string) {
+  getNext(block: BlockModel | string): BlockModel | null {
+    const model = typeof block === 'string' ? this.getModelById(block) : block;
     return this._getSiblings(
-      block,
+      model ? this.getAnchor(model) : block,
       (parent, index) =>
         parent.children.slice(index + 1).find(child => !child.isUnknown) ?? null
     );

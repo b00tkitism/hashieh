@@ -39,6 +39,19 @@ export function forwardDelete(std: BlockStdScope) {
   if (!parent) return;
 
   const nextSibling = store.getNext(model);
+  const nextBlock = getNextContentBlock(host, model);
+
+  // The text of such a block is a fallback that its view does not show.
+  const card = [
+    nextSibling && (store.getMirrored(nextSibling) ?? nextSibling),
+    nextBlock,
+  ].find(block => block?.schema.model.mirror);
+  if (card) {
+    std.selection.setGroup('note', [
+      std.selection.create(BlockSelection, { blockId: card.id }),
+    ]);
+    return true;
+  }
 
   if (
     matchModels(nextSibling, [
@@ -64,7 +77,6 @@ export function forwardDelete(std: BlockStdScope) {
     return true;
   }
 
-  const nextBlock = getNextContentBlock(host, model);
   if (nextBlock?.text) {
     const nextBlockParent = store.getParent(nextBlock);
     if (

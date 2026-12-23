@@ -540,7 +540,14 @@ export class DragEventWatcher {
 
     const store = this.std.store;
     const schema = store.schema;
-    const model = result.modelState.model;
+    const target = result.modelState.model;
+    // Not between a block and its mirror.
+    const model =
+      result.placement === 'before'
+        ? (store.getMirror(target) ?? target)
+        : result.placement === 'after'
+          ? store.getAnchor(target)
+          : target;
     const parent =
       result.placement === 'in' ? model : this.std.store.getParent(model)!;
     const index =

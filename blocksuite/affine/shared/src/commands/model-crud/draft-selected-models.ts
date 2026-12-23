@@ -2,6 +2,7 @@ import type { Command } from '@blocksuite/std';
 import {
   type BlockModel,
   type DraftModel,
+  draftWithMirror,
   toDraftModel,
 } from '@blocksuite/store';
 
@@ -47,7 +48,10 @@ export const draftSelectedModelsCommand: Command<
 
     draftedModels.forEach(traverse);
 
-    const remainingDraftedModels = Array.from(modelMap.values());
+    // The command that asked can delete the blocks before it uses the drafts.
+    const remainingDraftedModels = Array.from(modelMap.values(), model =>
+      draftWithMirror(ctx.std.store, model)
+    );
 
     resolve(remainingDraftedModels);
   });

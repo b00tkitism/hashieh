@@ -485,19 +485,12 @@ class NoteKeymap {
         }
 
         const { model } = element;
-        const parent = store.getParent(model);
-        if (!parent) {
+        const [blockId] = store.addSiblingBlocks(model, [
+          { flavour: 'affine:paragraph' },
+        ]);
+        if (!blockId) {
           return;
         }
-
-        const index = parent.children.indexOf(model) ?? undefined;
-
-        const blockId = store.addBlock(
-          'affine:paragraph',
-          {},
-          parent,
-          index + 1
-        );
 
         const sel = selection.create(TextSelection, {
           from: {

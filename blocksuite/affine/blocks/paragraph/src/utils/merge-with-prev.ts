@@ -114,7 +114,9 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
       ImageBlockModel,
       DividerBlockModel,
       ...EMBED_BLOCK_MODEL_LIST,
-    ])
+    ]) ||
+    // The text of such a block is a fallback that its view does not show.
+    prevBlock.schema.model.mirror
   ) {
     // due to create a block selection will clear text selection, which lead
     // the virtual keyboard to be auto closed on mobile. This behavior breaks

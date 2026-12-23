@@ -20,13 +20,16 @@ import { matchModels } from './checker.js';
  * ```
  *
  * NOTE: this method will just return blocks with `content` role, and skips
- * blocks of absent plugins because they have no view
+ * blocks of absent plugins because they have no view. A block with a mirror
+ * stands for both, see `Store.getMirror`
  */
 export function getPrevContentBlock(
   editorHost: EditorHost,
   model: BlockModel
 ): BlockModel | null {
-  const getPrev = (model: BlockModel) => {
+  const getPrev = (block: BlockModel) => {
+    // The mirror of a block is not shown, so it is not a block before it.
+    const model = block.store.getMirror(block) ?? block;
     const parent = model.store.getParent(model);
     if (!parent) return null;
 
@@ -121,9 +124,10 @@ export function getNextContentBlock(
   map[model.id] = true;
 
   const doc = model.store;
+  const shown = (block: BlockModel) => doc.getMirrored(block) ?? block;
   const firstChild = model.firstChild();
   if (firstChild) {
-    return firstChild;
+    return shown(firstChild);
   }
   let currentBlock: typeof model | null = model;
   while (currentBlock) {
@@ -140,7 +144,7 @@ export function getNextContentBlock(
 
         return getNextContentBlock(editorHost, nextSibling);
       }
-      return nextSibling;
+      return shown(nextSibling);
     }
     currentBlock = doc.getParent(currentBlock);
   }

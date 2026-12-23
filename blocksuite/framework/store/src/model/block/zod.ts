@@ -31,6 +31,7 @@ export const BlockSchema = z.object({
     children: ContentSchema,
     isFlatData: z.boolean().optional(),
     lazyDefaults: z.boolean().optional(),
+    mirror: FlavourSchema.optional(),
     props: z
       .function()
       .args(z.custom<InternalPrimitives>())
@@ -67,6 +68,12 @@ export function defineBlockSchema<
      * its default, which can replace the value another client has set.
      */
     lazyDefaults?: boolean;
+    /**
+     * The flavour of a parent that can hold a copy of this block's text, for
+     * clients that do not know this block. While it does, the two are one block
+     * for the user. See `Store.getMirror`.
+     */
+    mirror?: string;
   }>,
   Model extends BlockModel<Props>,
   Transformer extends BaseBlockTransformer<Props>,
@@ -100,6 +107,7 @@ export function defineBlockSchema({
     children?: string[];
     isFlatData?: boolean;
     lazyDefaults?: boolean;
+    mirror?: string;
   };
   props?: (internalPrimitives: InternalPrimitives) => Record<string, unknown>;
   toModel?: () => BlockModel;
@@ -118,6 +126,7 @@ export function defineBlockSchema({
       toModel,
       isFlatData: metadata.isFlatData,
       lazyDefaults: metadata.lazyDefaults,
+      mirror: metadata.mirror,
     },
     transformer,
   } satisfies z.infer<typeof BlockSchema>;
