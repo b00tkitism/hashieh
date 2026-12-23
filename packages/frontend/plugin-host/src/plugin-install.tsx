@@ -9,10 +9,12 @@ export function TrustedServer({
   server,
   busy,
   perform,
+  reload,
 }: {
   server: CatalogServer;
   busy: boolean;
   perform: Perform;
+  reload: () => Promise<unknown>;
 }) {
   const t = useI18n();
   const [address, setAddress] = useState(server.value);
@@ -31,7 +33,7 @@ export function TrustedServer({
         }
       }
       await server.save(value);
-      location.reload();
+      await reload();
     });
   }
   return (

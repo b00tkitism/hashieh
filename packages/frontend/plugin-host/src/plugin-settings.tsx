@@ -89,6 +89,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       </section>
     );
   }
+  const { unsavedWork } = runtime;
   const entries = [...runtime.entries.values()].filter(
     entry => installing || !entry.source.removed
   );
@@ -125,6 +126,8 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         setIssue(error instanceof Error ? error.message : String(error));
       });
   }
+
+  const reload = () => perform(async () => void (await unsavedWork.reload()));
 
   const row = (entry: Entry) => {
     const id = entry.manifest.id;
@@ -171,7 +174,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         })}
       </p>
       {runtime.needsReload && (
-        <button onClick={() => location.reload()}>
+        <button onClick={reload}>
           {t['com.affine.plugins.reload-editors']()}
         </button>
       )}
@@ -186,7 +189,12 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         </div>
       )}
       {runtime.server && installing && (
-        <TrustedServer server={runtime.server} perform={perform} busy={busy} />
+        <TrustedServer
+          server={runtime.server}
+          perform={perform}
+          busy={busy}
+          reload={() => unsavedWork.reload()}
+        />
       )}
       {issue && <p role="alert">{issue}</p>}
       {entries.length > 0 && (
@@ -225,9 +233,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         </p>
       ))}
       {deferred && (
-        <button onClick={() => location.reload()}>
-          {t['com.affine.plugins.reload']()}
-        </button>
+        <button onClick={reload}>{t['com.affine.plugins.reload']()}</button>
       )}
       {!visible.length && !deferred && (
         <p className="ext-empty">

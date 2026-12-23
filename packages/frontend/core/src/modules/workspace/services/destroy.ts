@@ -1,3 +1,4 @@
+import { deletePluginData } from '@affine-ext/host/workspace-data';
 import { Service } from '@toeverything/infra';
 
 import type { WorkspaceMetadata } from '../metadata';
@@ -15,6 +16,7 @@ export class WorkspaceDestroyService extends Service {
     if (!provider) {
       throw new Error(`Unknown workspace flavour: ${metadata.flavour}`);
     }
-    return provider.deleteWorkspace(metadata.id);
+    await provider.deleteWorkspace(metadata.id);
+    await deletePluginData(metadata.id);
   };
 }

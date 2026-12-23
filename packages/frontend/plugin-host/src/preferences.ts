@@ -12,6 +12,20 @@ function isSettings(value: unknown): value is Settings {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function parse(raw: string | null): Settings {
+  if (raw !== null) {
+    try {
+      const record = JSON.parse(raw);
+      if (isSettings(record)) {
+        return record;
+      }
+    } catch {
+      // A subsequent save can replace the malformed record.
+    }
+  }
+  return {};
+}
+
 export class PluginPreferences {
   private readonly changed = new Signal<{
     id: string;
@@ -28,7 +42,16 @@ export class PluginPreferences {
     private readonly binding: WorkspaceBinding,
     private readonly update: () => void,
     private readonly dataStorage?: Options['dataStorage']
-  ) {}
+  ) {
+    this.data.watch?.((key, previous, next) => {
+      const id = /^plugin:(.+):device$/.exec(key)?.[1];
+      // Without a new value the plugin was removed.
+      if (id && next !== null) {
+        this.emitDevice(id, parse(previous), parse(next));
+        this.update();
+      }
+    });
+  }
 
   private get data() {
     return this.dataStorage ?? this.storage;
@@ -53,24 +76,27 @@ export class PluginPreferences {
       id,
       values: this.device(id).entries(),
     }));
-    const settings = (values: Settings) =>
-      isSettings(values.settings) ? values.settings : {};
     apply();
     for (const { id, values } of previous) {
-      const next = this.device(id).entries();
-      this.emitChanges(id, settings(values), settings(next), false);
-      const keys = [
-        ...new Set([...Object.keys(values), ...Object.keys(next)]),
-      ].filter(
-        key =>
-          key.startsWith('data:') &&
-          JSON.stringify(values[key]) !== JSON.stringify(next[key])
-      );
-      if (keys.length) {
-        this.deviceChanged.emit({ id, keys: keys.map(key => key.slice(5)) });
-      }
+      this.emitDevice(id, values, this.device(id).entries());
     }
     this.update();
+  }
+
+  private emitDevice(id: string, previous: Settings, next: Settings) {
+    const settings = (values: Settings) =>
+      isSettings(values.settings) ? values.settings : {};
+    this.emitChanges(id, settings(previous), settings(next), false);
+    const keys = [
+      ...new Set([...Object.keys(previous), ...Object.keys(next)]),
+    ].filter(
+      key =>
+        key.startsWith('data:') &&
+        JSON.stringify(previous[key]) !== JSON.stringify(next[key])
+    );
+    if (keys.length) {
+      this.deviceChanged.emit({ id, keys: keys.map(key => key.slice(5)) });
+    }
   }
 
   observeWorkspace() {
@@ -122,20 +148,7 @@ export class PluginPreferences {
 
   private device(id: string) {
     const storageKey = this.key(id) + 'device';
-    const read = (): Settings => {
-      const raw = this.data.getItem(storageKey);
-      if (raw !== null) {
-        try {
-          const record = JSON.parse(raw);
-          if (isSettings(record)) {
-            return record;
-          }
-        } catch {
-          // A subsequent save can replace the malformed record.
-        }
-      }
-      return {};
-    };
+    const read = () => parse(this.data.getItem(storageKey));
     const write = (values: Settings) => {
       try {
         this.data.setItem(storageKey, JSON.stringify(values));

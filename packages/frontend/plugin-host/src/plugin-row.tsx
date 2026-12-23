@@ -136,9 +136,16 @@ export function PluginRow({
   const addedPermissions = requestedAccess(manifest).filter(
     permission => before && !before.includes(permission)
   );
-  const dependents = runtime
-    .dependents(manifest.id)
-    .map(entry => entry.manifest.name);
+  const stopping = runtime.dependents(manifest.id);
+  const dependents = stopping.map(entry => entry.manifest.name);
+  const reload = async () => {
+    await runtime.unsavedWork.reload();
+  };
+  // Stopping a plugin closes its editors. Its dependents stop as well.
+  const mayStop = () =>
+    runtime.unsavedWork.confirmDiscard(
+      [entry, ...stopping].map(({ manifest }) => manifest.id)
+    );
 
   function changeEnabled(enable: boolean) {
     if (enable) {
@@ -168,6 +175,9 @@ export function PluginRow({
     ) {
       return;
     }
+    if (!enable && !mayStop()) {
+      return;
+    }
     perform(async () => {
       await runtime.enable(manifest.id, enable);
       if (enable && !source.installed) {
@@ -177,7 +187,7 @@ export function PluginRow({
         source.updateFrom ||
         entries.some(entry => entry.status === 'pending reload')
       ) {
-        location.reload();
+        await reload();
       }
     });
   }
@@ -211,7 +221,7 @@ export function PluginRow({
     }
     perform(async () => {
       await runtime.changeRevision(id);
-      location.reload();
+      await reload();
     });
   }
 
@@ -226,12 +236,12 @@ export function PluginRow({
           dependents: dependents.join(', '),
         });
     }
-    if (!confirm(message)) {
+    if (!confirm(message) || !mayStop()) {
       return;
     }
     perform(async () => {
       await runtime.removeCatalogPlugin(manifest.id);
-      location.reload();
+      await reload();
     });
   }
 
@@ -277,7 +287,7 @@ export function PluginRow({
           <Glyph path="m9 6 6 6-6 6" />
         </button>
         {status === 'pending reload' ? (
-          <button onClick={() => location.reload()}>
+          <button onClick={() => perform(reload)}>
             {t['com.affine.plugins.reload']()}
           </button>
         ) : !source.installed ? (

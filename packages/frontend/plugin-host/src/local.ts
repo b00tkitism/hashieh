@@ -1,445 +1,643 @@
-import { PluginError, storageError } from './errors';
-import { copy, type Json } from './json';
-import { assertSynchronous, invoke } from './lifetime';
+import { PluginError } from './errors';
+import type { Lifetime } from './lifetime';
+import {
+  acceptedWrites,
+  database,
+  enqueue,
+  keepOpen,
+  transact,
+} from './local-database';
+import {
+  detached,
+  type JournalId,
+  type Migrate,
+  type Prefix,
+  type Prepared,
+  StoredCollection,
+  type Value,
+} from './local-format';
+import {
+  changed,
+  changes as savedChanges,
+  collections,
+  connectWindows,
+  isMoving,
+  locate,
+  settled,
+} from './local-scope';
+import {
+  createWriter,
+  type LocalChange,
+  type UnsavedChanges,
+} from './local-writer';
 import type { WorkspaceBinding } from './workspace';
 
-type Value = Json | ArrayBuffer;
-type Snapshot = { revision: string; value: Value };
-type Item = Snapshot & { history: Snapshot[] };
-type Change = { key: string; expected?: string | null } & (
-  | { value: Value }
-  | { delete: true }
-);
-type Options = {
-  version?: number;
-  history?: number;
-  migrate?: (key: string, value: Value, previousVersion: number) => Value;
+export {
+  database,
+  dropLocal,
+  enqueue,
+  listDatabases,
+  open,
+  read,
+  type RecordKey,
+} from './local-database';
+export { claimedKey } from './local-format';
+
+type Options = { version?: number; history?: number; migrate?: Migrate };
+type Query = {
+  keys?: readonly string[];
+  prefix?: string;
+  after?: string;
+  limit?: number;
+};
+type LocalEvent = { keys: string[]; local: boolean };
+
+type Owner = {
+  lifetime: Lifetime;
+  /** False if the user has since approved another release of this plugin. */
+  isApproved(): boolean;
+  unsaved(changes: UnsavedChanges): { dispose(): void };
 };
 
-const databases = 'affine-plugin-local:';
+/** A journal that no longer fits what the collection has. */
+type Conflict = { batch: Prepared[]; error: unknown };
 
-export const database = (account: string, id: string) =>
-  databases + JSON.stringify([account, id]);
+type Access<T> = {
+  mode: IDBTransactionMode;
+  validate: () => void;
+  strict?: boolean;
+  work: (store: IDBObjectStore, workspace: string) => Promise<T>;
+};
 
-export type RecordKey = [workspace: string, collection: string, key: string];
-
-/**
- * Where a record from before accounts were separated waits if its collection
- * has another format version by now. Arrays sort after every string, so no
- * plugin sees these keys.
- */
-export const claimedKey = (
-  [workspace, collection, key]: RecordKey,
-  version: number
-) => [workspace, collection, [version, key]];
-
-/** Every account and plugin with local collections on this device. */
-export async function listDatabases() {
-  // Older WebKit cannot list databases.
-  const list = await indexedDB.databases?.();
-  return (list ?? []).flatMap(({ name }) => {
-    if (!name?.startsWith(databases)) {
-      return [];
-    }
-    const [account, id]: string[] = JSON.parse(name.slice(databases.length));
-    return [{ account, id }];
-  });
-}
-
-// A database's first open can still be upgrading when another open succeeds.
-// Serialize accepted writes across handles. A reopen or uninstall waits for
-// the last accepted snapshot; failures do not poison later attempts.
-const pending = new Map<string, Promise<void>>();
-
-export function enqueue<T>(name: string, write: () => Promise<T>) {
-  const previous = pending.get(name);
-  const result = previous ? previous.then(write) : write();
-  const clear = () => {
-    if (pending.get(name) === done) {
-      pending.delete(name);
-    }
-  };
-  const done = result.then(clear, clear);
-  pending.set(name, done);
-  return result;
-}
-
-/**
- * Delete a removed plugin's collections. A device-wide installation takes the
- * data of every account with it, so pass `everyone`.
- */
-export async function dropLocal(
-  account: string,
-  id: string,
-  revoke: () => Promise<void>,
-  everyone = false
-) {
-  const name = database(account, id);
-  await enqueue(name, async () => {
-    // Let this window's accepted snapshots finish before revoking the old
-    // installation. Other windows must see revocation before deletion starts.
-    await revoke();
-    await deleteDatabase(name);
-  });
-  if (everyone && typeof indexedDB !== 'undefined') {
-    for (const other of await listDatabases()) {
-      if (other.id === id) {
-        const saved = database(other.account, id);
-        await enqueue(saved, () => deleteDatabase(saved));
-      }
-    }
+function checkName(name: string) {
+  if (!name || typeof name !== 'string' || name.length > 512) {
+    throw new PluginError('invalid', 'Invalid collection options');
   }
 }
 
-async function deleteDatabase(name: string) {
-  if (typeof indexedDB === 'undefined') {
-    return;
+function checkKey(key: string) {
+  if (typeof key !== 'string' || key.length > 2048) {
+    throw new PluginError('invalid', 'Invalid local key');
   }
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(name);
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve();
-  });
+  return key;
 }
 
-export function open(name: string) {
-  return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('local');
-    request.onerror = () => reject(storageError(request.error));
-    request.onsuccess = () => resolve(request.result);
-  });
-}
-
-export function read<T>(request: IDBRequest<T>) {
-  return new Promise<T>((resolve, reject) => {
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-  });
-}
-
-function detached(value: Value) {
-  assertSynchronous(value, 'Migration');
-  if (value === undefined) {
-    throw new PluginError('invalid', 'A value is required');
-  }
-  if (value instanceof ArrayBuffer) {
-    try {
-      return value.slice(0);
-    } catch (cause) {
-      throw new PluginError('invalid', 'The ArrayBuffer was transferred', {
-        cause,
-      });
+function prepare(changes: LocalChange[]): Prepared[] {
+  const batch = changes.map(change => {
+    const key = checkKey(change.key);
+    if (
+      'value' in change === 'delete' in change ||
+      ('delete' in change && change.delete !== true)
+    ) {
+      throw new PluginError('invalid', 'Specify a value or delete');
     }
+    return {
+      key,
+      expected: change.expected,
+      value: 'value' in change ? detached(change.value) : undefined,
+    };
+  });
+  if (new Set(batch.map(item => item.key)).size !== batch.length) {
+    throw new PluginError('invalid', 'Duplicate local key');
   }
-  return typeof value === 'string' ? value : copy(value);
+  return batch;
+}
+
+/** The first string after every string that starts with this prefix. */
+function following(prefix: string) {
+  const start = prefix.replace(/\uffff+$/, '');
+  return (
+    start &&
+    start.slice(0, -1) +
+      String.fromCharCode(start.charCodeAt(start.length - 1) + 1)
+  );
+}
+
+function entryRange(collection: Prefix, prefix: string, after?: string) {
+  const end = following(prefix);
+  const upper = [...collection, end || []];
+  const skip = after !== undefined && after >= prefix;
+  const lower = [...collection, skip ? after : prefix];
+  // Not a valid range: `after` is behind everything with this prefix.
+  return skip && end && after >= end
+    ? undefined
+    : IDBKeyRange.bound(lower, upper, skip, true);
 }
 
 // Use a single database per installation. A transaction spans metadata and
-// data. Connections close immediately after starting a transaction so another
-// tab can uninstall without waiting for a long-lived plugin handle.
+// data.
 export function localStorageAPI(
   account: () => string,
   id: string,
   binding: WorkspaceBinding,
   check: (capability: string) => void,
   plugin: AbortSignal,
-  checkInstallation: () => void
+  checkInstallation: () => void,
+  owner?: Owner
 ) {
-  function collection(name: string, options: Options = {}) {
+  connectWindows();
+
+  /**
+   * The newest version this release opened, by workspace and collection. A
+   * release that knows a newer format is no rollback, even if a part of it
+   * asks for the older one by mistake.
+   */
+  const newest = new Map<string, number>();
+
+  /** The current workspace's data, for as long as its session is open. */
+  function openScope() {
     check('storage');
-    const { version = 1, history = 0, migrate } = options;
-    if (
-      !name ||
-      typeof name !== 'string' ||
-      name.length > 512 ||
-      !Number.isSafeInteger(version) ||
-      version < 1 ||
-      !Number.isInteger(history) ||
-      history < 0 ||
-      history > 20
-    ) {
-      throw new PluginError('invalid', 'Invalid collection options');
-    }
-    const prefix = [binding.require().id, name];
+    const workspace = binding.require().id;
     // A handle stays with the account that opened it.
-    const dbName = database(account(), id);
+    const scopeAccount = account();
     const session = binding.session;
-    const guard = () => {
-      check('storage');
-      session.throwIfAborted();
+    const locateDatabase = () => {
+      const scope = locate(scopeAccount, workspace);
+      return { db: database(scope.account, id), workspace: scope.workspace };
     };
-    const keyOf = (key: string) => {
-      if (typeof key !== 'string' || key.length > 2048) {
-        throw new PluginError('invalid', 'Invalid local key');
-      }
-      return [...prefix, key];
-    };
-    const range = IDBKeyRange.bound(prefix, [...prefix, []], true, true);
-    /** Bring in the records that claimedKey() set aside, newest format first. */
-    async function adopt(store: IDBObjectStore, validate: () => void) {
-      const claimed = await read(
-        store.getAllKeys(
-          IDBKeyRange.bound([...prefix, []], [...prefix, [[]]], true, true)
-        )
-      );
-      for (const saved of claimed.reverse()) {
-        const [from, key] = (saved as [string, string, [number, string]])[2];
-        const target = [...prefix, key];
-        if (
-          from > version ||
-          (from < version && !migrate) ||
-          (await read(store.getKey(target))) !== undefined
-        ) {
-          continue;
-        }
-        let item: Item = await read(store.get(saved));
-        validate();
-        if (from < version && migrate) {
-          try {
-            item = {
-              value: detached(migrate(key, item.value, from)),
-              revision: crypto.randomUUID(),
-              history: [],
-            };
-          } catch (error) {
-            // The account's own records must stay usable. A later version of
-            // the plugin may be able to convert this one.
-            console.warn('Could not migrate older plugin data', error);
-            continue;
-          }
-          validate();
-        }
-        store.put(item, target);
-        store.delete(saved);
-      }
-    }
-    async function run<T>(
-      mode: IDBTransactionMode,
-      fn: (store: IDBObjectStore) => Promise<T>,
-      initialize = false,
-      accepted = false
-    ): Promise<T> {
-      // A write-only journal accepts a detached batch synchronously. Finish
-      // that batch in its original database even if the workspace closes.
-      // No read result or migration callback is exposed after teardown.
-      const validate = accepted ? checkInstallation : guard;
-      validate();
-      if (!accepted && pending.has(dbName)) {
-        await pending.get(dbName);
-        validate();
-      }
-      const db = await open(dbName);
-      let tx: IDBTransaction;
-      try {
-        validate();
-        tx = db.transaction(
-          'local',
-          mode,
-          accepted ? { durability: 'strict' } : undefined
-        );
-      } finally {
-        db.close();
-      }
-      // Only IDB requests may be awaited inside this transaction.
-      const done = new Promise<void>((resolve, reject) => {
-        tx.oncomplete = () => resolve();
-        tx.onabort = () =>
-          reject(
-            // An AbortError here is the browser closing the database. To a
-            // plugin that name means cancelled work.
-            tx.error && tx.error.name !== 'AbortError'
-              ? tx.error
-              : new PluginError('unavailable', 'Local transaction aborted', {
-                  cause: tx.error ?? undefined,
-                })
-          );
-      });
-      try {
-        const store = tx.objectStore('local');
-        const current: number | undefined = await read(store.get(prefix));
-        validate();
-        if (current !== version) {
-          if (
-            !initialize ||
-            (current !== undefined && (current > version || !migrate))
-          ) {
-            throw new PluginError(
-              'version',
-              'Collection version changed; migration required'
-            );
-          }
-          if (current !== undefined && migrate) {
-            for (const key of await read(store.getAllKeys(range))) {
-              const item: Item = await read(store.get(key));
-              // The workspace can close while IndexedDB is reading this key.
-              guard();
-              const value = detached(
-                migrate((key as string[])[2], item.value, current)
-              );
-              guard();
-              store.put(
-                { value, revision: crypto.randomUUID(), history: [] },
-                key
-              );
-            }
-          }
-          store.put(version, prefix);
-        }
-        if (initialize) {
-          await adopt(store, validate);
-        }
-        const result = await fn(store);
-        validate();
-        await done;
-        validate();
-        return result;
-      } catch (error) {
-        let failure = error;
-        try {
-          tx.abort();
-        } catch {
-          // The transaction already finished. If a failed write ended it,
-          // later requests reported only the abort. Report the cause.
-          await done.catch(cause => {
-            failure = cause;
-          });
-        }
-        await done.catch(() => undefined);
-        throw storageError(failure);
-      }
-    }
-    async function commit(changes: Change[], accepted = false) {
-      if (!accepted) {
-        guard();
-      }
-      const batch = changes.map(change => {
-        const key = keyOf(change.key);
-        if (
-          'value' in change === 'delete' in change ||
-          ('delete' in change && change.delete !== true)
-        ) {
-          throw new PluginError('invalid', 'Specify a value or delete');
-        }
-        return {
-          key,
-          expected: change.expected,
-          value: 'value' in change ? detached(change.value) : undefined,
-        };
-      });
-      if (new Set(batch.map(item => item.key[2])).size !== batch.length) {
-        throw new PluginError('invalid', 'Duplicate local key');
-      }
-      const write = () =>
-        run(
-          'readwrite',
-          async store => {
-            const results: (string | null)[] = [];
-            for (const { key, expected, value } of batch) {
-              const old: Item | undefined =
-                history || expected !== undefined
-                  ? await read(store.get(key))
-                  : undefined;
-              if (
-                expected !== undefined &&
-                (old?.revision ?? null) !== expected
-              ) {
-                throw new PluginError(
-                  'conflict',
-                  `Revision conflict: ${key[2]}`
-                );
-              }
-              if (value === undefined) {
-                store.delete(key);
-                results.push(null);
-              } else {
-                const previous =
-                  old && history
-                    ? [
-                        { revision: old.revision, value: old.value },
-                        ...old.history,
-                      ].slice(0, history)
-                    : [];
-                const revision = crypto.randomUUID();
-                store.put({ revision, value, history: previous }, key);
-                results.push(revision);
-              }
-            }
-            return results;
-          },
-          accepted,
-          accepted
-        );
-      return accepted ? enqueue(dbName, write) : write();
-    }
     return {
-      initialize: () => run('readwrite', async () => {}, true),
-      journal: (changes: Change[]) => commit(changes, true),
-      store: {
-        keys: () =>
-          run('readonly', async store => {
-            const keys = await read(store.getAllKeys(range));
-            return keys.map(key => (key as string[])[2]);
-          }),
-        get: (key: string) =>
-          run('readonly', async store => {
-            const item: Item | undefined = await read(store.get(keyOf(key)));
-            return item && { revision: item.revision, value: item.value };
-          }),
-        history: (key: string) =>
-          run('readonly', async store => {
-            const item: Item | undefined = await read(store.get(keyOf(key)));
-            return item?.history ?? [];
-          }),
-        commit: (changes: Change[]) => commit(changes),
+      session,
+      guard() {
+        check('storage');
+        session.throwIfAborted();
+      },
+      /** The place of this workspace's data, unless it was deleted. */
+      find() {
+        try {
+          return locateDatabase();
+        } catch {
+          return undefined;
+        }
+      },
+      async access<T>({ mode, validate, strict, work }: Access<T>) {
+        for (;;) {
+          await settled(workspace);
+          validate();
+          const place = locateDatabase();
+          const result = await transact(
+            place.db,
+            mode,
+            store => work(store, place.workspace),
+            {
+              strict,
+              ready() {
+                validate();
+                // A conversion can begin while the database opens.
+                return (
+                  !isMoving(workspace) &&
+                  locateDatabase().db === place.db &&
+                  locateDatabase().workspace === place.workspace
+                );
+              },
+            }
+          );
+          if (result) {
+            return { value: result.value, ...place };
+          }
+        }
       },
     };
   }
+
+  type OpenScope = ReturnType<typeof openScope>;
+
+  /** Accept a write. It finishes even if the workspace closes meanwhile. */
+  function accept<T>({ find }: OpenScope, write: () => Promise<T>) {
+    return enqueue(find()?.db ?? '', write);
+  }
+
+  async function waitForAccepted({ find, guard }: OpenScope) {
+    guard();
+    const accepted = acceptedWrites(find()?.db ?? '');
+    if (accepted) {
+      await accepted;
+      guard();
+    }
+  }
+
+  function collection(name: string, options: Options = {}, rollback = true) {
+    const scope = openScope();
+    const place = JSON.stringify([binding.require().id, name]);
+    const { version = 1, history, migrate } = options;
+    checkName(name);
+    if (
+      !Number.isSafeInteger(version) ||
+      version < 1 ||
+      (history !== undefined &&
+        (!Number.isInteger(history) || history < 0 || history > 20))
+    ) {
+      throw new PluginError('invalid', 'Invalid collection options');
+    }
+    const { guard } = scope;
+    const convert: Migrate | undefined =
+      migrate &&
+      ((key: string, value: Value, from: number) => {
+        // The workspace can close while IndexedDB is reading this value.
+        guard();
+        const next = detached(migrate(key, value, from));
+        guard();
+        return next;
+      });
+
+    /** Create the collection or bring it to this version. */
+    async function initialize(data: StoredCollection, current?: number) {
+      let touched: Set<string> | undefined;
+      if (current !== undefined && current !== version) {
+        // Another window can still run a release that the user has replaced.
+        // It must not convert the data back.
+        if (!owner || owner.isApproved()) {
+          if (current < version) {
+            touched =
+              convert && (await data.upgrade(current, version, convert));
+          } else if (rollback && (newest.get(place) ?? 0) <= version) {
+            touched = await data.downgrade(current, version);
+          }
+        }
+        if (!touched) {
+          throw wrongVersion(current);
+        }
+      }
+      if (current !== version) {
+        data.setVersion(version);
+      }
+      if (history !== undefined && history !== (await data.depth())) {
+        data.setDepth(history);
+      }
+      await data.expire(version);
+      newest.set(place, Math.max(version, newest.get(place) ?? 0));
+      return touched ?? new Set<string>();
+    }
+
+    const wrongVersion = (current?: number) =>
+      current === undefined
+        ? new PluginError('closed', 'The collection was deleted. Open it again')
+        : new PluginError(
+            'version',
+            `Collection ${name} has version ${current}, not ${version}; migration required`
+          );
+
+    async function run<T>(
+      mode: IDBTransactionMode,
+      work: (data: StoredCollection, touched: Set<string>) => Promise<T>,
+      // The first access may change the version of the collection. A writer
+      // may also create it again, and finishes its batches after teardown. No
+      // read result or migration callback is exposed after that.
+      {
+        first = false,
+        accepted = false,
+        before,
+      }: { first?: boolean; accepted?: boolean; before?: JournalId } = {}
+    ): Promise<T> {
+      const validate = accepted ? checkInstallation : guard;
+      if (!accepted) {
+        await waitForAccepted(scope);
+      }
+      let touched = new Set<string>();
+      let conflicts: Conflict[] = [];
+      const { value, db, workspace } = await scope.access({
+        mode,
+        validate,
+        strict: accepted,
+        work: async (store, id) => {
+          const data = new StoredCollection(store, [id, name]);
+          const current = await data.version();
+          validate();
+          if (first || (accepted && current === undefined)) {
+            touched = await initialize(data, current);
+          } else if (current !== version) {
+            throw wrongVersion(current);
+          }
+          if (first || accepted) {
+            for (const key of await data.adopt(version, convert)) {
+              touched.add(key);
+            }
+            conflicts = await replay(data, touched, before);
+          }
+          const result = await work(data, touched);
+          validate();
+          return result;
+        },
+      });
+      if (mode === 'readonly') {
+        validate();
+      } else {
+        // The data is on disk. Whatever happened since, this did not fail.
+        changed({ db, prefix: [workspace, name], keys: [...touched] });
+        conflicts.forEach(report);
+      }
+      return value;
+    }
+
+    /** Writes everything, or nothing if a revision is not the expected one. */
+    async function save(
+      data: StoredCollection,
+      touched: Set<string>,
+      batch: Prepared[]
+    ) {
+      const depth = await data.depth();
+      const items = new Map<string, Awaited<ReturnType<typeof data.item>>>();
+      for (const { key, expected } of batch) {
+        if (depth === undefined && expected === undefined) {
+          continue;
+        }
+        const old = await data.item(key);
+        if (expected !== undefined && (old?.revision ?? null) !== expected) {
+          throw new PluginError('conflict', `Revision conflict: ${key}`);
+        }
+        items.set(key, old);
+      }
+      return batch.map(({ key, value }) => {
+        touched.add(key);
+        if (value === undefined) {
+          data.delete(key, items.get(key));
+          return null;
+        }
+        return data.write(key, value, items.get(key), depth);
+      });
+    }
+
+    /** Save what pages that closed could only store as a journal. */
+    async function replay(
+      data: StoredCollection,
+      touched: Set<string>,
+      before?: JournalId
+    ) {
+      const conflicts: Conflict[] = [];
+      for (const journal of await data.journals(before)) {
+        const { id, version: from } = journal;
+        let { batch } = journal;
+        if (from > version || (from < version && !convert)) {
+          continue;
+        }
+        if (from < version && convert) {
+          try {
+            batch = batch.map(change =>
+              change.value === undefined
+                ? change
+                : { ...change, value: convert(change.key, change.value, from) }
+            );
+          } catch (error) {
+            // Like claimed records, it waits for a release that can.
+            console.warn('Could not migrate older plugin data', error);
+            continue;
+          }
+        }
+        data.deleteJournal(id);
+        try {
+          await save(data, touched, batch);
+        } catch (error) {
+          if (!(error instanceof PluginError && error.code === 'conflict')) {
+            throw error;
+          }
+          conflicts.push({ batch, error });
+        }
+      }
+      return conflicts;
+    }
+
+    /** Another page changed the same keys after this batch was made. */
+    function report({ batch, error }: Conflict) {
+      let notice: { dispose(): void } | undefined;
+      const discard = () => notice?.dispose();
+      notice = owner?.unsaved({
+        collection: name,
+        error,
+        current: () => batch,
+        async retry() {
+          await accept(scope, () =>
+            run('readwrite', (data, touched) => save(data, touched, batch), {
+              accepted: true,
+            })
+          );
+          discard();
+        },
+        discard,
+      });
+    }
+
+    return {
+      scope,
+      open: () => run('readwrite', async () => {}, { first: true }),
+      /** Save a batch. Later calls do not convert the collection again. */
+      accept(
+        batch: Prepared[],
+        first: boolean,
+        id?: JournalId,
+        wasJournaled = () => false
+      ) {
+        const work = async (data: StoredCollection, touched: Set<string>) => {
+          if (id && wasJournaled()) {
+            if (!(await data.hasJournal(id))) {
+              // Another page has replayed it.
+              const items = batch.map(({ key }) => data.item(key));
+              return (await Promise.all(items)).map(
+                item => item?.revision ?? null
+              );
+            }
+            data.deleteJournal(id);
+          }
+          return save(data, touched, batch);
+        };
+        const options = { first, accepted: true, before: id };
+        return accept(scope, () => run('readwrite', work, options));
+      },
+      forget(id: JournalId) {
+        const work = async (data: StoredCollection) => data.deleteJournal(id);
+        const options = { accepted: true, before: id };
+        return accept(scope, () => run('readwrite', work, options));
+      },
+      /** Store the batch without reading anything first. */
+      async journal(
+        connection: ReturnType<typeof keepOpen>,
+        batch: Prepared[],
+        id: JournalId
+      ) {
+        const target = scope.find();
+        if (target?.db !== connection.name) {
+          return false;
+        }
+        checkInstallation();
+        const prefix: Prefix = [target.workspace, name];
+        return connection.writeNow(store =>
+          new StoredCollection(store, prefix).saveJournal(id, {
+            version,
+            batch,
+          })
+        );
+      },
+      store: {
+        keys: () => run('readonly', data => data.keys()),
+        get: (key: string) => {
+          return run('readonly', data => data.snapshot(checkKey(key)));
+        },
+        history: (key: string) => {
+          return run('readonly', data => data.history(checkKey(key)));
+        },
+        entries: ({ keys, prefix, after, limit }: Query = {}) =>
+          run('readonly', async data => {
+            if (
+              keys
+                ? (prefix ?? after ?? limit) !== undefined
+                : limit !== undefined && !(Number.isInteger(limit) && limit > 0)
+            ) {
+              throw new PluginError('invalid', 'Invalid entry query');
+            }
+            const range = entryRange(
+              data.prefix,
+              checkKey(prefix ?? ''),
+              after === undefined ? undefined : checkKey(after)
+            );
+            const found =
+              keys?.map(checkKey) ??
+              (range ? await data.keys(range, limit) : []);
+            const entries: { key: string; revision: string; value: Value }[] =
+              [];
+            for (const key of found) {
+              const snapshot = await data.snapshot(key);
+              if (snapshot) {
+                entries.push({ key, ...snapshot });
+              }
+            }
+            return entries;
+          }),
+        async commit(changes: LocalChange[]) {
+          guard();
+          const batch = prepare(changes);
+          return run('readwrite', (data, touched) =>
+            save(data, touched, batch)
+          );
+        },
+        onDidChange(fn: (event: LocalEvent) => void) {
+          guard();
+          const notify = owner?.lifetime.timed('event:storage.local', fn) ?? fn;
+          const stop = savedChanges.subscribe(event => {
+            const place = scope.find();
+            if (
+              place?.db === event.db &&
+              place.workspace === event.prefix[0] &&
+              event.prefix[1] === name
+            ) {
+              return notify({ keys: [...event.keys], local: event.local });
+            }
+          });
+          const cleanup = () => {
+            stop();
+            scope.session.removeEventListener('abort', end);
+          };
+          const { dispose } = owner?.lifetime.add(
+            cleanup,
+            'event:storage.local'
+          ) ?? { dispose: cleanup };
+          function end() {
+            dispose();
+          }
+          scope.session.addEventListener('abort', end);
+          return { dispose };
+        },
+      },
+    };
+  }
+
   return {
     async estimate() {
       check('storage');
-      const { usage, quota } = await navigator.storage.estimate();
+      const estimate = await navigator.storage?.estimate?.();
       check('storage');
-      return { usage, quota };
+      return { usage: estimate?.usage, quota: estimate?.quota };
+    },
+    async persisted() {
+      check('storage');
+      return (await navigator.storage?.persisted?.()) ?? false;
+    },
+    async persist() {
+      check('storage');
+      // Asking again would show a prompt in some browsers.
+      return (
+        (await navigator.storage?.persisted?.()) ||
+        ((await navigator.storage?.persist?.()) ?? false)
+      );
+    },
+    async collections() {
+      const scope = openScope();
+      await waitForAccepted(scope);
+      const { value } = await scope.access({
+        mode: 'readonly',
+        validate: scope.guard,
+        work: collections,
+      });
+      scope.guard();
+      return value;
+    },
+    async drop(name: string) {
+      const scope = openScope();
+      checkName(name);
+      await accept(scope, async () => {
+        const { value, db, workspace } = await scope.access({
+          mode: 'readwrite',
+          validate: scope.guard,
+          strict: true,
+          async work(store, id) {
+            const data = new StoredCollection(store, [id, name]);
+            const keys = await data.keys();
+            data.drop();
+            return keys;
+          },
+        });
+        changed({ db, prefix: [workspace, name], keys: value });
+      });
     },
     async open(name: string, options?: Options) {
-      const { initialize, store } = collection(name, options);
-      await initialize();
+      const { open, store, scope } = collection(name, options);
+      await open();
+      scope.guard();
       return store;
     },
-    writer(name: string, onClose: () => Change[] | undefined) {
-      const { journal } = collection(name);
-      const session = binding.session;
-      let closed = false;
-      const close = () => {
-        if (closed) {
-          return;
+    writer(
+      name: string,
+      capture: () => LocalChange[] | undefined,
+      options?: Options
+    ) {
+      // Without a version this can be an oversight in a newer release.
+      const rollback = options?.version !== undefined;
+      const target = collection(name, options, rollback);
+      const current = () => target.scope.find()?.db ?? '';
+      if (!current()) {
+        throw new PluginError('closed', 'The workspace was deleted');
+      }
+      let connection = keepOpen(current());
+      let opened = false;
+      const save = async (
+        batch: Prepared[],
+        id?: JournalId,
+        wasJournaled?: () => boolean
+      ) => {
+        const done = target.accept(batch, !opened, id, wasJournaled);
+        const revisions = await done;
+        opened = true;
+        if (current() && connection.name !== current()) {
+          // The workspace became a cloud workspace.
+          connection.dispose();
+          connection = keepOpen(current());
         }
-        closed = true;
-        session.removeEventListener('abort', close);
-        plugin.removeEventListener('abort', close);
-        invoke(() => {
-          const batch = onClose();
-          assertSynchronous(batch, 'Final snapshot');
-          if (batch?.length) {
-            return journal(batch);
-          }
-          return undefined;
-        }, 'Could not save final local snapshot');
+        return revisions;
       };
-      session.addEventListener('abort', close);
-      plugin.addEventListener('abort', close);
-      return {
-        async commit(changes: Change[]) {
-          if (closed) {
-            throw new PluginError('closed', 'Local writer closed');
-          }
-          check('storage');
-          session.throwIfAborted();
-          await journal(changes);
-        },
-        dispose: close,
-      };
+      if (options?.migrate) {
+        // Convert while the plugin runs. The first commit reports a failure.
+        save([]).catch(() => {});
+      }
+      return createWriter({
+        collection: name,
+        capture,
+        prepare,
+        save,
+        journal: (batch, id) => target.journal(connection, batch, id),
+        forget: target.forget,
+        released: () => connection.dispose(),
+        accepted: () => acceptedWrites(current()),
+        check: target.scope.guard,
+        signals: [target.scope.session, plugin],
+        unsaved: owner?.unsaved.bind(owner),
+      });
     },
   };
 }

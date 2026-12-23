@@ -13,16 +13,22 @@ vi.mock('electron', () => ({
   webContents: { getAllWebContents: () => all },
 }));
 
-const { confirmDiscardUnsavedWork, guardUnsavedWork, setUnsavedWork } =
-  await import('../../src/main/windows-manager/unsaved-work');
+const {
+  confirmDiscardUnsavedWork,
+  flushPluginWork,
+  guardUnsavedWork,
+  setUnsavedWork,
+} = await import('../../src/main/windows-manager/unsaved-work');
 
 getOrCreateI18n();
 const KEEP = 0;
 const DISCARD = 1;
 
 function renderer(destroyed = false) {
+  const executeJavaScript = vi.fn(async (_code: string) => {});
   const contents = Object.assign(new EventEmitter(), {
     isDestroyed: () => destroyed,
+    executeJavaScript,
   }) as unknown as WebContents;
   guardUnsavedWork(contents);
   all.push(contents);
@@ -32,7 +38,7 @@ function renderer(destroyed = false) {
     // Preventing this event lets the page unload.
     return event.preventDefault.mock.calls.length > 0;
   };
-  return { contents, unload };
+  return { contents, executeJavaScript, unload };
 }
 
 beforeEach(() => {
@@ -105,4 +111,79 @@ test('an unload blocked for another reason keeps its existing behavior', () => {
   const { unload } = renderer();
   expect(unload()).toBe(false);
   expect(showMessageBoxSync).not.toHaveBeenCalled();
+});
+
+test('plugins and AI requests hold a page independently', () => {
+  const { contents, unload } = renderer();
+  const holds = (...plugins: string[]) =>
+    setUnsavedWork(contents, { plugins, flush: false });
+  setUnsavedWork(contents, true);
+  holds('Whiteboards: Plan', 'Cards: Draft');
+  expect(confirmDiscardUnsavedWork()).toBe(false);
+  const [{ message, detail }] = showMessageBoxSync.mock.calls[0];
+  expect(message).toBe('Discard unsaved work?');
+  expect(detail).toContain('Whiteboards: Plan');
+  expect(detail).toContain('Cards: Draft');
+  expect(detail).toContain('AI');
+  // One holder finishes. The others still count.
+  setUnsavedWork(contents, false);
+  holds('Cards: Draft');
+  expect(confirmDiscardUnsavedWork()).toBe(false);
+  expect(showMessageBoxSync.mock.calls[1][0].detail).not.toContain('AI');
+  expect(unload()).toBe(false);
+  holds();
+  expect(confirmDiscardUnsavedWork()).toBe(true);
+  setUnsavedWork(contents, true);
+  holds();
+  expect(confirmDiscardUnsavedWork()).toBe(false);
+  expect(showMessageBoxSync).toHaveBeenCalledTimes(4);
+});
+
+test('a long list of holders is shortened', () => {
+  const { contents } = renderer();
+  const plugins = Array.from({ length: 30 }, (_, index) => `Plugin ${index}`);
+  setUnsavedWork(contents, { plugins, flush: false });
+  confirmDiscardUnsavedWork();
+  const { detail } = showMessageBoxSync.mock.calls[0][0];
+  expect(detail).toContain('Plugin 9');
+  expect(detail).not.toContain('Plugin 10');
+});
+
+test('only pages with open writers are flushed, once per closing', async () => {
+  const idle = renderer();
+  const writing = renderer();
+  setUnsavedWork(idle.contents, { plugins: [], flush: false });
+  expect(flushPluginWork()).toBeUndefined();
+  setUnsavedWork(writing.contents, { plugins: [], flush: true });
+  await flushPluginWork();
+  expect(idle.executeJavaScript).not.toHaveBeenCalled();
+  expect(writing.executeJavaScript).toHaveBeenCalledOnce();
+  // Quitting follows the closed window at once and must not wait again.
+  expect(flushPluginWork()).toBeUndefined();
+});
+
+test('agreeing to lose work still lets other changes be flushed', () => {
+  const { contents } = renderer();
+  setUnsavedWork(contents, { plugins: ['Cards: Draft'], flush: true });
+  showMessageBoxSync.mockReturnValue(DISCARD);
+  expect(confirmDiscardUnsavedWork()).toBe(true);
+  expect(flushPluginWork()).toBeInstanceOf(Promise);
+});
+
+test('a page that does not answer delays closing for a limited time', async () => {
+  vi.useFakeTimers();
+  try {
+    const stuck = renderer();
+    stuck.executeJavaScript.mockReturnValue(new Promise(() => {}));
+    const failing = renderer();
+    failing.executeJavaScript.mockRejectedValue(new Error('gone'));
+    for (const { contents } of [stuck, failing]) {
+      setUnsavedWork(contents, { plugins: [], flush: true });
+    }
+    const flushed = flushPluginWork();
+    await vi.advanceTimersByTimeAsync(3000);
+    await flushed;
+  } finally {
+    vi.useRealTimers();
+  }
 });

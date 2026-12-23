@@ -22,6 +22,7 @@ import { PluginError } from './errors';
 import { Host } from './host';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
+import { flushWriters } from './local-writer';
 import { bindNavigation } from './navigation';
 import type { SendRequest } from './net';
 import { authPlatform } from './oauth';
@@ -282,6 +283,19 @@ export function PluginStartup() {
       })
       .catch(console.warn);
     const disconnectIndex = connectIndex(runtime);
+    let disconnectDesktop: (() => void) | undefined;
+    if (BUILD_CONFIG.isElectron) {
+      import('../../core/src/modules/desktop-api')
+        .then(({ DesktopApiService }) => {
+          const app = provider.getOptional(DesktopApiService);
+          if (active && app) {
+            disconnectDesktop = runtime.unsavedWork.connectDesktop(work => {
+              app.handler.ui.setUnsavedWork(work).catch(console.error);
+            });
+          }
+        })
+        .catch(console.error);
+    }
     const start = async () => {
       const cloud = await import('../../core/src/modules/cloud');
       if (!active) {
@@ -297,7 +311,9 @@ export function PluginStartup() {
         framework: provider,
         reload: () => {
           active = false;
-          location.reload();
+          flushWriters()
+            .catch(console.error)
+            .finally(() => location.reload());
         },
         onDataAccount(account, flavour) {
           const workspaces = (list?.workspaces$.value ?? [])
@@ -308,7 +324,9 @@ export function PluginStartup() {
             runtime,
             account,
             [...new Set(current ? [current, ...workspaces] : workspaces)],
-            () => location.reload()
+            () => {
+              runtime.unsavedWork.reload().catch(console.error);
+            }
           ).catch(console.warn);
         },
       });
@@ -324,6 +342,7 @@ export function PluginStartup() {
       rootServices = undefined;
       runtime.binding.listWorkspaces = undefined;
       disconnectIndex();
+      disconnectDesktop?.();
     };
   }, [provider]);
   return host?.entries.size ? <style>{markerStyle}</style> : null;

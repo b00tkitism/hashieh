@@ -14,7 +14,7 @@ import { MenubarStateKey, MenubarStateSchema } from '../shared-state-schema';
 import { globalStateStorage } from '../shared-storage/storage';
 import { uiSubjects } from '../ui/subject';
 import { buildWebPreferences } from '../web-preferences';
-import { confirmDiscardUnsavedWork } from './unsaved-work';
+import { confirmDiscardUnsavedWork, flushPluginWork } from './unsaved-work';
 
 const IS_DEV: boolean =
   process.env.NODE_ENV === 'development' && !process.env.CI;
@@ -230,6 +230,7 @@ export class MainWindowManager {
       uiSubjects.onFullScreen$.next(mainWindow.isFullScreen());
     });
 
+    let closing = false;
     mainWindow.on('close', e => {
       // TODO(@pengx17): gracefully close the app, for example, ask user to save unsaved changes
       e.preventDefault();
@@ -239,10 +240,22 @@ export class MainWindowManager {
           TraySettingsState.value.closeToTray
         ) {
           mainWindow.hide();
-        } else if (confirmDiscardUnsavedWork()) {
-          closeAllWindows();
-          this.mainWindowReady = undefined;
-          this.mainWindow$.next(undefined);
+        } else if (!closing) {
+          closing = true;
+          const close = () => {
+            closing = false;
+            if (confirmDiscardUnsavedWork()) {
+              closeAllWindows();
+              this.mainWindowReady = undefined;
+              this.mainWindow$.next(undefined);
+            }
+          };
+          const saving = flushPluginWork();
+          if (saving) {
+            saving.then(close).catch(err => logger.error(err));
+          } else {
+            close();
+          }
         }
       } else {
         void this.hideMainWindow(mainWindow).catch(err => {

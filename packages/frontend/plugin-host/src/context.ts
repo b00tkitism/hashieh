@@ -20,6 +20,7 @@ import { searchAPI } from './search-api';
 import { services } from './services';
 import { checkName } from './timings';
 import { ui } from './ui';
+import { offerUnsavedChanges } from './unsaved-work';
 
 export function createContext(
   host: Host,
@@ -148,7 +149,21 @@ export function createContext(
         host.binding,
         check,
         lifetime.signal,
-        checkInstallation
+        checkInstallation,
+        {
+          lifetime,
+          isApproved: () =>
+            entry.source.savedApproval === undefined ||
+            entry.source.savedApproval ===
+              options.storage.getItem(`enabled:${id}`),
+          unsaved: changes =>
+            offerUnsavedChanges(
+              host.unsavedWork,
+              manifest,
+              changes,
+              options.nativeSave
+            ),
+        }
       ),
       device: preferences.deviceStorage(id, lifetime, check),
     },
@@ -209,6 +224,14 @@ export function createContext(
       openExternal: (url: string) => {
         checkInteractive();
         openExternal(url, options.platform, options.openExternal);
+      },
+      unsavedWork: (label: string) => {
+        check();
+        if (typeof label !== 'string' || !label.trim()) {
+          throw new PluginError('invalid', 'Unsaved work needs a label');
+        }
+        const release = host.unsavedWork.hold(manifest, label);
+        return lifetime.add(release, 'unsaved-work');
       },
       decorateText: host.decorations.register.bind(host.decorations, lifetime),
       registerBlockMarkers: actions.registerBlockMarkers,

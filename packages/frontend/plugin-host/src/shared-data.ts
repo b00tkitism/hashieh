@@ -8,8 +8,8 @@ import {
   listDatabases,
   open,
   read,
-  type RecordKey,
 } from './local';
+import { StoredCollection } from './local-format';
 
 // Native clients used to keep the plugin data of every account in one place,
 // the scope that now belongs to local workspaces. Nothing recorded whose data
@@ -189,8 +189,6 @@ function copyDevice(id: string, account: string) {
   return left;
 }
 
-type Item = { revision: string };
-
 async function moveRecords(from: string, to: string, workspaces: string[]) {
   let left = 0;
   const saved = await withStore(from, 'readonly', store =>
@@ -204,17 +202,14 @@ async function moveRecords(from: string, to: string, workspaces: string[]) {
       workspaces.includes(key[0] as string)
   );
   for (const collection of collections) {
-    const range = IDBKeyRange.bound(
-      collection,
-      [...collection, []],
-      true,
-      true
-    );
-    const source = await withStore(from, 'readonly', async store => ({
-      version: await read<number>(store.get(collection)),
-      keys: (await read(store.getAllKeys(range))) as RecordKey[],
-      items: await read<Item[]>(store.getAll(range)),
-    }));
+    const source = await withStore(from, 'readonly', async store => {
+      const records = await new StoredCollection(store, collection).export();
+      return {
+        version: await read<number>(store.get(collection)),
+        keys: records.map(({ key }) => key),
+        items: records.map(({ item }) => item),
+      };
+    });
     const moved = await withStore(to, 'readwrite', async store => {
       const version = await read(store.get(collection));
       if (version === undefined) {
@@ -254,15 +249,16 @@ async function moveRecords(from: string, to: string, workspaces: string[]) {
       }
     });
     await withStore(from, 'readwrite', async store => {
+      const original = new StoredCollection(store, collection);
       for (const { index } of moved) {
         const key = source.keys[index];
-        const current: Item | undefined = await read(store.get(key));
+        const current = await original.item(key[2]);
         if (current?.revision === source.items[index].revision) {
-          store.delete(key);
+          original.delete(key[2], current);
         }
       }
-      if (!(await read(store.count(range)))) {
-        store.delete(collection);
+      if (!(await original.keys()).length) {
+        original.drop();
       }
     });
   }

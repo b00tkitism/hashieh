@@ -12,7 +12,7 @@ import {
 } from './catalog-lock';
 import { PluginError } from './errors';
 import type { Manifest, Platform } from './manifest';
-import type { Source } from './plugin';
+import type { Source, StorageWatcher } from './plugin';
 import {
   assertSession,
   readSession,
@@ -200,6 +200,25 @@ export function accountStorage() {
     },
     removeItem(key: string) {
       localStorage.removeItem(scopedKey(key));
+    },
+    /** Report what other windows save for the current account. */
+    watch(changed: StorageWatcher) {
+      if (typeof window === 'undefined') {
+        return;
+      }
+      window.addEventListener('storage', event => {
+        const scope = scopedKey('');
+        if (
+          event.storageArea === localStorage &&
+          event.key?.startsWith(scope)
+        ) {
+          changed(
+            event.key.slice(scope.length),
+            event.oldValue,
+            event.newValue
+          );
+        }
+      });
     },
     /** Remove this key for every account on the device. */
     forget(key: string) {

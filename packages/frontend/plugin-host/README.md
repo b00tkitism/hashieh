@@ -205,6 +205,16 @@ another account switches settings and device storage and reports the values that
 differ. The page reloads when the account of the open workspace changes.
 **Remove** deletes the data of every account.
 
+`storage.local` follows a local workspace that becomes a cloud workspace, for
+removed and disabled plugins too. If the copy fails, a message says so and the
+local workspace stays. Deleting a workspace deletes its collections. Before the
+page is hidden or reloaded, a window or tab closes or the app quits, the host
+saves what open writers have not committed yet, for up to three seconds. It
+keeps a batch that cannot be saved, names the plugin in a message and offers to
+try again or save the batch as a file. While that or work that a plugin holds
+with `ui.unsavedWork` is pending, the app asks before it closes or reloads and
+before the plugin is disabled or removed.
+
 Earlier versions kept the native data of all accounts together. It stays hidden
 in server workspaces until the user says in a dialog whose it is; Settings offers
 the same choice later. Every value is copied and read back before its original

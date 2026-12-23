@@ -5672,6 +5672,48 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.archive-recovery"](): string;
     /**
+      * `Discard unsaved work?`
+      */
+    ["com.affine.plugins.unsaved.title"](): string;
+    /**
+      * `These plugins have work that is not saved. If you continue, it will be lost.`
+      */
+    ["com.affine.plugins.unsaved.message"](): string;
+    /**
+      * `{{name}} could not save its last changes on this device.`
+      */
+    ["com.affine.plugins.unsaved.failed"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `changes that could not be saved on this device`
+      */
+    ["com.affine.plugins.unsaved.changes"](): string;
+    /**
+      * `Options`
+      */
+    ["com.affine.plugins.unsaved.options"](): string;
+    /**
+      * `The changes stay in memory until this page closes. Free some storage space and try again, or save them as a file.`
+      */
+    ["com.affine.plugins.unsaved.help"](): string;
+    /**
+      * `Try again`
+      */
+    ["com.affine.plugins.unsaved.retry"](): string;
+    /**
+      * `Save as file`
+      */
+    ["com.affine.plugins.unsaved.file"](): string;
+    /**
+      * `Discard`
+      */
+    ["com.affine.plugins.unsaved.discard"](): string;
+    /**
+      * `Some plugin data could not be copied to the new workspace. The local workspace was kept, so nothing is lost.`
+      */
+    ["com.affine.plugins.unsaved.not-moved"](): string;
+    /**
       * `Include plugin data for the whole workspace?`
       */
     ["com.affine.plugins.workspace-data.export-title"](): string;

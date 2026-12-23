@@ -6,12 +6,64 @@ import { dialog, type WebContents, webContents } from 'electron';
  * `beforeunload` for a tab's own navigation, not when its window closes or the
  * app quits, and a refused unload is silent. The main process asks instead.
  */
-const unsaved = new WeakSet<WebContents>();
+type Work = {
+  /** AI requests. */
+  requests?: boolean;
+  /** What each plugin would lose, in words for the user. */
+  plugins?: string[];
+  /** Plugins hold changes that they save when asked to. */
+  flush?: boolean;
+};
+const reported = new WeakMap<WebContents, Work>();
 const approved = new WeakSet<WebContents>();
+const flushed = new WeakMap<WebContents, number>();
 
-export function setUnsavedWork(contents: WebContents, value: boolean) {
-  if (value && !contents.isDestroyed()) unsaved.add(contents);
-  else unsaved.delete(contents);
+const maxShown = 10;
+const flushLimitMs = 3000;
+/** Quitting passes several checks. One flush is enough for all of them. */
+const flushedForMs = 1000;
+
+/** AI and plugins report independently, and neither clears the other. */
+export function setUnsavedWork(
+  contents: WebContents,
+  value: boolean | { plugins: string[]; flush: boolean }
+) {
+  if (contents.isDestroyed()) return;
+  const work =
+    typeof value === 'object'
+      ? {
+          plugins: value.plugins.filter(label => typeof label === 'string'),
+          flush: value.flush === true,
+        }
+      : { requests: value === true };
+  reported.set(contents, { ...reported.get(contents), ...work });
+}
+
+const isUnsaved = (contents: WebContents) => {
+  const work = reported.get(contents);
+  return !!work?.requests || !!work?.plugins?.length;
+};
+
+function question(holding: readonly WebContents[]) {
+  const works = holding.map(contents => reported.get(contents));
+  const plugins = works.flatMap(work => work?.plugins ?? []);
+  const requests = I18n['com.affine.ai.unsaved-requests.message']();
+  if (!plugins.length) {
+    return {
+      message: I18n['com.affine.ai.unsaved-requests.title'](),
+      detail: requests,
+    };
+  }
+  const list = plugins.slice(0, maxShown).map(label => `• ${label}`);
+  if (plugins.length > maxShown) list.push('…');
+  return {
+    message: I18n['com.affine.plugins.unsaved.title'](),
+    detail: [
+      I18n['com.affine.plugins.unsaved.message'](),
+      list.join('\n'),
+      ...(works.some(work => work?.requests) ? [requests] : []),
+    ].join('\n\n'),
+  };
 }
 
 /**
@@ -22,13 +74,12 @@ export function confirmDiscardUnsavedWork(
   targets: readonly WebContents[] = webContents.getAllWebContents()
 ) {
   const holding = targets.filter(
-    contents => !contents.isDestroyed() && unsaved.has(contents)
+    contents => !contents.isDestroyed() && isUnsaved(contents)
   );
   if (!holding.length) return true;
   const choice = dialog.showMessageBoxSync({
     type: 'warning',
-    message: I18n['com.affine.ai.unsaved-requests.title'](),
-    detail: I18n['com.affine.ai.unsaved-requests.message'](),
+    ...question(holding),
     buttons: [
       I18n['com.affine.ai.unsaved-requests.keep'](),
       I18n['com.affine.ai.unsaved-requests.discard'](),
@@ -43,14 +94,45 @@ export function confirmDiscardUnsavedWork(
 }
 
 function approve(contents: WebContents) {
-  unsaved.delete(contents);
+  // The page can still have changes to flush.
+  reported.set(contents, { flush: reported.get(contents)?.flush });
   approved.add(contents);
+}
+
+/**
+ * Closing a window or view raises no event in the page. Let plugins there save
+ * what they have not written yet. Undefined if there is nothing to wait for,
+ * so callers can go on at once, for example while the system shuts down.
+ */
+export function flushPluginWork(
+  targets: readonly WebContents[] = webContents.getAllWebContents()
+): Promise<void> | undefined {
+  const writing = targets.filter(
+    contents =>
+      !contents.isDestroyed() &&
+      reported.get(contents)?.flush &&
+      Date.now() - (flushed.get(contents) ?? 0) > flushedForMs
+  );
+  if (!writing.length) return undefined;
+  const flush = Promise.allSettled(
+    writing.map(contents =>
+      contents.executeJavaScript('globalThis.__flushPluginWriters?.()')
+    )
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise(resolve => {
+    timer = setTimeout(resolve, flushLimitMs);
+  });
+  return Promise.race([flush, limit]).then(() => {
+    clearTimeout(timer);
+    for (const contents of writing) flushed.set(contents, Date.now());
+  });
 }
 
 export function guardUnsavedWork(contents: WebContents) {
   // The page and everything it held in memory are gone.
   const forget = () => {
-    unsaved.delete(contents);
+    reported.delete(contents);
     approved.delete(contents);
   };
   contents.on('did-navigate', forget);
@@ -58,7 +140,7 @@ export function guardUnsavedWork(contents: WebContents) {
   contents.on('will-prevent-unload', event => {
     if (
       approved.has(contents) ||
-      (unsaved.has(contents) && confirmDiscardUnsavedWork([contents]))
+      (isUnsaved(contents) && confirmDiscardUnsavedWork([contents]))
     )
       event.preventDefault();
   });

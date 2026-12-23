@@ -41,7 +41,11 @@ import {
 import { globalStateStorage } from '../shared-storage/storage';
 import { buildWebPreferences } from '../web-preferences';
 import { getMainWindow, MainWindowManager } from './main-window';
-import { confirmDiscardUnsavedWork, guardUnsavedWork } from './unsaved-work';
+import {
+  confirmDiscardUnsavedWork,
+  flushPluginWork,
+  guardUnsavedWork,
+} from './unsaved-work';
 
 async function getAdditionalArguments() {
   const { getExposedMeta } = await import('../exposed');
@@ -358,6 +362,11 @@ export class WebContentViewsManager {
 
     if (!id) {
       return;
+    }
+
+    const contents = this.tabViewsMap.get(id)?.webContents;
+    if (contents) {
+      await flushPluginWork([contents]);
     }
 
     const index = this.tabViewsMeta.workbenches.findIndex(w => w.id === id);

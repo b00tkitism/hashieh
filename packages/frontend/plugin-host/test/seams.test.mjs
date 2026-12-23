@@ -61,6 +61,12 @@ const seams = {
     'PluginSlot',
     'app.sidebar',
   ],
+  'core/src/modules/workspace/services/transform.ts': ['copyPluginData'],
+  'core/src/modules/workspace/services/destroy.ts': ['deletePluginData'],
+  'apps/electron/src/main/windows-manager/unsaved-work.ts': ['flushPluginWork'],
+  'apps/electron/src/main/windows-manager/main-window.ts': ['flushPluginWork'],
+  'apps/electron/src/main/windows-manager/tab-views.ts': ['flushPluginWork'],
+  'apps/electron/src/main/cleanup.ts': ['flushPluginWork'],
   'apps/electron/src/main/index.ts': ['checkPluginSafeMode'],
   'apps/electron/src/main/deep-link.ts': [
     'isPluginAddress',

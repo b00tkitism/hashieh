@@ -37,6 +37,7 @@ import type { CatalogServer } from './startup';
 import { type StalledJobs, TaskQueue } from './tasks';
 import { Timings } from './timings';
 import { addStyle, notify } from './ui';
+import { UnsavedWork } from './unsaved-work';
 import { WorkspaceBinding } from './workspace';
 
 export class Host {
@@ -62,6 +63,7 @@ export class Host {
   readonly proposals?: AIProposals;
   readonly secrets: PluginSecrets;
   readonly auth: PluginAuth;
+  readonly unsavedWork = new UnsavedWork();
   readonly grants: Grants;
   /**
    * The web session whose catalog, approvals and data this page uses. Native

@@ -124,22 +124,32 @@ export type Entry = {
 
 export type Hook<T> = { owner: Entry; fn: T };
 
+export type StorageWatcher = (
+  key: string,
+  previous: string | null,
+  next: string | null
+) => void;
+
+/** Report what other windows save, if the storage can tell. */
+type Watchable = { watch?(changed: StorageWatcher): void };
+
 export type Options = {
   platform: Platform;
   version: string;
   modules: Record<string, unknown>;
   /** AFFiNE's service classes, for internals plugins. */
   services?: Record<string, unknown>;
-  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & Watchable;
   /**
    * User settings and device storage, when they do not share `storage`. Native
    * clients approve plugins once per device but keep each account's data apart.
    */
-  dataStorage?: Pick<Storage, 'getItem' | 'setItem'> & {
-    setAccount(id: string): void;
-    /** Remove this key for every account on the device. */
-    forget(key: string): void;
-  };
+  dataStorage?: Pick<Storage, 'getItem' | 'setItem'> &
+    Watchable & {
+      setAccount(id: string): void;
+      /** Remove this key for every account on the device. */
+      forget(key: string): void;
+    };
   auth?: AuthPlatform;
   /** The app's own network stack. The browser's fetch is used without it. */
   net?: SendRequest;

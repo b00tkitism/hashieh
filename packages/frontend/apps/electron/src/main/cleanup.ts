@@ -3,7 +3,10 @@ import { app } from 'electron';
 
 import { logger } from './logger';
 import { globalStateStorage } from './shared-storage/storage';
-import { confirmDiscardUnsavedWork } from './windows-manager/unsaved-work';
+import {
+  confirmDiscardUnsavedWork,
+  flushPluginWork,
+} from './windows-manager/unsaved-work';
 
 const beforeAppQuitRegistry: (() => void)[] = [];
 const beforeTabCloseRegistry: ((tabId: string) => void)[] = [];
@@ -17,6 +20,13 @@ export function beforeTabClose(fn: (tabId: string) => void) {
 }
 
 app.on('before-quit', event => {
+  // Changes that cannot be saved turn into a reason to ask.
+  const saving = flushPluginWork();
+  if (saving) {
+    event.preventDefault();
+    saving.then(() => app.quit()).catch(err => logger.warn(err));
+    return;
+  }
   // Cleanup cannot be undone, so ask before any of it runs.
   if (!confirmDiscardUnsavedWork()) {
     event.preventDefault();

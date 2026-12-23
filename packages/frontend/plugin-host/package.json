@@ -24,6 +24,10 @@
       "types": "./types/blob-refs.d.ts",
       "default": "./src/blob-refs.ts"
     },
+    "./workspace-data": {
+      "types": "./types/workspace-data.d.ts",
+      "default": "./src/workspace-data.ts"
+    },
     "./snapshot": {
       "types": "./types/snapshot.d.ts",
       "default": "./src/snapshot.ts"
