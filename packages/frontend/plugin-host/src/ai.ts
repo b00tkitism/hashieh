@@ -68,7 +68,7 @@ export type AIScope = {
 
 export type AIEvent =
   | { type: 'text'; text: string }
-  /** The model works, but not on text for the plugin. It resets the timeout. */
+  /** The server works, but has no text for the plugin. Resets the timeout. */
   | { type: 'activity' }
   | { type: 'complete' };
 

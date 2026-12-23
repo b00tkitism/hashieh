@@ -120,7 +120,10 @@ export function completionError(
   }
 }
 
-/** Yields the text of one answer and rejects unless all of it has arrived. */
+/**
+ * Yields the text of one answer and rejects unless all of it has arrived. An
+ * empty text only says that the server still works on it.
+ */
 export async function* pluginTextStream(
   source: EventSource,
   signal: AbortSignal,
@@ -182,6 +185,11 @@ export async function* pluginTextStream(
       wake?.();
     }
   };
+  const ping = () => {
+    if (failure || completed || chunks.length) return;
+    chunks.push('');
+    wake?.();
+  };
   const complete = (event: Event) => {
     try {
       const data: unknown = (event as MessageEvent).data;
@@ -233,6 +241,7 @@ export async function* pluginTextStream(
   const abort = () => fail(new PluginAIError('cancelled'));
 
   source.addEventListener('message', message);
+  source.addEventListener('ping', ping);
   source.addEventListener('complete', complete);
   source.addEventListener('error', error);
   signal.addEventListener('abort', abort, { once: true });
@@ -260,6 +269,7 @@ export async function* pluginTextStream(
     }
   } finally {
     source.removeEventListener('message', message);
+    source.removeEventListener('ping', ping);
     source.removeEventListener('complete', complete);
     source.removeEventListener('error', error);
     signal.removeEventListener('abort', abort);

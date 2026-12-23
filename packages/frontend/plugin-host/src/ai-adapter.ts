@@ -151,7 +151,7 @@ function assertFits(
 export function affineAI(getWorkspace: () => Workspace): AIAdapter {
   type Current = ReturnType<typeof current>;
   type Server = Awaited<ReturnType<typeof ask>>;
-  type Resolved = Current & Server;
+  type Resolved = Current & Server & { routeTargetId?: string };
 
   const resolved = new WeakMap<AbortSignal, Resolved>();
   /** By the account object, which signing in or out replaces. */
@@ -196,7 +196,7 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
   }
 
   /** Asks what the server and its models can do. No caller can cancel it. */
-  async function ask({ server, request, workspace }: Current) {
+  async function ask({ server, request }: Current) {
     const signal = AbortSignal.timeout(10_000);
     const [response, routes] = await Promise.all([
       server.scope
@@ -212,17 +212,11 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
     if (!isRecord(capabilities) || capabilities.generation !== 1) {
       throw new AIError('unavailable');
     }
-    const preferred = server.scope
-      .get(AIModelService)
-      .getModel(workspace.id, promptName);
     const { chatInputChars } = capabilities;
     return {
-      routeTargetId: routes?.choices.some(
-        choice => choice.id === preferred && choice.available
-      )
-        ? preferred
-        : undefined,
-      hasRoute: !!routes?.choices.some(choice => choice.available),
+      models: (routes?.choices ?? [])
+        .filter(choice => choice.available)
+        .map(choice => choice.id),
       checksRoute: capabilities.routeCheck === 1,
       reportsFinish: capabilities.finishReason === 1,
       ephemeral: capabilities.ephemeral === 1,
@@ -262,19 +256,26 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
     ) {
       const answer = ask(context);
       const until = Date.now() + cacheMs;
-      known = { request, server, workspace, until, answer };
+      const asked = { request, server, workspace, until, answer };
+      known = asked;
       cache.set(account, known);
+      // Also if every caller has given up, or the next one gets this failure.
+      answer.catch(() => {
+        if (cache.get(account) === asked) cache.delete(account);
+      });
     }
-    const { answer } = known;
-    try {
-      const result = await answer;
-      signal.throwIfAborted();
-      assertSame(scope, context);
-      return { ...context, ...result };
-    } catch (error) {
-      if (!signal.aborted) forget(context);
-      throw error;
-    }
+    const result = await known.answer;
+    signal.throwIfAborted();
+    assertSame(scope, context);
+    // The user can choose another model at any time.
+    const preferred = server.scope
+      .get(AIModelService)
+      .getModel(workspace.id, promptName);
+    return {
+      ...context,
+      ...result,
+      routeTargetId: result.models.find(id => id === preferred),
+    };
   }
 
   /** After a failure, the next request asks again. */
@@ -294,7 +295,7 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
     signal: AbortSignal
   ) {
     if (!context.checksRoute) {
-      if (!context.hasRoute) throw new AIError('unavailable');
+      if (!context.models.length) throw new AIError('unavailable');
       return;
     }
     const parameters = new URLSearchParams({ workspaceId: scope.workspaceId });
@@ -464,7 +465,9 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
           routeTargetId: context.routeTargetId,
           ephemeral: context.ephemeral,
         })) {
-          yield { type: 'text' as const, text };
+          yield text
+            ? { type: 'text' as const, text }
+            : { type: 'activity' as const };
         }
         yield { type: 'complete' as const };
       }),

@@ -59,6 +59,20 @@ describe('plugin completion protocol', () => {
     expect(source.closed).toBeGreaterThan(0);
   });
 
+  test('a ping is an empty text, unless text is waiting', async () => {
+    const source = new Source();
+    const iterator = source.stream();
+    const pending = iterator.next();
+    source.send('ping');
+    expect(await pending).toEqual({ value: '', done: false });
+    source.send('message', { type: 'text-delta', textDelta: 'one' });
+    source.send('ping');
+    source.send('complete', { version: 1 });
+    expect(await iterator.next()).toEqual({ value: 'one', done: false });
+    expect((await iterator.next()).done).toBe(true);
+    expect(source.listeners).toBe(0);
+  });
+
   test('an unexplained disconnect rejects partial output rather than completing', async () => {
     const source = new Source();
     const iterator = source.stream();

@@ -35,7 +35,7 @@ export type PluginChatUsage = {
 
 export type PluginChatEvent =
   | { type: 'text'; text: string }
-  /** The model works, but not on text that the plugin gets. */
+  /** The server works, but has no text for the plugin yet. */
   | { type: 'activity' }
   /** `input` and `value` are absent if the model did not write valid JSON. */
   | { type: 'tool-call'; id: string; name: string; input?: unknown }
@@ -202,6 +202,9 @@ export async function* streamPluginChat(
     for await (const { event, data } of messages(body)) {
       if (event === 'message') {
         yield readChunk(parse(data));
+      } else if (event === 'ping') {
+        // The only sign of life while a model thinks or writes a tool call.
+        yield { type: 'activity' };
       } else if (event === 'error') {
         throw pluginAIError(parse(data));
       } else if (event === 'complete') {

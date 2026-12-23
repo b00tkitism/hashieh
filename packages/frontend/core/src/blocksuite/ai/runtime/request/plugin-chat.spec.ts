@@ -67,6 +67,7 @@ describe('plugin chat requests', () => {
     const expected = [
       { type: 'text', text: 'dräft 🙂' },
       { type: 'activity' },
+      { type: 'activity' },
       { type: 'tool-call', id: 'c1', name: 'find', input: { a: 1 } },
       { type: 'tool-call', id: 'c2', name: 'find' },
       { type: 'activity' },
@@ -82,6 +83,19 @@ describe('plugin chat requests', () => {
       const single = Array.from(bytes, byte => Uint8Array.of(byte));
       expect(await read(single)).toEqual(expected);
     }
+  });
+
+  test('a ping of the server is a sign of life', async () => {
+    // Exactly as the server writes it while a model thinks or calls a tool.
+    const ping = 'event: ping\nid: 1\ndata: \n\n';
+    const { fetch } = connect(['\n' + ping], true);
+    const { signal } = new AbortController();
+    const events = streamPluginChat(fetch, request, signal);
+    expect(await events.next()).toEqual({
+      value: { type: 'activity' },
+      done: false,
+    });
+    await events.return();
   });
 
   test('sends one request with everything in its body', async () => {

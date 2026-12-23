@@ -609,6 +609,77 @@ test('capabilities and routes are asked once until the account, the server or a 
   assert.equal(count(), 10);
 });
 
+test('a request goes to the model that the user has chosen by then', async context => {
+  const fixture = await chatSetup(context);
+  fixture.state.routes.push(
+    { id: 'other', available: true },
+    { id: 'lost', available: false }
+  );
+  for (const model of ['chosen', 'other', 'lost']) {
+    fixture.state.preferred = model;
+    await fixture.run('stream', fixture.input);
+  }
+  assert.deepEqual(
+    fixture.sent.map(({ body }) => body.routeTargetId),
+    ['chosen', 'other', undefined]
+  );
+});
+
+test('a failure that nobody waited for does not reach the next request', async context => {
+  const fixture = await chatSetup(context);
+  const { respond } = fixture.state;
+  let fail;
+  fixture.state.respond = () =>
+    new Promise((_, reject) => {
+      fail = reject;
+    });
+  const controller = new AbortController();
+  const given = fixture.adapter.availability(fixture.scope, controller.signal);
+  controller.abort();
+  fail(Object.assign(new Error('lost'), { type: 'NETWORK_ERROR' }));
+  assert.equal((await given).available, false);
+  fixture.state.respond = respond;
+  assert.deepEqual(
+    await fixture.adapter.availability(
+      fixture.scope,
+      new AbortController().signal
+    ),
+    { available: true, chat: true, maxInputChars: 1000 }
+  );
+});
+
+test('a request that no model can take is unavailable, not a provider failure', async context => {
+  const fixture = await chatSetup(context);
+  fixture.state.generate = () => [['error', { status: 501 }]];
+  const messages = [{ role: 'user', content: 'question' }];
+  for (const [kind, input] of [
+    ['stream', fixture.input],
+    ['chat', { messages, maxOutputChars: 200 }],
+  ]) {
+    await assert.rejects(fixture.run(kind, input), { code: 'unavailable' });
+  }
+});
+
+test('a silent model is alive as long as its server says so', async context => {
+  const fixture = await chatSetup(context);
+  const [text, complete] = fixture.state.generate();
+  fixture.state.generate = () => [['ping', ''], text, complete];
+  const expected = [
+    { type: 'activity' },
+    { type: 'text', text: 'draft' },
+    { type: 'complete' },
+  ];
+  assert.deepEqual(await fixture.run('stream', fixture.input), expected);
+  // An older server reports the same as an empty text.
+  fixture.state.capabilities.chat = 0;
+  fixture.account.set({ id: 'account' });
+  fixture.request.generatePluginText = async function* () {
+    yield '';
+    yield 'draft';
+  };
+  assert.deepEqual(await fixture.run('stream', fixture.input), expected);
+});
+
 test('a chat keeps tool IDs that providers would refuse', async context => {
   const fixture = await chatSetup(context);
   fixture.state.generate = ({ tools }) => [
