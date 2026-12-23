@@ -105,7 +105,8 @@ export abstract class GfxPrimitiveElementModel<
   get deserializedXYWH() {
     const xywh = this.xywh;
 
-    if (!this._lastXYWH || xywh !== this._lastXYWH) {
+    // A group also forgets the parsed value while its box stays the same.
+    if (!this._local.has('deserializedXYWH') || xywh !== this._lastXYWH) {
       this._local.set('deserializedXYWH', deserializeXYWH(xywh));
       this._lastXYWH = xywh;
     }
