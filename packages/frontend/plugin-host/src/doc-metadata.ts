@@ -119,14 +119,17 @@ function value(type: PropertyType, raw: unknown): Json | undefined {
   if (raw === undefined || raw === null || raw === '') {
     return undefined;
   }
+  // Two devices can give one property different types while they are apart.
+  // What fits only the type that lost is not a value of the other.
+  const current = String(raw);
   if (type === 'checkbox') {
-    return String(raw) === 'true';
+    return current === 'true' || (current === 'false' ? false : undefined);
   }
   if (type === 'number') {
-    const number = Number(raw);
+    const number = Number(current);
     return Number.isFinite(number) ? number : undefined;
   }
-  return String(raw);
+  return stored[type].safeParse(current).data;
 }
 
 // The other rows of the app show fields that DocMeta has anyway.
@@ -471,6 +474,14 @@ export function metadataAPI(context: DataContext) {
             );
           }
           return known.id;
+        }
+        // A removed property keeps its type, and the notes keep their values.
+        const removed = id && core.storedType(id);
+        if (removed && removed !== definition.type) {
+          throw new PluginError(
+            'conflict',
+            `The removed property ${key} has the type ${removed}`
+          );
         }
         return core.createDefinition({ ...definition, id });
       });

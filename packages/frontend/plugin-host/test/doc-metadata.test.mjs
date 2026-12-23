@@ -295,3 +295,46 @@ test('a property with a key is the same on every device', async t => {
     [id]: 3,
   });
 });
+
+test('a removed property keeps its type with its values', async t => {
+  const { ctx, ws } = await openWorkspace(t);
+  const text = { name: 'When', type: 'text', key: 'p' };
+  const id = await ctx.properties.create(ws, text);
+  const note = await ctx.docs.create(ws, { properties: { [id]: 'hello' } });
+  await ctx.properties.remove(ws, id);
+  await assert.rejects(
+    ctx.properties.create(ws, { ...text, type: 'date' }),
+    code('conflict')
+  );
+  assert.deepEqual(await ctx.properties.list(ws), []);
+  assert.equal(await ctx.properties.create(ws, text), id);
+  assert.deepEqual(ctx.docs.meta(ws, [note])[0].properties, { [id]: 'hello' });
+});
+
+test('values of another type are left out', async t => {
+  // Each device gives the property its own type while they are apart.
+  for (const type of ['date', 'number', 'checkbox']) {
+    const one = await openWorkspace(t);
+    const two = await openWorkspace(t, { from: one });
+    const property = { name: 'P', key: 'p' };
+    const id = await one.ctx.properties.create(one.ws, {
+      ...property,
+      type: 'text',
+    });
+    const note = await one.ctx.docs.create(one.ws, {
+      properties: { [id]: 'hello' },
+    });
+    await two.ctx.properties.create(two.ws, { ...property, type });
+    sync(one, two);
+    const [{ type: winner }] = await one.ctx.properties.list(one.ws);
+    const [{ properties }] = one.ctx.docs.meta(one.ws, [note]);
+    assert.deepEqual(properties, winner === 'text' ? { [id]: 'hello' } : {});
+    // What was read can be written back.
+    await one.ctx.docs.updateMeta(one.ws, note, { properties });
+
+    // Yjs decides by client ID, so also make sure of the case that matters.
+    const { db } = one.scope.get(app.WorkspaceDBService);
+    db.docCustomPropertyInfo.update(id, { type });
+    assert.deepEqual(one.ctx.docs.meta(one.ws, [note])[0].properties, {});
+  }
+});

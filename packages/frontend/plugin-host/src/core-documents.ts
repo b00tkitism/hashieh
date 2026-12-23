@@ -389,6 +389,9 @@ export function coreDocuments(source: Workspace) {
         type: type as string,
         show: show ?? undefined,
       })),
+    /** Also of a property that was removed. */
+    storedType: (id: string): string | undefined =>
+      database().db.docCustomPropertyInfo.get(id)?.type,
     createDefinition: (definition: {
       id?: string;
       name: string;
