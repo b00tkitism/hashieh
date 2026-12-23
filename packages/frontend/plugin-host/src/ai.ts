@@ -125,6 +125,14 @@ export const aiLimits = Object.freeze({
   total: 4,
 });
 
+/**
+ * How long a request may take to reach the server, at 64 kbit/s. The browser
+ * does not say how much it has sent, and the server is silent until it has all.
+ * `chars` take up to 3 bytes each. Files are base64 already.
+ */
+const sendingMs = (chars: number, fileChars = 0) =>
+  Math.ceil((chars * 3 + fileChars) / 8);
+
 /** Keeps the details that this host wrote itself, for the plugin's author. */
 const requestError = (error: unknown) =>
   error instanceof AIError ? error : safeAIError(error);
@@ -278,6 +286,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
   /**
    * Holds one of the slots and watches everything a request depends on.
    * `timeoutMs` counts from the last sign of life, `maxDurationMs` in all.
+   * Sending the request gets extra time, see `sendingMs`.
    */
   function operation({
     signal: external,
@@ -373,10 +382,10 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
     const deadline = setTimeout(expire, maxDurationMs);
     let idle = setTimeout(expire, timeoutMs);
     /** Starts the time for the next sign of life. */
-    const touch = () => {
+    const touch = (extraMs = 0) => {
       if (closed) return;
       clearTimeout(idle);
-      idle = setTimeout(expire, timeoutMs);
+      idle = setTimeout(expire, timeoutMs + extraMs);
     };
     const decisionTimer = setInterval(recheck, 100);
     cleanups.push(
@@ -491,9 +500,14 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
   }
 
   /** The events of an adapter, while the request is allowed to go on. */
-  async function* received<T>(task: Operation, source: AsyncIterable<T>) {
+  async function* received<T>(
+    task: Operation,
+    source: AsyncIterable<T>,
+    extraMs: number
+  ) {
     const upstream = source[Symbol.asyncIterator]();
     try {
+      task.touch(extraMs);
       while (true) {
         const event = await task.wait(() => upstream.next());
         if (event.done) throw new AIError('transport');
@@ -522,7 +536,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       assertSize(size, maxInputChars);
       let length = 0;
       const source = task.adapter.stream(input, task.scope, task.signal);
-      for await (const event of received(task, source)) {
+      for await (const event of received(task, source, sendingMs(size))) {
         switch (event?.type) {
           case 'activity':
             break;
@@ -562,7 +576,11 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       const calls: { id: string; name: string; input?: unknown }[] = [];
       let end: Extract<AIChatEvent, { type: 'finish' }> | undefined;
       const source = adapter.chat(input, task.scope, task.signal);
-      for await (const event of received(task, source)) {
+      const fileChars = input.messages
+        .flatMap(message => (message.role === 'user' && message.files) || [])
+        .reduce((sum, file) => sum + file.data.length, 0);
+      const extraMs = sendingMs(prepared.size, fileChars);
+      for await (const event of received(task, source, extraMs)) {
         if (event?.type === 'text') {
           const text = textOf(event);
           length += text.length;

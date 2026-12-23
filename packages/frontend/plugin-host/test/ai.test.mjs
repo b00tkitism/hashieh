@@ -946,6 +946,23 @@ test('AI refuses an answer that ends in the wrong way', async context => {
   }
 });
 
+/** The result or error code of a request, and after how many mocked seconds. */
+async function clocked(mock, start) {
+  let result;
+  const settle = value => {
+    result = value;
+  };
+  start().then(settle, error => settle(error.code));
+  let seconds = 0;
+  while (result === undefined && seconds < 400) {
+    for (let turn = 0; turn < 200; turn++) await Promise.resolve();
+    if (result !== undefined) break;
+    mock.timers.tick(1000);
+    seconds++;
+  }
+  return [result, seconds];
+}
+
 test('a long answer goes on while it makes progress and ends when it stalls', async context => {
   const { mock } = context;
   let beats = 30;
@@ -965,27 +982,103 @@ test('a long answer goes on while it makes progress and ends when it stalls', as
   };
   const { plugin } = await setup(context, { adapter });
   mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  const run = async overrides => {
-    let result;
-    const settle = value => {
-      result = value;
-    };
-    plugin.ai
-      .generate({ ...request(), timeoutMs: 10_000, ...overrides })
-      .then(settle, error => settle(error.code));
-    let seconds = 0;
-    while (result === undefined && seconds < 400) {
-      for (let turn = 0; turn < 40; turn++) await Promise.resolve();
-      if (result !== undefined) break;
-      mock.timers.tick(1000);
-      seconds++;
-    }
-    return [result, seconds];
-  };
+  const run = overrides =>
+    clocked(mock, () =>
+      plugin.ai.generate({ ...request(), timeoutMs: 10_000, ...overrides })
+    );
   assert.deepEqual(await run(), ['x'.repeat(15), 90]);
   assert.deepEqual(await run({ maxDurationMs: 60_000 }), ['timeout', 60]);
   beats = 2;
   assert.deepEqual(await run(), ['timeout', 16]);
+});
+
+test('sending a large request is not silence, and only its full time limits it', async context => {
+  const { mock } = context;
+  /** Seconds until the server has the request and answers. */
+  let answersAfter = 0;
+  const wait = seconds =>
+    new Promise(resolve => {
+      setTimeout(resolve, seconds * 1000);
+    });
+  const adapter = {
+    async *chat() {
+      await wait(answersAfter);
+      yield { type: 'activity' };
+      yield text('ok');
+      yield complete();
+    },
+    async *stream() {
+      await wait(answersAfter);
+      yield text('ok');
+      yield { type: 'complete' };
+    },
+  };
+  const { plugin } = await chatSetup(context, [], { adapter });
+  const kilobytes = count => [
+    // Its bytes are there at once, so that only the sending takes time.
+    Object.assign(
+      new Blob([new Uint8Array(count * 1024)], { type: 'application/pdf' }),
+      {
+        arrayBuffer: async () => new ArrayBuffer(count * 1024),
+      }
+    ),
+  ];
+  const chat = async (attachments, overrides) => {
+    const [first] = await collect(
+      plugin.ai.chat({ ...ask(), attachments, ...overrides })
+    );
+    return first.text;
+  };
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const run = (seconds, start) => {
+    answersAfter = seconds;
+    return clocked(mock, start);
+  };
+  const pdf = kilobytes(10 * 1024);
+  // About 0.4 Mbit/s for a file of 10 MB.
+  assert.deepEqual(
+    await run(290, () => chat(pdf, { maxDurationMs: 300_000 })),
+    ['ok', 290]
+  );
+  assert.deepEqual(await run(290, () => chat(pdf)), ['timeout', 120]);
+  // A photo of 500 KB, also with a short time for the model.
+  const photo = kilobytes(500);
+  assert.deepEqual(await run(80, () => chat(photo, { timeoutMs: 10_000 })), [
+    'ok',
+    80,
+  ]);
+  // Little is sent at once, so a dead server is still noticed early.
+  assert.deepEqual(await run(100, () => chat()), ['timeout', 31]);
+  // Long text takes time as well, in both kinds of requests.
+  const long = 'x'.repeat(32_000);
+  assert.deepEqual(
+    await run(40, () =>
+      chat([], { messages: [{ role: 'user', content: long }] })
+    ),
+    ['ok', 40]
+  );
+  assert.deepEqual(
+    await run(40, () => plugin.ai.generate({ prompt: long, context: [] })),
+    ['ok', 40]
+  );
+});
+
+test('after a large request the model has no more time than usual', async context => {
+  const { mock } = context;
+  const adapter = {
+    async *chat() {
+      yield { type: 'activity' };
+      await new Promise(() => {});
+    },
+  };
+  const { plugin } = await chatSetup(context, [], { adapter });
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const content = 'x'.repeat(90_000);
+  const messages = [{ role: 'user', content }];
+  assert.deepEqual(
+    await clocked(mock, () => collect(plugin.ai.chat({ messages }))),
+    ['timeout', 30]
+  );
 });
 
 test('navigation ends only work on a document, closing the workspace ends both', async context => {
