@@ -16,6 +16,7 @@ import {
   Slice,
   type Store,
   Text,
+  toDraftModel,
 } from '@blocksuite/store';
 
 // Throttle delay for block updates to reduce unnecessary re-renders
@@ -147,13 +148,62 @@ export function notifyDocCreated(std: BlockStdScope) {
   });
 }
 
+/**
+ * Complete the drafts with the blocks that are only a part of a selected one,
+ * so that they go along: a block that fits in no block that stays, such as the
+ * transcript of an attachment, and what nobody can select by itself, such as
+ * lines nested in a row of a database or in the block of an absent plugin.
+ */
+function withParts(doc: Store, drafts: DraftModel[]) {
+  const taken = new Set<string>();
+  const take = ({ id, children }: DraftModel) => {
+    taken.add(id);
+    children.forEach(take);
+  };
+  drafts.forEach(take);
+
+  const canStay = (model: BlockModel) => {
+    let parent = doc.getParent(model);
+    while (parent && parent.role !== 'root') {
+      if (!taken.has(parent.id)) {
+        if (doc.schema.isValid(model.flavour, parent.flavour)) return true;
+      } else if (parent.flavour === 'affine:database' || parent.isUnknown) {
+        return false;
+      }
+      parent = doc.getParent(parent);
+    }
+    return false;
+  };
+  const parts = new Set<string>();
+  const complete = (draft: DraftModel): DraftModel => {
+    const children = doc.getModelById(draft.id)?.children ?? [];
+    return {
+      ...draft,
+      children: children.flatMap(child => {
+        const drafted = draft.children.find(({ id }) => id === child.id);
+        if (drafted) return complete(drafted);
+        if (taken.has(child.id) || canStay(child)) return [];
+        const part = toDraftModel(child);
+        const add = ({ id, children }: DraftModel) => {
+          parts.add(id);
+          children.forEach(add);
+        };
+        add(part);
+        return part;
+      }),
+    };
+  };
+  // A part can have selected lines in it, which are drafts of their own.
+  return drafts.map(complete).filter(({ id }) => !parts.has(id));
+}
+
 export async function convertSelectedBlocksToLinkedDoc(
   std: BlockStdScope,
   doc: Store,
   selectedModels: DraftModel[] | Promise<DraftModel[]>,
   docTitle?: string
 ) {
-  const models = await selectedModels;
+  const models = withParts(doc, await selectedModels);
   const slice = std.clipboard.sliceToSnapshot(Slice.fromModels(doc, models));
   if (!slice) {
     return;
@@ -200,11 +250,13 @@ export function createLinkedDocFromSlice(
     });
     linkedDoc.addBlock('affine:surface', {}, rootId);
     const noteId = linkedDoc.addBlock('affine:note', {}, rootId);
-    snapshots.forEach(snapshot => {
-      std.clipboard
-        .pasteBlockSnapshot(snapshot, linkedDoc, noteId)
-        .catch(console.error);
-    });
+    // One after the other: a block with others in it takes longer to paste.
+    const paste = async () => {
+      for (const snapshot of snapshots) {
+        await std.clipboard.pasteBlockSnapshot(snapshot, linkedDoc, noteId);
+      }
+    };
+    paste().catch(console.error);
   });
   return linkedDoc;
 }

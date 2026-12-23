@@ -49,12 +49,15 @@ export class DocCRUD {
    * A block without a parent is lost for the user, although it stays in the
    * document. Give the children of a deleted block a place, unless another
    * block already lists them: at the position of the deleted block, or after
-   * the nearest container that does not accept them.
+   * the nearest container that does not accept them. A block that belongs only
+   * into the deleted type, such as the transcript of an attachment, is a part
+   * of it and goes with it.
    */
   private _keepDetachedChildren(
     children: string[],
     parent: string,
-    index: number
+    index: number,
+    deletedFlavour: string
   ) {
     const { root } = this;
     if (children.length === 0 || !root) return;
@@ -79,6 +82,11 @@ export class DocCRUD {
         const next = this.getParent(target);
         // The page itself accepts it, but shows only notes and the canvas.
         if (!next || next === root) {
+          const owners = this._modelSchemaOf(id)?.parent;
+          if (owners?.length && owners.every(own => own === deletedFlavour)) {
+            this._deleteNested(id);
+            return;
+          }
           // No container accepts it. Keep it close to where it was.
           target = parent;
           position = index;
@@ -94,6 +102,18 @@ export class DocCRUD {
       }
       this._yBlocks.get(target)!.get('sys:children').insert(position, [id]);
     });
+  }
+
+  /** Delete a block that no other block lists, and all blocks in it. */
+  private _deleteNested(id: string, isKept?: (id: string) => boolean) {
+    if (isKept?.(id)) return;
+    const yBlock = this._yBlocks.get(id);
+    if (!yBlock) return;
+    yBlock
+      .get('sys:children')
+      .forEach(child => this._deleteNested(child, isKept));
+    transferHooks.beforeDelete.forEach(fn => fn(this._yBlocks.doc, id));
+    this._yBlocks.delete(id);
   }
 
   /**
@@ -149,7 +169,8 @@ export class DocCRUD {
     this._keepDetachedChildren(
       others,
       parent,
-      siblings.toArray().indexOf(mirror) + 1
+      siblings.toArray().indexOf(mirror) + 1,
+      this._yBlocks.get(mirror)!.get('sys:flavour') as string
     );
   }
 
@@ -279,6 +300,7 @@ export class DocCRUD {
     const modelIndex = yParentChildren.toArray().indexOf(id);
     const flavourOf = (id: string) =>
       this._yBlocks.get(id)?.get('sys:flavour') as string;
+    const flavour = flavourOf(id);
     const isRejected = (child: string, target: string) =>
       this._yBlocks.has(child) &&
       !this._schema.isValid(flavourOf(child), flavourOf(target));
@@ -352,34 +374,30 @@ export class DocCRUD {
             rejected.filter(child => !isRejected(child, bringRejectedTo))
           );
         }
-        this._keepDetachedChildren(rejected, parent, modelIndex);
+        this._keepDetachedChildren(rejected, parent, modelIndex, flavour);
         return;
       }
 
       if (deleteChildren) {
         // delete children recursively
         const hidden: string[] = [];
-        const deleteById = (id: string) => {
-          if (keepHiddenChildren && this._schema.isUnknown(flavourOf(id))) {
-            hidden.push(id);
-            return;
-          }
-          const yBlock = this._yBlocks.get(id);
-          if (!yBlock) return;
-
-          const yChildren = yBlock.get('sys:children') as Y.Array<string>;
-          yChildren.forEach(id => deleteById(id));
-
-          transferHooks.beforeDelete.forEach(fn => fn(this._yBlocks.doc, id));
-          this._yBlocks.delete(id);
+        const isKept = (id: string) => {
+          const kept =
+            !!keepHiddenChildren && this._schema.isUnknown(flavourOf(id));
+          if (kept) hidden.push(id);
+          return kept;
         };
-
-        yModelChildren.forEach(id => deleteById(id));
-        this._keepDetachedChildren(hidden, parent, modelIndex);
+        yModelChildren.forEach(id => this._deleteNested(id, isKept));
+        this._keepDetachedChildren(hidden, parent, modelIndex, flavour);
         return;
       }
 
-      this._keepDetachedChildren(yModelChildren.toArray(), parent, modelIndex);
+      this._keepDetachedChildren(
+        yModelChildren.toArray(),
+        parent,
+        modelIndex,
+        flavour
+      );
     };
 
     apply();

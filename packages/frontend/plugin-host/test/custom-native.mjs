@@ -22,6 +22,28 @@ const press = async (page, ...keys) => {
     await settle(page);
   }
 };
+/** Lines around an attachment with a transcript and a table. */
+const openParts = page =>
+  page.evaluate(async () => {
+    await start();
+    await openNote({
+      fill: (store, note) => {
+        const add = (flavour, parent, text) =>
+          store.addBlock(
+            `affine:${flavour}`,
+            text ? { text: new YText(text) } : {},
+            parent
+          );
+        window.above = add('paragraph', note, 'above');
+        window.file = add('attachment', note);
+        const callout = add('callout', add('transcription', file));
+        add('paragraph', callout, 'hello');
+        window.table = add('database', note);
+        add('paragraph', add('paragraph', table, 'row'), 'nested');
+        window.below = add('paragraph', note, 'below');
+      },
+    });
+  });
 const isCardSelected = page =>
   page.evaluate(() => selectedBlocks().join() === card);
 
@@ -629,6 +651,137 @@ await check('a linked note takes only what is selected', async page => {
   );
   assert.deepEqual(texts.sort(), ['above', 'kid']);
 });
+
+const linkedTree = async (page, size) => {
+  await page.waitForFunction(size => collection.docs.size === size, size);
+  await settle(page);
+  return page.evaluate(() => {
+    const linked = [...collection.docs.values()].at(-1).getStore();
+    const show = (model, depth) =>
+      model.children.flatMap(child => [
+        '  '.repeat(depth) +
+          `${child.flavour.split(':')[1]}: ` +
+          (child.yBlock.get('prop:text')?.toString() ?? ''),
+        ...show(child, depth + 1),
+      ]);
+    return show(linked.getModelsByFlavour('affine:note')[0], 0);
+  });
+};
+
+await check('a linked note keeps the order of the lines', async page => {
+  const linked = [
+    'paragraph: above',
+    'paragraph: Fallback',
+    '  card: Fallback',
+    'paragraph: below',
+  ];
+  await page.evaluate(() => openCard());
+  await caret(page, 'above');
+  await page.evaluate(() => selectBlock(above, card, below));
+  await press(page, `${mod}+Shift+l`);
+  assert.deepEqual(await linkedTree(page, 2), linked);
+  assert.deepEqual(await tree(page), ['embed-linked-doc: ']);
+  await undo(page);
+  assert.deepEqual(await tree(page), whole);
+
+  // The same with text that is selected, and with native lines.
+  await page.evaluate(() => {
+    doc.transact(() =>
+      doc.insertBlock(above, { flavour: 'affine:paragraph', text: 'kid' })
+    );
+    std.selection.setGroup('note', [
+      std.selection.create(TextSelection, {
+        from: { blockId: above, index: 0, length: 5 },
+        to: { blockId: below, index: 0, length: 5 },
+      }),
+    ]);
+  });
+  await page.getByLabel('Create Linked Doc').click();
+  assert.deepEqual(await linkedTree(page, 3), [
+    linked[0],
+    '  paragraph: kid',
+    ...linked.slice(1),
+  ]);
+});
+
+await check(
+  'a linked note takes the parts of a selected block along',
+  async page => {
+    await openParts(page);
+    const attached = [
+      'attachment: ',
+      '  transcription: ',
+      '    callout: ',
+      '      paragraph: hello',
+    ];
+    const before = await tree(page);
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(file));
+    await press(page, `${mod}+Shift+l`);
+    assert.deepEqual(await linkedTree(page, 2), attached);
+    const after = await tree(page);
+    assert.deepEqual(after.slice(0, 3), [
+      'above',
+      'embed-linked-doc: ',
+      'database: ',
+    ]);
+    assert.equal(after.length, before.length - 3);
+    await undo(page);
+    assert.deepEqual(await tree(page), before);
+
+    // The rows of a table are its lines, also those nested in a row.
+    await page.evaluate(() => selectBlock(table));
+    await press(page, `${mod}+Shift+l`);
+    assert.deepEqual(await linkedTree(page, 3), [
+      'database: ',
+      '  paragraph: row',
+      '    paragraph: nested',
+    ]);
+    assert.deepEqual(await tree(page), [
+      ...before.slice(0, 5),
+      'embed-linked-doc: ',
+      'below',
+    ]);
+
+    // An export of the note can be imported again.
+    await page.evaluate(() => selectBlock(file));
+    await press(page, `${mod}+Shift+l`);
+    await linkedTree(page, 4);
+    await page.evaluate(async () => importNote(await exportNote('zip')));
+    assert.deepEqual(await tree(page), [
+      'above',
+      'embed-linked-doc: ',
+      'embed-linked-doc: ',
+      'below',
+    ]);
+  }
+);
+
+await check(
+  'text selected across an attachment is deleted with its transcript',
+  async page => {
+    await openParts(page);
+    await page.evaluate(() => {
+      store.deleteBlock(table);
+      store.resetHistory();
+    });
+    const before = await tree(page);
+    await caret(page, 'above');
+    await page.evaluate(() =>
+      std.selection.setGroup('note', [
+        std.selection.create(TextSelection, {
+          from: { blockId: above, index: 2, length: 3 },
+          to: { blockId: below, index: 0, length: 2 },
+        }),
+      ])
+    );
+    await settle(page);
+    await press(page, 'Backspace');
+    assert.deepEqual(await tree(page), ['ablow']);
+    await undo(page);
+    assert.deepEqual(await tree(page), before);
+  }
+);
 
 await check('a card becomes code without the lines below it', async page => {
   await page.evaluate(() => openCard());

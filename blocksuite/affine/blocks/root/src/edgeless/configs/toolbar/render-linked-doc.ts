@@ -17,7 +17,12 @@ import {
   type GfxModel,
   type SerializedElement,
 } from '@blocksuite/std/gfx';
-import { type Store, Text, transferHooks } from '@blocksuite/store';
+import {
+  type BlockSnapshot,
+  type Store,
+  Text,
+  transferHooks,
+} from '@blocksuite/store';
 
 import {
   blockToSnapshot,
@@ -76,17 +81,14 @@ export function createLinkedDocFromEdgelessElements(
 
     const sortedElements = sortEdgelessElements(elements);
     const ids = new Map<string, string>();
+    const notes: BlockSnapshot[] = [];
     sortedElements.forEach(model => {
       let newId = model.id;
       if (model instanceof GfxBlockElementModel) {
         const blockProps = getBlockProps(model);
         if (isNoteBlock(model)) {
           const blockSnapshot = blockToSnapshot(model, transformer);
-          if (blockSnapshot) {
-            transformer
-              .snapshotToBlock(blockSnapshot, linkedDoc, rootId)
-              .catch(console.error);
-          }
+          if (blockSnapshot) notes.push(blockSnapshot);
         } else {
           if (isFrameBlock(model)) {
             mapFrameIds(blockProps as FrameBlockModel['props'], ids);
@@ -126,6 +128,13 @@ export function createLinkedDocFromEdgelessElements(
       }
       ids.set(model.id, newId);
     });
+    // One after the other: a note with more blocks in it takes longer.
+    const addNotes = async () => {
+      for (const note of notes) {
+        await transformer.snapshotToBlock(note, linkedDoc, rootId);
+      }
+    };
+    addNotes().catch(console.error);
   });
 
   host.std.get(DocModeProvider).setPrimaryMode('edgeless', linkedDoc.id);

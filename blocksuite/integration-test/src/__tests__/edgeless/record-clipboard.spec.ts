@@ -380,6 +380,31 @@ describe('plugin records on the canvas', () => {
     expect(getRecord(linked, copy.id)).toBe('kept');
   });
 
+  test('notes in a linked doc keep their order', async () => {
+    const ids = ['long', 'short'].map(text => {
+      const id = addNote(doc, { index: service.generateIndex() });
+      const [line] = doc.getModelById(id)!.children;
+      doc.updateBlock(line, { text: new Text(text) });
+      let nested = line.id;
+      for (let i = 0; text === 'long' && i < 5; i++) {
+        nested = doc.addBlock('affine:paragraph', {}, nested);
+      }
+      return id;
+    });
+    const linked = createLinkedDocFromEdgelessElements(
+      editor.host!,
+      ids.map(id => doc.getModelById(id) as unknown as GfxModel)
+    );
+    const notes = await vi.waitFor(() => {
+      const found = linked.root!.children.filter(
+        ({ flavour }) => flavour === 'affine:note'
+      );
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    expect(notes.map(({ id }) => id)).toEqual(ids);
+  });
+
   test('an image without records is still a plain image file', async () => {
     const id = await addImage();
     await send('copy', [id]);

@@ -23,6 +23,10 @@ import { TestAffineEditorContainer } from '../../../../../blocksuite/integration
 import { effects } from '../../../../../blocksuite/integration-test/src/effects';
 import { getTestStoreManager } from '../../../../../blocksuite/integration-test/src/store';
 import { getTestViewManager } from '../../../../../blocksuite/integration-test/src/view';
+import {
+  TranscriptionBlockSchema,
+  TranscriptionBlockSchemaExtension,
+} from '../../../core/src/blocksuite/ai/blocks/transcription-block/model';
 import { ActiveViews } from '../../src/active-views';
 import { EditorBridge } from '../../src/editor';
 import {
@@ -127,6 +131,7 @@ function newWorkspace(name) {
   const collection = new TestWorkspace({ id: name, schema });
   collection.storeExtensions = [
     ...getTestStoreManager().get('store'),
+    TranscriptionBlockSchemaExtension,
     through(PluginStoreBridge, 'store'),
   ];
   collection.meta.initialize();
@@ -364,6 +369,7 @@ window.importNote = async archive => {
 const schemaOf = () =>
   new Schema().register([
     ...AffineSchemas,
+    TranscriptionBlockSchema,
     ...host.extensions.schemas.values(),
   ]);
 window.stateOf = () => Y.encodeStateAsUpdate(store.spaceDoc);

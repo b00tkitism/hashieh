@@ -443,6 +443,52 @@ test('a deletion that keeps the children never leaves them without a parent', ()
   expect(note.children.map(({ id }) => id)).toEqual([ids.parent]);
 });
 
+test('a part that fits only in its owner is deleted with it', () => {
+  const [owner, part] = [
+    ['test:file', {}],
+    ['test:transcript', { parent: ['test:file'] }],
+  ].map(([flavour, extra]) =>
+    BlockSchemaExtension(
+      defineBlockSchema({
+        flavour: flavour as string,
+        props: () => ({}),
+        metadata: {
+          version: 1,
+          role: flavour === 'test:file' ? 'content' : 'viewer',
+          ...(extra as { parent?: string[] }),
+        },
+      })
+    )
+  );
+  const { store } = open(undefined, [...native, owner, part]);
+  const page = store.addBlock('affine:page', {});
+  const parent = store.addBlock('affine:note', {}, page);
+  const first = store.addBlock('affine:paragraph', {}, parent);
+  const file = store.addBlock('test:file', {}, parent);
+  const line = store.addBlock('affine:database', {}, file);
+  const transcript = store.addBlock('test:transcript', {}, file);
+  const text = store.addBlock('affine:database', {}, transcript);
+  const children = () =>
+    store.getModelById(parent)!.children.map(({ id }) => id);
+  for (const options of [
+    { deleteChildren: false },
+    // As when the user deletes text that is selected across it.
+    {
+      bringChildrenTo: store.getModelById(parent)!,
+      bringRejectedTo: store.getModelById(first)!,
+    },
+  ]) {
+    store.resetHistory();
+    store.deleteBlock(file, options);
+    expect(children()).toEqual([first, line]);
+    const left = store.spaceDoc.getMap('blocks');
+    expect([file, transcript, text].filter(id => left.has(id))).toEqual([]);
+    store.undo();
+    expect(children()).toEqual([first, file]);
+    expect(store.getParent(text)?.id).toBe(transcript);
+  }
+});
+
 test('a block with flat data survives an import without its plugin', async () => {
   const flat = BlockSchemaExtension(
     defineBlockSchema({
