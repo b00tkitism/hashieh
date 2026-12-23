@@ -77,53 +77,73 @@ const barrierError = (reason: unknown) =>
           : errorText(reason)
       );
 
+/** The blocks that a transaction changed, and the roots of other changes. */
+function touched({ changed, doc }: Y.Transaction) {
+  const blocks = doc.share.get('blocks');
+  const ids: string[] = [];
+  const roots = new Set<object>();
+  for (const [type, keys] of changed) {
+    const { root, key } = locate(type as Y.AbstractType<unknown>);
+    if (!Object.is(root, blocks)) {
+      roots.add(root);
+    } else if (key === null) {
+      keys.forEach(id => id !== null && ids.push(id));
+    } else {
+      ids.push(key);
+    }
+  }
+  return { ids, roots };
+}
+
+// For each origin in a document, the blocks that it has written.
+const written = new WeakMap<Y.Doc, Map<string, Set<string>>>();
+
+/**
+ * Remember from now on which blocks each plugin writes in this document. Undo
+ * can come much later, when somebody else has begun to watch.
+ */
+export function rememberWrites(doc: Y.Doc) {
+  if (written.has(doc)) {
+    return;
+  }
+  const origins = new Map<string, Set<string>>();
+  written.set(doc, origins);
+  doc.on('afterTransaction', (transaction: Y.Transaction) => {
+    const { local, origin } = transaction;
+    if (local && typeof origin === 'string') {
+      const blocks = origins.get(origin) ?? new Set();
+      touched(transaction).ids.forEach(id => blocks.add(id));
+      origins.set(origin, blocks);
+    }
+  });
+}
+
 /**
  * Finds the local transactions that change data of this plugin: its own, and
  * others that touch its records. Undo names no plugin, so an Undo or Redo also
  * counts if it touches a block that this plugin has written.
  */
 export function ownWrites(doc: Y.Doc, id: string) {
-  const blocks = doc.getMap<Y.Map<unknown>>('blocks');
   const namespace = `ext:${id}`;
-  const written = new Set<string>();
-  const roots = new WeakMap<object, boolean>();
+  const known = new WeakMap<object, boolean>();
   const isRecord = (root: object) => {
-    if (!roots.has(root)) {
+    if (!known.has(root)) {
       doc.share.forEach((value, key) =>
-        roots.set(value, recordNamespace(key) === namespace)
+        known.set(value, recordNamespace(key) === namespace)
       );
     }
-    return !!roots.get(root);
-  };
-  /** Which blocks changed, and whether records of this plugin did. */
-  const touched = (transaction: Y.Transaction) => {
-    const ids: string[] = [];
-    let records = false;
-    for (const [type, keys] of transaction.changed) {
-      const { root, key } = locate(type as Y.AbstractType<unknown>);
-      if (!Object.is(root, blocks)) {
-        records ||= isRecord(root);
-      } else if (key === null) {
-        keys.forEach(id => id !== null && ids.push(id));
-      } else {
-        ids.push(key);
-      }
-    }
-    return { ids, records };
+    return !!known.get(root);
   };
   return (transaction: Y.Transaction) => {
-    if (!transaction.local) {
-      return false;
+    const { local, origin } = transaction;
+    if (!local || origin === id) {
+      return local;
     }
-    const { origin } = transaction;
-    const { ids, records } = touched(transaction);
-    if (origin === id) {
-      ids.forEach(block => written.add(block));
-      return true;
-    }
+    const { ids, roots } = touched(transaction);
+    const blocks = written.get(doc)?.get(id);
     return (
-      records ||
-      (origin instanceof Y.UndoManager && ids.some(block => written.has(block)))
+      [...roots].some(isRecord) ||
+      (origin instanceof Y.UndoManager && ids.some(key => blocks?.has(key)))
     );
   };
 }

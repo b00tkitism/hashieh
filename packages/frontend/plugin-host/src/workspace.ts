@@ -4,6 +4,7 @@ import type * as Y from 'yjs';
 
 import type { blockAPI } from './blocks';
 import type { CoreDocuments } from './core-documents';
+import { rememberWrites } from './delivery';
 import { PluginError } from './errors';
 import { Lifetime, Signal } from './lifetime';
 import {
@@ -282,6 +283,7 @@ export class WorkspaceBinding {
   transact(doc: Y.Doc, id: string, fn: () => void, options?: TransactOptions) {
     // The app also applies AI edits that way, with or without plugins.
     const stop = this.observing ? undefined : followWrites(doc);
+    rememberWrites(doc);
     try {
       transact(doc, id, fn, options);
     } finally {
@@ -289,27 +291,32 @@ export class WorkspaceBinding {
     }
   }
 
-  private readonly authors = new Map<string, string>();
+  private readonly authors = new Set<{
+    ids: ReadonlySet<string>;
+    plugin: string;
+    kind?: ChangeKind;
+  }>();
 
   /**
    * Name the plugin behind changes that the app's own services make to these
    * notes until the returned function is called. They do not say for whom they
-   * work, so these changes would look like the user's.
+   * work, so these changes would look like the user's. If that takes a while,
+   * pass the `kind` of change: the user can edit the notes in the meantime.
    */
-  attribute(docIds: Iterable<string>, plugin: string) {
-    const ids = [...docIds];
-    ids.forEach(id => this.authors.set(id, plugin));
+  attribute(docIds: Iterable<string>, plugin: string, kind?: ChangeKind) {
+    const author = { ids: new Set(docIds), plugin, kind };
+    this.authors.add(author);
     return () => {
-      for (const id of ids) {
-        if (this.authors.get(id) === plugin) {
-          this.authors.delete(id);
-        }
-      }
+      this.authors.delete(author);
     };
   }
 
   private readonly report = (change: Change) => {
-    const origin = this.authors.get(change.docId);
+    // The last one, because a short call can run while a longer one waits.
+    const origin = [...this.authors].findLast(
+      ({ ids, kind }) =>
+        ids.has(change.docId) && (!kind || kind === change.kind)
+    )?.plugin;
     const own = change.source === 'user' || change.source === 'unknown';
     this.changes.emit(
       origin && own ? { ...change, source: 'plugin', origin } : change

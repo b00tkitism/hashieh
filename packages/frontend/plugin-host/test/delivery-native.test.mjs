@@ -382,6 +382,34 @@ test('Undo and Redo of plugin edits count, and edits by others do not', async t 
   await until(() => app.last().completed === 6);
 });
 
+test('Undo of an edit from before the watch counts', async t => {
+  const app = await open(t);
+  const { spaceDoc } = app.docs.get('note');
+  const undo = new Y.UndoManager(spaceDoc.getMap('blocks'));
+  t.after(app.host.binding.attach(spaceDoc, undo));
+  app.doc.transact(() => app.doc.setText('a', 'two'));
+  await app.doc.whenSynced();
+  // The user opens the status panel only now. It has its own handle.
+  const states = [];
+  const { current } = app.ctx.workspaces;
+  const later = await app.ctx.docs.get(current, 'note');
+  later.watchDelivery(state => states.push(state));
+  assert.equal(states.at(-1).pending, 0, 'Earlier changes do not count');
+  app.faults.server = () => new Error('Server down');
+  undo.undo();
+  assert.equal(app.doc.block('a').text, 'one');
+  assert.equal(states.at(-1).pending, 1);
+  app.faults.server = undefined;
+  await until(() => states.at(-1).completed === 1);
+  undo.redo();
+  await until(() => states.at(-1).completed === 2);
+  // What only the user wrote still does not count.
+  undo.stopCapturing();
+  spaceDoc.getMap('blocks').set('b', new Y.Map());
+  undo.undo();
+  assert.equal(states.at(-1).pending, 0);
+});
+
 test('workspace storage reports the delivery of its own writes', async t => {
   const app = await open(t);
   const { workspace } = app.ctx.storage;
