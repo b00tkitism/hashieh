@@ -68,7 +68,7 @@ export type Workspace = {
       storage?: {
         list(): Promise<{ key: string; size: number; mime: string }[]>;
       };
-      upload?(key: string): Promise<boolean>;
+      upload?(key: string, force?: boolean): Promise<boolean>;
       blobState$?(key: string): {
         subscribe(next: (state: BlobState) => void): { unsubscribe(): void };
       };

@@ -249,7 +249,174 @@ test('Redo of an inserted block finds a file that was held outside Undo', async 
   assert.equal((await blobs.list()).length, 1);
 });
 
-test('repeating a reference writes nothing, and offline changes merge', async t => {
+// Another device with the same document, which is offline until `sync`.
+function device(doc) {
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+  return {
+    peer,
+    sync() {
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+    },
+  };
+}
+
+test('a new hold outlives a release on another device', async t => {
+  const { ctx, workspace } = await setup(t);
+  const { blobs } = ctx.storage;
+  const { spaceDoc } = workspace.docCollection.docs.get('note');
+  const ref = { doc: 'note', block: 'card' };
+  const doc = await ctx.docs.get(ctx.workspaces.current, 'note');
+  const key = await blobs.put(file(), { ref });
+  await blobs.put(file(), { ref: 'workspace' });
+  const name = `${cards}:${key}`;
+  for (const [root, map, hold] of [
+    [spaceDoc, 'ext:$blobs:card', () => blobs.put(file(), { ref })],
+    [
+      workspace.rootYDoc,
+      'plugin:$blobs',
+      () => blobs.put(file(), { ref: 'workspace' }),
+    ],
+    [
+      spaceDoc,
+      'ext:$blobs:card',
+      () =>
+        doc.transact(() => {
+          blobs.retain(key, ref);
+          doc.records('card').set('file', { key });
+        }),
+    ],
+  ]) {
+    const { peer, sync } = device(root);
+    peer.getMap(map).delete(name);
+    await hold();
+    sync();
+    for (const copy of [root, peer]) {
+      assert.deepEqual(copy.getMap(map).toJSON(), {
+        [name]: { size: 7, mime: 'image/png' },
+      });
+    }
+  }
+  // A release that saw the hold still ends it.
+  const { peer, sync } = device(spaceDoc);
+  peer.getMap('ext:$blobs:card').delete(name);
+  sync();
+  assert.deepEqual(
+    (await blobs.list()).map(({ refs }) => refs),
+    [['workspace']]
+  );
+});
+
+test('holding a file again is neither a change nor an Undo step', async t => {
+  const { ctx, second, runtime, workspace } = await setup(t);
+  const { blobs } = ctx.storage;
+  const { spaceDoc } = workspace.docCollection.docs.get('note');
+  const history = new Y.UndoManager(spaceDoc.getMap('blocks'), {
+    trackedOrigins: new Set(['user']),
+    captureTimeout: 0,
+  });
+  t.after(runtime.binding.attach(spaceDoc, history));
+  const ref = { doc: 'note', block: 'card' };
+  const doc = await ctx.docs.get(ctx.workspaces.current, 'note');
+  const key = await blobs.put(file(), { ref });
+  const events = [];
+  doc.onDidChange(event => events.push(event.changed));
+  const peerEvents = [];
+  const seenBySecond = await second.docs.get(second.workspaces.current, 'note');
+  seenBySecond.onDidChange(event => peerEvents.push(event.changed));
+
+  let updates = 0;
+  spaceDoc.on('update', () => updates++);
+  blobs.retain(key, ref);
+  doc.transact(() => blobs.retain(key, ref));
+  assert.equal(updates, 0);
+  assert.equal(history.undoStack.length, 0);
+
+  await blobs.put(file(), { ref });
+  assert.equal(updates, 1);
+  assert.deepEqual(events, []);
+
+  doc.transact(() => {
+    blobs.retain(key, ref);
+    doc.records('card').set('title', 'Sketch');
+  });
+  assert.deepEqual(events, [['card']]);
+  assert.deepEqual(peerEvents, [['card']]);
+  assert.equal(history.undoStack.length, 1);
+  history.undo();
+  assert.equal(doc.records('card').get('title'), undefined);
+  assert.equal((await blobs.list()).length, 1);
+
+  await second.docs.get(second.workspaces.current, 'note');
+  events.length = 0;
+  second.storage.blobs.retain(key, ref);
+  assert.deepEqual(events, [['card']], 'a first hold is a change');
+});
+
+test('a file keeps its size and type when it moves to another place', async t => {
+  const { ctx, workspace, files } = await setup(t);
+  const { blobs } = ctx.storage;
+  const { spaceDoc } = workspace.docCollection.docs.get('note');
+  const card = { doc: 'note', block: 'card' };
+  const text = { doc: 'note', block: 'text' };
+  await ctx.docs.get(ctx.workspaces.current, 'note');
+  const drawing = { size: 7, mime: 'application/x-drawing' };
+  const holdIn = (block, key) =>
+    spaceDoc.getMap(`ext:$blobs:${block}`).toJSON()[`${cards}:${key}`];
+
+  // Held by an earlier session of the plugin, and not on this device.
+  spaceDoc.getMap('ext:$blobs:card').set(`${cards}:old`, drawing);
+  blobs.retain('old', text);
+  blobs.release('old', card);
+  assert.deepEqual(holdIn('text', 'old'), drawing);
+  assert.deepEqual(await blobs.list(), [
+    { key: 'old', ...drawing, refs: [text] },
+  ]);
+  blobs.release('old', text);
+  blobs.retain('old', 'workspace');
+  assert.deepEqual(await blobs.list(), [
+    { key: 'old', ...drawing, refs: ['workspace'] },
+  ]);
+  blobs.release('old', 'workspace');
+
+  // Stored without a reference, or only read before.
+  const key = await blobs.put(new Blob(['drawing'], { type: drawing.mime }));
+  blobs.retain(key, card);
+  assert.deepEqual(holdIn('card', key), drawing);
+  files.set('native', {
+    key: 'native',
+    data: new Uint8Array(3),
+    mime: 'image/png',
+  });
+  blobs.retain('native', card);
+  assert.deepEqual(holdIn('card', 'native'), {});
+  await blobs.get('native');
+  blobs.retain('native', card);
+  assert.deepEqual(holdIn('card', 'native'), { size: 3, mime: 'image/png' });
+});
+
+test('retry asks the server even if it once had the file', async t => {
+  const server = new Set();
+  const receipts = new Set();
+  const { ctx } = await setup(t, {
+    // What BlobFrontend.upload does with the receipts of this device.
+    upload: async (key, force) => {
+      if (force || !receipts.has(key)) {
+        server.add(key);
+        receipts.add(key);
+      }
+      return true;
+    },
+  });
+  const { blobs } = ctx.storage;
+  const key = await blobs.put(file(), { waitForUpload: true });
+  server.clear();
+  await blobs.retry(key);
+  assert.deepEqual([...server], [key]);
+});
+
+test('retain alone writes nothing twice, and offline changes merge', async t => {
   const { ctx, workspace } = await setup(t);
   const { blobs } = ctx.storage;
   const ref = { doc: 'note', block: 'card' };
@@ -258,7 +425,6 @@ test('repeating a reference writes nothing, and offline changes merge', async t 
   let updates = 0;
   spaceDoc.on('update', () => updates++);
   blobs.retain(key, ref);
-  await blobs.put(file(), { ref });
   assert.equal(updates, 0);
 
   const peer = new Y.Doc();

@@ -34,7 +34,26 @@ function info(value: unknown): BlobInfo {
   };
 }
 
-/** Hold a file for a block, or for the workspace when `doc` is its root. */
+/** What a plugin's hold says about the file, or undefined without a hold. */
+export function heldInfo(
+  doc: Y.Doc,
+  block: string | undefined,
+  plugin: string,
+  key: string
+) {
+  const root = rootName(block);
+  const name = `${plugin}:${key}`;
+  // Reading a root that does not exist would create it.
+  return doc.share.has(root) && doc.getMap(root).has(name)
+    ? info(doc.getMap(root).get(name))
+    : undefined;
+}
+
+/**
+ * Hold a file for a block, or for the workspace when `doc` is its root. This
+ * writes even if the hold exists: another device can be releasing it at the
+ * same time, and only a new entry outlives that.
+ */
 export function retainBlob(
   doc: Y.Doc,
   block: string | undefined,
@@ -44,14 +63,28 @@ export function retainBlob(
 ) {
   const refs = doc.getMap(rootName(block));
   const name = `${plugin}:${key}`;
-  const next = { ...info(refs.get(name)), ...details };
-  // Listeners may call this for every change. Repeating it writes nothing.
-  if (
-    !refs.has(name) ||
-    Object.keys(next).length > Object.keys(info(refs.get(name))).length
-  ) {
-    refs.set(name, next);
-  }
+  refs.set(name, { ...info(refs.get(name)), ...details });
+}
+
+/**
+ * Whether a transaction changed a root only by holding files again. That is no
+ * news for plugins: one that stores a preview for every change would otherwise
+ * answer itself forever.
+ */
+export function onlyRenewed(
+  name: string,
+  root: object,
+  transaction: Y.Transaction
+) {
+  const map = root as Y.Map<unknown>;
+  const keys = transaction.changed.get(map as never) as Set<string> | undefined;
+  return (
+    !!keys &&
+    name.startsWith(blockRefs + ':') &&
+    [...new Y.YMapEvent(map, transaction, keys).keys.values()].every(
+      ({ action }) => action === 'update'
+    )
+  );
 }
 
 export function releaseBlob(
@@ -60,10 +93,8 @@ export function releaseBlob(
   plugin: string,
   key: string
 ) {
-  const root = rootName(block);
-  // Reading a root that does not exist would create it.
-  if (doc.share.has(root)) {
-    doc.getMap(root).delete(`${plugin}:${key}`);
+  if (heldInfo(doc, block, plugin, key)) {
+    doc.getMap(rootName(block)).delete(`${plugin}:${key}`);
   }
 }
 

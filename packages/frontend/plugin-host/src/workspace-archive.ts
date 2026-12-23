@@ -41,6 +41,45 @@ export function saveWorkspaceData(root: Y.Doc) {
   return { data, blobs: [...new Set(refs.map(({ key }) => key))] };
 }
 
+// Shorter words than AFFiNE's IDs could be ordinary text.
+const minId = 10;
+
+/**
+ * Replace old IDs wherever they occur in a text. Plugins join IDs with any
+ * character, also with "-" and "_", which IDs themselves contain.
+ */
+function idReplacer(ids: ReadonlyMap<string, string>) {
+  // An archive can have many thousands of IDs. Look up each position once.
+  const starts = new Map<string, [string, string][]>();
+  for (const entry of ids) {
+    const start = entry[0].slice(0, minId);
+    if (start.length === minId) {
+      starts.set(start, [...(starts.get(start) ?? []), entry]);
+    }
+  }
+  for (const entries of starts.values()) {
+    entries.sort(([a], [b]) => b.length - a.length);
+  }
+  return (text: string) => {
+    let result = '';
+    let done = 0;
+    let index = 0;
+    while (starts.size && index + minId <= text.length) {
+      const match = starts
+        .get(text.slice(index, index + minId))
+        ?.find(([old]) => text.startsWith(old, index));
+      if (match) {
+        result += text.slice(done, index) + match[1];
+        index += match[0].length;
+        done = index;
+      } else {
+        index++;
+      }
+    }
+    return result + text.slice(done);
+  };
+}
+
 /**
  * Add saved values that the workspace does not have yet. Current values win:
  * they are newer, and every member would lose them. Returns the files to store.
@@ -54,10 +93,8 @@ export function restoreWorkspaceData(
     throw new Error('Unknown format of plugin workspace data');
   }
   // Import gives documents and blocks new IDs. Plugins build keys such as
-  // "<document>:<block>" from them, so replace each whole ID. Shorter words
-  // than AFFiNE's IDs could be ordinary text.
-  const renamed = (text: string) =>
-    text.replace(/[\w-]{10,}/g, word => ids.get(word) ?? word);
+  // "<document>:<block>" from them.
+  const renamed = idReplacer(ids);
   const rename = (value: Json): Json => {
     if (typeof value === 'string') {
       return renamed(value);

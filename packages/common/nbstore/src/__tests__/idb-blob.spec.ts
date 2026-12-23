@@ -118,3 +118,34 @@ test('storing resolves before the upload, which can still fail', async () => {
   const offline = new BlobSyncImpl({ local, remotes: {} }, receipts);
   expect(await new BlobFrontend(local, offline).upload(blob.key)).toBe(true);
 });
+
+test('a forced upload restores a file that the server has deleted', async () => {
+  const options = {
+    id: 'restore',
+    flavour: 'cloud',
+    type: 'workspace',
+  } as const;
+  const local = await open(options.id);
+  const receipts = new IndexedDBBlobSyncStorage(options);
+  receipts.connection.connect();
+  await receipts.connection.waitForConnected();
+  const server = new Set<string>();
+  const remote = Object.assign(new DummyBlobStorage(), {
+    isReadonly: false,
+    set: vi.fn(async ({ key }: typeof blob) => void server.add(key)),
+  });
+  const sync = new BlobSyncImpl({ local, remotes: { remote } }, receipts);
+  const frontend = new BlobFrontend(local, sync);
+  await frontend.set(blob);
+  await vi.waitFor(async () =>
+    expect(await receipts.getBlobUploadedAt('remote', blob.key)).toBeTruthy()
+  );
+  expect(remote.set).toHaveBeenCalledOnce();
+
+  server.clear();
+  // Images ask often. This device's receipt is enough for them.
+  expect(await frontend.upload(blob.key)).toBe(true);
+  expect(remote.set).toHaveBeenCalledOnce();
+  expect(await frontend.upload(blob.key, true)).toBe(true);
+  expect([...server]).toEqual([blob.key]);
+});

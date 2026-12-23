@@ -1,5 +1,6 @@
 import type * as Y from 'yjs';
 
+import { onlyRenewed } from './blob-refs';
 import { recordBlock, removeBlockData } from './records';
 import type { Change } from './workspace';
 
@@ -55,7 +56,11 @@ export function observe(
       }
       const block = recordBlock(name);
       if (block !== undefined) {
-        if (transaction.changed.has(root) && blocks.has(block)) {
+        if (
+          transaction.changed.has(root) &&
+          blocks.has(block) &&
+          !onlyRenewed(name, root, transaction)
+        ) {
           changed.add(block);
         }
         continue;

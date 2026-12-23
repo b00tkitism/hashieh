@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import {
   type BlobInfo,
   heldBlobs,
+  heldInfo,
   mayHoldBlobs,
   releaseBlob,
   retainBlob,
@@ -52,7 +53,12 @@ function firstState(workspace: Workspace, key: string) {
   });
 }
 
-async function upload(workspace: Workspace, key: string, signal: AbortSignal) {
+async function upload(
+  workspace: Workspace,
+  key: string,
+  signal: AbortSignal,
+  force: boolean
+) {
   if (workspace.flavour === 'local') {
     // The engine reports success when there is nowhere to upload to.
     throw new PluginError('unavailable', 'This workspace has no server');
@@ -60,7 +66,7 @@ async function upload(workspace: Workspace, key: string, signal: AbortSignal) {
   try {
     const { blob } = workspace.engine;
     // Only the wait can be cancelled. The upload itself goes on.
-    if (blob.upload && (await abortable(signal, blob.upload(key)))) {
+    if (blob.upload && (await abortable(signal, blob.upload(key, force)))) {
       return;
     }
   } catch (cause) {
@@ -86,6 +92,29 @@ export function workspaceBlobs(
   { binding, id, lifetime, check, writers }: DataContext,
   openDocument: (ws: WorkspaceInfo, docId: string) => Promise<unknown>
 ) {
+  // Files that this plugin stored, read or released. A file moves with retain
+  // and release, in either order, and must not lose its type on the way.
+  const seen = new Map<string, BlobInfo>();
+
+  /** Size and type of a file, as far as known without waiting for storage. */
+  function describe(workspace: Workspace, key: string): BlobInfo {
+    const known = seen.get(key);
+    if (known?.mime) {
+      return known;
+    }
+    const docs = [...workspace.docCollection.docs.values()]
+      .filter(document => document.loaded)
+      .map(document => document.spaceDoc);
+    for (const doc of [workspace.rootYDoc, ...docs]) {
+      for (const { key: other, size, mime } of heldBlobs(doc, id)) {
+        if (other === key && mime) {
+          return { size, mime };
+        }
+      }
+    }
+    return known ?? {};
+  }
+
   /** Wait for work, but not longer than the plugin, workspace and caller. */
   async function during<T>(
     workspace: Workspace,
@@ -135,16 +164,36 @@ export function workspaceBlobs(
     return { doc: document.spaceDoc, block: place.block };
   }
 
-  function hold(
-    ref: BlobRef,
-    workspace: Workspace,
-    key: string,
-    details?: BlobInfo
-  ) {
+  function retain(ref: BlobRef, workspace: Workspace, key: string) {
     const { doc, block } = target(ref, workspace, true);
     // Inside DocHandle.transact this joins the plugin's own Undo step. By
     // itself it is no step: Undo would appear to do nothing.
-    doc.transact(() => retainBlob(doc, block, id, key, details), id);
+    doc.transact(transaction => {
+      const held = heldInfo(doc, block, id, key);
+      const details =
+        held?.mime === undefined ? describe(workspace, key) : undefined;
+      if (!held || details?.mime !== undefined) {
+        retainBlob(doc, block, id, key, details);
+        return;
+      }
+      // Plugins repeat this when a page opens or for every change. That alone
+      // must not edit the page. If the plugin changes something with it, renew
+      // the hold, so that it outlives a release on another device. Do that
+      // afterwards and under another origin: Undo has nothing to take back.
+      const renew = (ended: Y.Transaction) => {
+        if (ended !== transaction) {
+          return;
+        }
+        doc.off('beforeObserverCalls', renew);
+        if (ended.changed.size && heldInfo(doc, block, id, key)) {
+          doc.transact(
+            () => retainBlob(doc, block, id, key),
+            'affine-ext:renew'
+          );
+        }
+      };
+      doc.on('beforeObserverCalls', renew);
+    }, id);
   }
 
   function changing(key: string) {
@@ -241,19 +290,18 @@ export function workspaceBlobs(
     watch(key: string, callback: (state: BlobState) => void) {
       check('storage');
       const workspace = binding.require();
-      const notify = lifetime.timed('event:blobs', callback);
       const subscription = workspace.engine.blob
         .blobState$?.(key)
         .subscribe(state => {
           if (!lifetime.disposed && binding.workspace === workspace) {
-            notify(copy(state));
+            callback(copy(state));
           }
         });
       const off = binding.closed.subscribe(() => handle.dispose());
       const handle = lifetime.add(() => {
         subscription?.unsubscribe();
         off();
-      }, 'event:blobs');
+      });
       return handle;
     },
     async retry(key: string, options?: { signal?: AbortSignal }) {
@@ -261,7 +309,8 @@ export function workspaceBlobs(
       check('workspace.write');
       const workspace = binding.writable();
       await during(workspace, options?.signal, signal =>
-        upload(workspace, key, signal)
+        // The server can have deleted a file it once confirmed.
+        upload(workspace, key, signal, true)
       );
     },
     async listLocal() {
@@ -287,9 +336,12 @@ export function workspaceBlobs(
       if (binding.workspace !== workspace) {
         throw new PluginError('closed', 'Closed workspace');
       }
-      return result
-        ? new Blob([new Uint8Array(result.data)], { type: result.mime })
-        : undefined;
+      if (!result) {
+        return undefined;
+      }
+      const { data, mime } = result;
+      seen.set(key, { size: data.length, mime });
+      return new Blob([new Uint8Array(data)], { type: mime });
     },
     async put(
       blob: Blob,
@@ -333,21 +385,29 @@ export function workspaceBlobs(
         })
       );
       validate();
+      const details = { size: blob.size, mime: blob.type };
+      seen.set(key, details);
       if (ref !== undefined) {
-        hold(ref, workspace, key, { size: blob.size, mime: blob.type });
+        const { doc, block } = target(ref, workspace, true);
+        doc.transact(() => retainBlob(doc, block, id, key, details), id);
       }
       if (waitForUpload) {
         await during(workspace, options.signal, signal =>
-          upload(workspace, key, signal)
+          // Storing the file has already started an upload. Join it.
+          upload(workspace, key, signal, false)
         );
       }
       return key;
     },
     retain(key: string, ref: BlobRef) {
-      hold(ref, changing(key), key);
+      retain(ref, changing(key), key);
     },
     release(key: string, ref: BlobRef) {
       const { doc, block } = target(ref, changing(key), false);
+      const held = heldInfo(doc, block, id, key);
+      if (held?.mime !== undefined) {
+        seen.set(key, held);
+      }
       doc.transact(() => releaseBlob(doc, block, id, key), id);
     },
     async list(options?: { signal?: AbortSignal }) {

@@ -52,11 +52,17 @@ export class BlobFrontend {
   /**
    * Uploads a blob to the peer. Do nothing if the blob has already been uploaded.
    *
+   * @param force - Ask the peer even if this device has uploaded the blob before.
+   * The peer can have deleted it since, and nothing tells this device.
+   *
    * @returns Always resolves to true when successful
    *
    * @throws This method will throw an error if the blob is not found locally, if the upload is aborted, or if it fails due to storage limitations.
    */
-  async upload(blobIdOrRecord: string | BlobRecord): Promise<boolean> {
+  async upload(
+    blobIdOrRecord: string | BlobRecord,
+    force = false
+  ): Promise<boolean> {
     await this.waitForConnected();
     const blob =
       typeof blobIdOrRecord === 'string'
@@ -65,7 +71,7 @@ export class BlobFrontend {
     if (!blob) {
       throw new Error(`Blob ${blobIdOrRecord} not found`);
     }
-    return this.sync.uploadBlob(blob, false);
+    return this.sync.uploadBlob(blob, force);
   }
 
   registerSource(source: BlobSource) {
