@@ -211,7 +211,7 @@ this device ever runs.
 | Another revision that this client cannot run | The approved one. Settings says why the new one cannot run.            |
 | The approved revision's file under `revoked` | Nothing. That revision is never offered again, also not as a rollback. |
 | The plugin no longer                         | Nothing. Settings lists it, so that the user can remove it.            |
-| Nothing, because `index.json` is gone        | The same for every plugin.                                             |
+| Nothing, because `index.json` is gone        | The same for every plugin. Choices to keep a version stay.             |
 
 A revocation also counts offline from the moment that this device sees it, even
 if the rest of the new catalog could not be saved.

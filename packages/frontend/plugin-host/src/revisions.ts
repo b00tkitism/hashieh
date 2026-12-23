@@ -137,22 +137,25 @@ export function classifyChange(from: string | undefined, to: string): Change {
 export const revokedIssue = 'The server withdrew this version';
 
 /**
- * Revisions on this device that the server revoked, separated by spaces. The
- * saved catalog can be from before that.
+ * What the server revoked of this plugin, separated by spaces. The saved
+ * catalog can be from before that. These are the server's own hashes, so they
+ * count for every revision on this device, whichever one a window has loaded.
  */
 export const revokedKey = (id: string) => `revoked:${id}`;
 
-/** Remember more of them. The next start that reaches the server starts over. */
+/** Remember more of them. A start that reaches the server replaces them. */
 export function rememberRevoked(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
   id: string,
-  approvals: string[],
+  hashes: readonly string[],
   replace = false
 ) {
   const key = revokedKey(id);
   const before = storage.getItem(key);
   const known = replace ? [] : (before?.split(' ') ?? []);
-  const next = [...new Set([...known, ...approvals])].join(' ');
+  const next = [...new Set([...known, ...hashes])]
+    .filter(hash => /^(sha256:)?[a-f\d]{64}$/.test(hash))
+    .join(' ');
   try {
     if (!next) {
       storage.removeItem(key);

@@ -333,12 +333,12 @@ async function selectRevision(
   const { id } = current.manifest as Manifest;
   const decision = readDecision(saved);
   const { approval } = decision;
-  const remembered = approval
-    ? (storage.getItem(revokedKey(id))?.split(' ') ?? [])
-    : [];
   const revoked = new Set(listing.revoked.get(id));
-  if (!listing.fresh) {
-    remembered.forEach(hash => revoked.add(hash));
+  if (approval && listing.fresh) {
+    rememberRevoked(storage, id, [...revoked], true);
+  } else if (approval) {
+    const remembered = storage.getItem(revokedKey(id))?.split(' ');
+    remembered?.forEach(hash => revoked.add(hash));
   }
   const describe = (source: Source) => {
     source.revoked = [...revoked].some(hash => source.hashes?.has(hash));
@@ -354,22 +354,6 @@ async function selectRevision(
       ? await cachedSource(root, id, previous).catch(() => undefined)
       : undefined;
   const savedRevision = cached && describe(cached);
-  if (listing.fresh && approval) {
-    const known = [listed, savedRevision].flatMap(revision =>
-      revision?.revoked ? [revision.approval] : []
-    );
-    // Its files cannot be read now, so the server's answer cannot be applied.
-    const isUnread =
-      !cached &&
-      previous !== current.approval &&
-      remembered.includes(previous ?? '');
-    rememberRevoked(
-      storage,
-      id,
-      isUnread && previous ? [...known, previous] : known,
-      true
-    );
-  }
   const { run, why, offer, canHold } = chooseRevision({
     decision,
     hold: changed ? storage.getItem(`hold:${id}`) : null,
@@ -402,9 +386,11 @@ async function selectRevision(
   if (cached && canHold) {
     selected.keep = {
       version: (cached.manifest as Manifest).version,
-      apply: () =>
+      hashes: cached.hashes,
+      apply: validate =>
         catalogTransition(async () => {
           await server.checkInstall();
+          validate();
           check();
           storage.setItem(`hold:${id}`, cached.approval);
         }),
@@ -462,17 +448,14 @@ async function selectRevision(
  * Installed plugins that the catalog of this server no longer lists. Their code
  * never loads. Settings says so and can remove them with their data.
  */
-async function findWithdrawn(
-  { root, platform, storage }: Selection,
-  listed: ReadonlySet<string>
-) {
+async function findWithdrawn({ root, platform, storage, listing }: Selection) {
   const missing = storage.keys().flatMap(key => {
     const id = key.replace(/^enabled:/, '');
     const decision = storage.getItem(key);
     const { approval } = readDecision(decision);
     return id !== key &&
       approval &&
-      !listed.has(id) &&
+      !listing.ids.has(id) &&
       identifier.safeParse(id).success
       ? [{ id, decision, approval }]
       : [];
@@ -486,9 +469,12 @@ async function findWithdrawn(
     if (!keys?.has(descriptorKey(new URL(`${id}/`, root).href, approval))) {
       continue;
     }
-    // The user kept a version of what the server offers. It offers none now.
-    storage.removeItem(`hold:${id}`);
-    storage.removeItem(`pin:${id}`);
+    // The user kept a version of what the server offers. It offers none now. A
+    // catalog that is missing as a whole can be a fault, and says nothing.
+    if (!listing.missing) {
+      storage.removeItem(`hold:${id}`);
+      storage.removeItem(`pin:${id}`);
+    }
     const source =
       (await cachedSource(root, id, approval).catch(() => undefined)) ??
       unreadSource(root, id, approval, platform);
@@ -689,6 +675,6 @@ export async function discoverSources(
       ...(await Promise.all(found.map(select))),
     ];
   }
-  const withdrawn = saved ? [] : await findWithdrawn(selection, listing.ids);
+  const withdrawn = saved ? [] : await findWithdrawn(selection);
   return { sources, withdrawn, account, server };
 }

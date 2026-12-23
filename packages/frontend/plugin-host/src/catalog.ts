@@ -271,7 +271,7 @@ async function readCatalog(root: string, errors: string[]) {
         isNewer(current, fetched, before) ? undefined : { value, fetched }
       );
     }
-    const listing = readListing([]);
+    const listing = { ...readListing([]), missing: true };
     return { list: [], listing, manifests, save: async () => true };
   }
   if (typeof value === 'number') {
@@ -927,6 +927,8 @@ export type Listing = {
   revoked: ReadonlyMap<string, readonly string[]>;
   /** The server has just answered with this. */
   fresh?: boolean;
+  /** The server has no catalog at all, now or when it last answered. */
+  missing?: boolean;
 };
 
 function readListing(entries: unknown[]): Listing {

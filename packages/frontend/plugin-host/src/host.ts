@@ -1809,22 +1809,31 @@ export class Host {
     const stopped: Entry[] = [];
     for (const [id, entry] of this.entries) {
       const { source, status } = entry;
-      if (!source.recorded && !source.installed) {
-        continue;
-      }
-      const hashes = listed.revoked.get(id);
-      const isRevoked = hashes?.some(hash => source.hashes?.has(hash));
-      if (isRevoked && !source.revoked) {
+      const { alternate, keep } = source;
+      const hashes = listed.revoked.get(id) ?? [];
+      const isRevoked = (revision?: Pick<Source, 'hashes'>) =>
+        hashes.some(hash => revision?.hashes?.has(hash));
+      if (isRevoked(source) && !source.revoked) {
         source.revoked = true;
         if (source.installed && !isStopped(status)) {
           stopped.push(entry);
         }
-        rememberRevoked(this.options.storage, id, [source.approval]);
       }
-      const { alternate } = source;
-      if (alternate && hashes?.some(hash => alternate.hashes?.has(hash))) {
+      if (alternate && isRevoked(alternate)) {
         alternate.issue = revokedIssue;
-        rememberRevoked(this.options.storage, id, [alternate.approval]);
+      }
+      if (isRevoked(keep)) {
+        source.keep = undefined;
+        if (!source.installed) {
+          source.why = 'revoked';
+        }
+      }
+      if (!source.recorded && !source.installed) {
+        continue;
+      }
+      if (hashes.length) {
+        // The next start may run a revision that is not loaded here.
+        rememberRevoked(this.options.storage, id, hashes);
       }
       const revision = listed.revisions.get(id);
       const known = [
@@ -1866,11 +1875,15 @@ export class Host {
     return this.enqueue(async () => {
       const entry = this.requireEntry(id);
       const { keep } = entry.source;
-      if (!keep) {
-        throw new Error('Plugin changed. Reload to retry.');
-      }
+      const check = () => {
+        if (!keep || keep !== entry.source.keep) {
+          throw new Error('Plugin changed. Reload to retry.');
+        }
+        return keep;
+      };
+      const { apply } = check();
       this.checkRelated(entry.manifest);
-      await keep.apply();
+      await apply(check);
       entry.source.keep = undefined;
       if (entry.source.installed) {
         entry.source.why = 'held';
@@ -1884,14 +1897,14 @@ export class Host {
 
   private async enableEntry(entry: Entry, saved?: string | null) {
     const { id } = entry.manifest;
-    // A queued transition can change eligibility after confirmation.
+    const key = `enabled:${id}`;
+    await this.server?.checkInstall();
+    // A queued transition or an answer of the server can change eligibility
+    // after confirmation.
     const reason = this.enableIssues().get(id);
     if (reason) {
       throw new Error(reason);
     }
-
-    const key = `enabled:${id}`;
-    await this.server?.checkInstall();
     this.checkRelated(entry.manifest);
     if (saved !== this.options.storage.getItem(key)) {
       throw new Error('Plugin approval changed. Reload to retry.');

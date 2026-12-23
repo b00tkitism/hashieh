@@ -92,7 +92,12 @@ export type Source = {
   /** The weaker check for loading code, shared by all plugins at startup. */
   checkImport?: () => Promise<void>;
   /** Keep the version on this device whatever the server lists. */
-  keep?: { version: string; apply: () => Promise<void> };
+  keep?: {
+    version: string;
+    hashes?: Source['hashes'];
+    /** Calls `validate` right before it saves. */
+    apply: (validate: () => void) => Promise<void>;
+  };
   alternate?: {
     action: 'Update' | 'Roll back';
     manifest: Manifest;

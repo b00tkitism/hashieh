@@ -9,6 +9,10 @@ const root = 'https://updates.test/web/plugins/';
 const renderers = device =>
   device.requests.filter(url => url.includes('renderer.js')).length;
 
+const offline = () => {
+  throw new TypeError('Failed to fetch');
+};
+
 /** A device that runs version 1.0.0 of these plugins. */
 async function installed(...ids) {
   const device = createDevice(root);
@@ -340,6 +344,38 @@ for (const status of [404, 410])
     assert.equal(back.host.withdrawn.size, 0);
   });
 
+for (const [why, choose] of [
+  ['held', device => device.start().then(({ host }) => host.keepVersion(id))],
+  [
+    'pinned',
+    async device => {
+      await (await device.start()).host.applyChanges([id]);
+      await (await device.start()).host.changeRevision(id);
+    },
+  ],
+])
+  test(`a version that is ${why} still is when a missing catalog returns`, async () => {
+    const device = await installed(id);
+    device.publish(id, '1.1.0');
+    await choose(device);
+    const check = async () => {
+      const { host } = await device.start();
+      assert.deepEqual(state({ host }), ['1.0.0', 'configured']);
+      assert.equal(host.entries.get(id).source.why, why);
+    };
+    await check();
+    // A proxy answers while the server behind it restarts.
+    const missing = url =>
+      url.endsWith('/index.json') ? new Response(null, { status: 404 }) : null;
+    for (const respond of [missing, offline]) {
+      device.respond = respond;
+      const { host } = await device.start();
+      assert.deepEqual([...host.withdrawn.keys()], [id]);
+    }
+    device.respond = null;
+    await check();
+  });
+
 test('a plugin of another server is not shown as withdrawn', async () => {
   const device = await installed(id);
   device.select('https://other.test/plugins/');
@@ -394,9 +430,6 @@ for (const [by, hash] of [
     assert.equal(updated.host.entries.get(id).source.alternate, undefined);
   });
 
-const offline = () => {
-  throw new TypeError('Failed to fetch');
-};
 const withoutManifest = url =>
   url.includes('/affine-plugin.json')
     ? new Response(null, { status: 404 })
@@ -479,6 +512,81 @@ test('a version that was revoked is not offered as a rollback, also offline', as
   next = await device.start();
   assert.deepEqual(state(next), ['1.1.0', 'configured']);
   assert.equal(next.host.entries.get(id).source.alternate, undefined);
+});
+
+for (const kept of [false, true])
+  test(`an open window stops offering to keep a version that was revoked${kept ? ' after the user kept it' : ''}`, async () => {
+    const device = await installed(id);
+    device.publish(id, '1.1.0');
+    const { host } = await device.start();
+    const { source } = host.entries.get(id);
+    assert.equal(source.keep.version, '1.0.0');
+    if (kept) {
+      await host.keepVersion(id);
+    }
+    device.revoked.set(id, [device.approval(id, '1.0.0')]);
+    await host.checkForUpdates();
+    if (!kept) {
+      assert.equal(source.keep, undefined);
+      assert.equal(source.why, 'revoked');
+      await assert.rejects(host.keepVersion(id), /Reload/);
+    }
+    device.respond = offline;
+    const next = await device.start();
+    assert.deepEqual(state(next), ['1.1.0', 'disabled']);
+    assert.equal(next.host.entries.get(id).source.why, 'revoked');
+    assert.equal(next.host.entries.get(id).source.keep, undefined);
+  });
+
+test('a version that is revoked while the user keeps it is not kept', async () => {
+  const device = await installed(id);
+  device.publish(id, '1.1.0');
+  const { host } = await device.start();
+  device.revoked.set(id, [device.approval(id, '1.0.0')]);
+  // The answer arrives while the session is confirmed.
+  device.session = async () => {
+    device.session = null;
+    await host.checkForUpdates();
+  };
+  await assert.rejects(host.keepVersion(id), /Reload/);
+  const key = `extensions:alice:hold:${id}`;
+  assert.equal(device.globals.localStorage.getItem(key), null);
+});
+
+test('an update that is revoked before the reload does not run offline', async () => {
+  const device = await installed(id);
+  device.publish(id, '1.1.0');
+  await (await device.start()).host.keepVersion(id);
+  const { host } = await device.start();
+  await host.applyChanges([id]);
+  assert.equal(device.approved(id), device.approval(id, '1.1.0'));
+  device.revoked.set(id, [device.approval(id, '1.1.0')]);
+  await host.checkForUpdates();
+  // The version that runs is another one, which goes on until the reload.
+  assert.deepEqual(state({ host }), ['1.0.0', 'configured']);
+  device.respond = offline;
+  assert.deepEqual(state(await device.start()), ['1.1.0', 'disabled']);
+  // The server can also take it back.
+  device.revoked.delete(id);
+  device.respond = null;
+  assert.deepEqual(state(await device.start()), ['1.1.0', 'configured']);
+  device.respond = offline;
+  assert.deepEqual(state(await device.start()), ['1.1.0', 'configured']);
+});
+
+test('a version that is revoked before it was installed cannot be installed', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  const { host } = await device.start();
+  device.revoked.set(id, [device.approval(id, '1.0.0')]);
+  // The answer arrives while the session is confirmed.
+  device.session = async () => {
+    device.session = null;
+    await host.checkForUpdates();
+  };
+  await assert.rejects(host.enable(id, true), /unsafe/);
+  await assert.rejects(host.applyChanges([id]), /unsafe/);
+  assert.equal(device.approved(id), null);
 });
 
 test('a revoked version that the server still lists cannot be enabled', async () => {
