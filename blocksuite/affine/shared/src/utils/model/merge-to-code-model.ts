@@ -30,11 +30,7 @@ export function mergeToCodeModel(models: BlockModel[]) {
   if (!doc.getModelById(id)) {
     return null;
   }
-  // Code has no children, and nobody can select the block of an absent plugin.
-  // Keep it below the code instead of deleting it with its old parent.
-  deleteReplacedBlocks(models, id, {
-    deleteChildren: true,
-    keepHiddenChildren: true,
-  });
+  // Hidden blocks of an absent plugin stay below the code.
+  deleteReplacedBlocks(models, id);
   return id;
 }

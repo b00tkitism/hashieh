@@ -76,18 +76,20 @@ export const builtinInlineReferenceToolbarConfig = {
             // Clears
             ctx.reset();
 
-            const index = parent.children.indexOf(model);
+            // The new block takes the place of a line that holds nothing else.
+            const isWholeLine =
+              inlineEditor.yTextLength === selfInlineRange.length;
+            const index =
+              parent.children.indexOf(model) + (isWholeLine ? 0 : 1);
 
             const blockId = ctx.store.addBlock(
               'affine:embed-linked-doc',
               referenceInfo,
               parent,
-              index + 1
+              index
             );
 
-            const totalTextLength = inlineEditor.yTextLength;
-            const inlineTextLength = selfInlineRange.length;
-            if (totalTextLength === inlineTextLength) {
+            if (isWholeLine) {
               deleteReplacedBlocks(model, blockId);
             } else {
               inlineEditor.insertText(selfInlineRange, target.docTitle);
@@ -150,18 +152,20 @@ export const builtinInlineReferenceToolbarConfig = {
             // Clears
             ctx.reset();
 
-            const index = parent.children.indexOf(model);
+            // The new block takes the place of a line that holds nothing else.
+            const isWholeLine =
+              inlineEditor.yTextLength === selfInlineRange.length;
+            const index =
+              parent.children.indexOf(model) + (isWholeLine ? 0 : 1);
 
             const blockId = ctx.store.addBlock(
               'affine:embed-synced-doc',
               cloneReferenceInfoWithoutAliases(referenceInfo),
               parent,
-              index + 1
+              index
             );
 
-            const totalTextLength = inlineEditor.yTextLength;
-            const inlineTextLength = selfInlineRange.length;
-            if (totalTextLength === inlineTextLength) {
+            if (isWholeLine) {
               deleteReplacedBlocks(model, blockId);
             } else {
               inlineEditor.insertText(selfInlineRange, target.docTitle);

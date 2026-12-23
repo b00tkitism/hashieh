@@ -18,6 +18,11 @@ import type {
   ParagraphBlockModel,
 } from '@blocksuite/affine-model';
 import { replaceIdMiddleware } from '@blocksuite/affine-shared/adapters';
+import {
+  ToolbarContext,
+  ToolbarModuleIdentifier,
+  ToolbarRegistryIdentifier,
+} from '@blocksuite/affine-shared/services';
 import { correctNumberedListsOrderToPrev } from '@blocksuite/affine-shared/utils';
 import { Bound } from '@blocksuite/global/gfx';
 import { BlockSelection, TextSelection } from '@blocksuite/std';
@@ -1061,6 +1066,56 @@ describe('the block of an absent plugin', () => {
     expect(cards()).toEqual([{ ...saved, parent: undefined }]);
   });
 
+  test.each([
+    ['affine:link', 'card', 'https://example.com'],
+    ['affine:link', 'embed', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'],
+    ['affine:reference', 'card', undefined],
+    ['affine:reference', 'embed', undefined],
+  ])(
+    'turning %s on the fallback line into the %s view puts the card below it',
+    async (toolbar, view, link) => {
+      doc.workspace.createDoc('other').getStore().load();
+      const reference = { type: 'LinkedPage', pageId: 'other' };
+      doc.updateBlock(doc.getModelById(fallback)!, {
+        text: link
+          ? new Text([{ insert: link, attributes: { link } }])
+          : new Text([{ insert: ' ', attributes: { reference } as never }]),
+      });
+      doc.captureSync();
+      const { std } = editor.host!;
+      const target = await vi.waitFor(() => {
+        const found = std.view
+          .getBlock(fallback)
+          ?.querySelector(link ? 'affine-link' : 'affine-reference');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      std.get(ToolbarRegistryIdentifier).message$.value = {
+        flavour: toolbar,
+        element: target,
+        setFloating: () => {},
+      };
+      const { config } = std.get(ToolbarModuleIdentifier(toolbar));
+      const conversions = config.actions.find(({ id }) =>
+        id.endsWith('conversions')
+      ) as unknown as {
+        actions: { id: string; run(ctx: ToolbarContext): void }[];
+      };
+      conversions.actions
+        .find(({ id }) => id === view)!
+        .run(new ToolbarContext(std));
+
+      expect(doc.hasBlock(fallback)).toBe(false);
+      const { children } = note;
+      expect(children).toHaveLength(4);
+      expect(children.map(({ id }) => id).indexOf('card')).toBe(2);
+      expect(children[1].flavour).toMatch(/^affine:(bookmark|embed-)/);
+      expect(cards()).toEqual([{ ...saved, parent: undefined }]);
+      doc.undo();
+      expect(doc.getParent('card')?.id).toBe(fallback);
+    }
+  );
+
   test('a divider typed on the fallback line does not take the card', async () => {
     const nested = doc.addBlock(
       'affine:paragraph',
@@ -1444,6 +1499,57 @@ describe('a canvas block of an absent plugin', () => {
         'shape',
       ]);
       vi.restoreAllMocks();
+    });
+
+    test('a group stays together where its connector is not copied', async () => {
+      const lost = connect({ id: 'hidden' }, { id: shapes[1] });
+      const group = addGroup(...shapes, lost);
+      await wait(50);
+      const snapshot = prepareCloneData([element(group)], editor.std);
+      doc.deleteBlock('hidden');
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const [, { createdElementsPromise }] = editor.std.command.exec(
+        createElementsFromClipboardDataCommand,
+        { elementsRawData: snapshot, pasteCenter: [0, 0] }
+      );
+      const { canvasElements } = await createdElementsPromise!;
+      const copies = canvasElements.filter(({ type }) => type === 'shape');
+      const copy = canvasElements.find(({ type }) => type === 'group');
+      expect(copies).toHaveLength(2);
+      expect(canvasElements).toHaveLength(3);
+      expect([...(copy as GroupElementModel).childIds].sort()).toEqual(
+        copies.map(({ id }) => id).sort()
+      );
+    });
+
+    test('a group is copied without a nested group that shows nothing', async () => {
+      const inner = addGroup(
+        surface.addElement({ type: 'shape', xywh: '[3000,3000,50,50]' }),
+        'hidden'
+      );
+      const outer = addGroup(...shapes, addGroup(inner));
+      const [visible] = (element(inner) as GroupElementModel).childElements;
+      surface.deleteElement(visible.id);
+      await wait(50);
+      const old = new Set(surface.elementModels.map(({ id }) => id));
+      await duplicate(root(), [element(outer)]);
+      const added = surface.elementModels.filter(({ id }) => !old.has(id));
+      expect(added.map(({ type }) => type).sort()).toEqual([
+        'group',
+        'shape',
+        'shape',
+      ]);
+      const copy = added.find(({ type }) => type === 'group')!;
+      expect((copy as GroupElementModel).childIds).toHaveLength(2);
+
+      const linked = createLinkedDocFromEdgelessElements(editor.host!, [
+        element(outer),
+      ]);
+      const [target] = linked.getModelsByFlavour('affine:surface');
+      const groups = (target as SurfaceBlockModel).elementModels.filter(
+        (model): model is GroupElementModel => model.type === 'group'
+      );
+      expect(groups.map(({ childIds }) => childIds.length)).toEqual([2]);
     });
   });
 

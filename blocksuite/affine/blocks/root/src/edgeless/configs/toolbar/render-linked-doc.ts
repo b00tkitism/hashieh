@@ -3,8 +3,10 @@ import { getSurfaceBlock, isNoteBlock } from '@blocksuite/affine-block-surface';
 import {
   ConnectorElementModel,
   type FrameBlockModel,
+  GroupElementModel,
   type NoteBlockModel,
   NoteDisplayMode,
+  type SerializedGroupElement,
 } from '@blocksuite/affine-model';
 import { replaceIdMiddleware } from '@blocksuite/affine-shared/adapters';
 import { DocModeProvider } from '@blocksuite/affine-shared/services';
@@ -112,6 +114,13 @@ export function createLinkedDocFromEdgelessElements(
           props = mapConnectorIds(connector, ids);
         } else {
           props = getElementProps(model, ids);
+          // Nothing in the group has a copy, such as a block of an absent plugin.
+          if (
+            model instanceof GroupElementModel &&
+            !Object.keys((props as SerializedGroupElement).children).length
+          ) {
+            return;
+          }
         }
         newId = surface.addElement(props);
       }

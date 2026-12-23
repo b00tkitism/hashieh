@@ -19,23 +19,21 @@ export function createCanvasElement(
   std: BlockStdScope,
   clipboardData: SerializedElement,
   context: ClipboardConfigCreationContext,
-  newXYWH: SerializedXYWH
+  newXYWH: SerializedXYWH,
+  // Old IDs of the elements that will be created later.
+  pending: ReadonlySet<string>
 ) {
   if (clipboardData.type === GROUP) {
-    const yMap = new Y.Map();
-    const children = clipboardData.children ?? {};
+    const children: [string, unknown][] = [];
 
-    for (const [key, value] of Object.entries(children)) {
+    for (const [key, value] of Object.entries(clipboardData.children ?? {})) {
+      // Some children have no copy, such as the block of an absent plugin or a
+      // connector to it. The others stay together.
       const newKey = context.oldToNewIdMap.get(key);
-      if (!newKey) {
-        console.error(
-          `Copy failed: cannot find the copied child in group, key: ${key}`
-        );
-        return null;
-      }
-      yMap.set(newKey, value);
+      if (newKey) children.push([newKey, value]);
     }
-    clipboardData.children = yMap;
+    if (!children.length) return null;
+    clipboardData.children = new Y.Map(children);
     clipboardData.xywh = newXYWH;
   } else if (clipboardData.type === MINDMAP) {
     const yMap = new Y.Map();
@@ -77,6 +75,7 @@ export function createCanvasElement(
       ({ id }) =>
         id &&
         !context.oldToNewIdMap.has(id) &&
+        !pending.has(id) &&
         !crud.getElementById(id) &&
         !std.store.hasBlock(id)
     );

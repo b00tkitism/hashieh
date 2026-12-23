@@ -57,11 +57,17 @@ export const transferHooks = {
  * Delete blocks whose content already lives in block `newId`, and let
  * embedders carry their metadata over first. Use it instead of `deleteBlock`
  * when a block changes type, because the new type needs a new block ID.
+ *
+ * Nested blocks are deleted too by default, except the hidden blocks of absent
+ * plugins: the user cannot see that they would be lost.
  */
 export function deleteReplacedBlocks(
   models: BlockModel | BlockModel[],
   newId: string,
-  options?: Parameters<Store['deleteBlock']>[1]
+  options: Parameters<Store['deleteBlock']>[1] = {
+    deleteChildren: true,
+    keepHiddenChildren: true,
+  }
 ) {
   replaceBlocks(models, newId, false, options);
 }

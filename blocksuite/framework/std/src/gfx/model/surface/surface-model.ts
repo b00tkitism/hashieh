@@ -443,9 +443,17 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
           case 'delete':
             if (this._elementModels.has(id)) {
               const { model, unmount } = this._elementModels.get(id)!;
+              const announced = this.getElementsByType(model.type).includes(
+                model
+              );
               removeFromType(model.type, model);
               this._elementModels.delete(id);
-              deletedElements.push({ model, unmount });
+              if (announced) {
+                deletedElements.push({ model, unmount });
+              } else {
+                // A plugin change failed right after `addElement`.
+                unmount();
+              }
             }
             break;
           default:

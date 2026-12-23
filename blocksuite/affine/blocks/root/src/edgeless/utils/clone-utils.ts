@@ -76,23 +76,9 @@ export function serializeElement(
     return { ...snapshot };
   } else if (element instanceof ConnectorElementModel) {
     return serializeConnector(element, elements);
-  } else if (element instanceof GroupElementModel) {
-    return serializeGroup(element);
   } else {
     return element.serialize();
   }
-}
-
-/**
- * A group can list the block of an absent plugin. Nobody can select that block,
- * so it is not copied, and the copy of the group must not refer to it.
- */
-function serializeGroup(group: GroupElementModel) {
-  const children = group.childElements.map(({ id }) => id);
-  if (!children.length) return;
-  const serialized = group.serialize();
-  serialized.children = Object.fromEntries(children.map(id => [id, true]));
-  return serialized;
 }
 
 export function serializeConnector(
@@ -129,12 +115,22 @@ export function sortEdgelessElements(elements: GfxModel[]) {
   // Since each element has a parent-child relationship, and from-to connector relationship
   // the child element must be added before the parent element
   // and the connected elements must be added before the connector element
-  // To achieve this, we do a post-order traversal of the tree
+  // To achieve this, we do a post-order traversal of the tree, which visits the
+  // ends of a connector first. They can be in another part of the tree.
 
   if (elements.length === 0) return [];
   const result: GfxModel[] = [];
 
   const topElements = getTopElements(elements);
+  const included = new Map<string, GfxModel>();
+  topElements.forEach(element => {
+    included.set(element.id, element);
+    if (isGfxGroupCompatibleModel(element)) {
+      element.descendantElements.forEach(child =>
+        included.set(child.id, child)
+      );
+    }
+  });
 
   // the connector element must be added after the connected elements
   const moveConnectorToEnd = (elements: GfxModel[]) => {
@@ -147,7 +143,16 @@ export function sortEdgelessElements(elements: GfxModel[]) {
     return [...rest, ...connectors];
   };
 
+  const visited = new Set<GfxModel>();
   const traverse = (element: GfxModel) => {
+    if (visited.has(element)) return;
+    visited.add(element);
+    if (element instanceof ConnectorElementModel) {
+      [element.source, element.target].forEach(({ id }) => {
+        const end = id && included.get(id);
+        if (end) traverse(end);
+      });
+    }
     if (isGfxGroupCompatibleModel(element)) {
       moveConnectorToEnd(element.childElements).forEach(child =>
         traverse(child)

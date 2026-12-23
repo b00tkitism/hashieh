@@ -1,6 +1,6 @@
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
 import type { YArrayEvent, YMapEvent } from 'yjs';
-import { AbstractType, Array as YArray, Map as YMap } from 'yjs';
+import { Array as YArray, Map as YMap } from 'yjs';
 
 import { BaseReactiveYData } from './base-reactive-data.js';
 import { Boxed, type OnBoxedChange } from './boxed.js';
@@ -8,10 +8,6 @@ import { proxies } from './memory.js';
 import { native2Y, y2Native } from './native-y.js';
 import { type OnTextChange, Text } from './text/index.js';
 import type { ProxyOptions, TransformOptions, UnRecord } from './types.js';
-
-// Set on transactions of plugins and of reviewed edits. If their callback
-// throws, all of it is taken back, partly before any observer runs.
-const externalEdit = 'blocksuite:external-edit';
 
 export class ReactiveYArray extends BaseReactiveYData<
   unknown[],
@@ -222,32 +218,7 @@ export class ReactiveYArray extends BaseReactiveYData<
 }
 
 export class ReactiveYMap extends BaseReactiveYData<UnRecord, YMap<unknown>> {
-  // What was written through this proxy may be gone again, and Yjs reports no
-  // change for a key that was added and removed in one transaction.
-  private readonly _reconcile = (keys: Set<string>) => {
-    keys.forEach(key => {
-      if (this._stashed.has(key)) {
-        return;
-      }
-      const current = this._ySource.get(key);
-      this._updateWithSkip(() => {
-        if (!this._ySource.has(key)) {
-          delete this._source[key];
-        } else if (
-          !(key in this._source) ||
-          !(current instanceof AbstractType) ||
-          proxies.has(current)
-        ) {
-          this._source[key] = createYProxy(current, this._options);
-        }
-      });
-    });
-  };
-
   private readonly _observer = (event: YMapEvent<unknown>) => {
-    if (event.transaction.meta.has(externalEdit)) {
-      this._reconcile(event.keysChanged);
-    }
     this._onObserve(event, () => {
       event.keysChanged.forEach(key => {
         const type = event.changes.keys.get(key);
@@ -261,9 +232,7 @@ export class ReactiveYMap extends BaseReactiveYData<UnRecord, YMap<unknown>> {
         } else if (type.action === 'add' || type.action === 'update') {
           const current = this._ySource.get(key);
           this._updateWithSkip(() => {
-            this._source[key] = proxies.has(current)
-              ? proxies.get(current)
-              : createYProxy(current, this._options);
+            this._source[key] = createYProxy(current, this._options);
           });
         }
       });
