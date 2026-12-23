@@ -51,7 +51,9 @@ export function setupCustomElements(di: Container) {
       },
       handleSelection: context => {
         const { gfx, model } = context;
-        if (!customElementOf(model as unknown as Model)) {
+        const custom = customElementOf(model as unknown as Model);
+        // The caret goes into an editable text as into that of a note.
+        if (!custom || custom.spec.editableText) {
           return base.handleSelection?.(context) ?? {};
         }
         return {

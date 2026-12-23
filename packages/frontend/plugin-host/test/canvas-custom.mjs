@@ -526,7 +526,6 @@ await check('its text can be edited in place', async page => {
   await page.waitForTimeout(500);
   await page.mouse.click(...at);
   await page.waitForTimeout(500);
-  await page.mouse.click(...at);
   await page.keyboard.press('End');
   await page.keyboard.type(' there');
   await settle(page);
