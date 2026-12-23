@@ -211,6 +211,10 @@ this device ever runs.
 | Another revision that this client cannot run | The approved one. Settings says why the new one cannot run.            |
 | The approved revision's file under `revoked` | Nothing. That revision is never offered again, also not as a rollback. |
 | The plugin no longer                         | Nothing. Settings lists it, so that the user can remove it.            |
+| Nothing, because `index.json` is gone        | The same for every plugin.                                             |
+
+A revocation also counts offline from the moment that this device sees it, even
+if the rest of the new catalog could not be saved.
 
 A paused plugin can be disabled or removed without approving or downloading the
 new version. Its cards stay in documents as inert blocks. `whileUpdateWaits` in
@@ -221,6 +225,8 @@ revision running until the user decides.
 file is verified first, the approvals are saved together or not at all, and the
 page reloads once. The review names dependents that a new version would stop.
 Turning a provider on again offers the dependents that were turned off with it.
+A box is ticked at first only if the user asked for that plugin, or if one that
+they asked for needs it. An update of a plugin that stays off needs nothing else.
 
 A notice names each new version once. Windows that stay open read `index.json`
 again when the user returns, at most once an hour, and never load plugin files

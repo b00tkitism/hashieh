@@ -97,6 +97,7 @@ export type Source = {
     action: 'Update' | 'Roll back';
     manifest: Manifest;
     approval: string;
+    hashes?: Source['hashes'];
     /** Why this client cannot run it. */
     issue?: string;
     /** The three steps of `apply`, for several plugins in one change. */

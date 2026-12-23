@@ -195,6 +195,33 @@ test('one dialog approves several plugins, each with its own box', async t => {
   assert.equal(next.host.entries.get(id).status, 'configured');
 });
 
+test('what only an unticked plugin needs is not ticked either', async t => {
+  const device = createDevice(root);
+  const extra = 'org.example.extra';
+  device.publish(dependencyId, '1.0.0');
+  device.release(id, '1.0.0', { dependencies: { [dependencyId]: '^1.0.0' } });
+  await (await device.start()).host.applyChanges([id, dependencyId]);
+  device.publish(dependencyId, '1.1.0');
+  device.publish(extra, '1.0.0');
+  device.release(id, '1.1.0', {
+    dependencies: { [dependencyId]: '^1.1.0', [extra]: '^1.0.0' },
+  });
+  const { host } = await device.start();
+  const { dialog, accept, answer } = await review(
+    t,
+    host,
+    host.proposeChanges([dependencyId])
+  );
+  assert.deepEqual(
+    [...dialog.querySelectorAll('input')].map(box => box.checked),
+    [true, false, false]
+  );
+  assert.equal(accept.disabled, false);
+  accept.click();
+  await host.applyChanges(await answer);
+  assert.equal(device.approved(extra), null);
+});
+
 test('an older and a rebuilt version are named as such', async t => {
   for (const [version, expected] of [
     ['1.1.0', /Newer version/],

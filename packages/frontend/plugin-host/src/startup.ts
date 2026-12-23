@@ -23,7 +23,13 @@ import {
 } from './manifest';
 import type { DownloadOptions, Source, StorageWatcher } from './plugin';
 import { savedKeys } from './resource';
-import { chooseRevision, readDecision } from './revisions';
+import {
+  chooseRevision,
+  readDecision,
+  rememberRevoked,
+  revokedIssue,
+  revokedKey,
+} from './revisions';
 import { sdkVersion } from './sdk-version';
 import {
   assertSession,
@@ -310,9 +316,6 @@ export function setSourceEnabled(
   }
 }
 
-/** A revision that the server revoked while this device used it. */
-const revokedKey = (id: string) => `revoked:${id}`;
-
 type Selection = {
   root: string;
   platform: Platform;
@@ -330,13 +333,12 @@ async function selectRevision(
   const { id } = current.manifest as Manifest;
   const decision = readDecision(saved);
   const { approval } = decision;
-  // The saved catalog can be from before the server revoked it.
-  const remembered = approval ? storage.getItem(revokedKey(id)) : null;
+  const remembered = approval
+    ? (storage.getItem(revokedKey(id))?.split(' ') ?? [])
+    : [];
   const revoked = new Set(listing.revoked.get(id));
-  if (remembered && !listing.fresh) {
-    revoked.add(remembered);
-  } else if (remembered) {
-    storage.removeItem(revokedKey(id));
+  if (!listing.fresh) {
+    remembered.forEach(hash => revoked.add(hash));
   }
   const describe = (source: Source) => {
     source.revoked = [...revoked].some(hash => source.hashes?.has(hash));
@@ -351,12 +353,29 @@ async function selectRevision(
     previous && previous !== current.approval
       ? await cachedSource(root, id, previous).catch(() => undefined)
       : undefined;
+  const savedRevision = cached && describe(cached);
+  if (listing.fresh && approval) {
+    const known = [listed, savedRevision].flatMap(revision =>
+      revision?.revoked ? [revision.approval] : []
+    );
+    // Its files cannot be read now, so the server's answer cannot be applied.
+    const isUnread =
+      !cached &&
+      previous !== current.approval &&
+      remembered.includes(previous ?? '');
+    rememberRevoked(
+      storage,
+      id,
+      isUnread && previous ? [...known, previous] : known,
+      true
+    );
+  }
   const { run, why, offer, canHold } = chooseRevision({
     decision,
     hold: changed ? storage.getItem(`hold:${id}`) : null,
     pin: changed ? storage.getItem(`pin:${id}`) : null,
     listed,
-    saved: cached && describe(cached),
+    saved: savedRevision,
   });
   const selected = run === 'saved' && cached ? cached : current;
   selected.why = why;
@@ -413,8 +432,9 @@ async function selectRevision(
     action: offer === 'update' ? 'Update' : 'Roll back',
     manifest: alternate.manifest as Manifest,
     approval: alternate.approval,
+    hashes: alternate.hashes,
     issue: alternate.revoked
-      ? 'The server withdrew this version'
+      ? revokedIssue
       : offer === 'update'
         ? listed.issue
         : undefined,
@@ -593,7 +613,7 @@ export async function discoverSources(
     return { sources: [], account, server };
   }
   let sources: Source[];
-  let listing: Listing = { revoked: new Map() };
+  let listing: Listing = { ids: new Set(), revoked: new Map() };
   try {
     sources = await discover(root, errors, {
       saved,
@@ -669,7 +689,6 @@ export async function discoverSources(
       ...(await Promise.all(found.map(select))),
     ];
   }
-  const withdrawn =
-    listing.ids && !saved ? await findWithdrawn(selection, listing.ids) : [];
+  const withdrawn = saved ? [] : await findWithdrawn(selection, listing.ids);
   return { sources, withdrawn, account, server };
 }

@@ -360,10 +360,10 @@ export class PluginPreferences {
       const { rootYDoc } = this.binding.writable();
       const map = rootYDoc.getMap<Settings | string>('plugin-settings');
       rootYDoc.transact(() => {
+        // Always both. If two versions save at once, Yjs then keeps the values
+        // and the version of the same one.
         map.set(id, next);
-        if (map.get(versionKey(id)) !== version) {
-          map.set(versionKey(id), version);
-        }
+        map.set(versionKey(id), version);
       });
       return;
     }
@@ -412,8 +412,21 @@ export class PluginPreferences {
         const notify = lifetime.timed('event:settings', callback);
         // A converted setting can depend on saved values with other names.
         const converts = !!entry.plugin?.migrateSettings;
-        let last: string | undefined;
-        return lifetime.add(
+        const current = () => {
+          try {
+            return JSON.stringify(this.settings(entry, workspace)[key]);
+          } catch {
+            // No workspace is open yet.
+            return undefined;
+          }
+        };
+        let last = current();
+        const subscriptions = [
+          this.binding.opened.subscribe(() => {
+            if (workspace) {
+              last = current();
+            }
+          }),
           this.changed.subscribe(event => {
             if (
               event.id !== manifest.id ||
@@ -424,12 +437,15 @@ export class PluginPreferences {
             }
             const value = read(key, workspace);
             const text = JSON.stringify(value);
-            if (event.key !== key && text === last) {
+            if (text === last) {
               return;
             }
             last = text;
             return notify(value);
           }),
+        ];
+        return lifetime.add(
+          () => subscriptions.forEach(unsubscribe => unsubscribe()),
           'event:settings'
         );
       },

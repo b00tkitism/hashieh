@@ -133,3 +133,34 @@ export function classifyChange(from: string | undefined, to: string): Change {
   const order = compare(to, from);
   return order > 0 ? 'upgrade' : order < 0 ? 'downgrade' : 'rebuild';
 }
+
+export const revokedIssue = 'The server withdrew this version';
+
+/**
+ * Revisions on this device that the server revoked, separated by spaces. The
+ * saved catalog can be from before that.
+ */
+export const revokedKey = (id: string) => `revoked:${id}`;
+
+/** Remember more of them. The next start that reaches the server starts over. */
+export function rememberRevoked(
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
+  id: string,
+  approvals: string[],
+  replace = false
+) {
+  const key = revokedKey(id);
+  const before = storage.getItem(key);
+  const known = replace ? [] : (before?.split(' ') ?? []);
+  const next = [...new Set([...known, ...approvals])].join(' ');
+  try {
+    if (!next) {
+      storage.removeItem(key);
+    } else if (next !== before) {
+      storage.setItem(key, next);
+    }
+  } catch (error) {
+    // Storage is full. They still have to stop here.
+    console.warn(error);
+  }
+}

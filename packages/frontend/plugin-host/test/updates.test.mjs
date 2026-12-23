@@ -308,6 +308,38 @@ test('a withdrawn plugin is listed, never runs, and can be removed', async () =>
   assert.equal(device.approved(dependencyId).startsWith('sha256:'), true);
 });
 
+for (const status of [404, 410])
+  test(`installed plugins can be removed after the whole catalog is gone (${status})`, async () => {
+    const device = await installed(id, dependencyId);
+    const running = await device.start();
+    device.respond = url =>
+      url.endsWith('/index.json') ? new Response(null, { status }) : null;
+    await running.host.checkForUpdates();
+    assert.deepEqual([...running.host.unlisted], [id, dependencyId]);
+    const loaded = renderers(device);
+    const { host } = await device.start();
+    assert.equal(host.entries.size, 0);
+    assert.deepEqual(
+      [...host.withdrawn.keys()].sort(),
+      [id, dependencyId].sort()
+    );
+    await host.removeCatalogPlugin(id);
+    assert.match(device.approved(id), /^removed:/);
+    device.respond = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    assert.deepEqual(
+      [...(await device.start()).host.withdrawn.keys()],
+      [dependencyId]
+    );
+    assert.equal(renderers(device), loaded);
+    // The approval still counts when the same catalog is back.
+    device.respond = null;
+    const back = await device.start();
+    assert.deepEqual(state(back, dependencyId), ['1.0.0', 'configured']);
+    assert.equal(back.host.withdrawn.size, 0);
+  });
+
 test('a plugin of another server is not shown as withdrawn', async () => {
   const device = await installed(id);
   device.select('https://other.test/plugins/');
@@ -361,6 +393,93 @@ for (const [by, hash] of [
     // It is not offered as a rollback either.
     assert.equal(updated.host.entries.get(id).source.alternate, undefined);
   });
+
+const offline = () => {
+  throw new TypeError('Failed to fetch');
+};
+const withoutManifest = url =>
+  url.includes('/affine-plugin.json')
+    ? new Response(null, { status: 404 })
+    : null;
+
+for (const seenBy of ['a start', 'an open window'])
+  test(`a revocation seen by ${seenBy} counts offline although the new manifest is missing`, async () => {
+    const device = await installed(id);
+    const running = await device.start();
+    device.publish(id, '1.1.0');
+    device.revoked.set(id, [device.approval(id, '1.0.0')]);
+    device.respond = withoutManifest;
+    if (seenBy === 'an open window') {
+      await running.host.checkForUpdates();
+      assert.equal(running.host.entries.get(id).status, 'pending reload');
+    }
+    assert.deepEqual(state(await device.start()), ['1.0.0', 'disabled']);
+    for (let start = 0; start < 2; start++) {
+      device.respond = offline;
+      assert.deepEqual(state(await device.start()), ['1.0.0', 'disabled']);
+    }
+    // The server can also take it back.
+    device.revoked.delete(id);
+    device.respond = withoutManifest;
+    assert.deepEqual(state(await device.start()), ['1.0.0', 'configured']);
+    device.respond = offline;
+    assert.deepEqual(state(await device.start()), ['1.0.0', 'configured']);
+  });
+
+test('a revocation counts offline although the catalog could not be saved', async () => {
+  const device = await installed(id);
+  device.publish(id, '1.1.0');
+  device.revoked.set(id, [device.approval(id, '1.0.0')]);
+  // Storage is full: IndexedDB refuses every write.
+  const { indexedDB } = device.globals;
+  const full = {
+    open(...args) {
+      const request = indexedDB.open(...args);
+      request.addEventListener('success', () => {
+        const { result } = request;
+        const transaction = result.transaction.bind(result);
+        result.transaction = (stores, mode, ...rest) => {
+          if (mode === 'readwrite') {
+            throw new DOMException('Full', 'QuotaExceededError');
+          }
+          return transaction(stores, mode, ...rest);
+        };
+      });
+      return request;
+    },
+  };
+  device.globals.indexedDB = full;
+  assert.equal(state(await device.start())[1], 'disabled');
+  device.respond = offline;
+  assert.deepEqual(state(await device.start()), ['1.0.0', 'disabled']);
+});
+
+test('a version that was revoked is not offered as a rollback, also offline', async () => {
+  const device = await installed(id);
+  device.publish(id, '1.1.0');
+  await (await device.start()).host.applyChanges([id]);
+  const running = await device.start();
+  const { source } = running.host.entries.get(id);
+  assert.equal(source.alternate.action, 'Roll back');
+  device.publish(id, '1.2.0');
+  device.revoked.set(id, [device.approval(id, '1.0.0')]);
+  device.respond = withoutManifest;
+  // The window that is open runs another version, which goes on.
+  await running.host.checkForUpdates();
+  assert.equal(running.host.entries.get(id).status, 'configured');
+  assert.match(source.alternate.issue, /withdrew/);
+  await assert.rejects(running.host.changeRevision(id), /withdrew/);
+  device.respond = offline;
+  let next = await device.start();
+  assert.deepEqual(state(next), ['1.1.0', 'configured']);
+  assert.equal(next.host.entries.get(id).source.alternate, undefined);
+  device.respond = withoutManifest;
+  await device.start();
+  device.respond = offline;
+  next = await device.start();
+  assert.deepEqual(state(next), ['1.1.0', 'configured']);
+  assert.equal(next.host.entries.get(id).source.alternate, undefined);
+});
 
 test('a revoked version that the server still lists cannot be enabled', async () => {
   const device = await installed(id);
@@ -588,4 +707,112 @@ test('a provider offers to restore only what it took along', async () => {
       .length,
     1
   );
+});
+
+const plan = proposed =>
+  Object.fromEntries(
+    proposed.map(({ id, update, enable, optional }) => [
+      id,
+      { update, enable, optional: !!optional },
+    ])
+  );
+
+test('an update of a plugin that stays off does not turn on what it requires', async () => {
+  const device = createDevice(root);
+  device.publish(dependencyId, '1.0.0');
+  device.release(id, '1.0.0', consumer('^1.0.0'));
+  let { host } = await device.start();
+  await host.applyChanges([id, dependencyId]);
+  await host.enable(dependencyId, false);
+  device.release(id, '1.1.0', consumer('^1.0.0'));
+  ({ host } = await device.start());
+  const staysOff = { update: true, enable: false, optional: false };
+  assert.deepEqual(plan(host.proposeChanges([id])), { [id]: staysOff });
+  // The same for updates of both, in either order.
+  device.publish(dependencyId, '1.1.0');
+  ({ host } = await device.start());
+  const both = { [id]: staysOff, [dependencyId]: staysOff };
+  assert.deepEqual(plan(host.proposeChanges([id, dependencyId])), both);
+  assert.deepEqual(plan(host.proposeChanges([dependencyId, id])), both);
+  await host.applyChanges(host.proposeChanges([id, dependencyId]));
+  const next = await device.start();
+  assert.deepEqual(state(next), ['1.1.0', 'disabled']);
+  assert.deepEqual(state(next, dependencyId), ['1.1.0', 'disabled']);
+  // Turning the dependent on still needs its provider.
+  assert.deepEqual(plan(next.host.proposeChanges([id])), {
+    [id]: { update: false, enable: true, optional: false },
+    [dependencyId]: { update: false, enable: true, optional: false },
+  });
+});
+
+test('a plugin that has to run is turned on whatever the order of the changes', async () => {
+  const device = await installed(dependencyId);
+  await (await device.start()).host.enable(dependencyId, false);
+  device.publish(dependencyId, '1.1.0');
+  device.release(id, '1.0.0', consumer('^1.0.0'));
+  const { host } = await device.start();
+  const both = {
+    [id]: { update: false, enable: true, optional: false },
+    [dependencyId]: { update: true, enable: true, optional: false },
+  };
+  assert.deepEqual(plan(host.proposeChanges([id, dependencyId])), both);
+  assert.deepEqual(plan(host.proposeChanges([dependencyId, id])), both);
+});
+
+test('what only an optional dependent needs is optional too', async () => {
+  const device = createDevice(root);
+  const extra = 'org.example.extra';
+  device.publish(dependencyId, '1.0.0');
+  device.release(id, '1.0.0', consumer('^1.0.0'));
+  await (await device.start()).host.applyChanges([id, dependencyId]);
+  device.publish(dependencyId, '1.1.0');
+  device.publish(extra, '1.0.0');
+  device.release(id, '1.1.0', {
+    dependencies: { [dependencyId]: '^1.1.0', [extra]: '^1.0.0' },
+  });
+  const { host } = await device.start();
+  const proposed = host.proposeChanges([dependencyId]);
+  assert.deepEqual(plan(proposed), {
+    [dependencyId]: { update: true, enable: true, optional: false },
+    [id]: { update: true, enable: true, optional: true },
+    [extra]: { update: false, enable: true, optional: true },
+  });
+  // What the user asked for itself is not optional.
+  const chosen = plan(host.proposeChanges([dependencyId, id]));
+  assert(Object.values(chosen).every(({ optional }) => !optional));
+  await host.applyChanges(proposed.filter(({ optional }) => !optional));
+  assert.equal(device.approved(extra), null);
+});
+
+test('restoring a dependent does not turn on what the user turned off separately', async () => {
+  const device = createDevice(root);
+  const other = 'org.example.other';
+  const last = 'org.example.last';
+  const required = range => ({ update: false, enable: true, optional: range });
+  device.publish(dependencyId, '1.0.0');
+  device.publish(other, '1.0.0');
+  // Listed before what it requires.
+  device.release(last, '1.0.0', { dependencies: { [id]: '^1.0.0' } });
+  device.release(id, '1.0.0', {
+    dependencies: { [dependencyId]: '^1.0.0', [other]: '^1.0.0' },
+  });
+  let { host } = await device.start();
+  await host.applyChanges([last, id, other, dependencyId]);
+  await host.enable(dependencyId, false);
+  const change = { id: dependencyId, update: false, enable: true };
+  ({ host } = await device.start());
+  assert.deepEqual(plan(host.proposeChanges([change])), {
+    [dependencyId]: required(false),
+    [id]: required(false),
+    [last]: required(false),
+  });
+  await host.enable(other, false);
+  assert.deepEqual(plan(host.proposeChanges([change])), {
+    [dependencyId]: required(false),
+    [id]: required(true),
+    [last]: required(true),
+    [other]: required(true),
+  });
+  // The provider alone can still be turned on.
+  assert.equal(host.canChange(change), true);
 });

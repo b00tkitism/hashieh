@@ -39,6 +39,7 @@ import {
 } from './plugin';
 import { ErrorLog, isTransient } from './plugin-errors';
 import { PluginPreferences } from './preferences';
+import { rememberRevoked, revokedIssue } from './revisions';
 import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
 import { Shortcuts } from './shortcuts';
@@ -66,6 +67,8 @@ export type PlannedChange = {
 
 export type ProposedChange = PlannedChange & {
   because: 'chosen' | 'required' | 'dependent' | 'restored';
+  /** Nothing that the user asked for needs it, so it is not ticked at first. */
+  optional?: boolean;
 };
 
 /** An approved plugin that no longer runs after a change. */
@@ -1422,7 +1425,7 @@ export class Host {
         throw new Error('Plugin changed. Reload to retry.');
       }
       this.checkRelated(next.manifest);
-      const [issue] = this.revisionIssues(id, next.manifest);
+      const issue = next.issue ?? this.revisionIssues(id, next.manifest)[0];
       if (issue) {
         throw new Error(issue);
       }
@@ -1463,39 +1466,71 @@ export class Host {
     return { id: change, update, enable };
   }
 
+  /** What has to be turned on or updated so that this plugin can run. */
+  private requirements(change: PlannedChange): PlannedChange[] {
+    if (!change.enable) {
+      return [];
+    }
+    const { dependencies } = this.target(change).manifest;
+    return Object.entries(dependencies).flatMap(([id, range]) => {
+      const provider = this.entries.get(id);
+      if (!provider) {
+        return [];
+      }
+      const next = this.target({ id, update: true, enable: true }).manifest;
+      const update =
+        !satisfies(provider.manifest.version, range) &&
+        satisfies(next.version, range);
+      return update || !this.isOn(provider)
+        ? [{ id, update, enable: true }]
+        : [];
+    });
+  }
+
   /**
    * What belongs to a change of these plugins, for the user to review: the
    * plugins they require, updates of dependents that need the new version, and
-   * dependents that were turned off together with one of them.
+   * dependents that were turned off together with one of them. Whatever needs
+   * more than the user asked for is optional, together with what it needs.
    */
   proposeChanges(ids: readonly (string | PlannedChange)[]) {
     const { storage } = this.options;
     const found = new Map<string, ProposedChange>();
     const add = (
-      change: string | PlannedChange,
-      because: ProposedChange['because']
+      planned: PlannedChange,
+      because: ProposedChange['because'],
+      optional = false
     ) => {
-      const planned = this.plan(change);
-      if (found.has(planned.id)) {
+      const known = found.get(planned.id);
+      const update = planned.update || !!known?.update;
+      const enable = planned.enable || !!known?.enable;
+      if (
+        known &&
+        ((optional && !known.optional) ||
+          (update === known.update && enable === known.enable))
+      ) {
         return;
       }
-      found.set(planned.id, { ...planned, because });
-      for (const [id, range] of Object.entries(
-        this.target(planned).manifest.dependencies
-      )) {
-        const provider = this.entries.get(id);
-        if (!provider) {
-          continue;
-        }
-        const fits = satisfies(provider.manifest.version, range);
-        const next = this.target({ id, update: true, enable: true }).manifest;
-        const update = !fits && satisfies(next.version, range);
-        if (!this.isOn(provider) || update) {
-          add({ id, update, enable: true }, 'required');
-        }
+      const change = {
+        because,
+        optional,
+        ...known,
+        id: planned.id,
+        update,
+        enable,
+      };
+      found.set(planned.id, change);
+      for (const required of this.requirements(change)) {
+        add(required, 'required', optional);
       }
     };
-    ids.forEach(change => add(change, 'chosen'));
+    const chosen = ids.map(change => this.plan(change));
+    for (const planned of chosen) {
+      found.set(planned.id, { ...planned, because: 'chosen' });
+    }
+    for (const required of chosen.flatMap(item => this.requirements(item))) {
+      add(required, 'required');
+    }
     for (const planned of found.values()) {
       const { id, version } = this.target(planned).manifest;
       for (const entry of this.dependents(id, true)) {
@@ -1506,18 +1541,33 @@ export class Host {
         const change = this.plan(entry.manifest.id);
         const next = this.target(change).manifest.dependencies[id];
         if (next === undefined || satisfies(version, next)) {
-          add(change, 'dependent');
+          add(change, 'dependent', true);
         }
       }
     }
-    for (const [id, { source }] of this.entries) {
+    let waiting = [...this.entries].flatMap(([id, { source }]) => {
       const provider = storage.getItem(`stopped-with:${id}`);
       const isUnchanged =
         source.installed &&
         storage.getItem(`enabled:${id}`) === `disabled:${source.approval}`;
-      if (provider && isUnchanged && found.get(provider)?.enable) {
-        add({ id, update: false, enable: true }, 'restored');
-      }
+      return provider && isUnchanged && found.get(provider)?.enable
+        ? [{ id, update: false, enable: true }]
+        : [];
+    });
+    // One can require another one, in any order.
+    for (let count = -1; count !== waiting.length;) {
+      count = waiting.length;
+      waiting = waiting.filter(change => {
+        const settled = [...found.values()].filter(item => !item.optional);
+        if (this.checkChanges([...settled, change]).issues.length) {
+          return true;
+        }
+        add(change, 'restored');
+        return false;
+      });
+    }
+    for (const change of waiting) {
+      add(change, 'restored', true);
     }
     return [...found.values()];
   }
@@ -1575,7 +1625,7 @@ export class Host {
   /** Whether this change works together with everything that it needs. */
   canChange(change: string | PlannedChange) {
     const needed = this.proposeChanges([change]).filter(
-      ({ because }) => because !== 'dependent'
+      ({ optional }) => !optional
     );
     return !this.checkChanges(needed).issues.length;
   }
@@ -1759,20 +1809,19 @@ export class Host {
       if (!source.recorded && !source.installed) {
         continue;
       }
-      const isRevoked = listed.revoked
-        .get(id)
-        ?.some(hash => source.hashes?.has(hash));
+      const hashes = listed.revoked.get(id);
+      const isRevoked = hashes?.some(hash => source.hashes?.has(hash));
       if (isRevoked && !source.revoked) {
         source.revoked = true;
         if (source.installed && !isStopped(status)) {
           stopped.push(entry);
         }
-        try {
-          this.options.storage.setItem(`revoked:${id}`, source.approval);
-        } catch (error) {
-          // Storage is full. It still has to stop here.
-          console.warn(error);
-        }
+        rememberRevoked(this.options.storage, id, [source.approval]);
+      }
+      const { alternate } = source;
+      if (alternate && hashes?.some(hash => alternate.hashes?.has(hash))) {
+        alternate.issue = revokedIssue;
+        rememberRevoked(this.options.storage, id, [alternate.approval]);
       }
       const revision = listed.revisions.get(id);
       const known = [
@@ -1783,7 +1832,7 @@ export class Host {
       ];
       if (revision && !known.includes(revision.approval)) {
         published.set(id, revision);
-      } else if (listed.ids && !listed.ids.has(id)) {
+      } else if (!listed.ids.has(id)) {
         unlisted.add(id);
       }
     }

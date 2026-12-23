@@ -17,6 +17,8 @@ import { ui } from './ui';
 export type ReviewItem = {
   id: string;
   because: ProposedChange['because'];
+  /** Not ticked until the user does so. */
+  optional?: boolean;
   manifest: Manifest;
   approval: string;
   /** Where its files come from. */
@@ -207,7 +209,7 @@ export function reviewPlugins({
   const lifetime = new Lifetime();
   return new Promise(resolve => {
     const ticked = new Set(
-      items.filter(({ because }) => because !== 'dependent').map(({ id }) => id)
+      items.filter(({ optional }) => !optional).map(({ id }) => id)
     );
     const selected = () =>
       items.flatMap(({ id }) => (ticked.has(id) ? [id] : []));
@@ -283,7 +285,7 @@ export function reviewItems(
   host: Host,
   proposed: readonly ProposedChange[]
 ): ReviewItem[] {
-  return proposed.flatMap(({ id, update, enable, because }) => {
+  return proposed.flatMap(({ id, update, enable, because, optional }) => {
     const entry = host.entries.get(id);
     if (!entry) {
       return [];
@@ -299,6 +301,7 @@ export function reviewItems(
       {
         id,
         because,
+        optional,
         manifest: next?.manifest ?? manifest,
         approval: next?.approval ?? source.approval,
         base: source.base,

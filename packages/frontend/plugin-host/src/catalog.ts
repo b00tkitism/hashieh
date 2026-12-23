@@ -148,11 +148,12 @@ function indexWriter(
       ])
     );
     const mixed = JSON.stringify(
-      entries.map(listed =>
-        incomplete.has(listed)
-          ? (previous.get((listed as CatalogEntry).id) ?? listed)
-          : listed
-      )
+      entries.map(listed => {
+        const { id, revoked } = (listed ?? {}) as Partial<CatalogEntry>;
+        const old = incomplete.has(listed) && id && previous.get(id);
+        // What the server revokes counts now, whichever revision it lists.
+        return old ? { ...old, revoked } : listed;
+      })
     );
     return own || mixed !== current.value
       ? { value: mixed, fetched: time, latest }
@@ -270,7 +271,7 @@ async function readCatalog(root: string, errors: string[]) {
         isNewer(current, fetched, before) ? undefined : { value, fetched }
       );
     }
-    const listing = { revoked: new Map() };
+    const listing = readListing([]);
     return { list: [], listing, manifests, save: async () => true };
   }
   if (typeof value === 'number') {
@@ -875,8 +876,7 @@ export async function listedRevisions(root: string) {
       });
     }
   }
-  const { ids, revoked } = readListing(entries ?? []);
-  return { ids: entries && ids, revoked, revisions };
+  return { ...readListing(entries ?? []), revisions };
 }
 
 /**
@@ -920,9 +920,9 @@ type Discovery = {
 export type Listing = {
   /**
    * Every plugin that the catalog mentions and has not switched off, even if
-   * its entry cannot be used. Undefined if the server has no catalog.
+   * its entry cannot be used. Empty if the server has no catalog.
    */
-  ids?: ReadonlySet<string>;
+  ids: ReadonlySet<string>;
   /** What the server revoked, by plugin. */
   revoked: ReadonlyMap<string, readonly string[]>;
   /** The server has just answered with this. */
