@@ -32,6 +32,8 @@ export const dedentBlocks: Command<{
   }
 
   if (!blockIds || !blockIds.length || store.readonly) return;
+  // A custom block and the line around it are one.
+  blockIds = [...new Set(blockIds.map(id => store.getMirror(id)?.id ?? id))];
 
   // Find the first model that can be unindented
   let firstDedentIndex = -1;

@@ -176,8 +176,13 @@ export async function convertSelectedBlocksToLinkedDoc(
     ],
     'before'
   );
-  // delete selected elements
-  models.forEach(model => doc.deleteBlock(model.id));
+  // Delete what the new doc has. A line below that was not selected stays, for
+  // example one below a card, whose draft comes in the line around it.
+  const deleteDraft = ({ id, children }: DraftModel) => {
+    doc.deleteBlock(id, { deleteChildren: false });
+    children.forEach(deleteDraft);
+  };
+  doc.transact(() => models.forEach(deleteDraft));
   return linkedDoc;
 }
 

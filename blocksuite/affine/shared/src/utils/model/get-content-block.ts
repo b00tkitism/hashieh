@@ -80,6 +80,9 @@ export function getPrevContentBlock(
 
     const prev = getPrev(model);
     if (prev) {
+      // Such a block has no place of its own. Its text is in the line around it.
+      const framed = prev.isFrame && prev.store.getMirror(prev);
+      if (framed) return framed;
       if (
         prev.role === 'content' &&
         !prev.isUnknown &&

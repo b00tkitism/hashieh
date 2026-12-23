@@ -67,10 +67,11 @@ export class AffineDragHandleWidget extends WidgetComponent<RootBlockModel> {
     if (!block) return;
 
     const { store } = this;
-    const parent = store.getParent(block.model);
+    const model = store.getAnchor(block.model);
+    const parent = store.getParent(model);
     if (!parent) return;
 
-    const index = parent.children.indexOf(block.model);
+    const index = parent.children.indexOf(model);
     if (index < 0) return;
     store.captureSync();
     const newBlockId = store.addBlock(

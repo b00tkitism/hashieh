@@ -16,8 +16,10 @@ export const dedentBlockToRoot: Command<{
     blockId = sel?.blockId;
   }
   if (!blockId) return;
-  const model = std.store.getBlock(blockId)?.model;
-  if (!model) return;
+  const block = std.store.getBlock(blockId)?.model;
+  if (!block) return;
+  // A custom block and the line around it are one.
+  const model = store.getMirror(block) ?? block;
 
   let parent = store.getParent(model);
   let changed = false;
@@ -26,7 +28,12 @@ export const dedentBlockToRoot: Command<{
       if (stopCapture) store.captureSync();
       changed = true;
     }
-    std.command.exec(dedentBlock, { blockId: model.id, stopCapture: true });
+    const [moved] = std.command.exec(dedentBlock, {
+      blockId: model.id,
+      stopCapture: true,
+    });
+    // An image, for example, cannot take the lines after it along.
+    if (!moved) break;
     parent = store.getParent(model);
   }
 

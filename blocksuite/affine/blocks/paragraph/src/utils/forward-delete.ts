@@ -38,7 +38,10 @@ export function forwardDelete(std: BlockStdScope) {
   const parent = store.getParent(model);
   if (!parent) return;
 
-  const nextSibling = store.getNext(model);
+  // The view around this text can show the lines below it. They come first then.
+  const isFrame = model.children.some(child => child.isFrame);
+  const nextSibling =
+    isFrame && model.firstChild() ? null : store.getNext(model);
   const nextBlock = getNextContentBlock(host, model);
 
   // The text of such a block is a fallback that its view does not show.

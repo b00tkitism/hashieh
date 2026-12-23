@@ -64,29 +64,45 @@ const setBlockSelection = (
   }
 };
 
+/**
+ * The place before or after a block. A plugin's block and the hidden line
+ * around it are one: what lands in there would show in the block, or be
+ * deleted with it.
+ */
+const getPlace = (
+  { model, parentComponent }: BlockComponent,
+  below = false
+) => {
+  const { store } = model;
+  const anchor = below
+    ? store.getAnchor(model)
+    : (store.getMirror(model) ?? model);
+  const parent =
+    anchor === model ? parentComponent : parentComponent?.parentComponent;
+  if (!parent) return;
+  const index = parent.model.children.findIndex(({ id }) => id === anchor.id);
+  return { parent, index: below ? index + 1 : index };
+};
+
 export const insert = async (
   host: EditorHost,
   content: string,
   selectBlock: BlockComponent,
   below: boolean = true
 ) => {
-  const blockParent = selectBlock.parentComponent;
-  if (!blockParent) return;
-  const index = blockParent.model.children.findIndex(
-    model => model.id === selectBlock.model.id
-  );
-  const insertIndex = below ? index + 1 : index;
+  const place = getPlace(selectBlock, below);
+  if (!place) return;
 
   const { store } = host;
   const models = await insertFromMarkdown(
     host,
     content,
     store,
-    blockParent.model.id,
-    insertIndex
+    place.parent.model.id,
+    place.index
   );
   await host.updateComplete;
-  requestAnimationFrame(() => setBlockSelection(host, blockParent, models));
+  requestAnimationFrame(() => setBlockSelection(host, place.parent, models));
 };
 
 export const insertBelow = async (
@@ -112,11 +128,8 @@ export const replace = async (
   selectedModels: BlockModel[],
   textSelection?: TextSelection
 ) => {
-  const firstBlockParent = firstBlock.parentComponent;
-  if (!firstBlockParent) return;
-  const firstIndex = firstBlockParent.model.children.findIndex(
-    model => model.id === firstBlock.model.id
-  );
+  const place = getPlace(firstBlock);
+  if (!place) return;
 
   if (textSelection) {
     const collection = new WorkspaceImpl({
@@ -174,15 +187,13 @@ export const replace = async (
       host,
       content,
       store,
-      firstBlockParent.model.id,
-      firstIndex
+      place.parent.model.id,
+      place.index
     );
     deleteForReplacement(selectedModels, models);
 
     await host.updateComplete;
-    requestAnimationFrame(() =>
-      setBlockSelection(host, firstBlockParent, models)
-    );
+    requestAnimationFrame(() => setBlockSelection(host, place.parent, models));
   }
 };
 
