@@ -3,6 +3,7 @@
 import './mounts-styles.mjs';
 
 import { AffineSchemas } from '@blocksuite/affine/schemas';
+import { DocModeProvider } from '@blocksuite/affine/shared/services';
 import { Schema, Text } from '@blocksuite/affine/store';
 import { TestWorkspace } from '@blocksuite/affine/store/test';
 import { createElement } from 'react';
@@ -170,6 +171,11 @@ window.openEditor = async (code, mode = 'page') => {
   app.append(editor);
   document.body.append(app);
   await editor.updateComplete;
+  if (mode === 'edgeless') {
+    // As in the app. Otherwise the toolbar takes the canvas for a page and
+    // removes the focus and the selection.
+    editor.std.get(DocModeProvider).getEditorMode = () => mode;
+  }
   Object.assign(window, { store, blocks, editor });
 };
 window.ready = true;

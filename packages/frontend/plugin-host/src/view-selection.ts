@@ -1,4 +1,9 @@
-import type { EditorHost } from '@blocksuite/affine/std';
+import { type EditorHost, SurfaceSelection } from '@blocksuite/affine/std';
+import {
+  GfxBlockElementModel,
+  type GfxController,
+  GfxControllerIdentifier,
+} from '@blocksuite/affine/std/gfx';
 
 // A plugin's view is not part of the note's text, so the editor must not turn
 // what happens in it into a text selection. It then also keeps the selection it
@@ -6,6 +11,10 @@ import type { EditorHost } from '@blocksuite/affine/std';
 // selection, whichever element has focus: Enter or a paste in a card's input
 // would change the note. So only one of the two has a selection or the focus at
 // a time, and it is the one that the user turned to last.
+//
+// A canvas works the same way: its keys act on the selected objects, or choose a
+// tool, unless something there is open for editing. So a view that gets the
+// focus opens the note around it.
 
 type EditorSelection = EditorHost['selection'];
 
@@ -27,6 +36,85 @@ function drop(host: EditorHost, change: (selection: EditorSelection) => void) {
     binding['_prevTextSelection'] = null;
   }
   change(host.selection);
+}
+
+/** The canvas that a view is on, and the object there that contains it. */
+function canvasAround(host: EditorHost, view: Element) {
+  const root = view.closest('affine-edgeless-root');
+  if (!root || root.closest('editor-host') !== host) {
+    return undefined;
+  }
+  const id = view.closest<HTMLElement>('[data-block-id]')?.dataset.blockId;
+  let block = id ? host.store.getModelById(id) : null;
+  while (block && !(block instanceof GfxBlockElementModel)) {
+    block = block.parent;
+  }
+  return { gfx: host.std.get(GfxControllerIdentifier), block };
+}
+
+// Not from the canvas, which can hear of a change later than this file.
+const objectsOf = (selection: EditorSelection) =>
+  selection
+    .getGroup('gfx')
+    .filter((item): item is SurfaceSelection => item.is(SurfaceSelection))
+    .filter(item => !item.isEmpty());
+
+const isPlaceholder = ({ editing, elements }: SurfaceSelection) =>
+  editing && !elements.length;
+
+/** Whether the canvas, if there is one, leaves the keys to the view. */
+function isOpen(host: EditorHost, view: Element) {
+  const canvas = canvasAround(host, view);
+  return (
+    !canvas ||
+    objectsOf(host.selection).some(
+      item =>
+        isPlaceholder(item) ||
+        (item.editing &&
+          !!canvas.block &&
+          item.elements.includes(canvas.block.id))
+    )
+  );
+}
+
+// The canvas where nothing is open, though its keys belong to a view.
+let held: { host: EditorHost; gfx: GfxController } | undefined;
+
+/** The editor whose canvas gives its keys to a view, although nothing is open. */
+function holding() {
+  if (
+    held &&
+    !(
+      held.host.isConnected &&
+      objectsOf(held.host.selection).some(isPlaceholder)
+    )
+  ) {
+    held = undefined;
+  }
+  return held?.host;
+}
+
+/** Give the keys back to that canvas. */
+function release() {
+  if (holding()) {
+    held?.gfx.selection.set({ elements: [], editing: false });
+    held = undefined;
+  }
+}
+
+function openAround(host: EditorHost, view: Element) {
+  const canvas = canvasAround(host, view);
+  if (!canvas || isOpen(host, view)) {
+    return;
+  }
+  const { gfx, block } = canvas;
+  if (block && !block.isLocked()) {
+    gfx.selection.set({ elements: [block.id], editing: true });
+  } else if (gfx.surface) {
+    held = { host, gfx };
+    const { id } = gfx.surface;
+    gfx.selection.set([host.selection.create(SurfaceSelection, id, [], true)]);
+  }
 }
 
 function isField(target: EventTarget | undefined) {
@@ -73,15 +161,16 @@ function focusedElement() {
   while (element?.shadowRoot?.activeElement) {
     element = element.shadowRoot.activeElement;
   }
-  return element;
+  return element instanceof HTMLElement ? element : undefined;
 }
 
 const watched = new WeakSet<EditorSelection>();
 
 /**
  * Selecting blocks or images ends what the view had. The browser would keep
- * both, and send the clipboard events to the view. For text and for objects on
- * a canvas, the editor already moves or clears the native selection.
+ * both, and send the clipboard events to the view. For text, the editor already
+ * moves or clears the native selection. On a canvas, so does selecting another
+ * object or closing the note.
  */
 export function watchEditor(viewElement: HTMLElement) {
   // Listen from the start. The browser reports its own selection late, so by
@@ -94,25 +183,33 @@ export function watchEditor(viewElement: HTMLElement) {
   watched.add(selection);
   const blocks = () =>
     selection.getGroup('note').filter(({ type }) => type !== 'text');
-  const inView = (element: Element | null) => {
-    const view = element?.closest(viewTag);
-    return !!view && editorAround(element, view)?.selection === selection;
-  };
   let known = blocks();
+  let shown = objectsOf(selection);
   // This lives as long as the selection it listens to.
   selection.slots.changed.subscribe(() => {
     const previous = known;
+    const before = shown;
     known = blocks();
+    shown = objectsOf(selection);
     // Moving the pointer over a canvas reports a change too.
-    if (known.every(item => previous.includes(item))) {
+    const sameBlocks = known.every(item => previous.includes(item));
+    const sameObjects =
+      shown.length === before.length &&
+      shown.every((item, i) => item.equals(before[i]));
+    if (sameBlocks && sameObjects) {
       return;
     }
+    const inView = (element: Element | null) => {
+      const view = element?.closest(viewTag);
+      const host = view && editorAround(element, view);
+      return (
+        !!host &&
+        host.selection === selection &&
+        !(sameBlocks && isOpen(host, view))
+      );
+    };
     const focused = focusedElement();
-    if (
-      inView(document.activeElement) &&
-      focused instanceof HTMLElement &&
-      !isButton(focused)
-    ) {
+    if (inView(document.activeElement) && focused && !isButton(focused)) {
       focused.blur();
     }
     if (inView(nativeSelection())) {
@@ -121,14 +218,16 @@ export function watchEditor(viewElement: HTMLElement) {
   });
 }
 
-function isSelectAll(event: KeyboardEvent) {
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-  return (
-    event.key.toLowerCase() === 'a' &&
-    (mac ? event.metaKey : event.ctrlKey) &&
-    !event.shiftKey &&
-    !event.altKey
-  );
+/** The whole editable element that the target is in, within the view. */
+function editableAround(target: EventTarget | undefined, view: HTMLElement) {
+  let field = target instanceof HTMLElement ? target : null;
+  if (!field?.isContentEditable) {
+    return undefined;
+  }
+  while (field.parentElement?.isContentEditable && field !== view) {
+    field = field.parentElement;
+  }
+  return field;
 }
 
 /**
@@ -136,14 +235,30 @@ function isSelectAll(event: KeyboardEvent) {
  * and moves the focus there. The next key would then change the note.
  */
 function selectAllIn(view: HTMLElement, target: EventTarget | undefined) {
-  let field = target instanceof HTMLElement ? target : null;
-  if (!field?.isContentEditable) {
-    return;
+  const field = editableAround(target, view);
+  if (field) {
+    document.getSelection()?.selectAllChildren(field);
   }
-  while (field.parentElement?.isContentEditable && field !== view) {
-    field = field.parentElement;
+}
+
+/**
+ * In an empty editable element, WebKit deletes the edge between the view and
+ * the text after it, and leaves the caret there.
+ */
+function keepDeletionInside(event: InputEvent, view: HTMLElement) {
+  const field = editableAround(event.composedPath()[0], view);
+  if (
+    field?.getRootNode() === document &&
+    event.inputType.startsWith('delete') &&
+    event
+      .getTargetRanges()
+      .some(
+        ({ startContainer, endContainer }) =>
+          !field.contains(startContainer) || !field.contains(endContainer)
+      )
+  ) {
+    event.preventDefault();
   }
-  document.getSelection()?.selectAllChildren(field);
 }
 
 /** Whatever has focus in the view gets its input alone. */
@@ -155,19 +270,22 @@ export function separateInput(view: HTMLElement) {
       return;
     }
     // Selected blocks and images count too: Backspace deletes them.
-    if (!host.selection.getGroup('note').length) {
-      return;
+    if (host.selection.getGroup('note').length) {
+      drop(host, selection => selection.setGroup('note', []));
+      // The browser moves its own selection to a field, but not to a canvas or
+      // a link. Left in the note, it would still take the clipboard events there.
+      if (!isField(target) && !view.contains(nativeSelection())) {
+        document.getSelection()?.removeAllRanges();
+      }
     }
-    drop(host, selection => selection.setGroup('note', []));
-    // The browser moves its own selection to a field, but not to a canvas or a
-    // link. Left in the note, it would still take the clipboard events there.
-    if (!isField(target) && !view.contains(nativeSelection())) {
-      document.getSelection()?.removeAllRanges();
-    }
+    openAround(host, view);
   };
   for (const name of inputEvents) {
     view.addEventListener(name, enter, { capture: true });
   }
+  view.addEventListener('beforeinput', event =>
+    keepDeletionInside(event, view)
+  );
   // The browser handles these, once the view's own listeners have seen them.
   // The editor would take every clipboard event on the page for the note, and
   // with no selection paste into its first paragraph. The text around an inline
@@ -183,22 +301,22 @@ export function separateInput(view: HTMLElement) {
   }
   // The editor does not check whether a key was already used. Enter and Space
   // press a focused button, and the view can handle any other key itself.
+  // Some keys of a canvas also act on a note that is open for editing.
   view.addEventListener('keydown', event => {
-    const target = event.composedPath()[0];
+    const button = isButton(event.composedPath()[0]);
+    const { key } = event;
+    const host = editorAround(event.target, view);
+    const typed =
+      (key.length === 1 || key === 'Enter') &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey;
     if (
       event.defaultPrevented ||
-      ((event.key === 'Enter' || event.key === ' ') && isButton(target))
+      ((key === 'Enter' || key === ' ') && button) ||
+      (typed && !button && host && canvasAround(host, view))
     ) {
       event.stopPropagation();
-    } else if (
-      isSelectAll(event) &&
-      editorAround(event.target, view) &&
-      !isButton(target) &&
-      !(target instanceof HTMLInputElement) &&
-      !(target instanceof HTMLTextAreaElement)
-    ) {
-      event.preventDefault();
-      selectAllIn(view, target);
     }
   });
 }
@@ -216,8 +334,87 @@ export function separateSelection(viewTag: string) {
     }
     const view = element?.closest(viewTag);
     const host = view && editorAround(element, view);
-    if (host?.selection.getGroup('note').length) {
-      drop(host, selection => selection.setGroup('note', []));
+    if (host) {
+      if (host.selection.getGroup('note').length) {
+        drop(host, selection => selection.setGroup('note', []));
+      }
+      openAround(host, view);
+    }
+  });
+
+  // Select all, from a key of any keyboard layout or from a menu. The event goes
+  // to what the browser is about to select.
+  let pressed = false;
+  document.addEventListener(
+    'pointerdown',
+    ({ button }) => (pressed = button === 0),
+    true
+  );
+  for (const name of ['pointerup', 'pointercancel']) {
+    document.addEventListener(name, () => (pressed = false), true);
+  }
+  document.addEventListener(
+    'selectstart',
+    event => {
+      const active = document.activeElement;
+      const view = active?.closest<HTMLElement>(viewTag);
+      const target = focusedElement();
+      if (
+        !pressed &&
+        view &&
+        event.target !== view &&
+        event.target instanceof Node &&
+        event.target.contains(view) &&
+        editorAround(active, view) &&
+        !isButton(target)
+      ) {
+        event.preventDefault();
+        selectAllIn(view, target);
+      }
+    },
+    true
+  );
+
+  // The canvas gets its keys back when nothing in a view has them any more.
+  // A window that loses the focus still knows its focused element.
+  const inView = (element: Element | null) => !!element?.closest(viewTag);
+  const check = (next: Element | null = null) => {
+    const host = holding();
+    if (!host || inView(next) || inView(document.activeElement)) {
+      return;
+    }
+    const selected = nativeSelection();
+    if (inView(selected) && !document.getSelection()?.isCollapsed) {
+      return;
+    }
+    const inNote = (element: Element | null) =>
+      element instanceof HTMLElement &&
+      element.isContentEditable &&
+      host.contains(element);
+    if (inNote(next)) {
+      // The selection follows the focus.
+      return;
+    }
+    release();
+    // An arrow key can move the caret out of the view, into the text of a note
+    // that is not open.
+    if (inNote(selected) && !inView(selected)) {
+      focusedElement()?.blur();
+      document.getSelection()?.removeAllRanges();
+    }
+  };
+  document.addEventListener('selectionchange', () => check());
+  document.addEventListener(
+    'focusout',
+    ({ relatedTarget }) =>
+      check(relatedTarget instanceof Element ? relatedTarget : null),
+    true
+  );
+  // The browser does not report every element that it removes.
+  document.addEventListener('keydown', () => check(), true);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      release();
     }
   });
 }

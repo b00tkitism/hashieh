@@ -789,6 +789,396 @@ for (const [selection, select] of Object.entries(selections)) {
   );
 }
 
+// Opens the note on a canvas, with a shape beside it.
+async function openCanvas(page) {
+  await page.evaluate(code => openEditor(code, 'edgeless'), blocks);
+  await page.locator('v-line', { hasText: 'alpha beta' }).waitFor();
+  await page.addStyleTag({
+    content: 'edgeless-toolbar-widget { display: none }',
+  });
+  await page.evaluate(() => {
+    const { modules } = __AFFINE_EXT__;
+    const { GfxControllerIdentifier } = modules['@blocksuite/affine/std/gfx'];
+    window.gfx = editor.std.get(GfxControllerIdentifier);
+    window.note = store.getModelsByFlavour('affine:note')[0].id;
+    window.shape = gfx.surface.addElement({
+      type: 'shape',
+      shapeType: 'rect',
+      xywh: '[600,0,100,100]',
+    });
+    window.choose = (...elements) =>
+      gfx.selection.set({ elements, editing: false });
+  });
+}
+const canvasState = page =>
+  page.evaluate(() => ({
+    tool: gfx.tool.currentToolName$.peek(),
+    zoom: gfx.viewport.zoom,
+    shapes: gfx.surface.elementModels.map(({ id, xywh }) => [id, xywh]),
+    blocks: Object.values(store.blocks.peek()).map(({ model }) => [
+      model.id,
+      model.flavour === 'affine:note' ? model.xywh.split(',', 2) : null,
+      model.text?.toString(),
+    ]),
+  }));
+const movePointer = async page => {
+  for (const x of [400, 420, 440]) {
+    await page.mouse.move(x, 600);
+  }
+};
+
+// What the user had on the canvas before a plugin focused something in a card.
+const canvasSelections = {
+  note: () => choose(note),
+  shape: () => choose(shape),
+  'note and shape': () => choose(note, shape),
+  nothing: () => gfx.selection.clear(),
+  'locked note': () => {
+    gfx.getElementById(note).lock();
+    choose(note);
+  },
+  'shape beside a locked note': () => {
+    gfx.getElementById(note).lock();
+    choose(shape);
+  },
+};
+const canvasTargets = {
+  field: () => document.querySelector('.react-card input'),
+  'inline field': () => document.querySelector('.chip'),
+  editable: () => document.querySelector('.editable'),
+  canvas: () => document.querySelector('canvas.widget'),
+  'canvas in a shadow root': () =>
+    document.querySelector('.shadow-card').shadowRoot.firstChild,
+};
+for (const [selection, select] of Object.entries(canvasSelections)) {
+  await check(
+    `keys after focus() in a card spare a canvas with ${selection} selected`,
+    async page => {
+      await openCanvas(page);
+      await addToCard(
+        page,
+        `<p class="editable" contenteditable="true">hello</p>
+        ${widgets.canvas}<div class="shadow-card"></div>`
+      );
+      await page.evaluate(() => {
+        document
+          .querySelector('.shadow-card')
+          .attachShadow({ mode: 'open' }).innerHTML =
+          '<canvas tabindex="0" width="80" height="30">';
+      });
+      for (const [name, find] of Object.entries(canvasTargets)) {
+        await page.evaluate(select);
+        await movePointer(page);
+        const before = await canvasState(page);
+        const target = await page.evaluateHandle(find);
+        const focused = () =>
+          target.evaluate(el => el.getRootNode().activeElement === el);
+        await target.evaluate(el => {
+          if ('value' in el) {
+            el.value = 'hello';
+          }
+          el.focus();
+        });
+        await movePointer(page);
+        assert.equal(await focused(), true, `${name}, pointer`);
+        const press = async keys => {
+          for (const key of keys) {
+            await page.keyboard.press(key);
+            await page.waitForTimeout(30);
+            const after = await canvasState(page);
+            if (name === 'field') {
+              // This card saves its field in the document, not as text.
+              assert.equal(after.blocks.length, before.blocks.length);
+            }
+            assert.deepEqual(after, before, `${name}, ${key}`);
+            assert.equal(await focused(), true, `${name}, ${key}`);
+          }
+        };
+        await press(['End', 'Backspace', 'ArrowLeft', 'Delete', 'h', 't']);
+        await movePointer(page);
+        await press(['k', 'v', ' ', 'Shift+S', 'Enter', 'Control+a']);
+        await press(['n', 'Backspace', 'Delete', 'Control+x']);
+        assert.equal(
+          await page.evaluate(() => gfx.selection.selectedIds.includes(shape)),
+          false,
+          name
+        );
+        // The user turns to the shape, which takes the keys back.
+        await page.evaluate(() => choose(shape));
+        await page.waitForTimeout(50);
+        assert.equal(await focused(), false, name);
+        await page.keyboard.press('ArrowRight');
+        assert.notDeepEqual(
+          (await canvasState(page)).shapes,
+          before.shapes,
+          name
+        );
+      }
+      await page.keyboard.press('Backspace');
+      assert.deepEqual((await canvasState(page)).shapes, []);
+    }
+  );
+}
+
+await check(
+  'a field focused by a script opens its note on a canvas',
+  async page => {
+    await openCanvas(page);
+    const input = page.locator('.react-card input');
+    const state = () =>
+      page.evaluate(() => [
+        gfx.selection.selectedIds.map(id => (id === note ? 'note' : id)),
+        gfx.selection.editing,
+        document.activeElement === document.querySelector('.react-card input'),
+      ]);
+    await page.evaluate(() => choose(note));
+    await input.evaluate(el => el.focus());
+    assert.deepEqual(await state(), [['note'], true, true]);
+    // As in a note that the user opened, Escape closes it.
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(50);
+    assert.deepEqual(await state(), [[], false, false]);
+    // A locked note stays closed.
+    await page.evaluate(() => gfx.getElementById(note).lock());
+    await input.evaluate(el => el.focus());
+    assert.deepEqual(await state(), [[], true, true]);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(50);
+    assert.deepEqual(await state(), [[], false, false]);
+  }
+);
+
+for (const locked of [false, true]) {
+  await check(
+    `the caret can leave a card only into ${locked ? 'no locked note' : 'an open note'} on a canvas`,
+    async page => {
+      await openCanvas(page);
+      await addToCard(page, '<p class="editable" contenteditable="true"></p>');
+      if (locked) {
+        await page.evaluate(() => gfx.getElementById(note).lock());
+      }
+      const text = JSON.stringify(await noteState(page));
+      await page.evaluate(() => choose(shape));
+      await page.locator('.editable').evaluate(el => el.focus());
+      await page.keyboard.type('a');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(100);
+      await page.keyboard.type('x');
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator('.editable').textContent(), 'a');
+      assert.equal(await page.evaluate(() => gfx.selection.editing), !locked);
+      if (locked) {
+        assert.equal(JSON.stringify(await noteState(page)), text);
+        // The canvas has its keys again.
+        await page.keyboard.press('h');
+        assert.equal((await canvasState(page)).tool, 'pan');
+      } else {
+        assert.notEqual(JSON.stringify(await noteState(page)), text);
+      }
+    }
+  );
+}
+
+await check(
+  'the canvas gets its keys back from a card that lost the focus',
+  async page => {
+    await openCanvas(page);
+    const input = page.locator('.react-card input');
+    const tool = async key => {
+      await page.keyboard.press(key);
+      return (await canvasState(page)).tool;
+    };
+    await page.evaluate(() => gfx.getElementById(note).lock());
+    const ends = {
+      blur: () => input.evaluate(el => el.blur()),
+      removal: () =>
+        page.evaluate(() => document.querySelector('.temporary').remove()),
+      'click beside it': () => page.mouse.click(20, 650),
+    };
+    for (const [name, end] of Object.entries(ends)) {
+      if (name === 'removal') {
+        await addToCard(page, '<input class="temporary">');
+        await page.locator('.temporary').evaluate(el => el.focus());
+      } else {
+        await input.evaluate(el => el.focus());
+      }
+      assert.equal(await tool('h'), 'default', name);
+      await end();
+      await movePointer(page);
+      assert.equal(await tool('h'), 'pan', name);
+      assert.equal(await tool('v'), 'default', name);
+      assert.equal(await page.evaluate(() => gfx.selection.editing), false);
+    }
+  }
+);
+
+await check(
+  'text selected in a card by a script spares a selected note on a canvas',
+  async page => {
+    await openCanvas(page);
+    await addToCard(
+      page,
+      '<p class="label" style="-webkit-user-select:text;user-select:text">label</p>'
+    );
+    for (const element of ['note', 'shape']) {
+      await page.evaluate(element => choose(window[element]), element);
+      const before = await canvasState(page);
+      await page.evaluate(() =>
+        getSelection().selectAllChildren(document.querySelector('p.label'))
+      );
+      await page.waitForTimeout(100);
+      await movePointer(page);
+      for (const key of ['Backspace', 'Delete', 'ArrowLeft', 'h']) {
+        await page.keyboard.press(key);
+      }
+      await page.waitForTimeout(100);
+      assert.deepEqual(await canvasState(page), before, element);
+      assert.equal(await page.evaluate(() => String(getSelection())), 'label');
+    }
+    await page.evaluate(() => choose(shape));
+    await page.waitForTimeout(50);
+    assert.equal(await page.evaluate(() => String(getSelection())), '');
+    await page.keyboard.press('Backspace');
+    assert.deepEqual((await canvasState(page)).shapes, []);
+  }
+);
+
+await check(
+  'Enter in a card inside a text on a canvas stays there',
+  async page => {
+    await openCanvas(page);
+    await page.evaluate(() => {
+      const text = store.addBlock(
+        'affine:edgeless-text',
+        { xywh: '[600,200,250,60]' },
+        gfx.surface
+      );
+      store.moveBlocks(
+        [store.getModelById(blocks.text)],
+        store.getModelById(text)
+      );
+      window.text = text;
+    });
+    const field = page.locator('affine-edgeless-text .chip');
+    await field.waitFor();
+    await page.evaluate(() => choose(text));
+    const before = await canvasState(page);
+    await field.evaluate(el => el.focus());
+    for (const key of ['a', 'Enter', 'b', 'Backspace', 'Enter', 'c']) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(50);
+    }
+    assert.equal(await focusedField(page), 'ac');
+    assert.deepEqual(await canvasState(page), before);
+  }
+);
+
+await check('deleting stays in an empty editable element', async page => {
+  await page.evaluate(code => openEditor(code), blocks);
+  await page.locator('.react-card input').waitFor();
+  await addToCard(page, '<p class="editable" contenteditable="true">ab</p>');
+  const before = await noteState(page);
+  const field = page.locator('.editable');
+  await field.click();
+  await page.keyboard.press('End');
+  for (const key of ['Backspace', 'Delete']) {
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(30);
+    }
+  }
+  await page.keyboard.type('new');
+  assert.equal(await field.textContent(), 'new');
+  assert.deepEqual(await noteState(page), before);
+});
+
+// Each way to select all, whatever the layout calls the key.
+const selectAll = {
+  'the A key': page => page.keyboard.press('Control+a'),
+  'the menu': page => page.evaluate(() => document.execCommand('selectAll')),
+};
+if (engine === chromium) {
+  for (const [layout, key] of [
+    ['Persian', 'ش'],
+    ['Russian', 'ф'],
+    ['Greek', 'α'],
+  ]) {
+    selectAll[`a ${layout} layout`] = async page => {
+      const client = await page.context().newCDPSession(page);
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await client.send('Input.dispatchKeyEvent', {
+          type,
+          key,
+          code: 'KeyA',
+          windowsVirtualKeyCode: 65,
+          modifiers: 2,
+        });
+      }
+      await client.detach();
+    };
+  }
+}
+for (const [name, run] of Object.entries(selectAll)) {
+  for (const mode of ['page', 'edgeless']) {
+    await check(
+      `select all with ${name} stays in a card's editable element (${mode})`,
+      async page => {
+        await (mode === 'page'
+          ? page.evaluate(code => openEditor(code), blocks)
+          : openCanvas(page));
+        await page.locator('.react-card input').waitFor();
+        await addToCard(
+          page,
+          `<div class="editable" contenteditable="true"><p>draft</p><p>two</p></div>
+          <input class="plain" value="draft">
+          <div class="host"></div>${widgets.canvas}`
+        );
+        await page.evaluate(() => {
+          document
+            .querySelector('.host')
+            .attachShadow({ mode: 'open' }).innerHTML =
+            '<div contenteditable="true">draft</div>';
+        });
+        const before = await noteState(page);
+        for (const find of [
+          () => document.querySelector('.editable'),
+          () => document.querySelector('.host').shadowRoot.firstChild,
+          () => document.querySelector('input.plain'),
+        ]) {
+          const field = await page.evaluateHandle(find);
+          const text = () =>
+            field.evaluate(el => (el.value ?? el.textContent).trim());
+          await field.evaluate(el => el.focus());
+          for (const want of ['new', 'newer']) {
+            await run(page);
+            await page.waitForTimeout(50);
+            await page.keyboard.type(want);
+            await page.waitForTimeout(50);
+            assert.equal(await text(), want, String(find));
+            assert.deepEqual(await noteState(page), before, String(find));
+          }
+        }
+        // There is nothing to select in a canvas, and the note stays out of it.
+        // With the menu, Chromium goes back to the field that had the focus.
+        await page.locator('canvas.widget').evaluate(el => el.focus());
+        await run(page);
+        await page.waitForTimeout(50);
+        await page.keyboard.press('Backspace');
+        await page.keyboard.type('x');
+        await page.waitForTimeout(50);
+        assert.deepEqual(await noteState(page), before);
+        assert.equal(
+          await page.evaluate(
+            () => !!document.activeElement.closest('.react-card')
+          ),
+          true
+        );
+      }
+    );
+  }
+}
+
 await check(
   'a button in a card can use the selection in the note',
   async page => {
