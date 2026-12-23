@@ -305,11 +305,13 @@ export class PluginPreferences {
       const next = converted ?? after;
       const changed = new Set(names);
       // A conversion can rename a setting or make one out of several.
-      const previous = converted && convert({ version, values: before }, false);
-      if (previous) {
-        Object.keys({ ...previous, ...next })
-          .filter(name => !same(previous[name], next[name]))
-          .forEach(name => changed.add(name));
+      for (const values of converted ? before : []) {
+        const previous = convert({ version, values }, false);
+        if (previous) {
+          Object.keys({ ...previous, ...next })
+            .filter(name => !same(previous[name], next[name]))
+            .forEach(name => changed.add(name));
+        }
       }
       for (const name of changed) {
         if (Object.hasOwn(next, name)) {
@@ -379,6 +381,7 @@ export class PluginPreferences {
       entry.validate?.(start);
       writeShared(this.binding.writable().rootYDoc, id, version, {
         start,
+        previous: { ...previous, ...rejected },
         values: next,
         // Not those that only got their default.
         names: [...Object.keys(previous), ...Object.keys(data)].filter(

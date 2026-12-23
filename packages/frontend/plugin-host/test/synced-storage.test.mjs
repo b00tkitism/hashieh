@@ -7,6 +7,7 @@ import { loadModule, Y } from './load-module.mjs';
 const { accountStorage } = await loadModule('../src/startup.ts', {
   localStorage: memory(),
 });
+const { stableText } = await loadModule('../src/json.ts');
 
 const workspaceOf = (rootYDoc, changes = {}) => ({
   id: 'notes',
@@ -305,10 +306,13 @@ for (const winner of ['older', 'newer'])
     for (const { host } of [old, current]) {
       assert.deepEqual(host.settings(id, true), { color: 'green', size: 30 });
     }
-    assert.deepEqual(
-      [...map.keys()].filter(key => key.includes('@values:')),
-      [`${id}@values:2.0.0`]
-    );
+    const copies = () =>
+      [...map.keys()].filter(key => key.includes('@values:')).sort();
+    // The older version removed the name, and a member who has not seen that yet
+    // can still win.
+    assert.deepEqual(copies(), [`${id}@values:1.0.0`, `${id}@values:2.0.0`]);
+    current.ctx.settings.set('name', 'New', 'workspace');
+    assert.deepEqual(copies(), [`${id}@values:2.0.0`]);
   });
 
 for (const winner of ['older', 'newer'])
@@ -569,6 +573,290 @@ test('three versions of a plugin each keep their changes', async () => {
   assert.deepEqual(settingsOf(third), { size: 2000, ...others });
   assert.deepEqual(settingsOf(second), { size: 200, ...others });
   noProblems(...all);
+});
+
+for (const object of ['as text', 'missing'])
+  for (const migrateSettings of [undefined, v => v])
+    test(`an older version can change settings of an earlier build (object ${object}, ${migrateSettings ? 'with' : 'without'} migrateSettings)`, async () => {
+      const names = texts('a', 'b', 'c');
+      const old = await memberOf(3, '1.0.0', names);
+      const current = await memberOf(5, '2.0.0', names, migrateSettings);
+      const map = old.doc.getMap('plugin-settings');
+      // Such a build kept the object as text, and changes without a number.
+      map.set(id, { a: 1, b: 1 });
+      map.set(`${id}@version`, '2.0.0');
+      if (object === 'as text') {
+        map.set(`${id}@object`, stableText({ a: 1, b: 1 }));
+        map.set(`${id}@set:a`, { version: '1.0.0', value: 1 });
+        map.set(`${id}@values:1.0.0`, { a: 1 });
+        // Made while apart, so the object does not have it.
+        map.set(`${id}@set:c`, { version: '2.0.0', value: 1 });
+        map.set(`${id}@values:2.0.0`, { c: 1 });
+      } else {
+        // The object of an app that does not know of the changes counts.
+        map.set(`${id}@set:a`, { version: '2.0.0', value: 'outdated' });
+      }
+      const others = object === 'as text' ? { c: 1 } : {};
+      sync(old, current);
+      for (const member of [old, current]) {
+        assert.deepEqual(settingsOf(member), { a: 1, b: 1, ...others });
+      }
+      change(old, 'a', 2);
+      change(old, 'b', 7);
+      sync(old, current);
+      for (const member of [old, current]) {
+        assert.deepEqual(settingsOf(member), { a: 2, b: 7, ...others });
+      }
+      change(current, 'c', 3);
+      change(old, 'a', 4);
+      sync(old, current);
+      for (const member of [old, current]) {
+        assert.deepEqual(settingsOf(member), { a: 4, b: 7, c: 3 });
+      }
+      noProblems(old, current);
+    });
+
+test('an older version can change a setting again after an app without versions saved', async () => {
+  const names = texts('a', 'k');
+  const old = await memberOf(3, '1.0.0', names);
+  const current = await memberOf(5, '2.0.0', names);
+  // Both are the first change that the member knows of.
+  change(current, 'k', 1);
+  change(old, 'a', 1);
+  sync(old, current);
+  change(current, 'k', 2);
+  const map = current.doc.getMap('plugin-settings');
+  map.set(id, { ...map.get(id), k: 3 });
+  sync(old, current);
+  assert.deepEqual(settingsOf(current), { a: 1, k: 3 });
+  change(old, 'a', 2);
+  sync(old, current);
+  assert.deepEqual(settingsOf(current), { a: 2, k: 3 });
+});
+
+for (const client of [2, 9])
+  for (const again of [false, true])
+    test(`a conversion gets complete settings after a member who missed the first ones wins (client ${client}${again ? ', changed again' : ''})`, async () => {
+      const older = texts('width', 'height', 'k');
+      older.properties.width.default = 10;
+      older.properties.height.default = 20;
+      const newer = texts('size', 'k', 'm', 'width');
+      const convert = ({ width, height, ...rest }) => ({
+        ...rest,
+        size: `${width}x${height}`,
+      });
+      const a = await memberOf(3, '1.0.0', older);
+      const b = await memberOf(5, '2.0.0', newer, convert);
+      const c = await memberOf(client, '2.0.0', newer, convert);
+      change(c, 'm', 'away');
+      change(a, 'width', 5);
+      sync(a, b);
+      assert.equal(settingsOf(b).size, '5x20');
+      change(b, 'k', 1);
+      sync(a, b);
+      if (again) {
+        // The only change of the older version is replaced by another one.
+        change(b, 'width', 'other');
+        sync(a, b);
+        change(a, 'height', 30);
+        sync(a, b);
+        change(b, 'k', 2);
+        sync(a, b);
+      }
+      sync(a, b, c);
+      for (const member of [b, c]) {
+        const { size, k, m } = settingsOf(member);
+        assert.match(size, again ? /^(5|other)x30$/ : /^5x20$/);
+        assert.deepEqual({ k, m }, { k: again ? 2 : 1, m: 'away' });
+      }
+      noProblems(a, b, c);
+    });
+
+test('each of three versions follows the last change of a renamed setting', async () => {
+  let seed = 11;
+  const random = limit => {
+    seed = (seed * 48271) % 2147483647;
+    return seed % limit;
+  };
+  const units = ['sec', 'ms', 'us'];
+  const toMs = ({ sec, ...rest }) => ({ ...rest, ms: sec * 1000 });
+  const toUs = ({ ms, ...rest }) => ({ ...rest, us: ms * 1000 });
+  for (let run = 0; run < 30; run++) {
+    const clients = [3, 5, 7].map(client => client + 10 * random(5));
+    const all = [
+      await memberOf(clients[0], '1.0.0', texts('sec', 'k')),
+      await memberOf(clients[1], '2.0.0', texts('ms', 'k'), toMs),
+      await memberOf(clients[2], '3.0.0', texts('us', 'k'), (values, version) =>
+        toUs(version === '1.0.0' ? toMs(values) : values)
+      ),
+    ];
+    // What each version shows, in its own unit.
+    const expected = [1, 1000, 1000000];
+    let k = 0;
+    const steps = [
+      // First the reported case, then any order.
+      [0, 1],
+      [1],
+      [2],
+      [0, 2],
+      [2],
+      ...Array.from({ length: 12 }, () =>
+        random(2) ? [random(3)] : [random(3), 1 + random(3)]
+      ),
+    ];
+    for (const [index, [by, value]] of steps.entries()) {
+      if (value === undefined) {
+        change(all[by], 'k', ++k);
+      } else {
+        const own = value * 1000 ** by;
+        change(all[by], units[by], own);
+        // Setting what is there already changes nothing.
+        if (expected[by] !== own) {
+          for (let viewer = by; viewer < 3; viewer++) {
+            expected[viewer] = value * 1000 ** viewer;
+          }
+        }
+      }
+      sync(...all);
+      all.forEach((member, viewer) =>
+        assert.equal(
+          settingsOf(member)[units[viewer]],
+          index ? expected[viewer] : 1000 ** viewer,
+          `run ${run}, step ${index}, version ${viewer + 1}`
+        )
+      );
+      if (k) {
+        all.forEach(member => assert.equal(settingsOf(member).k, k));
+      }
+    }
+    noProblems(...all);
+  }
+});
+
+for (const client of [2, 9])
+  test(`a setting changed twice to values that convert to the same is not lost (client ${client})`, async () => {
+    const newer = texts('mode', 'k', 'm');
+    const convert = ({ theme, ...rest }) => ({
+      ...rest,
+      mode: theme === 'dark' ? 'night' : 'day',
+    });
+    const a = await memberOf(3, '1.0.0', texts('theme', 'k', 'm'));
+    const b = await memberOf(5, '2.0.0', newer, convert);
+    const c = await memberOf(client, '2.0.0', newer, convert);
+    change(a, 'theme', 'dark');
+    change(b, 'k', 1);
+    sync(a, b, c);
+    change(b, 'k', 2);
+    sync(a, b, c);
+    change(c, 'm', 'away');
+    change(a, 'theme', 'light');
+    sync(a, b);
+    change(b, 'k', 3);
+    sync(a, b);
+    change(a, 'theme', 'grey');
+    sync(a, b, c);
+    for (const member of [b, c]) {
+      assert.deepEqual(settingsOf(member), { mode: 'day', k: 3, m: 'away' });
+    }
+    noProblems(a, b, c);
+  });
+
+test('members with three versions agree however often some of them meet', async () => {
+  let seed = 23;
+  const random = limit => {
+    seed = (seed * 48271) % 2147483647;
+    return seed % limit;
+  };
+  // Three names for the same setting, and a theme with several dark ones.
+  const names = [texts('sec', 'theme'), texts('ms', 'mode'), texts('us', 'm')];
+  const second = ({ sec, theme }) => ({
+    ms: sec * 1000,
+    mode: theme > 1 ? 'dark' : 'light',
+  });
+  const third = ({ ms, mode }) => ({ us: ms * 1000, m: mode[0] });
+  const convert = [
+    undefined,
+    second,
+    (values, version) => third(version === '1.0.0' ? second(values) : values),
+  ];
+  for (let run = 0; run < 40; run++) {
+    const members = [];
+    for (let index = 0; index < 6; index++) {
+      const version = index % 3;
+      members.push(
+        await memberOf(
+          1 + index + 10 * random(9),
+          `${version + 1}.0.0`,
+          names[version],
+          convert[version]
+        )
+      );
+    }
+    members[0].host.save(id, { sec: 1, theme: 0 }, true);
+    sync(...members);
+    const time = [1, 1000, 1000000];
+    let theme = 0;
+    for (let round = 1; round <= 6; round++) {
+      const writer = random(6);
+      const painter = 3 * random(2);
+      for (let step = 0; step < 6; step++) {
+        if (random(2)) {
+          const by = writer % 3;
+          const value = (1 + random(3)) * 1000 ** by;
+          if (value !== time[by]) {
+            change(members[writer], ['sec', 'ms', 'us'][by], value);
+            for (let version = by; version < 3; version++) {
+              time[version] = value * 1000 ** (version - by);
+            }
+          }
+        }
+        if (random(2)) {
+          theme = random(4);
+          change(members[painter], 'theme', theme);
+        }
+        sync(members[random(6)], members[random(6)]);
+      }
+      sync(...members);
+      const mode = theme > 1 ? 'dark' : 'light';
+      members.forEach((member, index) => {
+        const values = settingsOf(member);
+        const actual = [
+          [values.sec, values.theme],
+          [values.ms, values.mode],
+          [values.us, values.m],
+        ][index % 3];
+        assert.deepEqual(
+          actual,
+          [time[index % 3], [theme, mode, mode[0]][index % 3]],
+          `run ${run}, round ${round}, member ${index}`
+        );
+      });
+    }
+    noProblems(...members);
+  }
+});
+
+test('a change that an earlier build saved without the values before it is converted', async () => {
+  const current = await memberOf(
+    5,
+    '2.0.0',
+    texts('ms', 'k'),
+    ({ sec, ...rest }) => ({ ...rest, ms: sec * 1000 })
+  );
+  const map = current.doc.getMap('plugin-settings');
+  const object = { k: 1, ms: 1000 };
+  map.set(id, object);
+  map.set(`${id}@version`, '2.0.0');
+  map.set(`${id}@object`, {
+    text: stableText(object),
+    seen: { sec: '1.3', k: '2.5' },
+    base: { '1.0.0': { sec: 1 } },
+  });
+  map.set(`${id}@set:k`, { version: '2.0.0', value: 1, at: 2, by: 5 });
+  map.set(`${id}@set:sec`, { version: '1.0.0', value: 2, at: 3, by: 3 });
+  assert.deepEqual(settingsOf(current), { k: 1, ms: 2000 });
+  change(current, 'k', 2);
+  assert.deepEqual(settingsOf(current), { k: 2, ms: 2000 });
 });
 
 test('nothing keeps a value of a setting that has become a secret', async () => {
