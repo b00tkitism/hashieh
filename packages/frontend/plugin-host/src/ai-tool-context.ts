@@ -1,3 +1,4 @@
+import type { CustomProperties } from './contributions';
 import type { documentHandle } from './doc-handle';
 import type { docsAPI } from './docs-api';
 import { PluginError } from './errors';
@@ -86,7 +87,9 @@ export function toolContext(
       image: (id: string) => read(() => handle.image(id)),
       textRuns: (id: string) => read(() => handle.textRuns(id)),
       parent: (id: string) => read(() => handle.parent(id)),
-      customBlock: (id: string) => read(() => handle.customBlock(id)),
+      customBlock: <P extends CustomProperties = CustomProperties>(
+        id: string
+      ) => read(() => handle.customBlock<P>(id)),
       records(id: string) {
         const records = read(() => handle.records(id));
         return {

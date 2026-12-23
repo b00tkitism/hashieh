@@ -1,4 +1,5 @@
 import type {
+  BlockModel,
   BlockSchema,
   BlockSchemaExtension,
   BlockSchemaIdentifier,
@@ -13,6 +14,7 @@ import type {
   Identifier,
 } from '@toeverything/infra';
 
+import { cardToolbar } from './card-toolbar';
 import { Contributions, inlineFields } from './contributions';
 import type { coreScopes, coreServices } from './core-services';
 import { blockView, fallbackStyle, inlineView } from './custom-views';
@@ -109,7 +111,8 @@ export class ExtensionRegistry {
       registerBlock: (input: unknown) => {
         guard();
         const spec = declarations.addBlock(input, entry);
-        const { defineBlockSchema } = shared['@blocksuite/affine/store'];
+        const { defineBlockSchema, FallbackTextModel } =
+          shared['@blocksuite/affine/store'];
         editor.registerSchema(
           defineBlockSchema({
             flavour: spec.flavour,
@@ -120,15 +123,22 @@ export class ExtensionRegistry {
               // readProperties supplies defaults. Opening a block that
               // predates a field must not write to the document.
               lazyDefaults: true,
+              // insertCustomBlock puts it into a paragraph with its text.
+              mirror: 'affine:paragraph',
             },
             props: internal => ({
               ...(spec.storage?.defaults ?? spec.defaults),
               text: internal.Text(''),
             }),
+            // The view decides what it shows of the text.
+            toModel: () => new FallbackTextModel() as BlockModel<never>,
           })
         );
         const definition = { spec, lifetime };
         editor.registerView(scopes, () => blockView(shared, definition));
+        editor.registerView(['page', 'edgeless'], () =>
+          cardToolbar(shared, spec.flavour)
+        );
         if (declarations.blocks.size === 1 && typeof document !== 'undefined') {
           addStyle(lifetime, fallbackStyle);
         }

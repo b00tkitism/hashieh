@@ -35,7 +35,7 @@ test('custom block rename and type conversion retain the old wire schema across 
     contributions.addBlock(spec, { manifest });
     const store = {
       getBlock: () => ({ model: { flavour } }),
-      getParent: () => undefined,
+      getMirror: () => null,
       updateBlock(id, props) {
         for (const [name, value] of Object.entries(props)) {
           data.get(id).set('prop:' + name, value);
@@ -130,6 +130,7 @@ test('a field the document lacks reads as its default and is never written unask
   const writes = [];
   const store = {
     getBlock: () => ({ model: { flavour } }),
+    getMirror: () => null,
     updateBlock: (id, patch) => writes.push(patch),
   };
   const api = blockAPI(
@@ -298,7 +299,17 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
     readonly: false,
     getModelsByFlavour: () => [note],
     getBlock: id => ({ model: model(id) }),
-    getParent: id => model(parents.get(id)),
+    getParent: target => model(parents.get(target.id ?? target)),
+    // The rule of the real store, which custom-native.mjs uses.
+    getMirror(target) {
+      const id = target.id ?? target;
+      const parent = parents.get(id);
+      const textOf = key => blocks.get(key)?.get('prop:text')?.toString();
+      return blocks.get(id)?.get('sys:flavour') === flavour &&
+        textOf(parent) === textOf(id)
+        ? model(parent)
+        : null;
+    },
     schema: {
       validate(...args) {
         assert.deepEqual(args, ['affine:paragraph', 'affine:note', [flavour]]);

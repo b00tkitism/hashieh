@@ -29,6 +29,7 @@ const block = z
   .object({
     flavour: z.string(),
     version: z.number().int().positive().safe(),
+    label: z.string().min(1).max(80).optional(),
     defaults: properties,
     storage: z
       .object({ defaults: properties, decode: convert, encode: convert })
@@ -53,9 +54,10 @@ const inline = z.union([
 ]);
 export type BlockSpec = z.infer<typeof block>;
 export type InlineSpec = z.infer<typeof inline>;
-export type CustomBlock = {
+export type CustomProperties = Record<string, string | boolean | number>;
+export type CustomBlock<P extends CustomProperties = CustomProperties> = {
   flavour: string;
-  props: Record<string, string | boolean | number>;
+  props: P;
   text: string;
 };
 export type Definition<T> = { spec: T; lifetime: Lifetime };
@@ -121,6 +123,29 @@ export function readProperties(
     }
   }
   return project(spec, checked(defaults, values), true);
+}
+
+/**
+ * The fields for a repair: what is still readable, and defaults for the rest.
+ */
+export function repairProperties(
+  spec: BlockSpec,
+  get: (name: string) => unknown
+) {
+  const defaults = spec.storage?.defaults ?? spec.defaults;
+  const readable = (name: string) => {
+    const value = get(name);
+    return typeof value === typeof defaults[name] &&
+      scalar.safeParse(value).success
+      ? value
+      : undefined;
+  };
+  try {
+    return readProperties(spec, readable);
+  } catch {
+    // Every field is of the right type, but the plugin cannot convert them.
+    return { ...spec.defaults };
+  }
 }
 
 export function inlineFields(spec: InlineSpec) {

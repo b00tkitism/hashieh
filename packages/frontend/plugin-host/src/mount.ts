@@ -22,6 +22,12 @@ export type MountContent = {
    * as it is and compared by identity, so keep each object while it is valid.
    */
   live?: Record<string, unknown>;
+  /**
+   * Plain data that only says how the place is used at the moment, such as
+   * whether it is selected. A view that has no update is not started over for
+   * it, and sees it the next time.
+   */
+  state?: Record<string, unknown>;
 };
 
 type Place = {
@@ -48,8 +54,9 @@ function sameLive(
   );
 }
 
-const copy = ({ props, live }: MountContent) => ({
+const copy = ({ props, live, state }: MountContent) => ({
   ...structuredClone(props),
+  ...state,
   ...live,
 });
 
@@ -62,6 +69,7 @@ const copy = ({ props, live }: MountContent) => ({
 export class MountPoint {
   private content?: MountContent;
   private key?: string;
+  private state?: string;
   private current?: { view: MountedView; subscription: Disposable };
 
   constructor(private readonly place: Place) {}
@@ -71,18 +79,31 @@ export class MountPoint {
     const key = JSON.stringify(next.props);
     const same =
       previous?.mount === next.mount && previous.lifetime === next.lifetime;
-    if (same && key === this.key && sameLive(previous, next)) {
+    const state = JSON.stringify(next.state);
+    const unchanged = same && key === this.key && sameLive(previous, next);
+    if (unchanged && state === this.state) {
       return;
     }
     this.content = next;
     this.key = key;
+    this.state = state;
+    if (unchanged && !this.current?.view.update) {
+      return;
+    }
     if (!same || !this.update(next)) {
       this.mount();
     }
   }
 
+  /** Mount a view again that failed, with the same props. */
+  retry() {
+    if (!this.current) {
+      this.mount();
+    }
+  }
+
   dispose() {
-    this.content = this.key = undefined;
+    this.content = this.key = this.state = undefined;
     this.unmount();
   }
 

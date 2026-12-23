@@ -281,6 +281,45 @@ export function slots(
   slots.register('doc.sidebar', component);
 }
 
+export function customBlocks(host: SDK.ConfigureHost, doc: SDK.DocHandle) {
+  type Card = { front: string; known: boolean; count: number };
+  host.registerBlock({
+    flavour: 'org.example:card',
+    version: 1,
+    label: 'Card',
+    defaults: { front: '', known: false, count: 0 },
+    mount: (el, { props, selected, text }) => {
+      props satisfies Card;
+      ({}) as Card satisfies typeof props;
+      selected satisfies boolean;
+      // @ts-expect-error The spec has no such field.
+      el.title = text + props.back;
+      return { dispose() {} };
+    },
+  });
+  host.registerBlock({
+    flavour: 'org.example:old',
+    version: 2,
+    defaults: { amount: '' },
+    storage: {
+      defaults: { count: 0 },
+      // @ts-expect-error The converted fields are those of the defaults.
+      decode: ({ count }) => ({ count }),
+      encode: ({ amount }) => ({ count: Number(amount) }),
+    },
+    mount: () => ({ dispose() {} }),
+  });
+  const card = doc.customBlock<Card>('card');
+  card?.props.known satisfies boolean | undefined;
+  doc.updateCustomBlock<Card>('card', { props: { known: true } });
+  doc.updateCustomBlock('card', { ...card!, text: 'New' }, card);
+  doc.updateCustomBlock('card', { text: 'New' }, { expected: card });
+  // @ts-expect-error The type of the field is another one.
+  doc.updateCustomBlock<Card>('card', { props: { known: 'yes' } });
+  doc.moveBlock('card', { before: 'other' });
+  doc.moveBlock('card', 'note', 'other');
+}
+
 // Prove that drift fails. An unused expectation is itself an error.
 export function drift(
   result: Omit<Context, 'assetUrl'> & { assetUrl(path: string): number },

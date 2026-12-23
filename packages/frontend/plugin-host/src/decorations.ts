@@ -1,4 +1,4 @@
-import { PluginError } from './errors';
+import { errorText, PluginError } from './errors';
 import { invoke, type Lifetime } from './lifetime';
 import { addStyle } from './ui';
 
@@ -71,7 +71,12 @@ function rangesFor(line: Element, options: Options) {
   return ranges;
 }
 
-function observe(editor: HTMLElement, highlight: Highlight, options: Options) {
+function observe(
+  editor: HTMLElement,
+  highlight: Highlight,
+  options: Options,
+  report: (error: unknown) => void
+) {
   const lines = new Map<Element, Range[]>();
   const clear = (line: Element) => {
     for (const range of lines.get(line) ?? []) {
@@ -84,15 +89,19 @@ function observe(editor: HTMLElement, highlight: Highlight, options: Options) {
     if (line.closest('editor-host') !== editor || !line.closest('rich-text')) {
       return;
     }
-    invoke(() => {
-      const ranges = rangesFor(line, options);
-      if (ranges.length) {
-        lines.set(line, ranges);
-      }
-      for (const range of ranges) {
-        highlight.add(range);
-      }
-    }, 'Text decoration failed');
+    invoke(
+      () => {
+        const ranges = rangesFor(line, options);
+        if (ranges.length) {
+          lines.set(line, ranges);
+        }
+        for (const range of ranges) {
+          highlight.add(range);
+        }
+      },
+      'Text decoration failed',
+      report
+    );
   };
   const observer = new MutationObserver(mutations => {
     const dirty = new Set<Element>();
@@ -149,7 +158,8 @@ function observe(editor: HTMLElement, highlight: Highlight, options: Options) {
       ) {
         invoke(
           () => options.click?.(range.toString()),
-          'Decoration click failed'
+          'Decoration click failed',
+          report
         );
         break;
       }
@@ -206,7 +216,17 @@ export class Decorations {
     }`
     );
     CSS.highlights.set(name, highlight);
-    const attach: Attach = editor => observe(editor, highlight, options);
+    // It runs for every line and key, so report the same failure only once.
+    let known: string | undefined;
+    const report = (error: unknown) => {
+      const text = errorText(error);
+      if (text !== known) {
+        known = text;
+        lifetime.report('decorateText', error);
+      }
+    };
+    const attach: Attach = editor =>
+      observe(editor, highlight, options, report);
     this.providers.add(attach);
     const token = lifetime.add(() => {
       this.providers.delete(attach);

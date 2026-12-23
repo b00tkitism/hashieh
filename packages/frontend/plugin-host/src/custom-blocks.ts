@@ -1,33 +1,70 @@
-import { type BlockAccess, range } from './block-access';
+import { deleteBlankLine } from '@blocksuite/affine/store';
+import type * as Y from 'yjs';
+import { z } from 'zod';
+
+import { type BlockAccess, type Placement, range } from './block-access';
 import {
   Contributions,
   type CustomBlock,
+  type CustomProperties,
   readProperties,
+  repairProperties,
 } from './contributions';
-import { PluginError } from './errors';
+import { errorText, parse, PluginError } from './errors';
+import type { Json } from './json';
 import { updateText } from './text-diff';
+
+const updateOptions = z
+  .object({
+    expected: z.custom<CustomBlock>().optional(),
+    replaceInvalid: z.boolean().optional(),
+  })
+  .strict();
+type Options = CustomBlock | z.input<typeof updateOptions>;
+type Patch = {
+  flavour?: string;
+  text?: string;
+  props?: Partial<CustomProperties>;
+};
+
+/** Everything stored for a block apart from its text, whatever its type. */
+const storedFields = (block: Y.Map<unknown>): Record<string, Json> =>
+  JSON.parse(
+    JSON.stringify(
+      Object.fromEntries(
+        [...block]
+          .filter(([key]) => key.startsWith('prop:') && key !== 'prop:text')
+          .map(([key, value]) => [key.slice(5), value])
+      )
+    )
+  );
 
 // Registered plugin blocks and inline fields. Native blocks use blocks.ts.
 export function customBlockAPI(
-  { blocks, guard, get, text, writable }: BlockAccess,
+  { blocks, guard, text, writable, place }: BlockAccess,
   contributions = new Contributions()
 ) {
-  function customBlock(id: string): CustomBlock | undefined {
+  /** A block that this plugin registered, with its stored fields. */
+  function own(id: string) {
     guard();
     const block = blocks.get(id);
-    const flavour = block?.get('sys:flavour');
-    if (!block || typeof flavour !== 'string') {
-      return;
-    }
-    const spec = contributions.blocks.get(flavour);
-    if (spec) {
-      return {
-        flavour,
-        text: text(id).toString(),
-        props: readProperties(spec, key => block.get('prop:' + key)),
-      };
-    }
-    return undefined;
+    const spec = contributions.blocks.get(String(block?.get('sys:flavour')));
+    return block && spec && { block, spec };
+  }
+  // The fields match the defaults, whose type only the plugin knows.
+  const read = <P extends CustomProperties>(
+    id: string,
+    { block, spec }: NonNullable<ReturnType<typeof own>>
+  ): CustomBlock<P> => ({
+    flavour: spec.flavour,
+    text: text(id).toString(),
+    props: readProperties(spec, key => block.get('prop:' + key)) as P,
+  });
+  function customBlock<P extends CustomProperties = CustomProperties>(
+    id: string
+  ): CustomBlock<P> | undefined {
+    const found = own(id);
+    return found && read<P>(id, found);
   }
   return {
     customBlock,
@@ -46,90 +83,114 @@ export function customBlockAPI(
         contributions.validateInline(value, attributes)
       );
     },
-    insertCustomBlock(input: CustomBlock, after?: string) {
+    /**
+     * The same as customBlock, but it does not throw if the stored fields are
+     * not what the plugin expects.
+     */
+    readCustomBlock<P extends CustomProperties = CustomProperties>(id: string) {
+      const found = own(id);
+      if (!found) {
+        return undefined;
+      }
+      const { spec, block } = found;
+      try {
+        return { status: 'ready' as const, block: read<P>(id, found) };
+      } catch (error) {
+        return {
+          status: 'invalid' as const,
+          flavour: spec.flavour,
+          text: text(id).toString(),
+          stored: storedFields(block),
+          reason: errorText(error),
+        };
+      }
+    },
+    insertCustomBlock(input: CustomBlock, at?: string | Placement) {
       const { store, Text } = writable();
       const values = contributions.validateBlock(input);
-      const container =
-        after === undefined
-          ? store.getModelsByFlavour('affine:note')[0]
-          : store.getParent(after);
-      if (!container) {
-        throw new PluginError(
-          'not_found',
-          after === undefined
-            ? 'No note in this document'
-            : 'Source block removed'
-        );
-      }
-      const index =
-        after === undefined
-          ? undefined
-          : container.children.findIndex(c => c.id === after) + 1;
-      if (index === 0) {
-        throw new PluginError('not_found', 'Source block removed');
-      }
+      const { parent, flavour, index, blank } = place(at);
       // Check both relationships before writing the portable parent, so that a
       // plugin can catch the error and go on.
-      store.schema.validate('affine:paragraph', container.flavour, [
-        input.flavour,
-      ]);
+      store.schema.validate('affine:paragraph', flavour, [input.flavour]);
       const child = { ...values, text: new Text(input.text) };
-      const parent = store.addBlock(
+      const holder = store.addBlock(
         'affine:paragraph',
         { text: new Text(input.text) },
-        container.id,
+        parent,
         index
       );
-      return store.addBlock(input.flavour, child, parent);
+      const id = store.addBlock(input.flavour, child, holder);
+      if (blank) {
+        deleteBlankLine(blank, id);
+      }
+      return id;
     },
-    updateCustomBlock(id: string, input: CustomBlock, expected?: CustomBlock) {
+    updateCustomBlock(id: string, input: Patch, options?: Options) {
       const { store } = writable();
-      const values = contributions.validateBlock(input);
-      const model = store.getBlock(id)?.model;
-      if (!model || model.flavour !== input.flavour) {
+      // An earlier form of this method took the expected block itself.
+      const { expected, replaceInvalid } =
+        typeof options === 'object' && 'flavour' in options
+          ? { expected: options, replaceInvalid: false }
+          : parse(updateOptions, options ?? {});
+      const found = own(id);
+      if (
+        !found ||
+        (input.flavour ?? found.spec.flavour) !== found.spec.flavour
+      ) {
         throw new PluginError('stale', 'Custom block changed');
       }
-      if (expected || contributions.blocks.get(input.flavour)?.storage) {
-        const current = customBlock(id);
-        if (!current) {
-          throw new PluginError('stale', 'Custom block changed');
-        }
-        if (expected) {
-          contributions.assertUnchanged(current, expected);
-        }
-        guard(true);
+      const { spec, block } = found;
+      const { flavour } = spec;
+      const content = text(id);
+      const changes = Object.fromEntries(
+        Object.entries(input.props ?? {}).filter(
+          (entry): entry is [string, string | boolean | number] =>
+            entry[1] !== undefined
+        )
+      );
+      // What the patch leaves out stays as it is, so it has to be readable.
+      const isComplete =
+        !spec.storage &&
+        Object.keys(spec.defaults).every(key => Object.hasOwn(changes, key));
+      let props = {};
+      if (expected || replaceInvalid || !isComplete) {
+        const stored = (key: string) => block.get('prop:' + key);
+        props = replaceInvalid
+          ? repairProperties(spec, stored)
+          : readProperties(spec, stored);
       }
+      if (expected) {
+        const current = { flavour, text: content.toString(), props };
+        contributions.assertUnchanged(current, expected as CustomBlock);
+      }
+      const next = input.text ?? content.toString();
+      const values = contributions.validateBlock({
+        flavour,
+        text: next,
+        props: { ...props, ...changes },
+      });
+      // Decoding ran code of the plugin, which can close the note.
+      guard(true);
       // Reassigning an unchanged Y.Map field would compete with another
       // editor's offline change. Compare the encoded fields, since two
       // versions of a plugin may use different public names for them.
       // A field the document does not have yet still reads as its default.
-      const block = get(id);
-      const spec = contributions.blocks.get(input.flavour);
-      const defaults = spec?.storage?.defaults ?? spec?.defaults;
+      const defaults = spec.storage?.defaults ?? spec.defaults;
       const patch: Record<string, unknown> = {};
       for (const [field, value] of Object.entries(values)) {
-        if (
-          !Object.is(block.get('prop:' + field) ?? defaults?.[field], value)
-        ) {
+        if (!Object.is(block.get('prop:' + field) ?? defaults[field], value)) {
           patch[field] = value;
         }
       }
-      const content = text(id);
-      const parent =
-        content.toString() === input.text ? undefined : store.getParent(id);
-      const mirror =
-        parent?.flavour === 'affine:paragraph' &&
-        parent.children.length === 1 &&
-        parent.text &&
-        parent.text.toString() === content.toString();
+      const mirror = store.getMirror(id);
       if (Object.keys(patch).length) {
         store.updateBlock(id, patch);
       }
       // Another device may be writing in the same text. Keep it, and with it
       // what is typed there now.
-      updateText(content, input.text);
+      updateText(content, next);
       if (mirror) {
-        updateText(text(parent.id), input.text);
+        updateText(text(mirror.id), next);
       }
     },
   };

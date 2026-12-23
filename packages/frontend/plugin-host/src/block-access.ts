@@ -1,8 +1,10 @@
+import type { NoteBlockModel } from '@blocksuite/affine/model';
 import type { Store, Text } from '@blocksuite/affine/store';
 import * as Y from 'yjs';
+import { z } from 'zod';
 
 import type { CanvasTools } from './canvas-native';
-import { PluginError } from './errors';
+import { parse, PluginError } from './errors';
 
 export function range(text: Y.Text, start: number, length: number) {
   if (
@@ -30,6 +32,21 @@ export type ActiveEditor = {
   Text: typeof Text;
   canvas: CanvasTools;
 };
+
+const placement = z
+  .object({
+    before: z.string().optional(),
+    after: z.string().optional(),
+    parent: z.string().optional(),
+    replaceEmpty: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    ({ before, after, parent }) =>
+      [before, after, parent].filter(id => id !== undefined).length < 2,
+    'Give one of before, after and parent'
+  );
+export type Placement = z.input<typeof placement>;
 
 // The lookups and checks shared by native and custom block methods.
 export function blockAccess(
@@ -86,12 +103,65 @@ export function blockAccess(
       throw new PluginError('invalid', 'Unsupported parent');
     }
     const list = children(parent);
-    if (before !== undefined && !list.includes(before)) {
+    if (before === undefined) {
+      return list.length;
+    }
+    // A custom block stands for the hidden paragraph around it.
+    const index = list.includes(before)
+      ? list.indexOf(before)
+      : list.indexOf(active()?.store.getMirror(before)?.id ?? '');
+    if (index < 0) {
       throw new PluginError('stale', 'Target is not a child of the parent');
     }
-    return before === undefined ? list.length : list.indexOf(before);
+    return index;
   };
-  return { blocks, guard, get, text, children, parent, writable, position };
+  /** Where a plugin wants a block. `blank` is an empty line to replace. */
+  const place = (at: string | Placement = {}) => {
+    const { store } = writable();
+    const { before, after, parent, replaceEmpty } = parse(
+      placement,
+      typeof at === 'string' ? { after: at } : at
+    );
+    const beside = before ?? after;
+    if (beside === undefined) {
+      const notes = store.getModelsByFlavour('affine:note') as NoteBlockModel[];
+      const container =
+        parent ?? (notes.find(note => note.isPageBlock?.()) ?? notes[0])?.id;
+      if (container === undefined) {
+        throw new PluginError('not_found', 'No note in this document');
+      }
+      const index = position(container);
+      const flavour = String(get(container).get('sys:flavour'));
+      return { parent: container, flavour, index };
+    }
+    const target = store.getBlock(beside)?.model;
+    const anchor = target && (store.getMirror(target) ?? target);
+    const container = anchor && store.getParent(anchor);
+    if (!container) {
+      throw new PluginError('not_found', 'Source block removed');
+    }
+    const index = container.children.findIndex(({ id }) => id === anchor.id);
+    return {
+      parent: container.id,
+      flavour: container.flavour,
+      index: before === undefined ? index + 1 : index,
+      blank:
+        replaceEmpty && anchor.flavour === 'affine:paragraph'
+          ? anchor
+          : undefined,
+    };
+  };
+  return {
+    blocks,
+    guard,
+    get,
+    text,
+    children,
+    parent,
+    writable,
+    position,
+    place,
+  };
 }
 
 export type BlockAccess = ReturnType<typeof blockAccess>;

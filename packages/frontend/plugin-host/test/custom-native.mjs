@@ -1,0 +1,564 @@
+// Custom blocks under the real editor: keyboard, mouse, clipboard, toolbar and
+// Undo. A card and the hidden paragraph above it act as one block.
+//   node test/custom-native.mjs [--webkit]
+import assert from 'node:assert/strict';
+
+import {
+  caret,
+  check,
+  finish,
+  isWebKit,
+  mod,
+  settle,
+  tree,
+  undo,
+  visible,
+} from './custom-page.mjs';
+
+const whole = ['above', 'Fallback', '  card: Fallback', 'below'];
+const press = async (page, ...keys) => {
+  for (const key of keys) {
+    await page.keyboard.press(key);
+    await settle(page);
+  }
+};
+const isCardSelected = page =>
+  page.evaluate(() => selectedBlocks().join() === card);
+
+await check(
+  'a card is reached from below, deleted and restored',
+  async page => {
+    await page.evaluate(() => openCard());
+    assert.deepEqual(await visible(page), ['above', 'Fallback', 'below']);
+    await caret(page, 'below', 'Home');
+    await press(page, 'ArrowUp');
+    assert(await isCardSelected(page));
+    await press(page, 'Delete');
+    assert.deepEqual(await tree(page), ['above', 'below']);
+    await undo(page);
+    assert.deepEqual(await tree(page), whole);
+    assert.deepEqual(await visible(page), ['above', 'Fallback', 'below']);
+  }
+);
+
+await check('arrows go over a card in both directions', async page => {
+  await page.evaluate(() => openCard());
+  await caret(page, 'above');
+  await press(page, 'ArrowDown');
+  assert(await isCardSelected(page), 'down');
+  await press(page, 'ArrowDown');
+  await page.keyboard.type('x');
+  await settle(page);
+  assert.equal((await tree(page)).at(-1), 'xbelow');
+  await press(page, 'ArrowUp');
+  assert(await isCardSelected(page), 'up');
+  await press(page, 'ArrowUp');
+  await page.keyboard.type('y');
+  await settle(page);
+  assert.match((await tree(page))[0], /y/);
+});
+
+await check('Backspace below and Delete above a card select it', async page => {
+  await page.evaluate(() => openCard());
+  await caret(page, 'below', 'Home');
+  await press(page, 'Backspace');
+  assert(await isCardSelected(page), 'Backspace');
+  assert.deepEqual(await tree(page), whole);
+  await caret(page, 'above');
+  await press(page, 'Delete');
+  assert(await isCardSelected(page), 'Delete');
+  assert.deepEqual(await tree(page), whole);
+});
+
+await check('Enter on a selected card starts a line below it', async page => {
+  await page.evaluate(() => openCard());
+  await caret(page, 'above');
+  await page.evaluate(() => selectBlock(card));
+  await press(page, 'Enter');
+  await page.keyboard.type('next');
+  await settle(page);
+  assert.deepEqual(await tree(page), [...whole.slice(0, 3), 'next', 'below']);
+});
+
+await check(
+  'a click selects a card, but not one in its controls',
+  async page => {
+    await page.evaluate(() => openCard());
+    await page.locator('.card').click({ position: { x: 4, y: 4 } });
+    await settle(page);
+    assert(await isCardSelected(page));
+    assert.equal(await page.evaluate(() => shown[card].selected), true);
+    assert(
+      await page
+        .locator('affine-ext-block affine-block-selection')
+        .evaluate(el => el.checkVisibility())
+    );
+    await page.locator('.card input').click();
+    await settle(page);
+    assert.equal(await page.evaluate(() => shown[card].selected), false);
+    await page.keyboard.type('!');
+    assert.match(await page.locator('.card input').inputValue(), /!/);
+    assert.deepEqual(await tree(page), whole);
+    assert.deepEqual(await page.evaluate(() => log.map(([name]) => name)), [
+      'mount',
+      'update',
+      'update',
+    ]);
+  }
+);
+
+await check(
+  'selecting a card without update does not restart it',
+  async page => {
+    await page.evaluate(() => openCard({ name: 'plain' }));
+    await page.locator('.plain').click({ position: { x: 4, y: 4 } });
+    await settle(page);
+    assert(await isCardSelected(page));
+    assert.deepEqual(await page.evaluate(() => log), [
+      ['mount', await page.evaluate(() => card)],
+    ]);
+  }
+);
+
+await check('a line indented under a card leaves it as it is', async page => {
+  await page.evaluate(() => openCard());
+  await caret(page, 'below', 'Home');
+  await press(page, 'Tab');
+  assert.deepEqual(await tree(page), [...whole.slice(0, 3), '  below']);
+  assert.deepEqual(await visible(page), ['above', 'Fallback', 'below']);
+  const left = selector =>
+    page.locator(selector).evaluate(el => el.getBoundingClientRect().left);
+  const own = await page.evaluate(() => `[data-block-id="${below}"]`);
+  assert((await left(own)) > (await left('.card')) + 10, 'indented');
+  await page.evaluate(() =>
+    doc.transact(() =>
+      doc.updateCustomBlock(card, { ...doc.customBlock(card), text: 'New' })
+    )
+  );
+  assert.deepEqual((await tree(page)).slice(1), [
+    'New',
+    '  card: New',
+    '  below',
+  ]);
+  await page.evaluate(() => store.resetHistory());
+  // Only the card goes. The line below keeps its place.
+  await page.evaluate(() => selectBlock(card));
+  await press(page, 'Backspace');
+  assert.deepEqual(await tree(page), ['above', 'below']);
+  await undo(page);
+  assert.deepEqual((await tree(page)).slice(1), [
+    'New',
+    '  card: New',
+    '  below',
+  ]);
+});
+
+await check('a paragraph that the user changed stays', async page => {
+  await page.evaluate(() => openCard());
+  await page.evaluate(() => {
+    store.updateBlock(holder, { text: new YText('Mine') });
+    store.resetHistory();
+  });
+  await settle(page);
+  assert.deepEqual(await visible(page), ['above', 'Mine', 'Fallback', 'below']);
+  await caret(page, 'above');
+  await page.evaluate(() => selectBlock(card));
+  await press(page, 'Delete');
+  assert.deepEqual(await tree(page), ['above', 'Mine', 'below']);
+});
+
+// WebKit on Linux has no clipboard shortcuts for selected blocks.
+if (!isWebKit) {
+  await check('cut, copy and paste take the card with its text', async page => {
+    await page.evaluate(() => openCard());
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(card));
+    await press(page, `${mod}+x`);
+    assert.deepEqual(await tree(page), ['above', 'below']);
+    await caret(page, 'below');
+    await press(page, 'Enter', `${mod}+v`);
+    const pasted = ['Fallback', '  card: Fallback'];
+    assert.deepEqual((await tree(page)).filter(Boolean), [
+      'above',
+      'below',
+      ...pasted,
+    ]);
+  });
+
+  await check('a selection of several blocks includes the card', async page => {
+    await page.evaluate(() => openCard());
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(above, card));
+    await press(page, `${mod}+c`, 'Delete');
+    assert.deepEqual(await tree(page), ['below']);
+    await caret(page, 'below');
+    await press(page, 'Enter', `${mod}+v`);
+    assert.deepEqual((await tree(page)).filter(Boolean), [
+      'below',
+      'above',
+      'Fallback',
+      '  card: Fallback',
+    ]);
+  });
+}
+
+await check('text selected across a card is deleted with it', async page => {
+  await page.evaluate(() => openCard());
+  await caret(page, 'above', 'Home');
+  await press(page, 'ArrowRight', 'ArrowRight');
+  await page.evaluate(() => {
+    std.selection.setGroup('note', [
+      std.selection.create(TextSelection, {
+        from: { blockId: above, index: 2, length: 3 },
+        to: { blockId: below, index: 0, length: 2 },
+      }),
+    ]);
+  });
+  await settle(page);
+  await press(page, 'Backspace');
+  assert.deepEqual(await tree(page), ['ablow']);
+  await undo(page);
+  assert.deepEqual(await tree(page), whole);
+});
+
+await check('the keyboard moves a card with its text', async page => {
+  await page.evaluate(() => openCard());
+  await caret(page, 'above');
+  await page.evaluate(() => selectBlock(card));
+  await press(page, `${mod}+Alt+ArrowDown`);
+  assert.deepEqual(await tree(page), [
+    'above',
+    'below',
+    'Fallback',
+    '  card: Fallback',
+  ]);
+  await undo(page);
+  assert.deepEqual(await tree(page), whole);
+});
+
+await check(
+  'a card has a toolbar with its own and native actions',
+  async page => {
+    await page.evaluate(() => openCard());
+    await page.locator('.card').click({ position: { x: 4, y: 4 } });
+    await page.locator('editor-toolbar').getByLabel('flip').click();
+    await page.waitForFunction(() => calls.length === 1);
+    assert.deepEqual(
+      await page.evaluate(() => [calls[0][0], calls[0][1].flavour]),
+      ['cards.flip', await page.evaluate(() => flavour)]
+    );
+    const more = async name => {
+      await page.evaluate(() => selectBlock());
+      await page.evaluate(() => selectBlock(card));
+      await page.locator('editor-toolbar').getByLabel('More menu').click();
+      await page
+        .locator('editor-toolbar editor-menu-action')
+        .filter({ hasText: name })
+        .click();
+      await settle(page);
+    };
+    await more('mark');
+    await page.waitForFunction(() => calls.length === 2);
+    const button = async name => {
+      await page
+        .locator('editor-toolbar')
+        .getByLabel(name, { exact: true })
+        .click();
+      await settle(page);
+    };
+    await page.evaluate(() => selectBlock(card));
+    await button('Duplicate');
+    assert.deepEqual(await tree(page), [
+      'above',
+      'Fallback',
+      '  card: Fallback',
+      ...whole.slice(1),
+    ]);
+    await page.evaluate(() => selectBlock(card));
+    await button('Delete');
+    assert.deepEqual(await tree(page), whole);
+  }
+);
+
+await check('a marker appears beside a card', async page => {
+  await page.evaluate(() => openCard());
+  await page.evaluate(() => {
+    ctx.ui.registerBlockMarkers('cards.mark').set(doc.id, [card]);
+  });
+  await page.locator('affine-ext-block .affine-ext-marker').click();
+  await page.waitForFunction(() => calls.length === 1);
+});
+
+/** Run in the page: one transaction, then the note, then one Undo. */
+const step = (page, name, args = []) =>
+  page.evaluate(
+    async ([name, args]) => {
+      const before = JSON.stringify(tree());
+      store.resetHistory();
+      let result;
+      try {
+        doc.transact(() => {
+          result = doc[name](...args);
+        });
+      } catch (error) {
+        return { code: error.code, kept: JSON.stringify(tree()) === before };
+      }
+      const after = tree();
+      store.undo();
+      const undone = JSON.stringify(tree()) === before && !store.canUndo;
+      store.redo();
+      return { after, undone, result };
+    },
+    [name, args]
+  );
+const ids = page =>
+  page.evaluate(() => ({ note, above, below, card, holder, flavour }));
+
+await check('a plugin inserts a block where it wants', async page => {
+  await page.evaluate(() => openCard());
+  const { note, above, below, card, holder, flavour } = await ids(page);
+  const block = { flavour, text: 'New', props: { title: 'a', count: 1 } };
+  const added = ['New', '  card: New'];
+  const inserted = async (at, want) => {
+    const { after, undone, result } = await step(page, 'insertCustomBlock', [
+      block,
+      at,
+    ]);
+    assert.deepEqual(after, want, JSON.stringify(at));
+    assert(undone, JSON.stringify(at));
+    await page.evaluate(() => store.undo());
+    return result;
+  };
+  await inserted(undefined, [...whole, ...added]);
+  await inserted({ parent: note }, [...whole, ...added]);
+  await inserted({ before: above }, [...added, ...whole]);
+  await inserted(above, ['above', ...added, ...whole.slice(1)]);
+  await inserted({ after: above }, ['above', ...added, ...whole.slice(1)]);
+  // Beside another card, not inside the hidden paragraph of that card.
+  await inserted(card, [...whole.slice(0, 3), ...added, 'below']);
+  await inserted({ before: card }, ['above', ...added, ...whole.slice(1)]);
+  await inserted({ after: holder }, [...whole.slice(0, 3), ...added, 'below']);
+  await inserted({ parent: below }, [...whole, ...added.map(x => '  ' + x)]);
+  // A line with text stays, an empty one goes, along with this step only.
+  await inserted({ after: below, replaceEmpty: true }, [...whole, ...added]);
+  await page.evaluate(() => store.updateBlock(above, { text: new YText('') }));
+  await inserted({ before: above, replaceEmpty: true }, [
+    ...added,
+    ...whole.slice(1),
+  ]);
+  for (const [at, code] of [
+    [{ after: 'gone' }, 'not_found'],
+    [{ parent: 'gone' }, 'not_found'],
+    [{ after: above, before: above }, 'invalid'],
+    [{ behind: above }, 'invalid'],
+  ]) {
+    const result = await step(page, 'insertCustomBlock', [block, at]);
+    assert.deepEqual(result, { code, kept: true });
+  }
+});
+
+await check('a plugin moves and deletes its own block by ID', async page => {
+  await page.evaluate(() => openCard());
+  const { note, above, below, card, holder, flavour } = await ids(page);
+  const own = whole.slice(1, 3);
+  const moved = async (args, want) => {
+    const { after, undone } = await step(page, 'moveBlock', [card, ...args]);
+    assert.deepEqual(after, want, JSON.stringify(args));
+    if (JSON.stringify(want) !== JSON.stringify(whole)) {
+      assert(undone, JSON.stringify(args));
+      await page.evaluate(() => store.undo());
+    }
+  };
+  await moved([note], ['above', 'below', ...own]);
+  await moved([note, above], [...own, 'above', 'below']);
+  await moved([{ after: below }], ['above', 'below', ...own]);
+  await moved([{ before: above }], [...own, 'above', 'below']);
+  await moved(
+    [{ parent: above }],
+    ['above', ...own.map(x => '  ' + x), 'below']
+  );
+  // Where it is already.
+  for (const args of [
+    [note, below],
+    [{ after: above }],
+    [{ before: below }],
+    [holder],
+  ]) {
+    await moved(args, whole);
+  }
+  const expected = { flavour, text: 'Fallback', props: {} };
+  assert.deepEqual(await step(page, 'deleteBlock', [card, { expected }]), {
+    code: 'stale',
+    kept: true,
+  });
+  expected.props = { title: 'hello', count: 0 };
+  assert.deepEqual(await step(page, 'deleteBlock', [above, { expected }]), {
+    code: 'invalid',
+    kept: true,
+  });
+  const { after, undone } = await step(page, 'deleteBlock', [
+    card,
+    { expected },
+  ]);
+  assert.deepEqual(after, ['above', 'below']);
+  assert(undone);
+});
+
+await check('only the card goes if its paragraph is shared', async page => {
+  await page.evaluate(() => openCard());
+  const { note, below, card } = await ids(page);
+  await page.evaluate(() => doc.transact(() => doc.moveBlock(below, holder)));
+  const shared = [...whole.slice(0, 3), '  below'];
+  assert.deepEqual(await tree(page), shared);
+  let result = await step(page, 'moveBlock', [card, note]);
+  assert.deepEqual(result.after, ['above', 'below', ...whole.slice(1, 3)]);
+  assert(result.undone);
+  await page.evaluate(() => store.undo());
+  // Below its own neighbour.
+  result = await step(page, 'moveBlock', [card, { after: below }]);
+  assert.deepEqual(result.after, ['above', 'below', ...whole.slice(1, 3)]);
+  await page.evaluate(() => store.undo());
+  result = await step(page, 'deleteBlock', [card]);
+  assert.deepEqual(result.after, ['above', 'below']);
+  assert(result.undone);
+});
+
+await check('fields that a plugin cannot read can be repaired', async page => {
+  await page.evaluate(() => openCard());
+  const { card } = await ids(page);
+  const stored = () =>
+    page.evaluate(() => store.getModelById(card).yBlock.get('prop:count'));
+  assert.deepEqual(await page.evaluate(() => doc.readCustomBlock(card)), {
+    status: 'ready',
+    block: {
+      flavour: await page.evaluate(() => flavour),
+      text: 'Fallback',
+      props: { title: 'hello', count: 0 },
+    },
+  });
+  await page.evaluate(() => {
+    store.getModelById(card).yBlock.set('prop:count', 'many');
+    store.resetHistory();
+  });
+  await settle(page);
+  const { reason, ...read } = await page.evaluate(() =>
+    doc.readCustomBlock(card)
+  );
+  assert.match(reason, /count/);
+  assert.deepEqual(read, {
+    status: 'invalid',
+    flavour: await page.evaluate(() => flavour),
+    text: 'Fallback',
+    stored: { title: 'hello', count: 'many' },
+  });
+  // The user still reads the text, and Settings has the reason once.
+  assert.deepEqual(await visible(page), ['above', 'below']);
+  assert(await page.getByText('Fallback').filter({ visible: true }).count());
+  assert.equal(
+    await page.evaluate(
+      () =>
+        entry.problems.records.filter(({ error }) => /count/.test(error)).length
+    ),
+    1
+  );
+  assert.deepEqual(
+    await step(page, 'updateCustomBlock', [card, { text: 'New' }]),
+    { code: 'invalid', kept: true }
+  );
+  assert.equal(await stored(), 'many');
+  const repaired = await step(page, 'updateCustomBlock', [
+    card,
+    { text: 'New' },
+    { replaceInvalid: true },
+  ]);
+  assert.deepEqual(repaired.after.slice(1, 3), ['New', '  card: New']);
+  assert(repaired.undone);
+  assert.equal(await stored(), 0);
+  assert.deepEqual(await page.evaluate(() => doc.customBlock(card).props), {
+    title: 'hello',
+    count: 0,
+  });
+  await page.locator('.card').waitFor();
+  await page.evaluate(() => store.undo());
+  assert.equal(await stored(), 'many');
+});
+
+await check('a patch leaves the other fields alone', async page => {
+  await page.evaluate(() => openCard());
+  const { card } = await ids(page);
+  await page.evaluate(() =>
+    doc.transact(() => {
+      doc.updateCustomBlock(card, { props: { count: 4 } });
+      doc.updateCustomBlock(card, { props: { title: 'b' } });
+      const expected = doc.customBlock(card);
+      doc.updateCustomBlock(card, { text: 'New' }, { expected });
+    })
+  );
+  assert.deepEqual(await page.evaluate(() => doc.customBlock(card)), {
+    flavour: await page.evaluate(() => flavour),
+    text: 'New',
+    props: { title: 'b', count: 4 },
+  });
+});
+
+await check(
+  'a view that fails is reported and can be tried again',
+  async page => {
+    await page.evaluate(async () => {
+      window.broken = true;
+      await openCard({ name: 'fragile' });
+    });
+    const failures = () =>
+      page.evaluate(
+        () =>
+          entry.problems.records.filter(({ error }) => /Broken/.test(error))
+            .length
+      );
+    const retry = page.locator('affine-ext-mount').getByText('Retry');
+    assert.equal(await failures(), 1);
+    assert(await page.getByText('Fallback').filter({ visible: true }).count());
+    // Selecting the block is not another try, pressing the button is.
+    await page.evaluate(() => selectBlock(card));
+    await settle(page);
+    assert.equal(await failures(), 1);
+    await retry.click();
+    assert.equal(await failures(), 2);
+    await page.evaluate(() => (window.broken = false));
+    await retry.click();
+    await page.locator('.fragile').waitFor();
+    assert.equal(await retry.count(), 0);
+  }
+);
+
+await check(
+  'without the plugin the text stays and can be edited',
+  async page => {
+    await page.evaluate(() => openCard());
+    await page.evaluate(async () => {
+      const update = stateOf();
+      await start(false);
+      await openNote({ update });
+      await new Promise(resolve => setTimeout(resolve, 100));
+    });
+    assert.deepEqual(await visible(page), ['above', 'Fallback', 'below']);
+    await caret(page, 'Fallback');
+    await page.keyboard.type(' text');
+    await settle(page);
+    await page.evaluate(async () => {
+      const update = stateOf();
+      window.changed = store.getBlock(card);
+      await start();
+      await openNote({ update });
+      await new Promise(resolve => setTimeout(resolve, 100));
+    });
+    // The user changed the paragraph, so it is not a mere copy any more.
+    assert.deepEqual(await visible(page), [
+      'above',
+      'Fallback text',
+      'Fallback',
+      'below',
+    ]);
+  }
+);
+
+await finish();

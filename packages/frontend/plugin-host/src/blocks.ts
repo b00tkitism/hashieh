@@ -1,8 +1,14 @@
+import { deleteBlankLine } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 import { z } from 'zod';
 
-import { type ActiveEditor, blockAccess, range } from './block-access';
-import type { Contributions } from './contributions';
+import {
+  type ActiveEditor,
+  blockAccess,
+  type Placement,
+  range,
+} from './block-access';
+import type { Contributions, CustomBlock } from './contributions';
 import { customBlockAPI } from './custom-blocks';
 import { parse, PluginError } from './errors';
 import type { TextRun } from './read-blocks';
@@ -123,9 +129,19 @@ export function blockAPI(
   contributions?: Contributions
 ) {
   const access = blockAccess(blocks, guard, active);
-  const { get, text, children, parent, writable, position } = access;
+  const { get, text, children, parent, writable, position, place } = access;
+  const custom = customBlockAPI(access, contributions);
+  /** Whether this plugin registered the block. Others must be native. */
+  const isOwn = (id: string) => {
+    const flavour = String(get(id).get('sys:flavour'));
+    const own = !!contributions?.blocks.has(flavour);
+    if (!own) {
+      props(flavour, {});
+    }
+    return own;
+  };
   return {
-    ...customBlockAPI(access, contributions),
+    ...custom,
     parent,
     // Validate the entire batch before touching Yjs, so that a plugin can
     // catch the error and go on. Offsets refer to the original text, so apply
@@ -234,11 +250,20 @@ export function blockAPI(
       }
       store.updateBlock(id, values);
     },
-    moveBlock(id: string, to: string, before?: string) {
+    moveBlock(id: string, at: string | Placement, before?: string) {
       const { store } = writable();
-      props(String(get(id).get('sys:flavour')), {});
-      position(to, before);
-      if (before === id) {
+      isOwn(id);
+      const {
+        parent: to,
+        index,
+        blank,
+      } = typeof at === 'string'
+        ? { parent: at, index: position(at, before), blank: undefined }
+        : place(at);
+      // A custom block moves together with the hidden paragraph around it.
+      const moved = store.getMirror(id)?.id ?? id;
+      const next = children(to).at(index);
+      if (next === moved || (moved !== id && next === id)) {
         return;
       }
       const seen = new Set([id]);
@@ -254,15 +279,33 @@ export function blockAPI(
       }
       const model = store.getBlock(id)?.model;
       const destination = store.getBlock(to)?.model;
-      const sibling = before ? store.getBlock(before)?.model : null;
-      if (!model || !destination || (before && !sibling) || !parent(id)) {
+      const sibling = next ? store.getBlock(next)?.model : null;
+      if (!model || !destination || (next && !sibling) || !parent(id)) {
         throw new PluginError('unavailable', 'Missing block model');
       }
       store.moveBlocks([model], destination, sibling);
+      if (blank && blank.id !== id) {
+        deleteBlankLine(blank, id);
+      }
     },
-    deleteBlock(id: string, options?: { recursive?: boolean }) {
+    deleteBlock(
+      id: string,
+      options?: { recursive?: boolean; expected?: CustomBlock }
+    ) {
       const { store } = writable();
-      props(String(get(id).get('sys:flavour')), {});
+      const own = isOwn(id);
+      if (options?.expected) {
+        const current = own ? custom.customBlock(id) : undefined;
+        if (!current) {
+          throw new PluginError(
+            'invalid',
+            'Only a custom block can be compared with an expected one'
+          );
+        }
+        contributions?.assertUnchanged(current, options.expected);
+        // Reading it ran code of the plugin, which can close the note.
+        guard(true);
+      }
       if (!parent(id)) {
         throw new PluginError('invalid', 'Cannot remove a root');
       }
