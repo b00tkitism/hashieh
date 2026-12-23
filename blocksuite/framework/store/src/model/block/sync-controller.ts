@@ -1,5 +1,5 @@
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
-import { effect, signal } from '@preact/signals-core';
+import { effect, type Signal, signal } from '@preact/signals-core';
 import { createMutex } from 'lib0/mutex.js';
 import * as Y from 'yjs';
 
@@ -37,6 +37,9 @@ export class SyncController {
 
   private readonly _mutex = createMutex();
 
+  /** What the signals got from the document, which so has it already. */
+  private readonly _synced = new Map<string, unknown>();
+
   private readonly _observeYBlockChanges = () => {
     this.yBlock.observe(event => {
       if (this.model.isUnknown && !this.model.isFrame) {
@@ -73,14 +76,11 @@ export class SyncController {
           this._byPassUpdate(() => {
             // @ts-expect-error allow magic props
             this.model.props[keyName] = proxy;
-            const signalKey = `${keyName}$`;
-            this._mutex(() => {
-              if (signalKey in this.model.props) {
-                // @ts-expect-error allow magic props
-                this.model.props[signalKey].value =
-                  value instanceof Y.Text ? proxy : y2Native(value);
-              }
-            });
+            this._setSignal(
+              this.model.props as UnRecord,
+              keyName,
+              value instanceof Y.Text ? proxy : y2Native(value)
+            );
           });
           this.onChange?.(keyName, isLocal);
           return;
@@ -164,6 +164,10 @@ export class SyncController {
         const dispose = effect(() => {
           const value = data.value;
           if (!this.model) return;
+          // In a batch or another effect, this runs when the mutex is free
+          // again. Writing the value back would replace all that is in it.
+          if (this._synced.has(key) && this._synced.get(key) === value) return;
+          this._synced.delete(key);
           _mutex(() => {
             // @ts-expect-error allow magic props
             this.model.props[key] = value;
@@ -202,7 +206,7 @@ export class SyncController {
           model.keys.includes(p)
         ) {
           if (this._stashed.has(p)) {
-            setValue(target, p, value);
+            this._setSignal(target, p, value);
             const result = Reflect.set(target, p, value, receiver);
             this.onChange?.(p, true);
             return result;
@@ -214,7 +218,7 @@ export class SyncController {
           }
           this.yBlock.set(`prop:${p}`, yValue);
           const proxy = this._getPropsProxy(p, yValue);
-          setValue(target, p, value);
+          this._setSignal(target, p, value);
           return Reflect.set(target, p, proxy, receiver);
         }
 
@@ -238,13 +242,17 @@ export class SyncController {
     });
     model._props = proxy;
 
-    function setValue(target: UnRecord, p: string, value: unknown) {
-      _mutex(() => {
-        // @ts-expect-error allow magic props
-        target[`${p}$`].value = value;
-      });
-    }
     return model;
+  }
+
+  private _setSignal(props: UnRecord, key: string, value: unknown) {
+    this._mutex(() => {
+      const data = props[`${key}$`] as Signal<unknown> | undefined;
+      if (data) {
+        this._synced.set(key, value);
+        data.value = value;
+      }
+    });
   }
 
   private _getPropsProxy(name: string, value: unknown) {
@@ -252,13 +260,7 @@ export class SyncController {
       texts: this._texts,
       onChange: (_, isLocal) => {
         this.onChange?.(name, isLocal);
-        const signalKey = `${name}$`;
-        if (signalKey in this.model.props) {
-          this._mutex(() => {
-            // @ts-expect-error allow magic props
-            this.model.props[signalKey].value = y2Native(value);
-          });
-        }
+        this._setSignal(this.model.props as UnRecord, name, y2Native(value));
       },
     });
   }

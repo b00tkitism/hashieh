@@ -1,4 +1,4 @@
-import { computed, effect } from '@preact/signals-core';
+import { batch, computed, effect, signal } from '@preact/signals-core';
 import { describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 
@@ -546,5 +546,60 @@ describe('flat', () => {
     expect(yBlock.get('prop:cols.a.color')).toBe('blue');
     expect(onColUpdated).toHaveBeenCalledTimes(2);
     expect(onChange).toHaveBeenCalledTimes(2);
+  });
+});
+
+test('a change inside a batch or an effect does not replace the whole prop', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'page');
+  yBlock.set('sys:children', new Y.Array());
+  const style = new Y.Map<Y.Map<unknown>>();
+  yBlock.set('prop:style', style);
+  const [one, two] = [1, 2].map(size => new Y.Map(Object.entries({ size })));
+  style.set('one', one);
+  style.set('two', two);
+  const block = new Block(doc.schema, yBlock);
+  const model = block.model as RootModel;
+  /** As the edit of someone else. */
+  const resize = (size: number) =>
+    Y.transact(yDoc, () => one.set('size', size), 'remote', false);
+  const unchanged = () => {
+    expect(yBlock.get('prop:style')).toBe(style);
+    expect(style.get('one')).toBe(one);
+    expect(style.get('two')).toBe(two);
+    expect(model.props.style$.value).toEqual(model.props.style);
+  };
+
+  batch(() => resize(3));
+  expect(model.props.style$.value).toEqual({
+    one: { size: 3 },
+    two: { size: 2 },
+  });
+  unchanged();
+
+  const trigger = signal(0);
+  const dispose = effect(() => {
+    if (trigger.value) {
+      resize(3 + trigger.value);
+    }
+  });
+  trigger.value = 1;
+  expect(one.get('size')).toBe(4);
+  unchanged();
+  dispose();
+
+  // What the model itself sets still reaches the document.
+  batch(() => {
+    model.props.count$.value = 5;
+    yBlock.set('prop:toggle', true);
+  });
+  expect(yBlock.get('prop:count')).toBe(5);
+  expect(model.props.toggle).toBe(true);
+  model.props.style$.value = { one: { size: 9 } };
+  expect((yBlock.get('prop:style') as Y.Map<unknown>).toJSON()).toEqual({
+    one: { size: 9 },
   });
 });
