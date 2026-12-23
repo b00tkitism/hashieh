@@ -12,9 +12,11 @@ import { openExternal } from './oauth';
 import { platformUI } from './platform-ui';
 import type { Entry, Handler, Mount, Options } from './plugin';
 import type { PluginPreferences } from './preferences';
+import { schedules } from './schedule';
 import { features, type SdkVersion } from './sdk-version';
 import { searchAPI } from './search-api';
 import { services } from './services';
+import { checkName } from './timings';
 import { ui } from './ui';
 
 export function createContext(
@@ -70,6 +72,7 @@ export function createContext(
     host.extensions.contributions.get(entry)
   );
   const actions = host.actions.context(manifest, host.binding, lifetime, check);
+  const { run } = entry.tasks.context(lifetime);
   const search = searchAPI(host, entry, options, check);
 
   return {
@@ -87,19 +90,46 @@ export function createContext(
     ...pluginAssets(entry, check),
     ...platformFiles(lifetime, options.nativeSave),
     subscriptions: lifetime.subscriptions,
-    onDispose: lifetime.add,
+    onDispose: (fn: () => void, label?: string) =>
+      lifetime.add(
+        fn,
+        // Array methods and event emitters pass other values here.
+        typeof label === 'string' ? `onDispose:${label}` : 'onDispose'
+      ),
     log: pluginLog(id),
-    tasks: entry.tasks.context(lifetime),
+    tasks: {
+      run,
+      ...schedules({
+        id,
+        lifetime,
+        run,
+        binding: host.binding,
+        account: () => host.dataAccount,
+        storage: preferences.scheduleStorage(id),
+      }),
+    },
     diagnostics: {
       measure: <T>(name: string, fn: () => T | Promise<T>) => {
         check();
-        return entry.timings.measure(`custom:${name}`, fn);
+        return (async () =>
+          entry.timings.run(`custom:${checkName(name)}`, fn, 'plugin'))();
+      },
+      measureSync: <T>(name: string, fn: () => T): T => {
+        check();
+        return entry.timings.run(`custom:${checkName(name)}`, fn, 'plugin');
+      },
+      start: (name: string) => {
+        check();
+        return entry.timings.start(`custom:${checkName(name)}`);
       },
       snapshot: () => {
         check();
+        const resources = lifetime.resources();
         return {
           ...entry.tasks.stats(),
           subscriptions: lifetime.subscriptions.length,
+          resources,
+          workers: resources.worker ?? 0,
           searchProviders: { ...search.problems },
           timings: entry.timings.snapshot(),
         };
@@ -181,13 +211,13 @@ export function createContext(
           host.slots.set(registration, {
             owner: entry,
             slot: declaration.slot,
-            fn,
+            fn: lifetime.timed(`slot:${declaration.id.slice(0, 150)}`, fn),
           });
           host.update();
           return lifetime.add(() => {
             host.slots.delete(registration);
             host.update();
-          });
+          }, 'slot');
         },
       },
     },

@@ -26,7 +26,9 @@ export function workspaceStorage(
       onDidChange(fn: (keys: string[]) => void) {
         check('storage');
         const changes = new Signal<string[]>();
-        const off = changes.subscribe(fn);
+        const off = changes.subscribe(
+          lifetime.timed('event:storage.workspace', fn)
+        );
         let detach: (() => void) | undefined;
         const watch = () => {
           detach?.();
@@ -50,7 +52,7 @@ export function workspaceStorage(
           open();
           close();
           detach?.();
-        });
+        }, 'event:storage.workspace');
       },
       get: (key: string) => copy(map().get(key)),
       set(key: string, value: Json) {

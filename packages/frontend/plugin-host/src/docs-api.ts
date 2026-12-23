@@ -15,9 +15,13 @@ import { scanner } from './scan';
 import type { Change, WorkspaceInfo } from './workspace';
 
 function subscriber({ check, lifetime }: DataContext) {
-  return <T>(events: Signal<T>, callback: (value: T) => void) => {
+  return <T>(kind: string, events: Signal<T>, callback: (value: T) => void) => {
     check();
-    return lifetime.add(events.subscribe(value => callback(copy(value))));
+    const notify = lifetime.timed(`event:${kind}`, callback);
+    return lifetime.add(
+      events.subscribe(value => notify(copy(value))),
+      `event:${kind}`
+    );
   };
 }
 
@@ -36,9 +40,9 @@ export function workspacesAPI(context: DataContext) {
       );
     },
     onDidOpen: (callback: (ws: WorkspaceInfo) => void) =>
-      subscribe(binding.opened, callback),
+      subscribe('workspaces.open', binding.opened, callback),
     onDidClose: (callback: (ws: WorkspaceInfo) => void) =>
-      subscribe(binding.closed, callback),
+      subscribe('workspaces.close', binding.closed, callback),
   };
 }
 
@@ -65,7 +69,7 @@ export function docsAPI(context: DataContext) {
         : undefined;
     },
     onDidChangeActive: (callback: (ws?: WorkspaceInfo) => void) =>
-      subscribe(binding.activeChanged, callback),
+      subscribe('docs.active', binding.activeChanged, callback),
     current: async (options?: CallOptions) => {
       check();
       const ws = binding.current;
@@ -123,16 +127,17 @@ export function docsAPI(context: DataContext) {
     onDidChange: (ws: WorkspaceInfo, callback: (event: Change) => void) => {
       check();
       const bound = binding.require(ws);
+      const notify = lifetime.timed('event:docs.change', callback);
       const off = binding.changes.subscribe(event => {
         if (binding.workspace === bound) {
-          return callback(copy(event));
+          return notify(copy(event));
         }
       });
       const close = binding.closed.subscribe(() => subscription.dispose());
       const subscription = lifetime.add(() => {
         off();
         close();
-      });
+      }, 'event:docs.change');
       return subscription;
     },
     async get(ws: WorkspaceInfo, docId: string, options?: CallOptions) {

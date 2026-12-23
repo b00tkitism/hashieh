@@ -208,7 +208,7 @@ export class AITools {
         }
       }
       this.changes.emit();
-    });
+    }, 'ai-tool');
     this.changes.emit();
     return disposable;
   }
@@ -420,13 +420,17 @@ export class AITools {
         settled = false;
         handler = Promise.resolve().then(() => {
           check();
-          return registration.run(
-            args,
-            Object.freeze({
-              signal,
-              workspaceId: identity.workspaceId,
-              docId: identity.docId,
-            })
+          return registration.owner.timings.run(
+            `ai-tool:${id.slice(id.indexOf(':') + 1)}`,
+            () =>
+              registration.run(
+                args,
+                Object.freeze({
+                  signal,
+                  workspaceId: identity.workspaceId,
+                  docId: identity.docId,
+                })
+              )
           );
         });
         handler.then(

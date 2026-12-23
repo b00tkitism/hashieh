@@ -85,7 +85,7 @@ export function nativeControls(lifetime: Lifetime) {
       style = document.createElement('style');
       style.textContent = css;
       document.head.append(style);
-      lifetime.add(() => style?.remove());
+      lifetime.add(() => style?.remove(), 'host:style');
     }
   }
   function run(action: Action) {
@@ -256,7 +256,7 @@ export function nativeControls(lifetime: Lifetime) {
         root.remove();
         trigger.setAttribute('aria-expanded', 'false');
         trigger.removeAttribute('aria-controls');
-      });
+      }, 'menu');
       trigger.setAttribute('aria-expanded', 'true');
       trigger.setAttribute('aria-controls', root.id);
       (owner ?? document.body).append(root);

@@ -1,0 +1,406 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import * as Y from 'yjs';
+
+import { fixture, id, memory } from './host-fixture.mjs';
+import { loadModule } from './load-module.mjs';
+
+const minute = 60_000;
+const code = expected => error => {
+  assert.equal(error.name, 'PluginError');
+  assert.equal(error.code, expected);
+  return true;
+};
+
+/** Web Locks for several windows. Closing one drops its locks. */
+function browser() {
+  const queues = new Map();
+  const grant = name => {
+    const [next] = queues.get(name) ?? [];
+    if (!next || next.held) {
+      return;
+    }
+    next.held = true;
+    next.run();
+  };
+  const remove = (name, request) => {
+    queues.set(
+      name,
+      queues.get(name).filter(item => item !== request)
+    );
+    grant(name);
+  };
+  return function window(options = {}) {
+    const mine = new Set();
+    const locks = {
+      request(name, options, callback = options) {
+        const { signal } = options;
+        return new Promise((resolve, reject) => {
+          signal?.throwIfAborted();
+          const request = {
+            held: false,
+            run() {
+              signal?.removeEventListener('abort', abort);
+              const work = Promise.resolve().then(() => callback({ name }));
+              work.then(resolve, reject).finally(() => drop());
+            },
+          };
+          const drop = () => {
+            mine.delete(drop);
+            remove(name, request);
+          };
+          const abort = () => {
+            drop();
+            reject(signal.reason);
+          };
+          signal?.addEventListener('abort', abort, { once: true });
+          mine.add(drop);
+          queues.set(name, [...(queues.get(name) ?? []), request]);
+          grant(name);
+        });
+      },
+    };
+    const target = new EventTarget();
+    target.navigator = { onLine: true, ...(!options.insecure && { locks }) };
+    return {
+      target,
+      close: () => [...mine].forEach(drop => drop()),
+    };
+  };
+}
+
+const workspace = name => ({
+  id: name,
+  rootYDoc: new Y.Doc(),
+  docCollection: {
+    docs: new Map(),
+    slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
+  },
+  engine: {},
+});
+
+async function open(window, storage, name = 'notes') {
+  const { Host } = await loadModule('../src/host.ts', {
+    globalThis: window.target,
+    navigator: window.target.navigator,
+  });
+  const runtime = new Host({
+    storage,
+    version: '0.27.5',
+    platform: 'web',
+    modules: {},
+  });
+  runtime.account = 'user';
+  if (name) {
+    runtime.binding.set(workspace(name));
+  }
+  await runtime.load([fixture(id, {}, { activate: ctx => ctx })]);
+  await runtime.start();
+  return { runtime, ctx: await runtime.activate(id) };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 30; i++) {
+    await new Promise(setImmediate);
+  }
+};
+function clock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  t.mock.method(console, 'error', () => {});
+  return async ms => {
+    await flush();
+    for (let left = ms; left > 0; left -= 10_000) {
+      t.mock.timers.tick(Math.min(left, 10_000));
+      await flush();
+    }
+    t.mock.timers.tick(0);
+    await flush();
+  };
+}
+
+test('one window runs a schedule, and the next takes over when it closes', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  const views = [window(), window()];
+  const runs = [];
+  const contexts = [];
+  for (const [index, view] of views.entries()) {
+    const { ctx, runtime } = await open(view, storage);
+    contexts.push({ ctx, runtime });
+    ctx.tasks.every('sync', { minutes: 10 }, () => runs.push(index));
+    await pass(0);
+  }
+  assert.deepEqual(runs, []);
+  await pass(21 * minute);
+  assert.deepEqual(runs, [0, 0]);
+  views[0].close();
+  await contexts[0].runtime.enable(id, false);
+  await pass(2 * minute);
+  assert.deepEqual(runs, [0, 0], 'the time of the last run is shared');
+  await pass(9 * minute);
+  assert.deepEqual(runs, [0, 0, 1]);
+});
+
+test('disabling the plugin or closing the workspace hands the schedule over', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  const runs = [];
+  const views = [];
+  for (const index of [0, 1, 2]) {
+    const view = await open(window(), storage);
+    view.ctx.tasks.every('sync', { minutes: 5 }, () => runs.push(index));
+    views.push(view);
+    await pass(0);
+  }
+  await views[0].runtime.enable(id, false);
+  await pass(6 * minute);
+  assert.deepEqual(runs, [1]);
+  views[1].runtime.binding.set(workspace('other'));
+  await pass(11 * minute);
+  assert.deepEqual(runs.sort(), [1, 1, 1, 2, 2]);
+});
+
+test('a run that became due while the app was closed starts after it opens', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  let runs = 0;
+  const start = async options => {
+    const view = window();
+    const { ctx, runtime } = await open(view, storage);
+    ctx.tasks.every('daily', { minutes: 1440, ...options }, () => runs++);
+    await pass(minute);
+    await runtime.enable(id, false);
+    await flush();
+  };
+  await start();
+  assert.equal(runs, 0);
+  await pass(1000 * minute);
+  await start();
+  assert.equal(runs, 0);
+  await pass(440 * minute);
+  await start();
+  assert.equal(runs, 1);
+  await start();
+  assert.equal(runs, 1);
+  await start({ runOnStart: true });
+  assert.equal(runs, 2);
+});
+
+test('runs never overlap, also after a time limit that the work ignores', async t => {
+  const pass = clock(t);
+  const { ctx } = await open(browser()(), memory());
+  const gates = [];
+  const signals = [];
+  ctx.tasks.every('slow', { minutes: 1, timeoutMs: 30_000 }, signal => {
+    signals.push(signal);
+    const gate = Promise.withResolvers();
+    gates.push(gate);
+    return gate.promise;
+  });
+  await pass(30 * minute);
+  assert.equal(gates.length, 1);
+  assert.equal(signals[0].reason.code, 'timeout');
+  gates[0].resolve();
+  await pass(2 * minute);
+  assert.equal(gates.length, 2);
+});
+
+test('failures are retried ever more slowly, and respect retryAfterMs', async t => {
+  const pass = clock(t);
+  const { ctx } = await open(browser()(), memory());
+  const times = [];
+  let failure = () => new Error('server down');
+  const first = Date.now();
+  ctx.tasks.every('sync', { minutes: 60 }, () => {
+    times.push((Date.now() - first) / minute);
+    throw failure();
+  });
+  await pass(100 * minute);
+  // The clock of this test moves in steps of ten seconds.
+  const gaps = times.map((time, i) => Math.floor(time - (times[i - 1] ?? 0)));
+  assert.deepEqual(gaps, [60, 5, 10, 20]);
+  assert.match(console.error.mock.calls[0].arguments[0], /sync failed/);
+  times.length = 0;
+  failure = () =>
+    Object.assign(new Error('slow down'), {
+      name: 'PluginError',
+      code: 'busy',
+      retryAfterMs: 300 * minute,
+    });
+  await pass(300 * minute);
+  assert.deepEqual(times.map(Math.floor), [135]);
+});
+
+test('a window that dies during a run does not make the next one repeat it at once', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  const view = window();
+  const { ctx } = await open(view, storage);
+  let runs = 0;
+  ctx.tasks.every('sync', { minutes: 60 }, () => {
+    runs++;
+    return new Promise(() => {});
+  });
+  await pass(61 * minute);
+  assert.equal(runs, 1);
+  view.close();
+  const next = await open(window(), storage);
+  next.ctx.tasks.every('sync', { minutes: 60 }, () => runs++);
+  await pass(3 * minute);
+  assert.equal(runs, 1);
+  await pass(3 * minute);
+  assert.equal(runs, 2);
+});
+
+test('an interrupted run is due again', async t => {
+  const pass = clock(t);
+  const storage = memory();
+  const { ctx, runtime } = await open(browser()(), storage);
+  let runs = 0;
+  ctx.tasks.every('sync', { minutes: 60 }, () => {
+    runs++;
+    return runs === 1 ? new Promise(() => {}) : undefined;
+  });
+  await pass(61 * minute);
+  assert.equal(runs, 1);
+  runtime.binding.set();
+  await flush();
+  runtime.binding.set(workspace('notes'));
+  await pass(minute);
+  assert.equal(runs, 2);
+});
+
+test('a schedule can wait for a connection, and each workspace has its own', async t => {
+  const pass = clock(t);
+  const view = browser()();
+  const { ctx, runtime } = await open(view, memory(), null);
+  const seen = [];
+  ctx.tasks.every(
+    'sync',
+    { minutes: 5, runOnStart: true, requiresOnline: true },
+    () => seen.push(ctx.workspaces.current.id)
+  );
+  await pass(20 * minute);
+  assert.deepEqual(seen, []);
+  view.target.navigator.onLine = false;
+  runtime.binding.set(workspace('one'));
+  await pass(20 * minute);
+  assert.deepEqual(seen, []);
+  view.target.navigator.onLine = true;
+  view.target.dispatchEvent(new Event('online'));
+  await pass(0);
+  assert.deepEqual(seen, ['one']);
+  runtime.binding.set(workspace('two'));
+  await pass(0);
+  assert.deepEqual(seen, ['one', 'two']);
+});
+
+test('disposing stops a schedule and frees its name', async t => {
+  const pass = clock(t);
+  const { ctx } = await open(browser()(), memory());
+  const { resources } = ctx.diagnostics.snapshot();
+  const add = fn => ctx.tasks.every('sync', { minutes: 1 }, fn);
+  const schedule = add(assert.fail);
+  assert.throws(() => add(() => {}), code('invalid'));
+  assert.equal(ctx.diagnostics.snapshot().resources.schedule, 1);
+  schedule.dispose();
+  assert.deepEqual(ctx.diagnostics.snapshot().resources, resources);
+  let runs = 0;
+  add(() => runs++);
+  await pass(2 * minute);
+  assert.equal(runs, 1);
+  for (const options of [{ minutes: 0 }, { minutes: NaN }, { minutes: '5' }]) {
+    assert.throws(
+      () => ctx.tasks.every('other', options, () => {}),
+      code('invalid')
+    );
+  }
+  assert.throws(
+    () => ctx.tasks.every('not a name', { minutes: 1 }, () => {}),
+    code('invalid')
+  );
+});
+
+test('a full device does not turn a schedule into a busy loop', async t => {
+  const pass = clock(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const storage = memory();
+  const { ctx } = await open(browser()(), storage);
+  storage.setItem = () => {
+    throw new DOMException('full', 'QuotaExceededError');
+  };
+  let runs = 0;
+  ctx.tasks.every('sync', { minutes: 10 }, () => runs++);
+  await pass(35 * minute);
+  assert.equal(runs, 3);
+  assert(warn.mock.callCount() > 0);
+});
+
+for (const insecure of [false, true]) {
+  test(`exclusive work waits its turn ${insecure ? 'without' : 'with'} Web Locks`, async () => {
+    const window = browser();
+    const storage = memory();
+    const one = await open(window({ insecure }), storage);
+    const two = insecure ? one : await open(window(), storage, 'other');
+    const gate = Promise.withResolvers();
+    const order = [];
+    const options = { scope: 'account' };
+    const first = one.ctx.tasks.exclusive(
+      'token',
+      async () => {
+        order.push('first');
+        await gate.promise;
+        order.push('first done');
+        return 1;
+      },
+      options
+    );
+    const stop = new AbortController();
+    const cancelled = two.ctx.tasks.exclusive('token', assert.fail, {
+      ...options,
+      signal: stop.signal,
+    });
+    const second = two.ctx.tasks.exclusive(
+      'token',
+      () => order.push('second'),
+      options
+    );
+    const other = two.ctx.tasks.exclusive('token', () => 'other workspace');
+    await flush();
+    stop.abort();
+    await assert.rejects(cancelled, { name: 'AbortError' });
+    assert.equal(await other, 'other workspace');
+    assert.deepEqual(order, ['first']);
+    gate.resolve();
+    assert.equal(await first, 1);
+    await second;
+    assert.deepEqual(order, ['first', 'first done', 'second']);
+    await assert.rejects(
+      one.ctx.tasks.exclusive('token', () => {
+        throw new Error('mine');
+      }),
+      /mine/
+    );
+    assert.equal(await one.ctx.tasks.exclusive('token', () => 2), 2);
+  });
+}
+
+test('exclusive needs a workspace unless it covers the account', async () => {
+  const { ctx, runtime } = await open(browser()(), memory(), null);
+  await assert.rejects(ctx.tasks.exclusive('a', assert.fail), code('closed'));
+  await assert.rejects(
+    ctx.tasks.exclusive('a', assert.fail, { scope: 'device' }),
+    code('invalid')
+  );
+  const stopped = ctx.tasks.exclusive('a', () => new Promise(() => {}), {
+    scope: 'account',
+  });
+  const result = assert.rejects(stopped, { name: 'AbortError' });
+  await runtime.enable(id, false);
+  await result;
+});

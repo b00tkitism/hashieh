@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { join, resolve } from 'node:path';
+
+import { build } from 'esbuild';
+import { chromium, webkit } from 'playwright';
+
+// Threads, module loading and Web Locks exist only in a browser. Check the
+// host against the SDK's worker helper and against several real pages.
+const args = process.argv.slice(2);
+const sdk = args.find(arg => !arg.startsWith('--'));
+assert(sdk, 'Pass the root of the extensions repository');
+const src = resolve(import.meta.dirname, '../src');
+
+async function bundle(contents, resolveDir) {
+  const { outputFiles } = await build({
+    stdin: { contents, resolveDir, loader: 'ts' },
+    bundle: true,
+    format: 'esm',
+    write: false,
+  });
+  return outputFiles[0].text;
+}
+const page = await bundle(
+  `export { pluginAssets } from './assets';
+   export { Lifetime } from './lifetime';
+   export { schedules } from './schedule';
+   export { TaskQueue } from './tasks';
+   export { Timings } from './timings';
+   export { WorkspaceBinding } from './workspace';
+   export { Doc } from 'yjs';`,
+  src
+);
+const worker = await bundle(
+  `import { serveWorker } from './worker.js';
+   addEventListener('message', ({ data }) => {
+     if (data === 'ping') postMessage('pong');
+   });
+   serveWorker({
+     add: ([a, b]) => a + b,
+     fail() { throw Object.assign(new TypeError('no'), { code: 'nope' }); },
+     async count([total], { signal, progress, transfer }) {
+       for (let i = 1; i <= total && !signal.aborted; i++) {
+         progress(i);
+         await new Promise(resolve => setTimeout(resolve, 5));
+       }
+       if (signal.aborted) postMessage('stopped');
+       const buffer = new ArrayBuffer(16);
+       transfer([buffer]);
+       return buffer;
+     },
+     crash() { setTimeout(() => { throw new Error('boom'); }); return new Promise(() => {}); },
+   });`,
+  join(sdk, 'packages/api')
+);
+
+const server = createServer((request, response) => {
+  const script = request.url === '/host.js';
+  response.setHeader('content-type', script ? 'text/javascript' : 'text/html');
+  response.end(script ? page : '<!doctype html><title>Host</title>');
+});
+await new Promise(ready => server.listen(0, '127.0.0.1', ready));
+const engine = args.includes('--webkit') ? webkit : chromium;
+const browser = await engine.launch();
+const context = await browser.newContext();
+
+async function open() {
+  const tab = await context.newPage();
+  await tab.goto(`http://127.0.0.1:${server.address().port}/`);
+  await tab.evaluate(async worker => {
+    const host = await import('/host.js');
+    const manifest = { id: 'org.example.test' };
+    const timings = new host.Timings();
+    const lifetime = new host.Lifetime(timings, manifest.id);
+    const type = 'text/javascript';
+    const assets = new Map([
+      ['dist/worker.js', new Blob([worker], { type })],
+      ['assets/broken.js', new Blob(['syntax error here'], { type })],
+    ]);
+    const { createWorker } = host.pluginAssets(
+      { manifest, lifetime, source: { assets } },
+      () => lifetime.assertActive()
+    );
+    const binding = new host.WorkspaceBinding();
+    binding.set({
+      id: 'notes',
+      rootYDoc: new host.Doc(),
+      docCollection: {
+        docs: new Map(),
+        slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
+      },
+    });
+    const { run } = new host.TaskQueue(timings, { total: 0 }).context(lifetime);
+    const tasks = host.schedules({
+      id: manifest.id,
+      account: () => 'user',
+      binding,
+      lifetime,
+      run,
+      storage: {
+        get: key => JSON.parse(localStorage.getItem(key)) ?? undefined,
+        set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
+      },
+    });
+    const outcome = promise =>
+      promise.then(
+        value => ({ value }),
+        ({ name, code, message }) => ({ name, code, message })
+      );
+    Object.assign(window, { createWorker, lifetime, run, tasks, outcome });
+    window.runs = 0;
+  }, worker);
+  return tab;
+}
+
+try {
+  const first = await open();
+  const results = await first.evaluate(async () => {
+    const worker = createWorker('dist/worker.js');
+    const own = [];
+    worker.onmessage = ({ data }) => own.push(data);
+    const steps = [];
+    const sum = await worker.call('add', [2, 3]);
+    const counted = await worker.call('count', [3], {
+      onProgress: value => steps.push(value),
+    });
+    worker.postMessage('ping');
+    const stop = new AbortController();
+    const cancelled = await outcome(
+      worker.call('count', [1e6], {
+        signal: stop.signal,
+        onProgress: value => value === 2 && stop.abort(),
+      })
+    );
+    while (!own.includes('stopped')) {
+      await new Promise(done => setTimeout(done, 5));
+    }
+    const failed = await outcome(worker.call('fail'));
+    const unknown = await outcome(worker.call('missing'));
+    const crashed = await outcome(worker.call('crash'));
+    const alive = await worker.call('add', [1, 1]);
+    const waiting = outcome(worker.call('count', [1e6]));
+    worker.terminate();
+    const broken = createWorker('assets/broken.js');
+    const unloaded = await outcome(broken.call('add', [1, 1]));
+    broken.dispose();
+    return {
+      sum,
+      bytes: counted.byteLength,
+      steps,
+      own,
+      cancelled: cancelled.name,
+      failed,
+      unknown: unknown.code,
+      crashed: crashed.code,
+      alive,
+      terminated: (await waiting).code,
+      unloaded: unloaded.code,
+      left: lifetime.resources().worker,
+    };
+  });
+  assert.deepEqual(results, {
+    sum: 5,
+    bytes: 16,
+    steps: [1, 2, 3],
+    own: ['pong', 'stopped'],
+    cancelled: 'AbortError',
+    failed: { name: 'TypeError', code: 'nope', message: 'no' },
+    unknown: 'not_found',
+    crashed: 'unavailable',
+    alive: 2,
+    terminated: 'closed',
+    unloaded: 'unavailable',
+    left: undefined,
+  });
+  console.log('Workers: calls, progress, cancelling and crashes');
+
+  const longest = await first.evaluate(async () => {
+    let last = performance.now();
+    let gap = 0;
+    const timer = setInterval(() => {
+      gap = Math.max(gap, performance.now() - last);
+      last = performance.now();
+    }, 1);
+    await run('loop', async (_, task) => {
+      const end = performance.now() + 500;
+      while (performance.now() < end) {
+        const step = performance.now() + 1;
+        while (performance.now() < step);
+        if (task.shouldYield()) {
+          await task.yield();
+        }
+      }
+    });
+    clearInterval(timer);
+    return gap;
+  });
+  assert(longest < 250, `Timers waited ${longest} ms during a 500 ms loop`);
+  console.log(`Tasks: timers waited at most ${Math.round(longest)} ms`);
+
+  const second = await open();
+  const start = () => {
+    tasks.every('sync', { minutes: 60, runOnStart: true }, () => {
+      window.runs++;
+    });
+  };
+  const runs = tab => tab.evaluate(() => window.runs);
+  await first.evaluate(start);
+  await first.waitForFunction(() => window.runs === 1);
+  await second.evaluate(start);
+  await second.waitForTimeout(1500);
+  assert.deepEqual([await runs(first), await runs(second)], [1, 0]);
+
+  await first.evaluate(() => {
+    window.held = tasks.exclusive('sync', () => new Promise(() => {}));
+  });
+  await second.evaluate(() => {
+    window.entered = false;
+    tasks.exclusive('sync', () => {
+      window.entered = true;
+    });
+  });
+  await second.waitForTimeout(300);
+  assert.equal(await second.evaluate(() => window.entered), false);
+
+  // Pretend that the last run was two hours ago, then close its window.
+  await second.evaluate(() => {
+    const key = 'notes:sync';
+    const saved = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(
+      key,
+      JSON.stringify({ ...saved, at: saved.at - 2 * 60 * 60_000 })
+    );
+  });
+  await first.close();
+  await second.waitForFunction(() => window.entered && window.runs === 1);
+  console.log('Schedules: one window at a time, taken over when it closes');
+} finally {
+  await browser.close();
+  server.close();
+}

@@ -16,7 +16,8 @@ import type {
   SearchOptions,
   SearchPage,
 } from './search-query';
-import type { TaskQueue, Timings } from './tasks';
+import type { TaskQueue } from './tasks';
+import type { Timings } from './timings';
 import type { WorkspaceInfo } from './workspace';
 
 export type DownloadProgress = {

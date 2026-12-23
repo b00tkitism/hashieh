@@ -87,7 +87,8 @@ export function documentHandle(
   const scoped = (
     cleanup: () => void,
     blockId?: string,
-    activeOnly = false
+    activeOnly = false,
+    kind = activeOnly ? 'presence' : 'event:doc'
   ) => {
     const owner = activeOnly && binding.editor?.(doc)?.store;
     const stale = () => {
@@ -116,7 +117,7 @@ export function documentHandle(
         view();
       }
       cleanup();
-    });
+    }, kind);
     stale();
     return token;
   };
@@ -128,6 +129,8 @@ export function documentHandle(
     },
     onDidChangeWritable(callback: (writable: boolean) => void) {
       validate();
+      const kind = 'event:doc.writable';
+      const notify = lifetime.timed(kind, callback);
       let last = writable();
       let queued = false;
       // Several of these can fire for one change, some before the binding is
@@ -145,7 +148,7 @@ export function documentHandle(
           const next = writable();
           if (active && next !== last) {
             last = next;
-            invoke(() => callback(next), 'Write access listener failed');
+            invoke(() => notify(next), 'Write access listener failed');
           }
         });
       };
@@ -156,11 +159,16 @@ export function documentHandle(
         binding.viewChanged.subscribe(compare),
       ];
       const unwatch = writer ? binding.access?.watch(docId) : undefined;
-      return scoped(() => {
-        active = false;
-        stops.forEach(stop => stop());
-        unwatch?.();
-      });
+      return scoped(
+        () => {
+          active = false;
+          stops.forEach(stop => stop());
+          unwatch?.();
+        },
+        undefined,
+        false,
+        kind
+      );
     },
     ...blockAPI(blocks, guard, () => binding.editor?.(doc), contributions),
     presence: presence(
@@ -207,8 +215,8 @@ export function documentHandle(
         doc,
         id,
         engine.waitForSynced.bind(engine, docId),
-        callback,
-        scoped
+        lifetime.timed('event:doc.delivery', callback),
+        cleanup => scoped(cleanup, undefined, false, 'event:doc.delivery')
       );
     },
     watchSync(callback: (state: DocState) => void) {
@@ -220,12 +228,14 @@ export function documentHandle(
           'Document sync status unavailable'
         );
       }
+      const kind = 'event:doc.sync';
+      const notify = lifetime.timed(kind, callback);
       const sub = states.subscribe(state => {
         if (!lifetime.disposed && isOpen()) {
-          invoke(() => callback(copy(state)), 'Document sync listener failed');
+          invoke(() => notify(copy(state)), 'Document sync listener failed');
         }
       });
-      return scoped(() => sub.unsubscribe());
+      return scoped(() => sub.unsubscribe(), undefined, false, kind);
     },
     watchRecords(
       blockId: string,
@@ -243,10 +253,12 @@ export function documentHandle(
       const records = doc.getMap<Json>(`${namespace}:${blockId}`);
       const nested = doc.getMap<Y.Map<Json>>(namespace);
       const joined = doc.getMap<Y.Map<Y.Map<Json>>>(joinedRoot);
+      const kind = 'event:doc.records';
+      const notify = lifetime.timed(kind, callback);
       const emit = (keys: string[], local: boolean, reset: boolean) => {
         if (isOpen() && !lifetime.disposed && blocks.has(blockId)) {
           invoke(
-            () => callback({ keys, local, reset }),
+            () => notify({ keys, local, reset }),
             'Record listener failed'
           );
         }
@@ -295,11 +307,16 @@ export function documentHandle(
       records.observe(changed);
       nested.observeDeep(restored);
       joined.observeDeep(joinedChanged);
-      return scoped(() => {
-        records.unobserve(changed);
-        nested.unobserveDeep(restored);
-        joined.unobserveDeep(joinedChanged);
-      }, blockId);
+      return scoped(
+        () => {
+          records.unobserve(changed);
+          nested.unobserveDeep(restored);
+          joined.unobserveDeep(joinedChanged);
+        },
+        blockId,
+        false,
+        kind
+      );
     },
     onDidChange(callback: (event: Change) => void) {
       guard();

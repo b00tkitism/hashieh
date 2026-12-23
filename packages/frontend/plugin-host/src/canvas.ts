@@ -515,8 +515,8 @@ export function canvasAPI(
   const observe = () => {
     if (!observing) {
       observing = true;
-      lifetime.add(binding.activeChanged.subscribe(refresh));
-      lifetime.add(binding.viewChanged.subscribe(refresh));
+      lifetime.add(binding.activeChanged.subscribe(refresh), 'host:canvas');
+      lifetime.add(binding.viewChanged.subscribe(refresh), 'host:canvas');
       lifetime.add(
         binding.changes.subscribe(({ docId, added, changed, removed }) => {
           if (
@@ -527,9 +527,10 @@ export function canvasAPI(
           ) {
             refresh();
           }
-        })
+        }),
+        'host:canvas'
       );
-      lifetime.add(() => cached?.scope.dispose());
+      lifetime.add(() => cached?.scope.dispose(), 'host:canvas');
     }
   };
   return {
@@ -542,7 +543,10 @@ export function canvasAPI(
       check();
       observe();
       refresh();
-      return lifetime.add(changes.subscribe(fn));
+      return lifetime.add(
+        changes.subscribe(lifetime.timed('event:canvas', fn)),
+        'event:canvas'
+      );
     },
     async open(options?: { signal?: AbortSignal }) {
       check();

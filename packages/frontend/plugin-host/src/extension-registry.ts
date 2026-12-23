@@ -15,7 +15,7 @@ import { errorText, PluginError } from './errors';
 import { assertSynchronous, Signal } from './lifetime';
 import type { Entry, Handler, Hook, Options } from './plugin';
 import type { modules } from './shared';
-import { ui } from './ui';
+import { addStyle } from './ui';
 type Build = (scope: string) => unknown;
 
 // The framework and editor build their registries at different times. Both
@@ -72,7 +72,7 @@ export class ExtensionRegistry {
     const shared = this.options.modules as typeof modules;
     const declarations = new Contributions();
     this.contributions.set(entry, declarations);
-    lifetime.add(() => this.contributions.delete(entry));
+    lifetime.add(() => this.contributions.delete(entry), 'host:extension');
     const scopes = [
       'page',
       'edgeless',
@@ -112,7 +112,7 @@ export class ExtensionRegistry {
         const definition = { spec, lifetime };
         editor.registerView(scopes, () => blockView(shared, definition));
         if (declarations.blocks.size === 1 && typeof document !== 'undefined') {
-          ui(lifetime).injectStyle(fallbackStyle);
+          addStyle(lifetime, fallbackStyle);
         }
       },
       registerInline: (input: unknown) => {
@@ -232,7 +232,7 @@ export class ExtensionRegistry {
       if (editor) {
         this.refresh(entry.status === 'failed');
       }
-    });
+    }, 'extension');
   }
 
   internals(entry: Entry, configuring = false) {
@@ -301,7 +301,7 @@ export class ExtensionRegistry {
           return lifetime.add(() => {
             token.dispose();
             this.schemas.delete(flavour);
-          });
+          }, 'host:extension');
         },
         registerView: (scopes: string[], build: Build) => {
           lifetime.assertActive();
@@ -321,7 +321,10 @@ export class ExtensionRegistry {
         },
         onDidCreate: (cb: Handler) => {
           lifetime.assertActive();
-          return lifetime.add(this.created.subscribe(cb));
+          return lifetime.add(
+            this.created.subscribe(lifetime.timed('event:editor.create', cb)),
+            'event:editor.create'
+          );
         },
       },
     };

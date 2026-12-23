@@ -1,4 +1,5 @@
 import { PluginError } from './errors';
+import type { Timings } from './timings';
 
 export type Disposable = { dispose: () => void };
 
@@ -26,9 +27,24 @@ export function invoke(callback: () => unknown, message: string) {
   }
 }
 
+// Far above what a working plugin holds at once.
+const manyRegistrations = 500;
+
+/**
+ * Everything a plugin holds until it stops. Name each registration after what
+ * the author would release: `panel`, or `event:docs.active` for a listener.
+ * Start the name with `host:` if the plugin cannot release it.
+ */
 export class Lifetime {
   private readonly controller = new AbortController();
   readonly subscriptions: Disposable[] = [];
+  private readonly kinds = new WeakMap<Disposable, string>();
+  private warnAt = manyRegistrations;
+
+  constructor(
+    private readonly timings?: Timings,
+    readonly owner = 'plugin'
+  ) {}
 
   get signal() {
     return this.controller.signal;
@@ -44,7 +60,26 @@ export class Lifetime {
     }
   }
 
-  add = (cleanup: () => void) => {
+  /** Record how long the plugin's callback takes under the given name. */
+  timed<Args extends unknown[], Result>(
+    name: string,
+    fn: (...args: Args) => Result
+  ): (...args: Args) => Result {
+    const { timings } = this;
+    return timings ? (...args) => timings.run(name, () => fn(...args)) : fn;
+  }
+
+  /** How many registrations of each kind are held now. */
+  resources() {
+    const counts: Record<string, number> = {};
+    for (const subscription of this.subscriptions) {
+      const kind = this.kinds.get(subscription) ?? 'subscriptions';
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  add = (cleanup: () => void, kind = 'other') => {
     let active = true;
     const subscription = {
       dispose: () => {
@@ -62,7 +97,14 @@ export class Lifetime {
     if (this.disposed) {
       subscription.dispose();
     } else {
-      this.subscriptions.push(subscription);
+      this.kinds.set(subscription, kind);
+      if (this.subscriptions.push(subscription) >= this.warnAt) {
+        this.warnAt *= 2;
+        console.warn(
+          `[${this.owner}] holds ${this.subscriptions.length} registrations. Dispose those that are no longer needed.`,
+          this.resources()
+        );
+      }
     }
     return subscription;
   };
@@ -135,7 +177,7 @@ export async function bounded<T>(
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(error), ms);
       }),
-      Promise.resolve().then(run),
+      (async () => run())(),
     ]);
     if (performance.now() - start >= ms) {
       throw error;

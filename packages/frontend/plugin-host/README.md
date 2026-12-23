@@ -159,7 +159,8 @@ For distribution, use an array of `{ id, version, files }` entries in
 digests. Include the manifest, renderer and every asset the plugin uses.
 Bundle the renderer into one ES module: the host imports the verified
 bytes from a blob URL. Use `ctx.assetUrl()` for files under `assets/`
-and `ctx.createWorker('dist/worker.js')` for a worker.
+and `ctx.createWorker('dist/worker.js')` for a worker. Further workers go in
+`dist/workers/`.
 Catalog limits are 2 MiB and 256 entries. Individual plugins
 allow up to 4,096 files totaling 128 MiB, with up to 256 KiB for the
 manifest and 32 MiB for any other file. The same byte limits apply to

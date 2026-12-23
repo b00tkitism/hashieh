@@ -165,10 +165,11 @@ export function searchAPI(
       if (!options.watchIndex) {
         throw new PluginError('unavailable', 'Search unavailable');
       }
+      const notify = lifetime.timed('event:search.index', callback);
       const off = options.watchIndex(ws, state => {
         if (binding.workspace === workspace) {
           try {
-            void Promise.resolve(callback(state)).catch(log.error);
+            void Promise.resolve(notify(state)).catch(log.error);
           } catch (error) {
             log.error(error);
           }
@@ -178,7 +179,7 @@ export function searchAPI(
       const subscription = lifetime.add(() => {
         off();
         close();
-      });
+      }, 'event:search.index');
       return subscription;
     },
     registerContentProvider(provider: ContentProvider | Provide) {
@@ -216,7 +217,7 @@ export function searchAPI(
         id,
         version,
         flavours: flavours && [...flavours],
-        fn: provide,
+        fn: lifetime.timed('search:content', provide),
         report(problem, detail) {
           problems[problem]++;
           // The count says how many. One example is enough to find the cause.
@@ -240,7 +241,7 @@ export function searchAPI(
         registered.delete(id);
         host.providers.delete(item);
         host.providerUpdates.emit();
-      });
+      }, 'search-provider');
       host.providerUpdates.emit();
       return {
         dispose,

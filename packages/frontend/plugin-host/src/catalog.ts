@@ -337,7 +337,11 @@ function assetReader(entry: CatalogEntry, base: string, cached = false) {
 type ReadAsset = (file: string, options: ReadOptions) => Promise<Blob>;
 
 function isAsset(file: string) {
-  return file.startsWith('assets/') || file === 'dist/worker.js';
+  return (
+    file.startsWith('assets/') ||
+    file === 'dist/worker.js' ||
+    file.startsWith('dist/workers/')
+  );
 }
 
 async function loadAssets(

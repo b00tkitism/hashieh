@@ -1,6 +1,6 @@
 import { PluginError } from './errors';
 import { invoke, type Lifetime } from './lifetime';
-import { ui } from './ui';
+import { addStyle } from './ui';
 
 type Options = {
   ranges(text: string): Iterable<{ start: number; end: number }>;
@@ -198,10 +198,13 @@ export class Decorations {
     const [color, fg, bg] = tones[options.tone ?? 'accent'];
     const name = 'ext-' + crypto.randomUUID();
     const highlight = new Highlight();
-    const style = ui(lifetime).injectStyle(`::highlight(${name}) {
+    const style = addStyle(
+      lifetime,
+      `::highlight(${name}) {
       color:var(--affine-v2-text-highlight-fg-${color},${fg});
       background-color:var(--affine-v2-text-highlight-bg-${color},${bg});
-    }`);
+    }`
+    );
     CSS.highlights.set(name, highlight);
     const attach: Attach = editor => observe(editor, highlight, options);
     this.providers.add(attach);
@@ -213,7 +216,7 @@ export class Decorations {
       }
       CSS.highlights.delete(name);
       style.dispose();
-    });
+    }, 'text-decoration');
     for (const [editor, attached] of this.editors) {
       attached.set(attach, attach(editor));
     }

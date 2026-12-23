@@ -152,7 +152,7 @@ export class MountPoint {
       } finally {
         place.close();
       }
-    });
+    }, 'host:view');
     this.current = { view, subscription };
   }
 

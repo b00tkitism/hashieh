@@ -42,7 +42,7 @@ export class Actions {
 
   register(command: Command, lifetime: Lifetime) {
     this.commands.set(command.id, command);
-    lifetime.add(() => this.commands.delete(command.id));
+    lifetime.add(() => this.commands.delete(command.id), 'host:command');
   }
 
   list() {
@@ -131,14 +131,18 @@ export class Actions {
         },
         onDidChange: (fn: (at?: Target) => void) => {
           check();
+          const notify = lifetime.timed('event:selection', fn);
           return lifetime.add(
-            this.selectionChanged.subscribe(() => fn(current()))
+            this.selectionChanged.subscribe(() => notify(current())),
+            'event:selection'
           );
         },
         onDidChangeAll: (fn: (targets: Target[]) => void) => {
           check();
+          const notify = lifetime.timed('event:selection.all', fn);
           return lifetime.add(
-            this.selectionChanged.subscribe(() => fn(copy(this.read())))
+            this.selectionChanged.subscribe(() => notify(copy(this.read()))),
+            'event:selection.all'
           );
         },
         isCurrent: (expected: Target[]) => {
@@ -184,7 +188,7 @@ export class Actions {
             );
           }
           this.presenters.set(id, fn);
-          return lifetime.add(() => this.presenters.delete(id));
+          return lifetime.add(() => this.presenters.delete(id), 'presenter');
         },
       },
       registerBlockMarkers: (commandId: string) => {
@@ -199,7 +203,7 @@ export class Actions {
         const token = lifetime.add(() => {
           this.markers.delete(entry);
           this.redraw.emit();
-        });
+        }, 'block-markers');
         return {
           dispose: token.dispose,
           set: (doc: string, ids: string[]) => {

@@ -231,6 +231,7 @@ export class PluginPreferences {
       ) => {
         lifetime.assertActive();
         const workspace = scope === 'workspace';
+        const notify = lifetime.timed('event:settings', callback);
         return lifetime.add(
           this.changed.subscribe(event => {
             if (
@@ -238,11 +239,21 @@ export class PluginPreferences {
               event.key === key &&
               event.workspace === workspace
             ) {
-              return callback(read(key, workspace));
+              return notify(read(key, workspace));
             }
-          })
+          }),
+          'event:settings'
         );
       },
+    };
+  }
+
+  /** When scheduled tasks last ran. Removed with the plugin's device data. */
+  scheduleStorage(id: string) {
+    const { get, set } = this.device(id);
+    return {
+      get: (key: string) => get('schedule:' + key),
+      set: (key: string, value: Json) => set('schedule:' + key, value),
     };
   }
 
@@ -263,12 +274,14 @@ export class PluginPreferences {
       },
       onDidChange: (fn: (keys: string[]) => void) => {
         check('storage');
+        const notify = lifetime.timed('event:storage.device', fn);
         return lifetime.add(
           this.deviceChanged.subscribe(event => {
             if (event.id === id) {
-              return fn([...event.keys]);
+              return notify([...event.keys]);
             }
-          })
+          }),
+          'event:storage.device'
         );
       },
       get: (key: string) => {

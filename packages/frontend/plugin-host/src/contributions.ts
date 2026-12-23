@@ -171,7 +171,7 @@ export class Contributions {
     }
     for (const key of fields) {
       claimed.add(key);
-      owner.lifetime.add(() => claimed.delete(key));
+      owner.lifetime.add(() => claimed.delete(key), 'host:extension');
     }
     this.inlines.set(spec.name, spec);
     return spec;

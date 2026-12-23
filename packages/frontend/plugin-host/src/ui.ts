@@ -57,6 +57,14 @@ const smallScreen =
   '(max-width: 640px), (pointer: coarse) and (max-height: 500px)';
 let messages = 0;
 
+export function addStyle(lifetime: Lifetime, css: string, kind = 'host:style') {
+  lifetime.assertActive();
+  const style = document.createElement('style');
+  style.textContent = css;
+  document.head.append(style);
+  return lifetime.add(() => style.remove(), kind);
+}
+
 // The page has one selection. A field in a panel takes it over, and focusing
 // the editor again would put the caret at its start.
 function rememberFocus() {
@@ -98,14 +106,6 @@ export function ui(
   /** Calls back when another note becomes active. */
   navigated?: (callback: () => void) => () => void
 ) {
-  function injectStyle(css: string) {
-    lifetime.assertActive();
-    const style = document.createElement('style');
-    style.textContent = css;
-    document.head.append(style);
-    return lifetime.add(() => style.remove());
-  }
-
   function createSandbox(options: { html?: string; allow?: string } = {}) {
     lifetime.assertActive();
     const frame = document.createElement('iframe');
@@ -140,7 +140,7 @@ export function ui(
       channel.port1.close();
       channel.port2.close();
       reject(new PluginError('disposed', 'Sandbox disposed'));
-    });
+    }, 'sandbox');
     return { frame, port: channel.port1, ready, dispose: cleanup.dispose };
   }
 
@@ -148,7 +148,7 @@ export function ui(
     title: string,
     mount: (el: HTMLElement, panel: Panel) => Disposable,
     options?: PanelOptions
-  ) => createPanel(title, mount, options);
+  ) => createPanel(title, lifetime.timed('panel', mount), options);
 
   // The place that a panel stays next to, if it has one.
   function placeOf({ anchor: at, blockId }: PanelOptions) {
@@ -256,7 +256,7 @@ export function ui(
         restore();
       }
       return content?.dispose();
-    });
+    }, 'panel');
 
     let asking = false;
     // Pressing Close or the backdrop takes the focus from the field in use.
@@ -640,10 +640,10 @@ export function ui(
     notify(message: string, options?: NotifyOptions) {
       lifetime.assertActive();
       const notice = notify(message, options, () => cleanup.dispose());
-      const cleanup = lifetime.add(notice.dispose);
+      const cleanup = lifetime.add(notice.dispose, 'notification');
       return { dispose: cleanup.dispose, update: notice.update };
     },
-    injectStyle,
+    injectStyle: (css: string) => addStyle(lifetime, css, 'style'),
     openPanel,
     quickPick,
     createSandbox,

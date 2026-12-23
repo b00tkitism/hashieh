@@ -104,6 +104,12 @@ function untyped(program, source, root, name = 'contract') {
     if (type.flags & ts.TypeFlags.Any) {
       found.add(path);
     }
+    // A named union from a library, such as Transferable, is not the host's to
+    // declare either. Any arguments it takes would be.
+    const alias = type.aliasSymbol?.declarations?.[0].getSourceFile().fileName;
+    if (alias && !alias.startsWith(root + '/') && !type.aliasTypeArguments) {
+      return;
+    }
     if (type.isUnionOrIntersection()) {
       if (!seen.has(type)) {
         seen.add(type);

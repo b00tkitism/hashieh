@@ -9,6 +9,7 @@ import { type Entry, isEnabled } from './plugin';
 import type { Perform } from './plugin-install';
 import { SettingsForm } from './settings-form';
 import { PluginSlot } from './slots';
+import { notify } from './ui';
 
 type PluginRowProps = {
   entry: Entry;
@@ -22,7 +23,10 @@ type PluginRowProps = {
 
 function Diagnostics({ entry }: { entry: Entry }) {
   const [, refresh] = useState(0);
-  const { running, queued } = entry.tasks.stats();
+  const { running, queued, stalled, tasks } = entry.tasks.stats();
+  const resources = Object.entries(entry.lifetime.resources()).sort(
+    ([, a], [, b]) => b - a
+  );
   return (
     <details
       className="ext-timings"
@@ -35,8 +39,20 @@ function Diagnostics({ entry }: { entry: Entry }) {
       <summary>Performance</summary>
       <p>
         {entry.lifetime.subscriptions.length} subscriptions · {running} running
-        · {queued} queued
+        · {queued} queued · {stalled} not stopping
       </p>
+      {resources.length > 0 && (
+        <p>
+          {resources.map(([kind, count]) => `${kind} ${count}`).join(' · ')}
+        </p>
+      )}
+      {tasks.map(({ name, state, done, total }, index) => (
+        <p key={index}>
+          {name}: {state === 'stalled' ? 'cancelled, not stopping' : state}
+          {done !== undefined &&
+            ` · ${done}${total === undefined ? '' : ` of ${total}`}`}
+        </p>
+      ))}
       <table>
         <thead>
           <tr>
@@ -45,6 +61,8 @@ function Diagnostics({ entry }: { entry: Entry }) {
             <th>Errors</th>
             <th>Median</th>
             <th>p95</th>
+            <th>Slowest</th>
+            <th>Blocked</th>
           </tr>
         </thead>
         <tbody>
@@ -55,11 +73,30 @@ function Diagnostics({ entry }: { entry: Entry }) {
               <td>{item.errors}</td>
               <td>{item.medianMs.toFixed(1)} ms</td>
               <td>{item.p95Ms.toFixed(1)} ms</td>
+              <td>{item.maxMs.toFixed(1)} ms</td>
+              <td>{item.maxBlockedMs.toFixed(1)} ms</td>
             </tr>
           ))}
         </tbody>
       </table>
       <button onClick={() => refresh(value => value + 1)}>Refresh</button>
+      <button
+        onClick={() => {
+          const report = {
+            plugin: entry.manifest.id,
+            version: entry.manifest.version,
+            ...entry.tasks.stats(),
+            resources: entry.lifetime.resources(),
+            timings: entry.timings.snapshot(),
+          };
+          navigator.clipboard
+            .writeText(JSON.stringify(report, null, 2))
+            .then(() => notify('Report copied'))
+            .catch(error => notify(String(error)));
+        }}
+      >
+        Copy report
+      </button>
     </details>
   );
 }

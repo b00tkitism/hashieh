@@ -37,6 +37,7 @@ function defineViews(shared: Modules) {
               console.error('Custom view failed', error);
             }
           },
+          run: ({ lifetime }, call) => lifetime.timed('view', call)(),
         });
 
         set content(next: Content) {
@@ -131,7 +132,7 @@ export function blockView(shared: Modules, definition: Definition<BlockSpec>) {
       if (definitions.get(spec.flavour) === definition) {
         definitions.delete(spec.flavour);
       }
-    });
+    }, 'host:extension');
   }
   return shared['@blocksuite/affine/std'].BlockViewExtension(
     spec.flavour,

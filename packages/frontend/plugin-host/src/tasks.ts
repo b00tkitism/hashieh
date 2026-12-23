@@ -1,128 +1,241 @@
 import { PluginError } from './errors';
 import type { Lifetime } from './lifetime';
+import { checkName, type Timings } from './timings';
 
-const maxSeries = 64;
-const maxSamples = 128;
-type Series = { count: number; errors: number; times: number[] };
+const maxRunning = { background: 2, user: 3 };
+const maxQueued = 64;
+const maxStalled = 8;
+/** Long enough to get work done, short enough to keep typing smooth. */
+const sliceMs = 8;
+const longestTimeout = 2 ** 31 - 1;
 
-// Retain timings, never arguments, document content, errors or stack traces.
-export class Timings {
-  private readonly series = new Map<string, Series>();
+type Priority = keyof typeof maxRunning;
+export type TaskOptions = {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  priority?: Priority;
+};
+type State = 'queued' | 'running' | 'stalled';
+type Job = {
+  name: string;
+  priority: Priority;
+  state: State;
+  done?: number;
+  total?: number;
+  start: () => void;
+};
 
-  async measure<T>(name: string, fn: () => T | Promise<T>): Promise<T> {
-    if (!/^[\w.:-]{1,160}$/.test(name)) {
-      throw new PluginError('invalid', 'Invalid measurement name');
-    }
-    if (this.series.size >= maxSeries && !this.series.has(name)) {
-      name = 'other';
-    }
-    const sample: Series = this.series.get(name) ?? {
-      count: 0,
-      errors: 0,
-      times: [],
-    };
-    this.series.set(name, sample);
-    const start = performance.now();
-    try {
-      return await fn();
-    } catch (error) {
-      sample.errors++;
-      throw error;
-    } finally {
-      sample.times[sample.count++ % maxSamples] = performance.now() - start;
-    }
-  }
-
-  snapshot() {
-    return [...this.series].map(([name, { count, errors, times }]) => {
-      const sorted = [...times].sort((a, b) => a - b);
-      const percentile = (q: number) =>
-        sorted[Math.ceil(sorted.length * q) - 1] ?? 0;
-      return {
-        name,
-        count,
-        errors,
-        medianMs: percentile(0.5),
-        p95Ms: percentile(0.95),
-      };
-    });
-  }
-}
+/** Cancelled jobs that are still running, over every plugin in this window. */
+export type StalledJobs = { total: number };
 
 function idle(run: () => void) {
   if (typeof requestIdleCallback === 'function') {
     const token = requestIdleCallback(run, { timeout: 500 });
     return () => cancelIdleCallback(token);
   }
+  return soon(run);
+}
+
+function soon(run: () => void) {
   const token = setTimeout(run, 0);
   return () => clearTimeout(token);
 }
 
-export class TaskQueue {
-  private running = 0;
-  private readonly queue = new Set<() => void>();
-  private cancelIdle?: () => void;
+// Browsers delay repeated timers, by a second or more in a hidden tab.
+// Messages are not delayed, and input that is waiting still goes first.
+function nextTask() {
+  return new Promise<void>(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(undefined);
+  });
+}
 
-  constructor(private readonly timings: Timings) {}
+function amount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+export function checkTimeout(timeoutMs?: number) {
+  if (
+    timeoutMs !== undefined &&
+    (!amount(timeoutMs) || timeoutMs === 0 || timeoutMs > longestTimeout)
+  ) {
+    throw new PluginError('invalid', 'Invalid timeoutMs');
+  }
+}
+
+/** Abort with the documented error. Call the result once the work is over. */
+export function abortAfter(controller: AbortController, timeoutMs?: number) {
+  if (timeoutMs === undefined) {
+    return () => {};
+  }
+  const timer = setTimeout(
+    () =>
+      controller.abort(
+        new PluginError('timeout', `Stopped after ${timeoutMs}ms`)
+      ),
+    timeoutMs
+  );
+  return () => clearTimeout(timer);
+}
+
+export class TaskQueue {
+  // Includes jobs of earlier activations that ignored the end of their plugin.
+  private readonly jobs = new Set<Job>();
+
+  constructor(
+    private readonly timings: Timings,
+    private readonly stalled: StalledJobs
+  ) {}
 
   stats() {
-    return { running: this.running, queued: this.queue.size };
-  }
-
-  private schedule() {
-    if (this.running >= 2 || !this.queue.size || this.cancelIdle) {
-      return;
-    }
-    this.cancelIdle = idle(() => {
-      this.cancelIdle = undefined;
-      const start = this.queue.values().next().value;
-      start?.();
-      this.schedule();
+    const counts = { running: 0, queued: 0, stalled: 0 };
+    const tasks = [...this.jobs].map(({ name, state, done, total }) => {
+      counts[state]++;
+      return { name, state, done, total };
     });
+    return { ...counts, tasks };
   }
 
+  /** Each activation has its own slots, so stuck jobs cannot outlive it. */
   context(lifetime: Lifetime) {
+    const jobs = new Set<Job>();
+    let pending: { priority: Priority; cancel: () => void } | undefined;
+    let warned = false;
+
+    const next = () => {
+      const queued = [...jobs].filter(job => job.state === 'queued');
+      const job = queued.find(job => job.priority === 'user') ?? queued[0];
+      const held = jobs.size - queued.length;
+      return job && held < maxRunning[job.priority] ? job : undefined;
+    };
+    const schedule = () => {
+      const priority = next()?.priority;
+      if (!priority || pending?.priority === priority) {
+        return;
+      }
+      pending?.cancel();
+      const run = () => {
+        pending = undefined;
+        next()?.start();
+        schedule();
+      };
+      pending = {
+        priority,
+        cancel: priority === 'user' ? soon(run) : idle(run),
+      };
+    };
+    const warnIfStuck = () => {
+      const stuck = [...jobs].filter(job => job.state === 'stalled');
+      if (!warned && stuck.length >= maxRunning.background) {
+        warned = true;
+        console.warn(
+          `[${lifetime.owner}] tasks are waiting for cancelled jobs that have not stopped: ${stuck.map(job => job.name).join(', ')}`
+        );
+      }
+    };
+
     const run = async <T>(
       name: string,
-      fn: (signal: AbortSignal) => T | Promise<T>,
-      options?: { signal?: AbortSignal }
+      fn: (signal: AbortSignal, task: TaskControl) => T | Promise<T>,
+      options: TaskOptions = {}
     ) => {
       lifetime.assertActive();
-      const signal = options?.signal
-        ? AbortSignal.any([lifetime.signal, options.signal])
-        : lifetime.signal;
+      checkName(name);
+      checkTimeout(options.timeoutMs);
+      const { priority = 'background', timeoutMs } = options;
+      if (!Object.hasOwn(maxRunning, priority)) {
+        throw new PluginError('invalid', 'Expected user or background');
+      }
+      const controller = new AbortController();
+      const signals = [lifetime.signal, controller.signal];
+      if (options.signal) {
+        signals.push(options.signal);
+      }
+      const signal = AbortSignal.any(signals);
       signal.throwIfAborted();
-      if (this.queue.size >= 64) {
+      if ([...jobs].filter(job => job.state === 'queued').length >= maxQueued) {
         throw new PluginError('busy', 'Plugin task queue is full');
+      }
+      if (
+        this.stalled.total >= maxStalled &&
+        [...this.jobs].some(job => !jobs.has(job))
+      ) {
+        throw new PluginError(
+          'busy',
+          'Jobs from before this plugin was restarted never stopped. Reload the app.'
+        );
       }
       return new Promise<T>((resolve, reject) => {
         const abort = () => {
-          this.queue.delete(start);
-          if (!this.queue.size) {
-            this.cancelIdle?.();
-            this.cancelIdle = undefined;
+          if (job.state === 'queued') {
+            remove();
+          } else {
+            job.state = 'stalled';
+            this.stalled.total++;
           }
           reject(signal.reason);
         };
+        const remove = () => {
+          signal.removeEventListener('abort', abort);
+          if (job.state === 'stalled') {
+            this.stalled.total--;
+          }
+          jobs.delete(job);
+          this.jobs.delete(job);
+          schedule();
+        };
         const start = () => {
-          this.queue.delete(start);
-          this.running++;
+          job.state = 'running';
+          const stopTimer = abortAfter(controller, timeoutMs);
+          const task = taskControl(signal, (done, total) =>
+            Object.assign(job, { done, total })
+          );
           // A cancelled, uncooperative job still occupies its slot until it
           // settles. Never start an unbounded number of overlapping jobs.
           void this.timings
-            .measure(`task:${name}`, () => fn(signal))
+            .run(`task:${name}`, async () => fn(signal, task), 'plugin')
             .then(resolve, reject)
             .finally(() => {
-              signal.removeEventListener('abort', abort);
-              this.running--;
-              this.schedule();
+              stopTimer();
+              remove();
             });
         };
+        const job: Job = { name, priority, state: 'queued', start };
         signal.addEventListener('abort', abort, { once: true });
-        this.queue.add(start);
-        this.schedule();
+        jobs.add(job);
+        this.jobs.add(job);
+        schedule();
+        warnIfStuck();
       });
     };
     return { run };
   }
+}
+
+export type TaskControl = ReturnType<typeof taskControl>;
+
+function taskControl(
+  signal: AbortSignal,
+  report: (done: number, total?: number) => void
+) {
+  let resumed = performance.now();
+  return {
+    shouldYield: () => signal.aborted || performance.now() - resumed >= sliceMs,
+    async yield() {
+      signal.throwIfAborted();
+      await nextTask();
+      signal.throwIfAborted();
+      resumed = performance.now();
+    },
+    progress(done: number, total?: number) {
+      if (!amount(done) || (total !== undefined && !amount(total))) {
+        throw new PluginError('invalid', 'Expected progress as numbers');
+      }
+      report(done, total);
+    },
+  };
 }

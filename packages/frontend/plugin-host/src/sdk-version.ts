@@ -19,4 +19,7 @@ export const features: ReadonlySet<string> = new Set([
   'blob-refs',
   'files',
   'search-index',
+  'tasks',
+  'schedules',
+  'worker-calls',
 ]);

@@ -36,6 +36,7 @@ export function platformUI(lifetime: Lifetime) {
     };
   }
   function onAppearanceChange(callback: (value: Appearance) => void) {
+    const notify = lifetime.timed('event:ui.appearance', callback);
     let previous = appearance();
     const changed = () => {
       if (lifetime.disposed) {
@@ -44,7 +45,7 @@ export function platformUI(lifetime: Lifetime) {
       const next = appearance();
       if (JSON.stringify(previous) !== JSON.stringify(next)) {
         previous = next;
-        invoke(() => callback({ ...next }), 'Appearance listener failed');
+        invoke(() => notify({ ...next }), 'Appearance listener failed');
       }
     };
     const observer = new MutationObserver(changed);
@@ -62,7 +63,7 @@ export function platformUI(lifetime: Lifetime) {
       for (const query of queries) {
         query.removeEventListener('change', changed);
       }
-    });
+    }, 'event:ui.appearance');
   }
   function field<T extends HTMLInputElement | HTMLTextAreaElement>(
     control: T,

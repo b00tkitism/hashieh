@@ -33,8 +33,9 @@ import { PluginPreferences } from './preferences';
 import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
 import type { CatalogServer } from './startup';
-import { TaskQueue, Timings } from './tasks';
-import { notify, ui } from './ui';
+import { type StalledJobs, TaskQueue } from './tasks';
+import { Timings } from './timings';
+import { addStyle, notify } from './ui';
 import { WorkspaceBinding } from './workspace';
 
 export class Host {
@@ -72,6 +73,7 @@ export class Host {
   reviewSharedData?: () => void;
   server?: CatalogServer;
 
+  private readonly stalledJobs: StalledJobs = { total: 0 };
   private readonly commands = new Map<string, Entry>();
   private readonly handlers = new Map<string, Handler>();
   private readonly preferences: PluginPreferences;
@@ -213,10 +215,10 @@ export class Host {
             `installation:${manifest.id}`
           ),
           timings,
-          tasks: new TaskQueue(timings),
+          tasks: new TaskQueue(timings, this.stalledJobs),
           manifest,
           source,
-          lifetime: new Lifetime(),
+          lifetime: new Lifetime(timings, manifest.id),
           status: 'discovered',
           failures,
           generation: 0,
@@ -293,7 +295,9 @@ export class Host {
       }
       const { prepare } = source;
       if (prepare) {
-        await bounded(() => prepare(lifetime.signal), this.options.timeout);
+        await entry.timings.measure('prepare', () =>
+          bounded(() => prepare(lifetime.signal), this.options.timeout)
+        );
         lifetime.assertActive();
       }
       if (manifest.contributes.settings) {
@@ -332,15 +336,14 @@ export class Host {
         return;
       }
       if (plugin.configure) {
-        await bounded(
-          () => this.extensions.configure(entry),
-          this.options.timeout
+        await entry.timings.measure('configure', () =>
+          bounded(() => this.extensions.configure(entry), this.options.timeout)
         );
       }
 
       this.registerCommands(entry);
       if (source.css !== undefined) {
-        ui(lifetime).injectStyle(source.css);
+        addStyle(lifetime, source.css);
       }
       entry.status = 'configured';
     } catch (error) {
@@ -366,7 +369,7 @@ export class Host {
       }
       this.commands.set(command.id, entry);
       this.actions.register(command, lifetime);
-      lifetime.add(() => this.commands.delete(command.id));
+      lifetime.add(() => this.commands.delete(command.id), 'host:command');
       const off = this.options.palette?.(command, async () => {
         try {
           await this.execute(command.id);
@@ -375,7 +378,7 @@ export class Host {
         }
       });
       if (off) {
-        lifetime.add(off);
+        lifetime.add(off, 'host:command');
       }
     }
   }
@@ -494,7 +497,7 @@ export class Host {
       throw new PluginError('invalid', `Duplicate or undeclared command ${id}`);
     }
     this.handlers.set(id, handler);
-    return entry.lifetime.add(() => this.handlers.delete(id));
+    return entry.lifetime.add(() => this.handlers.delete(id), 'command');
   }
 
   execute = async (id: string, ...args: unknown[]) => {
@@ -835,7 +838,7 @@ export class Host {
     this.preferences.record(entry, 0);
     entry.failures = 0;
     entry.reason = undefined;
-    entry.lifetime = new Lifetime();
+    entry.lifetime = new Lifetime(entry.timings, id);
     entry.status = 'discovered';
     await this.configure(entry, 'enable');
     if (this.running) {

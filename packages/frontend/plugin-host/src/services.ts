@@ -34,6 +34,7 @@ export function services(host: Host, entry: Entry, check: () => void) {
   return {
     status,
     onDidChange(id: string, callback: (provider: Provider) => void) {
+      const notify = lifetime.timed('event:plugins', callback);
       let previous = status(id);
       return lifetime.add(
         host.updates.subscribe(() => {
@@ -43,9 +44,10 @@ export function services(host: Host, entry: Entry, check: () => void) {
             previous.version !== next.version
           ) {
             previous = next;
-            return callback({ ...next });
+            return notify({ ...next });
           }
-        })
+        }),
+        'event:plugins'
       );
     },
     async call(id: string, method: string, ...args: Json[]) {
@@ -60,7 +62,10 @@ export function services(host: Host, entry: Entry, check: () => void) {
       if (typeof fn !== 'function') {
         throw new PluginError('not_found', `Missing service: ${id}.${method}`);
       }
-      const result = await Reflect.apply(fn, api, copy(args));
+      const result = await owner.timings.run(
+        `service:${method.slice(0, 150)}`,
+        () => Reflect.apply(fn, api, copy(args))
+      );
       check();
       lifetime.assertActive();
       current.assertActive();
