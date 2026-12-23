@@ -72,6 +72,8 @@ export type Workspace = {
           unsubscribe(): void;
         };
       };
+      /** This page is creating the note. The list has it before the server. */
+      isCreatingDoc?(id: string): boolean;
       waitForDocLoaded(id: string, signal?: AbortSignal): Promise<void>;
       waitForSynced?(id: string, signal?: AbortSignal): Promise<void>;
       storage: {
@@ -450,13 +452,23 @@ export class WorkspaceBinding {
           );
         }
       }
-      const changes: [string, ChangeKind][] = [];
+      const changes: [string, ChangeKind, Cause | undefined][] = [];
       if (!initial) {
         for (const id of new Set([...listed.keys(), ...next.keys()])) {
           const kind = listChange(listed.get(id), next.get(id));
           if (kind) {
-            const known = kind === 'created' && (loading || !inventoryReady);
-            changes.push([id, known ? 'metadata' : kind]);
+            if (kind !== 'created') {
+              changes.push([id, kind, cause]);
+            } else if (
+              collection.usesWorkspaceState &&
+              workspace.engine.doc.isCreatingDoc?.(id)
+            ) {
+              // No transaction tells who changed a list from the server.
+              changes.push([id, kind, { source: 'user' }]);
+            } else {
+              const known = loading || !inventoryReady;
+              changes.push([id, known ? 'metadata' : kind, cause]);
+            }
           }
         }
       }
@@ -464,8 +476,7 @@ export class WorkspaceBinding {
       if (this.storage === 'wanted') {
         this.watchStorage(workspace);
       }
-      const source = cause;
-      for (const [id, kind] of changes) {
+      for (const [id, kind, source] of changes) {
         this.invalidate(id, kind, source);
       }
     };

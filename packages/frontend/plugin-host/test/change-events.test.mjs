@@ -674,3 +674,63 @@ test('a note list from the server is only news once it was there', async t => {
   inventory$.next(state(true, 'one', 'two', 'three'));
   assert.deepEqual(take(), [['three', 'created', 'unknown']]);
 });
+
+test('a note that the user creates is theirs, also in a list from the server', async t => {
+  // As the store reports them: the state of the server, or none so far.
+  const workspaceState$ = new app.BehaviorSubject(null);
+  const saving = [];
+  const frontend = new app.DocFrontend(
+    {},
+    {
+      workspaceState$,
+      createDoc: () => new Promise(resolve => saving.push(resolve)),
+    }
+  );
+  const server = (ready, ...docs) =>
+    workspaceState$.next({
+      ready,
+      cacheToken: 1,
+      clocks: {},
+      docs: docs.map(([docId, pendingCreate = false]) => ({
+        docId,
+        timestamp: 1,
+        lifecycle: null,
+        lifecycleChangedAt: null,
+        pendingCreate,
+      })),
+    });
+  const { take } = await openApp(
+    t,
+    { inventory$: frontend.workspaceState$ },
+    {
+      workspaceState$: frontend.workspaceState$,
+      isCreatingDoc: key => frontend.isCreatingDoc(key),
+    }
+  );
+  const saved = async () => {
+    saving.shift()();
+    await settle();
+  };
+  // Offline, on a device that never had the list.
+  const first = frontend.createDoc('first');
+  assert.deepEqual(take(), [['first', 'created', 'user']]);
+  server(false, ['first', true]);
+  await saved();
+  await first;
+  // Another session created "offline" and has not reached the server either.
+  server(true, ['first', true], ['old'], ['offline', true]);
+  assert.deepEqual(take(), [
+    ['old', 'metadata', 'unknown'],
+    ['offline', 'metadata', 'unknown'],
+  ]);
+  const second = frontend.createDoc('second');
+  assert.deepEqual(take(), [['second', 'created', 'user']]);
+  server(true, ['first'], ['old'], ['offline'], ['second', true]);
+  await saved();
+  await second;
+  server(true, ['first'], ['old'], ['offline'], ['second']);
+  assert.deepEqual(take(), []);
+  // By a colleague, or in another tab of this browser.
+  server(true, ['first'], ['old'], ['offline'], ['second'], ['theirs']);
+  assert.deepEqual(take(), [['theirs', 'created', 'unknown']]);
+});

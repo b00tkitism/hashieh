@@ -1,4 +1,5 @@
 // The app's own workspace and the store behind it, which answers from a worker.
+export { DocFrontend } from '../../../common/nbstore/src/frontend/doc';
 export {
   IndexedDBDocStorage,
   IndexedDBDocSyncStorage,

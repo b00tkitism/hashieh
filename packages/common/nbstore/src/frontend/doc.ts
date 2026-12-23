@@ -186,6 +186,11 @@ export class DocFrontend {
     });
   }
 
+  /** Created here, and not confirmed by the local storage yet. */
+  isCreatingDoc(docId: string) {
+    return this.pendingCreates$.value.includes(docId);
+  }
+
   refreshWorkspaceState() {
     return this.sync.refreshWorkspaceState();
   }
