@@ -42,6 +42,7 @@ import {
 } from '../../provider/chat-request-target';
 import { retainPendingChatRequest } from '../../provider/pending-chat-requests';
 import type {
+  AIChatRetrySource,
   AIChatRuntime,
   AIChatSendOptions,
   AIChatSnapshot,
@@ -56,6 +57,7 @@ import type { ComposerSources } from '../ai-chat-composer/composer-sources';
 import {
   listSourceNames,
   MessageSources,
+  sourceKey,
   sourceName,
   SourcesUnavailableError,
   SourcesUncheckedError,
@@ -95,8 +97,9 @@ export class AIChatInput extends SignalWatcher(
       padding: 0;
       list-style: none;
     }
-    .chat-source-status:empty {
-      padding: 0;
+    .chat-retry-sources ul {
+      max-height: 200px;
+      overflow-y: auto;
     }
     .chat-draft-notice button {
       min-height: 44px;
@@ -441,6 +444,8 @@ export class AIChatInput extends SignalWatcher(
     | 'unavailable'
     | 'available'
     | undefined;
+
+  private lastRecheck = 0;
 
   private _inputVersion = 0;
   private restoredInput?: { raw: string; display: string; version: number };
@@ -1180,7 +1185,18 @@ export class AIChatInput extends SignalWatcher(
       tag: I18n['com.affine.ai.chat-panel.draft-source-tag'](),
       collection: I18n['com.affine.ai.chat-panel.draft-source-collection'](),
       file: I18n['com.affine.ai.chat-panel.draft-source-file'](),
+      favorite: I18n['com.affine.ai.chat-panel.scope.favorite'](),
     };
+    const statusText =
+      status === 'sending' || status === 'checking'
+        ? I18n['com.affine.ai.chat-panel.sources-checking']()
+        : status === 'unavailable'
+          ? I18n['com.affine.ai.chat-panel.sources-still-unavailable']()
+          : status === 'available'
+            ? I18n['com.affine.ai.chat-panel.sources-available']()
+            : undefined;
+    // Screen readers only announce changes of an element that they already know,
+    // so the status element always exists and only its text takes space.
     return html`${
         sources?.blocked
           ? html`<div
@@ -1224,23 +1240,78 @@ export class AIChatInput extends SignalWatcher(
             </div>`
           : nothing
       }
-      <div class="chat-draft-notice chat-source-status" role="status">
+      ${this.renderRetrySources(kinds)}
+      <div role="status" data-testid="chat-source-status">
         ${
-          status === 'sending' || status === 'checking'
-            ? I18n['com.affine.ai.chat-panel.sources-checking']()
-            : status === 'unavailable'
-              ? I18n['com.affine.ai.chat-panel.sources-still-unavailable']()
-              : status === 'available'
-                ? I18n['com.affine.ai.chat-panel.sources-available']()
-                : nothing
+          statusText
+            ? html`<div class="chat-draft-notice">${statusText}</div>`
+            : nothing
         }
       </div>`;
   }
 
+  /**
+   * Retry sends the question as it was, whatever the composer holds by now, so
+   * its sources are listed and can be removed here.
+   */
+  private renderRetrySources(kinds: Record<AIChatRetrySource['kind'], string>) {
+    const { runtimeSnapshot } = this;
+    const { retrySources, error, uiPolicy } = runtimeSnapshot ?? {};
+    if (
+      !retrySources?.length ||
+      !uiPolicy?.canSend ||
+      (this.isContextCurrent && !this.isContextCurrent())
+    )
+      return nothing;
+    const unavailable = new Set(
+      error instanceof SourcesUnavailableError
+        ? error.sources.map(sourceKey)
+        : []
+    );
+    const describe = ({ key, kind, name }: AIChatRetrySource) =>
+      [
+        `${kinds[kind]}: ${name}`,
+        ...(unavailable.has(key)
+          ? [I18n['com.affine.ai.chat-panel.draft-image-unavailable']()]
+          : []),
+      ].join(' — ');
+    return html`<details
+      class="chat-draft-notice chat-retry-sources"
+      data-testid="chat-retry-sources"
+      open
+    >
+      <summary>${I18n['com.affine.ai.chat-panel.retry-sources']()}</summary>
+      <ul>
+        ${repeat(
+          retrySources,
+          source => source.key,
+          source =>
+            html`<li>
+              <span dir="auto">${describe(source)}</span>
+              <button
+                type="button"
+                aria-label=${I18n['com.affine.ai.chat-panel.retry-source-remove']({ name: source.name })}
+                @click=${() => this.removeRetrySource(source.key)}
+              >
+                ${I18n['com.affine.ai.chat-panel.source-remove-short']()}
+              </button>
+            </li>`
+        )}
+      </ul>
+    </details>`;
+  }
+
+  private removeRetrySource(key: string) {
+    this.keepFocus('chat-retry-sources', () => {
+      this.runtime
+        ?.dispatch({ type: 'setRetrySource', key, isIncluded: false })
+        .catch(() => {});
+    });
+  }
+
   /** Removed buttons would leave the keyboard at the start of the page. */
-  private keepFocus(change: () => void) {
-    const notice = () =>
-      this.querySelector('[data-testid=chat-sources-unavailable]');
+  private keepFocus(testId: string, change: () => void) {
+    const notice = () => this.querySelector(`[data-testid=${testId}]`);
     const { activeElement } = document;
     const isFocused = !!activeElement && !!notice()?.contains(activeElement);
     change();
@@ -1255,7 +1326,7 @@ export class AIChatInput extends SignalWatcher(
 
   private removeSources(remove: () => void) {
     this.sourceCheckStatus = undefined;
-    this.keepFocus(() => {
+    this.keepFocus('chat-sources-unavailable', () => {
       remove();
       this.requestUpdate();
     });
@@ -1264,10 +1335,15 @@ export class AIChatInput extends SignalWatcher(
   private readonly recheckSources = () => {
     const { sources } = this;
     if (!sources || this.sourceCheckStatus === 'checking') return;
+    const recheck = ++this.lastRecheck;
     const finish = (status: typeof this.sourceCheckStatus) => {
-      if (this.sources !== sources || this.sourceCheckStatus !== 'checking')
+      if (
+        this.sources !== sources ||
+        this.lastRecheck !== recheck ||
+        this.sourceCheckStatus !== 'checking'
+      )
         return false;
-      this.keepFocus(() => {
+      this.keepFocus('chat-sources-unavailable', () => {
         this.sourceCheckStatus = status;
       });
       return this.isConnected;
@@ -1754,23 +1830,17 @@ export class AIChatInput extends SignalWatcher(
     let activePendingRequest: (() => boolean) | undefined;
     const captured = pending ? undefined : this.sources?.capture();
     const docIds = [...new Set(context.value.docs ?? [])];
-    let isPersisted = false;
     const messageSources = new MessageSources({
-      runtime,
       config: () => this.docDisplayConfig,
       items: captured?.items ?? [],
       docIds,
-      // Persisting the message also takes its documents out of the draft.
-      isDocRemoved: docId =>
-        !pending &&
-        !isPersisted &&
-        this.runtime === runtime &&
-        !(
-          this.captureSendContext()?.value ?? this.chatContextValue
-        ).docs.includes(docId),
+      attachments: context.value.attachments ?? [],
       observe: checked =>
         pending ? undefined : this.sources?.observe(checked),
     });
+    const stopFollowing = pending
+      ? undefined
+      : this.sources?.prepare(messageSources);
     let plan: AIChatSourcePlan | undefined;
     let imageAttachments: string[];
     let submit: ReturnType<typeof runtime.prepareSend>;
@@ -1790,7 +1860,6 @@ export class AIChatInput extends SignalWatcher(
         onDelivered: pending?.onDelivered,
         sourceCheck: messageSources.isEmpty ? undefined : messageSources,
         onPersisted: () => {
-          isPersisted = true;
           if (
             pending ||
             this.connectionVersion !== connectionVersion ||
@@ -1844,12 +1913,13 @@ export class AIChatInput extends SignalWatcher(
         }
         preparationSignal.throwIfAborted();
         // Nothing was sent. The text and every remaining source are still here.
-        if (!messageSources.isComplete(plan)) return;
+        if (!messageSources.isComplete) return;
       }
     } catch (error) {
       if (preparationSignal.aborted) return;
       throw error;
     } finally {
+      stopFollowing?.();
       preparation.unsubscribe();
       if (this.preparation === preparation) {
         this.preparation = undefined;

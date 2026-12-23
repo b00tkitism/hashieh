@@ -418,7 +418,7 @@ export class AIChatMessages extends WithDisposable(ShadowlessElement) {
                       .affineFeatureFlagService=${this.affineFeatureFlagService}
                       .affineThemeService=${this.affineThemeService}
                       .notificationService=${this.notificationService}
-                      .retry=${() => this.retry()}
+                      .retry=${(asNew?: boolean) => this.retry(asNew)}
                       .width=${this.width}
                       .independentMode=${this.independentMode}
                       .docDisplayService=${this.docDisplayService}
@@ -546,12 +546,13 @@ export class AIChatMessages extends WithDisposable(ShadowlessElement) {
     });
   }
 
-  retry = async () => {
+  retry = async (asNew = false) => {
     if (!this.runtime) return;
     const last = this.messages.at(-1);
     await this.runtime.dispatch({
       type: 'retry',
       messageId: last && isChatMessage(last) ? last.id : '',
+      asNew,
     });
   };
 }

@@ -11,6 +11,7 @@ export enum AIErrorType {
   SelectedSourcesFailed = 'SelectedSourcesFailed',
   SelectedSourcesUnavailable = 'SelectedSourcesUnavailable',
   SelectedSourcesLimitExceeded = 'SelectedSourcesLimitExceeded',
+  SentSourcesChanged = 'SentSourcesChanged',
   RequestNotKept = 'RequestNotKept',
 }
 
@@ -81,6 +82,15 @@ export class SelectedSourcesLimitExceededError extends BaseAIError {
   }
 }
 
+// the server keeps the message with the sources it was created with
+export class SentSourcesChangedError extends BaseAIError {
+  readonly type = AIErrorType.SentSourcesChanged;
+
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 // the request never left the place where it was typed
 export class RequestNotKeptError extends BaseAIError {
   readonly type = AIErrorType.RequestNotKept;
@@ -99,4 +109,5 @@ export type AIError =
   | SelectedSourcesFailedError
   | SelectedSourcesUnavailableError
   | SelectedSourcesLimitExceededError
+  | SentSourcesChangedError
   | RequestNotKeptError;

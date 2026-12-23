@@ -17,7 +17,7 @@ import {
 
 export const DRAFT_RECOVERY_LIMITS = Object.freeze({
   fileBytes: 64 * 1024 * 1024,
-  /** Shared by images and selected files. */
+  /** Contents of images and selected files together. */
   imageBytes: 32 * 1024 * 1024,
   textCharacters: DRAFT_CONTEXT_LIMITS.textCharacters,
   images: 64,
@@ -72,14 +72,10 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 function validImageSize(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isSafeInteger(value) &&
-    value >= 0 &&
-    value <= DRAFT_RECOVERY_LIMITS.imageBytes
-  );
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+/** Only describes the image. Its bytes count towards the limit elsewhere. */
 function metadata(value: unknown): CacheFile {
   const record = object(value);
   if (
@@ -160,8 +156,9 @@ function decodeFile(data: unknown, size: number) {
 }
 
 /**
- * Text and images must fit. Selected files that do not fit are refused as well,
- * unless the caller can tell the user that only their names are included.
+ * The text must fit. Images and selected files share one limit, images first.
+ * What does not fit is included by name only, if the caller can tell the user;
+ * otherwise nothing is exported.
  */
 export async function exportDraftRecovery(
   state: AIDraftState,
@@ -177,17 +174,27 @@ export async function exportDraftRecovery(
   if (images.length + missingImages.length > DRAFT_RECOVERY_LIMITS.images)
     invalid();
   let bytes = 0;
+  const omitted: string[] = [];
+  /** Null when only the name of the file can be included. */
+  const include = async (file: File) => {
+    if (bytes + file.size > DRAFT_RECOVERY_LIMITS.imageBytes) {
+      if (!onOmitted) invalid();
+      omitted.push(file.name);
+      return null;
+    }
+    const data = await encodeFile(file, signal);
+    if (data !== null) bytes += file.size;
+    return data;
+  };
   const attachments = [];
   for (const [index, file] of images.entries()) {
-    bytes += file.size;
-    if (bytes > DRAFT_RECOVERY_LIMITS.imageBytes) invalid();
     const image = metadata({
       name: file.name,
       size: file.size,
       type: file.type,
       cacheKey: `recovery:${index}`,
     });
-    const encoded = await encodeFile(file, signal);
+    const encoded = await include(file);
     attachments.push({
       ...image,
       data: encoded,
@@ -202,20 +209,13 @@ export async function exportDraftRecovery(
     });
   }
   const exportedSources = [];
-  const omitted: string[] = [];
   for (const source of sources) {
     if (source.kind !== 'file') {
       exportedSources.push(source);
       continue;
     }
     const { file, id: _id, ...record } = source;
-    const fits = !file || bytes + file.size <= DRAFT_RECOVERY_LIMITS.imageBytes;
-    if (!fits) {
-      if (!onOmitted) invalid();
-      omitted.push(record.name);
-    }
-    const data = file && fits ? await encodeFile(file, signal) : null;
-    if (file && data !== null) bytes += file.size;
+    const data = file ? await include(file) : null;
     exportedSources.push({ ...record, data, missing: data === null });
   }
   signal.throwIfAborted();

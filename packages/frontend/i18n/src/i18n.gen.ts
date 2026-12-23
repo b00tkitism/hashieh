@@ -1064,7 +1064,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-export-current-confirm"](): string;
     /**
-      * `The draft was exported without the contents of these files, because a recovery file holds at most 32 MiB of images and files: {{names}}. Everything else is included.`
+      * `The draft was exported without the contents of these images or files, because a recovery file holds at most 32 MiB of images and files: {{names}}. Everything else is included.`
       */
     ["com.affine.ai.chat-panel.draft-export-omitted"](options: {
         readonly names: string;
@@ -1203,6 +1203,16 @@ export function useAFFiNEI18N(): {
       * `Remove`
       */
     ["com.affine.ai.chat-panel.source-remove-short"](): string;
+    /**
+      * `Retry sends the unanswered question with these sources`
+      */
+    ["com.affine.ai.chat-panel.retry-sources"](): string;
+    /**
+      * `Remove {{name}} from the unanswered question`
+      */
+    ["com.affine.ai.chat-panel.retry-source-remove"](options: {
+        readonly name: string;
+    }): string;
     /**
       * `Unavailable. Remove it or check again before sending.`
       */
@@ -1575,6 +1585,14 @@ export function useAFFiNEI18N(): {
       * `One or more selected sources are unavailable. Check the sources or workspace AI indexing settings, then retry.`
       */
     ["com.affine.ai.error.selectedSourcesUnavailable"](): string;
+    /**
+      * `The server already has this question with its original sources and cannot take it back, so Retry cannot change them. Send it as a new message to use only the sources that are left. The chat can then show the question twice.`
+      */
+    ["com.affine.ai.error.sentSourcesChanged"](): string;
+    /**
+      * `Send as new message`
+      */
+    ["com.affine.ai.error.sendAsNew"](): string;
     /**
       * `Too many sources or too much content was selected. Select fewer sources and send a new message.`
       */

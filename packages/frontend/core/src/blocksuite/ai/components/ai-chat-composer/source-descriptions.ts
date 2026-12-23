@@ -1,11 +1,7 @@
 import type { DraftRecoverySummary } from '@affine/core/modules/ai-button/services/ai-draft-recovery';
 
 import type { DocDisplayConfig, LibrarySource } from '../ai-chat-chips/type';
-import {
-  checkSources,
-  sourceKey,
-  SourcesUncheckedError,
-} from './message-sources';
+import { checkSources, sourceKey } from './message-sources';
 
 /** What this workspace knows about a source, whatever a recovery file says. */
 export type DescribeSource = (source: LibrarySource) => {
@@ -35,8 +31,6 @@ export async function describeSources(
       answer: (source, available) => answers.set(sourceKey(source), available),
       end: () => {},
     },
-  }).catch(error => {
-    if (!(error instanceof SourcesUncheckedError)) throw error;
   });
   return source => {
     const found = config().findSource(source);

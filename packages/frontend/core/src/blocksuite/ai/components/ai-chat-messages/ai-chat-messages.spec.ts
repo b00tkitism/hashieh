@@ -11,6 +11,7 @@ import {
   RequestTimeoutError,
   SelectedSourcesLimitExceededError,
   SelectedSourcesProcessingError,
+  SentSourcesChangedError,
 } from '../../provider/error';
 import { ChatContentStreamObjects } from '../ai-message-content/stream-objects';
 import { ToolFailedCard } from '../ai-tools/tool-failed-card';
@@ -60,6 +61,53 @@ describe('AIChatMessages scrolling', () => {
       }
     }
   );
+
+  test('a question whose sources changed on the server is offered as a new message', async () => {
+    if (!customElements.get('ai-error-wrapper'))
+      customElements.define('ai-error-wrapper', AIErrorWrapper);
+    const target = document.createElement('div');
+    document.body.append(target);
+    const retry = vi.fn();
+    try {
+      render(
+        AIChatErrorRenderer(
+          new SentSourcesChangedError('Private detail'),
+          undefined,
+          retry
+        ),
+        target
+      );
+      const wrapper = target.querySelector<AIErrorWrapper>('ai-error-wrapper')!;
+      await wrapper.updateComplete;
+      const text = wrapper.shadowRoot!.textContent;
+      expect(text).toContain('as a new message');
+      expect(text).not.toContain('then retry');
+      expect(text).not.toContain('Private detail');
+      const action = wrapper.shadowRoot!.querySelector<HTMLButtonElement>(
+        '[data-testid="ai-error-action-button"]'
+      )!;
+      expect(action.textContent?.trim()).toBe('Send as new message');
+      action.click();
+      expect(retry).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      target.remove();
+    }
+  });
+
+  test('only an explicit choice sends the question again as a new message', async () => {
+    const dispatch = vi.fn().mockResolvedValue(undefined);
+    if (!customElements.get('ai-chat-messages'))
+      customElements.define('ai-chat-messages', AIChatMessages);
+    const element = new AIChatMessages();
+    element.runtime = { dispatch } as unknown as AIChatMessages['runtime'];
+    element.messages = [];
+    await element.retry();
+    await element.retry(true);
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: 'retry', messageId: '', asNew: false },
+      { type: 'retry', messageId: '', asNew: true },
+    ]);
+  });
 
   test('empty failed history offers keyboard-accessible retry without provider details', async () => {
     const dispatch = vi.fn().mockResolvedValue(undefined);

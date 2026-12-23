@@ -86,7 +86,7 @@ export interface AIDraft {
     data: AIDraftState,
     options?: {
       signal?: AbortSignal;
-      /** Names of selected files that are too large for the exported file. */
+      /** Names of images and files that are too large for the exported file. */
       onOmitted?: (names: string[]) => void;
     }
   ): Promise<Blob>;

@@ -418,3 +418,45 @@ test('an older recovery file still loads and cannot smuggle in sources', async (
     expect(recovered.input).toBe(state().input);
   }
 });
+
+test('images that do not fit are named and left out, and everything else is exported', async () => {
+  const image = (name: string, size: number) =>
+    new File([new Uint8Array(size)], name, { type: 'image/png' });
+  const third = Math.floor(DRAFT_RECOVERY_LIMITS.imageBytes / 3);
+  const original = {
+    ...state(),
+    images: [
+      image('huge.png', DRAFT_RECOVERY_LIMITS.imageBytes + 1),
+      image('one.png', third + 1),
+      image('two.png', third + 1),
+      image('three.png', third + 1),
+      image('small.png', 8),
+    ],
+    sources: [...librarySources(), fileSource()],
+  };
+  // Without a way to tell the user, nothing may be left out.
+  await expect(exportDraftRecovery(original, [], active())).rejects.toThrow(
+    'exceeds supported limits'
+  );
+  const onOmitted = vi.fn();
+  const exported = await exportDraftRecovery(original, [], active(), onOmitted);
+  expect(onOmitted).toHaveBeenCalledExactlyOnceWith(['huge.png', 'three.png']);
+  const recovered = await parseDraftRecovery(exported, active());
+  expect(recovered.input).toBe(original.input);
+  expect(recovered.images.map(({ name }) => name)).toEqual([
+    'one.png',
+    'two.png',
+    'small.png',
+  ]);
+  expect(recovered.missingImages.map(({ name, size }) => [name, size])).toEqual(
+    [
+      ['huge.png', DRAFT_RECOVERY_LIMITS.imageBytes + 1],
+      ['three.png', third + 1],
+    ]
+  );
+  expect(recovered.sources).toHaveLength(librarySources().length + 1);
+  // The recovered draft can be exported again.
+  await expect(
+    exportDraftRecovery(recovered, recovered.missingImages, active())
+  ).resolves.toBeInstanceOf(Blob);
+});

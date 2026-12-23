@@ -58,7 +58,12 @@ import type {
 } from '../ai-chat-content/context-ownership';
 import type { AIChatInputContext, AIReasoningConfig } from '../ai-chat-input';
 import { ComposerSources } from './composer-sources';
-import { toLibrarySource } from './message-sources';
+import {
+  attachmentKey,
+  itemKey,
+  sourceKey,
+  toLibrarySource,
+} from './message-sources';
 
 export class AIChatComposer extends SignalWatcher(
   WithDisposable(ShadowlessElement)
@@ -704,14 +709,18 @@ export class AIChatComposer extends SignalWatcher(
       )
         return;
       const context = selected.capture?.value ?? selected.value;
-      if (isDocChip(chip)) this.removeContextDocs([chip.docId]);
-      else if (isAttachmentChip(chip))
+      const { sources } = this.lifetime;
+      if (isDocChip(chip)) {
+        this.removeContextDocs([chip.docId]);
+        sources?.noteChoice([sourceKey({ kind: 'doc', id: chip.docId })]);
+      } else if (isAttachmentChip(chip)) {
         this.updateContext({
           attachments: context.attachments.filter(
             attachment => attachment.sourceId !== chip.sourceId
           ),
         });
-      else if (isSelectedContextChip(chip))
+        sources?.noteChoice([attachmentKey(chip.sourceId)]);
+      } else if (isSelectedContextChip(chip))
         this.updateContext({
           snapshot: null,
           combinedElementsMarkdown: null,
@@ -788,7 +797,9 @@ export class AIChatComposer extends SignalWatcher(
       if (!item || !isCurrent()) return;
       if (!runtime) throw new Error('AI chat is unavailable.');
       await runtime.dispatch({ type: 'addScopeSelector', item });
-      if (isCurrent()) this.syncChipsFromRuntimeSnapshot();
+      if (!isCurrent()) return;
+      this.lifetime?.sources?.noteChoice([itemKey(item)]);
+      this.syncChipsFromRuntimeSnapshot();
     } catch {
       if (isCurrent() && this.chips.includes(chip)) {
         this.updateChip(chip, { state: 'failed', tooltip: undefined });
@@ -811,8 +822,11 @@ export class AIChatComposer extends SignalWatcher(
     try {
       const item = this.chipToContextItem(chip);
       if (!item || !isCurrent()) return;
-      this.lifetime?.sources?.noteRemoval(item);
-      await runtime?.dispatch({ type: 'removeScopeSelector', item });
+      const sources = this.lifetime?.sources;
+      sources?.noteRemoval(item);
+      const removing = runtime?.dispatch({ type: 'removeScopeSelector', item });
+      sources?.noteChoice([itemKey(item)]);
+      await removing;
       if (isCurrent()) this.syncChipsFromRuntimeSnapshot();
     } catch {
       if (isCurrent()) {

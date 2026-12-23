@@ -10,18 +10,21 @@ import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { LibrarySource } from '../ai-chat-chips/type';
 import {
   checkSources,
+  getFileId,
+  itemKey,
+  type MessageSources,
+  setFileId,
   sourceKey,
   sourceName,
   type SourceObserver,
   SourcesUnavailableError,
+  SourcesUncheckedError,
   toLibrarySource,
 } from './message-sources';
 
 const NO_ITEMS: readonly AIChatScopeSelector[] = [];
 const NO_SOURCES: readonly AIDraftSource[] = [];
 
-/** Keeps one identity for a file across saves, reloads and remounts. */
-const fileIds = new WeakMap<File, string>();
 /** Selections the server already has. They are not part of the draft anymore. */
 const delivered = new WeakSet<AIChatScopeSelector>();
 
@@ -49,14 +52,9 @@ function toSource(item: AIChatScopeSelector): AIDraftSource | undefined {
       return named('collection', item.collectionId);
     case 'file': {
       const { file } = item;
-      let id = fileIds.get(file);
-      if (!id) {
-        id = crypto.randomUUID();
-        fileIds.set(file, id);
-      }
       return {
         kind: 'file',
-        id,
+        id: getFileId(file),
         name: file.name,
         size: file.size,
         type: file.type,
@@ -123,7 +121,15 @@ export class ComposerSources {
   private readonly answers: Map<string, boolean>;
   private readonly removed = new Set<string>();
   /** The newest unanswered check of each source. */
-  private readonly checks = new Map<string, object>();
+  private readonly checks = new Map<string, number>();
+  /** The check that gave the last answer for each source. */
+  private readonly answeredBy = new Map<string, number>();
+  private lastCheck = 0;
+  /** Answers of this check and of all before it are about an older selection. */
+  private outdatedCheck = 0;
+  private checking = new AbortController();
+  /** The message whose sources are checked before its first attempt. */
+  private preparing?: MessageSources;
 
   constructor(
     private readonly options: {
@@ -323,6 +329,7 @@ export class ComposerSources {
     this.answers.clear();
     this.removed.clear();
     this.checks.clear();
+    this.outdatedCheck = this.lastCheck;
     this.apply({ sources, saved: identity(sources) });
   }
 
@@ -351,7 +358,7 @@ export class ComposerSources {
             this.missing = [...this.missing, { source, placeholder }];
             continue;
           }
-          fileIds.set(file, source.id);
+          setFileId(file, source.id);
           this.dispatch('addScopeSelector', { kind: 'file', file });
         } else {
           this.dispatch('addScopeSelector', this.toItem(source));
@@ -412,6 +419,38 @@ export class ComposerSources {
     if (source && !this.restored) this.removed.add(sourceKey(source));
   }
 
+  /** Follows what the user removes until the returned function is called. */
+  prepare(message: MessageSources) {
+    this.preparing = message;
+    return () => {
+      if (this.preparing === message) this.preparing = undefined;
+    };
+  }
+
+  /**
+   * The user added or removed these sources. Only this changes a message that
+   * was already sent; replacing the whole selection is about the next one.
+   */
+  noteChoice(keys: readonly string[]) {
+    if (!this.options.isCurrent()) return;
+    const selected = new Set([
+      ...this.items.map(itemKey),
+      ...this.references.map(id => sourceKey({ kind: 'doc', id })),
+    ]);
+    for (const key of keys) {
+      const isIncluded = selected.has(key);
+      this.preparing?.setIncluded(key, isIncluded);
+      this.options.runtime
+        .dispatch({
+          type: 'setRetrySource',
+          key,
+          isIncluded,
+          fromComposer: true,
+        })
+        .catch(() => {});
+    }
+  }
+
   removeMissing(placeholder: File) {
     this.missing = this.missing.filter(
       missing => missing.placeholder !== placeholder
@@ -432,6 +471,7 @@ export class ComposerSources {
       keys.has(sourceKey({ kind: 'doc', id }))
     );
     if (removed.length) this.options.removeReferences(removed);
+    this.noteChoice([...keys]);
     this.forgetRemoved();
     this.options.onChange();
     this.persist();
@@ -457,38 +497,57 @@ export class ComposerSources {
 
   markUnavailable(sources: readonly LibrarySource[]) {
     if (!this.options.isCurrent()) return;
-    for (const source of sources) this.checks.delete(sourceKey(source));
+    const check = ++this.lastCheck;
+    for (const source of sources) this.answeredBy.set(sourceKey(source), check);
     this.setAnswers(sources, false);
   }
 
-  /** Only the newest check of a source decides how it is shown. */
+  /**
+   * A late answer is shown unless a newer check has answered already, so a slow
+   * connection is not forgotten just because something else was asked since.
+   */
   readonly observe = (sources: readonly LibrarySource[]): SourceObserver => {
-    const check = {};
+    const check = ++this.lastCheck;
     for (const source of sources) this.checks.set(sourceKey(source), check);
-    const isNewest = (source: LibrarySource) =>
-      this.checks.get(sourceKey(source)) === check;
     return {
       answer: (source, available) => {
-        if (!this.options.isCurrent() || !isNewest(source)) return;
-        this.checks.delete(sourceKey(source));
+        const key = sourceKey(source);
+        const newest = Math.max(
+          this.answeredBy.get(key) ?? 0,
+          this.outdatedCheck
+        );
+        if (!this.options.isCurrent() || check <= newest) return;
+        this.answeredBy.set(key, check);
         this.setAnswers([source], available);
       },
       end: () => {
-        for (const source of sources.filter(isNewest))
-          this.checks.delete(sourceKey(source));
+        for (const source of sources) {
+          const key = sourceKey(source);
+          if (this.checks.get(key) === check) this.checks.delete(key);
+        }
       },
     };
   };
 
   private async check(sources: readonly LibrarySource[], cached: boolean) {
-    const { config, signal } = this.options;
+    const { config } = this.options;
     if (!sources.length) return;
-    const observer = this.observe(sources);
-    await checkSources(sources, { config, signal, cached, observer });
+    const { unchecked } = await checkSources(sources, {
+      config,
+      signal: AbortSignal.any([this.options.signal, this.checking.signal]),
+      cached,
+      observer: this.observe(sources),
+    });
+    if (unchecked.length) throw new SourcesUncheckedError(unchecked);
   }
 
   /** Rejects when a source could not be checked; its last state is kept. */
-  readonly recheck = () => this.check(this.librarySources, false);
+  readonly recheck = () => {
+    // This asks for everything again, so nothing else has to stay open.
+    this.checking.abort();
+    this.checking = new AbortController();
+    return this.check(this.librarySources, false);
+  };
 
   /** Every message asks again, so here an earlier permission is enough. */
   private checkNew(sources: readonly LibrarySource[]) {

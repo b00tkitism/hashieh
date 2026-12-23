@@ -1,6 +1,6 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
-import { SelectedSourcesUnavailableError } from '../../provider/error';
+import { SentSourcesChangedError } from '../../provider/error';
 import type { AIRequestService } from '../request';
 import type {
   AICreatedMessage,
@@ -249,8 +249,16 @@ export class AIChatRuntime {
         await this.prepareSend(action)();
         return;
       case 'retry':
-        await this.retry(action.onCompleted);
+        await this.retry(action.onCompleted, action.asNew);
         return;
+      case 'setRetrySource': {
+        const prepared = this.getRetrySend()?.prepared;
+        // The composer never held the sources of an isolated message.
+        if (!prepared || (action.fromComposer && prepared.isolated)) return;
+        if (prepared.sourceCheck?.setIncluded(action.key, action.isIncluded))
+          this.commit({});
+        return;
+      }
       case 'stop':
         this.stop();
         return;
@@ -360,7 +368,9 @@ export class AIChatRuntime {
         next.messages.length > 0
       ),
     };
-    this.getRetrySend();
+    const retrySources = this.getRetrySend()?.prepared.sourceCheck?.list();
+    if (retrySources !== this.snapshot.retrySources)
+      this.snapshot = { ...this.snapshot, retrySources };
     this.listeners.forEach(listener => listener());
   }
 
@@ -586,7 +596,7 @@ export class AIChatRuntime {
               .map(({ value }) => value)),
         ...extraAttachments,
       ];
-      for (const blobId of blobIds) {
+      for (const blobId of plan?.blobIds ?? blobIds) {
         if (!attachments.includes(blobId)) attachments.push(blobId);
       }
       const removedDocs = new Set([
@@ -638,6 +648,7 @@ export class AIChatRuntime {
       onBeforeStream: options.onBeforeStream,
       onDelivered: options.onDelivered,
       isPersisted: false,
+      isAttempted: false,
       sourceCheck: options.sourceCheck,
       ...selection,
       focusSelectors,
@@ -718,6 +729,9 @@ export class AIChatRuntime {
       message,
     };
     this.retrySend = retryState;
+    // The caller resolved the sources for the first attempt.
+    const isRepeated = prepared.isAttempted;
+    prepared.isAttempted = true;
     let isDelivered = false;
     const confirmDelivery = () => {
       if (isDelivered) return;
@@ -733,13 +747,13 @@ export class AIChatRuntime {
     }
     try {
       signal.throwIfAborted();
-      if (retryExisting && sourceCheck) {
+      if (isRepeated && sourceCheck) {
         const plan = await sourceCheck.resolve(signal);
         if (seq !== this.requestSeq) return;
         // The server would answer the message with the sources it already has.
         prepared.applyPlan(plan);
         if (message && message.selectionKey !== prepared.selectionKey)
-          throw new SelectedSourcesUnavailableError(
+          throw new SentSourcesChangedError(
             'The sources of the message changed after it was created'
           );
       }
@@ -917,11 +931,26 @@ export class AIChatRuntime {
     }
   }
 
-  private async retry(onCompleted?: () => void | Promise<void>) {
+  private async retry(onCompleted?: () => void | Promise<void>, asNew = false) {
     if (!this.snapshot.uiPolicy.canSend) {
       return;
     }
     const retained = this.getRetrySend();
+    if (asNew) {
+      if (!retained) return;
+      const { prepared } = retained;
+      // The inbox keeps following the first message, which may still arrive.
+      prepared.onBeforeStream = undefined;
+      prepared.onDelivered = undefined;
+      await this.send(
+        prepared.options,
+        false,
+        undefined,
+        onCompleted,
+        prepared
+      );
+      return;
+    }
     if (retained) {
       const outcome = await this.checkDelivery(retained);
       if (!outcome) return;

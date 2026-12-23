@@ -167,6 +167,13 @@ export type AIChatNavigationRequest = {
   resetTabs: true;
 };
 
+/** Something that Retry sends together with the unanswered question. */
+export type AIChatRetrySource = {
+  readonly key: string;
+  readonly kind: 'doc' | 'tag' | 'collection' | 'file' | 'favorite';
+  readonly name: string;
+};
+
 export type AIChatSnapshot = {
   scope: AIChatScope;
   readiness: 'initializing' | 'ready' | 'unavailable';
@@ -180,6 +187,8 @@ export type AIChatSnapshot = {
   error: Error | null;
   composer: AIChatComposerState;
   navigationRequest: AIChatNavigationRequest | null;
+  /** Undefined when no question waits for Retry with its own sources. */
+  retrySources?: readonly AIChatRetrySource[];
   uiPolicy: {
     showDraftTab: boolean;
     canCreateNewSession: boolean;

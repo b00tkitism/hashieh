@@ -17,6 +17,7 @@ import {
   SelectedSourcesLimitExceededError,
   SelectedSourcesProcessingError,
   SelectedSourcesUnavailableError,
+  SentSourcesChangedError,
   UnauthorizedError,
 } from '../provider';
 
@@ -256,8 +257,9 @@ const GeneralErrorRenderer = (props: ErrorProps = {}) => {
 export function AIChatErrorRenderer(
   error: AIError,
   host?: EditorHost | null,
-  retry?: () => void
+  retryMessage?: (asNew?: boolean) => void
 ) {
+  const retry = retryMessage && (() => retryMessage());
   if (error instanceof PaymentRequiredError) {
     return PaymentRequiredErrorRenderer(host);
   } else if (error instanceof UnauthorizedError) {
@@ -285,6 +287,14 @@ export function AIChatErrorRenderer(
       actionTooltip: '',
       onClick: retry,
       showAction: !!retry,
+    });
+  } else if (error instanceof SentSourcesChangedError) {
+    return GeneralErrorRenderer({
+      text: I18n['com.affine.ai.error.sentSourcesChanged'](),
+      actionText: I18n['com.affine.ai.error.sendAsNew'](),
+      actionTooltip: '',
+      onClick: retryMessage && (() => retryMessage(true)),
+      showAction: !!retryMessage,
     });
   } else if (error instanceof SelectedSourcesLimitExceededError) {
     return GeneralErrorRenderer({

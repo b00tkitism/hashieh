@@ -589,7 +589,7 @@ export class AIChatBlockPeekView extends LitElement {
   /**
    * Retry the last chat message
    */
-  retry = async () => {
+  retry = async (asNew = false) => {
     const scope = this.scopeController.capture();
     if (scope && this.runtime) {
       const lastAssistantMessage = this.chatContext.messages.findLast(
@@ -598,6 +598,7 @@ export class AIChatBlockPeekView extends LitElement {
       await this.runtime.dispatch({
         type: 'retry',
         messageId: lastAssistantMessage?.id ?? '',
+        asNew,
         onCompleted: () =>
           scope.isCurrent() ? this.updateChatBlockMessages() : undefined,
       });
@@ -651,7 +652,15 @@ export class AIChatBlockPeekView extends LitElement {
             .message=${message}
             .textRendererOptions=${this._textRendererOptions}
           ></ai-chat-block-message>
-          ${shouldRenderError ? AIChatErrorRenderer(error, host) : nothing}
+          ${
+            shouldRenderError
+              ? AIChatErrorRenderer(
+                  error,
+                  host,
+                  asNew => void this.retry(asNew)
+                )
+              : nothing
+          }
           ${
             shouldRenderCopyMore
               ? html` <chat-copy-more

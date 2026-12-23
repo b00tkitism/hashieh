@@ -1,7 +1,11 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
 import type { AICreatedMessage } from '../request/copilot-client';
-import type { AIChatScope, AIChatScopeSelector } from './state';
+import type {
+  AIChatRetrySource,
+  AIChatScope,
+  AIChatScopeSelector,
+} from './state';
 
 /** What may be sent of the sources that were selected for a message. */
 export type AIChatSourcePlan = {
@@ -10,11 +14,16 @@ export type AIChatSourcePlan = {
     AIChatScopeSelector,
     { readonly name?: string; readonly docIds?: readonly string[] }
   >;
-  /** The documents that still belong to it from `selectedSources`. */
+  /** What still belongs to it from `selectedSources`. */
   readonly docIds: readonly string[];
+  readonly blobIds: readonly string[];
 };
 
 export interface AIChatSourceCheck {
+  /** What belongs to the message now. The same array until that changes. */
+  list(): readonly AIChatRetrySource[];
+  /** Takes one source out or back in. Returns whether anything changed. */
+  setIncluded(key: string, isIncluded: boolean): boolean;
   /** Rejects when a source is unavailable or its state is unknown. */
   resolve(signal: AbortSignal): Promise<AIChatSourcePlan>;
   /** Throws when a checked source is known to be gone. Never waits. */
@@ -88,6 +97,19 @@ export type AIChatAction =
   | {
       type: 'retry';
       messageId: string;
+      /**
+       * Sends the question again instead of the message the server already has.
+       * Only the user can decide this, because the chat can then show both.
+       */
+      asNew?: boolean;
       onCompleted?: () => void | Promise<void>;
+    }
+  | {
+      /** The user took a source out of the unanswered question, or back in. */
+      type: 'setRetrySource';
+      key: string;
+      isIncluded: boolean;
+      /** The change was made in the composer, not where Retry lists it. */
+      fromComposer?: boolean;
     }
   | { type: 'stop' };
