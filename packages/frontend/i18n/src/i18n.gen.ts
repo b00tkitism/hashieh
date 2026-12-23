@@ -6776,7 +6776,7 @@ export function useAFFiNEI18N(): {
         readonly origin: string;
     }): string;
     /**
-      * `{{names}} now asks for more access. The previous build runs until you review it.`
+      * `Review {{names}} from the developer server: it is new or asks for more access.`
       */
     ["com.affine.plugins.developer.access"](options: {
         readonly names: string;
