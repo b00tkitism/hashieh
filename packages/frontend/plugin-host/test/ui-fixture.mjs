@@ -17,6 +17,7 @@ export async function uiFixture(nativeSave) {
     navigator,
     document: window.document,
     ClipboardItem,
+    Event: window.Event,
     // Real decoding is covered by files-browser.mjs.
     createImageBitmap: async image => {
       if (!(await image.text()).includes('PNG')) {

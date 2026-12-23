@@ -1001,3 +1001,47 @@ test('a notification keeps its time, replaces its text and leaves with its plugi
   assert.deepEqual(toasts(), []);
   assert.throws(() => ui.notify('x'), { code: 'disposed' });
 });
+
+test('a closed panel gives the keys back to the canvas that was in use', async t => {
+  const { document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  // Nothing has the focus on a canvas. BlockSuite counts one editor as active:
+  // the one under the pointer, until something outside of it gets the focus.
+  const editors = [true, false].map(active => {
+    const editor = document.createElement('editor-host');
+    editor.std = { event: { active } };
+    editor.addEventListener('pointerenter', () => {
+      editor.std.event.active = true;
+    });
+    document.body.append(editor);
+    return editor;
+  });
+  const active = () => editors.map(editor => editor.std.event.active);
+  const open = () => {
+    const panel = ui.openPanel('Diagram', () => {});
+    editors[0].std.event.active = false;
+    return panel;
+  };
+  open().close();
+  assert.deepEqual(active(), [true, false]);
+  // A click leaves the caret in the panel. It would move to the page, and
+  // BlockSuite gives up the keys when the caret is outside of the editor.
+  const clicked = open();
+  const text = document.createTextNode('Straight');
+  document.querySelector('dialog').append(text);
+  document.getSelection().collapse(text, 2);
+  clicked.close();
+  assert.equal(document.getSelection().rangeCount, 0);
+  assert.deepEqual(active(), [true, false]);
+  // The user went on in a field, which keeps the keys.
+  const panel = open();
+  const field = document.body.appendChild(document.createElement('input'));
+  field.focus();
+  panel.close();
+  assert.equal(document.activeElement, field);
+  assert.deepEqual(active(), [false, false]);
+  field.remove();
+  // No editor was in use.
+  ui.openPanel('Diagram', () => {}).close();
+  assert.deepEqual(active(), [false, false]);
+});

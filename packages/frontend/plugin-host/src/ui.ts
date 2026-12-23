@@ -69,6 +69,14 @@ export function addStyle(lifetime: Lifetime, css: string, kind = 'host:style') {
 // the editor again would put the caret at its start.
 function rememberFocus() {
   const element = document.activeElement;
+  // On a canvas nothing has the focus, but BlockSuite gives its editor the keys
+  // until something else gets the focus.
+  const editor =
+    element === document.body
+      ? [...document.querySelectorAll('editor-host')].find(
+          host => host.std?.event.active
+        )
+      : undefined;
   const selected = () => {
     const selection = document.getSelection();
     const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
@@ -90,6 +98,10 @@ function rememberFocus() {
           return;
         }
         element.focus({ preventScroll: true });
+        if (editor?.isConnected && document.activeElement === element) {
+          // As if the pointer came back to it.
+          editor.dispatchEvent(new Event('pointerenter'));
+        }
         if (range && element.isContentEditable) {
           const selection = document.getSelection();
           selection?.removeAllRanges();
@@ -254,6 +266,11 @@ export function ui(
       }
       const focused = dialog.contains(document.activeElement);
       const restore = previous.prepare();
+      // It would move to the page, where BlockSuite takes the keys from a canvas.
+      const selection = document.getSelection();
+      if (selection && dialog.contains(selection.anchorNode)) {
+        selection.removeAllRanges();
+      }
       if (dialog.open) {
         dialog.close();
       }
