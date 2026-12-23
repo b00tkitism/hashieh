@@ -24,7 +24,7 @@ const css = `
 .affine-ext-toasts.affine-ext-toasts {
   position: fixed;
   inset: auto;
-  inset-block-end: calc(16px + var(--ext-toast-raise, 0px) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  inset-block-end: calc(16px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   inset-inline-end: calc(16px + env(safe-area-inset-right, 0px));
   z-index: 2147483647;
   box-sizing: border-box;
@@ -46,7 +46,11 @@ const css = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-sizing: border-box;
   max-height: inherit;
+  /* Room for the shadows, which scrolling would cut off. */
+  margin: -12px;
+  padding: 12px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -105,9 +109,17 @@ const css = `
 .affine-ext-toasts.affine-ext-toasts button:focus-visible { outline: 2px solid var(--affine-v2-button-primary, #1e96eb); outline-offset: -2px }
 .affine-ext-toasts .ext-toast-action { max-width: 50% }
 @media (pointer: coarse), (max-width: 640px) {
-  .affine-ext-toasts.affine-ext-toasts { inset-inline: 12px; width: auto; max-width: none; --ext-toast-raise: 64px }
+  /* At the top, clear of the navigation, the keyboard and the buttons of a sheet. */
+  .affine-ext-toasts.affine-ext-toasts {
+    inset-block: calc(8px + var(--ext-toast-shift, 0px) + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) auto;
+    inset-inline: 12px;
+    width: auto;
+    max-width: 480px;
+    margin-inline: auto;
+  }
   .affine-ext-toasts.affine-ext-toasts button { min-width: 44px; min-height: 44px }
-  .affine-ext-toasts svg, .affine-ext-toasts .ext-toast-text { margin-block-start: 9px }
+  .affine-ext-toasts svg { margin-block-start: 13px }
+  .affine-ext-toasts .ext-toast-text { margin-block-start: 8px }
 }
 @media (prefers-reduced-motion: no-preference) {
   .affine-ext-toasts .ext-toast { animation: ext-toast .16s ease-out }
@@ -178,18 +190,11 @@ function createStack() {
       root.showPopover();
     }
   }
-  // An on-screen keyboard covers the page without resizing it on iOS.
-  function avoidKeyboard() {
+  // iOS moves the page up behind its keyboard without scrolling it.
+  function followView() {
     const view = window.visualViewport;
-    const covered =
-      view && Math.abs(view.scale - 1) < 0.01
-        ? Math.round(window.innerHeight - view.height - view.offsetTop)
-        : 0;
-    if (covered > 100) {
-      root.style.setProperty('--ext-toast-raise', `${covered}px`);
-    } else {
-      root.style.removeProperty('--ext-toast-raise');
-    }
+    const shift = view && Math.abs(view.scale - 1) < 0.01 ? view.offsetTop : 0;
+    root.style.setProperty('--ext-toast-shift', `${shift}px`);
   }
   const observer = new MutationObserver(place);
   function show() {
@@ -202,15 +207,17 @@ function createStack() {
         attributes: true,
         attributeFilter: ['open'],
       });
-      window.visualViewport?.addEventListener('resize', avoidKeyboard);
-      avoidKeyboard();
+      window.visualViewport?.addEventListener('resize', followView);
+      window.visualViewport?.addEventListener('scroll', followView);
+      followView();
     }
   }
   function settle() {
     if (!list.childElementCount && !announcing) {
       watching = false;
       observer.disconnect();
-      window.visualViewport?.removeEventListener('resize', avoidKeyboard);
+      window.visualViewport?.removeEventListener('resize', followView);
+      window.visualViewport?.removeEventListener('scroll', followView);
       root.remove();
     }
   }

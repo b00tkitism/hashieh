@@ -176,14 +176,20 @@ test('messages stack at the end side, keep editor focus and are read out once', 
   assert.equal(await page.locator('.ext-toast').count(), 0);
 });
 
-test('messages clear the on-screen navigation of a phone', async t => {
+test('messages leave the navigation and the buttons of a sheet free on a phone', async t => {
   const page = await open(t, {
     viewport: { width: 390, height: 800 },
     hasTouch: true,
     isMobile: browser.browserType().name() === 'chromium',
   });
-  await page.evaluate(() => ui.notify('Saved'));
-  const box = await toast(page, 'Saved').boundingBox();
+  await page.evaluate(() => {
+    void ui.confirm('Delete?');
+    for (let i = 0; i < 3; i++) {
+      ui.notify('Saved ' + i);
+    }
+  });
+  assert(await onTop(page.getByRole('button', { name: 'OK' })));
+  const box = await toast(page, 'Saved 2').boundingBox();
   assert(box.y + box.height <= 800 - 62, `Covered: ${JSON.stringify(box)}`);
   assert(box.x >= 0 && box.x + box.width <= 390);
 });
