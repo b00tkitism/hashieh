@@ -1,4 +1,6 @@
-import type { Array as YArray, Map as YMap } from 'yjs';
+import type { Array as YArray, Map as YMap, Text as YText } from 'yjs';
+
+import type { Text } from './text/index.js';
 
 export type UnRecord = Record<string, unknown>;
 
@@ -16,4 +18,9 @@ export type TransformOptions = {
 
 export type ProxyOptions<T> = {
   onChange?: (data: T, isLocal: boolean) => void;
+  /**
+   * What the model has made of each shared text so far. A `Text` listens to its
+   * shared text for good, so another one for the same text would add up.
+   */
+  texts?: WeakMap<YText, Text>;
 };

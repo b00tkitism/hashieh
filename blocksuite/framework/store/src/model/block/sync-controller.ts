@@ -3,10 +3,12 @@ import { effect, signal } from '@preact/signals-core';
 import { createMutex } from 'lib0/mutex.js';
 import * as Y from 'yjs';
 
+import { holds } from '../../reactive/holds.js';
 import {
   Boxed,
   createYProxy,
   native2Y,
+  type Text,
   type UnRecord,
   y2Native,
 } from '../../reactive/index.js';
@@ -48,6 +50,17 @@ export class SyncController {
         if (!type) {
           return;
         }
+        const value = this.yBlock.get(key);
+        const keyName = key.replace('prop:', '');
+        // Told to read again: what the model has already is not news. A stashed
+        // prop is apart from the shared data until it is popped.
+        if (
+          event.transaction.origin?.force &&
+          (this._stashed.has(keyName) ||
+            holds((this.model.props as UnRecord)[keyName], value))
+        ) {
+          return;
+        }
         const isLocal =
           !this.yBlock.doc ||
           !event.transaction.origin ||
@@ -56,8 +69,6 @@ export class SyncController {
             ? true
             : event.transaction.origin === this.yBlock.doc.clientID;
         if (type.action === 'update' || type.action === 'add') {
-          const value = this.yBlock.get(key);
-          const keyName = key.replace('prop:', '');
           const proxy = this._getPropsProxy(keyName, value);
           this._byPassUpdate(() => {
             // @ts-expect-error allow magic props
@@ -66,7 +77,8 @@ export class SyncController {
             this._mutex(() => {
               if (signalKey in this.model.props) {
                 // @ts-expect-error allow magic props
-                this.model.props[signalKey].value = y2Native(value);
+                this.model.props[signalKey].value =
+                  value instanceof Y.Text ? proxy : y2Native(value);
               }
             });
           });
@@ -74,7 +86,6 @@ export class SyncController {
           return;
         }
         if (type.action === 'delete') {
-          const keyName = key.replace('prop:', '');
           this._byPassUpdate(() => {
             // @ts-expect-error allow magic props
             delete this.model.props[keyName];
@@ -91,6 +102,9 @@ export class SyncController {
   };
 
   private readonly _stashed = new Set<string | number>();
+
+  // See `texts` in ProxyOptions.
+  private readonly _texts = new WeakMap<Y.Text, Text>();
 
   readonly flavour: string;
 
@@ -235,6 +249,7 @@ export class SyncController {
 
   private _getPropsProxy(name: string, value: unknown) {
     return createYProxy(value, {
+      texts: this._texts,
       onChange: (_, isLocal) => {
         this.onChange?.(name, isLocal);
         const signalKey = `${name}$`;

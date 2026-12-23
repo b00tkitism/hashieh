@@ -33,6 +33,8 @@ export function nativeNote(update) {
       native.NoteBlockSchemaExtension,
       native.ParagraphBlockSchemaExtension,
       native.EdgelessTextBlockSchemaExtension,
+      native.DatabaseBlockSchemaExtension,
+      native.TableBlockSchemaExtension,
       native.connectorWatcherExtension,
     ],
   });

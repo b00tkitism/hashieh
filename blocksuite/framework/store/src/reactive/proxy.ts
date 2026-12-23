@@ -1,9 +1,10 @@
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
 import type { YArrayEvent, YMapEvent } from 'yjs';
-import { Array as YArray, Map as YMap } from 'yjs';
+import { Array as YArray, Map as YMap, Text as YText } from 'yjs';
 
 import { BaseReactiveYData } from './base-reactive-data.js';
 import { Boxed, type OnBoxedChange } from './boxed.js';
+import { holds } from './holds.js';
 import { proxies } from './memory.js';
 import { native2Y, y2Native } from './native-y.js';
 import { type OnTextChange, Text } from './text/index.js';
@@ -14,7 +15,16 @@ export class ReactiveYArray extends BaseReactiveYData<
   YArray<unknown>
 > {
   private readonly _observer = (event: YArrayEvent<unknown>) => {
-    this._onObserve(event, () => {
+    this._onObserve(event, force => {
+      if (force) {
+        const values = this._ySource.toArray();
+        if (
+          values.length === this._source.length &&
+          values.every((value, index) => holds(this._source[index], value))
+        ) {
+          return false;
+        }
+      }
       let retain = 0;
       event.changes.delta.forEach(change => {
         if (change.retain) {
@@ -30,7 +40,9 @@ export class ReactiveYArray extends BaseReactiveYData<
         if (change.insert) {
           const _arr = [change.insert].flat();
 
-          const proxyList = _arr.map(value => createYProxy(value));
+          const proxyList = _arr.map(value =>
+            createYProxy(value, force ? this._options : undefined)
+          );
 
           this._updateWithSkip(() => {
             this._source.splice(retain, 0, ...proxyList);
@@ -39,6 +51,7 @@ export class ReactiveYArray extends BaseReactiveYData<
           retain += change.insert.length;
         }
       });
+      return true;
     });
   };
 
@@ -219,12 +232,22 @@ export class ReactiveYArray extends BaseReactiveYData<
 
 export class ReactiveYMap extends BaseReactiveYData<UnRecord, YMap<unknown>> {
   private readonly _observer = (event: YMapEvent<unknown>) => {
-    this._onObserve(event, () => {
+    this._onObserve(event, force => {
+      let changed = false;
       event.keysChanged.forEach(key => {
         const type = event.changes.keys.get(key);
         if (!type) {
           return;
         }
+        if (
+          force &&
+          (type.action === 'delete'
+            ? !(key in this._source)
+            : holds(this._source[key], this._ySource.get(key)))
+        ) {
+          return;
+        }
+        changed = true;
         if (type.action === 'delete') {
           this._updateWithSkip(() => {
             delete this._source[key];
@@ -236,6 +259,7 @@ export class ReactiveYMap extends BaseReactiveYData<UnRecord, YMap<unknown>> {
           });
         }
       });
+      return changed;
     });
   };
 
@@ -354,10 +378,16 @@ export function createYProxy<Data>(
   if (proxies.has(yAbstract)) {
     return proxies.get(yAbstract)!.proxy as Data;
   }
+  const known =
+    yAbstract instanceof YText ? options.texts?.get(yAbstract) : undefined;
+  if (known) {
+    return known as Data;
+  }
 
   const transform: TransformOptions['transform'] = (value, origin) => {
     if (value instanceof Text) {
       value.bind(options.onChange as OnTextChange);
+      options.texts?.set(value.yText, value);
       return value;
     }
     if (Boxed.is(origin)) {

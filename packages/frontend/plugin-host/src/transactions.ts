@@ -438,7 +438,8 @@ function isNative(type: Shared) {
 
 // The models of blocks and canvas elements take over what is written through
 // them at once. Yjs has nothing to report to them after a rollback, so they are
-// told to read these values again. `force` is BlockSuite's mark for that.
+// told to read these values again. `force` is BlockSuite's mark for that. They
+// take over and announce only what differs from what they have.
 function refreshModels(transaction: Y.Transaction, touched: Changed) {
   const source: Y.Transaction = Object.create(transaction, {
     origin: { value: { force: true } },

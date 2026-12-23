@@ -13,6 +13,7 @@ export {
 export { Bound } from '@blocksuite/affine/global/gfx';
 export {
   ConnectorMode,
+  DatabaseBlockSchemaExtension,
   EdgelessTextBlockSchemaExtension,
   FrameBlockSchemaExtension,
   ImageBlockSchemaExtension,
@@ -20,6 +21,7 @@ export {
   ParagraphBlockSchemaExtension,
   RootBlockSchemaExtension,
   ShapeType,
+  TableBlockSchemaExtension,
 } from '@blocksuite/affine/model';
 export { EditPropsStore } from '@blocksuite/affine/shared/services';
 export { BlockStdScope } from '@blocksuite/affine/std';

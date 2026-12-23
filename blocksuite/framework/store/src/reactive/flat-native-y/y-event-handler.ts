@@ -1,6 +1,8 @@
-import type { Map as YMap, YMapEvent } from 'yjs';
+import { type Map as YMap, Text as YText, type YMapEvent } from 'yjs';
 
+import { holds } from '../holds';
 import { y2Native } from '../native-y';
+import type { Text } from '../text';
 import type { UnRecord } from '../types';
 import {
   deleteEmptyObject,
@@ -11,6 +13,9 @@ import {
 
 type YEventHandlerOptions = {
   event: YMapEvent<unknown>;
+  /** Take over only what differs from the model. */
+  force: boolean;
+  texts: WeakMap<YText, Text>;
   yMap: YMap<unknown>;
   proxy: UnRecord;
   stashed: Set<string | number>;
@@ -19,14 +24,22 @@ type YEventHandlerOptions = {
   onChange?: (key: string, isAdd: boolean) => void;
 };
 
-// update proxy when yjs map changes
+// Update proxy when yjs map changes. Returns whether there was anything to do.
 export const getYEventHandler = (options: YEventHandlerOptions) => {
-  const { event } = options;
+  const { event, force, proxy, yMap } = options;
+  let changed = false;
   const { keysChanged, changes } = event;
 
   keysChanged.forEach(key => {
     const type = changes.keys.get(key);
     if (!type) return;
+    if (force) {
+      const current = keyWithoutPrefix(key)
+        .split('.')
+        .reduce<unknown>((acc, name) => (acc as UnRecord)?.[name], proxy);
+      if (holds(current, yMap.get(key))) return;
+    }
+    changed = true;
 
     if (type.action === 'update' || type.action === 'add') {
       return handleUpdateOrAdd(key, options);
@@ -35,6 +48,7 @@ export const getYEventHandler = (options: YEventHandlerOptions) => {
       return handleDelete(key, options);
     }
   });
+  return changed;
 };
 
 function isStashed(key: string, stashed: Set<string | number>) {
@@ -52,6 +66,7 @@ function handleUpdateOrAdd(
     updateWithYjsSkip,
     transform,
     onChange,
+    texts,
   }: YEventHandlerOptions
 ) {
   if (isStashed(key, stashed)) {
@@ -61,15 +76,18 @@ function handleUpdateOrAdd(
   const firstKey = getFirstKey(keyName);
   updateWithYjsSkip(() => {
     const value = yMap.get(key);
+    const known = value instanceof YText ? texts.get(value) : undefined;
     const keys = keyName.split('.');
     void keys.reduce((acc, key, index, arr) => {
       if (!acc[key] && index !== arr.length - 1) {
         acc[key] = {};
       }
       if (index === arr.length - 1) {
-        acc[key] = y2Native(value, {
-          transform: (value, origin) => transform(firstKey, value, origin),
-        });
+        acc[key] =
+          known ??
+          y2Native(value, {
+            transform: (value, origin) => transform(firstKey, value, origin),
+          });
       }
       return acc[key] as UnRecord;
     }, proxy as UnRecord);

@@ -790,6 +790,181 @@ test('models forget what they were told after their block was deleted', async t 
   assert.deepEqual([members(outer), model(outer)], [[], []]);
 });
 
+// A frame that holds the note, with a database and a table of `rows` rows.
+async function tables(t, rows) {
+  const note = await open(t);
+  const { doc, canvas, store, parent, history, spaceDoc } = note;
+  const Text = store.getBlock(note.block).model.props.text.constructor;
+  const ids = Array.from({ length: rows }, (_, index) => `r${index}`);
+  const each = value => Object.fromEntries(ids.map(row => [row, value(row)]));
+  const columns = ['a', 'b', 'c'];
+  const database = store.addBlock(
+    'affine:database',
+    {
+      columns: columns.map(id => ({ id, type: 'number', name: id, data: {} })),
+      cells: each(row => ({
+        a: { columnId: 'a', value: row },
+        b: { columnId: 'b', value: new Text(row) },
+      })),
+    },
+    parent
+  );
+  const table = store.addBlock(
+    'affine:table',
+    {
+      rows: each(rowId => ({ rowId, order: rowId })),
+      columns: { a: { columnId: 'a', order: 'a' } },
+      cells: Object.fromEntries(
+        ids.map(row => [`${row}:a`, { text: new Text(row) }])
+      ),
+    },
+    parent
+  );
+  doc.transact(() =>
+    canvas.insertElement(doc, {
+      kind: 'frame',
+      title: '',
+      bounds: [-50, -2050, 900, 900],
+    })
+  );
+  await settled();
+  const [frame] = store.getModelsByFlavour('affine:frame');
+  assert.deepEqual(frame.childIds, [parent]);
+  history.stopCapturing();
+  const updated = [];
+  const subscription = store.slots.blockUpdated.subscribe(({ id, type }) =>
+    updated.push([type, id])
+  );
+  t.after(() => subscription.unsubscribe());
+  return {
+    ...note,
+    Text,
+    updated,
+    remove: () =>
+      canvas.removeElements(doc, [frame.id], { contents: 'remove' }),
+    database: store.getBlock(database).model,
+    table: store.getBlock(table).model,
+    shared: id => spaceDoc.getMap('blocks').get(id),
+  };
+}
+
+test('a failed removal of large tables is not announced cell by cell', async t => {
+  const { doc, remove, updated, database, table, shared } = await tables(
+    t,
+    300
+  );
+  const cell = shared(database.id).get('prop:cells').get('r7');
+  let reads = 0;
+  const { entries } = Object.getPrototypeOf(cell);
+  cell.entries = function () {
+    reads++;
+    return entries.call(this);
+  };
+  failing(doc, remove);
+  await settled();
+  assert.deepEqual(updated, []);
+  assert.equal(reads, 0);
+  // Only what the models have lost comes back, and is announced. A table also
+  // announces the loss itself.
+  failing(doc, () => {
+    remove();
+    delete database.props.cells.r7;
+    delete database.props.cells.r8.a;
+    delete table.props.cells['r7:a'];
+  });
+  await settled();
+  assert.deepEqual(
+    updated.sort(),
+    [database, database, table, table].map(({ id }) => ['update', id]).sort()
+  );
+});
+
+test('the models of tables forget what they were told after their deletion', async t => {
+  const { doc, remove, database, table, shared, Text } = await tables(t, 3);
+  const values = value => JSON.parse(JSON.stringify(value));
+  const read = () => {
+    const { columns, cells, columns$, cells$ } = database.props;
+    const { props } = table;
+    return values([
+      [columns, cells],
+      [columns$.value, cells$.value],
+      [props.rows, props.columns, props.cells],
+      [props.rows$.value, props.columns$.value, props.cells$.value],
+    ]);
+  };
+  const before = read();
+  for (const write of [
+    () => delete database.props.cells.r1,
+    () => delete database.props.cells.r1.b,
+    () => (database.props.cells.r1.b.value = new Text('half')),
+    () => (database.props.cells = {}),
+    () => delete database.props.columns,
+    () => assert.throws(() => database.props.columns.shift()),
+    () => database.props.columns.unshift({ id: 'z' }),
+    () => (table.props.cells = {}),
+    () => (table.props.rows = { r9: { rowId: 'r9', order: 'r9' } }),
+    () => delete table.props.rows.r1,
+    () => delete table.props.rows.r1.order,
+    () => (table.props.cells['r1:a'].text = new Text('half')),
+  ]) {
+    for (const first of [remove, () => {}]) {
+      if (first !== remove && String(write).includes('throws')) {
+        continue;
+      }
+      failing(doc, () => {
+        first();
+        write();
+      });
+      await settled();
+      const name = `${first === remove} ${write}`;
+      assert.deepEqual(read(), before, name);
+      const { r1 } = database.props.cells;
+      const cells = shared(database.id).get('prop:cells');
+      assert.equal(r1.b.value.yText, cells.get('r1').get('b').get('value'));
+      const { text } = table.props.cells['r1:a'];
+      assert.equal(text.yText, shared(table.id).get('prop:cells.r1:a.text'));
+      assert.equal(text.toString(), 'r1', name);
+    }
+  }
+});
+
+test('writes that keep failing do not make typing slower', async t => {
+  const note = await tables(t, 2);
+  const { doc, store, block, updated, remove, database, table, Text } = note;
+  const paragraph = store.getBlock(block).model;
+  const texts = {
+    [block]: () => paragraph.props.text,
+    [database.id]: () => database.props.cells.r1.b.value,
+    [table.id]: () => table.props.cells['r1:a'].text,
+  };
+  const half = () => new Text('half');
+  const listeners = () =>
+    Object.values(texts).map(text => text().yText._eH.l.length);
+  const replace = [
+    () => store.updateBlock(paragraph, { text: half() }),
+    () => (database.props.cells.r1.b.value = half()),
+    () => (table.props.cells['r1:a'].text = half()),
+  ];
+  const type = () =>
+    Object.entries(texts).map(([id, text]) => {
+      updated.length = 0;
+      text().insert('x', 0);
+      return updated.filter(([, changed]) => changed === id).length;
+    });
+  assert.deepEqual(type(), [1, 1, 1]);
+  for (const write of [remove, ...replace, () => replace.map(run => run())]) {
+    failing(doc, write);
+    const once = listeners();
+    for (let count = 0; count < 20; count++) {
+      failing(doc, write);
+    }
+    // Every change of a cell makes a copy of all cells for `cells$`.
+    const [first, , third] = listeners();
+    assert.deepEqual([first, third], [once[0], once[2]], String(write));
+    assert.deepEqual(type(), [1, 1, 1], String(write));
+  }
+});
+
 test('a write after a failed one in the same listener sees the canvas as it is', async t => {
   const { doc, canvas, type, spaceDoc, store } = await open(t);
   const frame = (x, w) => ({ kind: 'frame', title: '', bounds: [x, 0, w, w] });

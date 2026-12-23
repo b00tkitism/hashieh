@@ -1,6 +1,11 @@
 import { signal } from '@preact/signals-core';
 import type { Subject } from 'rxjs';
-import { Array as YArray, type Map as YMap, type YMapEvent } from 'yjs';
+import {
+  Array as YArray,
+  type Map as YMap,
+  type Text as YText,
+  type YMapEvent,
+} from 'yjs';
 
 import { BaseReactiveYData } from '../base-reactive-data';
 import { Boxed, type OnBoxedChange } from '../boxed';
@@ -22,11 +27,16 @@ export class ReactiveFlatYMap extends BaseReactiveYData<
 
   private readonly _initialized;
 
+  // See `texts` in ProxyOptions.
+  private readonly _texts = new WeakMap<YText, Text>();
+
   private readonly _observer = (event: YMapEvent<unknown>) => {
     const yMap = this._ySource;
     const proxy = this._proxy;
-    this._onObserve(event, () => {
+    this._onObserve(event, force =>
       getYEventHandler({
+        force,
+        texts: this._texts,
         yMap,
         proxy,
         stashed: this._stashed,
@@ -34,8 +44,8 @@ export class ReactiveFlatYMap extends BaseReactiveYData<
         transform: this._transform,
         onChange: this._onChange,
         event,
-      });
-    });
+      })
+    );
   };
 
   private readonly _transform = (
@@ -46,6 +56,7 @@ export class ReactiveFlatYMap extends BaseReactiveYData<
     const onChange = this._getPropOnChange(key);
     if (value instanceof Text) {
       value.bind(onChange as OnTextChange);
+      this._texts.set(value.yText, value);
       return value;
     }
     if (Boxed.is(origin)) {
