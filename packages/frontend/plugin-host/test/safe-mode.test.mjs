@@ -216,9 +216,17 @@ test('the settings of a start with ?plugins=off can switch one plugin off', asyn
   const device = await installed(id, dependencyId);
   const window = new Window({ url: 'https://app.test/?plugins=off' });
   const { document } = window;
+  // An open channel would keep this process running after the last test.
+  const channels = new Set();
   const globals = {
     window,
     document,
+    BroadcastChannel: class extends BroadcastChannel {
+      constructor(name) {
+        super(name);
+        channels.add(this);
+      }
+    },
     BUILD_CONFIG: { enablePlugins: true },
     location: window.location,
     sessionStorage: window.sessionStorage,
@@ -233,6 +241,7 @@ test('the settings of a start with ?plugins=off can switch one plugin off', asyn
   const restore = () => Object.assign(globalThis, previous);
   t.after(() => {
     restore();
+    channels.forEach(channel => channel.close());
     window.close();
   });
   const { createRoot } = await import('react-dom/client');
