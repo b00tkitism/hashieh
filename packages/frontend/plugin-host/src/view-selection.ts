@@ -266,7 +266,10 @@ export function watchEditor(viewElement: HTMLElement) {
 }
 
 /** The whole editable element that the target is in, within the view. */
-function editableAround(target: EventTarget | undefined, view: HTMLElement) {
+function editableAround(
+  target: EventTarget | null | undefined,
+  view: HTMLElement
+) {
   let field = target instanceof HTMLElement ? target : null;
   if (!field?.isContentEditable) {
     return undefined;
@@ -299,11 +302,71 @@ function fieldAt(node: Node | null, viewTag: string) {
   return field ? { field, view } : undefined;
 }
 
+/** What holds the lines of a note together. Each line is editable itself. */
+function linesAround(element: Element | null, host: EditorHost) {
+  const editable = element?.closest<HTMLElement>('[contenteditable]');
+  return (
+    (editable?.dataset.vRoot
+      ? editable.parentElement?.closest('[contenteditable]')
+      : editable) ?? host
+  );
+}
+
+/** The places in the note's own text just before and just after a view. */
+function textAround(view: HTMLElement, viewTag: string, host: EditorHost) {
+  // Not the cells of a table or another note on the canvas.
+  const lines = linesAround(
+    (view.closest('[data-v-token]') ?? view).parentElement,
+    host
+  );
+  const texts = [...lines.querySelectorAll('[data-v-text]')];
+  const isAfter = (element: Element) =>
+    !!(
+      view.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  const isUsable = (element: Element) =>
+    !viewAround(element, viewTag) &&
+    !element.closest('[data-v-token]') &&
+    linesAround(element, host) === lines &&
+    // A folded line is there, but not shown.
+    element.getClientRects().length > 0 &&
+    !!host.range.getClosestInlineEditor(element);
+  const pointIn = (element: Element | undefined, atEnd: boolean) => {
+    const node = [...(element?.childNodes ?? [])].find(
+      child => child instanceof Text
+    );
+    return node && { node, offset: atEnd ? node.length : 0 };
+  };
+  return {
+    before: pointIn(
+      texts.findLast(text => !isAfter(text) && isUsable(text)),
+      true
+    ),
+    after: pointIn(
+      texts.find(text => isAfter(text) && isUsable(text)),
+      false
+    ),
+  };
+}
+
+// Where a selection ended when a key began to extend it.
+let extended: { node: Node; offset: number } | undefined;
+
+function noteExtension({ shiftKey }: KeyboardEvent) {
+  const { focusNode: node, focusOffset: offset = 0 } =
+    document.getSelection() ?? {};
+  extended = shiftKey && node ? { node, offset } : undefined;
+}
+
 /**
  * WebKit lets a selection cross the edge between the note and an editable
  * element in a view, as it does with a triple click on the element's last line.
  * What is typed then replaces a part of both. Chromium ends the selection at
  * that element, or at the view if it comes from the note.
+ *
+ * The editor knows only selections that end in its own text. So one from the
+ * note ends in the text beside the view. A key that gets no further that way
+ * takes it to the text on the other side.
  */
 function keepSelectionApart(viewTag: string) {
   const selection = document.getSelection();
@@ -316,23 +379,47 @@ function keepSelectionApart(viewTag: string) {
   if (!selection || !anchorNode || !focusNode) {
     return;
   }
-  const end = (element: Element, node: Node, offset: number) => {
+  const isAfter = (element: Element, node: Node, offset: number) => {
     const inside = document.createRange();
     inside.selectNodeContents(element);
-    const isAfter = inside.comparePoint(node, offset) > 0;
-    selection.setBaseAndExtent(
-      anchorNode,
-      anchorOffset,
-      element,
-      isAfter ? element.childNodes.length : 0
-    );
+    return inside.comparePoint(node, offset) > 0;
   };
+  const endAt = (node: Node, offset: number) =>
+    selection.setBaseAndExtent(anchorNode, anchorOffset, node, offset);
+  const endIn = (element: Element, atEnd: boolean) =>
+    endAt(element, atEnd ? element.childNodes.length : 0);
+
   const from = fieldAt(anchorNode, viewTag);
-  const to = fieldAt(focusNode, viewTag);
-  if (from && !from.field.contains(focusNode)) {
-    end(from.field, focusNode, focusOffset);
-  } else if (!from && to && !to.view.contains(anchorNode)) {
-    end(to.view, anchorNode, anchorOffset);
+  if (from) {
+    const { field } = from;
+    if (!field.contains(focusNode)) {
+      endIn(field, isAfter(field, focusNode, focusOffset));
+    }
+    return;
+  }
+  const element =
+    focusNode instanceof Element ? focusNode : focusNode.parentElement;
+  const view = viewAround(element, viewTag);
+  const host = view && editorAround(element, view);
+  if (
+    !host ||
+    view.contains(anchorNode) ||
+    // The editor itself can end a selection at an inline view.
+    (view.closest('[data-v-token]') && !editableAround(element, view))
+  ) {
+    return;
+  }
+  const isBelow = isAfter(view, anchorNode, anchorOffset);
+  const { before, after } = textAround(view, viewTag, host);
+  const [near, far] = isBelow ? [after, before] : [before, after];
+  const isStuck =
+    near && extended?.node === near.node && extended.offset === near.offset;
+  extended = undefined;
+  const end = (isStuck && far) || near;
+  if (end) {
+    endAt(end.node, end.offset);
+  } else {
+    endIn(view, isBelow);
   }
 }
 
@@ -424,6 +511,17 @@ export function separateInput(view: HTMLElement) {
  */
 export function separateSelection(viewTag: string) {
   let pressed = false;
+  document.addEventListener(
+    'keydown',
+    event => {
+      // The browser may not have reported yet what the last key selected.
+      if (!pressed) {
+        keepSelectionApart(viewTag);
+      }
+      noteExtension(event);
+    },
+    true
+  );
   document.addEventListener('selectionchange', () => {
     // The browser is still changing what the pointer selects.
     if (!pressed) {
@@ -447,7 +545,10 @@ export function separateSelection(viewTag: string) {
   // to what the browser is about to select.
   document.addEventListener(
     'pointerdown',
-    ({ button }) => (pressed = button === 0),
+    ({ button }) => {
+      pressed = button === 0;
+      extended = undefined;
+    },
     true
   );
   for (const name of ['pointerup', 'pointercancel']) {

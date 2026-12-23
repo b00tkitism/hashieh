@@ -1268,13 +1268,178 @@ await check(
     await page.keyboard.type('z');
     await page.waitForTimeout(100);
     assert.equal(await field.innerHTML(), 'one two');
-    // The key can replace what is selected in the note, but in its text and not
-    // only on the page.
-    const last = (await noteState(page)).texts.at(-1);
-    assert.match(last, /^(gam|z)ma delta$/);
-    assert.equal((await line.textContent()).replace(/\u200c/g, ''), last);
+    // The key replaces what is selected, from the first text below the card. It
+    // does so in the note's text, and not only on the page.
+    const texts = () =>
+      page.evaluate(() =>
+        ['text', 'first', 'second'].map(
+          name =>
+            store.getModelById(blocks[name])?.props.text.toString() ?? null
+        )
+      );
+    assert.deepEqual(await texts(), ['zma delta', null, null]);
+    const shown = await line.textContent();
+    assert.equal(shown.replace(/\u200c/g, ''), 'zma delta');
+    await page.evaluate(() => store.undo());
+    assert.deepEqual(await texts(), [
+      'see [[a]] ok',
+      'alpha beta',
+      'gamma delta',
+    ]);
   }
 );
+
+// Opens the note with the React card between 'gamma delta' and 'omega end', and
+// with an editable element in that card.
+async function openAroundCard(page, mode) {
+  await (mode === 'page'
+    ? page.evaluate(code => openEditor(code), blocks)
+    : openCanvas(page));
+  await page.locator('.react-card input').waitFor();
+  await page.evaluate(() => {
+    const { Text } = __AFFINE_EXT__.modules['@blocksuite/affine/store'];
+    const holder = name => store.getModelById(blocks[name]).parent;
+    // So that all of the note is in view on the canvas.
+    for (const name of ['lit', 'plain', 'fragile']) {
+      store.deleteBlock(holder(name));
+    }
+    const card = holder('react');
+    const note = card.parent;
+    store.moveBlocks([card], note);
+    blocks.last = store.addBlock(
+      'affine:paragraph',
+      { text: new Text('omega end') },
+      note
+    );
+  });
+  await page.locator('v-line', { hasText: 'omega end' }).waitFor();
+  await page.waitForTimeout(100);
+  await addToCard(
+    page,
+    '<p class="editable" contenteditable="true">one two</p>'
+  );
+  // It can cover the card, and then the pointer is not over the element.
+  await page.addStyleTag({
+    content: 'affine-toolbar-widget { display: none }',
+  });
+  if (mode === 'edgeless') {
+    const line = page.locator('v-line', { hasText: 'gamma delta' });
+    await line.dblclick({ force: true });
+    await page.waitForFunction(() => gfx.selection.editing);
+  }
+}
+const aroundCard = page =>
+  page.evaluate(() => [
+    ...['first', 'second', 'last'].map(
+      name => store.getModelById(blocks[name])?.props.text.toString() ?? null
+    ),
+    document.querySelector('.editable')?.textContent ?? null,
+  ]);
+const typedOver = { Backspace: '', Delete: '', z: 'z' };
+
+// Where the caret starts, the key, and what is left of the lines around the card
+// after one press and after two. The second press passes the card.
+const extensions = {
+  'Shift+ArrowDown': [
+    ['gamma delta', 'Home', 'ArrowRight'],
+    typed => [`g${typed}`, 'omega end', 'one two'],
+    typed => [`g${typed}omega end`, null, null],
+  ],
+  'Shift+ArrowUp': [
+    ['omega end', 'End', 'ArrowLeft'],
+    typed => ['gamma delta', `${typed}d`, 'one two'],
+    typed => [`gamma delta${typed}d`, null, null],
+  ],
+  'Shift+ArrowRight': [
+    ['gamma delta', 'End', 'ArrowLeft'],
+    typed => [`gamma delt${typed}`, 'omega end', 'one two'],
+    typed => [`gamma delt${typed}omega end`, null, null],
+  ],
+  'Shift+ArrowLeft': [
+    ['omega end', 'Home', 'ArrowRight'],
+    typed => ['gamma delta', `${typed}mega end`, 'one two'],
+    typed => [`gamma delta${typed}mega end`, null, null],
+  ],
+};
+for (const mode of ['page', 'edgeless']) {
+  for (const [key, [[text, ...keys], ...wanted]] of Object.entries(
+    extensions
+  )) {
+    await check(
+      `${key} takes a selection in the note past an editable element in a card (${mode})`,
+      async page => {
+        // Chromium itself does not always pass one.
+        for (const presses of engine === chromium ? [1] : [1, 2]) {
+          for (const [last, typed] of Object.entries(typedOver)) {
+            await page.reload();
+            await page.waitForFunction(() => window.ready);
+            await openAroundCard(page, mode);
+            await page
+              .locator('v-line', { hasText: text })
+              .click({ force: true });
+            for (const start of keys) {
+              await page.keyboard.press(start);
+            }
+            for (let i = 0; i < presses; i++) {
+              await page.waitForTimeout(80);
+              await page.keyboard.press(key);
+            }
+            await page.waitForTimeout(80);
+            await selected(page, 1);
+            await page.keyboard.press(last);
+            await page.waitForTimeout(80);
+            assert.deepEqual(
+              await aroundCard(page),
+              ['alpha beta', ...wanted[presses - 1](typed)],
+              `${presses} times, then ${last}`
+            );
+          }
+        }
+      }
+    );
+  }
+  for (const text of ['gamma delta', 'omega end']) {
+    await check(
+      `a key replaces what dragging from '${text}' into an editable element selects (${mode})`,
+      async page => {
+        for (const [key, typed] of Object.entries(typedOver)) {
+          await page.reload();
+          await page.waitForFunction(() => window.ready);
+          await openAroundCard(page, mode);
+          const from = await page
+            .locator('v-line', { hasText: text })
+            .boundingBox();
+          const to = await page.locator('.editable').boundingBox();
+          await page.mouse.move(from.x + 30, from.y + from.height / 2);
+          await page.mouse.down();
+          await page.mouse.move(to.x + 20, to.y + to.height / 2, { steps: 6 });
+          await page.mouse.up();
+          await page.waitForTimeout(100);
+          const at = await page.evaluate(() => getSelection().anchorOffset);
+          assert(at > 0 && at < text.length);
+          await page.keyboard.press(key);
+          await page.waitForTimeout(80);
+          const [, second, last, field] = await aroundCard(page);
+          assert.equal(field, 'one two', key);
+          if (text === 'gamma delta') {
+            assert.deepEqual(
+              [second, last],
+              [text.slice(0, at) + typed, 'omega end'],
+              key
+            );
+          } else if (engine !== chromium) {
+            // Chromium selects nothing when dragging up into one.
+            assert.deepEqual(
+              [second, last],
+              ['gamma delta', typed + text.slice(at)],
+              key
+            );
+          }
+        }
+      }
+    );
+  }
+}
 
 // Each way to select all, whatever the layout calls the key.
 const selectAll = {
