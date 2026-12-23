@@ -45,7 +45,7 @@ async function setup(
       docs: new Map([['doc', { loaded: true, spaceDoc }]]),
       slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
     },
-    engine: { doc: { waitForDocLoaded: async () => {} } },
+    engine: { doc: { waitForDocLoaded: async () => {}, storage: {} } },
   };
   runtime.binding.set(workspace, 'doc');
   const source = fixture(
