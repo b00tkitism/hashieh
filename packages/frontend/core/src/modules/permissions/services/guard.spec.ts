@@ -1,5 +1,6 @@
+import { UserFriendlyError } from '@affine/error';
 import { Framework, LiveData } from '@toeverything/infra';
-import { Subject } from 'rxjs';
+import { Subject, throwError } from 'rxjs';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { WorkspaceService } from '../../workspace';
@@ -18,6 +19,9 @@ type Role = { isOwner: boolean; isAdmin: boolean; isTeam: boolean };
 const owner: Role = { isOwner: true, isAdmin: false, isTeam: false };
 const member: Role = { isOwner: false, isAdmin: false, isTeam: false };
 
+/** Requests over the socket keep only the name and message of an error. */
+const socketError = (name: string) => Object.assign(new Error(name), { name });
+
 function setup(cached: Role | undefined = owner) {
   const cache$ = new LiveData<Role | undefined>(cached);
   const access$ = new Subject<unknown>();
@@ -27,7 +31,9 @@ function setup(cached: Role | undefined = owner) {
       | Record<string, boolean>
       | false,
     workspace: { Workspace_Properties_Update: false },
+    removed: false,
   };
+  const notices$ = new Subject<unknown>();
   const getDocPermissions = vi.fn(async (_docId: string) => server.doc);
   const getWorkspacePermissions = vi.fn(async () => server.workspace);
   const workspaceService = {
@@ -45,6 +51,7 @@ function setup(cached: Role | undefined = owner) {
         ({
           getDocPermissions,
           getWorkspacePermissions,
+          watchDocPermissions: () => notices$,
         }) as unknown as GuardStore
     )
     .store(
@@ -54,15 +61,18 @@ function setup(cached: Role | undefined = owner) {
           watchWorkspacePermissionCache: () => cache$.asObservable(),
           setWorkspacePermissionCache: (role: Role) => cache$.next(role),
           subscribeWorkspaceAccess: () => access$,
-          fetchWorkspaceInfo: async () => ({
-            workspace: {
-              permissions: {
-                Workspace_Delete: server.role.isOwner,
-                Workspace_Settings_Update: server.role.isAdmin,
+          fetchWorkspaceInfo: async () => {
+            if (server.removed) throw socketError('SPACE_ACCESS_DENIED');
+            return {
+              workspace: {
+                permissions: {
+                  Workspace_Delete: server.role.isOwner,
+                  Workspace_Settings_Update: server.role.isAdmin,
+                },
+                team: false,
               },
-              team: false,
-            },
-          }),
+            };
+          },
         }) as unknown as WorkspacePermissionStore
     )
     .entity(WorkspacePermission, [WorkspaceService, WorkspacePermissionStore])
@@ -91,6 +101,9 @@ function setup(cached: Role | undefined = owner) {
     server,
     getDocPermissions,
     getWorkspacePermissions,
+    notices$,
+    cache$,
+    access$,
     /** The role changes on the server, which then tells this client. */
     async setRole(role: Role) {
       server.role = role;
@@ -172,4 +185,114 @@ test('known answers come with a notice and never ask the server', async () => {
   await setRole({ ...member });
   await vi.waitFor(() => expect(roles).toHaveBeenCalled());
   expect(guard.known('Doc_Read', 'doc')).toBe(false);
+});
+
+test('an owner who was removed loses the role, and nothing keeps asking', async () => {
+  const { guard, server, access$, cache$ } = setup({ ...owner, isTeam: true });
+  expect(guard.known('Doc_Update', 'doc')).toBe(true);
+  server.removed = true;
+  access$.next({ changed: true });
+  await vi.waitFor(() =>
+    expect(cache$.value).toEqual({
+      isOwner: false,
+      isAdmin: false,
+      isTeam: true,
+    })
+  );
+  expect(guard.known('Doc_Update', 'doc')).toBe(undefined);
+});
+
+/** Holds back the reply to the next question about a doc. */
+function holdReply(getDocPermissions: ReturnType<typeof vi.fn>, value: object) {
+  const reply = Promise.withResolvers<object>();
+  getDocPermissions.mockImplementationOnce(() => reply.promise);
+  return () => reply.resolve(value);
+}
+const writable = { Doc_Read: true, Doc_Update: true };
+
+test('a reply from before a role change is asked for again', async () => {
+  const { guard, setRole, getDocPermissions } = setup(member);
+  const send = holdReply(getDocPermissions, writable);
+  const pending = guard.can('Doc_Update', 'doc');
+  const checked = vi.fn();
+  guard.roleChecked$.subscribe(checked);
+  await setRole({ ...member });
+  await vi.waitFor(() => expect(checked).toHaveBeenCalled());
+  send();
+  expect(await pending).toBe(false);
+  expect(guard.known('Doc_Update', 'doc')).toBe(false);
+  expect(getDocPermissions).toHaveBeenCalledTimes(2);
+});
+
+test('a reply from before a notice about the doc is asked for again', async () => {
+  const { guard, notices$, getDocPermissions } = setup(member);
+  guard.watchDoc('doc').subscribe();
+  const send = holdReply(getDocPermissions, writable);
+  const pending = guard.can('Doc_Update', 'doc');
+  notices$.next({ changed: true });
+  send();
+  expect(await pending).toBe(false);
+  expect(getDocPermissions).toHaveBeenCalledTimes(2);
+});
+
+test('replies in the wrong order leave the answer to the latest question', async () => {
+  const { guard, getDocPermissions } = setup(member);
+  const send = holdReply(getDocPermissions, writable);
+  const first = guard.can('Doc_Update', 'doc');
+  expect(await guard.can('Doc_Update', 'doc')).toBe(false);
+  send();
+  expect(await first).toBe(false);
+  expect(guard.known('Doc_Update', 'doc')).toBe(false);
+  expect(getDocPermissions).toHaveBeenCalledTimes(2);
+});
+
+test('the store tells a refusal from a failure and survives a refused topic', async () => {
+  const gql = vi.fn();
+  const request = vi.fn();
+  const topics = {
+    'doc.grants.changed': throwError(() => socketError('DOC_ACTION_DENIED')),
+    'doc.share-state.changed': new Subject<object>(),
+  };
+  const framework = new Framework();
+  framework.store(
+    GuardStore,
+    () =>
+      new GuardStore(
+        { workspace: { id: 'space' } } as never,
+        {
+          server: {
+            gql,
+            realtime: {
+              request,
+              subscribe: (topic: keyof typeof topics) => topics[topic],
+            },
+          },
+        } as never
+      )
+  );
+  const store = framework.provider().get(GuardStore);
+  for (const name of ['DOC_ACTION_DENIED', 'SPACE_ACCESS_DENIED'] as const) {
+    gql.mockRejectedValueOnce(
+      new UserFriendlyError({
+        status: 403,
+        code: name,
+        type: 'NO_PERMISSION',
+        name,
+        message: name,
+      })
+    );
+    expect(await store.getDocPermissions('doc')).toBe(false);
+  }
+  gql.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  await expect(store.getDocPermissions('doc')).rejects.toThrow('fetch');
+  request.mockRejectedValueOnce(socketError('SPACE_ACCESS_DENIED'));
+  expect(await store.getWorkspacePermissions()).toBe(false);
+  request.mockRejectedValueOnce(socketError('RealtimeRequestTimeout'));
+  await expect(store.getWorkspacePermissions()).rejects.toThrow('Timeout');
+
+  const seen: unknown[] = [];
+  store.watchDocPermissions('doc').subscribe(event => seen.push(event));
+  topics['doc.share-state.changed'].next({ type: 'ready' });
+  topics['doc.share-state.changed'].next({ changed: true });
+  expect(seen).toEqual([{ changed: true }]);
 });

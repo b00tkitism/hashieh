@@ -12,6 +12,7 @@ import type { Subscription } from 'rxjs';
 import { tap } from 'rxjs';
 
 import type { WorkspaceService } from '../../workspace';
+import { isWorkspaceRefusal } from '../errors';
 import type { WorkspacePermissionStore } from '../stores/permission';
 
 export class WorkspacePermission extends Entity {
@@ -53,10 +54,17 @@ export class WorkspacePermission extends Entity {
           this.workspaceService.workspace.flavour !== 'local' &&
           !this.workspaceService.workspace.openOptions.isSharedMode
         ) {
-          const info = await this.store.fetchWorkspaceInfo(
-            this.workspaceService.workspace.id,
-            signal
-          );
+          const info = await this.store
+            .fetchWorkspaceInfo(this.workspaceService.workspace.id, signal)
+            .catch(error => {
+              if (isWorkspaceRefusal(error)) return null;
+              throw error;
+            });
+          if (!info) {
+            // A removed owner or admin must not keep the role.
+            const isTeam = this.isTeam$.value ?? false;
+            return { isOwner: false, isAdmin: false, isTeam };
+          }
 
           const isOwner = info.workspace.permissions.Workspace_Delete;
           return {

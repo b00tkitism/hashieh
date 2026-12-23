@@ -14,6 +14,7 @@ import {
   mergeMap,
   Observable,
   Subject,
+  tap,
 } from 'rxjs';
 
 import type { WorkspaceService } from '../../workspace';
@@ -34,7 +35,7 @@ export class GuardService extends Service {
   }
 
   private readonly workspacePermissions$ = new LiveData<
-    Partial<Record<WorkspacePermissionActions, boolean>>
+    Partial<Record<WorkspacePermissionActions, boolean>> | false
   >({});
 
   private readonly docPermissions$ = new LiveData<
@@ -42,6 +43,14 @@ export class GuardService extends Service {
   >({});
 
   private lastRole: boolean | null = null;
+
+  // Questions to the server are numbered, because replies can arrive in any
+  // order. Undefined stands for the workspace.
+  private asked = 0;
+  private readonly answeredUpTo = new Map<string | undefined, number>();
+  /** Up to this question, the answer can be from before a change. */
+  private outdatedUpTo = 0;
+  private readonly docOutdatedUpTo = new Map<string, number>();
 
   private readonly isAdmin$ = LiveData.computed(get => {
     const isOwner = get(this.workspacePermissionService.permission.isOwner$);
@@ -75,6 +84,7 @@ export class GuardService extends Service {
       this.docPermissions$.next({});
     }
     if (previous !== null) {
+      this.outdatedUpTo = this.asked;
       this.roleChecked$.next();
     }
   });
@@ -94,6 +104,18 @@ export class GuardService extends Service {
       docId
         ? this.docPermissions$.value[docId]
         : this.workspacePermissions$.value
+    );
+  }
+
+  /**
+   * Emits when the server reports that the rights to this one doc changed. Ask
+   * again then. Ends without an error if the server does not tell this user.
+   */
+  watchDoc(docId: string): Observable<unknown> {
+    return this.guardStore.watchDocPermissions(docId).pipe(
+      tap(() => {
+        this.docOutdatedUpTo.set(docId, this.asked);
+      })
     );
   }
 
@@ -234,10 +256,12 @@ export class GuardService extends Service {
     if (this.workspaceService.workspace.openOptions.isSharedMode) {
       return {};
     }
-    const permissions = await this.guardStore.getWorkspacePermissions();
-    this.workspacePermissions$.next(permissions);
-    this.answered$.next(undefined);
-    return permissions;
+    return await this.ask(
+      undefined,
+      () => this.guardStore.getWorkspacePermissions(),
+      () => this.workspacePermissions$.value,
+      permissions => this.workspacePermissions$.next(permissions)
+    );
   };
 
   private readonly loadDocPermission = async (docId: string) => {
@@ -247,14 +271,44 @@ export class GuardService extends Service {
     if (this.workspaceService.workspace.openOptions.isSharedMode) {
       return {};
     }
-    const permissions = await this.guardStore.getDocPermissions(docId);
-    this.docPermissions$.next({
-      ...this.docPermissions$.value,
-      [docId]: permissions,
-    });
-    this.answered$.next(docId);
-    return permissions;
+    return await this.ask(
+      docId,
+      () => this.guardStore.getDocPermissions(docId),
+      () => this.docPermissions$.value[docId],
+      permissions =>
+        this.docPermissions$.next({
+          ...this.docPermissions$.value,
+          [docId]: permissions,
+        })
+    );
   };
+
+  /** Keep the answer to the latest question, and none from before a change. */
+  private async ask<T>(
+    docId: string | undefined,
+    send: () => Promise<T>,
+    current: () => T,
+    save: (answer: T) => void
+  ): Promise<T> {
+    while (true) {
+      const question = ++this.asked;
+      const answer = await send();
+      const outdatedUpTo = Math.max(
+        this.outdatedUpTo,
+        docId === undefined ? 0 : (this.docOutdatedUpTo.get(docId) ?? 0)
+      );
+      if (question <= outdatedUpTo) {
+        continue;
+      }
+      if (question < (this.answeredUpTo.get(docId) ?? 0)) {
+        return current();
+      }
+      this.answeredUpTo.set(docId, question);
+      save(answer);
+      this.answered$.next(docId);
+      return answer;
+    }
+  }
 
   override dispose() {
     this.roleSubscription.unsubscribe();

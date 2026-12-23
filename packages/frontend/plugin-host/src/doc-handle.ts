@@ -54,12 +54,13 @@ export function documentHandle(
   const doc = document.spaceDoc;
   const blocks = doc.getMap<Y.Map<unknown>>('blocks');
   let writing = false;
+  // Rights can change without notice. This use still gets the last answer.
+  const refresh = () => binding.access?.refresh(docId);
   const permitted = () => {
     if (!canWrite) {
       return true;
     }
-    // A role can change without notice. This use still gets the last answer.
-    binding.access?.refresh(docId);
+    refresh();
     return canWrite();
   };
   const writable = () =>
@@ -72,6 +73,7 @@ export function documentHandle(
     permitted();
   const guard = (write = false) => {
     validate();
+    refresh();
     assertReadable(binding, workspace, docId);
     if (!write) {
       return;

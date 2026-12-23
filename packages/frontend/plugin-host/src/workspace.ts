@@ -105,9 +105,13 @@ export class WorkspaceBinding {
   readonly accessChanged = new Signal<void>();
   /** Rights to single notes, without waiting for the server. */
   access?: {
+    /** The last answer. An old refusal is checked again in the background. */
     known(workspace: Workspace, id: string): { read: Access; write: Access };
-    /** Check in the background, unless that was done recently. */
-    refresh(id: string): void;
+    /**
+     * Check a note, or the workspace itself, in the background, unless that was
+     * done recently.
+     */
+    refresh(id?: string): void;
     /** Keep the answer current until the returned function is called. */
     watch(id: string): () => void;
   };
@@ -128,6 +132,8 @@ export class WorkspaceBinding {
 
   writable() {
     const workspace = this.require();
+    // A role can change without notice. This use still gets the last answer.
+    this.access?.refresh();
     if (workspace.openOptions?.isSharedMode || !this.canWriteWorkspace) {
       throw new PluginError('read_only', 'Read-only workspace');
     }

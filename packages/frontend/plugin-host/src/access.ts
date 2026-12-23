@@ -1,11 +1,14 @@
+import type { Subscription } from 'rxjs';
+
 import type { GuardService } from '../../core/src/modules/permissions';
 import { affineWorkspace } from './affine-workspace';
 import type { Host } from './host';
 import { patience } from './read-permission';
 import type { Access, Workspace, WorkspaceBinding } from './workspace';
 
-// Ask again before relying on an older answer. Nothing announces a changed
-// role on one note, so this limits how long a revoked grant can last.
+// Ask again when an older answer is used. The server announces new rights to
+// one note only to those who listen and can read it, so for others this limits
+// how long an old answer lasts.
 const freshFor = 60_000;
 const firstRetry = 1000;
 const slowestRetry = 30_000;
@@ -29,6 +32,8 @@ class AccessTracker {
   /** Answers from before the user got a different role. */
   private readonly outdated = new Set<string>();
   private readonly watched = new Map<string, number>();
+  /** Notices from the server about watched notes. */
+  private readonly notices = new Map<string, Subscription>();
   private readonly denied = new Set<string>();
   private readonly subscriptions: { unsubscribe(): void }[];
   private retryIn = firstRetry;
@@ -67,11 +72,13 @@ class AccessTracker {
   }
 
   /** Ask in the background, unless the answer is recent or on its way. */
-  refresh(id: string) {
+  refresh(id: string | undefined) {
     if (this.disposed) {
       return;
     }
-    this.used.add(id);
+    if (id !== undefined) {
+      this.used.add(id);
+    }
     if (this.pending.has(id) || this.queue.has(id)) {
       return;
     }
@@ -84,12 +91,15 @@ class AccessTracker {
   watch(id: string) {
     this.watched.set(id, (this.watched.get(id) ?? 0) + 1);
     this.refresh(id);
+    this.listen(id);
     return () => {
       const count = this.watched.get(id) ?? 0;
       if (count > 1) {
         this.watched.set(id, count - 1);
       } else {
         this.watched.delete(id);
+        this.notices.get(id)?.unsubscribe();
+        this.notices.delete(id);
       }
     };
   }
@@ -115,9 +125,34 @@ class AccessTracker {
     this.disposed = true;
     clearTimeout(this.timer);
     globalThis.removeEventListener?.('online', this.reconnected);
-    for (const subscription of this.subscriptions) {
+    for (const subscription of [
+      ...this.subscriptions,
+      ...this.notices.values(),
+    ]) {
       subscription.unsubscribe();
     }
+    this.notices.clear();
+  }
+
+  // The server refuses this for a note that the user cannot read, so try with
+  // every answer. The rights of an admin come from the role.
+  private listen(id: string) {
+    if (
+      !this.watched.has(id) ||
+      this.notices.get(id)?.closed === false ||
+      this.isAdmin() ||
+      this.known(id).read !== 'allowed'
+    ) {
+      return;
+    }
+    this.notices.set(
+      id,
+      this.guard.watchDoc(id).subscribe(() => this.enqueue([id]))
+    );
+  }
+
+  private isAdmin() {
+    return this.guard.known('Workspace_Settings_Update') === true;
   }
 
   private request(id: string | undefined) {
@@ -142,6 +177,9 @@ class AccessTracker {
           return true;
         }
         this.settled(id);
+        if (id === undefined) {
+          this.compareRights();
+        }
         if (round !== this.round) {
           // The role changed meanwhile, so this can be the previous answer.
           this.checked.delete(id);
@@ -187,7 +225,7 @@ class AccessTracker {
     this.retryIn = Math.min(this.retryIn * 2, slowestRetry);
   }
 
-  private enqueue(ids: Iterable<string>) {
+  private enqueue(ids: Iterable<string | undefined>) {
     for (const id of ids) {
       this.queue.add(id);
     }
@@ -233,6 +271,7 @@ class AccessTracker {
       this.compareRights();
     } else {
       this.updateDenied(id);
+      this.listen(id);
     }
     this.changed();
   };
@@ -270,9 +309,17 @@ class AccessTracker {
   private compareRights() {
     const previous = this.rights;
     this.rights = JSON.stringify([
+      // Only a member has this one, and only an admin has the next.
+      this.guard.known('Workspace_Read'),
+      this.guard.known('Workspace_Settings_Update'),
       this.guard.known('Workspace_CreateDoc'),
       this.guard.known('Workspace_Properties_Update'),
     ]);
+    if (this.isAdmin()) {
+      // Every note is allowed now, without asking.
+      this.outdated.clear();
+      return;
+    }
     if (previous === undefined || previous === this.rights) {
       return;
     }
@@ -377,10 +424,12 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
     known(workspace, id) {
       const tracker =
         session?.workspace === workspace ? session.tracker : undefined;
-      return (
-        fixed(workspace) ??
-        tracker?.known(id) ?? { read: 'unknown', write: 'unknown' }
-      );
+      const access = fixed(workspace) ?? tracker?.known(id);
+      if (access?.read === 'denied') {
+        // Callers stop here, so nothing else would notice a new grant.
+        tracker?.refresh(id);
+      }
+      return access ?? { read: 'unknown', write: 'unknown' };
     },
     refresh: id => background(tracker => tracker.refresh(id)),
     watch(id) {

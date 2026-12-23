@@ -4,9 +4,11 @@ import {
   getDocRolePermissionsQuery,
 } from '@affine/graphql';
 import { Store } from '@toeverything/infra';
+import { catchError, EMPTY, filter, merge, type Observable } from 'rxjs';
 
 import type { WorkspaceServerService } from '../../cloud';
 import type { WorkspaceService } from '../../workspace';
+import { isWorkspaceRefusal } from '../errors';
 
 export type WorkspacePermissionActions = string;
 
@@ -23,19 +25,27 @@ export class GuardStore extends Store {
     super();
   }
 
+  /** False if the user is not in the workspace. */
   async getWorkspacePermissions(): Promise<
-    Record<WorkspacePermissionActions, boolean>
+    Record<WorkspacePermissionActions, boolean> | false
   > {
     if (!this.workspaceServerService.server) {
       throw new Error('No server');
     }
-    const { access } =
-      await this.workspaceServerService.server.realtime.request(
-        'workspace.access.get',
-        { workspaceId: this.workspaceService.workspace.id },
-        { timeoutMs: 10000 }
-      );
-    return access.permissions as Record<WorkspacePermissionActions, boolean>;
+    try {
+      const { access } =
+        await this.workspaceServerService.server.realtime.request(
+          'workspace.access.get',
+          { workspaceId: this.workspaceService.workspace.id },
+          { timeoutMs: 10000 }
+        );
+      return access.permissions as Record<WorkspacePermissionActions, boolean>;
+    } catch (error) {
+      if (isWorkspaceRefusal(error)) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async getDocPermissions(
@@ -54,10 +64,31 @@ export class GuardStore extends Store {
       });
       return data.workspace.doc.permissions;
     } catch (error) {
-      if (UserFriendlyError.fromAny(error).is('DOC_ACTION_DENIED')) {
+      if (
+        UserFriendlyError.fromAny(error).is('DOC_ACTION_DENIED') ||
+        isWorkspaceRefusal(error)
+      ) {
         return false;
       }
       throw error;
     }
+  }
+
+  /**
+   * Emits when someone changes who may use this one doc. The server only tells
+   * users who can read it. Never fails, but ends if the server refuses.
+   */
+  watchDocPermissions(docId: string): Observable<unknown> {
+    const { server } = this.workspaceServerService;
+    if (!server) {
+      return EMPTY;
+    }
+    const input = { workspaceId: this.workspaceService.workspace.id, docId };
+    const topics = ['doc.grants.changed', 'doc.share-state.changed'] as const;
+    return merge(
+      ...topics.map(topic =>
+        server.realtime.subscribe(topic, input).pipe(catchError(() => EMPTY))
+      )
+    ).pipe(filter(event => !('type' in event)));
   }
 }

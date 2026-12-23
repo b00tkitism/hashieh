@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createHost, fixture, id } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
 
-// The real permission services from core, over stores that stand in for the
+// The real permission services and stores from core, over a stand-in for the
 // server and the role saved on this device.
 const core = await loadModule('./access-fixture.ts', {
   BUILD_CONFIG: { debug: false },
@@ -30,6 +30,10 @@ const editor = { Doc_Read: true, Doc_Update: true };
 const reader = { Doc_Read: true, Doc_Update: false };
 const offline = () => Promise.reject(new TypeError('Failed to fetch'));
 
+const refuse = name => {
+  throw Object.assign(new Error(name), { name });
+};
+
 async function eventually(check) {
   for (let left = 200; ; left--) {
     try {
@@ -49,13 +53,22 @@ async function setup(
     role: saved ?? member,
     docs,
     workspace: { Workspace_Properties_Update: true },
+    /** The user is no longer in the workspace. */
+    removed: false,
     /** Replaces every reply, to model a slow or missing connection. */
     reply: undefined,
     calls: [],
+    /** Who listens for changes to a note, as topic:id. */
+    topics: new Map(),
   };
   const respond = async (name, value) => {
     server.calls.push(name);
-    return server.reply ? server.reply(name, value) : value();
+    // As the server does, decide when the question arrives.
+    const answer = async () => {
+      if (server.removed) refuse('SPACE_ACCESS_DENIED');
+      return value();
+    };
+    return server.reply ? server.reply(name, answer) : answer();
   };
   const role = new core.LiveData(saved);
   const access = new core.Subject();
@@ -79,47 +92,81 @@ async function setup(
     },
     engine: { doc: { waitForDocLoaded: async () => {} } },
   };
-  const permissionStore = {
-    watchWorkspacePermissionCache: () => role.asObservable(),
-    setWorkspacePermissionCache: value => role.next(value),
-    subscribeWorkspaceAccess: () => access,
-    fetchWorkspaceInfo: () =>
-      respond('role', () => ({
-        workspace: {
-          permissions: {
-            Workspace_Delete: server.role.isOwner,
-            Workspace_Settings_Update: server.role.isAdmin,
-          },
-          team: false,
-        },
-      })),
+  const realtime = {
+    request: async (_op, _input, { signal }) => ({
+      // Only the request for the role can be cancelled.
+      access: await (signal
+        ? respond('role', () => ({
+            permissions: {
+              Workspace_Delete: server.role.isOwner,
+              Workspace_Settings_Update: server.role.isAdmin,
+            },
+            team: false,
+          }))
+        : respond('workspace', () => ({ permissions: server.workspace }))),
+    }),
+    subscribe(topic, { docId }) {
+      if (!docId) return access;
+      return new core.Observable(subscriber => {
+        const name = `${topic}:${docId}`;
+        if (server.removed || server.docs[docId] === false) {
+          subscriber.error(new Error('DOC_ACTION_DENIED'));
+          return;
+        }
+        server.topics.set(name, subscriber);
+        subscriber.next({ type: 'ready' });
+        return () => server.topics.delete(name);
+      });
+    },
+  };
+  const gql = ({ variables: { docId } }) =>
+    respond(docId, () => {
+      const permissions = server.docs[docId];
+      if (!permissions) refuse('DOC_ACTION_DENIED');
+      return { workspace: { doc: { permissions } } };
+    }).catch(({ name, message }) => {
+      // Unlike an error from the socket, which has only a name and a message.
+      throw { status: 403, type: 'NO_PERMISSION', name, message };
+    });
+  const servers = { server: { gql, realtime } };
+  const device = {
+    watch: () => role.asObservable(),
+    set: (_, value) => role.next(value),
   };
   const framework = new core.Framework();
   let entity;
   framework
+    .store(
+      core.WorkspacePermissionStore,
+      () => new core.WorkspacePermissionStore(servers, device)
+    )
+    .store(core.GuardStore, () => new core.GuardStore({ workspace }, servers))
     .entity(
       core.WorkspacePermission,
-      () =>
-        (entity = new core.WorkspacePermission({ workspace }, permissionStore))
+      provider =>
+        (entity = new core.WorkspacePermission(
+          { workspace },
+          provider.get(core.WorkspacePermissionStore)
+        ))
     )
     .service(
       core.WorkspacePermissionService,
-      () =>
-        new core.WorkspacePermissionService({ workspace }, {}, permissionStore)
+      provider =>
+        new core.WorkspacePermissionService(
+          { workspace },
+          {},
+          provider.get(core.WorkspacePermissionStore)
+        )
+    )
+    .service(
+      core.GuardService,
+      provider =>
+        new core.GuardService(
+          provider.get(core.GuardStore),
+          { workspace },
+          provider.get(core.WorkspacePermissionService)
+        )
     );
-  framework.service(
-    core.GuardService,
-    provider =>
-      new core.GuardService(
-        {
-          getDocPermissions: key => respond(key, () => server.docs[key]),
-          getWorkspacePermissions: () =>
-            respond('workspace', () => server.workspace),
-        },
-        { workspace },
-        provider.get(core.WorkspacePermissionService)
-      )
-  );
   workspace.scope = framework.provider();
 
   const runtime = createHost({ search });
@@ -149,6 +196,9 @@ async function setup(
     workspace,
     /** Tell this client that something about its access changed. */
     announce: () => access.next({ changed: true }),
+    /** Tell those who listen that the rights to one note changed. */
+    announceDoc: (key, topic = 'doc.grants.changed') =>
+      server.topics.get(`${topic}:${key}`)?.next({ changed: true }),
     write: doc => doc.transact(() => doc.setText('b', 'Edited')),
     async ready() {
       await eventually(() => plugin.storage.workspace.set('ready', true));
@@ -496,4 +546,272 @@ test('closing the workspace ends the checks', async t => {
     []
   );
   assert.throws(() => doc.canWrite, { code: 'closed' });
+});
+
+const later = t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 61_000);
+};
+const asked = ({ server }, key) =>
+  server.calls.filter(name => name === key).length;
+
+for (const [name, read] of Object.entries({
+  'docs.get': ({ plugin, ws }) => plugin.docs.get(ws, 'd'),
+  'docs.readBlocks': ({ plugin, ws }) => plugin.docs.readBlocks(ws, 'd'),
+  'docs.scan': async ({ plugin, ws }) => {
+    for await (const { status } of plugin.docs.scan(ws)) {
+      assert.equal(status, 'ready');
+    }
+  },
+  'docs.title': async ({ plugin, ws }) =>
+    assert.equal(plugin.docs.title(ws, 'd'), 'Title of d'),
+  'docs.current': async ({ plugin }) => assert(await plugin.docs.current()),
+  'search.query': async ({ plugin, ws }) =>
+    assert.equal((await plugin.search.query(ws, 'text')).items.length, 1),
+  'a held handle': async ({ held }) => assert(held.blocks()),
+})) {
+  test(`${name} finds out that access to a refused note was granted again`, async t => {
+    const lab = await setup(t, {
+      // Without write access nothing else asks about the note.
+      capabilities: [],
+      active: 'd',
+      search: async () => ({ items: [{ docId: 'd' }], indexing: false }),
+    });
+    const { plugin, server, ws } = lab;
+    lab.held = await plugin.docs.get(ws, 'd');
+    const changes = [];
+    plugin.docs.onDidChange(ws, ({ docId }) => changes.push(docId));
+    server.docs.d = false;
+    assert.equal(await plugin.docs.canRead(ws, 'd'), false);
+    assert.deepEqual(changes, ['d']);
+
+    // The server announces nothing about this to a user without access.
+    server.docs.d = editor;
+    server.calls.length = 0;
+    await assert.rejects(read(lab));
+    await delay(20);
+    assert.equal(asked(lab, 'd'), 0, 'a recent refusal is not questioned');
+    later(t);
+    await assert.rejects(read(lab));
+    await eventually(() => assert.deepEqual(changes, ['d', 'd']));
+    await read(lab);
+    assert.equal(asked(lab, 'd'), 1);
+  });
+}
+
+test('a member removed from the workspace loses the notes and the workspace', async t => {
+  const lab = await setup(t);
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  const doc = await plugin.docs.get(ws, 'd');
+  const events = [];
+  doc.onDidChangeWritable(value => events.push(value));
+  lab.write(doc);
+  server.removed = true;
+  lab.announce();
+  await eventually(() => assert.deepEqual(events, [false]));
+  assert.throws(() => lab.write(doc), { code: 'permission_denied' });
+  assert.throws(() => doc.blocks(), { code: 'permission_denied' });
+  await eventually(() =>
+    assert.throws(() => plugin.storage.workspace.set('key', 1), {
+      code: 'read_only',
+    })
+  );
+  assert.deepEqual(await plugin.docs.access(ws, 'd'), {
+    read: 'denied',
+    write: 'denied',
+  });
+  // A refusal is an answer. Nothing keeps asking.
+  await delay(50);
+  server.calls.length = 0;
+  await delay(1500);
+  assert.deepEqual(server.calls, []);
+
+  // Nothing is announced to someone outside, so the next use finds out.
+  server.removed = false;
+  later(t);
+  assert.throws(() => plugin.storage.workspace.set('key', 1));
+  await eventually(() => plugin.storage.workspace.set('key', 1));
+  await eventually(() => assert.deepEqual(events, [false, true]));
+  lab.write(doc);
+});
+
+test('an owner removed from the workspace cannot keep writing', async t => {
+  const lab = await setup(t, { saved: owner });
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  const doc = await plugin.docs.get(ws, 'd');
+  lab.write(doc);
+  server.removed = true;
+  lab.announce();
+  await eventually(() =>
+    assert.throws(() => lab.write(doc), { code: 'permission_denied' })
+  );
+  assert.throws(() => plugin.storage.workspace.set('key', 1), {
+    code: 'read_only',
+  });
+});
+
+test('a removal without any notice is found on the next use', async t => {
+  const lab = await setup(t);
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  const doc = await plugin.docs.get(ws, 'd');
+  server.removed = true;
+  later(t);
+  plugin.storage.workspace.set('key', 1);
+  assert.equal(doc.blocks().length, 1);
+  await eventually(() => {
+    assert.throws(() => plugin.storage.workspace.set('key', 2), {
+      code: 'read_only',
+    });
+    assert.throws(() => doc.blocks(), { code: 'permission_denied' });
+  });
+});
+
+for (const [name, saved] of Object.entries({ owner, member })) {
+  test(`a demoted ${name} cannot keep reading through a handle that nobody watches`, async t => {
+    const lab = await setup(t, { saved, capabilities: [] });
+    const { plugin, server, ws } = lab;
+    const doc = await plugin.docs.get(ws, 'd');
+    await delay(20);
+    const changes = [];
+    plugin.docs.onDidChange(ws, ({ docId }) => changes.push(docId));
+    assert.equal(doc.blocks().length, 1);
+    server.role = member;
+    server.docs.d = false;
+    // An owner can end up with what an ordinary member may do.
+    if (name === 'member') {
+      server.workspace = { Workspace_Properties_Update: false };
+    }
+    lab.announce();
+    await eventually(() => assert.deepEqual(changes, ['d']));
+    assert.throws(() => doc.blocks(), { code: 'permission_denied' });
+    for await (const { status } of plugin.docs.scan(ws)) {
+      assert.equal(status, 'denied');
+    }
+  });
+}
+
+test('reading through a handle checks an old answer again', async t => {
+  const lab = await setup(t, { capabilities: [] });
+  const { plugin, server, ws } = lab;
+  const doc = await plugin.docs.get(ws, 'd');
+  assert(await plugin.docs.canRead(ws, 'd'));
+  server.docs.d = false;
+  later(t);
+  assert.equal(doc.blocks().length, 1);
+  await eventually(() =>
+    assert.throws(() => doc.blocks(), { code: 'permission_denied' })
+  );
+});
+
+test('a promotion does not interrupt writing', async t => {
+  const lab = await setup(t);
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  const doc = await plugin.docs.get(ws, 'd');
+  const events = [];
+  doc.onDidChangeWritable(value => events.push(value));
+  server.role = owner;
+  server.docs.d = reader;
+  lab.announce();
+  await delay(50);
+  assert.deepEqual(events, []);
+  lab.write(doc);
+});
+
+test('a late reply from before a role change does not open the note again', async t => {
+  const lab = await setup(t);
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  const doc = await plugin.docs.get(ws, 'd');
+  const events = [];
+  doc.onDidChangeWritable(value => events.push(value));
+  await eventually(() => assert.equal(asked(lab, 'd'), 1));
+
+  const sent = Promise.withResolvers();
+  server.reply = async (_, value) => {
+    server.reply = undefined;
+    const answer = await value();
+    await sent.promise;
+    return answer;
+  };
+  const reading = plugin.docs.canRead(ws, 'd');
+  await eventually(() => assert.equal(asked(lab, 'd'), 2));
+  server.docs.d = false;
+  server.workspace = { Workspace_Properties_Update: false };
+  lab.announce();
+  await eventually(() => assert.deepEqual(events, [false]));
+  sent.resolve();
+  assert.equal(await reading, false);
+  await delay(20);
+  assert.equal(doc.canWrite, false);
+  assert.deepEqual(events, [false]);
+});
+
+test('of two replies about a note, the one to the later question counts', async t => {
+  const lab = await setup(t);
+  const { plugin, server, ws } = lab;
+  const doc = await plugin.docs.get(ws, 'd');
+  const sent = Promise.withResolvers();
+  server.reply = async (_, value) => {
+    server.reply = undefined;
+    const answer = await value();
+    await sent.promise;
+    return answer;
+  };
+  const first = plugin.docs.canRead(ws, 'd');
+  await eventually(() => assert.equal(server.reply, undefined));
+  server.docs.d = false;
+  assert.equal(await plugin.docs.canRead(ws, 'd'), false);
+  sent.resolve();
+  assert.equal(await first, false);
+  assert.equal(doc.canWrite, false);
+});
+
+for (const topic of ['doc.grants.changed', 'doc.share-state.changed']) {
+  test(`a watched note follows ${topic} without being used`, async t => {
+    const lab = await setup(t);
+    const { plugin, server, ws } = lab;
+    const doc = await plugin.docs.get(ws, 'd');
+    const events = [];
+    const subscription = doc.onDidChangeWritable(value => events.push(value));
+    await eventually(() => assert.equal(server.topics.size, 2));
+    server.docs.d = reader;
+    lab.announceDoc('d', topic);
+    await eventually(() => assert.deepEqual(events, [false]));
+    server.docs.d = editor;
+    lab.announceDoc('d', topic);
+    await eventually(() => assert.deepEqual(events, [false, true]));
+
+    // A notice while a check is under way makes that check outdated.
+    server.reply = async (_, value) => {
+      server.reply = undefined;
+      const answer = await value();
+      server.docs.d = reader;
+      lab.announceDoc('d', topic);
+      return answer;
+    };
+    lab.announceDoc('d', topic);
+    await eventually(() => assert.deepEqual(events, [false, true, false]));
+
+    subscription.dispose();
+    assert.equal(server.topics.size, 0);
+  });
+}
+
+test('listening to a note ends with the workspace and is not needed by an owner', async t => {
+  const lab = await setup(t, { saved: owner });
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  const doc = await plugin.docs.get(ws, 'd');
+  doc.onDidChangeWritable(() => {});
+  await delay(20);
+  assert.equal(server.topics.size, 0);
+  server.role = member;
+  lab.announce();
+  await eventually(() => assert.equal(server.topics.size, 2));
+  lab.runtime.binding.set();
+  assert.equal(server.topics.size, 0);
 });
