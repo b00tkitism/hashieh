@@ -275,7 +275,10 @@ export async function checkSidebars(page, desktop) {
   } else {
     await page.getByTestId('right-sidebar-toggle').first().click();
   }
-  await page.getByTestId('sidebar-tab-plugins').first().click();
+  await page
+    .getByTestId(/^sidebar-tab-plugin-slot:.*matrix\.doc\.sidebar$/)
+    .first()
+    .click();
   await page.locator('[data-matrix="doc.sidebar"]').first().waitFor();
   if (desktop) {
     await page.evaluate(() => window.__apis.ui.toggleRightSidebar());

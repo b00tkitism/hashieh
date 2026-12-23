@@ -54,8 +54,23 @@ const seams = {
   ],
   'core/src/desktop/pages/workspace/detail-page/detail-page.tsx': [
     'PluginDocument',
-    'PluginSlot',
-    'doc.sidebar',
+    'PluginSidebarTabs',
+  ],
+  'core/src/desktop/pages/workspace/detail-page/tabs/plugins.tsx': [
+    'usePluginPanels',
+    'usePluginDocId',
+    'PluginPanel',
+  ],
+  'core/src/desktop/workbench-router.ts': ['/plugin/:pluginId/:viewId'],
+  'core/src/mobile/workbench-router.ts': ['/plugin/:pluginId/:viewId'],
+  'core/src/components/plugin-view/index.tsx': [
+    'PluginView',
+    'usePluginViewInfo',
+  ],
+  'core/src/components/plugin-menu/index.tsx': ['usePluginMenu'],
+  'core/src/desktop/pages/workspace/share/share-page.tsx': [
+    'usePluginWorkspace',
+    'PluginDocument',
   ],
   'core/src/components/root-app-sidebar/index.tsx': [
     'PluginSlot',
@@ -83,8 +98,8 @@ const seams = {
   ],
   '../common/nbstore/src/sync/indexer/index.ts': ['createPluginIndex'],
   'core/src/mobile/dialogs/setting/index.tsx': ['PluginSettings'],
+  'core/src/mobile/components/plugin-sheet.tsx': ['MobilePluginSheet'],
   'core/src/mobile/pages/workspace/detail/mobile-detail-page.tsx': [
-    'MobilePluginSheet',
     'PluginDocument',
   ],
   '../../blocksuite/affine/widgets/linked-doc/src/transformers/zip.ts': [

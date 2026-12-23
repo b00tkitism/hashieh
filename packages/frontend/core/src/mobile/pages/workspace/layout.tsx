@@ -33,6 +33,7 @@ import { map } from 'rxjs';
 
 import { AppFallback } from '../../components/app-fallback';
 import { MobileShellHost } from '../../components/mobile-shell-host';
+import { PluginSheet } from '../../components/plugin-sheet';
 import { WorkspaceDialogs } from '../../dialogs';
 import { MobileBackCoordinator } from '../../modules/back-coordinator';
 
@@ -152,6 +153,7 @@ export const WorkspaceLayout = ({
               <uniReactRoot.Root />
               <WorkspaceSideEffects />
               {children}
+              {BUILD_CONFIG.enablePlugins && <PluginSheet />}
             </MobileShellHost>
           </SWRConfigProvider>
         </AffineErrorBoundary>

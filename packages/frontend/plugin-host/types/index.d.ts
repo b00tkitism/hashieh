@@ -2,7 +2,7 @@ import {
   StoreExtensionProvider,
   ViewExtensionProvider,
 } from '@blocksuite/affine/ext-loader';
-import type { ReactElement } from 'react';
+import type { ReactElement, SVGAttributes } from 'react';
 
 export class PluginViewBridge extends ViewExtensionProvider {}
 
@@ -50,12 +50,98 @@ export function usePluginSettingsTabs(): {
   testId: string;
 }[];
 
-export function MobilePluginSheet(): ReactElement | null;
+/**
+ * The button and sheet with everything plugins offer. `hidden` removes the
+ * button, not the sheet. Views in it stay alive. `place` closes it on change.
+ */
+export function MobilePluginSheet(props: {
+  place: string;
+  hidden: boolean;
+  onSettings: () => void;
+}): ReactElement | null;
 
 export function PluginSlot(props: {
   id: string;
   [key: string]: unknown;
 }): ReactElement | null;
+
+export type PluginPanelInfo = {
+  /** Unique, and the same after a reload. */
+  tab: string;
+  kind: 'view' | 'slot';
+  pluginId: string;
+  id: string;
+  title: string;
+  icon?: string;
+  /** Keep it mounted behind other tabs once the user has opened it. */
+  keepMounted: boolean;
+};
+
+/** The tabs of plugins beside a note. */
+export function usePluginPanels(): (PluginPanelInfo & {
+  glyph: ReactElement;
+})[];
+
+export function PluginPanel(props: {
+  panel: PluginPanelInfo;
+  workspaceId: string;
+  docId: string;
+  visible: boolean;
+  onSettings?: () => void;
+}): ReactElement;
+
+/** The open note once plugins can use it, and the previous one until then. */
+export function usePluginDocId(pageId: string): string | undefined;
+
+/** A view of a plugin, or a message when it cannot be shown. */
+export function PluginView(props: {
+  pluginId: string;
+  viewId: string;
+  location: 'main' | 'sidebar';
+  workspaceId: string;
+  docId?: string;
+  params: Record<string, string>;
+  visible?: boolean;
+  /** An empty title restores the one from the manifest. */
+  onTitle: (title: string) => void;
+  onParams: (
+    params: Record<string, string>,
+    history: 'replace' | 'push'
+  ) => void;
+  onSettings?: () => void;
+}): ReactElement;
+
+/** The title is empty for a plugin that is not installed. */
+export function usePluginViewInfo(
+  pluginId: string,
+  viewId: string
+): { title: string; icon: ReactElement };
+
+/** The address of a main view, below its workspace. */
+export function pluginViewPath(
+  pluginId: string,
+  viewId: string,
+  params: Record<string, string>
+): string;
+
+export function readPluginViewPath(
+  pathname: string,
+  search: string
+):
+  | { pluginId: string; id: string; params: Record<string, string> }
+  | undefined;
+
+export function usePluginMenu(
+  menu: 'doc.header' | 'doc.menu' | 'docs.context' | 'app.export',
+  docIds: string[]
+): {
+  id: string;
+  title: string;
+  icon?: string;
+  glyph: ReactElement<SVGAttributes<SVGElement>>;
+  disabled: boolean;
+  run: () => void;
+}[];
 
 export function usePluginSlot(id: string): boolean;
 

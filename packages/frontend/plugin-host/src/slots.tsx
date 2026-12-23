@@ -59,10 +59,13 @@ function SlotMount({
 export function PluginSlot({
   id,
   owner,
+  only,
   ...props
 }: {
   id: string;
   owner?: string;
+  /** One entry, by the ID in its owner's manifest. */
+  only?: string;
   [key: string]: unknown;
 }) {
   const version = usePluginRevision();
@@ -75,7 +78,9 @@ export function PluginSlot({
   return (
     <>
       {[...host.slots].map(([key, entry]) =>
-        entry.slot === id && (!owner || entry.owner.manifest.id === owner) ? (
+        entry.slot === id &&
+        (!owner || entry.owner.manifest.id === owner) &&
+        (!only || key === `${owner}/${only}`) ? (
           <SlotMount key={key} entry={entry} props={JSON.stringify(props)} />
         ) : null
       )}

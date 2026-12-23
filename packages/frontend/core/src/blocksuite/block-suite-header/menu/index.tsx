@@ -11,6 +11,7 @@ import { useBlockSuiteMetaHelper } from '@affine/core/components/hooks/affine/us
 import { useEnableCloud } from '@affine/core/components/hooks/affine/use-enable-cloud';
 import { useExportPage } from '@affine/core/components/hooks/affine/use-export-page';
 import { Export, MoveToTrash } from '@affine/core/components/page-list';
+import { PluginMenuItems } from '@affine/core/components/plugin-menu';
 import { IsFavoriteIcon } from '@affine/core/components/pure/icons';
 import { useDetailPageHeaderResponsive } from '@affine/core/desktop/pages/workspace/detail-page/use-header-responsive';
 import { WorkspaceDialogService } from '@affine/core/modules/dialogs';
@@ -443,7 +444,16 @@ const PageHeaderMenuItem = ({
       >
         {t['Import']()}
       </MenuItem>
-      <Export exportHandler={exportHandler} pageMode={currentMode} />
+      <Export
+        exportHandler={exportHandler}
+        pageMode={currentMode}
+        docId={pageId}
+      />
+      <PluginMenuItems menu="doc.menu" docIds={[pageId]} separator="before" />
+      {hideShare ? (
+        // The header has no room for buttons either.
+        <PluginMenuItems menu="doc.header" docIds={[pageId]} />
+      ) : null}
       <MenuSeparator />
       <MoveToTrash
         data-testid="editor-option-menu-delete"

@@ -6,3 +6,14 @@ export const iconContainer = style({
   alignItems: 'center',
   pointerEvents: 'none',
 });
+
+export const scroller = style({
+  minWidth: 0,
+  overflowX: 'auto',
+  scrollbarWidth: 'none',
+  borderRadius: 8,
+});
+
+export const tabs = style({
+  width: 'max-content',
+});

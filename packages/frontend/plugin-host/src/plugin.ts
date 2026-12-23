@@ -222,6 +222,12 @@ export function matchesActivation(manifest: Manifest, event: string) {
   if (activation.includes(event)) {
     return true;
   }
+  // Showing a view always starts its plugin, as running a command does.
+  if (event.startsWith('onView:')) {
+    return contributes.views.some(
+      view => event === `onView:${manifest.id}/${view.id}`
+    );
+  }
   // The host mounts a surface; a manifest can activate on one slot ID there.
   return contributes.slots.some(
     slot =>

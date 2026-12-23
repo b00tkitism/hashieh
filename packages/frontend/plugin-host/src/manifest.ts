@@ -62,6 +62,13 @@ const command = z
       .min(1)
       .refine(unique)
       .optional(),
+    docs: z
+      .object({
+        write: z.boolean().optional(),
+        multiple: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     editor: z
       .object({
         surfaces: z
@@ -227,11 +234,25 @@ export const manifest = z
     }
     contributes.commands.forEach((command, index) => {
       const path = ['contributes', 'commands', index, 'editor'] as const;
-      if (command.editor?.write && !capabilities.includes('workspace.write')) {
+      for (const key of ['editor', 'docs'] as const) {
+        if (command[key]?.write && !capabilities.includes('workspace.write')) {
+          reject(
+            `Command ${command.id} requires workspace.write`,
+            'contributes',
+            'commands',
+            index,
+            key,
+            'write'
+          );
+        }
+      }
+      if (command.docs && !command.menus) {
         reject(
-          `Editor command ${command.id} requires workspace.write`,
-          ...path,
-          'write'
+          `Command ${command.id} needs menus for its docs rules`,
+          'contributes',
+          'commands',
+          index,
+          'docs'
         );
       }
       const surfaces: string[] = command.editor?.surfaces ?? [];

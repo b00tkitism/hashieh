@@ -16,3 +16,14 @@ export {
   usePluginWorkspace,
 } from './runtime';
 export { PluginSlot, usePluginSlot } from './slots';
+export {
+  PluginPanel,
+  type PluginPanelInfo,
+  PluginView,
+  pluginViewPath,
+  readPluginViewPath,
+  usePluginDocId,
+  usePluginMenu,
+  usePluginPanels,
+  usePluginViewInfo,
+} from './views';

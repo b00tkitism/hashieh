@@ -27,5 +27,8 @@ export const features: ReadonlySet<string> = new Set([
   'worker-calls',
   'local-collections',
   'unsaved-work',
+  'views',
+  'doc-menus',
+  'published-pages',
   'canvas-structure',
 ]);

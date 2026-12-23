@@ -15,6 +15,7 @@ import { DetailPageHeaderPresentButton } from '@affine/core/blocksuite/block-sui
 import { BlocksuiteHeaderTitle } from '@affine/core/blocksuite/block-suite-header/title';
 import { EditorModeSwitch } from '@affine/core/blocksuite/block-suite-mode-switch';
 import { useRegisterCopyLinkCommands } from '@affine/core/components/hooks/affine/use-register-copy-link-commands';
+import { PluginMenuButtons } from '@affine/core/components/plugin-menu';
 import { HeaderDivider } from '@affine/core/components/pure/header';
 import { DocService } from '@affine/core/modules/doc';
 import { DocDisplayMetaService } from '@affine/core/modules/doc-display-meta';
@@ -139,6 +140,9 @@ export function JournalPageHeader({
           page={page}
           containerWidth={containerWidth}
         />
+        {hideShare ? null : (
+          <PluginMenuButtons menu="doc.header" docIds={[page.id]} />
+        )}
       </div>
       {page && !hideShare ? (
         <SharePageButton workspace={workspace} page={page} />
@@ -214,6 +218,9 @@ export function NormalPageHeader({
           page={page}
           containerWidth={containerWidth}
         />
+        {hideShare ? null : (
+          <PluginMenuButtons menu="doc.header" docIds={[page.id]} />
+        )}
       </div>
 
       <div className={styles.spacer} />

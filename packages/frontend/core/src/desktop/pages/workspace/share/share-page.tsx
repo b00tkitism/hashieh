@@ -24,6 +24,7 @@ import {
   WorkspacesService,
 } from '@affine/core/modules/workspace';
 import { useI18n } from '@affine/i18n';
+import { PluginDocument, usePluginWorkspace } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { type DocMode, DocModes } from '@blocksuite/affine/model';
@@ -321,6 +322,10 @@ const SharePageInner = ({
     editor.setSelector(selector);
   }, [editor, selector]);
 
+  // Plugins draw their blocks here too. The host lets them read this workspace,
+  // which contains only published notes, and refuses every change.
+  usePluginWorkspace(workspace);
+
   const t = useI18n();
   const pageTitle = useLiveData(page?.title$);
   const { jumpToPageBlock, openPage } = useNavigateHelper();
@@ -380,6 +385,7 @@ const SharePageInner = ({
         <FrameworkScope scope={editor.scope}>
           <ViewIcon icon={currentPublishMode === 'page' ? 'doc' : 'edgeless'} />
           <ViewTitle title={pageTitle ?? t['unnamed']()} />
+          <PluginDocument workspace={workspace} id={page.id} readonly />
           <div className={styles.root}>
             <div className={styles.mainContainer}>
               <ShareHeader

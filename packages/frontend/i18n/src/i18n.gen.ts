@@ -6104,6 +6104,64 @@ export function useAFFiNEI18N(): {
         id: string;
     }>): string;
     /**
+      * `A new version of {{name}} waits for your approval.`
+      */
+    ["com.affine.plugins.view.approval"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Back to plugins`
+      */
+    ["com.affine.plugins.view.back"](): string;
+    /**
+      * `{{name}} is turned off.`
+      */
+    ["com.affine.plugins.view.disabled"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `{{name}} is not running.`
+      */
+    ["com.affine.plugins.view.failed"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Views`
+      */
+    ["com.affine.plugins.view.list"](): string;
+    /**
+      * `Opening {{name}}…`
+      */
+    ["com.affine.plugins.view.loading"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `{{name}} is not installed here. Install the plugin to open this view.`
+      */
+    ["com.affine.plugins.view.missing"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Plugins are off`
+      */
+    ["com.affine.plugins.view.off"](): string;
+    /**
+      * `Reload AFFiNE to open {{name}}.`
+      */
+    ["com.affine.plugins.view.reload"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Open plugin settings`
+      */
+    ["com.affine.plugins.view.settings"](): string;
+    /**
+      * `{{name}} does not have this view.`
+      */
+    ["com.affine.plugins.view.unknown"](options: {
+        readonly name: string;
+    }): string;
+    /**
       * `Discovered`
       */
     ["com.affine.plugins.status.discovered"](): string;

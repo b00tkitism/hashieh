@@ -25,6 +25,7 @@ import { useLiveData, useService } from '@toeverything/infra';
 import { useCallback, useContext } from 'react';
 
 import { useBlockSuiteMetaHelper } from '../../hooks/affine/use-block-suite-meta-helper';
+import { PluginMenuItems } from '../../plugin-menu';
 import { IsFavoriteIcon } from '../../pure/icons';
 import { DocExplorerContext } from '../context';
 
@@ -193,6 +194,7 @@ export const MoreMenuContent = (props: DocOperationProps) => {
       <NewTab {...props} />
       {BUILD_CONFIG.isElectron ? <SplitView {...props} /> : null}
       <Duplicate {...props} />
+      <PluginMenuItems menu="docs.context" docIds={[props.docId]} />
       <MoveToTrash {...props} />
     </>
   );

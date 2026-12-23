@@ -7,6 +7,7 @@ import {
 } from '@affine/component/ui/menu';
 import { useFavorite } from '@affine/core/blocksuite/block-suite-header/favorite';
 import { Guard, useGuard } from '@affine/core/components/guard';
+import { PluginMenuItems } from '@affine/core/components/plugin-menu';
 import { IsFavoriteIcon } from '@affine/core/components/pure/icons';
 import { DocInfoSheet } from '@affine/core/mobile/components';
 import { MobileTocMenu } from '@affine/core/mobile/components/toc-menu';
@@ -167,6 +168,9 @@ export const PageHeaderMenuButton = () => {
         </MobileMenuItem>
       </MobileMenu>
       <JournalConflictsMenuItem />
+      <PluginMenuItems menu="doc.header" docIds={[docId]} />
+      <PluginMenuItems menu="doc.menu" docIds={[docId]} />
+      <PluginMenuItems menu="app.export" docIds={[docId]} />
       <Guard docId={docId} permission="Doc_Trash">
         {canMoveToTrash => (
           <MobileMenuItem

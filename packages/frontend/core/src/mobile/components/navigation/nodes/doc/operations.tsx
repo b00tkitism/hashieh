@@ -9,6 +9,7 @@ import { usePageHelper } from '@affine/core/blocksuite/block-suite-page-list/uti
 import { Guard } from '@affine/core/components/guard';
 import { useBlockSuiteMetaHelper } from '@affine/core/components/hooks/affine/use-block-suite-meta-helper';
 import { useAsyncCallback } from '@affine/core/components/hooks/affine-async-hooks';
+import { PluginMenuItems } from '@affine/core/components/plugin-menu';
 import { IsFavoriteIcon } from '@affine/core/components/pure/icons';
 import type { NodeOperation } from '@affine/core/desktop/components/navigation-panel';
 import { DocsService } from '@affine/core/modules/doc';
@@ -263,6 +264,10 @@ export const useNavigationPanelDocNodeOperationsMenu = (
               : t['com.affine.favoritePageOperation.add']()}
           </MenuItem>
         ),
+      },
+      {
+        index: 200,
+        view: <PluginMenuItems menu="docs.context" docIds={[docId]} />,
       },
       {
         index: 9999,

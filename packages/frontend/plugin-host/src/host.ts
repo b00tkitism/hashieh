@@ -8,6 +8,7 @@ import { BootGuard, maxCrashes } from './boot-guard';
 import { catalogTransition, whileUsingFiles } from './catalog-lock';
 import { createContext } from './context';
 import { Decorations } from './decorations';
+import { DocMenus } from './doc-menus';
 import { errorText, PluginError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import { Grants } from './grants';
@@ -42,6 +43,7 @@ import { Timings } from './timings';
 import type { Notice } from './toasts';
 import { addStyle, notify } from './ui';
 import { UnsavedWork } from './unsaved-work';
+import { ViewRegistry } from './view-registry';
 import { WorkspaceBinding } from './workspace';
 
 const maxStrikes = 3;
@@ -75,6 +77,8 @@ export class Host {
   readonly proposals?: AIProposals;
   readonly secrets: PluginSecrets;
   readonly auth: PluginAuth;
+  readonly views = new ViewRegistry(this);
+  readonly docMenus = new DocMenus(this);
   readonly unsavedWork = new UnsavedWork();
   readonly grants: Grants;
   /**
@@ -159,6 +163,11 @@ export class Host {
     this.updates.emit();
   };
 
+  /** The page shows a published note to a reader, signed in or not. */
+  get isShared() {
+    return !!this.binding.workspace?.openOptions?.isSharedMode;
+  }
+
   /** Local storage for what this device knows about its plugins. */
   get storage() {
     return this.options.storage;
@@ -213,6 +222,8 @@ export class Host {
     strike = startPhases.has(phase) &&
       // A slow or missing download says nothing about the plugin's code.
       !entry.source.awaitingFiles?.() &&
+      // Nor does a published page, where nothing can be written.
+      !this.isShared &&
       !isTransient(error)
   ) {
     if (entry.status === 'failed' || entry.lifetime.disposed) {
@@ -529,7 +540,7 @@ export class Host {
 
   async fire(event: string) {
     if (!this.running) {
-      if (event.startsWith('onBlock:') || event.startsWith('onSlot:')) {
+      if (/^on(?:Block|Slot|View):/.test(event)) {
         this.deferredEvents.add(event);
       }
       return;

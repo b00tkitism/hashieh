@@ -1,0 +1,811 @@
+// Plugin views, sidebar tabs and menu entries in the built app:
+//   yarn affine bundle -p web && node test/views.mjs
+//   yarn affine bundle -p mobile && node test/views.mjs --mobile [--webkit]
+// BA_ONLY runs only the checks whose name contains it. BA_APPS is the folder
+// with the built apps, if not packages/frontend/apps. Failures, and with
+// BA_SHOTS all checks, leave a screenshot in TMPDIR.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+
+import { expect } from '@playwright/test';
+import { chromium, devices, webkit } from 'playwright';
+
+import { catalogEntry, savedApproval } from './catalog-fixture.mjs';
+
+const mobile = process.argv.includes('--mobile');
+const engine = process.argv.includes('--webkit') ? webkit : chromium;
+const root = resolve(
+  process.env.BA_APPS ?? resolve(import.meta.dirname, '../../apps'),
+  `${mobile ? 'mobile' : 'web'}/dist`
+);
+const origin = 'https://app.example.test';
+const script = await readFile(
+  new URL('./fixtures/views.mjs', import.meta.url),
+  'utf8'
+);
+const names = ['alpha', 'beta'];
+const plugins = new Map(
+  names.map(name => {
+    const id = `org.example.${name}`;
+    const manifest = {
+      id,
+      name: name[0].toUpperCase() + name.slice(1),
+      version: '1.0.0',
+      sdkVersion: '1.0.0',
+      tier: 'stable',
+      main: 'dist/renderer.js',
+      platforms: ['web', 'mobile'],
+      capabilities: ['workspace.write'],
+      activation: [
+        'onSlot:doc.sidebar',
+        ...(name === 'alpha' ? [`onBlock:${id}:card`] : []),
+      ],
+      contributes: {
+        blockFlavours: name === 'alpha' ? [`${id}:card`] : [],
+        slots: [
+          { id: `${name}.panel`, slot: 'doc.sidebar', title: `${name} panel` },
+        ],
+        views: [
+          { id: `${name}.board`, title: `${name} board` },
+          {
+            id: `${name}.chat`,
+            title: `${name} chat`,
+            location: 'sidebar',
+            keepMounted: true,
+          },
+          { id: `${name}.list`, title: `${name} list`, location: 'sidebar' },
+        ],
+        commands: [
+          { id: `${name}.one`, title: `${name} one`, menus: ['docs.context'] },
+          {
+            id: `${name}.write`,
+            title: `${name} write`,
+            menus: ['doc.menu', 'docs.context'],
+            docs: { write: true, multiple: true },
+          },
+          {
+            id: `${name}.many`,
+            title: `${name} many`,
+            menus: ['docs.context'],
+            docs: { multiple: true },
+          },
+          {
+            id: `${name}.export`,
+            title: `${name} export`,
+            menus: ['app.export'],
+          },
+          {
+            id: `${name}.header`,
+            title: `${name} header`,
+            menus: ['doc.header'],
+          },
+        ],
+      },
+    };
+    if (process.env.BA_BASELINE) {
+      delete manifest.contributes.views;
+      manifest.contributes.commands.forEach(command => delete command.docs);
+      manifest.activation = ['onStartup'];
+    }
+    const files = {
+      'affine-plugin.json': JSON.stringify(manifest),
+      // A plugin with a block needs a reload when it is turned off. The other
+      // one has none, and stops at once.
+      'dist/renderer.js':
+        `const ID = '${id}';\n` +
+        (name === 'alpha'
+          ? script
+          : script.replace('export function configure', 'function configure')),
+    };
+    return [id, { files, entry: catalogEntry(id, files) }];
+  })
+);
+const catalog = [...plugins.values()].map(({ entry }) => entry);
+
+const browser = await engine.launch();
+const only = process.env.BA_ONLY ?? '';
+const failures = [];
+
+async function serve(context, answer) {
+  await context.route(/^https?:/, async route => {
+    const url = new URL(route.request().url());
+    const { pathname } = url;
+    if (url.origin !== origin) {
+      return route.abort();
+    }
+    const own = await answer?.(url, route.request());
+    if (own) {
+      return route.fulfill(own);
+    }
+    if (pathname === '/api/auth/session') {
+      return route.fulfill({ json: { user: null } });
+    }
+    if (pathname === '/plugins/index.json') {
+      return route.fulfill({ json: catalog });
+    }
+    const [, folder, id, ...rest] = pathname.split('/');
+    if (folder === 'plugins') {
+      const body = plugins.get(id)?.files[rest.join('/')];
+      return body === undefined
+        ? route.fulfill({ status: 404 })
+        : route.fulfill({
+            contentType: pathname.endsWith('.js')
+              ? 'text/javascript'
+              : 'application/json',
+            body,
+          });
+    }
+    if (pathname.startsWith('/api/') || pathname === '/graphql') {
+      return route.fulfill({ status: 404 });
+    }
+    const file = resolve(
+      root,
+      /\.\w+$/.test(pathname) &&
+        extname(pathname) &&
+        !folder.includes('workspace')
+        ? '.' + pathname
+        : 'index.html'
+    );
+    if (!file.startsWith(root + sep)) {
+      return route.abort();
+    }
+    return route
+      .fulfill({ path: file })
+      .catch(() => route.fulfill({ status: 404 }));
+  });
+}
+
+const shoot = (page, name) =>
+  process.env.TMPDIR &&
+  page
+    .screenshot({
+      path: resolve(
+        process.env.TMPDIR,
+        `vp-${mobile ? 'mobile-' : ''}${name.replaceAll(/\W+/g, '-')}.png`
+      ),
+    })
+    .catch(console.error);
+
+async function check(
+  name,
+  run,
+  { enabled = names, answer, start = origin, account = 'local' } = {}
+) {
+  if (!name.includes(only)) {
+    return;
+  }
+  const context = await browser.newContext(
+    mobile
+      ? devices[engine === webkit ? 'iPhone 14' : 'Pixel 5']
+      : { viewport: { width: 1280, height: 800 } }
+  );
+  const page = await context.newPage();
+  page.setDefaultTimeout(30000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const messages = [];
+  page.on('console', message => {
+    if (/plugin|org\.example/i.test(message.text())) {
+      messages.push(message.text().slice(0, 500));
+    }
+  });
+  try {
+    await serve(context, answer);
+    await context.addInitScript(
+      ({ approvals, origin, account }) => {
+        if (
+          localStorage.getItem(
+            `extensions:${account}:affine:trusted-plugin-server`
+          )
+        ) {
+          return;
+        }
+        localStorage.setItem('app_config', '{"onBoarding":false}');
+        localStorage.setItem('disableSharedWorker', 'true');
+        localStorage.setItem(
+          `extensions:${account}:affine:trusted-plugin-server`,
+          origin
+        );
+        for (const [id, approval] of approvals) {
+          localStorage.setItem(`extensions:${account}:enabled:${id}`, approval);
+        }
+      },
+      {
+        origin,
+        account,
+        approvals: catalog
+          .filter(({ id }) => enabled.includes(id.split('.').at(-1)))
+          .map(entry => [entry.id, savedApproval(origin, entry)]),
+      }
+    );
+    await page.goto(typeof start === 'function' ? start() : start);
+    await run(page, context);
+    assert.deepEqual(errors, []);
+    if (process.env.BA_SHOTS) {
+      await shoot(page, name);
+    }
+    console.log('ok', name);
+  } catch (error) {
+    failures.push(name);
+    console.error('not ok', name, error.stack, errors, messages);
+    console.error(
+      await page
+        .evaluate(() => [location.href, window.viewLog?.slice(-20)])
+        .catch(String)
+    );
+    await shoot(page, name);
+  } finally {
+    await context.close();
+  }
+}
+
+const panel = (page, id) => page.locator(`[data-panel="${id}"]`);
+const logged = (page, id) =>
+  page.evaluate(
+    id =>
+      (window.viewLog ?? [])
+        .filter(line => line.startsWith(id + ':'))
+        .map(line => line.slice(id.length + 1)),
+    id
+  );
+const openNote = async page => {
+  await page
+    .locator('affine-page-root, affine-edgeless-root')
+    .first()
+    .waitFor();
+};
+const openSidebar = async page => {
+  await page.getByTestId('right-sidebar-toggle').first().click();
+};
+
+/** The last button must be reachable by scrolling, as a user would. */
+async function reachLast(page, id) {
+  const button = panel(page, id).getByText(`${id} last`);
+  await button.waitFor({ state: 'attached' });
+  await panel(page, id).hover({ position: { x: 20, y: 60 } });
+  await page.mouse.wheel(0, 5000);
+  await expect(button).toBeInViewport();
+  await button.click({ timeout: 5000 });
+  assert.equal((await logged(page, id)).filter(e => e === 'click').length, 1);
+}
+
+/** The plugin's parameters, as the view got them. */
+const shown = async (page, id) =>
+  JSON.parse(await panel(page, id).locator('p').textContent());
+const tab = (page, name) => page.getByRole('radio', { name, exact: true });
+const notice = page => page.getByTestId('plugin-view-notice');
+const boardPath = name => `/plugin/org.example.${name}/${name}.board`;
+/** Open a view from plugin code, which has to be running. */
+const open = (page, name, id, options) =>
+  page.evaluate(
+    ([name, id, options]) => {
+      try {
+        window.viewContexts[name].ui.views.open(id, options);
+        return 'opened';
+      } catch (error) {
+        return error.code;
+      }
+    },
+    [name, id, options]
+  );
+/** Go to an address in this workspace without leaving the app. */
+const workspaceUrl = page => page.url().match(/^.*?\/workspace\/[^/]+/)[0];
+const newNote = async page => {
+  const before = page.url();
+  await page.getByTestId('sidebar-new-page-button').click();
+  await page.waitForURL(url => String(url) !== before);
+  await openNote(page);
+};
+/** Start the plugins the way a user does, and wait for their API. */
+async function startFromSidebar(page) {
+  await openNote(page);
+  await openSidebar(page);
+  await tab(page, 'alpha panel').click();
+  await panel(page, 'alpha.panel').waitFor();
+}
+const menuCalls = page => page.evaluate(() => window.menuCalls ?? []);
+const entry = (page, id) => page.getByTestId(`plugin-menu-${id}`);
+
+if (!mobile) {
+  await check('a tall sidebar panel scrolls to its last button', async page => {
+    await openNote(page);
+    await openSidebar(page);
+    if (process.env.BA_BASELINE) {
+      await page.getByTestId('sidebar-tab-plugins').click();
+    } else {
+      await page.getByRole('radio', { name: 'alpha panel' }).click();
+    }
+    await reachLast(page, 'alpha.panel');
+  });
+
+  await check(
+    'each plugin has named tabs after those of AFFiNE',
+    async page => {
+      await openNote(page);
+      await openSidebar(page);
+      // The sidebar opens where it did without plugins.
+      await expect(tab(page, 'alpha panel')).toBeVisible();
+      const tabs = await page
+        .getByRole('radio')
+        .evaluateAll(all =>
+          all
+            .filter(el => el.closest('[data-testid=header]'))
+            .map(el => [el.getAttribute('aria-label'), el.ariaChecked])
+        );
+      assert.deepEqual(
+        tabs.slice(-6).map(([name]) => name),
+        names.flatMap(name => [`${name} panel`, `${name} chat`, `${name} list`])
+      );
+      assert(!tabs.slice(-6).some(([, checked]) => checked === 'true'));
+      assert.deepEqual(await logged(page, 'alpha.panel'), []);
+      await tab(page, 'beta panel').click();
+      await panel(page, 'beta.panel').waitFor();
+      assert.equal(await panel(page, 'alpha.panel').count(), 0);
+    }
+  );
+
+  await check(
+    'a draft and a stream survive tabs, notes and closing',
+    async page => {
+      await openNote(page);
+      await openSidebar(page);
+      await tab(page, 'alpha chat').click();
+      const chat = panel(page, 'alpha.chat');
+      await chat.locator('input').fill('draft');
+      const first = (await shown(page, 'alpha.chat')).docId;
+      assert(first);
+      const ticks = async () =>
+        Number(await chat.locator('output').textContent());
+
+      await tab(page, 'beta list').click();
+      await panel(page, 'beta.list').waitFor();
+      const before = await ticks();
+      await expect.poll(ticks).toBeGreaterThan(before);
+      await tab(page, 'alpha chat').click();
+      await expect(chat).toBeVisible();
+
+      await newNote(page);
+      await expect
+        .poll(async () => (await shown(page, 'alpha.chat')).docId)
+        .not.toBe(first);
+      await expect(chat.locator('input')).toHaveValue('draft');
+      await page.getByTestId('right-sidebar-close').click();
+      await expect(chat).not.toBeVisible();
+      await openSidebar(page);
+      await expect(chat).toBeVisible();
+      await expect(chat.locator('input')).toHaveValue('draft');
+
+      const events = await logged(page, 'alpha.chat');
+      assert.equal(events.filter(event => event === 'mount').length, 1);
+      assert(!events.includes('dispose'));
+      assert.deepEqual(
+        events.filter(event => event === 'visible' || event === 'hidden'),
+        ['hidden', 'visible', 'hidden', 'visible']
+      );
+      // This one did not ask to stay.
+      const list = await logged(page, 'beta.list');
+      assert.deepEqual(list.slice(-2).sort(), ['abort', 'dispose']);
+    }
+  );
+
+  await check('plugin code opens and names a sidebar view', async page => {
+    await startFromSidebar(page);
+    assert.equal(
+      await open(page, 'beta', 'beta.chat', { params: { room: 'a' } }),
+      'opened'
+    );
+    await panel(page, 'beta.chat').waitFor();
+    assert.deepEqual((await shown(page, 'beta.chat')).params, { room: 'a' });
+    await panel(page, 'beta.chat').evaluate(el => el.view.setTitle('Room a'));
+    await expect(tab(page, 'Room a')).toBeVisible();
+    // No parameters: it keeps those it has.
+    await tab(page, 'alpha list').click();
+    assert.equal(await open(page, 'beta', 'beta.chat'), 'opened');
+    await expect(panel(page, 'beta.chat')).toBeVisible();
+    assert.deepEqual((await shown(page, 'beta.chat')).params, { room: 'a' });
+    assert.equal(await open(page, 'beta', 'alpha.chat'), 'invalid');
+    assert.equal(
+      await open(page, 'beta', 'beta.chat', { params: { n: 1 } }),
+      'invalid'
+    );
+    assert.equal(
+      await open(page, 'beta', 'beta.board', {
+        params: { n: 'x'.repeat(5000) },
+      }),
+      'limit'
+    );
+  });
+
+  await check('a page opens, reloads and goes back and forward', async page => {
+    await startFromSidebar(page);
+    const note = page.url();
+    assert.equal(
+      await open(page, 'alpha', 'alpha.board', { params: { word: 'ä b&c' } }),
+      'opened'
+    );
+    const board = panel(page, 'alpha.board');
+    await board.waitFor();
+    assert(new URL(page.url()).pathname.endsWith(boardPath('alpha')));
+    assert.deepEqual((await shown(page, 'alpha.board')).params, {
+      word: 'ä b&c',
+    });
+    assert.equal((await shown(page, 'alpha.board')).docId, undefined);
+    await reachLast(page, 'alpha.board');
+
+    await board.locator('input').fill('draft');
+    await board.evaluate(el => {
+      el.view.setTitle('My words');
+      el.view.setParams({ word: 'two' }, { history: 'push' });
+    });
+    await expect
+      .poll(async () => (await shown(page, 'alpha.board')).params)
+      .toEqual({ word: 'two' });
+    await expect(board.locator('input')).toHaveValue('draft');
+    await expect(page).toHaveTitle(/My words/);
+    await board.evaluate(el => el.view.setParams({ word: 'three' }));
+    await expect
+      .poll(async () => (await shown(page, 'alpha.board')).params)
+      .toEqual({ word: 'three' });
+
+    await page.reload();
+    await board.waitFor();
+    assert.deepEqual((await shown(page, 'alpha.board')).params, {
+      word: 'three',
+    });
+    await page.goBack();
+    await expect
+      .poll(async () => (await shown(page, 'alpha.board')).params)
+      .toEqual({ word: 'ä b&c' });
+    await page.goBack();
+    await page.waitForURL(url => url.pathname === new URL(note).pathname);
+    await openNote(page);
+    assert.equal(await board.count(), 0);
+    await page.goForward();
+    await board.waitFor();
+    assert.deepEqual((await shown(page, 'alpha.board')).params, {
+      word: 'ä b&c',
+    });
+  });
+
+  await check('a page opens in a new browser tab', async (page, context) => {
+    await startFromSidebar(page);
+    const [opened] = await Promise.all([
+      context.waitForEvent('page'),
+      open(page, 'alpha', 'alpha.board', {
+        params: { word: 'new' },
+        at: 'new-tab',
+      }),
+    ]);
+    await panel(opened, 'alpha.board').waitFor();
+    assert.deepEqual((await shown(opened, 'alpha.board')).params, {
+      word: 'new',
+    });
+    assert.equal(await panel(page, 'alpha.board').count(), 0);
+  });
+
+  await check('a page says why it has nothing to show', async page => {
+    await startFromSidebar(page);
+    const base = workspaceUrl(page);
+    await page.goto(base + '/plugin/org.example.none/none.board');
+    await expect(notice(page)).toContainText('org.example.none');
+    await page.goto(base + '/plugin/org.example.alpha/alpha.none');
+    await expect(notice(page)).toBeVisible();
+    // A sidebar view has no page.
+    await page.goto(base + '/plugin/org.example.alpha/alpha.chat');
+    await expect(notice(page)).toBeVisible();
+    assert.equal(await panel(page, 'alpha.chat').count(), 0);
+    await notice(page).getByRole('button').click();
+    await expect(page.getByRole('dialog')).toContainText('Alpha');
+  });
+
+  await check(
+    'a page of a plugin that is off says so',
+    async page => {
+      await openNote(page);
+      await openSidebar(page);
+      await expect(tab(page, 'alpha panel')).toBeVisible();
+      assert.equal(await tab(page, 'beta panel').count(), 0);
+      await page.goto(workspaceUrl(page) + boardPath('beta'));
+      await expect(notice(page)).toBeVisible();
+      assert.deepEqual(await logged(page, 'beta.board'), []);
+    },
+    { enabled: ['alpha'] }
+  );
+
+  await check('turning a plugin off ends its page and tabs', async page => {
+    await startFromSidebar(page);
+    await open(page, 'beta', 'beta.board');
+    await panel(page, 'beta.board').waitFor();
+    await page.getByTestId('settings-modal-trigger').click();
+    const settings = page.getByRole('dialog');
+    await settings.getByTestId('plugin-settings').click();
+    await settings.getByTitle('Disable Beta').click();
+    await page.waitForFunction(() =>
+      window.viewLog.includes('beta.board:dispose')
+    );
+    await page.keyboard.press('Escape');
+    await expect(notice(page)).toBeVisible();
+    assert.equal(await panel(page, 'beta.board').count(), 0);
+    await page.goBack();
+    await openNote(page);
+    await expect(tab(page, 'alpha panel')).toBeVisible();
+    assert.equal(await tab(page, 'beta panel').count(), 0);
+  });
+
+  await check('menus for one note and for several', async page => {
+    await openNote(page);
+    const docId = new URL(page.url()).pathname.split('/').pop();
+    await entry(page, 'alpha.header').click();
+    await expect.poll(() => menuCalls(page)).toHaveLength(1);
+    await page.getByTestId('header-dropDownButton').first().click();
+    await expect(entry(page, 'beta.write')).toBeVisible();
+    await entry(page, 'alpha.write').click();
+    await expect.poll(() => menuCalls(page)).toHaveLength(2);
+    const workspace = new URL(page.url()).pathname.split('/')[2];
+    assert.deepEqual(await menuCalls(page), [
+      ['alpha.header', { menu: 'doc.header', workspace, docIds: [docId] }],
+      ['alpha.write', { menu: 'doc.menu', workspace, docIds: [docId] }],
+    ]);
+    await page.evaluate(() =>
+      window.viewContexts.alpha.commands.presentMenu(
+        'alpha.one',
+        ({ docIds }) => `One of ${docIds.length}`
+      )
+    );
+    await newNote(page);
+    await page.getByTestId('all-pages').click();
+    const rows = page.getByTestId('doc-list-item');
+    await expect.poll(() => rows.count()).toBeGreaterThan(1);
+    await rows.first().hover();
+    await rows.first().getByTestId('doc-list-operation-button').click();
+    await expect(entry(page, 'alpha.one')).toHaveText('One of 1');
+    await expect(entry(page, 'alpha.many')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+
+    // The list sorts itself anew while the notes are saved.
+    const ids = await rows.evaluateAll(all => all.map(el => el.dataset.docId));
+    const row = id => page.locator(`[data-doc-id="${id}"]`).first();
+    const position = { x: 200, y: 10 };
+    await row(ids[0]).click({ modifiers: ['Shift'], position });
+    await row(ids[1]).click({ position });
+    await expect(entry(page, 'alpha.many')).toBeVisible();
+    // It takes one note at a time.
+    assert.equal(await entry(page, 'alpha.one').count(), 0);
+    await entry(page, 'alpha.many').click();
+    await expect.poll(() => menuCalls(page)).toHaveLength(3);
+    const [, target] = (await menuCalls(page))[2];
+    assert.equal(target.menu, 'docs.context');
+    assert.equal(new Set(target.docIds).size, 2);
+    await expect(entry(page, 'alpha.many')).toHaveCount(0);
+  });
+
+  await check(
+    'exports of plugins appear beside those of AFFiNE',
+    async page => {
+      await openNote(page);
+      await page.getByTestId('header-dropDownButton').first().click();
+      await page.getByRole('menuitem', { name: 'Export' }).hover();
+      await entry(page, 'alpha.export').click();
+      await expect
+        .poll(async () => (await menuCalls(page))[0]?.[1].menu)
+        .toBe('app.export');
+    }
+  );
+
+  // Publish a note as the server would, from the bytes of a real one.
+  const published = {};
+  await check('a note with a plugin block can be published', async page => {
+    await startFromSidebar(page);
+    await newNote(page);
+    const made = await page.evaluate(async () => {
+      const ctx = window.viewContexts.alpha;
+      const workspace = ctx.workspaces.current;
+      const doc = await ctx.docs.get(workspace, workspace.activeDocId);
+      doc.transact(() =>
+        doc.insertCustomBlock({
+          flavour: 'org.example.alpha:card',
+          text: 'Card fallback',
+          props: { title: 'Published' },
+        })
+      );
+      const { doc: root, docs } = window.currentWorkspace.docCollection;
+      const bytes = doc => [...window.Y.encodeStateAsUpdate(doc)];
+      return {
+        workspaceId: workspace.id,
+        docId: doc.id,
+        root: bytes(root),
+        note: bytes(docs.get(doc.id).spaceDoc),
+      };
+    });
+    await expect(page.locator('[data-card]')).toContainText('"shared":false');
+    Object.assign(published, made);
+  });
+  const reader = signedIn => ({
+    account: signedIn ? 'reader' : 'local',
+    start: () =>
+      `${origin}/workspace/${published.workspaceId}/${published.docId}`,
+    answer: (url, request) => {
+      const { pathname } = url;
+      const id = 'reader';
+      const base = `/api/workspaces/${published.workspaceId}/public-docs/${published.docId}`;
+      const bytes =
+        pathname === base
+          ? published.note
+          : pathname === `${base}/root-doc`
+            ? published.root
+            : undefined;
+      if (bytes) {
+        return {
+          contentType: 'application/octet-stream',
+          headers: { 'publish-mode': 'page' },
+          body: Buffer.from(bytes),
+        };
+      }
+      if (!signedIn) {
+        return;
+      }
+      if (pathname === '/api/auth/session') {
+        return { json: { user: { id } } };
+      }
+      if (pathname === '/api/auth/methods') {
+        return { json: {} };
+      }
+      if (pathname === '/graphql') {
+        const { operationName } = request.postDataJSON();
+        const data = {
+          getCurrentUser: {
+            currentUser: {
+              id,
+              name: 'Reader',
+              email: 'reader@example.test',
+              emailVerified: true,
+              avatarUrl: null,
+              hasPassword: true,
+              features: [],
+            },
+          },
+          getWorkspaces: { workspaces: [] },
+          serverConfig: {
+            serverConfig: {
+              version: '99.0.0',
+              baseUrl: origin,
+              name: 'Example',
+              features: [],
+              type: 'Affine',
+              initialized: true,
+              calendarProviders: [],
+              credentialsRequirement: {
+                password: { minLength: 8, maxLength: 32 },
+              },
+            },
+          },
+        }[operationName];
+        return data && { json: { data } };
+      }
+    },
+  });
+  for (const signedIn of [false, true]) {
+    const who = signedIn ? 'a signed-in' : 'an anonymous';
+    await check(
+      `${who} reader sees the plugin block of a published note`,
+      async page => {
+        const card = page.locator('[data-card]');
+        await expect(card).toHaveText(
+          JSON.stringify({
+            title: 'Published',
+            shared: true,
+            read: true,
+            write: 'read_only',
+          })
+        );
+        assert.equal(await open(page, 'alpha', 'alpha.board'), 'unavailable');
+        const signIn = page.getByRole('button', { name: /Login or Sign Up/ });
+        await expect(signIn).toHaveCount(signedIn ? 0 : 1);
+        assert.equal(await entry(page, 'alpha.header').count(), 0);
+        assert.equal(await tab(page, 'alpha panel').count(), 0);
+      },
+      reader(signedIn)
+    );
+    await check(
+      `${who} reader without the plugin sees its text`,
+      async page => {
+        await expect(page.getByText('Card fallback')).toBeVisible();
+        assert.equal(await page.locator('[data-card]').count(), 0);
+      },
+      { ...reader(signedIn), enabled: [] }
+    );
+  }
+} else {
+  const launcher = page =>
+    page.getByRole('button', { name: 'Plugins', exact: true });
+  const sheet = page => page.locator('dialog.affine-ext-sheet');
+  const goHome = async page => {
+    const more = page.getByTestId('detail-page-header-more-button');
+    const settings = page.getByTestId('settings-button');
+    await more.or(settings).filter({ visible: true }).first().waitFor();
+    if (await more.isVisible()) {
+      await page.getByTestId('page-header-back').tap();
+    }
+    await settings.waitFor();
+  };
+
+  await check('a page opens from Home, and Back returns there', async page => {
+    await goHome(page);
+    await launcher(page).tap();
+    // Nothing about a note without one.
+    assert.equal(await sheet(page).getByText('alpha chat').count(), 0);
+    assert.equal(await panel(page, 'alpha.panel').count(), 0);
+    await sheet(page).getByRole('button', { name: 'alpha board' }).tap();
+    const board = panel(page, 'alpha.board');
+    await expect(board).toBeVisible();
+    await expect(sheet(page)).not.toBeVisible();
+    await expect(launcher(page)).not.toBeVisible();
+    await board.getByText('alpha.board last').tap();
+    await page.reload();
+    await expect(board).toBeVisible();
+    await page.getByTestId('page-header-back').tap();
+    await expect(page.getByTestId('settings-button')).toBeVisible();
+    await launcher(page).tap();
+    await sheet(page).getByRole('button', { name: 'beta board' }).tap();
+    await expect(panel(page, 'beta.board')).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId('settings-button')).toBeVisible();
+    assert.equal(await panel(page, 'beta.board').count(), 0);
+  });
+
+  await check('a page of a missing plugin says so', async page => {
+    await goHome(page);
+    await page.goto(workspaceUrl(page) + '/plugin/org.example.none/none.board');
+    await expect(notice(page)).toContainText('org.example.none');
+    await notice(page).getByRole('button').tap();
+    await expect(page.getByRole('dialog').first()).toContainText('Alpha');
+  });
+
+  await check('a sidebar view lives in the sheet of every note', async page => {
+    await goHome(page);
+    await page.getByRole('tab', { name: 'New Page' }).tap();
+    await openNote(page);
+    await launcher(page).tap();
+    await panel(page, 'alpha.panel').waitFor();
+    await sheet(page).getByRole('button', { name: 'alpha chat' }).tap();
+    const chat = panel(page, 'alpha.chat');
+    await chat.locator('input').fill('draft');
+    const first = (await shown(page, 'alpha.chat')).docId;
+    await sheet(page).getByRole('button', { name: 'Close' }).tap();
+    await page.getByTestId('page-header-back').tap();
+    await page.getByRole('tab', { name: 'New Page' }).tap();
+    await openNote(page);
+    await launcher(page).tap();
+    await sheet(page).getByRole('button', { name: 'alpha chat' }).tap();
+    await expect(chat.locator('input')).toHaveValue('draft');
+    await expect
+      .poll(async () => (await shown(page, 'alpha.chat')).docId)
+      .not.toBe(first);
+    const events = await logged(page, 'alpha.chat');
+    assert.equal(events.filter(event => event === 'mount').length, 1);
+    // Back leaves the view, then the sheet.
+    await sheet(page).getByRole('button', { name: 'Back' }).tap();
+    await expect(chat).not.toBeVisible();
+    await expect(sheet(page)).toBeVisible();
+  });
+
+  await check('the menu of a note has the commands of plugins', async page => {
+    await goHome(page);
+    await page.getByRole('tab', { name: 'New Page' }).tap();
+    await openNote(page);
+    await page.getByTestId('detail-page-header-more-button').tap();
+    for (const id of ['alpha.header', 'alpha.write', 'alpha.export']) {
+      await expect(entry(page, id)).toBeVisible();
+    }
+    await entry(page, 'alpha.write').tap();
+    await expect
+      .poll(async () => (await menuCalls(page))[0]?.[1].docIds.length)
+      .toBe(1);
+  });
+}
+
+await browser.close();
+console.log(failures.length ? `${failures.length} failed` : 'All passed');
+process.exitCode = failures.length ? 1 : 0;

@@ -6,6 +6,7 @@ import {
   EdgelessIcon,
   ExportToPdfIcon,
   PageIcon,
+  PluginIcon,
   TagIcon,
   TodayIcon,
   ViewLayersIcon,
@@ -24,6 +25,7 @@ export const iconNameToIcon = {
   attachment: <AttachmentIcon />,
   pdf: <ExportToPdfIcon />,
   ai: <AiIcon />,
+  plugin: <PluginIcon />,
 } satisfies Record<string, ReactNode>;
 
 export type ViewIconName = keyof typeof iconNameToIcon;

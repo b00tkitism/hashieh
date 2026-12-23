@@ -36,7 +36,7 @@ import { WorkspaceService } from '@affine/core/modules/workspace';
 import { isNewTabTrigger } from '@affine/core/utils';
 import { ServerFeature } from '@affine/graphql';
 import track from '@affine/track';
-import { PluginDocument, PluginSlot, usePluginSlot } from '@affine-ext/host';
+import { PluginDocument } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { focusBlockEnd } from '@blocksuite/affine/shared/commands';
@@ -47,7 +47,6 @@ import {
   CommentIcon,
   ExportIcon,
   FrameIcon,
-  PluginIcon,
   PropertyIcon,
   TocIcon,
   TodayIcon,
@@ -73,6 +72,7 @@ import { EditorChatPanel } from './tabs/chat';
 import { EditorFramePanel } from './tabs/frame';
 import { EditorJournalPanel } from './tabs/journal';
 import { EditorOutlinePanel } from './tabs/outline';
+import { PluginSidebarTabs } from './tabs/plugins';
 
 const DetailPageImpl = memo(function DetailPageImpl() {
   const {
@@ -94,7 +94,6 @@ const DetailPageImpl = memo(function DetailPageImpl() {
   const editor = editorService.editor;
   const view = viewService.view;
   const workspace = workspaceService.workspace;
-  const showPlugins = usePluginSlot('doc.sidebar');
   const globalContext = globalContextService.globalContext;
   const doc = docService.doc;
 
@@ -407,15 +406,6 @@ const DetailPageImpl = memo(function DetailPageImpl() {
           <Scrollable.Scrollbar />
         </Scrollable.Root>
       </ViewSidebarTab>
-      {showPlugins && (
-        <ViewSidebarTab tabId="plugins" icon={<PluginIcon />}>
-          <PluginSlot
-            id="doc.sidebar"
-            docId={doc.id}
-            workspaceId={workspace.id}
-          />
-        </ViewSidebarTab>
-      )}
 
       <ViewSidebarTab tabId="journal" icon={<TodayIcon />}>
         <Scrollable.Root className={styles.sidebarScrollArea}>
@@ -499,13 +489,16 @@ export const Component = () => {
   const canAccess = useGuard('Doc_Read', pageId ?? '');
 
   return pageId ? (
-    <DetailPageWrapper
-      pageId={pageId}
-      canAccess={canAccess}
-      skeleton={<PageDetailLoading />}
-      notFound={<PageNotFound noPermission />}
-    >
-      <DetailPageImpl />
-    </DetailPageWrapper>
+    <>
+      <DetailPageWrapper
+        pageId={pageId}
+        canAccess={canAccess}
+        skeleton={<PageDetailLoading />}
+        notFound={<PageNotFound noPermission />}
+      >
+        <DetailPageImpl />
+      </DetailPageWrapper>
+      <PluginSidebarTabs pageId={pageId} canAccess={canAccess} />
+    </>
   ) : null;
 };

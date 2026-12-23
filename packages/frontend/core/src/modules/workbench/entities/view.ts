@@ -8,7 +8,7 @@ import { Observable } from 'rxjs';
 import { createNavigableHistory } from '../../../utils/navigable-history';
 import type { ViewIconName } from '../constants';
 import { ViewScope } from '../scopes/view';
-import { SidebarTab } from './sidebar-tab';
+import { SidebarTab, type SidebarTabOptions } from './sidebar-tab';
 
 export class View extends Entity<{
   id: string;
@@ -47,7 +47,9 @@ export class View extends Entity<{
     const activeTabId = get(this._activeSidebarTabId$);
     const tabs = get(this.sidebarTabs$);
     return tabs.length > 0
-      ? (tabs.find(tab => tab.id === activeTabId) ?? tabs[0])
+      ? (tabs.find(tab => tab.id === activeTabId) ??
+          tabs.find(tab => !tab.trailing) ??
+          null)
       : null;
   });
 
@@ -151,12 +153,14 @@ export class View extends Entity<{
     this.size$.next(size ?? 100);
   }
 
-  addSidebarTab(id: string) {
-    this.sidebarTabs$.next([
+  addSidebarTab(id: string, options: SidebarTabOptions = {}) {
+    const tabs = [
       ...this.sidebarTabs$.value,
-      this.scope.createEntity(SidebarTab, {
-        id,
-      }),
+      this.scope.createEntity(SidebarTab, { id, ...options }),
+    ];
+    this.sidebarTabs$.next([
+      ...tabs.filter(tab => !tab.trailing),
+      ...tabs.filter(tab => tab.trailing),
     ]);
     return id;
   }

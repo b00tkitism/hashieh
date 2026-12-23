@@ -175,7 +175,7 @@ function renderedSlots() {
         const id = attributes.get('id');
         assert(id && ts.isStringLiteral(id), `${file}: computed slot name`);
         const props = [...attributes.keys()].filter(
-          key => !['id', 'owner', 'key'].includes(key)
+          key => !['id', 'owner', 'only', 'key'].includes(key)
         );
         found.push({ file, id: id.text, props });
       }

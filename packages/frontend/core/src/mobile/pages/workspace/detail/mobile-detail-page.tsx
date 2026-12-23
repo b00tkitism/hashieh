@@ -20,7 +20,7 @@ import { ViewService } from '@affine/core/modules/workbench/services/view';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { i18nTime, useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
-import { MobilePluginSheet, PluginDocument } from '@affine-ext/host';
+import { PluginDocument } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { EditIcon, ViewIcon as ViewIconBlocksuite } from '@blocksuite/icons/rc';
@@ -209,7 +209,6 @@ const DetailPageImpl = ({
   return (
     <FrameworkScope scope={editor.scope}>
       <PluginDocument workspace={workspace} id={doc.id} readonly={readonly} />
-      {BUILD_CONFIG.enablePlugins && <MobilePluginSheet />}
       <div className={styles.mainContainer}>
         <div
           data-mode={mode}

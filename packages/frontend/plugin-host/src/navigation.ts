@@ -15,6 +15,9 @@ export async function bindNavigation(
     import('../../core/src/modules/workbench'),
     import('../../core/src/modules/editor'),
   ]);
+  const workbench = () =>
+    affineWorkspace(runtime.binding.require()).scope.get(WorkbenchService)
+      .workbench;
   runtime.binding.view = () => {
     const editor = services()?.get(EditorService).editor;
     if (!editor || editor.doc.id !== runtime.binding.activeDocId) {
@@ -41,10 +44,31 @@ export async function bindNavigation(
     ) {
       return;
     }
-    const ws = affineWorkspace(runtime.binding.require());
-    ws.scope.get(WorkbenchService).workbench.openDoc({
+    workbench().openDoc({
       docId,
       blockIds: blockId ? [blockId] : undefined,
     });
+  };
+  runtime.views.navigate = (path, place) => {
+    const current = workbench();
+    // Like links: browsers have tabs instead of a split view, phones neither.
+    if (place === 'active' || BUILD_CONFIG.isMobileEdition) {
+      current.open(path, { at: 'active' });
+    } else if (place === 'beside' && BUILD_CONFIG.isElectron) {
+      const index = current.activeViewIndex$.value + 1;
+      current.open(path, { at: 'beside' });
+      current.active(index);
+    } else {
+      current.open(path, { at: 'new-tab' });
+    }
+  };
+  runtime.views.showTab = tab => {
+    if (BUILD_CONFIG.isMobileEdition) {
+      runtime.views.requested.emit(tab);
+      return;
+    }
+    const current = workbench();
+    current.openSidebar();
+    current.activeView$.value.activeSidebarTab(tab);
   };
 }

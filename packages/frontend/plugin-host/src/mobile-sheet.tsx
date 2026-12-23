@@ -1,5 +1,5 @@
 import { useI18n } from '@affine/i18n';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { errorText } from './errors';
 import { Glyph } from './glyph';
@@ -9,24 +9,83 @@ import { editor, host } from './runtime';
 import { PluginSlot, usePluginSlot } from './slots';
 import type { Target } from './targets';
 import { notify } from './ui';
+import type { Panel } from './view-registry';
+import { PluginPanel, usePluginPanels } from './views';
 
-export function MobilePluginSheet() {
+/**
+ * Lives beside the pages of a workspace, so that a view in it survives going
+ * from one note to another. `place` is the address of the page in front.
+ */
+export function MobilePluginSheet({
+  place,
+  hidden,
+  onSettings,
+}: {
+  place: string;
+  hidden: boolean;
+  onSettings: () => void;
+}) {
   const t = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [targets, setTargets] = useState<Target[]>([]);
   const [filter, setFilter] = useState('');
   const [expanded, setExpanded] = useState(false);
   const capture = useRef<Target[]>([]);
-  const sidebar = usePluginSlot('doc.sidebar');
   const appSidebar = usePluginSlot('app.sidebar');
+  const panels = usePluginPanels();
   const runtime = host;
+  const workspaceId = runtime?.binding.current?.id;
+  const docId = runtime?.binding.activeDocId;
+  const [open, setOpen] = useState(false);
+  // The view in the sheet, and those that stay alive behind it.
+  const [shown, setShown] = useState<string>();
+  const [kept, setKept] = useState<{ workspaceId?: string; tabs: string[] }>({
+    tabs: [],
+  });
+  const [lastDocId, setLastDocId] = useState<string>();
+  if (kept.workspaceId !== workspaceId) {
+    setKept({ workspaceId, tabs: [] });
+    setLastDocId(undefined);
+    setShown(undefined);
+  } else if (docId && docId !== lastDocId) {
+    setLastDocId(docId);
+  }
+  const show = (tab: string) => {
+    setShown(tab);
+    setKept(({ workspaceId, tabs }) => ({
+      workspaceId,
+      tabs: tabs.includes(tab) ? tabs : [...tabs, tab],
+    }));
+  };
+  useEffect(
+    () =>
+      runtime?.views.requested.subscribe(tab => {
+        show(tab);
+        setOpen(true);
+        if (!dialog.current?.open) {
+          dialog.current?.showModal();
+        }
+      }),
+    [runtime]
+  );
+  useEffect(() => dialog.current?.close(), [place]);
   if (!runtime) {
     return null;
   }
+  const main = runtime.views.listMain();
+  const slots = docId ? panels.filter(({ kind }) => kind === 'slot') : [];
+  const beside = panels.filter(({ kind }) => kind === 'view');
+  const current = docId ? beside.find(({ tab }) => tab === shown) : undefined;
   const commands = [...runtime.entries.values()]
     .filter(entry => isEnabled(entry.status))
     .flatMap(entry => entry.manifest.contributes.commands);
-  if (!sidebar && !appSidebar && !commands.length) {
+  const offered =
+    appSidebar ||
+    main.length > 0 ||
+    (docId
+      ? commands.length > 0 || panels.length > 0
+      : commands.some(({ editor }) => !editor));
+  if (!offered && !beside.length) {
     return null;
   }
   const at = targets.length === 1 ? targets[0] : undefined;
@@ -47,6 +106,7 @@ export function MobilePluginSheet() {
       <style>{panelStyle}</style>
       <button
         className="ext-launcher"
+        hidden={hidden || !offered}
         aria-label={t['com.affine.plugins.title']()}
         aria-haspopup="dialog"
         onPointerDown={event => {
@@ -61,6 +121,8 @@ export function MobilePluginSheet() {
           capture.current = [];
           setFilter('');
           setExpanded(false);
+          setShown(undefined);
+          setOpen(true);
           dialog.current?.showModal();
         }}
       >
@@ -70,6 +132,14 @@ export function MobilePluginSheet() {
         ref={dialog}
         className="affine-ext-panel affine-ext-sheet"
         aria-label={t['com.affine.plugins.title']()}
+        onClose={() => setOpen(false)}
+        onCancel={event => {
+          // Back leaves the view first, then the sheet.
+          if (current && event.target === event.currentTarget) {
+            event.preventDefault();
+            setShown(undefined);
+          }
+        }}
         onClick={event => {
           if (
             event.target === event.currentTarget &&
@@ -80,12 +150,23 @@ export function MobilePluginSheet() {
         }}
       >
         <div className="ext-heading">
+          {current && (
+            <button
+              className="ext-back"
+              aria-label={t['com.affine.plugins.view.back']()}
+              onClick={() => setShown(undefined)}
+            >
+              <Glyph path="m15 6-6 6 6 6" />
+            </button>
+          )}
           <h3>
-            {actions.length
-              ? at?.selected
-                ? t['com.affine.plugins.selected-text']()
-                : t['com.affine.plugins.block-actions']()
-              : t['com.affine.plugins.title']()}
+            {current
+              ? current.title
+              : actions.length
+                ? at?.selected
+                  ? t['com.affine.plugins.selected-text']()
+                  : t['com.affine.plugins.block-actions']()
+                : t['com.affine.plugins.title']()}
           </h3>
           <button
             className="ext-close"
@@ -95,7 +176,28 @@ export function MobilePluginSheet() {
             {t['com.affine.plugins.close']()}
           </button>
         </div>
-        <div className="ext-content">
+        {!!workspaceId &&
+          !!lastDocId &&
+          beside.map(panel => {
+            const front = open && panel === current;
+            const alive = panel.keepMounted && kept.tabs.includes(panel.tab);
+            return front || alive ? (
+              <div key={panel.tab} className="ext-view" hidden={!front}>
+                <PluginPanel
+                  panel={panel}
+                  workspaceId={workspaceId}
+                  docId={lastDocId}
+                  visible={front}
+                  onSettings={() => {
+                    // The settings would open behind this dialog.
+                    dialog.current?.close();
+                    onSettings();
+                  }}
+                />
+              </div>
+            ) : null;
+          })}
+        <div className="ext-content" hidden={!!current}>
           {!!actions.length && at && (
             <>
               {at.selected && <p className="ext-excerpt">{at.selected}</p>}
@@ -115,11 +217,46 @@ export function MobilePluginSheet() {
               </div>
             </>
           )}
-          <PluginSlot
-            id="doc.sidebar"
-            docId={runtime.binding.activeDocId}
-            workspaceId={runtime.binding.current?.id}
-          />
+          {workspaceId &&
+            docId &&
+            slots.map(panel => (
+              <section key={panel.tab} aria-label={panel.title}>
+                {slots.length > 1 && <h4>{panel.title}</h4>}
+                <PluginPanel
+                  panel={panel}
+                  workspaceId={workspaceId}
+                  docId={docId}
+                  visible={open}
+                />
+              </section>
+            ))}
+          {main.length + (docId ? beside.length : 0) > 0 && (
+            <nav
+              className="ext-views"
+              aria-label={t['com.affine.plugins.view.list']()}
+            >
+              {main.map(({ pluginId, view, icon }) => (
+                <ViewButton
+                  key={`${pluginId}/${view.id}`}
+                  title={view.title}
+                  icon={icon}
+                  onClick={() => {
+                    dialog.current?.close();
+                    runtime.views.open(pluginId, view);
+                  }}
+                />
+              ))}
+              {docId &&
+                beside.map(panel => (
+                  <ViewButton
+                    key={panel.tab}
+                    title={panel.title}
+                    icon={panel.icon}
+                    onClick={() => show(panel.tab)}
+                  />
+                ))}
+            </nav>
+          )}
           <div className="ext-mobile-nav">
             <PluginSlot id="app.sidebar" />
           </div>
@@ -165,5 +302,18 @@ export function MobilePluginSheet() {
         </div>
       </dialog>
     </>
+  );
+}
+
+function ViewButton({
+  title,
+  icon,
+  onClick,
+}: Pick<Panel, 'title' | 'icon'> & { onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick}>
+      <Glyph path={icon} />
+      {title}
+    </button>
   );
 }

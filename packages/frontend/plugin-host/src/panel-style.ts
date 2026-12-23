@@ -268,18 +268,46 @@ button.ext-launcher {
     0 4px 16px #0001;
   touch-action: manipulation;
 }
+button.ext-launcher[hidden] {
+  display: none;
+}
+.affine-ext-sheet .ext-view {
+  height: 70dvh;
+  min-height: 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.affine-ext-sheet .ext-back {
+  flex: none;
+  padding: 4px;
+  margin-inline-start: -10px;
+}
+.affine-ext-sheet .ext-back:dir(rtl) svg {
+  transform: scaleX(-1);
+}
+.affine-ext-sheet .ext-back + h3 {
+  flex: 1;
+}
+.affine-ext-sheet section > h4 {
+  margin: 10px 4px 6px;
+  font: inherit;
+  font-weight: 600;
+}
 .affine-ext-sheet .ext-actions,
+.affine-ext-sheet .ext-views,
 .affine-ext-sheet .ext-mobile-nav {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+.affine-ext-sheet .ext-views {
+  padding: 8px 0;
 }
 .affine-ext-sheet .ext-actions {
   padding: 2px 0 14px;
   border-bottom: 1px solid var(--ext-line);
   margin-bottom: 8px;
 }
-.affine-ext-sheet .ext-actions button {
+.affine-ext-sheet :is(.ext-actions, .ext-views) button {
   display: flex;
   text-align: start;
   align-items: center;
@@ -290,10 +318,10 @@ button.ext-launcher {
   border-radius: 9px;
   line-height: 1.35;
 }
-.affine-ext-sheet .ext-actions button:active {
+.affine-ext-sheet :is(.ext-actions, .ext-views) button:active {
   background: var(--ext-hover);
 }
-.affine-ext-sheet .ext-actions svg {
+.affine-ext-sheet :is(.ext-actions, .ext-views) svg {
   flex: none;
   color: var(--affine-v2-icon-primary, #777);
 }
