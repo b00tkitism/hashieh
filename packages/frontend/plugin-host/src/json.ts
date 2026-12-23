@@ -12,15 +12,20 @@ export function copy<T>(value: T): T {
   if (value === undefined) {
     return value;
   }
-  return JSON.parse(
-    JSON.stringify(value, (_, item) => {
-      if (
-        ['function', 'symbol', 'bigint'].includes(typeof item) ||
-        (typeof item === 'number' && !Number.isFinite(item))
-      ) {
-        throw new PluginError('invalid', 'Expected JSON');
-      }
-      return item;
-    })
-  );
+  try {
+    return JSON.parse(
+      JSON.stringify(value, (_, item) => {
+        if (
+          ['function', 'symbol', 'bigint'].includes(typeof item) ||
+          (typeof item === 'number' && !Number.isFinite(item))
+        ) {
+          throw new TypeError(`Unexpected ${typeof item}`);
+        }
+        return item;
+      })
+    );
+  } catch (cause) {
+    // Circular or too deep, or its own getter or toJSON failed.
+    throw new PluginError('invalid', 'Expected JSON', { cause });
+  }
 }

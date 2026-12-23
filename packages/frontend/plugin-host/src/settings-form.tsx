@@ -1,6 +1,7 @@
 import { useI18n } from '@affine/i18n';
 import { useState } from 'react';
 
+import { errorText } from './errors';
 import type { Host } from './host';
 import type { Json } from './json';
 import { notify } from './ui';
@@ -159,7 +160,7 @@ export function SettingsForm({
           setEdits({});
           notify(t['com.affine.plugins.settings-saved']());
         } catch (err) {
-          notify(String(err));
+          notify(errorText(err));
         }
       }}
     >

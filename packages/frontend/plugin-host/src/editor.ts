@@ -8,7 +8,7 @@ import { Text } from '@blocksuite/affine/store';
 import { html } from 'lit';
 
 import type { Target } from './actions';
-import { PluginError } from './errors';
+import { errorText, PluginError } from './errors';
 import type { Host } from './host';
 import { notify } from './ui';
 
@@ -276,7 +276,7 @@ export class EditorBridge {
     }
     void this.host
       .execute(id, { ...at, writable: now.writable })
-      .catch(e => notify(String(e)));
+      .catch(e => notify(errorText(e)));
   };
 
   setup(container: unknown) {

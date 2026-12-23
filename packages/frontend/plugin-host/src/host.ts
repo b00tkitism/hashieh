@@ -7,7 +7,7 @@ import { AITools } from './ai-tools';
 import { catalogTransition, whileUsingFiles } from './catalog-lock';
 import { createContext } from './context';
 import { Decorations } from './decorations';
-import { PluginError } from './errors';
+import { errorText, PluginError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import type { Json } from './json';
 import { bounded, Lifetime, Signal } from './lifetime';
@@ -364,7 +364,7 @@ export class Host {
         try {
           await this.execute(command.id);
         } catch (error) {
-          notify(`${manifest.name}: ${String(error)}`);
+          notify(`${manifest.name}: ${errorText(error)}`);
         }
       });
       if (off) {

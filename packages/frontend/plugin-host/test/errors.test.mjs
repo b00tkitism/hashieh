@@ -11,7 +11,7 @@ import {
   id,
   memory,
 } from './host-fixture.mjs';
-import { Y } from './load-module.mjs';
+import { loadModule, Y } from './load-module.mjs';
 
 const failure = (code, message) => error => {
   assert.equal(error.name, 'PluginError');
@@ -315,6 +315,97 @@ test('a failed local transaction reports its cause, not the abort that followed'
   assert.equal((await kept.get('a')).value, 1);
   await items.commit(batch);
   assert.deepEqual(await items.keys(), ['a', 'b']);
+});
+
+test('a browser error without text still gives people a message', async t => {
+  const { limited } = await setup(t, ['storage']);
+  const items = await limited.storage.local.open('silent');
+  const { put } = IDBObjectStore.prototype;
+  t.after(() => {
+    IDBObjectStore.prototype.put = put;
+  });
+  // Chromium ends a transaction on a full disk with exactly this.
+  const full = new DOMException('', 'QuotaExceededError');
+  IDBObjectStore.prototype.put = () => {
+    throw full;
+  };
+  await assert.rejects(items.commit([{ key: 'a', value: 1 }]), error => {
+    failure('quota', /^Storage is full$/)(error);
+    assert.equal(error.cause, full);
+    return true;
+  });
+  const { PluginError } = await loadModule('../src/errors.ts');
+  const { message } = new PluginError('permission_denied', '');
+  assert.equal(message, 'Failed: permission denied');
+});
+
+test('host notices show the message of a failure without its class', async () => {
+  const { errorText, PluginError } = await loadModule('../src/errors.ts');
+  for (const [reason, text] of [
+    [new PluginError('read_only', 'Read-only document'), 'Read-only document'],
+    [new PluginError('quota', ''), 'Storage is full'],
+    [new TypeError('No such method'), 'No such method'],
+    [new DOMException('', 'AbortError'), 'AbortError'],
+    ['Plain text', 'Plain text'],
+    [undefined, 'undefined'],
+  ]) {
+    assert.equal(errorText(reason), text);
+  }
+});
+
+test('values that cannot be stored or passed on are invalid arguments', async t => {
+  const { ctx, doc, limited, blocks } = await setup(t, ['storage']);
+  const { device, local } = limited.storage;
+  const circular = { list: [] };
+  circular.list.push(circular);
+  let deep = [];
+  for (let i = 0; i < 100_000; i++) {
+    deep = [deep];
+  }
+  const items = await local.open('values');
+  const throwing = {
+    get key() {
+      throw new RangeError('own');
+    },
+  };
+  for (const value of [
+    circular,
+    deep,
+    throwing,
+    { toJSON() {} },
+    { count: 1n },
+  ]) {
+    fails(() => device.set('key', value), 'invalid', /^Expected JSON$/);
+    fails(
+      () => doc.transact(() => doc.records('text').set('key', value)),
+      'invalid',
+      /^Expected JSON$/
+    );
+    fails(
+      () => ctx.storage.workspace.set('key', value),
+      'invalid',
+      /^Expected JSON$/
+    );
+    await rejects(
+      items.commit([{ key: 'key', value }]),
+      'invalid',
+      /^Expected JSON$/
+    );
+  }
+  assert.throws(
+    () => device.set('key', circular),
+    error => error.cause instanceof TypeError
+  );
+  const buffer = new ArrayBuffer(8);
+  structuredClone(buffer, { transfer: [buffer] });
+  await rejects(
+    items.commit([{ key: 'key', value: buffer }]),
+    'invalid',
+    /ArrayBuffer/
+  );
+  assert.deepEqual(await items.keys(), []);
+  assert.equal(device.get('key'), undefined);
+  assert(blocks.has('text'));
 });
 
 test('storing a file or drawing on a full device reports quota', async t => {

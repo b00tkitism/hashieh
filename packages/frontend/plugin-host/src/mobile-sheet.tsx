@@ -2,6 +2,7 @@ import { useI18n } from '@affine/i18n';
 import { useRef, useState } from 'react';
 
 import type { Target } from './actions';
+import { errorText } from './errors';
 import { Glyph } from './glyph';
 import { panelStyle } from './panel-style';
 import { isEnabled } from './plugin';
@@ -155,7 +156,7 @@ export function MobilePluginSheet() {
                         command.id,
                         ...(command.editor && at ? [at] : [])
                       )
-                      .catch(error => notify(String(error)));
+                      .catch(error => notify(errorText(error)));
                   }}
                 >
                   {command.title}

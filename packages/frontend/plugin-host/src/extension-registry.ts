@@ -11,7 +11,7 @@ import type { Framework, GeneralIdentifier } from '@toeverything/infra';
 
 import { Contributions, inlineFields } from './contributions';
 import { blockView, fallbackStyle, inlineView } from './custom-views';
-import { PluginError } from './errors';
+import { errorText, PluginError } from './errors';
 import { assertSynchronous, Signal } from './lifetime';
 import type { Entry, Handler, Hook, Options } from './plugin';
 import type { modules } from './shared';
@@ -258,6 +258,17 @@ export class ExtensionRegistry {
       editor: {
         registerSchema: (schema: BlockSchemaType) => {
           configureOnly();
+          const store = this.options.modules['@blocksuite/affine/store'] as {
+            BlockSchema: typeof BlockSchema;
+            BlockSchemaExtension: typeof BlockSchemaExtension;
+            internalPrimitives: typeof internalPrimitives;
+            Text: typeof Text;
+          };
+          try {
+            store.BlockSchema.parse(schema);
+          } catch (cause) {
+            throw new PluginError('invalid', errorText(cause), { cause });
+          }
           const flavour = schema.model.flavour;
           if (
             !entry.manifest.contributes.blockFlavours.includes(flavour) ||
@@ -268,13 +279,6 @@ export class ExtensionRegistry {
               `Undeclared or duplicate block flavour: ${flavour}`
             );
           }
-          const store = this.options.modules['@blocksuite/affine/store'] as {
-            BlockSchema: typeof BlockSchema;
-            BlockSchemaExtension: typeof BlockSchemaExtension;
-            internalPrimitives: typeof internalPrimitives;
-            Text: typeof Text;
-          };
-          store.BlockSchema.parse(schema);
           const props = schema.model.props?.(store.internalPrimitives);
           if (
             !(props?.text instanceof store.Text) &&

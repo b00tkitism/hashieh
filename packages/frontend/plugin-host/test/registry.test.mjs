@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 
 import { createHost, dependencyId, fixture, id } from './host-fixture.mjs';
+import { loadModule } from './load-module.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -174,6 +175,63 @@ test('invalid plugin schemas are isolated before the app evaluates its global sc
   assert.match(runtime.entries.get(dependencyId).reason, /Missing schema/);
   assert.equal(runtime.extensions.schemas.size, 0);
   assert.equal(runtime.entries.get('org.example.ok').status, 'configured');
+});
+
+test('a malformed block schema is an invalid argument, not a failure of the validator', async () => {
+  const { BlockSchema } = await loadModule(
+    '../../../../blocksuite/framework/store/src/model/block/zod.ts'
+  );
+  const runtime = createHost({
+    modules: {
+      '@blocksuite/affine/store': {
+        BlockSchema,
+        Text: class Text {},
+        internalPrimitives: {},
+        BlockSchemaExtension: () => ({}),
+      },
+    },
+  });
+  const flavour = id + ':card';
+  const model = {
+    role: 'content',
+    flavour,
+    children: [],
+    props: () => ({ text: '' }),
+  };
+  await runtime.load([
+    fixture(
+      id,
+      {
+        tier: 'internals',
+        engines: { affine: '~0.27.5' },
+        contributes: { blockFlavours: [flavour] },
+      },
+      {
+        configure({ editor }) {
+          for (const schema of [
+            undefined,
+            {},
+            { model },
+            { version: '1', model },
+            { version: 1, model: { ...model, role: 1 } },
+          ]) {
+            assert.throws(
+              () => editor.registerSchema(schema),
+              error => {
+                assert.equal(error.name, 'PluginError');
+                assert.equal(error.code, 'invalid');
+                assert.equal(error.cause.name, 'ZodError');
+                return true;
+              }
+            );
+          }
+          editor.registerSchema({ version: 1, model });
+        },
+      }
+    ),
+  ]);
+  assert.equal(runtime.entries.get(id).reason, undefined);
+  assert.equal(runtime.extensions.schemas.size, 1);
 });
 
 test('configure registration ends before a queued microtask can use it', async () => {

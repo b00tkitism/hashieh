@@ -124,7 +124,13 @@ function detached(value: Value) {
     throw new PluginError('invalid', 'A value is required');
   }
   if (value instanceof ArrayBuffer) {
-    return value.slice(0);
+    try {
+      return value.slice(0);
+    } catch (cause) {
+      throw new PluginError('invalid', 'The ArrayBuffer was transferred', {
+        cause,
+      });
+    }
   }
   return typeof value === 'string' ? value : copy(value);
 }

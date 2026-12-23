@@ -33,10 +33,22 @@ export class PluginError extends Error {
     message: string,
     { retryAfterMs, cause }: Details = {}
   ) {
-    super(message, cause === undefined ? undefined : { cause });
+    // A browser's own error can have no text, as Chromium's for a full disk.
+    // People would see an empty status.
+    super(
+      message ||
+        (code === 'quota'
+          ? 'Storage is full'
+          : `Failed: ${code.replaceAll('_', ' ')}`),
+      cause === undefined ? undefined : { cause }
+    );
     this.retryAfterMs = retryAfterMs;
   }
 }
+
+// Text for people. String(error) puts the class name first.
+export const errorText = (error: unknown) =>
+  (error instanceof Error && error.message) || String(error);
 
 // Check input with a schema, keeping its message without exposing its class.
 export function parse<T>(
