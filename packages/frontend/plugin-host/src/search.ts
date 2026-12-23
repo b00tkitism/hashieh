@@ -41,6 +41,8 @@ type Renderer = {
   providers: Announced[];
   /** It missed a deadline. Do not wait for it again until it says something. */
   silent: boolean;
+  /** Runs while it owes an answer. */
+  expiry?: ReturnType<typeof setTimeout>;
 };
 type Batch = {
   key: string;
@@ -68,6 +70,34 @@ const callTimeoutMs = 10_000;
 const firstReplyMs = 60;
 const heartbeatMs = 5000;
 const lateReplyWindowMs = 10_000;
+/** A window that says nothing for so long after a question has crashed. */
+const crashedMs = 30_000;
+
+/**
+ * The block types that AFFiNE's crawlers pass on: `readAllBlocksFromDoc` and
+ * its native twin. For any other type, the indexer has to read the note again.
+ */
+const crawledFlavours = new Set(
+  [
+    'page',
+    'paragraph',
+    'list',
+    'code',
+    'embed-linked-doc',
+    'embed-synced-doc',
+    'attachment',
+    'image',
+    'surface',
+    'database',
+    'latex',
+    'table',
+    'bookmark',
+    'embed-youtube',
+    'embed-figma',
+    'embed-github',
+    'embed-loom',
+  ].map(type => `affine:${type}`)
+);
 
 const scalar = (value: string | string[] | undefined) =>
   Array.isArray(value) ? value[0] : value;
@@ -183,9 +213,10 @@ export function listen(
   /**
    * The providers here and those of plugins that are still starting. Without
    * the latter, each start would remove their text and then add it again.
-   * Undefined if this device never had any: then the index has no such text.
+   * An empty list counts too. The list is saved for each account, but all
+   * accounts on this device share the index of a workspace.
    */
-  function describe(): Announced[] | undefined {
+  function describe(): Announced[] {
     const live = providers().map((provider): Announced => {
       if (!serials.has(provider)) {
         serials.set(provider, ++registered);
@@ -198,13 +229,10 @@ export function listen(
         live: serials.get(provider),
       };
     });
-    const before = saved();
-    if (!before && !live.length) {
-      return undefined;
-    }
+    const before = saved() ?? [];
     const all: Announced[] = [
       ...live,
-      ...(before ?? []).filter(
+      ...before.filter(
         ({ key, plugin }) =>
           starting(plugin) && !live.some(item => item.key === key)
       ),
@@ -249,14 +277,14 @@ export function listen(
       return;
     }
     const list = describe();
-    const next = list && workspace();
+    const next = workspace();
     if (next !== bound) {
       disconnect();
     } else if (JSON.stringify(list) === JSON.stringify(announced)) {
       return;
     }
     bound = next;
-    announced = list ?? [];
+    announced = list;
     if (bound) {
       abortBatches();
       revision++;
@@ -440,11 +468,12 @@ const isNewer = (a: number | string, b: number | string) =>
 
 /**
  * The indexer's side. `schedule` queues one note or all, which then only
- * compares their versions. With `stale`, their stored clocks must go first.
+ * compares their versions. With `stale`, their stored clocks must go first,
+ * and it returns a promise for that.
  */
 export function createPluginIndex(
   workspace: string,
-  schedule: (docId?: string, stale?: boolean) => void,
+  schedule: (docId?: string, stale?: boolean) => unknown,
   indexVersion = 1
 ) {
   if (
@@ -462,11 +491,18 @@ export function createPluginIndex(
   const awaiting = new Set<string>();
   /** Notes whose text was withdrawn after they were last read. */
   const stale = new Set<string>();
+  /** The same for every note, except those read since. */
+  let allStale = false;
+  const reread = new Set<string>();
+  const withdrawing = new Set<string>();
   const settled = new Map<string, { timestamp: number; version: number }>();
   // Undefined until a window reports. What the index holds then stands.
   let declared: Map<string, Declaration> | undefined;
   let signature: string | undefined;
   let fingerprint = 0;
+  /** A note kept its plugin text because no window had reported yet. */
+  let assumed = false;
+  let closed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const probe = () => channel.postMessage({ workspace, probe: true });
 
@@ -518,10 +554,82 @@ export function createPluginIndex(
     if (text === signature) {
       return false;
     }
+    const isNews = !!declared || !!list.length || assumed;
     declared = next;
     signature = text;
     fingerprint = list.length ? hash(text) : 0;
-    return true;
+    return isNews;
+  }
+
+  function leave(renderer: string) {
+    clearTimeout(renderers.get(renderer)?.expiry);
+    renderers.delete(renderer);
+    for (const [docId, batch] of pending) {
+      const keys = batch.unfinished.get(renderer);
+      if (!keys) {
+        continue;
+      }
+      batch.unfinished.delete(renderer);
+      batch.waiting.delete(renderer);
+      const others = new Set([...batch.unfinished.values()].flat());
+      batch.absent ||= keys.some(
+        key => !batch.answered.has(key) && !others.has(key)
+      );
+      if (!batch.waiting.size) {
+        batch.ready.resolve();
+      }
+      conclude(docId, batch);
+    }
+    if (review()) {
+      reset();
+      schedule();
+    }
+  }
+
+  /**
+   * A crashed window does not say that it left, and its providers would count
+   * forever. Call this with a probe. A window that was only frozen gets that
+   * probe when it wakes up, and then reports again.
+   */
+  function expectAnswer(renderer: string) {
+    const known = renderers.get(renderer);
+    if (known) {
+      known.expiry ??= setTimeout(() => leave(renderer), crashedMs);
+    }
+  }
+
+  /**
+   * Withdraw the text of these notes, or of all. Confirm it only when no
+   * stored clock vouches for the old text any more. If this worker stops
+   * earlier, the window tells the next one.
+   */
+  async function withdraw(token: string, docIds: string[] | undefined) {
+    if (withdrawing.has(token)) {
+      return;
+    }
+    withdrawing.add(token);
+    for (const docId of docIds ?? []) {
+      forget(docId);
+      stale.add(docId);
+    }
+    if (!docIds) {
+      reset();
+      stale.clear();
+      reread.clear();
+      allStale = true;
+    }
+    try {
+      await Promise.all(
+        (docIds ?? [undefined]).map(docId => schedule(docId, true))
+      );
+      if (!closed) {
+        channel.postMessage({ workspace, ack: token });
+      }
+    } catch (error) {
+      console.error('Plugin text was not refreshed', error);
+    } finally {
+      withdrawing.delete(token);
+    }
   }
 
   /** Try the notes again that lack text. */
@@ -630,48 +738,32 @@ export function createPluginIndex(
     }
     const { renderer, revision, providers, invalidate, docIds } = data;
     const known = renderers.get(renderer);
+    if (known) {
+      clearTimeout(known.expiry);
+      known.expiry = undefined;
+    }
     if (Array.isArray(data.results)) {
       receive(renderer, data);
     } else if (typeof invalidate === 'string') {
-      channel.postMessage({ workspace, ack: invalidate });
-      if (Array.isArray(docIds)) {
-        for (const docId of docIds) {
-          forget(docId);
-          stale.add(docId);
-          schedule(docId, true);
-        }
-      } else {
-        reset();
-        stale.clear();
-        schedule(undefined, true);
-      }
+      withdraw(invalidate, Array.isArray(docIds) ? docIds : undefined).catch(
+        console.error
+      );
       return;
     } else if (revision === null) {
-      renderers.delete(renderer);
-      for (const [docId, batch] of pending) {
-        const keys = batch.unfinished.get(renderer);
-        if (!keys) {
-          continue;
-        }
-        batch.unfinished.delete(renderer);
-        batch.waiting.delete(renderer);
-        const others = new Set([...batch.unfinished.values()].flat());
-        batch.absent ||= keys.some(
-          key => !batch.answered.has(key) && !others.has(key)
-        );
-        if (!batch.waiting.size) {
-          batch.ready.resolve();
-        }
-        conclude(docId, batch);
-      }
-      if (review()) {
-        reset();
-        schedule();
-      }
+      leave(renderer);
       return;
     } else if (typeof revision === 'number' && Array.isArray(providers)) {
       if (known?.revision !== revision) {
         renderers.set(renderer, { revision, providers, silent: false });
+        // What counts now depends on the other windows too.
+        if (renderers.size > 1) {
+          for (const id of renderers.keys()) {
+            if (id !== renderer) {
+              expectAnswer(id);
+            }
+          }
+          probe();
+        }
         if (review()) {
           reset();
           schedule();
@@ -771,6 +863,7 @@ export function createPluginIndex(
         const renderer = renderers.get(id);
         if (renderer) {
           renderer.silent = true;
+          expectAnswer(id);
         }
         batch.unfinished.delete(id);
         batch.absent = true;
@@ -786,6 +879,9 @@ export function createPluginIndex(
   /** `version` goes into the note's clock, together with the rows. */
   async function enrich(docId: string, blocks: Block[], timestamp: number) {
     stale.delete(docId);
+    if (allStale) {
+      reread.add(docId);
+    }
     let batch = pending.get(docId);
     if (batch && batch.timestamp !== timestamp) {
       forget(docId);
@@ -828,7 +924,7 @@ export function createPluginIndex(
     enrich,
     /** Whether a note indexed with this version needs no other text. */
     isCurrent(docId: string, version = indexVersion) {
-      if (stale.has(docId)) {
+      if (stale.has(docId) || (allStale && !reread.has(docId))) {
         return false;
       }
       if (indexed.has(docId)) {
@@ -841,11 +937,11 @@ export function createPluginIndex(
       if (stored.base !== indexVersion) {
         return false;
       }
-      return (
-        !declared ||
+      const fits =
         stored.fingerprint === fingerprint ||
-        (!fingerprint && !stored.enriched)
-      );
+        (!fingerprint && !stored.enriched);
+      assumed ||= !declared && !fits;
+      return !declared || fits;
     },
     /** The version of rows that turned out complete after they were stored. */
     settled(docId: string, timestamp: number) {
@@ -853,20 +949,24 @@ export function createPluginIndex(
       settled.delete(docId);
       return result?.timestamp === timestamp ? result.version : undefined;
     },
-    /** Flavours that only plugins know, so AFFiNE's crawler leaves them out. */
+    /** Declared block types that AFFiNE's crawler leaves out. */
     customFlavours() {
       const flavours = [...(declared?.values() ?? [])].flatMap(
         item => item.flavours ?? []
       );
-      return new Set(flavours.filter(item => !item.startsWith('affine:')));
+      return new Set(flavours.filter(item => !crawledFlavours.has(item)));
     },
     forget(docId: string) {
       forget(docId);
       stale.delete(docId);
     },
     close() {
+      closed = true;
       reset();
       clearTimeout(retry);
+      for (const { expiry } of renderers.values()) {
+        clearTimeout(expiry);
+      }
       channel.close();
     },
   };

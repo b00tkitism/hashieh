@@ -37,8 +37,11 @@ export function listen(
 
 export function createPluginIndex(
   workspace: string,
-  /** Queue one note or all. Forget their stored clocks first if `stale`. */
-  schedule: (docId?: string, stale?: boolean) => void,
+  /**
+   * Queue one note or all. Forget their stored clocks first if `stale`, and
+   * return a promise for that.
+   */
+  schedule: (docId?: string, stale?: boolean) => unknown,
   indexVersion?: number
 ): {
   /** `version` belongs in the clock that is stored with these rows. */
@@ -50,7 +53,7 @@ export function createPluginIndex(
   isCurrent(docId: string, version?: number): boolean;
   /** The final version of rows whose last answers added no text. */
   settled(docId: string, timestamp: number): number | undefined;
-  /** Declared flavours that the crawler does not know. */
+  /** Declared block types that the crawler leaves out. */
   customFlavours(): Set<string>;
   forget(docId: string): void;
   close(): void;

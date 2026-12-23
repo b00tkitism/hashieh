@@ -253,7 +253,8 @@ function hit(
 
 /**
  * Notes that contain the text, then database rows that link to a note with a
- * matching title. A cursor names the part and the position in it.
+ * matching title. A cursor names the part and the position in it. The second
+ * part takes the matching titles in groups that fit into one query.
  */
 export async function searchNotes(
   indexer: AffineIndexer,
@@ -264,8 +265,9 @@ export async function searchNotes(
 ): Promise<SearchPage> {
   const index = indexer as unknown as Index;
   const limit = limitOf(options.limit, 200, 50);
-  const start = position(options.cursor, /^([cr])(\d{1,9})$/);
-  let part = start?.[1] ?? 'c';
+  const start = position(options.cursor, /^(?:c|r(\d{1,6})\.)(\d{1,9})$/);
+  let inContent = start?.[1] === undefined;
+  let group = Number(start?.[1] ?? 0);
   let skip = Number(start?.[2] ?? 0);
   const prefer = options.prefer === 'remote' ? 'remote' : 'local';
   const remote = prefer === 'remote';
@@ -304,7 +306,7 @@ export async function searchNotes(
     );
   }
 
-  while (part === 'c') {
+  while (inContent) {
     const page = await buckets(
       all(
         content,
@@ -355,92 +357,123 @@ export async function searchNotes(
       );
     }
     if (!page.buckets.length || !page.pagination.hasMore) {
-      part = 'r';
+      inContent = false;
       skip = 0;
     } else if (items.length === limit) {
       return { items, cursor: `c${skip}`, indexing };
     }
   }
   if (items.length === limit) {
-    return { items, cursor: 'r0', indexing };
+    return { items, cursor: 'r0.0', indexing };
   }
 
-  const titles = new Map<string, Marked>();
-  const found = await take(
-    index.search$('doc', match('title', text), {
-      fields: ['docId', 'title'],
-      highlights: marks.highlight('title'),
-      pagination: { skip: 0, limit: remote ? remoteClauses : localTitles },
-      prefer,
-    }),
-    signal
-  );
-  for (const { fields, highlights } of found.nodes) {
-    const id = first(fields.docId);
-    if (id && notes.visible(id)) {
-      const whole = notes.title(id) ?? first(fields.title);
-      titles.set(id, locate(whole, marks.read(highlights?.title?.[0])));
+  const groupSize = remote ? remoteClauses : localTitles;
+  async function readTitles(from: number, count: number) {
+    const found = await take(
+      index.search$('doc', match('title', text), {
+        fields: ['docId', 'title'],
+        highlights: marks.highlight('title'),
+        pagination: { skip: from, limit: count },
+        prefer,
+      }),
+      signal
+    );
+    const titles = new Map<string, Marked>();
+    for (const { fields, highlights } of found.nodes) {
+      const id = first(fields.docId);
+      if (id && notes.visible(id)) {
+        const whole = notes.title(id) ?? first(fields.title);
+        titles.set(id, locate(whole, marks.read(highlights?.title?.[0])));
+      }
     }
+    const end = from + count;
+    const more = found.pagination.hasMore && (!remote || end < remoteDepth);
+    return { titles, more };
   }
-  while (titles.size) {
-    const page = await buckets(
-      all(
-        match('parentFlavour', 'affine:database'),
-        any('refDocId', titles.keys()),
-        ...scope
-      ),
-      remote ? Math.min(limit, remoteClauses) : limit,
-      { pagination: { limit: 1, skip: 0 }, fields: ['blockId', 'refDocId'] }
-    );
-    const keys = page.buckets.map(({ key }) => key);
-    // These notes also contain the text and are in the first part.
-    const repeated = new Set(
-      keys.length
-        ? (
-            await take(
-              index.aggregate$(
-                'block',
-                all(content, any('docId', keys), ...inFlavours),
-                'docId',
-                {
-                  pagination: { limit: keys.length, skip: 0 },
-                  hits: { pagination: { limit: 1 }, fields: ['docId'] },
-                  prefer,
-                }
-              ),
-              signal
-            )
-          ).buckets.map(({ key }) => key)
-        : []
-    );
-    for (const { key, score, hits } of page.buckets) {
-      if (items.length === limit) {
-        return { items, cursor: `r${skip}`, indexing };
+
+  const linksTo = (ids: Iterable<string>) =>
+    all(match('parentFlavour', 'affine:database'), any('refDocId', ids));
+  const earlier = group
+    ? [...(await readTitles(0, group * groupSize)).titles.keys()]
+    : [];
+
+  /** Those that contain the text or link to an earlier title. */
+  async function alreadyListed(ids: string[]) {
+    const listed = new Set<string>();
+    const queries = [content];
+    for (let i = 0; i < earlier.length; i += groupSize) {
+      queries.push(linksTo(earlier.slice(i, i + groupSize)));
+    }
+    for (const query of queries) {
+      const rest = ids.filter(id => !listed.has(id));
+      if (!rest.length) {
+        break;
       }
-      skip++;
-      const row = hits.nodes[0];
-      const target = list(row?.fields.refDocId).find(id => titles.has(id));
-      if (!row || !target || repeated.has(key) || !wanted(key)) {
-        continue;
-      }
-      items.push(
-        hit(
-          key,
-          score ?? row.score,
-          { text: notes.title(key) ?? '', ranges: [] },
-          first(row.fields.blockId),
-          titles.get(target)
-        )
+      const { buckets } = await take(
+        index.aggregate$(
+          'block',
+          all(query, any('docId', rest), ...inFlavours),
+          'docId',
+          {
+            pagination: { limit: rest.length, skip: 0 },
+            hits: { pagination: { limit: 1 }, fields: ['docId'] },
+            prefer,
+          }
+        ),
+        signal
       );
+      for (const { key } of buckets) {
+        listed.add(key);
+      }
     }
-    if (!page.buckets.length || !page.pagination.hasMore) {
-      break;
+    return listed;
+  }
+
+  while (true) {
+    const { titles, more } = await readTitles(group * groupSize, groupSize);
+    let hasRows = titles.size > 0;
+    while (hasRows) {
+      const page = await buckets(
+        all(linksTo(titles.keys()), ...scope),
+        remote ? Math.min(limit, remoteClauses) : limit,
+        { pagination: { limit: 1, skip: 0 }, fields: ['blockId', 'refDocId'] }
+      );
+      const listed = await alreadyListed(page.buckets.map(({ key }) => key));
+      for (const { key, score, hits } of page.buckets) {
+        if (items.length === limit) {
+          return { items, cursor: `r${group}.${skip}`, indexing };
+        }
+        skip++;
+        const row = hits.nodes[0];
+        const target = list(row?.fields.refDocId).find(id => titles.has(id));
+        if (!row || !target || listed.has(key) || !wanted(key)) {
+          continue;
+        }
+        items.push(
+          hit(
+            key,
+            score ?? row.score,
+            { text: notes.title(key) ?? '', ranges: [] },
+            first(row.fields.blockId),
+            titles.get(target)
+          )
+        );
+      }
+      hasRows = page.buckets.length > 0 && page.pagination.hasMore;
+      if (hasRows && items.length === limit) {
+        return { items, cursor: `r${group}.${skip}`, indexing };
+      }
     }
+    if (!more) {
+      return { items, indexing };
+    }
+    earlier.push(...titles.keys());
+    group++;
+    skip = 0;
     if (items.length === limit) {
-      return { items, cursor: `r${skip}`, indexing };
+      return { items, cursor: `r${group}.0`, indexing };
     }
   }
-  return { items, indexing };
 }
 
 const kinds: Record<string, Reference['kind']> = {

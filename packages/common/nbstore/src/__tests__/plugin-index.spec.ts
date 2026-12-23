@@ -4,9 +4,11 @@ import { type IndexProvider, listen } from '@affine-ext/host/search';
 import { afterEach, expect, test, vi } from 'vitest';
 import {
   applyUpdate,
+  Array as YArray,
   Doc as YDoc,
   encodeStateAsUpdate,
   Map as YMap,
+  Text as YText,
 } from 'yjs';
 
 import { DummyConnection } from '../connection';
@@ -87,7 +89,11 @@ function block(flavour: string, id: string, text?: string) {
   return value;
 }
 
-async function library(ids: string[]) {
+async function library(
+  ids: string[],
+  own: () => [string, YMap<unknown>][] = () => [],
+  native = true
+) {
   vi.stubGlobal('BUILD_CONFIG', { ...BUILD_CONFIG, enablePlugins: true });
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const workspace = `plugin-index-${++workspaces}`;
@@ -113,11 +119,14 @@ async function library(ids: string[]) {
     doc.getMap('blocks').set('photo', block('affine:image', 'photo'));
     doc.getMap('blocks').set('text', block('affine:paragraph', 'text'));
     doc.getMap('blocks').set('card', block('org.example:card', 'card'));
+    for (const [blockId, item] of own()) {
+      doc.getMap('blocks').set(blockId, item);
+    }
     await docs.pushDocUpdate({ docId: id, bin: encodeStateAsUpdate(doc) });
   }
   const crawled: string[] = [];
   // The native apps answer this without decoding the document in JavaScript.
-  Object.assign(docs, {
+  const crawler = {
     crawlDocData: async (docId: string) => {
       crawled.push(docId);
       return {
@@ -129,7 +138,8 @@ async function library(ids: string[]) {
         ],
       };
     },
-  });
+  };
+  if (native) Object.assign(docs, crawler);
   const rows = new Rows();
   const clocks = new Clocks();
   return {
@@ -319,4 +329,162 @@ test('text that arrives late or not at all is right after a restart', async () =
   ({ sync, stop } = notes.start());
   await settled(sync);
   expect(notes.crawled()).toEqual(['failing']);
+});
+
+test.each([
+  ['all notes', undefined],
+  ['this note', ['note-0']],
+])(
+  'text withdrawn while its note is being written is replaced (%s)',
+  async (_, docIds) => {
+    const notes = await library(['note-0', 'note-1', 'note-2']);
+    let text = 'before';
+    const window = notes.window([provider(() => text)]);
+    const writing = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const remove = notes.rows.deleteByQuery.bind(notes.rows);
+    vi.spyOn(notes.rows, 'deleteByQuery').mockImplementation(
+      async (table, query: any) => {
+        if (query.match === 'note-0') {
+          writing.resolve();
+          await held.promise;
+        }
+        await remove(table, query);
+      }
+    );
+    const versions: number[] = [];
+    const save = notes.clocks.setDocIndexedClock.bind(notes.clocks);
+    vi.spyOn(notes.clocks, 'setDocIndexedClock').mockImplementation(
+      async clock => {
+        if (clock.docId === 'note-0') versions.push(clock.indexerVersion);
+        await save(clock);
+      }
+    );
+    // Clocks are saved after each note, as in a browser.
+    Object.assign(notes.rows, { recommendRefreshInterval: 0 });
+    const { sync } = notes.start();
+    await writing.promise;
+    text = 'after';
+    window.invalidate(docIds);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    held.resolve();
+    await settled(sync);
+    expect(notes.rows.text('note-0')).toEqual([
+      'caption',
+      'after',
+      'words',
+      'after',
+    ]);
+    // The old text never counts as final, even if the worker stops here.
+    expect(versions.map(version => version > 0)).toEqual([false, true]);
+  }
+);
+
+test('text from the providers of another account goes with that account', async () => {
+  const notes = await library(['note']);
+  const storage = () => {
+    const values = new Map<string, string>();
+    return {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+    };
+  };
+  const window = notes.window([provider(() => 'text of account A')], {
+    storage: storage(),
+  });
+  let { sync, stop } = notes.start();
+  await settled(sync);
+  expect(notes.rows.text('note')).toContain('text of account A');
+  await stop();
+  window();
+
+  notes.crawled();
+  notes.window([], { storage: storage() });
+  ({ sync, stop } = notes.start());
+  await settled(sync);
+  expect(notes.rows.text('note')).toEqual(['caption', 'words']);
+  // Without providers there is nothing to read the next time.
+  notes.crawled();
+  await stop();
+  ({ sync, stop } = notes.start());
+  await settled(sync);
+  expect(notes.crawled()).toEqual([]);
+});
+
+test('a provider is asked for every block type that it names', async () => {
+  const text = (value: string) => {
+    const content = new YText();
+    content.insert(0, value);
+    return content;
+  };
+  const crawled = [
+    'page',
+    'paragraph',
+    'list',
+    'code',
+    'embed-linked-doc',
+    'embed-synced-doc',
+    'attachment',
+    'image',
+    'surface',
+    'database',
+    'latex',
+    'table',
+    'bookmark',
+    'embed-youtube',
+    'embed-figma',
+    'embed-github',
+    'embed-loom',
+  ];
+  const others = [
+    'note',
+    'callout',
+    'divider',
+    'edgeless-text',
+    'embed-html',
+    'embed-iframe',
+    'frame',
+    'surface-ref',
+  ];
+  const types = [...crawled, ...others];
+  const notes = await library(
+    ['note'],
+    () =>
+      types.map(type => {
+        const item = block(`affine:${type}`, type);
+        item.set('prop:title', text('title'));
+        item.set('prop:text', text('text'));
+        item.set('prop:pageId', 'note');
+        item.set('prop:sourceId', 'file');
+        const elements = new YMap();
+        elements.set('type', '$blocksuite:internal:native$');
+        elements.set('value', new YMap());
+        item.set('prop:elements', elements);
+        if (type === 'page') {
+          item.set('sys:children', YArray.from(types.slice(1)));
+        }
+        return [type, item];
+      }),
+    false
+  );
+  const asked: string[] = [];
+  const flavours = types.map(type => `affine:${type}`);
+  notes.window([
+    provider(
+      ({ blockId, flavour }) => {
+        asked.push(flavour);
+        return `from ${blockId}`;
+      },
+      { flavours }
+    ),
+  ]);
+  const { sync } = notes.start();
+  await settled(sync);
+  // Each block once: neither missing nor passed on by both crawlers.
+  const rows = notes.rows.blocks
+    .get('note')!
+    .map(row => String(row.get('blockId')));
+  expect(rows.sort()).toEqual([...types].sort());
+  expect([...new Set(asked)].sort()).toEqual(flavours.sort());
+  expect(notes.rows.text('note')).toContain('from callout');
 });

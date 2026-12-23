@@ -319,15 +319,13 @@ export class IndexerSyncImpl implements IndexerSync {
     });
 
     let readingDocId: string | undefined;
+    const listed = Promise.withResolvers<void>();
     const plugins = BUILD_CONFIG.enablePlugins
       ? createPluginIndex(
           this.rootDocId,
           (docId, stale) => {
             if (stale) {
-              this.forgetClocks(docId).catch(error => {
-                console.error('Plugin text was not refreshed', error);
-              });
-              return;
+              return listed.promise.then(() => this.forgetClocks(docId));
             }
             if (docId !== undefined) {
               // The running crawl will consume replies for this document
@@ -346,6 +344,7 @@ export class IndexerSyncImpl implements IndexerSync {
       : undefined;
     try {
       this.status.docsInIndexer = await this.getAllDocsFromIndexer();
+      listed.resolve();
       this.status.docsInWorkspace = this.inventory
         ? new Map()
         : new Map(this.status.docsInIndexer);
@@ -628,7 +627,11 @@ export class IndexerSyncImpl implements IndexerSync {
             this.pendingIndexedClocks.set(docId, {
               docId,
               timestamp: docClock.timestamp,
-              indexerVersion: nextVersion,
+              // The text can be withdrawn while its rows are being written.
+              indexerVersion:
+                plugins && !plugins.isCurrent(docId, nextVersion)
+                  ? TRANSIENT_INDEX_VERSION
+                  : nextVersion,
             });
             // #endregion
           }
@@ -650,8 +653,12 @@ export class IndexerSyncImpl implements IndexerSync {
 
   /** Read these notes again even though they did not change. */
   private async forgetClocks(docId?: string) {
+    const { docsInIndexer, docsInWorkspace } = this.status;
+    // The first list can still be empty while the workspace is being read.
     const ids =
-      docId === undefined ? [...this.status.docsInWorkspace.keys()] : [docId];
+      docId === undefined
+        ? new Set([...docsInIndexer.keys(), ...docsInWorkspace.keys()])
+        : [docId];
     for (const id of ids) {
       this.pendingIndexedClocks.delete(id);
       await this.indexerSync.clearDocIndexedClock(id);

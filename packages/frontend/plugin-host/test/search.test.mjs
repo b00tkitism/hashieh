@@ -643,3 +643,107 @@ test('a slow provider without text needs no second read, only the final version'
   index.forget('doc');
   assert.equal(index.isCurrent('doc', version), true);
 });
+
+test('a window that crashed stops counting, and one that was frozen counts again', async t => {
+  const { isCurrent, page, send, requests, log } = await controlledIndex(t);
+  const old = page('old');
+  const answer = (docId, text, renderer = 'r') =>
+    send({
+      renderer,
+      docId,
+      key: requests.at(-1).key,
+      results: [{ blockId: 'a', provider: 'one', text }],
+      complete: true,
+    });
+  answer('old', 'old match');
+  await old;
+  log.length = 0;
+  // The user disables the plugin in the only window that is left.
+  send({ renderer: 'live', revision: 1, providers: [] });
+  t.mock.timers.tick(29_000);
+  assert.equal(isCurrent('old'), true);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(log, [undefined]);
+  assert.equal(isCurrent('old'), false);
+  assert.deepEqual(await page('old'), { complete: true, content: [] });
+
+  send({ revision: 1 });
+  assert.equal(isCurrent('old'), false);
+  // Windows that answer stay, however often others come and go.
+  for (let revision = 2; revision < 5; revision++) {
+    send({ renderer: 'live', revision, providers: [] });
+    t.mock.timers.tick(20_000);
+    send({ revision: 1 });
+    send({ renderer: 'live', revision, providers: [] });
+    t.mock.timers.tick(20_000);
+  }
+  const again = page('old');
+  answer('old', 'back');
+  assert.deepEqual((await again).content, [['content', 'back']]);
+});
+
+test('a crashed window with a newer provider does not keep the others from being asked', async t => {
+  const { page, send, requests } = await controlledIndex(t);
+  const version = value => [
+    { key: 'one', plugin: 'one', version: value, live: 1 },
+  ];
+  send({ revision: 2, providers: version(2) });
+  send({ renderer: 'live', revision: 1, providers: version(1) });
+  const stalled = page('doc');
+  assert.deepEqual(requests[0].versions, { one: 2 });
+  t.mock.timers.tick(2500);
+  assert.equal((await stalled).complete, false);
+  t.mock.timers.tick(30_000);
+  const next = page('doc');
+  assert.deepEqual(requests[1].versions, { one: 1 });
+  send({
+    renderer: 'live',
+    docId: 'doc',
+    key: requests[1].key,
+    results: [{ blockId: 'a', provider: 'one', text: 'rolled back' }],
+    complete: true,
+  });
+  assert.deepEqual(await next, {
+    complete: true,
+    content: [['content', 'rolled back']],
+  });
+});
+
+test('withdrawn text is confirmed only once the index has forgotten it', async t => {
+  const { listen, createPluginIndex } = await loadModule('../src/search.ts', {
+    BroadcastChannel,
+    indexedDB: {},
+  });
+  const window = listen(
+    () => 'workspace',
+    () => [provider(() => 'text')]
+  );
+  t.after(window);
+  const calls = [];
+  const connect = forgotten => {
+    const index = createPluginIndex('workspace', (id, stale) => {
+      if (stale) {
+        calls.push(id);
+        return forgotten;
+      }
+    });
+    t.after(() => index.close());
+    return index;
+  };
+  const first = connect(new Promise(() => {}));
+  await delay(50);
+  window.invalidate();
+  await delay(50);
+  // Reporting again does not start it twice.
+  window.announce();
+  assert.deepEqual(calls, [undefined]);
+  first.close();
+
+  const second = connect(Promise.resolve());
+  await delay(50);
+  assert.deepEqual(calls, [undefined, undefined]);
+  second.close();
+  connect(Promise.resolve());
+  await delay(50);
+  assert.equal(calls.length, 2);
+});

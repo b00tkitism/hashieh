@@ -241,6 +241,155 @@ test('pages reach every note once, also with filters and hidden notes', async t 
   }
 });
 
+// A server refuses larger queries than these.
+function limited(local) {
+  const check = (query, { pagination: { limit, skip = 0 } }) => {
+    const count = ({ query: inner, queries = [] }) =>
+      [inner, ...queries]
+        .filter(Boolean)
+        .reduce((sum, item) => sum + count(item), 1);
+    assert(count(query) <= 100, 'search query is too complex');
+    assert(limit + skip <= 10_000);
+  };
+  return {
+    connection: { waitForConnected: async () => {} },
+    search$(table, query, options) {
+      check(query, options);
+      return local.search$(table, query, options);
+    },
+    aggregate$(table, query, field, options) {
+      check(query, options);
+      return local.aggregate$(table, query, field, options);
+    },
+  };
+}
+
+const linkRows = (...ids) =>
+  note('Table', {
+    db: ['database', { title: yText('Data') }, ids.map(id => `r${id}`)],
+    ...Object.fromEntries(ids.map(id => [`r${id}`, paragraph(link(`t${id}`))])),
+  });
+
+/** Follow every cursor. Only the last page may be short. */
+async function everyPage(search, options, cursor) {
+  const found = [];
+  const sizes = [];
+  do {
+    const page = await search('comet', { ...options, cursor });
+    found.push(...page.items.map(({ docId }) => docId));
+    sizes.push(page.items.length);
+    ({ cursor } = page);
+  } while (cursor);
+  assert(sizes.slice(0, -1).every(size => size === options.limit));
+  return found.sort();
+}
+
+test('a server gives the rows for every matching title, once for each note', async t => {
+  const count = 90;
+  const ids = Array.from({ length: count }, (_, i) => i);
+  const notes = Object.fromEntries(
+    ids.flatMap(id => [
+      [`t${id}`, note(`comet ${id}`)],
+      [`row${id}`, linkRows(id)],
+    ])
+  );
+  // These belong to several groups of titles.
+  notes.ends = linkRows(0, count - 1);
+  notes.all = linkRows(...ids);
+  const { search, hidden, ready } = await library(t, notes, limited);
+  await ready();
+  hidden.add('t1');
+  hidden.add('row40');
+  const expected = Object.keys(notes)
+    .filter(id => !hidden.has(id) && id !== 'row1')
+    .sort();
+  const options = { prefer: 'remote', limit: 200 };
+  assert.deepEqual(await everyPage(search, options), expected);
+  // Small pages end within a group and between two.
+  assert.deepEqual(
+    await everyPage(search, { ...options, limit: 7 }, 'r0.0'),
+    expected.filter(id => !id.startsWith('t'))
+  );
+});
+
+const source = value => ({
+  subscribe(observer) {
+    observer.next(value);
+    return { unsubscribe() {} };
+  },
+});
+
+// The IndexedDB of these tests needs minutes for so many notes.
+function memoryIndex(tables) {
+  const list = value => [value ?? []].flat();
+  const holds = (row, { type, occur, field, match, query, queries }) => {
+    if (type === 'boolean') {
+      const check = item => holds(row, item);
+      return occur === 'must' ? queries.every(check) : queries.some(check);
+    }
+    if (type === 'boost') return holds(row, query);
+    return list(row[field]).some(value =>
+      /^(title|content)$/.test(field) ? value.includes(match) : value === match
+    );
+  };
+  const cut = (items, { skip = 0, limit }) => [
+    items.slice(skip, skip + limit),
+    { hasMore: items.length > skip + limit },
+  ];
+  const find = (table, query) =>
+    tables[table]
+      .filter(row => holds(row, query))
+      .map(fields => ({ score: 1, fields }));
+  return {
+    state$: source({ completed: true, indexing: 0, total: 1 }),
+    search$(table, query, options) {
+      const [nodes, pagination] = cut(find(table, query), options.pagination);
+      return source({ nodes, pagination });
+    },
+    aggregate$(table, query, field, options) {
+      const groups = Map.groupBy(find(table, query), row => row.fields[field]);
+      const [buckets, pagination] = cut([...groups], options.pagination);
+      return source({
+        buckets: buckets.map(([key, rows]) => ({
+          key,
+          hits: { nodes: cut(rows, options.hits.pagination)[0] },
+        })),
+        pagination,
+      });
+    },
+  };
+}
+
+test('the local index gives the rows for every matching title, once for each note', async () => {
+  const count = 1210;
+  const doc = [];
+  const block = [];
+  const row = (docId, id) =>
+    block.push({
+      docId,
+      blockId: `r${id}`,
+      flavour: 'affine:paragraph',
+      parentFlavour: 'affine:database',
+      refDocId: [`t${id}`],
+    });
+  for (let i = 0; i < count; i++) {
+    doc.push({ docId: `t${i}`, title: `comet ${i}` });
+    row(`row${i}`, i);
+    row('all', i);
+  }
+  row('ends', 0);
+  row('ends', count - 1);
+  const index = memoryIndex({ doc, block });
+  const access = { visible: () => true, title: () => 'Table' };
+  const { signal } = new AbortController();
+  const search = (text, options) =>
+    searchNotes(index, access, text, options, signal);
+  const expected = [...new Set(block.map(({ docId }) => docId))].sort();
+  for (const limit of [200, 97]) {
+    assert.deepEqual(await everyPage(search, { limit }), expected);
+  }
+});
+
 test('a query says that notes are still being indexed, and can be cancelled', async t => {
   const { index, search, references, ready } = await library(t, {
     a: note('Pulsar'),
@@ -558,12 +707,6 @@ test('damaged rows of the index are skipped', async () => {
       '{"docId":"b","blockIds":[3]}',
     ],
   };
-  const source = value => ({
-    subscribe(observer) {
-      observer.next(value);
-      return { unsubscribe() {} };
-    },
-  });
   const index = {
     state$: source({
       completed: false,

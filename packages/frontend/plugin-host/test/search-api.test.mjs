@@ -216,8 +216,8 @@ test('text of a plugin that starts later stays, and goes once the plugin is disa
     return { runtime, disconnect };
   };
   const first = await window();
-  // No plugin ever added text on this device.
-  assert.equal(announced.length, 0);
+  // This account never had a provider, but another one on this device may have.
+  assert.deepEqual(names(), []);
   await first.runtime.activate(id);
   await delay(20);
   assert.deepEqual(names(), [[`${id}:scan`, true]]);
