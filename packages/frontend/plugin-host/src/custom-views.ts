@@ -10,7 +10,11 @@ import {
 } from './contributions';
 import { type MountContent, MountPoint } from './mount';
 import type { modules } from './shared';
-import { separateFields, separateSelection } from './view-selection';
+import {
+  separateInput,
+  separateSelection,
+  watchEditor,
+} from './view-selection';
 
 type Modules = typeof modules;
 type Content = MountContent & { fallback: string };
@@ -40,7 +44,7 @@ function defineViews(shared: Modules) {
 
         constructor() {
           super();
-          separateFields(this);
+          separateInput(this);
         }
 
         set content(next: Content) {
@@ -51,6 +55,7 @@ function defineViews(shared: Modules) {
         }
 
         connectedCallback() {
+          watchEditor(this);
           if (this.value) {
             this.point.show(this.value);
           }
