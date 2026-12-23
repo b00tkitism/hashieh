@@ -8,9 +8,9 @@ type Press = { held: string[]; key: string };
 
 const platform = () =>
   typeof navigator === 'undefined' ? '' : navigator.platform;
-const isApple = () => /Mac|iPod|iPhone|iPad/.test(platform());
+export const isApple = () => /Mac|iPod|iPhone|iPad/.test(platform());
 
-const split = (keybinding: string): Press[] =>
+export const split = (keybinding: string): Press[] =>
   keybinding
     .trim()
     .split(/\s+/)

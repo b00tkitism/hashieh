@@ -211,20 +211,23 @@ test('stable selection snapshots, contextual commands and markers follow the plu
   const token = a.commands.present(command.id, (target, surface) =>
     surface === 'mobile' ? false : `Mark ${target.selected}`
   );
-  assert.equal(runtime.actions.forTarget(at, 'toolbar')[0].title, 'Mark hi');
+  assert.equal(runtime.actions.forTargets([at], 'toolbar')[0].title, 'Mark hi');
   for (const change of [
     { writable: false },
     { length: 0 },
     { flavour: 'affine:image' },
   ]) {
     assert.deepEqual(
-      runtime.actions.forTarget({ ...at, ...change }, 'toolbar'),
+      runtime.actions.forTargets([{ ...at, ...change }], 'toolbar'),
       []
     );
   }
-  assert.deepEqual(runtime.actions.forTarget(at, 'mobile'), []);
+  assert.deepEqual(runtime.actions.forTargets([at], 'mobile'), []);
   token.dispose();
-  assert.equal(runtime.actions.forTarget(at, 'mobile')[0].title, command.title);
+  assert.equal(
+    runtime.actions.forTargets([at], 'mobile')[0].title,
+    command.title
+  );
   a.ui.registerBlockMarkers(command.id);
   assert.equal(runtime.actions.markers.size, 1);
   await runtime.enable(id, false);

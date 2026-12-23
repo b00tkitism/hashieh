@@ -325,6 +325,21 @@ export const settingsStyle = `
   align-items: center;
   font-size: 13px;
 }
+.ext-settings .ext-command > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.ext-settings .ext-command small {
+  display: block;
+  color: var(--affine-v2-status-warning, #b26a00);
+}
+.ext-settings .ext-shortcut {
+  display: flex;
+  gap: 4px;
+}
+.ext-settings .ext-recording {
+  border: 1px solid var(--accent);
+}
 .ext-settings .ext-command kbd {
   color: var(--muted);
   white-space: nowrap;

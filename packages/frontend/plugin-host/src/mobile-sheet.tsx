@@ -1,6 +1,7 @@
 import { useI18n } from '@affine/i18n';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
+import type { Choice } from './actions';
 import { errorText } from './errors';
 import { Glyph } from './glyph';
 import { panelStyle } from './panel-style';
@@ -78,7 +79,7 @@ export function MobilePluginSheet({
   const current = docId ? beside.find(({ tab }) => tab === shown) : undefined;
   const commands = [...runtime.entries.values()]
     .filter(entry => isEnabled(entry.status))
-    .flatMap(entry => entry.manifest.contributes.commands);
+    .flatMap(entry => runtime.commandsOf(entry));
   const offered =
     appSidebar ||
     main.length > 0 ||
@@ -88,8 +89,15 @@ export function MobilePluginSheet({
   if (!offered && !beside.length) {
     return null;
   }
-  const at = targets.length === 1 ? targets[0] : undefined;
-  const actions = at ? runtime.actions.forTarget(at, 'mobile') : [];
+  const actions = runtime.actions.forTargets(targets, 'mobile');
+  const excerpt = targets
+    .flatMap(({ selected }) => selected || [])
+    .join(' ')
+    .slice(0, 500);
+  const act = (id: string, choice?: string) => {
+    dialog.current?.close();
+    editor?.run(id, targets, 'mobile', undefined, choice).catch(console.error);
+  };
   const visible = commands.filter(
     command =>
       // The list above has the others. This one works like the palette.
@@ -164,7 +172,7 @@ export function MobilePluginSheet({
             {current
               ? current.title
               : actions.length
-                ? at?.selected
+                ? excerpt
                   ? t['com.affine.plugins.selected-text']()
                   : t['com.affine.plugins.block-actions']()
                 : t['com.affine.plugins.title']()}
@@ -199,21 +207,41 @@ export function MobilePluginSheet({
             ) : null;
           })}
         <div className="ext-content" hidden={!!current}>
-          {!!actions.length && at && (
+          {!!actions.length && (
             <>
-              {at.selected && <p className="ext-excerpt">{at.selected}</p>}
+              {excerpt && (
+                <p className="ext-excerpt" dir="auto">
+                  {excerpt}
+                </p>
+              )}
               <div className="ext-actions">
-                {actions.map(item => (
-                  <button
-                    key={item.id}
-                    onClick={() => {
-                      dialog.current?.close();
-                      editor?.run(item.id, [at], 'mobile').catch(console.error);
-                    }}
-                  >
-                    <Glyph path={item.icon} />
-                    {item.title}
-                  </button>
+                {actions.map(({ id, title, icon, items, ...item }, index) => (
+                  <Fragment key={id}>
+                    {index > 0 && item.group !== actions[index - 1].group && (
+                      <hr />
+                    )}
+                    {items ? (
+                      <div role="group" aria-label={title}>
+                        <p className="ext-caption">{title}</p>
+                        {items.map(choice => (
+                          <ActionButton
+                            key={choice.id}
+                            {...choice}
+                            icon={choice.icon ?? icon}
+                            disabled={item.disabled || choice.disabled}
+                            onClick={() => act(id, choice.id)}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <ActionButton
+                        {...item}
+                        title={title}
+                        icon={icon}
+                        onClick={() => act(id)}
+                      />
+                    )}
+                  </Fragment>
                 ))}
               </div>
             </>
@@ -303,6 +331,22 @@ export function MobilePluginSheet({
         </div>
       </dialog>
     </>
+  );
+}
+
+function ActionButton({
+  title,
+  icon,
+  active,
+  disabled,
+  onClick,
+}: Omit<Choice, 'id'> & { onClick: () => void }) {
+  return (
+    <button aria-pressed={active} disabled={disabled} onClick={onClick}>
+      <Glyph path={icon} />
+      <span dir="auto">{title}</span>
+      {active && <Glyph path="m5 12 5 5 9-10" />}
+    </button>
   );
 }
 

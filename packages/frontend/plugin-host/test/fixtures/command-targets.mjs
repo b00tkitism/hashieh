@@ -3,7 +3,9 @@
 import './mounts-styles.mjs';
 
 import { getOrCreateI18n, I18nextProvider } from '@affine/i18n';
+import { DatabaseBlockDataSource } from '@blocksuite/affine/blocks/database';
 import { AffineSchemas } from '@blocksuite/affine/schemas';
+import { DocModeExtension } from '@blocksuite/affine/shared/services';
 import * as std from '@blocksuite/affine/std';
 import { Schema, Text } from '@blocksuite/affine/store';
 import { TestWorkspace } from '@blocksuite/affine/store/test';
@@ -55,6 +57,7 @@ const commands = [
 window.calls = [];
 window.registry = registry.AffineCommandRegistry;
 window.bindKeys = bindKeys;
+window.addAppCommand = registry.registerAffineCommand;
 const saved = new Map();
 const host = new Host({
   version: '0.27.5',
@@ -103,6 +106,16 @@ const plugin = scope => ({
     }),
 });
 
+// As the app has it. The toolbar asks for it.
+const edgelessMode = DocModeExtension({
+  getEditorMode: () => 'edgeless',
+  setEditorMode() {},
+  getPrimaryMode: () => 'page',
+  setPrimaryMode() {},
+  togglePrimaryMode: () => 'page',
+  onPrimaryModeChange: () => ({ unsubscribe() {} }),
+});
+
 const peers = {};
 window.stores = {};
 window.blocks = {};
@@ -129,6 +142,48 @@ window.addImage = name => {
     blocks[name].note
   );
 };
+/** An image that the editor can show. */
+window.addLoadedImage = async name => {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60"/></svg>';
+  const store = stores[name];
+  return store.addBlock(
+    'affine:image',
+    {
+      sourceId: await store.blobSync.set(
+        new Blob([svg], { type: 'image/svg+xml' })
+      ),
+      width: 80,
+      height: 60,
+    },
+    blocks[name].note
+  );
+};
+window.addTable = name =>
+  stores[name].addBlock(
+    'affine:table',
+    {
+      rows: { r: { rowId: 'r', order: 'a0' } },
+      columns: {
+        c: { columnId: 'c', order: 'a0' },
+        d: { columnId: 'd', order: 'a1' },
+      },
+      cells: {
+        'r:c': { text: new Text('one cell') },
+        'r:d': { text: new Text('other cell') },
+      },
+    },
+    blocks[name].note
+  );
+window.addDatabase = name => {
+  const store = stores[name];
+  const id = store.addBlock('affine:database', {}, blocks[name].note);
+  const source = new DatabaseBlockDataSource(store.getModelById(id));
+  source.viewManager.viewAdd('table');
+  const row = source.rowAdd('end');
+  store.updateBlock(store.getModelById(row), { text: new Text('a row') });
+  return id;
+};
 window.textOf = name =>
   blocks[name].map(id => stores[name].getModelById(id)?.text.toString());
 // Another client that edits its own copy, and sends the update.
@@ -144,7 +199,7 @@ window.openEditor = async (name, pane, mode = 'page') => {
   const editor = new TestAffineEditorContainer();
   editor.doc = stores[name];
   editor.pageSpecs = [...page, plugin('page')];
-  editor.edgelessSpecs = [...edgeless, plugin('edgeless')];
+  editor.edgelessSpecs = [...edgeless, edgelessMode, plugin('edgeless')];
   editor.mode = mode;
   const app = document.createElement('div');
   app.className = 'pane';
@@ -205,7 +260,8 @@ window.showSheet = () => {
     createElement(I18nextProvider, { i18n: getOrCreateI18n() }, sheet)
   );
 };
-window.start = async ({ lazy, activating } = {}) => {
+window.start = async ({ lazy, activating, added = [] } = {}) => {
+  const declared = [...commands, ...added];
   await host.load([
     {
       installed: true,
@@ -223,18 +279,19 @@ window.start = async ({ lazy, activating } = {}) => {
         sdkVersion: '1.0.0',
         capabilities: ['workspace.write'],
         activation: lazy ? [] : ['onStartup'],
-        contributes: { commands },
+        contributes: { commands: declared },
       },
       load: async () => ({
         activate: async ctx => {
           await activating;
           window.ctx = ctx;
-          for (const { id } of commands) {
-            ctx.commands.register(id, async at => {
-              window.calls.push([id.split('.')[1], at ?? null]);
+          for (const { id } of declared) {
+            ctx.commands.register(id, async (at, ...rest) => {
+              window.calls.push([id.split('.')[1], at ?? null, ...rest]);
               await window.onCall?.(at);
             });
           }
+          window.onActivate?.();
         },
       }),
     },

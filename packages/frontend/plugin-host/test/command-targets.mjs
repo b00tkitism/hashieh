@@ -2,140 +2,22 @@
 // the native toolbar, More menu, slash menu, markers and mobile sheet, and
 // presses shortcuts, in real editors:
 //   node test/command-targets.mjs [--webkit]
-// BA_ONLY runs only the checks whose name contains it.
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-import { build } from 'esbuild';
-import { chromium, webkit } from 'playwright';
-
-const isWebKit = process.argv.includes('--webkit');
-const fixture = name => resolve(import.meta.dirname, 'fixtures', name);
-const { outputFiles } = await build({
-  entryPoints: [fixture('command-targets.mjs')],
-  bundle: true,
-  format: 'esm',
-  // Browsers do not have the accessor keyword of BlockSuite's decorators.
-  target: 'es2022',
-  write: false,
-  logLevel: 'error',
-  define: { 'process.env.NODE_ENV': '"production"', BUILD_CONFIG: '{}' },
-  alias: { yjs: fileURLToPath(import.meta.resolve('yjs')) },
-  jsx: 'automatic',
-  loader: { '.wasm': 'empty', '.png': 'empty', '.svg': 'dataurl' },
-  plugins: [
-    {
-      name: 'runtime',
-      setup: builder =>
-        builder.onResolve({ filter: /^\.\/runtime$/ }, () => ({
-          path: fixture('command-targets-runtime.mjs'),
-        })),
-    },
-  ],
-});
-const browser = await (isWebKit ? webkit : chromium).launch();
-const only = process.env.BA_ONLY ?? '';
-const failures = [];
-async function check(name, run, { platform } = {}) {
-  if (!name.includes(only)) {
-    return;
-  }
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 720 },
-  });
-  const page = await context.newPage();
-  page.setDefaultTimeout(isWebKit ? 20_000 : 8000);
-  const errors = [];
-  page.on('pageerror', error => errors.push(String(error)));
-  if (process.env.BA_DEBUG) {
-    page.on('console', message => console.log('  >', message.text()));
-  }
-  if (platform) {
-    await page.addInitScript(value => {
-      Object.defineProperty(navigator, 'platform', { get: () => value });
-    }, platform);
-  }
-  try {
-    await page.route('**/*', route => {
-      const js = route.request().url().endsWith('.js');
-      return route.fulfill({
-        contentType: js ? 'text/javascript' : 'text/html; charset=utf-8',
-        body: js
-          ? outputFiles[0].text
-          : '<!doctype html><meta charset="utf-8"><body><script type="module" src="/app.js"></script>',
-      });
-    });
-    await page.goto('http://localhost/');
-    await page.waitForFunction(() => window.ready);
-    await run(page);
-    assert.deepEqual(errors, []);
-    console.log('ok', name);
-  } catch (error) {
-    failures.push(name);
-    console.error('not ok', name, error, errors);
-    if (process.env.BA_SHOTS) {
-      await page.screenshot({
-        path: `${process.env.BA_SHOTS}/${name.replaceAll(/\W+/g, '-')}.png`,
-      });
-    }
-  } finally {
-    await context.close();
-  }
-}
-
-const mod = 'Control';
-const line = (page, pane, index = 0) =>
-  page.locator(`[data-pane="${pane}"] affine-paragraph v-line`).nth(index);
-const calls = page => page.evaluate(() => window.calls);
-const settle = page => page.waitForTimeout(150);
-/** One note in one pane, with a plugin. */
-const single = async (page, readonly = false) => {
-  await page.evaluate(async readonly => {
-    addNote('a');
-    if (readonly) stores.a.readonly = true;
-    activate('a', readonly);
-    await start();
-    await openEditor('a', 'left');
-  }, readonly);
-  await line(page, 'left').waitFor();
-};
-/** Put the caret at the start of a line, then select this many characters. */
-const select = async (page, pane, index, from, length) => {
-  await line(page, pane, index).click();
-  await page.keyboard.press('Home');
-  for (let i = 0; i < from; i++) await page.keyboard.press('ArrowRight');
-  for (let i = 0; i < length; i++)
-    await page.keyboard.press('Shift+ArrowRight');
-  await page.waitForFunction(
-    ([from, length]) => {
-      const at = ctx.selection.get();
-      return at?.offset === from && at.length === length;
-    },
-    [from, length]
-  );
-};
-const last = async (page, name) => {
-  await page.waitForFunction(name => window.calls.at(-1)?.[0] === name, name);
-  return page.evaluate(() => window.calls.at(-1)[1]);
-};
-const notice = (page, text) =>
-  page.getByText(text, { exact: true }).first().waitFor();
-
-/** Dispatch a key as another keyboard or system would report it. */
-const pressRaw = (page, init) =>
-  page.evaluate(
-    init =>
-      document.activeElement.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          ...init,
-        })
-      ),
-    init
-  );
+import {
+  calls,
+  check,
+  finish,
+  isWebKit,
+  last,
+  line,
+  mod,
+  notice,
+  pressRaw,
+  select,
+  settle,
+  single,
+} from './editor-page.mjs';
 
 await check('toolbar item receives the selected text', async page => {
   await single(page);
@@ -408,7 +290,12 @@ await check('punctuation is a letter only on non-Latin layouts', async page => {
   await pressRaw(page, { key: 'α', code: 'KeyA', keyCode: 65 });
   assert.equal(await heard(greek), 'Alt+Q,Alt+KeyQ');
   // Hebrew has Latin capitals with Shift.
-  await pressRaw(page, { key: 'A', code: 'KeyA', keyCode: 65, shiftKey: true });
+  await pressRaw(page, {
+    key: 'A',
+    code: 'KeyA',
+    keyCode: 65,
+    shiftKey: true,
+  });
   assert.equal(await heard(greek), 'Alt+Q,Alt+KeyQ');
   await pressRaw(page, { key: 'a', code: 'KeyA', keyCode: 65 });
   assert.equal(await heard(greek), 'Alt+KeyQ');
@@ -1122,6 +1009,4 @@ await check('blocks on a canvas can be read and stay valid', async page => {
   assert(!(await page.evaluate(held => ctx.selection.isValid(held), held)));
 });
 
-await browser.close();
-console.log(failures.length ? `${failures.length} failed` : 'All passed');
-process.exitCode = failures.length ? 1 : 0;
+await finish();

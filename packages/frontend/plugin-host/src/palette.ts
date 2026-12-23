@@ -4,8 +4,9 @@ import type * as Registry from '../../core/src/commands/registry';
 import type { EditorBridge } from './editor';
 import { PluginError } from './errors';
 import { Glyph } from './glyph';
-import { bindKeys, systemKeybinding } from './keybindings';
+import { bindKeys } from './keybindings';
 import type { Options } from './plugin';
+import { scopeOf } from './shortcuts';
 
 // Plugin commands in AFFiNE's palette, and native commands for plugins. The
 // registry loads after the host is constructed.
@@ -13,47 +14,80 @@ export function commandPalette(
   registry: () => typeof Registry | undefined,
   bridge: () => EditorBridge | undefined
 ) {
+  const all = () => registry()?.AffineCommandRegistry.getAll() ?? [];
   return {
-    palette: (command, run) => {
-      const { id, title, icon, editor, keybinding } = command;
-      if (
-        registry()
-          ?.AffineCommandRegistry.getAll()
-          .some(existing => existing.id === id)
-      ) {
+    palette: (command, run, shortcuts) => {
+      const { id, title, icon, editor } = command;
+      if (all().some(existing => existing.id === id)) {
         throw new PluginError('conflict', `Command collision: ${id}`);
       }
-      const limited = editor?.write || editor?.flavours || editor?.selection;
-      const scope = command.keybindingScope ?? (limited ? 'editor' : 'app');
-      const binding = keybinding && systemKeybinding(keybinding);
+      shortcuts.app = () =>
+        all().flatMap(command => {
+          // Those of plugins ask here themselves.
+          const keys = shortcuts.has(command.id)
+            ? undefined
+            : command.keyBinding;
+          return keys
+            ? [{ title: command.label.title, binding: keys.binding }]
+            : [];
+        });
+      let shown = title;
       const unregister = registry()?.registerAffineCommand({
         id,
-        label: title,
+        // The palette asks for this right after the condition below.
+        label: () => shown,
         icon: icon ? createElement(Glyph, { path: icon }) : null,
-        // Shown in the palette. The keys are bound below, by other rules.
-        keyBinding: binding ? { binding, skipRegister: true } : undefined,
-        preconditionStrategy: () => !editor || bridge()?.offers(id) !== false,
+        preconditionStrategy: () => {
+          const target = editor && bridge();
+          const offered = target && target.offer(id);
+          shown = (offered && offered.label) || title;
+          return !target || !!offered;
+        },
         run: () => {
           const target = editor && bridge();
           return target ? target.launch(id, 'palette', run) : run();
         },
       });
+      const registered = all().find(existing => existing.id === id);
+      if (!unregister || !registered) {
+        return () => {};
+      }
+      const active = () =>
+        shortcuts.runs(command) ? shortcuts.of(command) : undefined;
+      // Shown in the palette. The keys are bound below, by other rules.
+      Object.defineProperty(registered, 'keyBinding', {
+        get() {
+          const binding = active();
+          return binding && { binding, skipRegister: true };
+        },
+      });
       const pressed = (event: KeyboardEvent) => {
+        // Commands of the app can have come since, with the same keys.
+        if (!active()) {
+          return;
+        }
         const target = editor && bridge();
         if (!target) {
           event.preventDefault();
         }
-        (target ? target.press(event, id, scope, run) : run()).catch(
+        (target ? target.press(event, id, scopeOf(command), run) : run()).catch(
           console.error
         );
       };
-      const unbind =
-        unregister && binding
-          ? bindKeys(binding, pressed, scope === 'editor')
-          : undefined;
-      return () => {
+      let unbind: (() => void) | undefined;
+      const bind = () => {
         unbind?.();
-        unregister?.();
+        const binding = shortcuts.of(command);
+        unbind = binding
+          ? bindKeys(binding, pressed, scopeOf(command) === 'editor')
+          : undefined;
+      };
+      bind();
+      const off = shortcuts.changed.subscribe(bind);
+      return () => {
+        off();
+        unbind?.();
+        unregister();
       };
     },
     execute: id => {

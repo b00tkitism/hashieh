@@ -22,6 +22,7 @@ import type {
   SearchOptions,
   SearchPage,
 } from './search-query';
+import type { Shortcuts } from './shortcuts';
 import type { TaskQueue } from './tasks';
 import type { Timings } from './timings';
 import type { WorkspaceInfo } from './workspace';
@@ -223,7 +224,8 @@ export type Options = {
   timeout?: number;
   palette?: (
     meta: Manifest['contributes']['commands'][number],
-    run: (...args: unknown[]) => Promise<void>
+    run: (...args: unknown[]) => Promise<void>,
+    shortcuts: Shortcuts
   ) => () => void;
   execute?: (id: string) => unknown;
   /** Undefined when the service does not exist in the current scope. */

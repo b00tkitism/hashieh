@@ -76,7 +76,12 @@ export function createContext(
     () => host.grants.has(entry, 'workspace.write'),
     host.extensions.contributions.get(entry)
   );
-  const actions = host.actions.context(manifest, host.binding, lifetime, check);
+  const actions = host.actions.context(
+    key => host.ownsCommand(entry, key),
+    host.binding,
+    lifetime,
+    check
+  );
   const { run, runScheduled } = entry.tasks.context(lifetime);
   const search = searchAPI(host, entry, options, check);
   const secrets = host.secrets.context(
@@ -230,6 +235,10 @@ export function createContext(
         checkInteractive();
         // Callers pass JSON; the host itself forwards arguments untyped.
         return host.registerHandler(entry, key, fn as Handler);
+      },
+      add: (command: Parameters<typeof host.addCommand>[1]) => {
+        checkInteractive();
+        return host.addCommand(entry, command);
       },
       execute: (key: string, ...args: unknown[]) => {
         checkInteractive();

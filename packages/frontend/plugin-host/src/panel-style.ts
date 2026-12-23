@@ -325,8 +325,29 @@ button.ext-launcher[hidden] {
   flex: none;
   color: var(--affine-v2-icon-primary, #777);
 }
-.affine-ext-sheet .ext-actions button:first-child svg {
+.affine-ext-sheet .ext-actions > button:first-child svg {
   color: var(--ext-accent);
+}
+.affine-ext-sheet .ext-actions > :is(hr, [role='group']) {
+  grid-column: 1/-1;
+  margin: 0;
+}
+.affine-ext-sheet .ext-actions > hr {
+  border: 0;
+}
+.affine-ext-sheet .ext-actions > [role='group'] {
+  display: grid;
+  grid-template-columns: inherit;
+  gap: inherit;
+}
+.affine-ext-sheet .ext-actions .ext-caption {
+  grid-column: 1/-1;
+  margin: 4px;
+  font-size: 12px;
+  color: var(--ext-muted);
+}
+.affine-ext-sheet .ext-actions span {
+  flex: 1;
 }
 .affine-ext-sheet .ext-excerpt {
   font-size: 13px;

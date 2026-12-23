@@ -5954,6 +5954,54 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.commands"](): string;
     /**
+      * `Change`
+      */
+    ["com.affine.plugins.shortcut.change"](): string;
+    /**
+      * `Change the shortcut for {{name}}`
+      */
+    ["com.affine.plugins.shortcut.change-for"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Remove the shortcut for {{name}}`
+      */
+    ["com.affine.plugins.shortcut.remove-for"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Reset`
+      */
+    ["com.affine.plugins.shortcut.reset"](): string;
+    /**
+      * `Reset the shortcut for {{name}}`
+      */
+    ["com.affine.plugins.shortcut.reset-for"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Press the new shortcut`
+      */
+    ["com.affine.plugins.shortcut.press"](): string;
+    /**
+      * `Hold Ctrl, Alt or Command, or use a function key`
+      */
+    ["com.affine.plugins.shortcut.modifier"](): string;
+    /**
+      * `Off, because {{name}} uses these keys`
+      */
+    ["com.affine.plugins.shortcut.conflict"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `While you type in a note, AFFiNE uses these keys itself`
+      */
+    ["com.affine.plugins.shortcut.note"](): string;
+    /**
+      * `Unknown keys, so this shortcut does nothing`
+      */
+    ["com.affine.plugins.shortcut.invalid"](): string;
+    /**
       * `Find a command`
       */
     ["com.affine.plugins.find-command"](): string;

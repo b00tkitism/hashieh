@@ -11,7 +11,7 @@ import { catalogTransition, whileUsingFiles } from './catalog-lock';
 import { createContext } from './context';
 import { Decorations } from './decorations';
 import { DocMenus } from './doc-menus';
-import { errorText, PluginError, storageError } from './errors';
+import { errorText, parse, PluginError, storageError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import { Grants } from './grants';
 import type { Json } from './json';
@@ -41,6 +41,7 @@ import { ErrorLog, isTransient } from './plugin-errors';
 import { PluginPreferences } from './preferences';
 import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
+import { Shortcuts } from './shortcuts';
 import type { CatalogServer } from './startup';
 import { type StalledJobs, TaskQueue } from './tasks';
 import { Timings } from './timings';
@@ -49,6 +50,8 @@ import { addStyle, notify } from './ui';
 import { UnsavedWork } from './unsaved-work';
 import { ViewRegistry } from './view-registry';
 import { WorkspaceBinding } from './workspace';
+
+type Command = Manifest['contributes']['commands'][number];
 
 const maxStrikes = 3;
 
@@ -119,6 +122,7 @@ export class Host {
   readonly auth: PluginAuth;
   readonly views = new ViewRegistry(this);
   readonly docMenus = new DocMenus(this);
+  readonly shortcuts: Shortcuts;
   readonly grants: Grants;
   readonly unsavedWork: UnsavedWork;
   /**
@@ -161,6 +165,7 @@ export class Host {
   private stopNotice?: Notice;
 
   constructor(private readonly options: Options) {
+    this.shortcuts = new Shortcuts(options.storage);
     this.ai = new AITools(this, options);
     if (options.aiEdits && options.aiReview) {
       const proposals = new AIProposals(
@@ -666,30 +671,88 @@ export class Host {
   }
 
   private registerCommands(entry: Entry) {
-    const { manifest, lifetime } = entry;
-    for (const command of manifest.contributes.commands) {
-      const owner = this.commands.get(command.id);
-      if (owner) {
-        // resolvePlugins() reports this before the plugin loads.
-        throw new PluginError(
-          'conflict',
-          `Command ${command.id} belongs to ${owner.manifest.id}`
-        );
-      }
-      this.commands.set(command.id, entry);
-      this.actions.register(command, lifetime);
-      lifetime.add(() => this.commands.delete(command.id), 'host:command');
-      const off = this.options.palette?.(command, async (...args) => {
-        try {
-          await this.execute(command.id, ...args);
-        } catch (error) {
-          notify(`${manifest.name}: ${errorText(error)}`);
-        }
-      });
-      if (off) {
-        lifetime.add(off, 'host:command');
-      }
+    for (const command of entry.manifest.contributes.commands) {
+      entry.lifetime.add(this.connect(entry, command), 'host:command');
     }
+  }
+
+  private connect(entry: Entry, command: Command) {
+    const { manifest } = entry;
+    const { id } = command;
+    const owner = this.commands.get(id);
+    if (owner) {
+      // resolvePlugins() reports this before the plugin loads.
+      throw new PluginError(
+        'conflict',
+        `Command ${id} belongs to ${owner.manifest.id}`
+      );
+    }
+    const run = async (...args: unknown[]) => {
+      try {
+        await this.execute(id, ...args);
+      } catch (error) {
+        notify(`${manifest.name}: ${errorText(error)}`);
+      }
+    };
+    // First, because it refuses an ID that a command of the app has.
+    const off = this.options.palette?.(command, run, this.shortcuts);
+    const cleanups = [
+      this.actions.register(command),
+      this.shortcuts.register(command),
+      () => this.commands.delete(id),
+    ];
+    this.commands.set(id, entry);
+    return () => {
+      off?.();
+      cleanups.forEach(cleanup => cleanup());
+    };
+  }
+
+  /**
+   * Add a command that the manifest cannot know, such as one for each saved
+   * template. It lasts until the plugin stops or disposes of it.
+   */
+  addCommand(
+    entry: Entry,
+    options: Omit<Command, 'menus' | 'docs'> & {
+      run(...args: Json[]): unknown;
+    }
+  ) {
+    const { run, ...declared } = options;
+    // The same rules as in a manifest, also for the permissions it needs.
+    const { contributes } = parse(manifestSchema, {
+      ...entry.manifest,
+      contributes: { commands: [declared] },
+    });
+    const [command] = contributes.commands;
+    const { id, menus, docs } = command;
+    if (typeof run !== 'function' || menus || docs) {
+      throw new PluginError(
+        'invalid',
+        'An added command needs run, and cannot have menus or docs'
+      );
+    }
+    const disconnect = this.connect(entry, command);
+    this.handlers.set(id, run as Handler);
+    this.update();
+    return entry.lifetime.add(() => {
+      disconnect();
+      this.handlers.delete(id);
+      this.update();
+    }, 'command');
+  }
+
+  /** The commands of a plugin, with those that it added while running. */
+  commandsOf(entry: Entry) {
+    const { commands } = entry.manifest.contributes;
+    const added = [...this.commands].flatMap(([id, owner]) =>
+      owner === entry ? (this.actions.get(id) ?? []) : []
+    );
+    return [...new Set([...commands, ...added])];
+  }
+
+  ownsCommand(entry: Entry, id: string) {
+    return this.commands.get(id) === entry;
   }
 
   async start() {
@@ -1462,7 +1525,10 @@ export class Host {
   /** Why these changes cannot be made together, and what they would stop. */
   checkChanges(changes: readonly (string | PlannedChange)[]) {
     const plan = changes.map(change => this.plan(change));
-    const targets = plan.map(change => ({ ...change, ...this.target(change) }));
+    const targets = plan.map(change => ({
+      ...change,
+      ...this.target(change),
+    }));
     const changed = new Set(plan.map(({ id }) => id));
     const failures = this.enableIssues(
       targets.flatMap(({ manifest, alternate }) =>

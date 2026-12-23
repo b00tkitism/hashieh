@@ -3,8 +3,15 @@ import type * as Y from 'yjs';
 import { isDenied } from './read-permission';
 import type { Workspace, WorkspaceBinding } from './workspace';
 
+/**
+ * How the user selected it. A cell stands for the table or database around it,
+ * and `canvas` for a block on a canvas, but not for a shape.
+ */
+export type Kind = 'text' | 'block' | 'image' | 'cell' | 'canvas';
+
 /** The block, or the text in it, that a command acts on. */
 export type Target = {
+  kind: Kind;
   workspace: string;
   doc: string;
   id: string;

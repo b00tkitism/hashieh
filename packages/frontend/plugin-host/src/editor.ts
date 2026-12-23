@@ -6,19 +6,28 @@ import {
   TextSelection,
 } from '@blocksuite/affine/std';
 import { Text } from '@blocksuite/affine/store';
-import { html } from 'lit';
 import type * as Y from 'yjs';
 
+import {
+  fallbackIcon,
+  moreMenu,
+  refreshToolbar,
+  rememberToolbar,
+  slashItems,
+  toolbarButtons,
+} from './action-menus';
 import type { Source } from './actions';
 import { canvasTools } from './canvas-native';
-import { errorText, PluginError } from './errors';
+import { errorText } from './errors';
 import type { Host } from './host';
 import { isField } from './keybindings';
+import { isLocked, rectsOf, selections, selectPlaces } from './selection';
 import {
   blockRevision,
   isSameSelection,
   isTargetValid,
   isWritable,
+  type Kind,
   type Target,
 } from './targets';
 import { notify } from './ui';
@@ -26,22 +35,10 @@ import { notify } from './ui';
 /** How long a pane may take to become the active one after its first key. */
 const activationTimeout = 1000;
 
-const fallbackIcon = 'M5 5h14v14H5zM8 12h8m-4-4v8';
-const icon = (path = fallbackIcon) =>
-  html` <svg
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.75"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d=${path}></path>
-  </svg>`;
-type Toolbar = { host: EditorHost; getCurrentModel(): { id: string } | null };
+type Toolbar = Parameters<typeof rememberToolbar>[1] & {
+  host: EditorHost;
+  getCurrentModel(): { id: string } | null;
+};
 type Slash = { std: { host: EditorHost }; model: { id: string } };
 type Key = { identifierName: string; variant: string };
 type Container = {
@@ -75,7 +72,7 @@ function isOwnText(element: HTMLElement) {
 }
 
 type Command = ReturnType<Host['actions']['list']>[number];
-type Execute = (...targets: Target[]) => Promise<unknown>;
+type Execute = (...args: unknown[]) => Promise<unknown>;
 type Badges = Map<string, HTMLButtonElement>;
 
 // The only place the stable actions API knows the pinned editor's DI variants.
@@ -115,46 +112,29 @@ export class EditorBridge {
       const editor = this.current();
       return editor ? this.selected(editor) : [];
     };
-    actions.select = at => {
-      const editor = this.current();
-      const target = editor && this.target(editor, at.id);
-      if (
-        !editor ||
-        !target ||
-        target.doc !== at.doc ||
-        target.workspace !== at.workspace
-      ) {
-        throw new PluginError(
-          'stale',
-          'Selection belongs to a different document or block'
-        );
-      }
-      const { selection } = editor.std;
-      const { id: blockId, offset: index, length } = at;
-      if (index === -1 && length === 0) {
-        selection.setGroup('note', [
-          selection.create(BlockSelection, { blockId }),
-        ]);
-        return;
-      }
-      const text = editor.store.getBlock(blockId)?.model.text;
-      if (
-        !text ||
-        !Number.isSafeInteger(index) ||
-        !Number.isSafeInteger(length) ||
-        index < 0 ||
-        length < 0 ||
-        index + length > text.length
-      ) {
-        throw new PluginError('invalid', 'Invalid selection');
-      }
-      selection.setGroup('note', [
-        selection.create(TextSelection, {
-          from: { blockId, index, length },
-          to: null,
-        }),
-      ]);
+    actions.hasMore = ([at]) => {
+      const elements = this.selectedElements();
+      return elements.length > 1 && elements.includes(at?.id);
     };
+    actions.select = places =>
+      selectPlaces(
+        this.current(),
+        places,
+        (editor, id) => this.target(editor, id),
+        (editor, selection) => this.between(editor, selection)
+      );
+    actions.rects = places => {
+      const editor = this.current();
+      return (places ?? actions.read()).flatMap(at =>
+        editor?.store.id === at.doc &&
+        this.host.binding.current?.id === at.workspace
+          ? rectsOf(editor, at)
+          : []
+      );
+    };
+    actions.presented.subscribe(() =>
+      this.editors.forEach(editor => refreshToolbar(editor))
+    );
     binding.activeChanged.subscribe(() => {
       actions.selectionChanged.emit();
       this.refresh();
@@ -164,27 +144,24 @@ export class EditorBridge {
 
   private selected(editor: EditorHost) {
     const targets: Target[] = [];
-    const add = (id: string) => {
-      const at = this.target(editor, id);
-      if (at && !targets.some(({ id }) => id === at.id)) {
-        targets.push(at);
+    const text = this.textSelection(editor);
+    for (const { id, kind, selected } of selections(editor)) {
+      if (text && kind === 'text' && id === text.to?.blockId) {
+        targets.push(...this.between(editor, text));
       }
-    };
-    for (const item of editor.std.selection.value) {
-      if (item instanceof TextSelection) {
-        add(item.blockId);
-        if (item.to && item.to.blockId !== item.from.blockId) {
-          targets.push(...this.intermediateBlocks(editor, item));
-          add(item.to.blockId);
-        }
-      } else if (item instanceof BlockSelection || item.type === 'image') {
-        add(item.blockId);
-      } else if (item instanceof SurfaceSelection && !item.editing) {
-        // Shapes and connectors are no blocks. ctx.canvas has their selection.
-        item.elements.forEach(add);
+      const at = this.target(editor, id, kind);
+      if (at && !targets.some(({ id }) => id === at.id)) {
+        targets.push(selected === undefined ? at : { ...at, selected });
       }
     }
     return targets;
+  }
+
+  // The toolbar draws in an effect, which must not follow the selection too.
+  private textSelection(editor: EditorHost) {
+    return editor.std.selection.value.find(
+      (item): item is TextSelection => item instanceof TextSelection
+    );
   }
 
   // What is selected on a canvas, with the shapes and connectors.
@@ -195,7 +172,8 @@ export class EditorBridge {
     );
   }
 
-  private intermediateBlocks(editor: EditorHost, selection: TextSelection) {
+  // The blocks from one end of a selection to the other, without these two.
+  private between(editor: EditorHost, selection: TextSelection) {
     const { range } = editor.std;
     const selected = range.textSelectionToRange(selection);
     if (!selected) {
@@ -215,6 +193,7 @@ export class EditorBridge {
       const target = this.target(editor, blockId);
       if (target) {
         if (model.text) {
+          target.kind = 'text';
           target.offset = 0;
           target.length = model.text.length;
           target.selected = model.text.toString();
@@ -329,6 +308,13 @@ export class EditorBridge {
       return;
     }
     event.preventDefault();
+    // One press runs one command. BlockSuite and the app listen above the page,
+    // where the pane has already seen that it is used.
+    document.documentElement.addEventListener(
+      'keydown',
+      key => key === event && key.stopPropagation(),
+      { once: true }
+    );
     this.syncShortcutSelection(editor);
     const targets = this.selected(editor);
     // This can be the first key in a pane. AFFiNE makes that pane the active
@@ -386,19 +372,13 @@ export class EditorBridge {
     }
   }
 
-  private target(editor: EditorHost, id?: string): Target | undefined {
+  private target(
+    editor: EditorHost,
+    id: string,
+    kind: Kind = 'block'
+  ): Target | undefined {
     const ws = this.host.binding.current;
     if (!ws || !this.isNote(editor)) {
-      return;
-    }
-    const selections = editor.std.selection.value;
-    const text = selections.find(
-      (s): s is TextSelection => s instanceof TextSelection
-    );
-    id ??=
-      text?.blockId ??
-      selections.find(s => s instanceof BlockSelection)?.blockId;
-    if (!id) {
       return;
     }
     const model = editor.store.getBlock(id)?.model;
@@ -408,16 +388,13 @@ export class EditorBridge {
     ) {
       return;
     }
-    const point =
-      text?.from.blockId === id
-        ? text.from
-        : text?.to?.blockId === id
-          ? text.to
-          : null;
+    const text = this.textSelection(editor);
+    const point = [text?.from, text?.to].find(part => part?.blockId === id);
     const blocks = editor.store.spaceDoc.getMap<Y.Map<unknown>>('blocks');
     const offset = point?.index ?? -1;
     const length = point?.length ?? 0;
     return {
+      kind: point ? 'text' : kind,
       workspace: ws.id,
       doc: editor.store.id,
       id,
@@ -427,15 +404,15 @@ export class EditorBridge {
         ? (model.text?.toString() ?? '').slice(offset, offset + length)
         : '',
       flavour: model.flavour,
-      writable: this.writable(editor),
+      writable: this.writable(editor) && !isLocked(editor, id),
       revision: blockRevision(blocks, id),
     };
   }
 
-  /** Whether the palette can offer this command for the current selection. */
-  offers(id: string) {
+  /** What the palette shows for the current selection, if anything. */
+  offer(id: string) {
     const { actions } = this.host;
-    return !!actions.resolve(id, actions.read(), 'palette');
+    return actions.resolve(id, actions.read(), 'palette');
   }
 
   /** Run a command on the current selection. */
@@ -447,32 +424,40 @@ export class EditorBridge {
    * Run a command on targets that were read earlier, such as when a menu
    * opened. Nothing runs if the note, a block or its text changed since, or if
    * the handler would find another selection than the one it was started on.
+   * `choice` is an entry that the presenter added below the command.
    */
   async run(
     id: string,
     targets: Target[],
     source: Source | 'marker',
     execute: Execute = (...args) =>
-      this.host.execute(id, ...args).catch(error => notify(errorText(error)))
+      this.host.execute(id, ...args).catch(error => notify(errorText(error))),
+    choice?: string
   ) {
     const { actions, binding } = this.host;
     // Without a target, the command acts on the active note.
     const { workspace: startedIn, activeDocId: startedOn } = binding;
     const elements = this.selectedElements();
-    // The handler gets a single block. Anything else, it reads by itself.
+    const hasMore = actions.hasMore(targets);
+    // The handler gets a single block, or all if it can take several. Anything
+    // else, it reads by itself.
     const readsSelection =
-      targets.length !== 1 ||
-      (elements.length > 1 && elements.includes(targets[0].id));
+      !(targets.length && actions.isMultiple(id)) &&
+      (targets.length !== 1 || hasMore);
     const isReselected = () =>
       readsSelection &&
       (this.selectedElements().join() !== elements.join() ||
         (targets.length !== 1 && !isSameSelection(actions.read(), targets)));
     const check = () => {
       const { workspace } = binding;
+      const editor = this.current();
       const now = targets.map(at => ({
         ...at,
         writable:
-          at.writable && !!workspace && isWritable(binding, workspace, at.doc),
+          at.writable &&
+          !!workspace &&
+          isWritable(binding, workspace, at.doc) &&
+          !(editor && isLocked(editor, at.id)),
       }));
       if (
         workspace !== startedIn ||
@@ -484,8 +469,15 @@ export class EditorBridge {
         return;
       }
       const found = actions.resolve(id, now, source);
-      if (!found) {
+      const picked = found?.item?.items?.find(item => item.id === choice);
+      if (
+        !found ||
+        found.item?.disabled ||
+        picked?.disabled ||
+        (choice !== undefined && !picked)
+      ) {
         notify(I18n['com.affine.plugins.action-unavailable']());
+        return;
       }
       return found;
     };
@@ -497,16 +489,48 @@ export class EditorBridge {
     await this.host.prepare(id).catch(() => {});
     const found = check();
     if (found) {
-      await (found.at ? execute(found.at) : execute());
+      await (choice === undefined
+        ? execute(...found.args)
+        : execute(...found.args, choice));
+      // What it changed can be what a toggle shows.
+      actions.presented.emit();
     }
   }
 
   // The toolbar stays open while others edit. Take the selection that the
   // user sees, unless its text is a different one.
-  private runLive(id: string, editor: EditorHost, at: Target, source: Source) {
-    const now = this.target(editor, at.id);
-    const same = now?.selected === at.selected && now.length === at.length;
-    return this.run(id, [now && same ? now : at], source);
+  private runLive(
+    id: string,
+    editor: EditorHost,
+    targets: Target[],
+    source: Source,
+    choice?: string
+  ) {
+    const live = targets.map(at => {
+      const now = this.target(editor, at.id, at.kind);
+      // The text of a cell is not known from its block.
+      const same =
+        at.kind === 'cell' ||
+        (now?.selected === at.selected && now.length === at.length);
+      return now && same ? { ...now, selected: at.selected } : at;
+    });
+    return this.run(id, live, source, undefined, choice);
+  }
+
+  // What the toolbar is about: the selection, or else a block under the
+  // pointer or a link in the text.
+  private toolbarTargets(context: Toolbar) {
+    const editor = context.host;
+    const selected = selections(editor);
+    const id = context.getCurrentModel()?.id;
+    if (id === undefined || selected.some(item => item.id === id)) {
+      return {
+        targets: this.selected(editor),
+        several: selected.length > 1,
+      };
+    }
+    const at = this.target(editor, id);
+    return { targets: at ? [at] : [], several: false };
   }
 
   setup(container: unknown) {
@@ -521,28 +545,21 @@ export class EditorBridge {
       id: surface === 'toolbar' ? 'x.extensions' : 'b.extensions',
       placement: surface === 'toolbar' ? 2 : 4,
       generate: (context: Toolbar) => {
-        const selection = context.host.std.selection.value;
-        const multi =
-          selection.some(s => s instanceof TextSelection && s.to) ||
-          selection.filter(s => s instanceof BlockSelection).length > 1;
-        const at =
-          !multi && this.target(context.host, context.getCurrentModel()?.id);
-        const items = at ? this.host.actions.forTarget(at, surface) : [];
+        const editor = context.host;
+        rememberToolbar(editor, context);
+        const { targets, several } = this.toolbarTargets(context);
+        const items = this.host.actions.forTargets(targets, surface, several);
+        const run = (id: string, choice?: string) => {
+          this.runLive(id, editor, targets, surface, choice).catch(
+            console.error
+          );
+        };
         return {
           when: !!items.length,
-          actions: items.map(item => ({
-            id: `extension-${item.id.replaceAll('.', '-')}`,
-            label: item.title,
-            icon: icon(item.icon),
-            tooltip: surface === 'toolbar' ? item.title : undefined,
-            run: () => {
-              if (at) {
-                this.runLive(item.id, context.host, at, surface).catch(
-                  console.error
-                );
-              }
-            },
-          })),
+          content:
+            surface === 'toolbar'
+              ? toolbarButtons(items, context, run)
+              : moreMenu(items, run),
         };
       },
     }));
@@ -571,20 +588,16 @@ export class EditorBridge {
           if (!at?.writable) {
             return [];
           }
-          return this.host.actions
-            .forTarget(at, 'slash')
-            .map((item, index) => ({
-              name: item.title,
-              icon: icon(item.icon),
-              group: `8_Notes@${index}`,
-              searchAlias: [item.id.split('.').at(-1), ...item.aliases],
-              action: ({ std, model }: Slash) => {
-                const after = this.target(std.host, model.id);
-                if (after) {
-                  this.run(item.id, [after], 'slash').catch(console.error);
-                }
-              },
-            }));
+          const items = this.host.actions.forTargets([at], 'slash');
+          return slashItems(items, (id, choice) => {
+            // Without the text that opened the menu.
+            const after = this.target(std.host, model.id);
+            if (after) {
+              this.run(id, [after], 'slash', undefined, choice).catch(
+                console.error
+              );
+            }
+          });
         },
       })
     );
@@ -763,7 +776,13 @@ export class EditorBridge {
       if (at) {
         // A marker belongs to the whole block, even if some of its text
         // happens to be selected.
-        const whole = { ...at, offset: -1, length: 0, selected: '' };
+        const whole: Target = {
+          ...at,
+          kind: 'block',
+          offset: -1,
+          length: 0,
+          selected: '',
+        };
         this.run(command.id, [whole], 'marker').catch(console.error);
       }
     };

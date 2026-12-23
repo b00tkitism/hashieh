@@ -2,9 +2,9 @@ import { useI18n } from '@affine/i18n';
 import { useId, useState } from 'react';
 
 import { changelogText } from './changelog';
+import { errorText } from './errors';
 import { Glyph } from './glyph';
 import type { Host, PlannedChange } from './host';
-import { shortcutLabel } from './keybindings';
 import {
   changes,
   newPermissions,
@@ -18,6 +18,7 @@ import { PluginProblems } from './plugin-problems';
 import { changeLabel, reviewChanges, reviewPlugins } from './review-dialog';
 import { classifyChange } from './revisions';
 import { SettingsForm } from './settings-form';
+import { CommandShortcuts } from './shortcut-settings';
 import { PluginSlot } from './slots';
 import { notify } from './ui';
 
@@ -102,7 +103,7 @@ function Diagnostics({ entry }: { entry: Entry }) {
           navigator.clipboard
             .writeText(JSON.stringify(report, null, 2))
             .then(() => notify('Report copied'))
-            .catch(error => notify(String(error)));
+            .catch(error => notify(errorText(error)));
         }}
       >
         Copy report
@@ -485,18 +486,11 @@ export function PluginRow({
               <b>{t['com.affine.plugins.used-by']()}</b> {dependents.join(', ')}
             </p>
           )}
-          {manifest.contributes.commands.map(command => (
-            <div key={command.id} className="ext-command">
-              <span>{command.editor?.title ?? command.title}</span>
-              <kbd>
-                {command.keybinding
-                  ? shortcutLabel(command.keybinding)
-                  : command.editor?.surfaces.includes('slash')
-                    ? `/${command.editor.aliases?.[0] ?? command.id.split('.').at(-1)}`
-                    : ''}
-              </kbd>
-            </div>
-          ))}
+          <CommandShortcuts
+            runtime={runtime}
+            entry={entry}
+            editable={enabled}
+          />
           {(source.installed || source.recorded) && (
             <button className="ext-danger" disabled={busy} onClick={remove}>
               {t['com.affine.plugins.remove']()}
