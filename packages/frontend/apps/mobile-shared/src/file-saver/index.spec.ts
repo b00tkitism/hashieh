@@ -131,6 +131,28 @@ describe('saveBlobWithFileSaver', () => {
     expect(plugin.discard).not.toHaveBeenCalled();
   });
 
+  const saveToFiles = 'com.apple.DocumentManagerUICore.SaveToFiles';
+  const copy = 'com.apple.UIKit.activity.CopyToPasteboard';
+  it.each([
+    [{ saved: true, activity: saveToFiles }, true],
+    // These complete without storing a file.
+    [{ saved: true, activity: copy }, undefined],
+    [{ saved: true, activity: '' }, undefined],
+    [{ saved: true, activity: saveToFiles, error: 'Disk full' }, undefined],
+    [{ saved: false, activity: saveToFiles, error: 'Disk full' }, undefined],
+    [{ saved: false, activity: '' }, false],
+    [{ saved: false, activity: copy }, false],
+  ])('maps the share sheet result %o to saved: %s', async (result, saved) => {
+    const { plugin } = createPlugin({ save: vi.fn(async () => result) });
+
+    const outcome = await saveBlobWithFileSaver(
+      plugin,
+      new Blob(['data']),
+      'a.txt'
+    );
+    expect(outcome).toEqual(saved === undefined ? undefined : { saved });
+  });
+
   it('stops before the dialog and discards the staged file when aborted', async () => {
     const controller = new AbortController();
     const { plugin } = createPlugin({

@@ -14,15 +14,21 @@ export interface FileSaverPlugin {
   append(options: { id: string; data: string }): Promise<void>;
   /**
    * Shows the platform UI for the staged file and deletes it afterwards.
-   * `saved` is false when the user dismissed the UI.
+   * `saved` is false when the user dismissed the UI. iOS also names the chosen
+   * activity, because Copy or Print complete too without storing a file.
    */
-  save(options: { id: string }): Promise<{ saved: boolean }>;
+  save(options: {
+    id: string;
+  }): Promise<{ saved: boolean; activity?: string; error?: string }>;
   /** Deletes a staged file that will not be saved. Unknown ids are ignored. */
   discard(options: { id: string }): Promise<void>;
 }
 
 // 2 MiB of bytes per bridge call (about 2.7 MB of base64).
 export const FILE_SAVER_CHUNK_SIZE = 2 * 1024 * 1024;
+
+// The share sheet's "Save to Files". UIKit has no public constant for it.
+const SAVE_TO_FILES = 'com.apple.DocumentManagerUICore.SaveToFiles';
 
 export const FileSaver = registerPlugin<FileSaverPlugin>('FileSaver');
 
@@ -34,7 +40,7 @@ export async function saveBlobWithFileSaver(
     signal,
     onProgress,
   }: { signal?: AbortSignal; onProgress?: (done: number) => void } = {}
-): Promise<{ saved: boolean }> {
+): Promise<{ saved: boolean } | void> {
   signal?.throwIfAborted();
   const { id } = await plugin.begin({
     name,
@@ -53,7 +59,14 @@ export async function saveBlobWithFileSaver(
       onProgress?.(Math.min(1, (offset + FILE_SAVER_CHUNK_SIZE) / blob.size));
     }
     signal?.throwIfAborted();
-    return await plugin.save({ id });
+    const { saved, activity, error } = await plugin.save({ id });
+    // Callers may delete the original after `saved`, so only claim what is
+    // certain.
+    const stored = activity === undefined || activity === SAVE_TO_FILES;
+    if (error || (saved && !stored)) {
+      return;
+    }
+    return { saved };
   } catch (error) {
     // The native side deletes the file once `save` settles; this covers
     // the calls that never got that far.
