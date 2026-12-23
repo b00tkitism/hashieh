@@ -530,5 +530,7 @@ node packages/frontend/plugin-host/test/credentials-browser.mjs
 node packages/frontend/plugin-host/test/credentials-browser.mjs --webkit
 node packages/frontend/plugin-host/test/net-browser.mjs
 node packages/frontend/plugin-host/test/net-browser.mjs --webkit
+node packages/frontend/plugin-host/test/net-bodies-browser.mjs
+node packages/frontend/plugin-host/test/net-bodies-browser.mjs --webkit
 xvfb-run -a node packages/frontend/plugin-host/test/desktop-net.mjs
 ```

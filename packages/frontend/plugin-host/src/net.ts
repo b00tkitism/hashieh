@@ -67,6 +67,78 @@ function readHeaders(values: [string, string][]) {
   return headers;
 }
 
+/**
+ * The body of a request. Browsers report one that cannot be read as they
+ * report a server that is down, so `check` throws the real reason if there is
+ * one.
+ */
+function requestBody(
+  body: RequestInit['body'],
+  signal: AbortSignal
+): { content: RequestInit['body']; check: () => Promise<void> } {
+  const kind = Object.prototype.toString.call(body).slice(8, -1);
+  if (kind !== 'ReadableStream') {
+    return {
+      content: body,
+      check: async () => {
+        // Only these can refer to files. Reading all of it finds a file
+        // anywhere inside, and keeps nothing in memory.
+        if (!['Blob', 'File', 'FormData'].includes(kind)) {
+          return;
+        }
+        const reader = new Response(body).body?.getReader();
+        try {
+          while (
+            reader &&
+            !(await abortable(signal, readSource(reader.read()))).done
+          );
+        } finally {
+          reader?.cancel().catch(() => {});
+        }
+      },
+    };
+  }
+  const stream = body as ReadableStream<unknown>;
+  let reader: ReadableStreamDefaultReader<unknown> | undefined;
+  let failure: { error: unknown } | undefined;
+  return {
+    content: new ReadableStream(
+      {
+        pull: async controller => {
+          try {
+            reader ??= stream.getReader();
+            const { done, value } = await abortable(signal, reader.read());
+            if (done) {
+              controller.close();
+              return;
+            }
+            if (
+              Object.prototype.toString.call(value) !== '[object Uint8Array]'
+            ) {
+              throw new PluginError(
+                'invalid',
+                'A body stream must contain Uint8Array chunks'
+              );
+            }
+            controller.enqueue(value);
+          } catch (error) {
+            failure = { error };
+            reader?.cancel(error).catch(() => {});
+            throw error;
+          }
+        },
+        cancel: reason => (reader ?? stream).cancel(reason),
+      },
+      { highWaterMark: 0 }
+    ),
+    check: async () => {
+      if (failure) {
+        throw failure.error;
+      }
+    },
+  };
+}
+
 /** Requests through the app itself, which CORS does not limit. */
 class NativeRequest {
   private readonly id = crypto.randomUUID();
@@ -82,7 +154,6 @@ class NativeRequest {
     try {
       answer = await abortable(this.signal, this.send(request));
     } catch (cause) {
-      this.close();
       this.signal.throwIfAborted();
       throw unreachable(this.url, cause, 'The app did not answer.');
     }
@@ -106,22 +177,31 @@ class NativeRequest {
 
   async open(method: string, headers: Headers, body: Blob) {
     const { id, url } = this;
-    for (let start = 0; start < body.size; start += partSize) {
-      const part = await body.slice(start, start + partSize).arrayBuffer();
-      await this.ask({ type: 'write', id, data: new Uint8Array(part) });
+    try {
+      for (let start = 0; start < body.size; start += partSize) {
+        // A slice, or a file inside a Blob, is first read here.
+        const part = await readSource(
+          body.slice(start, start + partSize).arrayBuffer()
+        );
+        await this.ask({ type: 'write', id, data: new Uint8Array(part) });
+      }
+      const answer = await this.ask({
+        type: 'open',
+        id,
+        url: url.href,
+        method,
+        headers: [...headers],
+      });
+      return {
+        status: answer.status ?? 0,
+        statusText: answer.statusText ?? '',
+        headers: readHeaders(answer.headers ?? []),
+      };
+    } catch (error) {
+      // The app holds the parts that it already has.
+      this.close();
+      throw error;
     }
-    const answer = await this.ask({
-      type: 'open',
-      id,
-      url: url.href,
-      method,
-      headers: [...headers],
-    });
-    return {
-      status: answer.status ?? 0,
-      statusText: answer.statusText ?? '',
-      headers: readHeaders(answer.headers ?? []),
-    };
   }
 
   /** Reads as fast as the plugin does. */
@@ -149,6 +229,7 @@ class NativeRequest {
             }
           } catch (error) {
             stop();
+            this.close();
             // After an abort the stream has already failed with its reason.
             signal.throwIfAborted();
             throw error;
@@ -167,9 +248,17 @@ class NativeRequest {
 async function nativeFetch(
   { send, allow }: NetworkOptions & { send: SendRequest },
   request: Request,
-  stop: AbortSignal
+  stop: AbortSignal,
+  checkBody: () => Promise<void>
 ) {
-  let body = await abortable(stop, readSource(request.blob()));
+  let body: Blob;
+  try {
+    body = await abortable(stop, readSource(request.blob()));
+  } catch (error) {
+    stop.throwIfAborted();
+    await checkBody();
+    throw error;
+  }
   if (body.size > maxBody) {
     throw new PluginError('limit', 'A request can hold at most 100 MB');
   }
@@ -247,6 +336,7 @@ async function browserFetch(
   { allow, allowed, isApp, platform }: NetworkOptions,
   request: Request,
   stop: AbortSignal,
+  checkBody: () => Promise<void>,
   credentials?: RequestCredentials
 ) {
   const url = new URL(request.url);
@@ -263,11 +353,15 @@ async function browserFetch(
     });
   } catch (error) {
     signal.throwIfAborted();
-    throw unreachable(
+    const failure = unreachable(
       url,
       error,
       'It may be down, or not allow requests from this app (CORS).'
     );
+    if (failure.code !== 'offline') {
+      await checkBody();
+    }
+    throw failure;
   }
   // A browser follows redirects by itself and names only the last address.
   if (response.redirected) {
@@ -345,8 +439,15 @@ export function networkAPI(options: NetworkOptions) {
         const stop = until(init.signal);
         stop.throwIfAborted();
         let request: Request;
+        const body = requestBody(init.body, stop);
+        const create = (body: RequestInit['body']) =>
+          new Request(url, { ...init, body, mode: 'cors', signal: null });
         try {
-          request = new Request(url, { ...init, mode: 'cors', signal: null });
+          request = create(init.body);
+          if (body.content !== init.body) {
+            // The first one has checked that the stream can be sent.
+            request = create(body.content);
+          }
         } catch (error) {
           throw new PluginError(
             'invalid',
@@ -355,8 +456,8 @@ export function networkAPI(options: NetworkOptions) {
           );
         }
         return send
-          ? nativeFetch({ ...options, send }, request, stop)
-          : browserFetch(options, request, stop, init.credentials);
+          ? nativeFetch({ ...options, send }, request, stop, body.check)
+          : browserFetch(options, request, stop, body.check, init.credentials);
       })();
     },
     connect: (

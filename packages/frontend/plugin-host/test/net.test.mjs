@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { openAsBlob } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { createHost, fixture, id, memory } from './host-fixture.mjs';
@@ -525,24 +529,134 @@ test('native requests check each redirect before they follow it', async t => {
   assert.equal(head.body, null);
 });
 
-test('a native request whose body cannot be read is a plugin error', async () => {
+test('a request whose file changed is stale, wherever the file is', async t => {
+  const address = await serve(t, (request, response) => {
+    request.resume();
+    request.on('end', () => response.end('ok'));
+  });
+  const root = await mkdtemp(join(tmpdir(), 'net-'));
+  t.after(() => rm(root, { recursive: true }));
+  const path = join(root, 'picked');
   const { send, requests } = native();
-  const { context } = await install({}, { platform: 'desktop', net: send });
-  const cause = new TypeError('Failed to fetch');
-  const body = new ReadableStream({ pull: stream => stream.error(cause) });
-  const upload = { method: 'POST', body, duplex: 'half' };
-  await assert.rejects(context.net.fetch(service, upload), error => {
+  const hosts = { hosts: [address] };
+  const web = await install(hosts);
+  const app = await install(hosts, { platform: 'desktop', net: send });
+  const upload = ({ context }, body) =>
+    context.net.fetch(`http://${address}/`, { method: 'POST', body });
+  const stale = error => {
     assert.equal(error.name, 'PluginError');
     assert.equal(error.code, 'stale');
-    assert.equal(error.cause, cause);
+    assert.match(error.message, /file changed or was deleted/);
     return true;
+  };
+  const bodies = [
+    file => file,
+    file => file.slice(0, 4),
+    file => new Blob(['head', file, 'tail']),
+  ];
+  for (const client of [web, app]) {
+    for (const wrap of bodies) {
+      await writeFile(path, 'some content');
+      const body = wrap(await openAsBlob(path));
+      assert.equal((await upload(client, body)).status, 200);
+      await writeFile(path, 'other content, and longer');
+      await assert.rejects(upload(client, body), stale);
+    }
+  }
+
+  // The app must not keep the parts that it already has.
+  await writeFile(path, Buffer.alloc(3 * 1024 * 1024));
+  const large = await openAsBlob(path);
+  // Node reads the file here. Chromium does not for a file inside a Blob.
+  t.mock.method(Request.prototype, 'blob', async () => large);
+  requests.length = 0;
+  const changing = await install(hosts, {
+    platform: 'desktop',
+    net: async request => {
+      const answer = await send(request);
+      if (request.type === 'write') {
+        await writeFile(path, 'changed');
+      }
+      return answer;
+    },
   });
-  const stop = new AbortController();
-  stop.abort();
-  await assert.rejects(context.net.fetch(service, { signal: stop.signal }), {
-    name: 'AbortError',
+  await assert.rejects(upload(changing, large), stale);
+  assert.deepEqual(
+    requests.map(({ type }) => type),
+    ['write', 'close']
+  );
+  assert.equal(requests[0].id, requests[1].id);
+});
+
+test('a failed body stream rejects with its own error', async t => {
+  const address = await serve(t, (request, response) => {
+    request.on('error', () => {});
+    request.resume();
+    request.on('end', () => response.end('ok'));
   });
+  const { send, requests } = native();
+  const hosts = { hosts: [address] };
+  const web = await install(hosts);
+  const app = await install(hosts, { platform: 'desktop', net: send });
+  for (const { context } of [web, app]) {
+    const upload = (source, init) =>
+      context.net.fetch(`http://${address}/`, {
+        method: 'POST',
+        body: new ReadableStream(source),
+        duplex: 'half',
+        ...init,
+      });
+    for (const failure of [
+      new DOMException('Cancelled by the user', 'AbortError'),
+      new Error('Encryption key missing'),
+      new TypeError('Failed to fetch'),
+    ]) {
+      await assert.rejects(
+        upload({ pull: stream => stream.error(failure) }),
+        error => error === failure
+      );
+    }
+    await assert.rejects(
+      upload({
+        pull: stream => {
+          stream.enqueue('text');
+          stream.close();
+        },
+      }),
+      { code: 'invalid', message: /Uint8Array/ }
+    );
+    // Stopping the request stops the plugin's stream too.
+    const stop = new AbortController();
+    const reason = new Error('enough');
+    const cancelled = Promise.withResolvers();
+    let pulls = 0;
+    const stopped = upload(
+      {
+        pull: stream =>
+          pulls++ ? stop.abort(reason) : stream.enqueue(new Uint8Array(1)),
+        cancel: cancelled.resolve,
+      },
+      { signal: stop.signal }
+    );
+    await assert.rejects(stopped, error => error === reason);
+    assert.equal(await cancelled.promise, reason);
+    // The browser's own checks still apply to the plugin's stream.
+    const used = new Blob(['x']).stream();
+    await used.getReader().read();
+    await assert.rejects(upload({}, { body: used }), { code: 'invalid' });
+  }
   assert.deepEqual(requests, []);
+  const sent = await app.context.net.fetch(`http://${address}/`, {
+    method: 'POST',
+    body: new Blob(['some ', 'content']).stream(),
+    duplex: 'half',
+  });
+  assert.equal(await sent.text(), 'ok');
+  assert.equal(String(Buffer.from(requests[0].data)), 'some content');
+  await assert.rejects(
+    app.context.net.fetch(service, { signal: AbortSignal.abort() }),
+    { name: 'AbortError' }
+  );
 });
 
 test('native responses stream, stop with their signal and leave nothing open', async t => {
