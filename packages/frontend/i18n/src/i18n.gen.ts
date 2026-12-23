@@ -5844,11 +5844,117 @@ export function useAFFiNEI18N(): {
         dependents: string;
     }>): string;
     /**
-      * `Remove {{name}} and its device data?`
+      * `Remove {{name}} and its device data? What it saved in the workspace stays until you delete it in the plugin's details.`
       */
     ["com.affine.plugins.remove-confirm"](options: {
         readonly name: string;
     }): string;
+    /**
+      * `Workspace data`
+      */
+    ["com.affine.plugins.data"](): string;
+    /**
+      * `Workspace data of {{name}}`
+      */
+    ["com.affine.plugins.data.title"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Checking notes: {{done}} of {{total}}`
+      */
+    ["com.affine.plugins.data.checking"](options: Readonly<{
+        done: string;
+        total: string;
+    }>): string;
+    /**
+      * `Deleting. Notes done: {{done}} of {{total}}`
+      */
+    ["com.affine.plugins.data.deleting"](options: Readonly<{
+        done: string;
+        total: string;
+    }>): string;
+    /**
+      * `Nothing of this plugin was found in this workspace.`
+      */
+    ["com.affine.plugins.data.none"](): string;
+    /**
+      * `The workspace data of {{name}} was deleted.`
+      */
+    ["com.affine.plugins.data.deleted"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Values shared by all members`
+      */
+    ["com.affine.plugins.data.shared"](): string;
+    /**
+      * `Workspace settings`
+      */
+    ["com.affine.plugins.data.settings"](): string;
+    /**
+      * `Your own synced values`
+      */
+    ["com.affine.plugins.data.own"](): string;
+    /**
+      * `Values saved with blocks`
+      */
+    ["com.affine.plugins.data.records"](): string;
+    /**
+      * `Notes with such values`
+      */
+    ["com.affine.plugins.data.notes"](): string;
+    /**
+      * `Files`
+      */
+    ["com.affine.plugins.data.files"](): string;
+    /**
+      * `Size without files`
+      */
+    ["com.affine.plugins.data.size"](): string;
+    /**
+      * `Deleting this data removes it for every member and cannot be undone. The blocks and text of your notes stay. Members who still use the plugin can add new data, and the history of a note keeps earlier data.`
+      */
+    ["com.affine.plugins.data.warning"](): string;
+    /**
+      * `The files stay. Those that nothing else uses are then listed under Unused blobs in the workspace storage settings.`
+      */
+    ["com.affine.plugins.data.files-stay"](): string;
+    /**
+      * `These notes could not be checked or changed, and may still have data:`
+      */
+    ["com.affine.plugins.data.left"](): string;
+    /**
+      * `not on this device yet`
+      */
+    ["com.affine.plugins.data.left.missing"](): string;
+    /**
+      * `no permission`
+      */
+    ["com.affine.plugins.data.left.denied"](): string;
+    /**
+      * `could not be read or saved`
+      */
+    ["com.affine.plugins.data.left.failed"](): string;
+    /**
+      * `and {{count}} more`
+      */
+    ["com.affine.plugins.data.left.more"](options: {
+        readonly count: string;
+    }): string;
+    /**
+      * `To delete it, type {{name}}`
+      */
+    ["com.affine.plugins.data.confirm"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Delete data`
+      */
+    ["com.affine.plugins.data.delete"](): string;
+    /**
+      * `Other plugins with data in this workspace`
+      */
+    ["com.affine.plugins.data.unlisted"](): string;
     /**
       * `{{dependents}} will be unavailable.`
       */
