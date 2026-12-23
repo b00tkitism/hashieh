@@ -35,3 +35,25 @@ export function isHiddenBlockInTextSelection(
     isBefore(path, pathOf(store, to.blockId))
   );
 }
+
+/**
+ * Move the hidden blocks of absent plugins from inside `model` to `target`
+ * before `model` is deleted. The user cannot see them, so an edit that replaces
+ * visible content must not take them along.
+ */
+export function keepHiddenBlocks(model: BlockModel, target: BlockModel) {
+  const { store } = model;
+  const hidden: BlockModel[] = [];
+  const collect = ({ children }: BlockModel) =>
+    children.forEach(child =>
+      child.isUnknown ? hidden.push(child) : collect(child)
+    );
+  collect(model);
+  hidden.forEach(block => {
+    let parent: BlockModel | null = target;
+    while (parent && !store.schema.isValid(block.flavour, parent.flavour)) {
+      parent = store.getParent(parent);
+    }
+    if (parent) store.moveBlocks([block], parent);
+  });
+}

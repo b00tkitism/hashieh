@@ -119,6 +119,8 @@ type SetupEditorOptions = {
   extensions?: ExtensionType[];
   enableDomRenderer?: boolean;
   editorStyle?: Partial<CSSStyleDeclaration>;
+  /** Extra block schemas, such as those of a plugin. */
+  storeExtensions?: ExtensionType[];
 };
 
 export async function setupEditor(
@@ -133,7 +135,10 @@ export async function setupEditor(
   await cleanup();
 
   const collection = new TestWorkspace(createCollectionOptions());
-  collection.storeExtensions = storeExtensions;
+  collection.storeExtensions = [
+    ...storeExtensions,
+    ...(options.storeExtensions ?? []),
+  ];
   collection.meta.initialize();
 
   window.collection = collection;

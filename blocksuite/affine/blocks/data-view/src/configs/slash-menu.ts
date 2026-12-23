@@ -2,6 +2,7 @@ import { FeatureFlagService } from '@blocksuite/affine-shared/services';
 import { isInsideBlockByFlavour } from '@blocksuite/affine-shared/utils';
 import { type SlashMenuConfig } from '@blocksuite/affine-widget-slash-menu';
 import { DatabaseTableViewIcon } from '@blocksuite/icons/lit';
+import { deleteBlankLine } from '@blocksuite/store';
 
 import type { DataViewBlockComponent } from '../data-view-block';
 import { ToDoListTooltip } from './tooltips';
@@ -42,9 +43,7 @@ export const dataViewSlashMenuConfig: SlashMenuConfig = {
         ) as DataViewBlockComponent | null;
         dataView?.dataSource.viewManager.viewAdd('table');
 
-        if (model.text?.length === 0) {
-          model.store.deleteBlock(model);
-        }
+        deleteBlankLine(model, id);
       },
     },
   ],

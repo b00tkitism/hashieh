@@ -22,7 +22,10 @@ export class ReadOnlyClipboard extends LifeCycleWatcher {
     return this.std.command
       .chain()
       .with({ onCopy })
-      .pipe(getSelectedModelsCommand, { types: ['block', 'text', 'image'] })
+      .pipe(getSelectedModelsCommand, {
+        types: ['block', 'text', 'image'],
+        includeContainers: true,
+      })
       .pipe(draftSelectedModelsCommand)
       .pipe(copySelectedModelsCommand);
   };

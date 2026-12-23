@@ -3,6 +3,7 @@ import { toggleEmbedCardCreateModal } from '@blocksuite/affine-components/embed-
 import type { SlashMenuConfig } from '@blocksuite/affine-widget-slash-menu';
 import { GithubDuotoneIcon } from '@blocksuite/icons/lit';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
+import { deleteBlankLine } from '@blocksuite/store';
 
 import { GithubRepoTooltip } from './tooltips';
 
@@ -27,7 +28,7 @@ export const embedGithubSlashMenuConfig: SlashMenuConfig = {
             return;
           }
           const index = parentModel.children.indexOf(model) + 1;
-          await toggleEmbedCardCreateModal(
+          const id = await toggleEmbedCardCreateModal(
             host,
             'GitHub',
             'The added GitHub issue or pull request link will be displayed as a card view.',
@@ -39,7 +40,7 @@ export const embedGithubSlashMenuConfig: SlashMenuConfig = {
               }
             }
           );
-          if (model.text?.length === 0) std.store.deleteBlock(model);
+          deleteBlankLine(model, id);
         })().catch(console.error);
       },
     },

@@ -1,8 +1,12 @@
-import type { BaseSelection, BlockModel } from '@blocksuite/store';
+import {
+  type BaseSelection,
+  type BlockModel,
+  deleteJoinedBlock,
+} from '@blocksuite/store';
 import throttle from 'lodash-es/throttle';
 
 import { TextSelection } from '../../selection/index.js';
-import { EditorHost } from '../../view/index.js';
+import { type BlockComponent, EditorHost } from '../../view/index.js';
 import { isActiveInEditor } from './active.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
 import type { RangeManager } from './range-manager.js';
@@ -26,6 +30,38 @@ export class RangeBinding {
     }
 
     return path;
+  };
+
+  /** Delete the other blocks of a range after the first took over their text. */
+  private readonly _deleteJoinedBlocks = (blocks: BlockComponent[]) => {
+    const { store, view } = this.host.std;
+    const [start, ...rest] = blocks;
+    const end = rest.at(-1);
+    // Delete from lowest to highest
+    rest.reverse().forEach(block => {
+      const { model } = block;
+      // A table renders its rows itself. They have no view that could be
+      // selected, so they belong to the table and not to the note.
+      const rendersChildren =
+        model.role === 'hub' &&
+        model.children.some(
+          child => !child.isUnknown && !view.getBlock(child.id)
+        );
+      if (rendersChildren) {
+        store.deleteBlock(model);
+        return;
+      }
+      const parent = store.getParent(model);
+      if (!parent) return;
+      // The lines of another note cannot move to the page, so that note stays.
+      if (parent.role === 'root' && model.children.length) return;
+      const options = { bringChildrenTo: parent };
+      if (block === end) {
+        deleteJoinedBlock(model, start.model.id, options);
+      } else {
+        store.deleteBlock(model, options);
+      }
+    });
   };
 
   private readonly _onBeforeInput = (event: InputEvent) => {
@@ -60,17 +96,7 @@ export class RangeBinding {
       endText.delete(0, to.length);
       startText.join(endText);
 
-      blocks
-        .slice(1)
-        // delete from lowest to highest
-        .reverse()
-        .forEach(block => {
-          const parent = this.host.store.getParent(block.model);
-          if (!parent) return;
-          this.host.store.deleteBlock(block.model, {
-            bringChildrenTo: parent,
-          });
-        });
+      this._deleteJoinedBlocks(blocks);
     });
 
     const newSelection = this.selectionManager.create(TextSelection, {
@@ -137,17 +163,7 @@ export class RangeBinding {
         startText.insert(event.data, from.index);
         startText.join(endText);
 
-        blocks
-          .slice(1)
-          // delete from lowest to highest
-          .reverse()
-          .forEach(block => {
-            const parent = this.host.store.getParent(block.model);
-            if (!parent) return;
-            this.host.store.deleteBlock(block.model, {
-              bringChildrenTo: parent,
-            });
-          });
+        this._deleteJoinedBlocks(blocks);
       });
 
       await this.host.updateComplete;

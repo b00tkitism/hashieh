@@ -411,7 +411,7 @@ export const builtinToolbarConfig = {
           icon: CopyIcon(),
           run({ chain, host }) {
             const [ok] = chain
-              .pipe(getSelectedModelsCommand)
+              .pipe(getSelectedModelsCommand, { includeContainers: true })
               .pipe(draftSelectedModelsCommand)
               .pipe(copySelectedModelsCommand)
               .run();

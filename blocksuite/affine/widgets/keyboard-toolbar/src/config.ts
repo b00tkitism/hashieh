@@ -107,6 +107,7 @@ import {
   ConfigExtensionFactory,
 } from '@blocksuite/std';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
+import { deleteBlankLine } from '@blocksuite/store';
 import { computed } from '@preact/signals-core';
 import { cssVarV2 } from '@toeverything/theme/v2';
 import type { TemplateResult } from 'lit';
@@ -465,7 +466,7 @@ const contentMediaToolGroup: KeyboardToolPanelGroup = {
         if (!parentModel) return;
 
         const index = parentModel.children.indexOf(model) + 1;
-        await toggleEmbedCardCreateModal(
+        const id = await toggleEmbedCardCreateModal(
           std.host,
           'Links',
           'The added link will be displayed as a card view.',
@@ -477,9 +478,7 @@ const contentMediaToolGroup: KeyboardToolPanelGroup = {
             }
           }
         );
-        if (model.text?.length === 0) {
-          std.store.deleteBlock(model);
-        }
+        deleteBlankLine(model, id);
       },
     },
     {
@@ -496,10 +495,8 @@ const contentMediaToolGroup: KeyboardToolPanelGroup = {
         const file = await openSingleFileWith();
         if (!file) return;
 
-        await addSiblingAttachmentBlocks(std, [file], model);
-        if (model.text?.length === 0) {
-          std.store.deleteBlock(model);
-        }
+        const [id] = await addSiblingAttachmentBlocks(std, [file], model);
+        deleteBlankLine(model, id);
       },
     },
     {
@@ -564,7 +561,7 @@ const embedToolGroup: KeyboardToolPanelGroup = {
         if (!parentModel) return;
 
         const index = parentModel.children.indexOf(model) + 1;
-        await toggleEmbedCardCreateModal(
+        const id = await toggleEmbedCardCreateModal(
           std.host,
           'YouTube',
           'The added YouTube video link will be displayed as an embed view.',
@@ -576,9 +573,7 @@ const embedToolGroup: KeyboardToolPanelGroup = {
             }
           }
         );
-        if (model.text?.length === 0) {
-          std.store.deleteBlock(model);
-        }
+        deleteBlankLine(model, id);
       },
     },
     {
@@ -597,7 +592,7 @@ const embedToolGroup: KeyboardToolPanelGroup = {
         if (!parentModel) return;
 
         const index = parentModel.children.indexOf(model) + 1;
-        await toggleEmbedCardCreateModal(
+        const id = await toggleEmbedCardCreateModal(
           std.host,
           'GitHub',
           'The added GitHub issue or pull request link will be displayed as a card view.',
@@ -609,9 +604,7 @@ const embedToolGroup: KeyboardToolPanelGroup = {
             }
           }
         );
-        if (model.text?.length === 0) {
-          std.store.deleteBlock(model);
-        }
+        deleteBlankLine(model, id);
       },
     },
     {
@@ -631,7 +624,7 @@ const embedToolGroup: KeyboardToolPanelGroup = {
           return;
         }
         const index = parentModel.children.indexOf(model) + 1;
-        await toggleEmbedCardCreateModal(
+        const id = await toggleEmbedCardCreateModal(
           std.host,
           'Figma',
           'The added Figma link will be displayed as an embed view.',
@@ -643,9 +636,7 @@ const embedToolGroup: KeyboardToolPanelGroup = {
             }
           }
         );
-        if (model.text?.length === 0) {
-          std.store.deleteBlock(model);
-        }
+        deleteBlankLine(model, id);
       },
     },
     {
@@ -664,7 +655,7 @@ const embedToolGroup: KeyboardToolPanelGroup = {
         if (!parentModel) return;
 
         const index = parentModel.children.indexOf(model) + 1;
-        await toggleEmbedCardCreateModal(
+        const id = await toggleEmbedCardCreateModal(
           std.host,
           'Loom',
           'The added Loom video link will be displayed as an embed view.',
@@ -676,9 +667,7 @@ const embedToolGroup: KeyboardToolPanelGroup = {
             }
           }
         );
-        if (model.text?.length === 0) {
-          std.store.deleteBlock(model);
-        }
+        deleteBlankLine(model, id);
       },
     },
     {
@@ -1094,10 +1083,8 @@ export const defaultKeyboardToolbarConfig: KeyboardToolbarConfig = {
         const file = await openSingleFileWith();
         if (!file) return;
 
-        await addSiblingAttachmentBlocks(std, [file], model);
-        if (model.text?.length === 0) {
-          std.store.deleteBlock(model);
-        }
+        const [id] = await addSiblingAttachmentBlocks(std, [file], model);
+        deleteBlankLine(model, id);
       },
     },
     {
@@ -1170,7 +1157,7 @@ export const defaultKeyboardToolbarConfig: KeyboardToolbarConfig = {
       action: ({ std }) => {
         std.command
           .chain()
-          .pipe(getSelectedModelsCommand)
+          .pipe(getSelectedModelsCommand, { includeContainers: true })
           .with({
             onCopy: () => {
               toast(std.host, 'Copied to clipboard');

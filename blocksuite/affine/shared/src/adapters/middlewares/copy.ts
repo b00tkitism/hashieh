@@ -5,11 +5,12 @@ import {
   type TextRangePoint,
   TextSelection,
 } from '@blocksuite/std';
-import type {
-  BlockSnapshot,
-  DraftModel,
-  TransformerMiddleware,
-  TransformerSlots,
+import {
+  type BlockSnapshot,
+  type DraftModel,
+  isPluginFlavour,
+  type TransformerMiddleware,
+  type TransformerSlots,
 } from '@blocksuite/store';
 
 const isRootDraftModel = (
@@ -38,6 +39,30 @@ const handlePoint = (
 
 const sliceText = (slots: TransformerSlots, std: EditorHost['std']) => {
   const afterExportSubscription = slots.afterExport.subscribe(payload => {
+    if (payload.type === 'slice') {
+      const text = std.selection.find(TextSelection);
+      const { content } = payload.snapshot;
+      const [block] = content;
+      // The user selected text inside a plugin block, not the block. A paste
+      // must not create a second block that holds a part of the text.
+      if (
+        text &&
+        !text.to &&
+        content.length === 1 &&
+        block.id === text.from.blockId &&
+        block.props.text &&
+        isPluginFlavour(block.flavour)
+      ) {
+        content[0] = {
+          type: 'block',
+          id: block.id,
+          flavour: 'affine:paragraph',
+          props: { type: 'text', text: block.props.text },
+          children: [],
+        };
+      }
+      return;
+    }
     if (payload.type === 'block') {
       const snapshot = payload.snapshot;
 

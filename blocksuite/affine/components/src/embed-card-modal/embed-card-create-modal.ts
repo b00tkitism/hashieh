@@ -37,6 +37,7 @@ export class EmbedCardCreateModal extends SignalWatcher(
       .get(EmbedOptionProvider)
       .getEmbedBlockOptions(url);
 
+    let id: string | undefined;
     const { mode } = this.createOptions;
     if (mode === 'page') {
       const { parentModel, index } = this.createOptions;
@@ -46,7 +47,7 @@ export class EmbedCardCreateModal extends SignalWatcher(
         flavour = embedOptions.flavour;
       }
 
-      this.host.store.addBlock(
+      id = this.host.store.addBlock(
         flavour as never,
         {
           url,
@@ -63,7 +64,7 @@ export class EmbedCardCreateModal extends SignalWatcher(
 
       this.createOptions.onSave(url);
     }
-    this.onConfirm({ mode });
+    this.onConfirm({ mode, id });
     this.remove();
   };
 
@@ -171,12 +172,16 @@ export class EmbedCardCreateModal extends SignalWatcher(
   accessor input!: HTMLInputElement;
 
   @property({ attribute: false })
-  accessor onConfirm!: (options: { mode: 'edgeless' | 'page' }) => void;
+  accessor onConfirm!: (options: {
+    mode: 'edgeless' | 'page';
+    id?: string;
+  }) => void;
 
   @property({ attribute: false })
   accessor titleText!: string;
 }
 
+/** Resolves to the ID of the new block, once the user confirms a link. */
 export async function toggleEmbedCardCreateModal(
   host: EditorHost,
   titleText: string,
@@ -192,7 +197,7 @@ export async function toggleEmbedCardCreateModal(
         onSave: (url: string) => void;
       },
   onConfirm: (options: { mode: 'page' | 'edgeless' }) => void
-): Promise<void> {
+): Promise<string | undefined> {
   host.selection.clear();
 
   const embedCardCreateModal = new EmbedCardCreateModal();
@@ -206,7 +211,7 @@ export async function toggleEmbedCardCreateModal(
   return new Promise(resolve => {
     embedCardCreateModal.onConfirm = options => {
       onConfirm(options);
-      resolve();
+      resolve(options.id);
     };
   });
 }

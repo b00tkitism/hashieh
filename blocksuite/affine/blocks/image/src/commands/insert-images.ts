@@ -1,6 +1,6 @@
 import { getImageFilesFromLocal } from '@blocksuite/affine-shared/utils';
 import type { Command } from '@blocksuite/std';
-import type { BlockModel } from '@blocksuite/store';
+import { type BlockModel, deleteBlankLine } from '@blocksuite/store';
 
 import { addSiblingImageBlocks } from '../utils';
 
@@ -26,14 +26,7 @@ export const insertImagesCommand: Command<
     insertedImageIds: getImageFilesFromLocal()
       .then(files => addSiblingImageBlocks(std, files, targetModel, placement))
       .then(result => {
-        if (
-          result.length &&
-          removeEmptyLine &&
-          targetModel.text?.length === 0
-        ) {
-          std.store.deleteBlock(targetModel);
-        }
-
+        if (removeEmptyLine) deleteBlankLine(targetModel, result[0]);
         return result;
       }),
   });

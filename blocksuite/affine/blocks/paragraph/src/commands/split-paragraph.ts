@@ -39,7 +39,22 @@ export const splitParagraphCommand: Command<
   // In this case, we should not split the block.
   if (model.props.text.yText.length < splitIndex + splitLength) return;
 
-  if (model.firstChild() && splitIndex > 0) {
+  if (splitIndex === 0) {
+    // Add the blank line above instead of moving the text to a new block. The
+    // text keeps its block ID, and with it links, plugin records, nested blocks
+    // and edits that other devices have not sent yet.
+    const parent = store.getParent(model);
+    if (!parent) return;
+    const index = parent.children.indexOf(model);
+    if (index < 0) return;
+    store.captureSync();
+    store.addBlock(model.flavour, { type: model.props.type }, parent, index);
+    if (splitLength) model.props.text.delete(0, splitLength);
+    focusTextModel(std, model.id);
+    return next({ paragraphConvertedId: model.id });
+  }
+
+  if (model.firstChild()) {
     store.captureSync();
     const right = model.props.text.split(splitIndex, splitLength);
     const id = store.addBlock(
@@ -70,13 +85,6 @@ export const splitParagraphCommand: Command<
     parent,
     index + 1
   );
-  const newModel = store.getBlock(id)?.model;
-  if (newModel) {
-    // After the start only blocks without a view remain here. They stay put.
-    if (splitIndex === 0) store.moveBlocks(model.children, newModel);
-  } else {
-    console.error('Failed to find the new model split from the paragraph');
-  }
   focusTextModel(std, id);
   return next({ paragraphConvertedId: id });
 };

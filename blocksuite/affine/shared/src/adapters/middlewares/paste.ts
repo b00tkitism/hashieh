@@ -20,6 +20,7 @@ import {
   type BlockSnapshot,
   type DeltaOperation,
   fromJSON,
+  isPluginFlavour,
   type SliceSnapshot,
   type Text,
   type TransformerMiddleware,
@@ -101,13 +102,15 @@ class PasteTr {
   private readonly _isHidden = (snapshot: BlockSnapshot) =>
     this.std.store.schema.isUnknown(snapshot.flavour);
 
-  // find last child that has text as prop
-  private readonly _findLast = () =>
-    findLastMatchingNode(
-      this.snapshot.content,
-      node => !!node.props.text,
-      this._isHidden
-    ) ?? this.snapshot.content.find(node => !this._isHidden(node));
+  // Text of a plugin block, present or absent, and the rows of a table are no
+  // lines of the note. The text after the caret must not end up in them.
+  private readonly _isOpaque = ({ flavour }: BlockSnapshot) =>
+    isPluginFlavour(flavour) || flavour === 'affine:database';
+
+  // find the last line, or else a block to focus
+  private readonly _findLast = (content = this.snapshot.content) =>
+    findLastMatchingNode(content, node => !!node.props.text, this._isOpaque) ??
+    content.find(node => !this._isHidden(node));
 
   private readonly _getDeltas = () => {
     const firstTextSnapshot = this._textFromSnapshot(this.firstSnapshot!);
@@ -131,6 +134,9 @@ class PasteTr {
       lastDelta,
     };
   };
+
+  private readonly _isCode = () =>
+    matchModels(this.pointState.model, [CodeBlockModel]);
 
   private readonly _mergeCode = () => {
     const deltas: DeltaOperation[] = [{ retain: this.pointState.point.index }];
@@ -174,10 +180,8 @@ class PasteTr {
     ]);
 
     const removedFirstSnapshot = this.snapshot.content.shift();
-    removedFirstSnapshot?.children.forEach(block => {
-      this.snapshot.content.unshift(block);
-    });
     this.pasteStartModelChildren = removedFirstSnapshot?.children ?? [];
+    this.snapshot.content.unshift(...this.pasteStartModelChildren);
 
     this._updateSnapshot();
 
@@ -200,11 +204,14 @@ class PasteTr {
       this.pointState.text.applyDelta(ops);
     }
 
-    // Only the text was merged. Keep hidden blocks that belong to the line.
+    // Only the text was merged. Keep the blocks that belong to the line, such
+    // as a plugin block. Code takes only text, so the user sees the others go.
     const [merged] = this.snapshot.content.splice(0, 1);
-    this.pasteStartModelChildren = merged.children.filter(this._isHidden);
-    this.snapshot.content.unshift(...this.pasteStartModelChildren);
     this._updateSnapshot();
+    this.pasteStartModelChildren = this._isCode()
+      ? merged.children.filter(this._isHidden)
+      : merged.children;
+    this.snapshot.content.unshift(...this.pasteStartModelChildren);
   };
 
   private readonly _textFromSnapshot = (snapshot: BlockSnapshot) => {
@@ -243,7 +250,9 @@ class PasteTr {
     }
     if (
       !this.firstSnapshot!.props.text ||
-      this._isHidden(this.firstSnapshot!)
+      this._isHidden(this.firstSnapshot!) ||
+      // Merging the text of a plugin block would drop the block itself.
+      (isPluginFlavour(this.firstSnapshot!.flavour) && !this._isCode())
     ) {
       return false;
     }
@@ -266,7 +275,7 @@ class PasteTr {
     const linkToDocId = new Map<string, string | null>();
 
     for (const blockSnapshot of this.snapshot.content) {
-      if (blockSnapshot.props.text && !this._isHidden(blockSnapshot)) {
+      if (blockSnapshot.props.text && !isPluginFlavour(blockSnapshot.flavour)) {
         const [delta, transformed] = this._transformLinkDelta(
           this._textFromSnapshot(blockSnapshot).delta,
           linkToDocId,
@@ -323,7 +332,7 @@ class PasteTr {
         if (!target) {
           return;
         }
-        if (!cursorModel.text) {
+        if (!cursorModel.text || isPluginFlavour(cursorModel.flavour)) {
           if (matchModels(cursorModel, [ImageBlockModel])) {
             const selection = this.std.selection.create(ImageSelection, {
               blockId: target.blockId,
@@ -364,10 +373,11 @@ class PasteTr {
       store.moveBlocks(children, model);
     };
 
-    // If only hidden blocks were pasted, the line stays as the visible place.
-    const onlyHidden = !this.lastSnapshot && this.snapshot.content.length > 0;
+    // If only blocks that belong to the line, or hidden ones, were pasted, the
+    // line stays as their visible place.
+    const onlyNested = !this.lastSnapshot && this.snapshot.content.length > 0;
     if (
-      onlyHidden ||
+      onlyNested ||
       !(this.needCleanup || this.pointState.text.length === 0)
     ) {
       movePastedChildren();
@@ -379,7 +389,11 @@ class PasteTr {
       if (!lastModel) {
         return;
       }
-      store.moveBlocks(model.children, lastModel);
+      // Otherwise they stay in the note when the line is deleted below.
+      const accepted = model.children.every(child =>
+        store.schema.isValid(child.flavour, lastModel.flavour)
+      );
+      if (accepted) store.moveBlocks(model.children, lastModel);
     }
 
     movePastedChildren();
@@ -413,7 +427,10 @@ class PasteTr {
       this.lastIndex = text.length;
     } else {
       const pastedLength = this.snapshot.content
-        .filter(snapshot => !this._isHidden(snapshot))
+        .filter(
+          snapshot =>
+            !this._isOpaque(snapshot) || snapshot === this.lastSnapshot
+        )
         .map(snapshot =>
           this._textFromSnapshot(snapshot)
             .delta.map(op => {

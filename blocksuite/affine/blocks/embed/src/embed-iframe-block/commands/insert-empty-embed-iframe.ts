@@ -1,6 +1,6 @@
 import type { EmbedIframeBlockProps } from '@blocksuite/affine-model';
 import type { Command } from '@blocksuite/std';
-import type { BlockModel } from '@blocksuite/store';
+import { type BlockModel, deleteBlankLine } from '@blocksuite/store';
 
 import type { EmbedLinkInputPopupOptions } from '../components/embed-iframe-link-input-popup';
 import { EmbedIframeBlockComponent } from '../embed-iframe-block';
@@ -38,9 +38,7 @@ export const insertEmptyEmbedIframeCommand: Command<
   );
   if (result.length === 0) return;
 
-  if (removeEmptyLine && targetModel.text?.length === 0) {
-    std.store.deleteBlock(targetModel);
-  }
+  if (removeEmptyLine) deleteBlankLine(targetModel, result[0]);
 
   next({
     insertedEmbedIframeBlockId: std.host.updateComplete.then(async () => {

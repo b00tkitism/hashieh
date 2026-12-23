@@ -1,6 +1,10 @@
 import type { DatabaseBlockModel } from '@blocksuite/affine-model';
 import type { Command } from '@blocksuite/std';
-import type { BlockModel, Store } from '@blocksuite/store';
+import {
+  type BlockModel,
+  deleteBlankLine,
+  type Store,
+} from '@blocksuite/store';
 
 import {
   DatabaseBlockDataSource,
@@ -39,9 +43,7 @@ export const insertDatabaseBlockCommand: Command<
 
   initDatabaseBlock(std.store, targetModel, string, viewType, false);
 
-  if (removeEmptyLine && targetModel.text?.length === 0) {
-    std.store.deleteBlock(targetModel);
-  }
+  if (removeEmptyLine) deleteBlankLine(targetModel, string);
 
   next({ insertedDatabaseBlockId: string });
 };

@@ -3,7 +3,7 @@ import {
   TableModelFlavour,
 } from '@blocksuite/affine-model';
 import type { Command } from '@blocksuite/std';
-import { type BlockModel } from '@blocksuite/store';
+import { type BlockModel, deleteBlankLine } from '@blocksuite/store';
 
 import { TableDataManager } from './table-data-manager';
 
@@ -51,9 +51,7 @@ export const insertTableBlockCommand: Command<
   dataManager.addNRow(2);
   dataManager.addNColumn(2);
 
-  if (removeEmptyLine && selected.text?.length === 0) {
-    std.store.deleteBlock(selected);
-  }
+  if (removeEmptyLine) deleteBlankLine(selected, blockId);
 
   next({ insertedTableBlockId: blockId });
 };

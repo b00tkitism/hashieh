@@ -1,10 +1,17 @@
 import { snapshotMiddleware } from '@affine-ext/host/snapshot';
-import { convertToDatabase } from '@blocksuite/affine/blocks/database';
+import {
+  convertToDatabase,
+  initDatabaseBlock,
+} from '@blocksuite/affine/blocks/database';
 import { deleteTextCommand } from '@blocksuite/affine/inlines/preset';
 import { AffineSchemas } from '@blocksuite/affine/schemas';
+import { replaceSelectedTextWithBlocksCommand } from '@blocksuite/affine/shared/commands';
 import { ZipTransformer } from '@blocksuite/affine/widgets/linked-doc';
 import { updateBlockType } from '@blocksuite/affine-block-note';
-import type { ParagraphBlockModel } from '@blocksuite/affine-model';
+import type {
+  DatabaseBlockModel,
+  ParagraphBlockModel,
+} from '@blocksuite/affine-model';
 import { replaceIdMiddleware } from '@blocksuite/affine-shared/adapters';
 import { BlockSelection, TextSelection } from '@blocksuite/std';
 import {
@@ -455,6 +462,205 @@ describe('the block of an absent plugin', () => {
     expect(note.children.map(child => child.id)).toEqual([first, table, last]);
     expect(database.children.map(child => child.id)).toEqual([row, fallback]);
     expect(cards()).toEqual([saved]);
+  });
+
+  // One line, a table with two rows and a view, and another line.
+  async function addTable() {
+    const table = doc.addBlock('affine:database', {}, note, 1);
+    const database = doc.getModelById(table) as DatabaseBlockModel;
+    initDatabaseBlock(doc, note.children[0], table, 'table', false);
+    database.children.forEach(row => doc.deleteBlock(row));
+    const row = doc.addBlock(
+      'affine:paragraph',
+      { text: new Text('row') },
+      database
+    );
+    // Another row is the fallback line of a card.
+    doc.moveBlocks([doc.getModelById(fallback)!], database);
+    await wait(100);
+    return { table, database, row };
+  }
+
+  test('a table inside a cut or copied range comes back when pasted', async () => {
+    const { database, row } = await addTable();
+    doc.updateBlock(database, {
+      columns: [{ id: 'column', type: 'number', name: 'Number', data: {} }],
+      cells: { [row]: { column: { columnId: 'column', value: 5 } } },
+    });
+    await caret(first, 0);
+    selectText([first, 2, 3], [last, 2]);
+    await wait(50);
+    const check = () => {
+      const pasted = note.children[1] as DatabaseBlockModel;
+      expect(note.children.map(child => child.flavour)).toEqual([
+        'affine:paragraph',
+        'affine:database',
+        'affine:paragraph',
+      ]);
+      expect(note.children[0].text?.toString()).toBe('first');
+      expect(note.children[2].text?.toString()).toBe('last');
+      expect(pasted.children.map(child => child.text?.toString())).toEqual([
+        'row',
+        'Front',
+      ]);
+      expect(pasted.props.views).toHaveLength(1);
+      expect(
+        Object.values(pasted.props.cells[pasted.children[0].id])
+      ).toMatchObject([{ value: 5 }]);
+      expect(cards()).toEqual([saved]);
+    };
+    await toClipboard('copy');
+    const copied = written;
+    await toClipboard('cut');
+    expect(lines()).toEqual(['fist']);
+    await paste();
+    check();
+
+    doc.updateBlock(first, { text: new Text('fist') });
+    note.children.slice(1).forEach(model => doc.deleteBlock(model));
+    await wait(50);
+    written = copied;
+    await caret(first, 2);
+    await paste();
+    check();
+  });
+
+  test('a callout inside a cut range comes back when pasted', async () => {
+    const callout = doc.addBlock('affine:callout', {}, note, 1);
+    doc.addBlock('affine:paragraph', { text: new Text('note') }, callout);
+    await wait(100);
+    await caret(first, 0);
+    selectText([first, 2, 3], [last, 2]);
+    await wait(50);
+    await toClipboard('cut');
+    await paste();
+    expect(note.children.map(child => child.flavour)).toEqual([
+      'affine:paragraph',
+      'affine:callout',
+      'affine:paragraph',
+      'affine:paragraph',
+    ]);
+    expect(note.children[1].children[0].text?.toString()).toBe('note');
+    expect(lines()).toEqual(['first', '', 'Front', 'last']);
+  });
+
+  test('a range that ends inside a callout copies only its text', async () => {
+    const callout = doc.addBlock('affine:callout', {}, note);
+    const end = doc.addBlock(
+      'affine:paragraph',
+      { text: new Text('note') },
+      callout
+    );
+    await wait(100);
+    await caret(last, 0);
+    selectText([last, 2, 2], [end, 2]);
+    await wait(50);
+    await toClipboard('copy');
+    await caret(first, 5);
+    await paste();
+    expect(lines()).toEqual(['firstst', 'no', 'Front', 'last', '']);
+  });
+
+  test.each(['typing', 'composing'])(
+    '%s over a range removes a table and keeps other hidden cards',
+    async how => {
+      const { table, row, database } = await addTable();
+      doc.addBlock('affine:paragraph', { text: new Text('mid') }, note, 2);
+      const middle = note.children[2].id;
+      const { spaceDoc } = doc;
+      spaceDoc.transact(() => {
+        const blocks = spaceDoc.getMap<Y.Map<unknown>>('blocks');
+        blocks.set(
+          'other',
+          new Y.Map<unknown>([
+            ['sys:id', 'other'],
+            ['sys:flavour', flavour],
+            ['sys:version', 1],
+            ['sys:children', new Y.Array()],
+          ])
+        );
+        (blocks.get(middle)!.get('sys:children') as Y.Array<string>).push([
+          'other',
+        ]);
+      }, 'remote');
+      doc.resetHistory();
+      await wait(100);
+      await caret(first, 0);
+      const range = selectText([first, 2, 3], [last, 2]);
+      const host = editor.host!;
+      host.range.syncTextSelectionToRange(range);
+      await wait(50);
+      if (how === 'typing') {
+        await press('X');
+      } else {
+        const event = (type: string) =>
+          host.dispatchEvent(
+            new CompositionEvent(type, {
+              data: 'X',
+              bubbles: true,
+              cancelable: true,
+            })
+          );
+        event('compositionstart');
+        event('compositionend');
+        await wait(100);
+      }
+      expect(lines().filter(line => line !== undefined)).toEqual(['fiXst']);
+      expect(doc.hasBlock(table)).toBe(false);
+      expect(doc.hasBlock(row)).toBe(false);
+      expect(doc.hasBlock('card')).toBe(false);
+      expect(doc.getParent('other')?.id).toBe(note.id);
+
+      doc.undo();
+      expect(note.children.map(child => child.id)).toEqual([
+        first,
+        table,
+        middle,
+        last,
+      ]);
+      expect(database.children.map(child => child.id)).toEqual([row, fallback]);
+      expect(cards()).toHaveLength(2);
+    }
+  );
+
+  test('an AI answer that replaces a range keeps hidden cards', async () => {
+    const { database } = await addTable();
+    doc.moveBlocks(
+      [doc.getModelById(fallback)!],
+      note,
+      doc.getModelById(last)!
+    );
+    doc.moveBlocks([doc.getModelById('card')!], doc.getModelById(last)!);
+    await wait(100);
+    const fragment = doc.workspace.createDoc('answer').getStore();
+    fragment.load();
+    const root = fragment.addBlock('affine:page', {});
+    const target = fragment.addBlock('affine:note', {}, root);
+    const blocks = ['one', 'two'].map(text =>
+      fragment.getModelById(
+        fragment.addBlock('affine:paragraph', { text: new Text(text) }, target)
+      )!
+    );
+    const textSelection = selectText([first, 2, 3], [last, 2]);
+    doc.captureSync();
+    editor.host!.std.command.exec(replaceSelectedTextWithBlocksCommand, {
+      textSelection,
+      blocks,
+    });
+    expect(lines()).toEqual(['fione', 'twost']);
+    expect(doc.hasBlock(database.id)).toBe(false);
+    expect(cards()).toEqual([{ ...saved, parent: 'twost' }]);
+    doc.undo();
+    expect(lines()).toEqual(['first', undefined, 'Front', 'last']);
+    expect(cards()).toEqual([{ ...saved, parent: 'last' }]);
+
+    // An answer of one line joins both ends.
+    editor.host!.std.command.exec(replaceSelectedTextWithBlocksCommand, {
+      textSelection: selectText([first, 2, 3], [last, 2]),
+      blocks: blocks.slice(0, 1),
+    });
+    expect(lines()).toEqual(['fionest']);
+    expect(cards()).toEqual([{ ...saved, parent: 'fionest' }]);
   });
 
   test('Backspace does not join a line to text inside a hidden block', async () => {

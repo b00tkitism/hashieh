@@ -943,6 +943,7 @@ export const PackageList = [
       'blocksuite/affine/data-view',
       'blocksuite/framework/global',
       'blocksuite/framework/std',
+      'blocksuite/framework/store',
     ],
   },
   {

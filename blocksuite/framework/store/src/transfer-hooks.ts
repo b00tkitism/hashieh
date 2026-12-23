@@ -89,6 +89,16 @@ export function deleteJoinedBlock(
 }
 
 /**
+ * Delete the blank line on which the user inserted block `newId`. The new block
+ * takes its place, so metadata moves over. A line with nested blocks is not
+ * blank, even if they are hidden blocks of an absent plugin, so it stays.
+ */
+export function deleteBlankLine(model: BlockModel, newId: string | undefined) {
+  if (!newId || model.text?.length !== 0 || model.children.length) return;
+  deleteReplacedBlocks(model, newId);
+}
+
+/**
  * Add a copy of a block next to it, and let embedders copy their metadata too.
  * Use it instead of `addBlock` for commands such as "Duplicate". Returns the
  * ID of the copy.
