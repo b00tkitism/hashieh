@@ -348,6 +348,7 @@ const DetailPageImpl = memo(function DetailPageImpl() {
             workspace={workspace}
             id={doc.id}
             readonly={readonly}
+            reason={isInTrash ? 'trash' : canEdit ? 'user-mode' : 'permission'}
           />
         )}
         <div

@@ -5,6 +5,7 @@ import {
   SurfaceSelection,
   TextSelection,
 } from '@blocksuite/affine/std';
+import { GfxControllerIdentifier } from '@blocksuite/affine/std/gfx';
 import { Text } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 
@@ -93,10 +94,16 @@ export class EditorBridge {
       this.current()?.querySelector<HTMLElement>(
         `[data-block-id="${CSS.escape(id)}"]`
       ) ?? undefined;
+    binding.canvasTools = canvasTools;
     binding.editor = doc => {
       const current = this.current();
       return current?.store.spaceDoc === doc
-        ? { store: current.store, Text, canvas: canvasTools }
+        ? {
+            store: current.store,
+            Text,
+            canvas: canvasTools,
+            gfx: current.std.get(GfxControllerIdentifier),
+          }
         : undefined;
     };
     binding.editors = doc => {

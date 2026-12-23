@@ -14,6 +14,36 @@ for (const key of Object.getOwnPropertyNames(window)) {
     });
   }
 }
+// Rotated elements are measured with this one, which it lacks.
+globalThis.DOMQuad ??= class {
+  constructor(...points) {
+    this.points = points;
+  }
+  getBounds() {
+    const [xs, ys] = ['x', 'y'].map(key => this.points.map(p => p[key]));
+    const [x, y] = [Math.min(...xs), Math.min(...ys)];
+    return new DOMRect(x, y, Math.max(...xs) - x, Math.max(...ys) - y);
+  }
+};
+// It has no fonts either. Every character is half as wide as it is high.
+window.HTMLCanvasElement.prototype.getContext = () => ({
+  font: '',
+  measureText(text) {
+    const [size] = this.font.match(/\d+(?=px)/) ?? [16];
+    return { width: (text.length * size) / 2 };
+  },
+});
+window.HTMLElement.prototype.getBoundingClientRect = function () {
+  return {
+    x: 0,
+    y: 0,
+    width: 0,
+    height:
+      parseFloat(
+        (this.style.fontSize || this.parentElement?.style.fontSize) ?? ''
+      ) || 24,
+  };
+};
 const native = await loadModule('./native-canvas.ts');
 native.effects();
 export const { Bound, ConnectorMode, ShapeType } = native;

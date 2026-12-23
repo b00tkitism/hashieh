@@ -394,7 +394,12 @@ const SharePageInner = ({
         <FrameworkScope scope={editor.scope}>
           <ViewIcon icon={currentPublishMode === 'page' ? 'doc' : 'edgeless'} />
           <ViewTitle title={pageTitle ?? t['unnamed']()} />
-          <PluginDocument workspace={workspace} id={page.id} readonly />
+          <PluginDocument
+            workspace={workspace}
+            id={page.id}
+            readonly
+            reason="shared"
+          />
           <div className={styles.root}>
             <div className={styles.mainContainer}>
               <ShareHeader

@@ -1,6 +1,6 @@
-import type { GfxController } from '@blocksuite/affine/std/gfx';
 import * as Y from 'yjs';
 
+import type { CanvasSource } from './canvas-model';
 import type { Box, CanvasTools, Edge } from './canvas-native';
 import { PluginError } from './errors';
 import { runningWrite } from './transactions';
@@ -53,7 +53,7 @@ const contains = (outer: Box, inner: Box) =>
 // transaction has ended. For a plugin that would be a second Undo step. The
 // same choice is therefore made here first, and the editor finds nothing to do.
 export function canvasFrames(
-  gfx: GfxController,
+  gfx: CanvasSource,
   getTools: () => CanvasTools | undefined
 ) {
   const store = gfx.doc;
@@ -93,7 +93,7 @@ export function canvasFrames(
   function blockIds(flavour?: string) {
     const ids = new Set(surface.children.map(child => child.id));
     for (const [id, block] of pending()?.added ?? []) {
-      if (block) {
+      if (block && !isNote(id)) {
         ids.add(id);
       }
     }
@@ -103,6 +103,27 @@ export function canvasFrames(
     });
   }
   const frames = () => blockIds('affine:frame');
+  function isNote(id: string) {
+    const block = blocks.get(id);
+    return (
+      block?.get('sys:flavour') === 'affine:note' &&
+      block.get('prop:displayMode') !== 'doc'
+    );
+  }
+  // Notes lie beside the surface. One that is only in the page is not drawn.
+  function notes() {
+    const list = blocks.get(store.root?.id ?? '')?.get('sys:children');
+    return (list instanceof Y.Array ? (list.toArray() as string[]) : []).filter(
+      isNote
+    );
+  }
+  const onCanvas = (id: string) => {
+    const holder = store.getParent(id)?.id;
+    return (
+      holder === surface.id ||
+      (holder !== undefined && holder === store.root?.id && isNote(id))
+    );
+  };
   const isFrame = (id: string) =>
     blocks.get(id)?.get('sys:flavour') === 'affine:frame';
 
@@ -139,6 +160,14 @@ export function canvasFrames(
       blocks.get(frame)?.set('prop:childElementIds', new Y.Map([[id, true]]));
     }
   }
+
+  /** What a group or mind map holds, without what was deleted since. */
+  const groupMembers = (id: string) => {
+    const value = primitive(id)?.get('children');
+    return [...(value instanceof Y.Map ? value.keys() : [])].filter(
+      child => blocks.has(child) || !!primitive(child)
+    );
+  };
 
   /** The frame, group or mind map that directly holds an element. */
   function parent(id: string): string | null {
@@ -185,6 +214,22 @@ export function canvasFrames(
     }
     parents.set(id, target);
     pinned.delete(id);
+  }
+  /** Move an element into a frame or a group, or onto the canvas itself. */
+  function join(id: string, holder: string | null) {
+    if (holder === null || isFrame(holder)) {
+      move(id, holder);
+    } else {
+      move(id, null);
+      const { parents, regrouped } = draft();
+      const children = primitive(holder)?.get('children');
+      (children as Y.Map<boolean>).set(id, true);
+      parents.set(id, holder);
+      regrouped.add(holder);
+    }
+    if (holder !== null && pending()?.added.has(id)) {
+      draft().pinned.add(id);
+    }
   }
   /**
    * The closest frame around a container that is not being removed. There can be
@@ -291,8 +336,11 @@ export function canvasFrames(
           (data &&
             tools().shape(
               String(data.get('shapeType')),
-              String(data.get('xywh'))
-            ))
+              String(data.get('xywh')),
+              Number(data.get('rotate') ?? 0)
+            )) ??
+          (blocks.has(key) &&
+            tools().shape('rect', String(blocks.get(key)?.get('prop:xywh'))))
         );
       };
       return tools().route({ mode, source, target }, end, model);
@@ -366,12 +414,22 @@ export function canvasFrames(
   }
   const ordered = () => frames().sort(compare);
 
-  // Nothing can lock a new element before its transaction ends.
-  const isLocked = (id: string) =>
-    !pending()?.added.has(id) &&
-    (
-      gfx.getElementById(id) as { isLocked?(): boolean } | null
-    )?.isLocked?.() !== false;
+  // A new block has no model that knows whether it is locked.
+  function isLocked(id: string): boolean {
+    const isBlock = pending()?.added.get(id);
+    if (isBlock === undefined) {
+      return (
+        (
+          gfx.getElementById(id) as { isLocked?(): boolean } | null
+        )?.isLocked?.() !== false
+      );
+    }
+    const own = isBlock
+      ? blocks.get(id)?.get('prop:lockedBySelf')
+      : primitive(id)?.get('lockedBySelf');
+    const holder = pending()?.parents.get(id);
+    return !!own || (!!holder && isLocked(holder));
+  }
 
   // Follows EdgelessFrameManager: the last presented frame under the centre,
   // unless it is locked. The margin is the one its hit test uses. A frame does
@@ -434,11 +492,18 @@ export function canvasFrames(
 
   return {
     blockIds,
+    notes,
+    onCanvas,
+    isFrame,
     frames: ordered,
     children,
+    members: groupMembers,
     parent,
     inside,
     move,
+    join,
+    /** Elements that this transaction has created or moved so far. */
+    touched: () => [...(pending()?.moved ?? [])],
     around,
     box,
     /** This transaction created the block, so no model exists for it yet. */
@@ -449,6 +514,10 @@ export function canvasFrames(
       state.added.set(id, block);
       state.moved.add(id);
       place([id]);
+    },
+    /** The label of a new connector needs a place on its route. */
+    label(id: string) {
+      draft().routed.add(id);
     },
     /** `reroute`: whether the editor will also route its connectors again. */
     moved(id: string, reroute = true) {

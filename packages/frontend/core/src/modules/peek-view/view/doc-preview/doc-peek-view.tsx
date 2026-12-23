@@ -154,6 +154,7 @@ function DocPeekPreviewEditor({
         workspace={doc.workspace}
         id={doc.id}
         readonly={readonly}
+        reason={isInTrash ? 'trash' : 'permission'}
         overlay
       />
       <Scrollable.Root>

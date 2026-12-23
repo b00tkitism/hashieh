@@ -2,33 +2,17 @@ import type { EditorHost } from '@blocksuite/affine/std';
 import type { GfxController } from '@blocksuite/affine/std/gfx';
 import type * as Y from 'yjs';
 
-import { canvasElements } from './canvas-elements';
-import { PluginError, stored } from './errors';
+import { canvasContent, validBounds } from './canvas-content';
+import { nextFrame } from './canvas-events';
+import { mountOverlay, type OverlayOptions } from './canvas-overlay';
+import { PluginError } from './errors';
 import type { Json } from './json';
 import { invoke, Lifetime, Signal } from './lifetime';
-import { readBlob } from './platform-call';
-import type { WorkspaceBinding } from './workspace';
+import type { ReadonlyReason, WorkspaceBinding } from './workspace';
 
-type Bounds = [number, number, number, number];
-type Image = {
-  caption: string;
-  sourceId: string;
-  size: number;
-  bounds: Bounds;
-};
 type Point = [number, number];
 type Root = HTMLElement & { gfx: GfxController };
 type Verify = (handle: object, doc: Y.Doc, writing: boolean) => void;
-
-function validBounds(bounds: unknown): bounds is Bounds {
-  return (
-    Array.isArray(bounds) &&
-    bounds.length === 4 &&
-    bounds.every(Number.isFinite) &&
-    bounds[2] > 0 &&
-    bounds[3] > 0
-  );
-}
 
 export function imageSnapshot(block?: Y.Map<unknown>) {
   if (block?.get('sys:flavour') !== 'affine:image') {
@@ -53,27 +37,6 @@ export function imageSnapshot(block?: Y.Map<unknown>) {
     // A malformed or incomplete preview must not hide the rest of the canvas.
   }
   return undefined;
-}
-
-function properties({ caption, sourceId, size, bounds }: Image) {
-  if (
-    typeof caption !== 'string' ||
-    typeof sourceId !== 'string' ||
-    !sourceId ||
-    !Number.isSafeInteger(size) ||
-    size < 0 ||
-    !validBounds(bounds)
-  ) {
-    throw new PluginError('invalid', 'Invalid image properties');
-  }
-  return {
-    caption,
-    sourceId,
-    size,
-    xywh: JSON.stringify(bounds),
-    width: bounds[2],
-    height: bounds[3],
-  };
 }
 
 // Only report an unmodified primary tap with the selection tool. Never
@@ -160,37 +123,15 @@ function taps(root: Root, callback: (id: string) => void, flavour?: string) {
   return () => controller.abort();
 }
 
-function overlay(editor: EditorHost, element: HTMLElement) {
-  const viewport = editor.closest('.affine-edgeless-viewport');
-  if (!viewport) {
-    throw new PluginError('unavailable', 'Canvas viewport unavailable');
+function checkPoint(point: Point) {
+  if (
+    !Array.isArray(point) ||
+    point.length !== 2 ||
+    !point.every(Number.isFinite)
+  ) {
+    throw new PluginError('invalid', 'Invalid point');
   }
-  const header =
-    document.querySelector('[data-testid="mobile-page-header"]') ??
-    viewport.closest('.affine-page-viewport')?.parentElement
-      ?.previousElementSibling;
-  const update = () => {
-    const overlap = header
-      ? header.getBoundingClientRect().bottom -
-        viewport.getBoundingClientRect().top
-      : 0;
-    element.style.setProperty(
-      '--affine-canvas-inset-top',
-      `${Math.max(0, overlap)}px`
-    );
-  };
-  const observer = new ResizeObserver(update);
-  if (header) {
-    observer.observe(header);
-  }
-  observer.observe(viewport);
-  update();
-  viewport.append(element);
-  return () => {
-    observer.disconnect();
-    element.remove();
-    element.style.removeProperty('--affine-canvas-inset-top');
-  };
+  return point;
 }
 
 const locks = new WeakMap<EditorHost, { count: number; initial: boolean }>();
@@ -201,6 +142,8 @@ function attach(
   active: () => boolean,
   readonly: () => boolean,
   binding: WorkspaceBinding,
+  id: string,
+  lifetime: Lifetime,
   scope: Lifetime,
   verify: Verify,
   check: (capability?: string) => void
@@ -232,12 +175,21 @@ function attach(
       throw new PluginError('read_only', 'Read-only canvas');
     }
   };
-  const { images, ...elements } = canvasElements(gfx, guard, write, () => {
-    const active = binding.editor?.(store.spaceDoc);
-    if (!active || active.store !== store) {
-      throw new PluginError('closed', 'Canvas editor changed');
-    }
-    return active;
+  const content = canvasContent({
+    id,
+    source: gfx,
+    guard,
+    write,
+    editor: () => {
+      const active = binding.editor?.(store.spaceDoc);
+      if (!active || active.store !== store) {
+        throw new PluginError('closed', 'Canvas editor changed');
+      }
+      return active;
+    },
+    check,
+    watch: stop => scope.add(stop),
+    lifetime,
   });
   const view = () => {
     guard();
@@ -245,7 +197,7 @@ function attach(
     return { center: [center.x, center.y] as Point, zoom, width, height };
   };
   return {
-    ...elements,
+    ...content,
     docId: store.id,
     workspaceId: store.workspace.id,
     get active() {
@@ -253,6 +205,15 @@ function attach(
     },
     get readonly() {
       return !current() || readonly() || store.readonly;
+    },
+    /** Why the canvas cannot be changed, if so. */
+    get readonlyReason(): ReadonlyReason | undefined {
+      if (!current() || !(readonly() || store.readonly)) {
+        return undefined;
+      }
+      return binding.workspace?.openOptions?.isSharedMode
+        ? 'shared'
+        : (binding.readOnlyReason ?? 'permission');
     },
     get suspended() {
       return editor.inert;
@@ -271,14 +232,42 @@ function attach(
       }
       gfx.viewport.setViewport(zoom, [...center]);
     },
-    onViewportChange(fn: (value: ReturnType<typeof view>) => void) {
+    onViewportChange(
+      fn: (value: ReturnType<typeof view>) => void,
+      options?: { throttle?: 'frame' | 'none' }
+    ) {
       guard();
-      const sub = gfx.viewport.viewportUpdated.subscribe(() => {
+      let cancel: (() => void) | undefined;
+      const report = () => {
+        cancel = undefined;
         if (current()) {
           invoke(() => fn(view()), 'Viewport listener failed');
         }
+      };
+      const sub = gfx.viewport.viewportUpdated.subscribe(() => {
+        if (options?.throttle === 'frame') {
+          cancel ??= nextFrame(report);
+        } else {
+          report();
+        }
       });
-      return scope.add(() => sub.unsubscribe());
+      return scope.add(() => {
+        cancel?.();
+        sub.unsubscribe();
+      });
+    },
+    toCanvas(client: Point): Point {
+      guard();
+      const [x, y] = gfx.viewport.toModelCoordFromClientCoord([
+        ...checkPoint(client),
+      ]);
+      return [x, y];
+    },
+    toClient(point: Point): Point {
+      guard();
+      const { left, top } = gfx.viewport;
+      const [x, y] = gfx.viewport.toViewCoord(...checkPoint(point));
+      return [x + left, y + top];
     },
     selection() {
       guard();
@@ -335,9 +324,9 @@ function attach(
         style.remove();
       });
     },
-    mount(element: HTMLElement) {
+    mount(element: HTMLElement, options?: OverlayOptions) {
       guard();
-      return scope.add(overlay(editor, element));
+      return scope.add(mountOverlay(editor, gfx, element, options));
     },
     suspendInput() {
       guard();
@@ -352,54 +341,6 @@ function attach(
         }
       });
     },
-    bounds() {
-      guard();
-      return gfx.gfxElements.map(({ id, elementBound: { x, y, w, h } }) => ({
-        id,
-        x,
-        y,
-        w,
-        h,
-      }));
-    },
-    async storeImage(doc: object, blob: Blob) {
-      check('storage');
-      write(doc, false);
-      if (!blob?.type?.startsWith('image/')) {
-        throw new PluginError('invalid', 'Expected an image');
-      }
-      const image = new Blob([await readBlob(blob)], { type: blob.type });
-      write(doc, false);
-      const key = await stored(store.blobSync.set(image));
-      write(doc, false);
-      return key;
-    },
-    insertImage(doc: object, image: Image) {
-      write(doc);
-      return images.insert(properties(image));
-    },
-    updateImage(doc: object, id: string, image: Image) {
-      write(doc);
-      images.check(id);
-      images.update(id, properties(image));
-    },
-    replaceImageSource(doc: object, id: string, sourceId: string) {
-      write(doc);
-      images.check(id);
-      if (typeof sourceId !== 'string' || !sourceId) {
-        throw new PluginError('invalid', 'Invalid image source');
-      }
-      images.update(id, { sourceId });
-    },
-    removeImage(
-      doc: object,
-      id: string,
-      options?: { connectors?: 'reject' | 'remove' }
-    ) {
-      write(doc);
-      images.check(id);
-      elements.removeElements(doc, [id], options);
-    },
   };
 }
 
@@ -407,6 +348,7 @@ type Handle = ReturnType<typeof attach>;
 
 export function canvasAPI(
   binding: WorkspaceBinding,
+  id: string,
   lifetime: Lifetime,
   verify: Verify,
   check: (capability?: string) => void
@@ -462,6 +404,8 @@ export function canvasAPI(
       active,
       () => binding.readOnly,
       binding,
+      id,
+      lifetime,
       scope,
       verify,
       check
@@ -471,11 +415,17 @@ export function canvasAPI(
   };
   let previous: Handle | undefined;
   let readonly = false;
+  let reason: ReadonlyReason | undefined;
   const refresh = () => {
     const next = current();
-    if (previous !== next || readonly !== !!next?.readonly) {
+    if (
+      previous !== next ||
+      readonly !== !!next?.readonly ||
+      reason !== next?.readonlyReason
+    ) {
       previous = next;
       readonly = !!next?.readonly;
+      reason = next?.readonlyReason;
       changes.emit(next);
     }
   };

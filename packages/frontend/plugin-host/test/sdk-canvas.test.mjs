@@ -216,3 +216,42 @@ test('opening is cancelled on abort, unload or navigation away and back to the s
   await host.enable(id, false);
   await rejected;
 });
+
+test('a canvas says why it cannot be changed, and when that changes', async t => {
+  const { ctx, binding, workspace } = await setup(t);
+  const canvas = await ctx.canvas.open();
+  const reasons = [];
+  ctx.canvas.onDidChange(now => reasons.push(now?.readonlyReason));
+  assert.equal(canvas.readonlyReason, undefined);
+  for (const reason of ['mobile-editing-disabled', 'user-mode', 'trash']) {
+    binding.readOnly = true;
+    binding.readOnlyReason = reason;
+    binding.viewChanged.emit();
+    assert.equal(canvas.readonlyReason, reason);
+  }
+  assert.deepEqual(reasons, ['mobile-editing-disabled', 'user-mode', 'trash']);
+  binding.readOnlyReason = undefined;
+  assert.equal(canvas.readonlyReason, 'permission');
+  workspace.openOptions = { isSharedMode: true };
+  assert.equal(canvas.readonlyReason, 'shared');
+  binding.readOnly = false;
+  assert.equal(canvas.readonlyReason, undefined);
+});
+
+test('viewport events can be limited to one for each frame', async t => {
+  const { ctx } = await setup(t);
+  const canvas = await ctx.canvas.open();
+  const seen = [];
+  const sub = canvas.onViewportChange(({ zoom }) => seen.push(zoom), {
+    throttle: 'frame',
+  });
+  canvas.setViewport([0, 0], 0.5);
+  canvas.setViewport([0, 0], 0.6);
+  assert.deepEqual(seen, []);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.deepEqual(seen, [0.6]);
+  canvas.setViewport([0, 0], 0.7);
+  sub.dispose();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.deepEqual(seen, [0.6]);
+});

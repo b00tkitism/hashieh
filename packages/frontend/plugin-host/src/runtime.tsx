@@ -57,7 +57,7 @@ import {
   setSourceEnabled,
 } from './startup';
 import { connectUpdates } from './update-notices';
-import type { Workspace } from './workspace';
+import type { ReadonlyReason, Workspace } from './workspace';
 
 export let host: Host | undefined;
 /**
@@ -490,17 +490,20 @@ export function PluginDocument({
   workspace,
   id,
   readonly,
+  reason,
   overlay = false,
 }: {
   workspace: unknown;
   id: string;
   readonly: boolean;
+  /** Why it is, for plugins that explain it to the user. */
+  reason?: ReadonlyReason;
   overlay?: boolean;
 }) {
   const provider = useFramework();
   const view = useRef<ReturnType<NonNullable<typeof views>['show']>>(undefined);
-  const readOnlyRef = useRef(readonly);
-  readOnlyRef.current = readonly;
+  const readOnlyRef = useRef({ readonly, reason });
+  readOnlyRef.current = { readonly, reason };
   useEffect(() => {
     if (!host?.entries.size || !views) {
       return;
@@ -509,7 +512,7 @@ export function PluginDocument({
       provider,
       workspace: workspace as Workspace,
       id,
-      readonly: readOnlyRef.current,
+      ...readOnlyRef.current,
       overlay,
     });
     view.current = shown;
@@ -519,8 +522,8 @@ export function PluginDocument({
     };
   }, [provider, workspace, id, overlay]);
   useEffect(() => {
-    view.current?.setReadonly(readonly);
+    view.current?.setReadonly(readonly, reason);
     editor?.refresh();
-  }, [provider, workspace, id, readonly]);
+  }, [provider, workspace, id, readonly, reason]);
   return null;
 }

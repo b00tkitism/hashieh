@@ -1,76 +1,49 @@
-import type { GfxController } from '@blocksuite/affine/std/gfx';
 import { generateKeyBetween } from 'fractional-indexing';
 import * as Y from 'yjs';
-import { z } from 'zod';
 
 import type { ActiveEditor } from './block-access';
 import { canvasFrames } from './canvas-frames';
+import {
+  canvasReader,
+  type CanvasSource,
+  same,
+  type Styled,
+  writeStyle,
+} from './canvas-model';
+import type { Font } from './canvas-native';
+import {
+  type Arrangement,
+  arrangement,
+  type arrows,
+  type Bounds,
+  type CanvasElement,
+  ids,
+  type Kind,
+  layouts,
+  type MapNode,
+  modes,
+  type Of,
+  type Patch,
+  type PatchOf,
+  patchSchema,
+  type Query,
+  querySchema,
+  type Removal,
+  removal,
+  schema,
+  type Vertex,
+} from './canvas-schema';
 import { parse, PluginError } from './errors';
 import { updateText } from './text-diff';
-
-const coordinate = z.number().finite();
-const size = coordinate.positive();
-const bounds = z.tuple([coordinate, coordinate, size, size]);
-const label = z.string().max(16384);
-const shape = z
-  .object({
-    kind: z.literal('shape'),
-    shape: z.enum(['rect', 'ellipse', 'diamond', 'triangle']),
-    bounds,
-    text: label.optional(),
-    filled: z.boolean().optional(),
-  })
-  .strict();
-const ids = z.array(z.string().min(1));
-const frame = z
-  .object({
-    kind: z.literal('frame'),
-    bounds,
-    title: label.optional(),
-    children: ids.optional(),
-  })
-  .strict();
-const vertex = z
-  .object({
-    id: z.string().min(1),
-    position: z
-      .tuple([coordinate.min(0).max(1), coordinate.min(0).max(1)])
-      .optional(),
-  })
-  .strict();
-const modes = ['straight', 'orthogonal', 'curve'] as const;
-const connector = z
-  .object({
-    kind: z.literal('connector'),
-    source: vertex,
-    target: vertex,
-    mode: z.enum(modes).optional(),
-  })
-  .strict();
-const schema = z.discriminatedUnion('kind', [shape, frame, connector]);
-type Element = z.infer<typeof schema>;
-const patchSchema = z.discriminatedUnion('kind', [
-  shape.partial().required({ kind: true }),
-  frame
-    .extend({ moveContents: z.boolean().optional() })
-    .partial()
-    .required({ kind: true }),
-  connector.partial().required({ kind: true }),
-]);
-type Patch = z.infer<typeof patchSchema>;
-const removal = z
-  .object({
-    connectors: z.enum(['reject', 'remove']).optional(),
-    contents: z.enum(['keep', 'remove']).optional(),
-  })
-  .strict();
-type Removal = z.infer<typeof removal>;
 
 const layerRange = Symbol('plugin layers');
 
 // The layer manager only sees the new models after the outer Yjs transaction
 // commits. Share reservations between images, primitives and frames until then.
-export function reserveIndex(gfx: GfxController, behind = false) {
+export function reserveIndex(
+  gfx: Pick<CanvasSource, 'doc' | 'layer'>,
+  behind = false
+) {
   const doc = gfx.doc.spaceDoc;
   return doc.transact(transaction => {
     const range = transaction.meta.get(layerRange) as
@@ -90,13 +63,26 @@ export function reserveIndex(gfx: GfxController, behind = false) {
   });
 }
 
-const same = (left: unknown, right: unknown) =>
-  JSON.stringify(left) === JSON.stringify(right);
+const arrowNames = {
+  none: 'None',
+  arrow: 'Arrow',
+  triangle: 'Triangle',
+  circle: 'Circle',
+  diamond: 'Diamond',
+} as const satisfies Record<(typeof arrows)[number], string>;
 
-// Keep native instances and their Yjs values inside the adapter. Only
-// return fields we can safely round-trip through the public mutation API.
+type Label = {
+  text?: Y.Text;
+  labelStyle: Font;
+  labelXYWH?: number[];
+  labelConstraints?: { hasMaxWidth: boolean; maxWidth: number };
+};
+type TextModel = Font & { hasMaxWidth: boolean; text: Y.Text; xywh: string };
+
+// Keep native instances and their Yjs values inside the adapter. Fields that
+// the public values do not name stay as they are.
 export function canvasElements(
-  gfx: GfxController,
+  gfx: CanvasSource,
   guard: () => void,
   write: (doc: object) => void,
   editor: () => Pick<ActiveEditor, 'Text' | 'canvas'>
@@ -108,16 +94,16 @@ export function canvasElements(
   const store = gfx.doc;
   const blocks = store.spaceDoc.getMap<Y.Map<unknown>>('blocks');
   const layout = canvasFrames(gfx, () => editor().canvas);
+  const reader = canvasReader(gfx, layout);
   // Native indexes and block models are updated by Yjs observers after commit.
   // Consult the shared maps as well, so a deleted endpoint cannot be reattached
   // and a new image or frame can be edited by the code that inserted it.
   const present = (id: string) => surface.elements.getValue()?.has(id);
-  const primitiveModel = (id: string) =>
-    present(id) ? surface.getElementById(id) : null;
+  const primitiveModel = reader.primitive;
   const onSurface = (id: string) => store.getParent(id)?.id === surface.id;
   const block = (id: string, flavour: string) => {
     const value = blocks.get(id);
-    return value?.get('sys:flavour') === flavour && onSurface(id)
+    return value?.get('sys:flavour') === flavour && layout.onCanvas(id)
       ? value
       : undefined;
   };
@@ -125,84 +111,57 @@ export function canvasElements(
     guard();
     return layout.locked(id);
   };
-  function element(id: string): Element | undefined {
+  function element(id: string) {
     guard();
-    const model = primitiveModel(id);
-    try {
-      if (model?.type === 'shape') {
-        const native = model as typeof model & {
-          shapeType: string;
-          text?: Y.Text;
-          filled: boolean;
-        };
-        return shape.safeParse({
-          kind: 'shape',
-          shape: native.shapeType,
-          bounds: JSON.parse(model.xywh),
-          text: native.text?.toString() ?? '',
-          filled: native.filled,
-        }).data;
-      }
-      if (model?.type === 'connector') {
-        const native = model as typeof model & {
-          source: unknown;
-          target: unknown;
-          mode: number;
-        };
-        const edge = connector.safeParse({
-          kind: 'connector',
-          source: native.source,
-          target: native.target,
-          mode: modes[native.mode],
-        }).data;
-        if (
-          edge?.mode &&
-          edge.source.id !== edge.target.id &&
-          primitiveModel(edge.source.id)?.type === 'shape' &&
-          primitiveModel(edge.target.id)?.type === 'shape'
-        ) {
-          return edge;
-        }
-        return undefined;
-      }
-      const props = block(id, 'affine:frame');
-      if (props) {
-        return frame.safeParse({
-          kind: 'frame',
-          bounds: JSON.parse(String(props.get('prop:xywh'))),
-          title: String(props.get('prop:title')),
-          children: layout.children(id),
-        }).data;
-      }
-    } catch {
-      // Ignore malformed geometry or incomplete shared elements.
-    }
-    return undefined;
+    return reader.element(id);
   }
   function edgeProps(
-    input: Extract<Element, { kind: 'connector' }>,
-    previous?: Element
+    { source, target, mode = 'straight' }: PatchOf<'connector'>,
+    previous?: Of<'connector'>
   ) {
-    if (input.source.id === input.target.id) {
+    if (
+      !source ||
+      !target ||
+      (previous?.mode === mode &&
+        same([previous.source, previous.target], [source, target]))
+    ) {
+      return {};
+    }
+    if ('id' in source && 'id' in target && source.id === target.id) {
       throw new PluginError('invalid', 'Connector endpoints must be distinct');
     }
-    for (const end of [input.source, input.target]) {
-      if (locked(end.id) || primitiveModel(end.id)?.type !== 'shape') {
+    const end = (vertex: Vertex) => {
+      if ('at' in vertex) {
+        return { position: vertex.at };
+      }
+      const { id } = vertex;
+      const kind = reader.kindOf(id);
+      const model = gfx.getElementById(id) as { connectable?: boolean } | null;
+      if (
+        !kind ||
+        kind === 'connector' ||
+        kind === 'brush' ||
+        model?.connectable === false
+      ) {
         throw new PluginError(
-          primitiveModel(end.id)?.type === 'shape' ? 'read_only' : 'not_found',
-          'Connector requires two unlocked shapes on this canvas'
+          kind ? 'invalid' : 'not_found',
+          'Connector ends must be unlocked elements on this canvas that can be connected'
         );
       }
-    }
-    const mode = input.mode ?? 'straight';
-    const { source, target } = input;
-    const changed =
-      previous?.kind !== 'connector' ||
-      previous.mode !== mode ||
-      !same([previous.source, previous.target], [source, target]);
-    return changed
-      ? { source, target, mode: modes.indexOf(mode), controllers: [] }
-      : {};
+      if (locked(id)) {
+        throw new PluginError(
+          'read_only',
+          'Connector ends must be unlocked elements on this canvas'
+        );
+      }
+      return vertex;
+    };
+    return {
+      source: end(source),
+      target: end(target),
+      mode: modes.indexOf(mode),
+      controllers: [],
+    };
   }
   const mapNode = (id: string) => {
     const holder = layout.parent(id);
@@ -232,7 +191,7 @@ export function canvasElements(
     if (current?.kind === 'shape' && mapNode(id)) {
       rejectMapNode();
     }
-    return current as Element;
+    return current as CanvasElement;
   };
   // A block has no model until the transaction that inserts it has ended.
   function setBlock(id: string, props: Record<string, unknown>) {
@@ -242,7 +201,12 @@ export function canvasElements(
     if (layout.fresh(id)) {
       const value = blocks.get(id);
       for (const [key, item] of Object.entries(props)) {
-        value?.set('prop:' + key, item);
+        // As the store writes an object.
+        const isPlain = Object.getPrototypeOf(item ?? 0) === Object.prototype;
+        value?.set(
+          'prop:' + key,
+          isPlain ? new Y.Map(Object.entries(item as object)) : item
+        );
       }
     } else {
       store.updateBlock(id, props);
@@ -336,8 +300,8 @@ export function canvasElements(
   }
   function updateFrame(
     id: string,
-    patch: Extract<Patch, { kind: 'frame' }>,
-    current: Extract<Element, { kind: 'frame' }>
+    patch: PatchOf<'frame'>,
+    current: Of<'frame'>
   ) {
     const { children, title } = patch;
     if (children) {
@@ -374,6 +338,7 @@ export function canvasElements(
         setBlock(id, { title: new (editor().Text)(title) });
       }
     }
+    setBlock(id, writeStyle('frame', patch.style ?? {}, current.style));
     if (patch.bounds && !same(patch.bounds, current.bounds)) {
       setBlock(id, { xywh: JSON.stringify(patch.bounds) });
       if (move) {
@@ -382,21 +347,352 @@ export function canvasElements(
       layout.moved(id);
     }
   }
-  function checkExpected(current: Element, expected: Element) {
+  /** Write native fields of an element of either sort. */
+  function set(id: string, props: Record<string, unknown>) {
+    if (!Object.keys(props).length) {
+      return;
+    }
+    if (present(id)) {
+      surface.updateElement(id, props);
+    } else {
+      setBlock(id, props);
+    }
+  }
+  const sharedText = (id: string, key = 'text') => {
+    const text = surface.elements.getValue()?.get(id)?.get(key);
+    return text instanceof Y.Text ? text : undefined;
+  };
+  /** Give a text element the size of its text. */
+  function fitText(id: string, [x, y, w]: Bounds) {
+    const model = primitiveModel(id) as unknown as TextModel;
+    const size = editor().canvas.measure(
+      model.text,
+      model,
+      model.hasMaxWidth ? w : Number.MAX_SAFE_INTEGER,
+      model.hasMaxWidth
+    );
+    const xywh = JSON.stringify([x, y, model.hasMaxWidth ? w : size.w, size.h]);
+    if (xywh !== model.xywh) {
+      set(id, { xywh });
+    }
+  }
+  /** Give a connector label the size of its text, around the same centre. */
+  function fitLabel(id: string) {
+    const model = primitiveModel(id) as unknown as Label;
+    const { text, labelStyle, labelConstraints } = model;
+    if (!text) {
+      return;
+    }
+    const { canvas } = editor();
+    const most = labelConstraints?.hasMaxWidth
+      ? labelConstraints.maxWidth
+      : Number.MAX_SAFE_INTEGER;
+    const free = canvas.measure(text, labelStyle, most, false);
+    const { w, h } =
+      free.w < most ? free : canvas.measure(text, labelStyle, most, true);
+    const [x, y, oldW, oldH] = model.labelXYWH ?? [0, 0, w, h];
+    set(id, {
+      labelXYWH: [x + (oldW - w) / 2, y + (oldH - h) / 2, w, h],
+    });
+    layout.label(id);
+  }
+  function updateConnector(
+    id: string,
+    patch: PatchOf<'connector'>,
+    current: Of<'connector'>
+  ) {
+    const edge = edgeProps(
+      {
+        kind: 'connector',
+        source: patch.source ?? current.source,
+        target: patch.target ?? current.target,
+        mode: patch.mode ?? current.mode,
+      },
+      current
+    );
+    const label = primitiveModel(id) as unknown as Label;
+    const props: Record<string, unknown> = {
+      ...edge,
+      ...writeStyle(
+        'connector',
+        patch.style ?? {},
+        current.style,
+        label.labelStyle
+      ),
+    };
+    if (patch.startArrow && patch.startArrow !== current.startArrow) {
+      props.frontEndpointStyle = arrowNames[patch.startArrow];
+    }
+    if (patch.endArrow && patch.endArrow !== current.endArrow) {
+      props.rearEndpointStyle = arrowNames[patch.endArrow];
+    }
+    const retitled = patch.label !== undefined && patch.label !== current.label;
+    const text = sharedText(id);
+    if (retitled && !patch.label) {
+      Object.assign(props, { text: undefined, labelXYWH: undefined });
+    } else if (retitled && text) {
+      updateText(text, patch.label as string);
+    } else if (retitled) {
+      props.text = new Y.Text(patch.label);
+    }
+    set(id, props);
+    if ((retitled && patch.label) || (props.labelStyle && current.label)) {
+      fitLabel(id);
+    }
+    if (Object.keys(edge).length) {
+      layout.moved(id);
+    }
+  }
+  function checkGroup(children: string[], container?: string) {
+    if (new Set(children).size !== children.length) {
+      throw new PluginError('invalid', 'Group elements must be distinct');
+    }
+    const holders = new Set(
+      children.map(id => {
+        if (!reader.kindOf(id)) {
+          throw new PluginError('not_found', 'Unknown canvas element');
+        }
+        if (container && layout.inside(container, id)) {
+          throw new PluginError('invalid', 'A group cannot contain itself');
+        }
+        const holder = layout.parent(id);
+        if (holder && holder === container) {
+          return layout.parent(container);
+        }
+        if (locked(id)) {
+          throw new PluginError('read_only', 'Element locked');
+        }
+        if (mapNode(id)) {
+          rejectMapNode();
+        }
+        return holder;
+      })
+    );
+    if (container) {
+      holders.add(layout.parent(container));
+    }
+    if (holders.size > 1) {
+      throw new PluginError(
+        'conflict',
+        'Elements of a group must come from the same frame or group'
+      );
+    }
+    return [...holders][0] ?? null;
+  }
+  function insertGroup(children: string[], title = 'Group') {
+    const holder = checkGroup(children);
+    const id = surface.addElement({
+      type: 'group',
+      title: new Y.Text(title),
+      children: new Y.Map(),
+      index: reserveIndex(gfx),
+    });
+    // Its size is known only once it has its elements.
+    children.forEach(child => layout.join(child, id));
+    layout.added(id, false);
+    if (holder) {
+      layout.join(id, holder);
+    }
+    return id;
+  }
+  function updateGroup(
+    id: string,
+    patch: PatchOf<'group'>,
+    current: Of<'group'>
+  ) {
+    const { children, title, bounds } = patch;
+    if (bounds && !current.bounds) {
+      throw new PluginError('invalid', 'The group is empty');
+    }
+    const [x, y, w, h] = current.bounds ?? [0, 0, 0, 0];
+    if (bounds && !same(bounds.slice(2), [w, h])) {
+      throw new PluginError(
+        'invalid',
+        'The size of a group follows its elements'
+      );
+    }
+    const next = new Set(children ?? current.children);
+    const leaving = current.children.filter(child => !next.has(child));
+    if (children) {
+      checkGroup(children, id);
+    }
+    const moving = bounds && !same(bounds, current.bounds);
+    if ([...leaving, ...(moving ? contents(id) : [])].some(locked)) {
+      throw new PluginError('read_only', 'Group elements are locked');
+    }
+    leaving.forEach(child => layout.join(child, layout.parent(id)));
+    children
+      ?.filter(child => !current.children.includes(child))
+      .forEach(child => layout.join(child, id));
+    if (title !== undefined && title !== current.title) {
+      const text = sharedText(id, 'title');
+      if (text) {
+        updateText(text, title);
+      } else {
+        set(id, { title: new Y.Text(title) });
+      }
+    }
+    if (moving) {
+      shift(contents(id), bounds[0] - x, bounds[1] - y);
+    }
+    if (moving || children) {
+      layout.moved(id);
+    }
+  }
+  type MapDetail = { index: string; parent?: string; collapsed?: boolean };
+  const mapDetails = (id: string) =>
+    surface.elements.getValue()?.get(id)?.get('children') as
+      | Y.Map<MapDetail>
+      | undefined;
+  /** Give the nodes the order, texts and parents of a tree. */
+  function setTree(id: string, current: MapNode, root: MapNode) {
+    const nodes = new Map<string, MapNode>();
+    const collect = (node: MapNode) => {
+      nodes.set(String(node.id), node);
+      node.children?.forEach(collect);
+    };
+    collect(current);
+    const kept = new Set<string>();
+    const check = (node: MapNode) => {
+      if (node.id !== undefined) {
+        if (!nodes.has(node.id) || kept.has(node.id)) {
+          throw new PluginError(
+            nodes.has(node.id) ? 'invalid' : 'not_found',
+            'Unknown or repeated mind map node'
+          );
+        }
+        kept.add(node.id);
+      }
+      node.children?.forEach(check);
+    };
+    const top = { ...root, id: root.id ?? current.id };
+    if (top.id !== current.id) {
+      throw new PluginError('invalid', 'The root of a mind map stays the same');
+    }
+    check(top);
+    const gone = [...nodes.keys()].filter(key => !kept.has(key));
+    if (gone.some(key => layout.connectors(key).length)) {
+      throw new PluginError(
+        'conflict',
+        'Disconnect the connectors of removed mind map nodes first'
+      );
+    }
+    const details = mapDetails(id);
+    const place = (node: MapNode, parent?: string, after?: string) => {
+      const text = node.text;
+      const key =
+        node.id ??
+        surface.addElement({ type: 'shape', text: new Y.Text(text) });
+      const old = details?.get(key);
+      if (node.id !== undefined && text !== nodes.get(key)?.text) {
+        const shared = sharedText(key);
+        if (shared) {
+          updateText(shared, text);
+        } else {
+          set(key, { text: new Y.Text(text) });
+        }
+      }
+      const index =
+        old && old.parent === parent && (!after || old.index > after)
+          ? old.index
+          : generateKeyBetween(after ?? null, null);
+      const detail: MapDetail = { ...old, index };
+      if (parent) {
+        detail.parent = parent;
+      }
+      if (!same(detail, old)) {
+        details?.set(key, detail);
+      }
+      let last: string | undefined;
+      node.children?.forEach(child => {
+        last = place(child, key, last);
+      });
+      return index;
+    };
+    place(top);
+    for (const key of gone) {
+      details?.delete(key);
+      surface.elements.getValue()?.delete(key);
+    }
+  }
+  function updateMindmap(
+    id: string,
+    patch: PatchOf<'mindmap'>,
+    current: Of<'mindmap'>
+  ) {
+    const { bounds, root, layout: direction, theme } = patch;
+    const nodes = contents(id);
+    if ((bounds || root || direction || theme) && [...nodes].some(locked)) {
+      throw new PluginError('read_only', 'Mind map nodes are locked');
+    }
+    const [x, y, w, h] = current.bounds;
+    if (bounds && !same(bounds.slice(2), [w, h])) {
+      throw new PluginError(
+        'invalid',
+        'The size of a mind map follows its nodes'
+      );
+    }
+    const props: Record<string, unknown> = {};
+    if (direction && direction !== current.layout) {
+      props.layoutType = layouts.indexOf(direction);
+      // The editor opens the branches again, but after this Undo step.
+      const details = mapDetails(id);
+      for (const { id: key } of current.root.children ?? []) {
+        const { collapsed, ...detail } = details?.get(String(key)) ?? {};
+        if (collapsed !== undefined) {
+          details?.set(String(key), detail as MapDetail);
+        }
+      }
+    }
+    if (theme && theme !== current.theme) {
+      props.style = theme;
+    }
+    const changed = root && !same(root, current.root);
+    if (changed) {
+      setTree(id, current.root, root);
+    }
+    set(id, props);
+    const [left, top] = bounds ?? [x, y];
+    if (changed || Object.keys(props).length) {
+      editor().canvas.layoutMindmap(primitiveModel(id) as object, [left, top]);
+    } else if (left !== x || top !== y) {
+      shift(nodes, left - x, top - y);
+    } else {
+      return;
+    }
+    contents(id).forEach(node => layout.moved(node));
+    layout.moved(id);
+  }
+  // What the caller leaves out is not compared, at any depth.
+  const agrees = (expected: unknown, known: unknown): boolean =>
+    expected && typeof expected === 'object' && !Array.isArray(expected)
+      ? Object.entries(expected).every(
+          ([key, value]) =>
+            value === undefined ||
+            agrees(value, (known as Record<string, unknown> | undefined)?.[key])
+        )
+      : same(expected, known);
+  function checkExpected(current: CanvasElement, expected: CanvasElement) {
     const known = current as Record<string, unknown>;
+    // The order of what is in a container means nothing.
+    const sorted = (key: string, value: unknown) =>
+      key === 'children' && current.kind !== 'note' && Array.isArray(value)
+        ? value.map(String).sort((a, b) => (a < b ? -1 : 1))
+        : value;
     for (const [key, value] of Object.entries(parse(schema, expected))) {
-      const equal =
-        key === 'children'
-          ? same(
-              [...(value as string[])].sort(),
-              [...(known[key] as string[])].sort()
-            )
-          : same(value, known[key]);
-      if (!equal) {
+      if (!agrees(sorted(key, value), sorted(key, known[key]))) {
         throw new PluginError('stale', 'Element changed');
       }
     }
   }
+  // The editor does not delete this one either.
+  const isPageNote = (id: string) =>
+    !!block(id, 'affine:note') &&
+    layout
+      .notes()
+      .find(
+        note => blocks.get(note)?.get('prop:displayMode') !== 'edgeless'
+      ) === id;
   function removeElements(
     doc: object,
     elements: string[],
@@ -413,15 +709,13 @@ export function canvasElements(
       }
       const type = primitiveModel(id)?.type;
       const isFrame = !!block(id, 'affine:frame');
-      unlocked(
-        id,
-        named
-          ? type === 'connector' ||
-              isFrame ||
-              !!block(id, 'affine:image') ||
-              !!element(id)
-          : !!type || blocks.has(id)
-      );
+      unlocked(id, named ? !!reader.kindOf(id) : !!type || blocks.has(id));
+      if (named && isPageNote(id)) {
+        throw new PluginError(
+          'conflict',
+          'This note holds the text of the page'
+        );
+      }
       const map = mapNode(id);
       if (map && !doomed.has(map)) {
         rejectMapNode();
@@ -501,21 +795,494 @@ export function canvasElements(
     }
     layout.removed(doomed);
   }
+  function insertFrame(input: Of<'frame'>) {
+    const { children } = input;
+    if (children) {
+      checkChildren(children);
+    }
+    const id = store.addBlock(
+      'affine:frame',
+      {
+        xywh: JSON.stringify(input.bounds),
+        title: new (editor().Text)(input.title ?? ''),
+        index: reserveIndex(gfx, true),
+        presentationIndex: layout.nextOrder(),
+        childElementIds: {},
+        ...writeStyle('frame', input.style ?? {}),
+      },
+      surface.id
+    );
+    layout.added(id, true);
+    if (children) {
+      layout.setChildren(id, children);
+    } else {
+      layout.adopt(id);
+    }
+    return id;
+  }
+  function insertNote(input: Of<'note'>) {
+    if (input.children) {
+      throw new PluginError(
+        'invalid',
+        'Give a new note text, or add blocks with DocHandle.insertBlock'
+      );
+    }
+    const { root } = store;
+    if (!root) {
+      throw new PluginError('unavailable', 'The document has no page');
+    }
+    const id = store.addBlock(
+      'affine:note',
+      {
+        xywh: JSON.stringify(input.bounds),
+        index: reserveIndex(gfx),
+        displayMode: 'edgeless',
+        ...writeStyle('note', input.style ?? {}),
+      },
+      root.id
+    );
+    for (const line of (input.text ?? '').split('\n')) {
+      store.addBlock(
+        'affine:paragraph',
+        { text: new (editor().Text)(line) },
+        id
+      );
+    }
+    layout.added(id, true);
+    return id;
+  }
+  /** The fields of a new element that need no other element. */
+  function primitiveProps(
+    input: Of<'shape' | 'text' | 'brush' | 'connector' | 'mindmap'>
+  ): Record<string, unknown> {
+    const rotate =
+      'rotate' in input && input.rotate ? { rotate: input.rotate } : {};
+    switch (input.kind) {
+      case 'shape': {
+        const { text, style = {} } = input;
+        const filled =
+          input.filled ??
+          (style.fill === undefined ? undefined : style.fill !== 'transparent');
+        return {
+          shapeType: input.shape,
+          xywh: JSON.stringify(input.bounds),
+          ...(filled === undefined ? {} : { filled }),
+          ...(text === undefined ? {} : { text: new Y.Text(text) }),
+          ...writeStyle('shape', style),
+          ...rotate,
+        };
+      }
+      case 'text':
+        return {
+          xywh: JSON.stringify(input.bounds),
+          text: new Y.Text(input.text),
+          hasMaxWidth: true,
+          ...writeStyle('text', input.style ?? {}),
+          ...rotate,
+        };
+      case 'brush': {
+        const { points, style = {} } = input;
+        return { ...writeStyle('brush', style), points, ...rotate };
+      }
+      case 'connector':
+        return {
+          ...edgeProps(input),
+          ...(input.startArrow && {
+            frontEndpointStyle: arrowNames[input.startArrow],
+          }),
+          ...(input.endArrow && {
+            rearEndpointStyle: arrowNames[input.endArrow],
+          }),
+          ...(input.label && { text: new Y.Text(input.label) }),
+        };
+      case 'mindmap': {
+        const plain = ({ text, children = [] }: MapNode): object => ({
+          text,
+          children: children.map(plain),
+        });
+        return {
+          children: plain(input.root),
+          layoutType: layouts.indexOf(input.layout ?? 'right'),
+          style: input.theme ?? 1,
+        };
+      }
+    }
+  }
+  function insertElement(doc: object, input: CanvasElement) {
+    write(doc);
+    const parsed = parse(schema, input);
+    switch (parsed.kind) {
+      case 'frame':
+        return insertFrame(parsed);
+      case 'note':
+        return insertNote(parsed);
+      case 'group':
+        return insertGroup(parsed.children, parsed.title);
+      case 'unsupported':
+        throw new PluginError(
+          'invalid',
+          'The SDK cannot create this kind of element'
+        );
+    }
+    const id = surface.addElement({
+      type: parsed.kind,
+      ...primitiveProps(parsed),
+      index: reserveIndex(gfx),
+    });
+    if (parsed.kind === 'text') {
+      fitText(id, parsed.bounds);
+    } else if (parsed.kind === 'mindmap') {
+      editor().canvas.layoutMindmap(
+        primitiveModel(id) as object,
+        parsed.bounds
+      );
+    } else if (parsed.kind === 'connector') {
+      const { labelStyle } = primitiveModel(id) as unknown as Label;
+      const { style = {} } = parsed;
+      set(id, writeStyle('connector', style, {}, labelStyle));
+      if (parsed.label) {
+        fitLabel(id);
+      }
+    }
+    layout.added(id, false);
+    return id;
+  }
+
+  /** What can only be changed in another way must be as it was. */
+  function checkFixed(patch: Patch, current: CanvasElement) {
+    const next = patch as Record<string, unknown>;
+    const known = current as Record<string, unknown>;
+    for (const key of ['locked', 'parent', 'type']) {
+      if (next[key] !== undefined && next[key] !== known[key]) {
+        throw new PluginError(
+          'invalid',
+          'Use arrange, or the children of a frame or group, to change this'
+        );
+      }
+    }
+    if (
+      patch.kind === 'note' &&
+      (patch.text !== undefined ||
+        (patch.children && !same(patch.children, known.children)))
+    ) {
+      throw new PluginError(
+        'invalid',
+        'Change the blocks of a note with the methods of DocHandle'
+      );
+    }
+  }
+  function updateElement(
+    doc: object,
+    id: string,
+    input: Patch,
+    expected?: CanvasElement
+  ) {
+    write(doc);
+    const patch = parse(patchSchema, input);
+    const current = mutable(id);
+    if (current.kind !== patch.kind) {
+      throw new PluginError('stale', 'Element kind changed');
+    }
+    if (expected !== undefined) {
+      checkExpected(current, expected);
+    }
+    checkFixed(patch, current);
+    // Write only what differs. A value sent back unchanged would compete
+    // with another person's edit of the same field.
+    switch (patch.kind) {
+      case 'frame':
+        updateFrame(id, patch, current as Of<'frame'>);
+        return;
+      case 'connector':
+        updateConnector(id, patch, current as Of<'connector'>);
+        return;
+      case 'group':
+        updateGroup(id, patch, current as Of<'group'>);
+        return;
+      case 'mindmap':
+        updateMindmap(id, patch, current as Of<'mindmap'>);
+        return;
+    }
+    const known = current as Of<'shape'>;
+    const props: Record<string, unknown> = {};
+    if ('style' in patch && patch.style) {
+      Object.assign(
+        props,
+        writeStyle(patch.kind as Styled, patch.style, known.style)
+      );
+    }
+    if (patch.bounds && !same(patch.bounds, known.bounds)) {
+      props.xywh = JSON.stringify(patch.bounds);
+    }
+    if ('rotate' in patch && (patch.rotate ?? 0) !== (known.rotate ?? 0)) {
+      const canTurn =
+        patch.kind !== 'unsupported' ||
+        (present(id)
+          ? 'rotate' in (primitiveModel(id) as object)
+          : blocks.get(id)?.has('prop:rotate'));
+      if (!canTurn) {
+        throw new PluginError('invalid', 'This element cannot be rotated');
+      }
+      if (patch.rotate !== undefined) {
+        props.rotate = patch.rotate;
+      }
+    }
+    if (patch.kind === 'brush' && patch.points) {
+      const { points } = current as Of<'brush'>;
+      if (!same(patch.points, points)) {
+        if (props.xywh) {
+          throw new PluginError('invalid', 'Give either points or bounds');
+        }
+        props.points = patch.points;
+      }
+    }
+    if (patch.kind === 'shape') {
+      if (patch.shape && patch.shape !== known.shape) {
+        props.shapeType = patch.shape;
+      }
+      const filled =
+        patch.filled ??
+        (props.fillColor === undefined
+          ? undefined
+          : props.fillColor !== 'transparent');
+      if (filled !== undefined && filled !== known.filled) {
+        props.filled = filled;
+      }
+    }
+    let retyped = false;
+    if (
+      (patch.kind === 'shape' || patch.kind === 'text') &&
+      patch.text !== undefined &&
+      patch.text !== known.text
+    ) {
+      const text = sharedText(id);
+      retyped = true;
+      if (text) {
+        updateText(text, patch.text);
+      } else {
+        props.text = new Y.Text(patch.text);
+      }
+    }
+    set(id, props);
+    if (
+      patch.kind === 'text' &&
+      (retyped || props.xywh || props.fontSize !== undefined)
+    ) {
+      if (props.xywh && patch.bounds?.[2] !== known.bounds[2]) {
+        set(id, { hasMaxWidth: true });
+      }
+      fitText(id, patch.bounds ?? known.bounds);
+      layout.moved(id);
+    } else if (
+      props.xywh ||
+      props.shapeType ||
+      props.points ||
+      props.rotate !== undefined
+    ) {
+      layout.moved(id, !!(props.xywh || props.points || 'rotate' in props));
+    }
+  }
+
+  const orderKey = (id: string) =>
+    String(
+      surface.elements.getValue()?.get(id)?.get('index') ??
+        blocks.get(id)?.get('prop:index')
+    );
+  /** Change the drawing order among the elements around each one. */
+  function reorder(listed: string[], order: NonNullable<Arrangement['order']>) {
+    const holders = new Map<string | null, Set<string>>();
+    for (const id of listed) {
+      const holder = layout.parent(id);
+      holders.set(holder, (holders.get(holder) ?? new Set()).add(id));
+    }
+    const { orderAfter } = editor().canvas;
+    for (const [holder, moving] of holders) {
+      const around = (
+        holder === null ? reader.list() : childIds(holder)
+      ).filter(id => layout.parent(id) === holder);
+      const rank = new Map(around.map((id, i) => [id, i]));
+      const before = around.sort((a, b) => {
+        const [left, right] = [orderKey(a), orderKey(b)];
+        return left < right
+          ? -1
+          : left > right
+            ? 1
+            : (rank.get(a) ?? 0) - (rank.get(b) ?? 0);
+      });
+      let next = before.filter(id => !moving.has(id));
+      const chosen = before.filter(id => moving.has(id));
+      if (order === 'front') {
+        next.push(...chosen);
+      } else if (order === 'back') {
+        next.unshift(...chosen);
+      } else {
+        // Each one passes the nearest element that is not moving itself.
+        const step = order === 'forward' ? -1 : 1;
+        next = [...before];
+        for (
+          let i = order === 'forward' ? next.length - 2 : 1;
+          i >= 0 && i < next.length;
+          i += step
+        ) {
+          const j = i - step;
+          if (moving.has(next[i]) && !moving.has(next[j])) {
+            [next[i], next[j]] = [next[j], next[i]];
+          }
+        }
+      }
+      if (same(next, before)) {
+        continue;
+      }
+      let last: string | null = null;
+      next.forEach((id, i) => {
+        const key = orderKey(id);
+        const stays = !moving.has(id) && (last === null || key > last);
+        if (stays) {
+          last = key;
+          return;
+        }
+        const limit = next
+          .slice(i + 1)
+          .filter(other => !moving.has(other))
+          .map(orderKey)
+          .find(other => last === null || other > last);
+        last = orderAfter(last, limit ?? null);
+        set(id, { index: last });
+      });
+    }
+  }
+  function ungroup(id: string) {
+    if (reader.kindOf(id) !== 'group') {
+      throw new PluginError('invalid', 'Not a group');
+    }
+    if (layout.connectors(id).length) {
+      throw new PluginError(
+        'conflict',
+        'Disconnect the connectors of the group first'
+      );
+    }
+    const holder = layout.parent(id);
+    const children = childIds(id);
+    children.forEach(child => layout.join(child, holder));
+    layout.move(id, null);
+    // Through the model, this would delete the elements as well.
+    surface.elements.getValue()?.delete(id);
+    layout.removed([id]);
+  }
+  function arrange(doc: object, elements: string[], input: Arrangement) {
+    write(doc);
+    const listed = parse(ids, elements);
+    const change = parse(arrangement, input);
+    if (new Set(listed).size !== listed.length) {
+      throw new PluginError('invalid', 'Elements must be distinct');
+    }
+    for (const id of listed) {
+      const kind = reader.kindOf(id);
+      const holder = layout.parent(id);
+      // Only its own lock can be taken off an element.
+      const held =
+        change.locked === undefined
+          ? locked(id)
+          : !!holder && layout.locked(holder);
+      if (!kind || held) {
+        throw new PluginError(
+          kind ? 'read_only' : 'not_found',
+          'Element missing or locked'
+        );
+      }
+      if (mapNode(id)) {
+        rejectMapNode();
+      }
+    }
+    if (change.locked === false) {
+      listed.forEach(id => set(id, { lockedBySelf: false }));
+    }
+    if (change.order) {
+      reorder(listed, change.order);
+    }
+    let created: string | undefined;
+    if (change.group) {
+      created = insertGroup(listed);
+    } else if (change.group === false) {
+      listed.forEach(ungroup);
+    }
+    if (change.locked) {
+      (created ? [created] : listed)
+        .filter(id => reader.kindOf(id))
+        .forEach(id => set(id, { lockedBySelf: true }));
+    }
+    return created;
+  }
+
+  function query(options: Query = {}) {
+    guard();
+    const { bounds, point, kinds, limit } = parse(querySchema, options);
+    const wanted = kinds && new Set<Kind>(kinds);
+    const within = ({ x, y, w, h }: ReturnType<typeof layout.box>) =>
+      (!bounds ||
+        (x <= bounds[0] + bounds[2] &&
+          x + w >= bounds[0] &&
+          y <= bounds[1] + bounds[3] &&
+          y + h >= bounds[1])) &&
+      (!point ||
+        (x <= point[0] &&
+          x + w >= point[0] &&
+          y <= point[1] &&
+          y + h >= point[1]));
+    // The index does not know yet what the running transaction has moved.
+    const touched = new Set(layout.touched());
+    const known: { id: string }[] = point
+      ? gfx.getElementByPoint(point[0], point[1], { all: true })
+      : bounds
+        ? gfx.grid.search({
+            x: bounds[0],
+            y: bounds[1],
+            w: bounds[2],
+            h: bounds[3],
+          })
+        : gfx.gfxElements;
+    const models = known.filter(({ id }) => !touched.has(id));
+    models.sort((a, b) => gfx.layer.compare(a as never, b as never));
+    const found: { id: string; element: CanvasElement }[] = [];
+    // Topmost first. New elements are in front of all others.
+    for (const id of [
+      ...[...touched]
+        .filter(id => reader.kindOf(id) && within(layout.box(id)))
+        .reverse(),
+      ...models.map(({ id }) => id).reverse(),
+    ]) {
+      if (limit && found.length >= limit) {
+        break;
+      }
+      const kind = reader.kindOf(id);
+      if (!kind || (wanted && !wanted.has(kind))) {
+        continue;
+      }
+      const value = reader.element(id);
+      if (value) {
+        found.push({ id, element: value });
+      }
+    }
+    return found;
+  }
   return {
     element,
     locked,
-    elements(kind?: Element['kind']) {
+    elements(kind?: Kind) {
       guard();
-      const ids = [
-        ...surface.elementModels
-          .filter(model => model.type === 'shape' || model.type === 'connector')
-          .map(model => model.id),
-        ...layout.frames(),
-      ];
-      return ids.filter(id => {
-        const current = element(id);
-        return current && (!kind || current.kind === kind);
-      });
+      return reader.list(kind && new Set([kind]));
+    },
+    query,
+    arrange,
+    bounds() {
+      guard();
+      return gfx.gfxElements.map(({ id, elementBound: { x, y, w, h } }) => ({
+        id,
+        x,
+        y,
+        w,
+        h,
+      }));
     },
     blocks(flavour?: string) {
       guard();
@@ -525,112 +1292,8 @@ export function canvasElements(
       guard();
       return onSurface(id) || !!present(id);
     },
-    insertElement(doc: object, input: Element) {
-      write(doc);
-      const parsed = parse(schema, input);
-      if (parsed.kind === 'frame') {
-        const { children } = parsed;
-        if (children) {
-          checkChildren(children);
-        }
-        const id = store.addBlock(
-          'affine:frame',
-          {
-            xywh: JSON.stringify(parsed.bounds),
-            title: new (editor().Text)(parsed.title ?? ''),
-            index: reserveIndex(gfx, true),
-            presentationIndex: layout.nextOrder(),
-            childElementIds: {},
-          },
-          surface.id
-        );
-        layout.added(id, true);
-        if (children) {
-          layout.setChildren(id, children);
-        } else {
-          layout.adopt(id);
-        }
-        return id;
-      }
-      const props =
-        parsed.kind === 'connector'
-          ? edgeProps(parsed)
-          : {
-              shapeType: parsed.shape,
-              xywh: JSON.stringify(parsed.bounds),
-              ...(parsed.filled === undefined ? {} : { filled: parsed.filled }),
-              ...(parsed.text === undefined
-                ? {}
-                : { text: new Y.Text(parsed.text) }),
-            };
-      const id = surface.addElement({
-        type: parsed.kind,
-        ...props,
-        index: reserveIndex(gfx),
-      });
-      layout.added(id, false);
-      return id;
-    },
-    updateElement(doc: object, id: string, input: Patch, expected?: Element) {
-      write(doc);
-      const patch = parse(patchSchema, input);
-      const current = mutable(id);
-      if (current.kind !== patch.kind) {
-        throw new PluginError('stale', 'Element kind changed');
-      }
-      if (expected !== undefined) {
-        checkExpected(current, expected);
-      }
-      // Write only what differs. A value sent back unchanged would compete
-      // with another person's edit of the same field.
-      if (patch.kind === 'frame' && current.kind === 'frame') {
-        updateFrame(id, patch, current);
-        return;
-      }
-      if (patch.kind === 'connector' && current.kind === 'connector') {
-        const props = edgeProps(
-          {
-            kind: 'connector',
-            source: patch.source ?? current.source,
-            target: patch.target ?? current.target,
-            mode: patch.mode ?? current.mode,
-          },
-          current
-        );
-        if (Object.keys(props).length) {
-          surface.updateElement<Record<string, unknown>>(id, props);
-          layout.moved(id);
-        }
-        return;
-      }
-      if (patch.kind !== 'shape' || current.kind !== 'shape') {
-        return;
-      }
-      const props: Record<string, unknown> = {};
-      if (patch.shape && patch.shape !== current.shape) {
-        props.shapeType = patch.shape;
-      }
-      if (patch.bounds && !same(patch.bounds, current.bounds)) {
-        props.xywh = JSON.stringify(patch.bounds);
-      }
-      if (patch.filled !== undefined && patch.filled !== current.filled) {
-        props.filled = patch.filled;
-      }
-      if (patch.text !== undefined && patch.text !== current.text) {
-        const text = surface.elements.getValue()?.get(id)?.get('text');
-        if (text instanceof Y.Text) {
-          updateText(text, patch.text);
-        } else {
-          props.text = new Y.Text(patch.text);
-        }
-      }
-      if (Object.keys(props).length) {
-        surface.updateElement(id, props);
-        if (props.xywh || props.shapeType) {
-          layout.moved(id, !!props.xywh);
-        }
-      }
-    },
+    insertElement,
+    updateElement,
     removeElements,
     removeElement(doc: object, id: string, options?: Removal) {
       removeElements(doc, [id], options);

@@ -120,7 +120,12 @@ function watchLayoutType(
 
   instance.surface.store.transact(() => {
     instance['_tree']?.children.forEach(child => {
-      if (!instance.children.has(child.id)) {
+      // Writing the same detail again would add an Undo step, and clear Redo
+      // when this runs after Undo.
+      if (
+        !instance.children.has(child.id) ||
+        child.detail.collapsed === undefined
+      ) {
         return;
       }
 

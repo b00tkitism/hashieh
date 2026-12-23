@@ -141,7 +141,7 @@ test('native canvas elements enforce endpoint, ownership, permissions, locks and
   ]) {
     assert.throws(() => doc.transact(() => canvas.insertElement(doc, invalid)));
   }
-  assert.deepEqual(canvas.elements(), []);
+  assert.deepEqual(canvas.elements(), canvas.elements('note'));
   let a, b, edge, f;
   doc.transact(() => {
     a = canvas.insertElement(doc, input);
@@ -152,7 +152,10 @@ test('native canvas elements enforce endpoint, ownership, permissions, locks and
     });
     f = canvas.insertElement(doc, frame);
   });
-  assert.deepEqual(canvas.element(f), { ...frame, children: [a, b] });
+  assert.partialDeepStrictEqual(canvas.element(f), {
+    ...frame,
+    children: [a, b],
+  });
   assert(model(a).index < model(b).index);
   assert(model(f).props.index < model(a).index);
   assert.deepEqual(canvas.elements('shape'), [a, b]);
@@ -169,7 +172,7 @@ test('native canvas elements enforce endpoint, ownership, permissions, locks and
   });
   const detached = canvas.element(edge);
   detached.source.position[0] = 0;
-  assert.deepEqual(canvas.element(edge), link);
+  assert.partialDeepStrictEqual(canvas.element(edge), link);
   assert.throws(
     () => doc.transact(() => canvas.removeElement(doc, a)),
     /Disconnect/
@@ -220,7 +223,7 @@ test('native canvas elements enforce endpoint, ownership, permissions, locks and
     canvas.removeElement(doc, b);
     canvas.removeElement(doc, f);
   });
-  assert.deepEqual(canvas.elements(), []);
+  assert.deepEqual(canvas.elements(), canvas.elements('note'));
 });
 
 test('shapes, routes and frames are the native ones the editor names', async t => {
@@ -767,7 +770,7 @@ test('removal covers attached connectors for shapes, images and frames', async t
     canvas.insertImage(doc, picture([0, 0, 50, 50]))
   );
   const edge = await note.join(page.id, image);
-  assert.equal(canvas.element(edge), undefined);
+  assert.deepEqual(canvas.element(edge).target, { id: image });
   await note.edit(() => {
     canvas.removeElement(doc, edge);
     // The index of the editor still lists it until the transaction ends.
@@ -861,10 +864,10 @@ test('a plugin removes several elements it drew, in any order', async t => {
     [edge, b, a, f],
   ]) {
     await oneStep(note, () => note.edit(() => canvas.removeElements(doc, ids)));
-    assert.deepEqual(canvas.elements(), []);
+    assert.deepEqual(canvas.elements(), canvas.elements('note'));
     note.history.undo();
     await settled();
-    assert.equal(canvas.elements().length, 4);
+    assert.equal(canvas.elements().length, 5);
   }
   // One bad ID leaves everything in place.
   const before = note.data();
@@ -966,7 +969,7 @@ test('images and frames can be read, changed and removed where they are created'
       assert.equal(canvas.locked(image), false);
       assert.deepEqual(canvas.blocks('affine:image'), [image]);
       assert.deepEqual(canvas.elements('frame'), [f]);
-      assert.deepEqual(canvas.element(f), {
+      assert.partialDeepStrictEqual(canvas.element(f), {
         ...frame(100, 0, 100, 100, 'Draft'),
         children: [],
       });
@@ -992,7 +995,7 @@ test('images and frames can be read, changed and removed where they are created'
     caption: '',
     bounds: [10, 10, 60, 60],
   });
-  assert.deepEqual(canvas.element(f), {
+  assert.partialDeepStrictEqual(canvas.element(f), {
     ...frame(100, 0, 300, 300, 'Final'),
     children: [a],
   });

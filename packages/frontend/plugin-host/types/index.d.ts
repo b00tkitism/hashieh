@@ -46,6 +46,13 @@ export function PluginDocument(props: {
   workspace: unknown;
   id: string;
   readonly: boolean;
+  /** Why it is, for plugins that explain it to the user. */
+  reason?:
+    | 'permission'
+    | 'user-mode'
+    | 'mobile-editing-disabled'
+    | 'shared'
+    | 'trash';
   /** Shown over the page, such as a peek view. The page returns after it. */
   overlay?: boolean;
 }): null;

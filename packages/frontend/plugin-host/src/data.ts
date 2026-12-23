@@ -46,6 +46,7 @@ export function dataAPI(
     }),
     canvas: canvasAPI(
       binding,
+      id,
       lifetime,
       (handle, doc, transaction) => {
         const authorize = context.authorizations.get(handle);

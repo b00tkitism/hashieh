@@ -33,7 +33,11 @@ import {
 import { cssVarV2 } from '@toeverything/theme/v2';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import type {
+  ComponentProps,
+  CSSProperties,
+  PointerEvent as ReactPointerEvent,
+} from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 
@@ -68,11 +72,13 @@ const DetailPageImpl = ({
   chromeVisible,
   immersiveTapHandlers,
   readonly,
+  readonlyReason,
 }: {
   immersive: boolean;
   chromeVisible: boolean;
   immersiveTapHandlers?: ImmersiveTapHandlers;
   readonly: boolean;
+  readonlyReason: ComponentProps<typeof PluginDocument>['reason'];
 }) => {
   const {
     editorService,
@@ -208,7 +214,12 @@ const DetailPageImpl = ({
 
   return (
     <FrameworkScope scope={editor.scope}>
-      <PluginDocument workspace={workspace} id={doc.id} readonly={readonly} />
+      <PluginDocument
+        workspace={workspace}
+        id={doc.id}
+        readonly={readonly}
+        reason={readonlyReason}
+      />
       <div className={styles.mainContainer}>
         <div
           data-mode={mode}
@@ -400,6 +411,13 @@ const MobileDetailPageContent = ({
   const [chromeVisible, setChromeVisible] = useState(true);
   const isReadOnlyMode = useLiveData(editor.readOnlyMode$);
   const readonly = !isPageEditable || isReadOnlyMode;
+  const readonlyReason = isInTrash
+    ? 'trash'
+    : !canEdit
+      ? 'permission'
+      : isPageEditable
+        ? 'user-mode'
+        : 'mobile-editing-disabled';
 
   const onToggleReadOnly = useCallback(() => {
     const on = editor.toggleReadOnlyMode();
@@ -544,6 +562,7 @@ const MobileDetailPageContent = ({
         chromeVisible={chromeVisible}
         immersiveTapHandlers={immersiveTapHandlers}
         readonly={readonly}
+        readonlyReason={readonlyReason}
       />
     </>
   );

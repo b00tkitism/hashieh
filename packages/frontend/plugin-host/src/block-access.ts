@@ -3,6 +3,7 @@ import type { Store, Text } from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 import { z } from 'zod';
 
+import type { CanvasSource } from './canvas-model';
 import type { CanvasTools } from './canvas-native';
 import { parse, PluginError } from './errors';
 
@@ -31,6 +32,8 @@ export type ActiveEditor = {
   store: Store;
   Text: typeof Text;
   canvas: CanvasTools;
+  /** The canvas of the editor, which it also has in Page mode. */
+  gfx?: CanvasSource;
 };
 
 const placement = z

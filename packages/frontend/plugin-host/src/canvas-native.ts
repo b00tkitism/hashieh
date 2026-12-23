@@ -1,12 +1,28 @@
 import { ConnectorPathGenerator } from '@blocksuite/affine/gfx/connector';
+import { handleLayout } from '@blocksuite/affine/gfx/mindmap';
+import { normalizeTextBound } from '@blocksuite/affine/gfx/text';
 import { Bound, type PointLocation, Vec } from '@blocksuite/affine/global/gfx';
-import { ConnectorElementModel, shapeMethods } from '@blocksuite/affine/model';
+import {
+  ConnectorElementModel,
+  type FontFamily,
+  type FontStyle,
+  type FontWeight,
+  type MindmapElementModel,
+  shapeMethods,
+} from '@blocksuite/affine/model';
 import {
   generateKeyBetweenV2,
   type GfxModel,
 } from '@blocksuite/affine/std/gfx';
+import type * as Y from 'yjs';
 
 export type Box = { x: number; y: number; w: number; h: number };
+export type Font = {
+  fontFamily: string;
+  fontSize: number;
+  fontStyle: string;
+  fontWeight: string;
+};
 export type Edge = {
   mode: number;
   source: { id?: string; position?: number[] };
@@ -62,20 +78,67 @@ export const canvasTools = {
     }),
   // Stands in for a shape that has data but no model yet. It answers only what
   // route asks about an endpoint with a fixed position.
-  shape(type: string, xywh: string) {
-    const methods = shapeMethods[type as keyof typeof shapeMethods];
+  shape(type: string, xywh: string, rotate = 0) {
+    const methods =
+      shapeMethods[type as keyof typeof shapeMethods] ?? shapeMethods.rect;
+    type Like = Parameters<typeof methods.getRelativePointLocation>[1];
     const element = {
       xywh,
-      rotate: 0,
+      rotate,
       getRelativePointLocation: (point: [number, number]) =>
-        methods.getRelativePointLocation(
-          point,
-          element as unknown as Parameters<
-            typeof methods.getRelativePointLocation
-          >[1]
-        ),
+        methods.getRelativePointLocation(point, element as unknown as Like),
+      getLineIntersections: (start: [number, number], end: [number, number]) =>
+        methods.getLineIntersections(start, end, element as unknown as Like),
+      getNearestPoint: (point: [number, number]) =>
+        methods.getNearestPoint(point, element as unknown as Like),
     };
     return element;
+  },
+  /**
+   * The size the editor gives a text. With `wrap`, lines break at `width` and
+   * only the height follows the text. Otherwise `width` is just a maximum.
+   */
+  measure(text: Y.Text, font: Font, width: number, wrap: boolean) {
+    const { w, h } = normalizeTextBound(
+      {
+        yText: text,
+        fontFamily: font.fontFamily as FontFamily,
+        fontSize: font.fontSize,
+        fontStyle: font.fontStyle as FontStyle,
+        fontWeight: font.fontWeight as FontWeight,
+        hasMaxWidth: true,
+        maxWidth: width,
+      },
+      new Bound(0, 0, width, 1),
+      wrap
+    );
+    return { w: Math.max(1, w), h: Math.max(1, h) };
+  },
+  /**
+   * Place and style the nodes of a mind map now. The editor does so only after
+   * the transaction, too late for the same Undo step, and then finds nothing
+   * left to change.
+   */
+  layoutMindmap(map: object, [x, y]: readonly number[]) {
+    const model = map as MindmapElementModel;
+    model.buildTree();
+    const root = model.tree?.element;
+    if (!root) {
+      return;
+    }
+    handleLayout(model, model.tree, true, model.layoutType);
+    const boxes = [...model.nodeMap.values()].map(({ element }) =>
+      Bound.deserialize(element.xywh)
+    );
+    const left = Math.min(...boxes.map(box => box.x));
+    const top = Math.min(...boxes.map(box => box.y));
+    for (const { element } of model.nodeMap.values()) {
+      const box = Bound.deserialize(element.xywh);
+      const moved = new Bound(box.x + x - left, box.y + y - top, box.w, box.h);
+      if (moved.serialize() !== element.xywh) {
+        element.xywh = moved.serialize();
+      }
+    }
   },
   orderAfter: (previous: string | null, next: string | null = null): string =>
     generateKeyBetweenV2(previous, next),

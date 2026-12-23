@@ -2,7 +2,7 @@ import type { EditorHost } from '@blocksuite/affine/std';
 import type { Store } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 
-import type { blockAPI } from './blocks';
+import type { ActiveEditor } from './block-access';
 import type { CoreDocuments } from './core-documents';
 import type { CoreOrganisation } from './core-organisation';
 import type { UserData } from './core-user-data';
@@ -63,6 +63,14 @@ export type BlobState = {
   errorMessage?: string | null;
   retryAt?: number;
 };
+
+/** Why the user cannot change the document on screen. */
+export type ReadonlyReason =
+  | 'permission'
+  | 'user-mode'
+  | 'mobile-editing-disabled'
+  | 'shared'
+  | 'trash';
 
 type WorkspaceDocument = { spaceDoc: Y.Doc; load(): unknown; loaded: boolean };
 type DocMeta = {
@@ -181,7 +189,9 @@ export class WorkspaceBinding {
         switchMode(): void;
       }
     | undefined;
-  editor?: (doc: Y.Doc) => ReturnType<Parameters<typeof blockAPI>[2]>;
+  editor?: (doc: Y.Doc) => ActiveEditor | undefined;
+  /** Geometry and layout of the editor. They arrive with its code. */
+  canvasTools?: ActiveEditor['canvas'];
   /** Every editor on screen that shows this note, the one in use first. */
   editors?: (doc: Y.Doc) => Store[];
   openDoc?: (docId: string, target?: OpenTarget) => void;
@@ -220,6 +230,8 @@ export class WorkspaceBinding {
       this.accessChanged.emit();
     }
   }
+  /** Why that is so, if the app has said it. */
+  readOnlyReason?: ReadonlyReason;
   canWriteWorkspace = true;
   docPermission?: (workspace: Workspace, id: string) => Promise<() => boolean>;
   docReadPermission?: (workspace: Workspace, id: string) => Promise<boolean>;
@@ -462,7 +474,13 @@ export class WorkspaceBinding {
       : undefined;
   }
 
-  set(workspace?: Workspace, activeDocId?: string, readOnly = false) {
+  set(
+    workspace?: Workspace,
+    activeDocId?: string,
+    readOnly = false,
+    reason?: ReadonlyReason
+  ) {
+    this.readOnlyReason = reason;
     // Apply the bound editor's permission before dispatching open/selection.
     // onDidOpen can synchronously reach a previously acquired handle.
     this.readOnly = readOnly;

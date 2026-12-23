@@ -20,6 +20,8 @@ export const features: ReadonlySet<string> = new Set([
   'access',
   'blob-refs',
   'canvas-structure',
+  'canvas-elements',
+  'canvas-events',
   'modules',
   'files',
   'tasks',

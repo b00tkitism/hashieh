@@ -1,10 +1,11 @@
-import type { Workspace, WorkspaceBinding } from './workspace';
+import type { ReadonlyReason, Workspace, WorkspaceBinding } from './workspace';
 
 type View<Provider> = {
   provider: Provider;
   workspace: Workspace;
   id: string;
   readonly: boolean;
+  reason?: ReadonlyReason;
   /** Opened over the page, such as a peek view. It covers all other views. */
   overlay: boolean;
 };
@@ -28,13 +29,15 @@ export class ActiveViews<Provider> {
     const { binding } = this;
     this.views.push(view);
     if (this.current === view) {
-      binding.set(view.workspace, view.id, view.readonly);
+      binding.set(view.workspace, view.id, view.readonly, view.reason);
       this.switched();
     }
     return {
-      setReadonly: (value: boolean) => {
+      setReadonly: (value: boolean, reason?: ReadonlyReason) => {
         view.readonly = value;
+        view.reason = reason;
         if (this.current === view) {
+          binding.readOnlyReason = reason;
           binding.readOnly = value;
         }
       },
@@ -50,7 +53,7 @@ export class ActiveViews<Provider> {
         }
         const next = this.current;
         if (next && next.workspace === binding.workspace) {
-          binding.set(next.workspace, next.id, next.readonly);
+          binding.set(next.workspace, next.id, next.readonly, next.reason);
         } else if (binding.activeDocId === view.id) {
           binding.set(binding.workspace);
         }
