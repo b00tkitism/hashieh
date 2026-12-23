@@ -100,8 +100,12 @@ async function source() {
 }
 
 const cardOf = (doc: Store) => doc.getModelsByFlavour('affine:paragraph')[0].id;
+// Names of holds end with the device that wrote them: "<plugin>$<entry>:<key>".
+const plain = (holds: Y.Map<unknown>) =>
+  [...holds].map(([name, info]) => [name.replace(/\$[^:]*/, ''), info]);
+const holdsIn = (holds: Y.Map<unknown>) => Object.fromEntries(plain(holds));
 const held = (doc: Store) =>
-  doc.spaceDoc.getMap(`ext:$blobs:${cardOf(doc)}`).toJSON();
+  holdsIn(doc.spaceDoc.getMap(`ext:$blobs:${cardOf(doc)}`));
 // Import opens documents with the extensions of the workspace.
 function importTarget() {
   const target = workspace('target');
@@ -132,7 +136,7 @@ test('an archive restores the files and workspace data of plugins', async () => 
     [`${plugin}:${drawing.key}`]: drawing.info,
     [`org.example.other:${drawing.key}`]: {},
   });
-  expect(target.doc.getMap('plugin:$blobs').toJSON()).toEqual({
+  expect(holdsIn(target.doc.getMap('plugin:$blobs'))).toEqual({
     [`${plugin}:${deck.key}`]: deck.info,
   });
   for (const [{ key, info }, text] of [
@@ -413,7 +417,7 @@ test('an archive cannot change what the workspace knows about its files', async 
       undefined,
       () => true
     );
-    expect(holds.toJSON()).toEqual({
+    expect(holdsIn(holds)).toEqual({
       [name]: restored,
       [`org.example.other:${deck.key}`]: deck.info,
     });
@@ -437,7 +441,7 @@ test('an import keeps files that another device is releasing', () => {
     new Map()
   );
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
-  expect(doc.getMap('plugin:$blobs').toJSON()).toEqual({ [name]: info });
+  expect(holdsIn(doc.getMap('plugin:$blobs'))).toEqual({ [name]: info });
 });
 
 test('damaged workspace data is refused or cleaned', () => {
@@ -465,7 +469,7 @@ test('damaged workspace data is refused or cleaned', () => {
     Object.fromEntries(
       [...doc.share.keys()]
         .filter(name => name.startsWith('plugin:'))
-        .map(name => [name, [...doc.getMap(name)]])
+        .map(name => [name, plain(doc.getMap(name))])
     )
   ).toEqual({
     [`plugin:${plugin}`]: [['__proto__', 'kept']],

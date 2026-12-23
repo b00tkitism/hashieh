@@ -3,12 +3,15 @@ import * as Y from 'yjs';
 
 import {
   type BlobInfo,
-  describeHold,
+  foldSteps,
   heldBlobs,
+  heldByStep,
   heldInfo,
   mayHoldBlobs,
   releaseBlob,
+  renewStep,
   retainBlob,
+  retainInStep,
   validKey,
 } from './blob-refs';
 import type { DataContext } from './doc-handle';
@@ -17,7 +20,7 @@ import { copy } from './json';
 import { abortable } from './lifetime';
 import { readBlob } from './platform-call';
 import { callSignal, isDenied } from './read-permission';
-import { beforeEnd } from './transactions';
+import { runningWrite } from './transactions';
 import type { BlobState, Workspace, WorkspaceInfo } from './workspace';
 
 type BlobRef = 'workspace' | { doc: string; block: string };
@@ -167,48 +170,89 @@ export function workspaceBlobs(
     return { doc: document.spaceDoc, block: place.block };
   }
 
+  // Work for after the running transactions, in one transaction per document.
+  const later = new Map<Y.Doc, (() => void)[]>();
+
+  /** Run `work` outside Undo once every running transaction has ended. */
+  function afterwards(doc: Y.Doc, work: () => void) {
+    const queue = later.get(doc);
+    if (queue) {
+      queue.push(work);
+      return;
+    }
+    const works = [work];
+    later.set(doc, works);
+    doc.once('afterAllTransactions', () => {
+      later.delete(doc);
+      doc.transact(() => works.forEach(run => run()), id);
+    });
+  }
+
   function retain(ref: BlobRef, workspace: Workspace, key: string) {
     const { doc, block } = target(ref, workspace, true);
-    if (!heldInfo(doc, block, id, key)) {
+    const place = [doc, block, id, key] as const;
+    const running = runningWrite(doc);
+    if (!heldInfo(...place)) {
       // Inside DocHandle.transact this joins the plugin's own Undo step. By
       // itself it is no step: Undo would appear to do nothing.
       const details = describe(workspace, key);
-      doc.transact(() => retainBlob(doc, block, id, key, details), id);
+      const hold = running?.undoable ? retainInStep : retainBlob;
+      doc.transact(() => hold(...place, details), id);
       return;
     }
-    // Plugins repeat this when a page opens or for every change. That alone
-    // edits the page only if it adds what the hold does not say yet.
+    // What the hold does not say yet about the file.
     const missing = () => {
-      const held = heldInfo(doc, block, id, key);
+      const held = heldInfo(...place);
       const details =
         held && held.mime === undefined ? describe(workspace, key) : undefined;
       return details?.mime === undefined ? undefined : details;
     };
     const complete = () => {
       const details = missing();
-      if (details) {
+      if (details && !renewStep(...place, details)) {
+        retainBlob(...place, details);
+      }
+    };
+    // Plugins repeat this when a page opens or for every change. That alone
+    // edits the page only if there is something to add.
+    if (!running) {
+      if (missing()) {
         doc.transact(({ origin }) => {
           // The app's own transactions can be part of an Undo step.
           if (origin === id) {
-            describeHold(doc, block, id, key, details);
+            complete();
           }
         }, id);
       }
-    };
-    const joined = beforeEnd(doc, changed => {
+      return;
+    }
+    running.finish.push(changed => {
+      if (!heldInfo(...place)) {
+        return;
+      }
       if (!changed) {
         // This must not become an Undo step without a visible effect.
-        doc.once('afterAllTransactions', complete);
-      } else if (heldInfo(doc, block, id, key)) {
-        // The plugin changes something that needs the file. Only a new entry
-        // outlives a release on another device. In the same step, Undo puts
-        // the old entry back, which the step that made it then removes.
-        retainBlob(doc, block, id, key, missing());
+        if (missing()) {
+          afterwards(doc, complete);
+        }
+        return;
+      }
+      // The plugin changes something that needs the file. Only a new entry
+      // outlives a release on another device.
+      if (!running.undoable) {
+        retainBlob(...place, missing());
+        return;
+      }
+      // Undo of this step takes back an entry that the step adds, and leaves
+      // every hold from before alone. If an earlier step of this session has
+      // an entry, that step is the one to take it back.
+      if (heldByStep(...place)) {
+        afterwards(doc, () => renewStep(...place, missing()));
+      } else {
+        retainInStep(...place, { ...heldInfo(...place), ...missing() });
+        afterwards(doc, () => foldSteps(...place));
       }
     });
-    if (!joined) {
-      complete();
-    }
   }
 
   function changing(key: string) {

@@ -4,7 +4,9 @@ import { test } from 'node:test';
 import { createHost, fixture } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
 
-const { pluginBlobKeys } = await loadModule('../src/blob-refs.ts');
+const { pluginBlobKeys, readBlockRefs, readWorkspaceRefs } = await loadModule(
+  '../src/blob-refs.ts'
+);
 const { removeBlockData, replaceBlockData } =
   await loadModule('../src/snapshot.ts');
 const cards = 'org.example.cards';
@@ -27,7 +29,7 @@ function note(...blocks) {
 }
 
 // Two documents are open in the editor's collection; `closed` was never loaded.
-async function setup(t, { upload, state = {} } = {}) {
+async function setup(t, { upload, state = {}, copyOf } = {}) {
   const runtime = createHost();
   const files = new Map();
   const saved = new Map([
@@ -35,7 +37,11 @@ async function setup(t, { upload, state = {} } = {}) {
   ]);
   const docs = new Map(
     ['note', 'closed'].map(id => {
-      const spaceDoc = id === 'closed' ? new Y.Doc() : note('card', 'text');
+      const spaceDoc =
+        id === 'closed' || copyOf ? new Y.Doc() : note('card', 'text');
+      if (id !== 'closed' && copyOf) {
+        Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(copyOf));
+      }
       const document = {
         spaceDoc,
         loaded: id !== 'closed',
@@ -101,6 +107,17 @@ async function setup(t, { upload, state = {} } = {}) {
     second: await runtime.activate(other),
   };
 }
+
+// What a block or the workspace holds, without the separate entries that
+// devices and Undo steps have for one hold.
+const holds = (doc, block) =>
+  Object.fromEntries(
+    (block ? readBlockRefs(doc, block) : readWorkspaceRefs(doc)).map(
+      ({ plugin, key, info }) => [`${plugin}:${key}`, info]
+    )
+  );
+const entries = (doc, block) =>
+  doc.getMap(block ? `ext:$blobs:${block}` : 'plugin:$blobs');
 
 const file = (text = 'drawing') => new Blob([text], { type: 'image/png' });
 const used = (doc, key) => pluginBlobKeys(doc, new Set([key])).has(key);
@@ -271,16 +288,16 @@ test('a new hold outlives a release on another device', async t => {
   const key = await blobs.put(file(), { ref });
   await blobs.put(file(), { ref: 'workspace' });
   const name = `${cards}:${key}`;
-  for (const [root, map, hold] of [
-    [spaceDoc, 'ext:$blobs:card', () => blobs.put(file(), { ref })],
+  for (const [root, block, hold] of [
+    [spaceDoc, 'card', () => blobs.put(file(), { ref })],
     [
       workspace.rootYDoc,
-      'plugin:$blobs',
+      undefined,
       () => blobs.put(file(), { ref: 'workspace' }),
     ],
     [
       spaceDoc,
-      'ext:$blobs:card',
+      'card',
       () =>
         doc.transact(() => {
           blobs.retain(key, ref);
@@ -289,18 +306,18 @@ test('a new hold outlives a release on another device', async t => {
     ],
   ]) {
     const { peer, sync } = device(root);
-    peer.getMap(map).delete(name);
+    entries(peer, block).clear();
     await hold();
     sync();
     for (const copy of [root, peer]) {
-      assert.deepEqual(copy.getMap(map).toJSON(), {
+      assert.deepEqual(holds(copy, block), {
         [name]: { size: 7, mime: 'image/png' },
       });
     }
   }
   // A release that saw the hold still ends it.
   const { peer, sync } = device(spaceDoc);
-  peer.getMap('ext:$blobs:card').delete(name);
+  entries(peer, 'card').clear();
   sync();
   assert.deepEqual(
     (await blobs.list()).map(({ refs }) => refs),
@@ -355,8 +372,8 @@ test('holding a file again is neither a change nor an Undo step', async t => {
 });
 
 // A note whose editor has an Undo history, and a card that shows a file.
-async function undoable(t) {
-  const setting = await setup(t);
+async function undoable(t, options) {
+  const setting = await setup(t, options);
   const { ctx, runtime, workspace } = setting;
   const { spaceDoc } = workspace.docCollection.docs.get('note');
   const history = new Y.UndoManager(spaceDoc.getMap('blocks'), {
@@ -459,8 +476,10 @@ test('learning the type of a file does not take its hold out of Undo', async t =
 test('a transaction that fails renews nothing', async t => {
   const { blobs, doc, spaceDoc, history, ref } = await undoable(t);
   const key = await blobs.put(file(), { ref });
-  const map = spaceDoc.getMap('ext:$blobs:card');
-  const entry = map._map.get(`${cards}:${key}`);
+  const written = () =>
+    [...entries(spaceDoc, 'card')._map].map(([name, { id }]) => [name, id]);
+  const before = written();
+  assert.equal(before.length, 1);
   assert.throws(() =>
     doc.transact(() => {
       doc.records('card').set('title', 'Sketch');
@@ -468,7 +487,7 @@ test('a transaction that fails renews nothing', async t => {
       throw new Error('failed');
     })
   );
-  assert.equal(map._map.get(`${cards}:${key}`), entry);
+  assert.deepEqual(written(), before);
   assert.equal(history.undoStack.length, 0);
 });
 
@@ -495,6 +514,161 @@ test('Undo of an older step does not take back a hold made outside Undo', async 
   assert.deepEqual(await refs(), [ref]);
 });
 
+// Two devices with the same note, each with its own host and Undo history. Yjs
+// lets the higher client ID win between concurrent values.
+async function twoDevices(t, firstWins, prepare = async () => {}) {
+  const first = await undoable(t);
+  await prepare(first);
+  const second = await undoable(t, { copyOf: first.spaceDoc });
+  first.spaceDoc.clientID = firstWins ? 2000 : 1000;
+  second.spaceDoc.clientID = firstWins ? 1000 : 2000;
+  return {
+    first,
+    second,
+    sync() {
+      const [a, b] = [first.spaceDoc, second.spaceDoc];
+      Y.applyUpdate(a, Y.encodeStateAsUpdate(b), 'remote');
+      Y.applyUpdate(b, Y.encodeStateAsUpdate(a), 'remote');
+    },
+  };
+}
+
+test('Undo on one device leaves what other devices and steps hold', async t => {
+  for (const firstWins of [true, false]) {
+    for (const before of ['put', 'step', 'nothing']) {
+      for (const there of ['put', 'step']) {
+        const name = JSON.stringify({ firstWins, before, there });
+        let key;
+        const { first, second, sync } = await twoDevices(
+          t,
+          firstWins,
+          async ({ blobs, ref, add }) => {
+            key = await blobs.put(file(), before === 'put' ? { ref } : {});
+            if (before === 'step') {
+              add(key, 'file');
+            }
+          }
+        );
+        const check = async held => {
+          sync();
+          for (const { refs, ref, spaceDoc } of [first, second]) {
+            assert.deepEqual(await refs(), held ? [ref] : [], name);
+            // The record of the plugin can name a file in its own way.
+            assert.equal(`${cards}:${key}` in holds(spaceDoc, 'card'), held);
+          }
+        };
+        first.add(key, 'caption');
+        if (there === 'put') {
+          await second.blobs.put(file(), { ref: second.ref });
+        } else {
+          second.add(key, 'color');
+        }
+        await check(true);
+        while (first.history.undo());
+        await check(true);
+        while (second.history.undo());
+        await check(before === 'put' || there === 'put');
+        while (first.history.redo());
+        await check(true);
+        first.blobs.release(key, first.ref);
+        await check(false);
+      }
+    }
+  }
+});
+
+test('Undo does not bring back a hold that release has ended', async t => {
+  const { blobs, spaceDoc, history, add, ref, refs } = await undoable(t);
+  const key = await blobs.put(file(), { ref });
+  add(key, 'caption');
+  blobs.release(key, ref);
+  history.undo();
+  assert.deepEqual(await refs(), []);
+
+  // The same if a step made the first hold.
+  add(key, 'file');
+  add(key, 'caption');
+  blobs.release(key, ref);
+  history.undo();
+  assert.deepEqual(await refs(), []);
+  history.undo();
+  assert.deepEqual(await refs(), []);
+
+  // The same if the user merged a block that needs the file into this one.
+  const text = { doc: 'note', block: 'text' };
+  await blobs.put(file(), { ref });
+  await blobs.put(file(), { ref: text });
+  spaceDoc.transact(() => {
+    replaceBlockData(spaceDoc, 'text', 'card', true);
+    removeBlockData(spaceDoc, 'text');
+  }, 'user');
+  assert.deepEqual(await refs(), [ref]);
+  blobs.release(key, ref);
+  history.undo();
+  assert.deepEqual(await refs(), [text]);
+});
+
+test('Undo of a merge leaves the older hold of the block', async t => {
+  const { blobs, spaceDoc, history, add, ref, refs } = await undoable(t);
+  const text = { doc: 'note', block: 'text' };
+  const key = await blobs.put(file(), { ref: text });
+  add(key, 'file');
+  spaceDoc.transact(() => {
+    replaceBlockData(spaceDoc, 'text', 'card', true);
+    removeBlockData(spaceDoc, 'text');
+  }, 'user');
+  add(key, 'caption');
+  assert.deepEqual(await refs(), [ref]);
+  history.undo();
+  history.undo();
+  assert.deepEqual((await refs()).map(({ block }) => block).sort(), [
+    'card',
+    'text',
+  ]);
+  history.undo();
+  assert.deepEqual(await refs(), [text]);
+});
+
+test('put outlives a put and release on another device', async t => {
+  for (const firstWins of [true, false]) {
+    const { first, second, sync } = await twoDevices(t, firstWins);
+    const key = await first.blobs.put(file(), { ref: first.ref });
+    first.blobs.release(key, first.ref);
+    await second.blobs.put(file(), { ref: second.ref });
+    sync();
+    assert.deepEqual(await first.refs(), [first.ref]);
+    assert.deepEqual(await second.refs(), [second.ref]);
+
+    // Holding the file again elsewhere is no news for a plugin here.
+    const events = [];
+    first.doc.onDidChange(event => events.push(event.changed));
+    await second.blobs.put(file(), { ref: second.ref });
+    sync();
+    assert.deepEqual(events, []);
+    second.blobs.release(key, second.ref);
+    sync();
+    assert.deepEqual(events, [['card']]);
+  }
+});
+
+test('many sessions that renew one hold leave few entries', async t => {
+  const { blobs, spaceDoc, history, add, ref, refs } = await undoable(t);
+  const key = await blobs.put(file());
+  for (let session = 1; session <= 40; session++) {
+    spaceDoc.clientID = session;
+    add(key, 'caption');
+    add(key, 'title');
+  }
+  assert.ok(entries(spaceDoc, 'card').size <= 10);
+  assert.deepEqual(await blobs.list(), [
+    { key, size: 7, mime: 'image/png', refs: [ref] },
+  ]);
+  history.undo();
+  assert.deepEqual(await refs(), [ref]);
+  blobs.release(key, ref);
+  assert.equal(entries(spaceDoc, 'card').size, 0);
+});
+
 test('a file keeps its size and type when it moves to another place', async t => {
   const { ctx, workspace, files } = await setup(t);
   const { blobs } = ctx.storage;
@@ -503,8 +677,7 @@ test('a file keeps its size and type when it moves to another place', async t =>
   const text = { doc: 'note', block: 'text' };
   await ctx.docs.get(ctx.workspaces.current, 'note');
   const drawing = { size: 7, mime: 'application/x-drawing' };
-  const holdIn = (block, key) =>
-    spaceDoc.getMap(`ext:$blobs:${block}`).toJSON()[`${cards}:${key}`];
+  const holdIn = (block, key) => holds(spaceDoc, block)[`${cards}:${key}`];
 
   // Held by an earlier session of the plugin, and not on this device.
   spaceDoc.getMap('ext:$blobs:card').set(`${cards}:old`, drawing);
@@ -578,7 +751,7 @@ test('retain alone writes nothing twice, and offline changes merge', async t => 
     (await blobs.list()).map(item => item.key),
     ['from-peer']
   );
-  assert.deepEqual(peer.getMap('ext:$blobs:card').toJSON(), {
+  assert.deepEqual(holds(peer, 'card'), {
     [`${cards}:from-peer`]: {},
   });
 });
@@ -591,7 +764,7 @@ test('merged and copied blocks keep the files of every source', () => {
     replaceBlockData(doc, id, 'merged');
     removeBlockData(doc, id);
   }
-  assert.deepEqual(doc.getMap('ext:$blobs:merged').toJSON(), {
+  assert.deepEqual(holds(doc, 'merged'), {
     [`${cards}:1`]: { size: 1 },
     [`${cards}:2`]: {},
   });

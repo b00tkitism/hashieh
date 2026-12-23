@@ -38,7 +38,8 @@ const maxCount = 2000;
 
 const writes = new WeakMap<Y.Transaction, Write>();
 // The running write of `transact`, with what to do before it ends.
-const writing = new WeakMap<Y.Doc, ((changed: boolean) => void)[]>();
+type Running = { undoable: boolean; finish: ((changed: boolean) => void)[] };
+const writing = new WeakMap<Y.Doc, Running>();
 const histories = new WeakMap<Y.Doc, Map<Y.UndoManager, History>>();
 const chains = new WeakMap<Y.Doc, Chain>();
 const reverters = new WeakMap<Y.Doc, Y.UndoManager>();
@@ -243,12 +244,12 @@ export function transact(
       transaction.meta.set(externalEdit, true);
     }
     const since = position(transaction);
-    const finishers: ((changed: boolean) => void)[] = [];
-    writing.set(doc, finishers);
+    const running: Running = { undoable: write.undo !== 'none', finish: [] };
+    writing.set(doc, running);
     try {
       fn();
       const changed = transaction.changed.size > 0;
-      finishers.forEach(finish => finish(changed));
+      running.finish.forEach(finish => finish(changed));
     } catch (error) {
       const changes = changesSince(transaction, since);
       if (own) {
@@ -268,13 +269,12 @@ export function transact(
 }
 
 /**
- * If `transact` is writing to the document, call `finish` before it ends, as
- * part of the same Undo step, and return true. `finish` learns whether anything
- * else changed. It is not called if the write fails.
+ * The write of `transact` that is running on the document, and whether it is to
+ * become an Undo step. Functions added to `finish` run before it ends, as part
+ * of the same step, and learn whether anything else changed. They do not run if
+ * the write fails.
  */
-export function beforeEnd(doc: Y.Doc, finish: (changed: boolean) => void) {
-  return !!writing.get(doc)?.push(finish);
-}
+export const runningWrite = (doc: Y.Doc) => writing.get(doc);
 
 function position({ doc, deleteSet }: Y.Transaction) {
   return {

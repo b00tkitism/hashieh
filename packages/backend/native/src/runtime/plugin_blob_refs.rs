@@ -14,7 +14,8 @@ use y_octo::{ReadAny, ReadDoc, ReadMap, ReadValue};
 
 use super::{BlobRefProjectionError, MAX_SOURCE_BINARY_BYTES};
 
-// Followed by the block ID. Keys are `<plugin id>:<blob key>`.
+// Followed by the block ID. Keys are `<plugin id>$<entry>:<blob key>`. One
+// plugin can have several entries for a file, and any of them keeps it.
 const BLOCK_REFS: &str = "ext:$blobs:";
 const WORKSPACE_REFS: &str = "plugin:$blobs";
 const SETTINGS: &str = "plugin-settings";
@@ -206,6 +207,26 @@ mod tests {
   use y_octo::{Any, Doc};
 
   use super::*;
+
+  #[test]
+  fn every_entry_of_a_hold_keeps_the_file() {
+    let doc = Doc::default();
+    let mut blocks = doc.get_or_create_map("blocks").unwrap();
+    blocks.insert("card".into(), Any::True).unwrap();
+    let mut held = doc.get_or_create_map("ext:$blobs:card").unwrap();
+    for name in [
+      "org.example.cards:archived",
+      "org.example.cards$8354803669605818:lasting",
+      "org.example.cards$12.step:step",
+      "org.example.cards$34.step:step",
+      "org.example.cards$34.56:merged",
+    ] {
+      held.insert(name.into(), Any::True).unwrap();
+    }
+    let refs = document_blob_refs(doc.encode_update_v1().unwrap()).unwrap();
+    let keys: Vec<_> = refs.iter().map(|reference| reference.blob_key.as_str()).collect();
+    assert_eq!(keys, ["archived", "lasting", "merged", "step"]);
+  }
 
   #[test]
   fn many_records_that_name_one_file_are_one_reference() {

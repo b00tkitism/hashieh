@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
 
-import { blockRefs } from './blob-refs';
+import { blockRefs, copyBlockRefs } from './blob-refs';
 import { scopeData } from './transactions';
 
 // A named root already has the same identity on every peer. Creating a
@@ -220,12 +220,15 @@ export function replaceBlockData(
   for (const namespace of namespaces) {
     const maps = recordMaps(doc, namespace, from);
     const nested = read(doc, namespace);
-    // Holding files for two merged blocks only keeps more of them.
-    const files = namespace === blockRefs;
-    if (!maps.length || (!files && recordMaps(doc, namespace, to).length)) {
+    if (namespace === blockRefs) {
+      // Holding files for two merged blocks only keeps more of them.
+      copyBlockRefs(doc, from, to);
       continue;
     }
-    if (joined && !files) {
+    if (!maps.length || recordMaps(doc, namespace, to).length) {
+      continue;
+    }
+    if (joined) {
       joinRecords(doc, namespace, from, to, maps);
       continue;
     }

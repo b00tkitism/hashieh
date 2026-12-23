@@ -6,11 +6,20 @@ import * as Y from 'yjs';
 // core), the sync server (plugin_blob_refs.rs) and ZIP archives (snapshot.ts).
 // Change the format in all of them.
 //
-// Keys are `<plugin id>:<blob key>`, so plugins hold a shared file separately
-// and concurrent changes merge. `$` cannot occur in a plugin ID. The roots of a
-// block follow it through copies, Undo and page history like its records do.
-// They count only while the block exists: Undo of an insertion, and clients
-// without the plugin host, remove a block and leave its references.
+// Keys are `<plugin id>$<entry>:<blob key>`. A plugin holds a file for a block
+// while at least one entry exists, and releasing it deletes every entry that
+// this device knows. `$` cannot occur in a plugin ID. Entries start with the
+// Yjs client that made them, and no other client writes them again: Yjs keeps
+// only one of two concurrent values, so with a shared entry, Undo or a release
+// on one device could end the hold of another. There are two kinds:
+// - `<client>`, a hold that only a release ends.
+// - `<client>.<name>`, a hold that belongs to an Undo step. Undo of that step
+//   deletes this entry and no other.
+// Archives, and documents from before this rule, have no `$<entry>`.
+//
+// The roots of a block follow it through copies, Undo and page history like its
+// records do. They count only while the block exists: Undo of an insertion, and
+// clients without the plugin host, remove a block and leave its references.
 export const blockRefs = 'ext:$blobs';
 const workspaceRefs = 'plugin:$blobs';
 
@@ -34,6 +43,41 @@ function info(value: unknown): BlobInfo {
   };
 }
 
+function parse(name: string) {
+  const split = name.indexOf(':');
+  const [plugin, entry = ''] = name.slice(0, split).split('$');
+  const key = name.slice(split + 1);
+  const [client, step] = entry.split('.');
+  return split > 0 && plugin && validKey(key)
+    ? { name, plugin, key, client, step: step !== undefined }
+    : undefined;
+}
+
+/** Every entry with which a plugin holds a file in one place. */
+function entriesOf(
+  doc: Y.Doc,
+  block: string | undefined,
+  plugin: string,
+  key: string
+) {
+  const root = rootName(block);
+  // Reading a root that does not exist would create it.
+  if (!doc.share.has(root)) {
+    return [];
+  }
+  const entries = [];
+  for (const name of doc.getMap(root).keys()) {
+    // A workspace can hold thousands of files.
+    if (name.startsWith(plugin) && name.endsWith(key)) {
+      const entry = parse(name);
+      if (entry?.plugin === plugin && entry.key === key) {
+        entries.push(entry);
+      }
+    }
+  }
+  return entries;
+}
+
 /** What a plugin's hold says about the file, or undefined without a hold. */
 export function heldInfo(
   doc: Y.Doc,
@@ -41,18 +85,19 @@ export function heldInfo(
   plugin: string,
   key: string
 ) {
-  const root = rootName(block);
-  const name = `${plugin}:${key}`;
-  // Reading a root that does not exist would create it.
-  return doc.share.has(root) && doc.getMap(root).has(name)
-    ? info(doc.getMap(root).get(name))
+  const entries = entriesOf(doc, block, plugin, key);
+  return entries.length
+    ? readRefs(
+        entries.map(({ name }) => [name, doc.getMap(rootName(block)).get(name)])
+      )[0].info
     : undefined;
 }
 
 /**
- * Hold a file for a block, or for the workspace when `doc` is its root. This
- * writes even if the hold exists: another device can be releasing it at the
- * same time, and only a new entry outlives that.
+ * Hold a file for a block, or for the workspace when `doc` is its root, until
+ * it is released. This writes even if the hold exists: another device can be
+ * releasing it at the same time, and only a new entry outlives that. It takes
+ * the place of all other entries, which add nothing to it.
  */
 export function retainBlob(
   doc: Y.Doc,
@@ -61,29 +106,100 @@ export function retainBlob(
   key: string,
   details: BlobInfo = {}
 ) {
+  const value = { ...heldInfo(doc, block, plugin, key), ...details };
+  const name = `${plugin}$${doc.clientID}:${key}`;
   const refs = doc.getMap(rootName(block));
-  const name = `${plugin}:${key}`;
-  refs.set(name, { ...info(refs.get(name)), ...details });
+  for (const entry of entriesOf(doc, block, plugin, key)) {
+    if (entry.name !== name) {
+      refs.delete(entry.name);
+    }
+  }
+  refs.set(name, value);
 }
 
-/**
- * Add details to a hold in a transaction that no Undo history records. An Undo
- * step that made the hold must still release it. Yjs therefore learns that the
- * new entry continues the old one, as it does for an entry that Redo restores.
- */
-export function describeHold(
+/** Hold a file as part of the Undo step that the running transaction makes. */
+export function retainInStep(
   doc: Y.Doc,
   block: string | undefined,
   plugin: string,
   key: string,
-  details: BlobInfo
+  details: BlobInfo = {}
 ) {
-  const entry = () =>
-    doc.getMap(rootName(block))._map.get(`${plugin}:${key}`) ?? null;
-  const old = entry();
-  retainBlob(doc, block, plugin, key, details);
+  doc
+    .getMap(rootName(block))
+    .set(`${plugin}$${doc.clientID}.step:${key}`, details);
+}
+
+// Every session that edits a block can leave an entry.
+const maxStepEntries = 8;
+
+/**
+ * Write the hold of an earlier Undo step again, in a transaction that no Undo
+ * history records. That step must still release it. Yjs therefore learns that
+ * the new entry continues the old one, as for an entry that Redo restores.
+ * Returns false if no step of this session holds the file.
+ */
+export function renewStep(
+  doc: Y.Doc,
+  block: string | undefined,
+  plugin: string,
+  key: string,
+  details: BlobInfo = {}
+) {
+  const own = entriesOf(doc, block, plugin, key).find(
+    ({ client, step }) => step && client === String(doc.clientID)
+  );
+  if (!own) {
+    return false;
+  }
+  const refs = doc.getMap(rootName(block));
+  const old = refs._map.get(own.name);
+  refs.set(own.name, { ...info(refs.get(own.name)), ...details });
   if (old) {
-    old.redone = entry()?.id ?? null;
+    old.redone = refs._map.get(own.name)?.id ?? null;
+  }
+  return true;
+}
+
+/** Whether a step of this session holds the file. */
+export const heldByStep = (
+  doc: Y.Doc,
+  block: string | undefined,
+  plugin: string,
+  key: string
+) =>
+  entriesOf(doc, block, plugin, key).some(
+    ({ client, step }) => step && client === String(doc.clientID)
+  );
+
+/**
+ * Replace the entries that many earlier sessions left by one. If one of these
+ * sessions is still open, its Undo can then no longer release the file.
+ */
+export function foldSteps(
+  doc: Y.Doc,
+  block: string | undefined,
+  plugin: string,
+  key: string
+) {
+  const others = entriesOf(doc, block, plugin, key).filter(
+    ({ client, step }) => step && client !== String(doc.clientID)
+  );
+  if (others.length > maxStepEntries) {
+    const refs = doc.getMap(rootName(block));
+    const value = heldInfo(doc, block, plugin, key);
+    others.forEach(({ name }) => refs.delete(name));
+    refs.set(`${plugin}$${doc.clientID}:${key}`, value);
+  }
+}
+
+/** Block `to` also needs the files of block `from`, in the same Undo step. */
+export function copyBlockRefs(doc: Y.Doc, from: string, to: string) {
+  const refs = doc.getMap(rootName(to));
+  for (const { plugin, key, info } of readBlockRefs(doc, from)) {
+    // The clock makes this an entry of its own for each copied block.
+    const clock = Y.getState(doc.store, doc.clientID);
+    refs.set(`${plugin}$${doc.clientID}.${clock}:${key}`, info);
   }
 }
 
@@ -99,13 +215,28 @@ export function onlyRenewed(
 ) {
   const map = root as Y.Map<unknown>;
   const keys = transaction.changed.get(map as never) as Set<string> | undefined;
-  return (
-    !!keys &&
-    name.startsWith(blockRefs + ':') &&
-    [...new Y.YMapEvent(map, transaction, keys).keys.values()].every(
-      ({ action }) => action === 'update'
-    )
+  if (!keys || !name.startsWith(blockRefs + ':')) {
+    return false;
+  }
+  const hold = (name: string) => {
+    const entry = parse(name);
+    return entry ? `${entry.plugin}:${entry.key}` : name;
+  };
+  const changes = new Y.YMapEvent(map, transaction, keys).keys;
+  // Nobody may have read a root from another device as a map yet.
+  const now = [...map._map].flatMap(([name, item]) =>
+    item.deleted ? [] : [name]
   );
+  const after = new Set(now.map(hold));
+  const before = new Set(now.filter(name => !changes.has(name)).map(hold));
+  for (const [name, { action }] of changes) {
+    if (action !== 'add') {
+      before.add(hold(name));
+    }
+  }
+  return [...changes.keys()]
+    .map(hold)
+    .every(held => before.has(held) && after.has(held));
 }
 
 export function releaseBlob(
@@ -114,8 +245,8 @@ export function releaseBlob(
   plugin: string,
   key: string
 ) {
-  if (heldInfo(doc, block, plugin, key)) {
-    doc.getMap(rootName(block)).delete(`${plugin}:${key}`);
+  for (const { name } of entriesOf(doc, block, plugin, key)) {
+    doc.getMap(rootName(block)).delete(name);
   }
 }
 
@@ -128,9 +259,9 @@ export function* heldBlobs(doc: Y.Doc, plugin: string) {
     if (block === undefined ? root !== workspaceRefs : !exists(doc, block)) {
       continue;
     }
-    for (const [name, value] of doc.getMap(root)) {
-      if (name.startsWith(plugin + ':')) {
-        yield { key: name.slice(plugin.length + 1), block, ...info(value) };
+    for (const ref of readRefs(doc.getMap(root).entries())) {
+      if (ref.plugin === plugin) {
+        yield { key: ref.key, block, ...ref.info };
       }
     }
   }
@@ -153,18 +284,27 @@ export const readWorkspaceRefs = (root: Y.Doc) =>
     ? readRefs(root.getMap(workspaceRefs).entries())
     : [];
 
-/** Check references from another peer or an archive. */
+/** Check references from another peer or an archive, one for each hold. */
 export function readRefs(entries: Iterable<[string, unknown]>) {
-  const refs = [];
+  const refs = new Map<
+    string,
+    { plugin: string; key: string; info: BlobInfo }
+  >();
   for (const [name, value] of entries) {
-    const split = name.indexOf(':');
-    const plugin = name.slice(0, split);
-    const key = name.slice(split + 1);
-    if (split > 0 && validKey(key)) {
-      refs.push({ plugin, key, info: info(value) });
+    const entry = parse(name);
+    if (!entry) {
+      continue;
     }
+    const { plugin, key, step } = entry;
+    const known = refs.get(`${plugin}:${key}`)?.info;
+    refs.set(`${plugin}:${key}`, {
+      plugin,
+      key,
+      // The lasting entry is the one that `put` writes with the current type.
+      info: step ? { ...info(value), ...known } : { ...known, ...info(value) },
+    });
   }
-  return refs;
+  return [...refs.values()];
 }
 
 function visit(value: unknown, found: (text: string) => void) {
