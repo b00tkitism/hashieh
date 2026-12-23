@@ -53,6 +53,9 @@ export const transferHooks = {
   >(),
 };
 
+/** A model, or this much of a block that has none until its transaction ends. */
+type Replaced = Pick<BlockModel, 'id' | 'store'>;
+
 /**
  * Delete blocks whose content already lives in block `newId`, and let
  * embedders carry their metadata over first. Use it instead of `deleteBlock`
@@ -62,7 +65,7 @@ export const transferHooks = {
  * plugins: the user cannot see that they would be lost.
  */
 export function deleteReplacedBlocks(
-  models: BlockModel | BlockModel[],
+  models: Replaced | Replaced[],
   newId: string,
   options: Parameters<Store['deleteBlock']>[1] = {
     deleteChildren: true,
@@ -73,7 +76,7 @@ export function deleteReplacedBlocks(
 }
 
 function replaceBlocks(
-  models: BlockModel | BlockModel[],
+  models: Replaced | Replaced[],
   newId: string,
   joined: boolean,
   options?: Parameters<Store['deleteBlock']>[1]
@@ -93,7 +96,7 @@ function replaceBlocks(
         fn(store.spaceDoc, id, newId, joined)
       );
     });
-    replaced.forEach(model => store.deleteBlock(model, options));
+    replaced.forEach(({ id }) => store.deleteBlock(id, options));
   });
 }
 

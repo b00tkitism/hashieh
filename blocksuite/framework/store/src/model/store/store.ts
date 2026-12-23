@@ -851,7 +851,8 @@ export class Store {
 
   /**
    * Updates a block's properties or executes a callback in a transaction
-   * @param modelOrId - The block model or block ID to update
+   * @param modelOrId - The block model or block ID to update. A block that the
+   * running transaction has added has no model yet, so it needs the ID.
    * @param callBackOrProps - Either a callback function to execute or properties to update
    * @throws {BlockSuiteError} When the block is not found or schema validation fails
    *
@@ -871,49 +872,46 @@ export class Store {
 
     const isCallback = typeof callBackOrProps === 'function';
 
-    const model =
-      typeof modelOrId === 'string'
-        ? this.getBlock(modelOrId)?.model
-        : modelOrId;
-    if (!model) {
+    const id = typeof modelOrId === 'string' ? modelOrId : modelOrId.id;
+    const yBlock = this._yBlocks.get(id);
+    if (!yBlock) {
       throw new BlockSuiteError(
         ErrorCode.ModelCRUDError,
-        `updating block: ${modelOrId} not found`
+        `updating block: ${id} not found`
       );
     }
 
     if (!isCallback) {
-      const parent = this.getParent(model);
+      // The parent can be new, too.
+      const parent = this._yBlocks.get(this._crud.getParent(id) ?? '');
       this.schema.validate(
-        model.flavour,
-        parent?.flavour,
+        yBlock.get('sys:flavour') as string,
+        parent?.get('sys:flavour') as string | undefined,
         callBackOrProps.children?.map(child => child.flavour)
       );
     }
 
-    const yBlock = this._yBlocks.get(model.id);
-    if (!yBlock) {
-      throw new BlockSuiteError(
-        ErrorCode.ModelCRUDError,
-        `updating block: ${model.id} not found`
-      );
-    }
-
-    const block = this.getBlock(model.id);
-    if (!block) return;
+    const block = this.getBlock(id);
+    const model = typeof modelOrId === 'string' ? block?.model : modelOrId;
+    if (model && !block) return;
 
     this.transact(() => {
       if (isCallback) {
         callBackOrProps();
-        this._runQuery(block);
+        if (block) this._runQuery(block);
         return;
       }
 
       if (callBackOrProps.children) {
         this._crud.updateBlockChildren(
-          model.id,
+          id,
           callBackOrProps.children.map(child => child.id)
         );
+      }
+
+      if (!model || !block) {
+        this._crud.updateBlock(id, callBackOrProps);
+        return;
       }
 
       const schema = this.schema.resolve(model.flavour);
@@ -1081,8 +1079,19 @@ export class Store {
    */
   getMirror(block: BlockModel | string): BlockModel | null {
     const id = typeof block === 'string' ? block : block.id;
-    const mirror = this._crud.getMirror(id);
+    const mirror = this.getMirrorId(id);
     return mirror ? this.getModelById(mirror) : null;
+  }
+
+  /**
+   * The ID of what {@link getMirror} returns. The running transaction can have
+   * added the block, and then neither has a model yet.
+   * @param id - Block ID to find the mirror for
+   *
+   * @category Block CRUD
+   */
+  getMirrorId(id: string): string | null {
+    return this._crud.getMirror(id);
   }
 
   /**
@@ -1192,18 +1201,19 @@ export class Store {
   }
 
   /**
-   * Move blocks to a new parent block
-   * @param blocksToMove - Array of block models to move
-   * @param newParent - The new parent block model
-   * @param targetSibling - Optional target sibling block model
+   * Move blocks to a new parent block. A block that the running transaction has
+   * added has no model yet, so it needs the ID.
+   * @param blocksToMove - Array of block models or block IDs to move
+   * @param newParent - The new parent block model or block ID
+   * @param targetSibling - Optional target sibling block model or block ID
    * @param shouldInsertBeforeSibling - Optional flag to insert before sibling
    *
    * @category Block CRUD
    */
   moveBlocks(
-    blocksToMove: BlockModel[],
-    newParent: BlockModel,
-    targetSibling: BlockModel | null = null,
+    blocksToMove: (BlockModel | string)[],
+    newParent: BlockModel | string,
+    targetSibling: BlockModel | string | null = null,
     shouldInsertBeforeSibling = true
   ) {
     if (this.readonly) {
@@ -1211,11 +1221,14 @@ export class Store {
       return;
     }
 
+    const idOf = (block: BlockModel | string) =>
+      typeof block === 'string' ? block : block.id;
+
     this.transact(() => {
       this._crud.moveBlocks(
-        blocksToMove.map(model => model.id),
-        newParent.id,
-        targetSibling?.id ?? null,
+        blocksToMove.map(idOf),
+        idOf(newParent),
+        targetSibling && idOf(targetSibling),
         shouldInsertBeforeSibling
       );
     });

@@ -1,7 +1,8 @@
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
 import * as Y from 'yjs';
 
-import { native2Y } from '../../reactive/index.js';
+import { SYS_KEYS } from '../../consts.js';
+import { isPureObject, native2Y } from '../../reactive/index.js';
 import type { Schema } from '../../schema/index.js';
 import { transferHooks } from '../../transfer-hooks.js';
 import type { BlockModel } from '../block/block-model.js';
@@ -647,6 +648,47 @@ export class DocCRUD {
         targetParentChildren.insert(insertIndex, blocksToMove);
       }
     );
+  }
+
+  /**
+   * Change props as the model of the block does. A new block has no model until
+   * the transaction that adds it has ended.
+   */
+  updateBlock(id: string, props: Record<string, unknown>) {
+    const yBlock = this._yBlocks.get(id);
+    if (!yBlock) return;
+    const flavour = yBlock.get('sys:flavour') as string;
+    const schema = this._schema.resolve(flavour);
+    if (!schema) {
+      throw new BlockSuiteError(
+        ErrorCode.ModelCRUDError,
+        `schema for flavour: ${flavour} not found`
+      );
+    }
+    const defaultProps = schema.model.props?.(internalPrimitives) ?? {};
+    const set = (path: string, value: unknown) => {
+      const yValue = native2Y(value);
+      if (yBlock.get(`prop:${path}`) !== yValue) {
+        yBlock.set(`prop:${path}`, yValue);
+      }
+    };
+
+    Object.entries(props).forEach(([key, value]) => {
+      if (SYS_KEYS.has(key) || value === undefined) return;
+      if (!schema.model.isFlatData) {
+        if (key in defaultProps || yBlock.has(`prop:${key}`)) set(key, value);
+        return;
+      }
+      if (isPureObject(value)) {
+        // It takes the place of all that is stored below this key.
+        [...yBlock.keys()]
+          .filter(path => `${path}.`.startsWith(`prop:${key}.`))
+          .forEach(path => yBlock.delete(path));
+      }
+      Object.entries(flattenProps({ [key]: value })).forEach(entry =>
+        set(...entry)
+      );
+    });
   }
 
   updateBlockChildren(id: string, children: string[]) {
