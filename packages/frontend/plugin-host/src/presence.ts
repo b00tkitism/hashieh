@@ -12,6 +12,7 @@ import {
   type PresenceUpdate,
   sizeOf,
 } from './presence-peers';
+import { claimTab } from './presence-tab';
 
 export type PresenceEnd =
   | 'replaced'
@@ -44,21 +45,7 @@ const renewal = 10_000;
 // About 30 updates per second, whatever the pointer does.
 const interval = 33;
 
-/** The same after a reload, so others can tell that this tab is back. */
-let tabId: string | undefined;
-function currentTab() {
-  if (tabId === undefined) {
-    const key = 'affine-plugin-presence-tab';
-    tabId = crypto.randomUUID();
-    try {
-      tabId = sessionStorage.getItem(key) ?? tabId;
-      sessionStorage.setItem(key, tabId);
-    } catch {
-      // Private modes can refuse storage. Then a reload is a new tab.
-    }
-  }
-  return tabId;
-}
+const tabId = claimTab();
 
 type Session = {
   id: string;
@@ -92,7 +79,7 @@ class Publisher {
       blockId,
       session: id,
       __affinePulse: this.pulse,
-      __affineTab: currentTab(),
+      __affineTab: tabId,
       ...(role === 'viewer' && { __affineRole: role }),
     };
   }

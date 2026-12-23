@@ -94,7 +94,13 @@ function payload(message: State): Record<string, Json> {
   }
 }
 
-type Known = { peer: Peer; tab?: string; seen: string };
+type Known = {
+  peer: Peer;
+  tab?: string;
+  seen: string;
+  /** The tab has come back with another client and then left on purpose. */
+  left?: boolean;
+};
 type Lost = PresenceUpdate['disconnected'][number] & { tab?: string };
 
 const samePerson = (a: { userId?: string; name: string }, b: typeof a) =>
@@ -156,6 +162,10 @@ export class PresencePeers {
     if (!state || !message) {
       // Disappearance alone cannot prove that a collaborator chose Leave.
       if (state && (own === null || latest === null || latest)) {
+        // An old page of this tab may still have to time out.
+        for (const other of previous ? this.sameTab(previous) : []) {
+          other.left = true;
+        }
         return known.delete(client) || lost.delete(client);
       }
       if (!previous) {
@@ -163,7 +173,7 @@ export class PresencePeers {
       }
       known.delete(client);
       const { id, name, userId } = previous.peer;
-      if (!this.hasReturned(previous.peer, previous.tab)) {
+      if (!previous.left && !this.sameTab(previous).length) {
         lost.set(client, {
           id,
           name,
@@ -193,6 +203,7 @@ export class PresencePeers {
     const seen = JSON.stringify(peer);
     if (previous?.seen === seen) {
       previous.tab = tab;
+      previous.left = false;
       return false;
     }
     known.set(client, { peer, tab, seen });
@@ -206,12 +217,14 @@ export class PresencePeers {
     return true;
   }
 
-  private hasReturned(peer: Peer, tab?: string) {
-    return (
-      tab !== undefined &&
-      [...this.known.values()].some(
-        other => other.tab === tab && samePerson(other.peer, peer)
-      )
+  /** Other clients that this person's tab has had, before or after a reload. */
+  private sameTab(one: Known) {
+    return [...this.known.values()].filter(
+      other =>
+        other !== one &&
+        other.tab !== undefined &&
+        other.tab === one.tab &&
+        samePerson(other.peer, one.peer)
     );
   }
 }

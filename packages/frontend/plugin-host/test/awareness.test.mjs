@@ -12,7 +12,7 @@ import {
 } from 'y-protocols/awareness';
 
 import { createHost, fixture, id } from './host-fixture.mjs';
-import { Y } from './load-module.mjs';
+import { loadModule, Y } from './load-module.mjs';
 
 const slot = `${id}:`;
 const tick = async () => {
@@ -217,6 +217,111 @@ test('a tab that reloads replaces its old self, and leaving is no disconnection'
   const fourth = await open(bob);
   fourth.doc.presence.join('a', () => {}).dispose();
   assert.deepEqual(events.at(-1), { peers: [], disconnected: [] });
+});
+
+test('a tab that reloads and then leaves is not listed for its old self', async t => {
+  const { open, wait } = network(t);
+  const a = await open(alice);
+  const b = await open(bob);
+  const events = [];
+  a.doc.presence.join('a', event => events.push(event));
+  b.doc.presence.join('a', () => {});
+  await tick();
+  b.link.disconnect();
+  const again = await open(bob);
+  const session = again.doc.presence.join('a', () => {});
+  await tick();
+  wait(5);
+  // The old page has not timed out yet.
+  session.dispose();
+  wait(60);
+  assert.deepEqual(events.at(-1), { peers: [], disconnected: [] });
+});
+
+test('a page that shows life after its tab left is still listed when it vanishes', async t => {
+  const { open, wait } = network(t);
+  const a = await open(alice);
+  // The browser can bring back a page while the leave of the next is underway.
+  const b = await open(bob);
+  const next = await open(bob);
+  const events = [];
+  a.doc.presence.join('a', event => events.push(event));
+  b.doc.presence.join('a', () => {});
+  next.doc.presence.join('a', () => {}).dispose();
+  wait(60);
+  assert.equal(events.at(-1).peers[0].id, b.id);
+  b.link.disconnect();
+  wait(45);
+  assert.deepEqual(
+    events.at(-1).disconnected.map(lost => lost.id),
+    [b.id]
+  );
+});
+
+/** Load the host as a page of a browser tab does, and join a block. */
+async function page(t, saved, { type = 'navigate', discarded = false } = {}) {
+  const window = new EventTarget();
+  const { presence } = await loadModule('../src/presence.ts', {
+    window,
+    document: Object.assign(new EventTarget(), {
+      hidden: false,
+      wasDiscarded: discarded,
+    }),
+    performance: { getEntriesByType: () => [{ type }] },
+    sessionStorage: {
+      getItem: key => saved.get(key) ?? null,
+      setItem: (key, value) => saved.set(key, String(value)),
+      removeItem: key => saved.delete(key),
+    },
+  });
+  return {
+    window,
+    tab: () => {
+      const awareness = new Awareness(new Y.Doc());
+      t.after(() => awareness.destroy());
+      const session = presence(id, {
+        open: () => awareness,
+        follow: (_block, _awareness, _role, ended) => ({
+          check() {},
+          end: ended,
+        }),
+      }).join('a', () => {});
+      const { __affineTab } = awareness.getLocalState()[id];
+      session.dispose();
+      return __affineTab;
+    },
+  };
+}
+
+test('a tab keeps its ID, and tabs opened from it get their own', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const saved = new Map();
+  const first = await page(t, saved);
+  const tab = first.tab();
+  // The browser copies the storage into a tab that this page opens.
+  const copied = new Map(saved);
+  const opened = (await page(t, copied)).tab();
+  assert.notEqual(opened, tab);
+  const duplicate = await page(t, new Map(saved), { type: 'back_forward' });
+  assert.notEqual(duplicate.tab(), tab);
+  // It crashed, or the browser unloaded it in the background.
+  const crashed = await page(t, new Map(saved), { type: 'reload' });
+  assert.equal(crashed.tab(), tab);
+  const discarded = await page(t, new Map(saved), { discarded: true });
+  assert.equal(discarded.tab(), tab);
+  // It closed in the usual way, for a reload or another address.
+  first.window.dispatchEvent(new Event('pagehide'));
+  const next = await page(t, new Map(saved));
+  assert.equal(next.tab(), tab);
+  // Unless the browser brings it back.
+  first.window.dispatchEvent(new Event('pageshow'));
+  assert.notEqual((await page(t, new Map(saved))).tab(), tab);
+
+  // A tab has its own ID before its first plugin joins.
+  const unused = new Map(copied);
+  await page(t, unused);
+  const later = await page(t, unused, { type: 'reload' });
+  assert.notEqual(later.tab(), opened);
 });
 
 test('people who only read can watch without publishing', async t => {
