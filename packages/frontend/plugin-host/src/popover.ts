@@ -2,7 +2,7 @@ import { topModal } from './toasts';
 
 export type CloseReason = 'escape' | 'backdrop' | 'button' | 'back';
 
-type Layer = {
+export type Layer = {
   dialog: HTMLElement;
   /** Leaves the page usable, which then keeps the focus and its events. */
   popover: boolean;
@@ -12,15 +12,22 @@ type Layer = {
   requestClose(reason: CloseReason): void;
   /** Whether closing may ask the user something first. */
   asks(): boolean;
+  /** A close check has not answered yet. */
+  asking?: boolean;
+  /** The user was last working in it. The focus may be nowhere since. */
+  used?: boolean;
+  /** Where the focus was when closing was refused. */
+  refused?: Element | null;
 };
 
 const appDialog = '[role="dialog"],[role="alertdialog"]';
+const appLayer = `${appDialog},[role="menu"],[role="listbox"]`;
 
 // Open panels, oldest first. The keys and clicks that concern a popover have
 // to be found among those of the page. A panel can also be above a dialog of
 // the app, which listens on the document as if nothing could be above it.
 const layers: Layer[] = [];
-// The app dialogs that were open before each panel.
+// The app dialogs and menus that were open before each panel.
 const below = new WeakMap<Layer, Set<Element>>();
 const popovers = () => layers.filter(layer => layer.popover);
 
@@ -30,67 +37,91 @@ function isReachable({ dialog }: Layer) {
   return !modal || modal.contains(dialog);
 }
 
-// In a dialog of the app that opened after the popover, and so is above it.
-function isAbove(target: Node, layer: Layer) {
-  const dialog = target instanceof Element ? target.closest(appDialog) : null;
+// In a dialog of the app that opened after the panel, and so is above it.
+function isAbove(target: Node, layer: Layer, kind = appDialog) {
+  const dialog = target instanceof Element ? target.closest(kind) : null;
   return !!dialog && !below.get(layer)?.has(dialog);
 }
 
-/** The popover that may answer a key pressed in the page. */
+const layerOf = (target: Node) =>
+  layers.findLastIndex(({ dialog }) => dialog.contains(target));
+
+/** The popover that may answer a key pressed in the page or in a panel. */
 function answering(event: KeyboardEvent) {
-  const open = popovers();
-  const layer = open.at(-1);
-  return layer &&
-    !event.defaultPrevented &&
-    !open.some(({ dialog }) => dialog.contains(event.target as Node)) &&
-    isReachable(layer)
-    ? layer
-    : undefined;
+  if (event.defaultPrevented) {
+    return undefined;
+  }
+  // Only what is above the panel in use. The panel itself comes after that.
+  const layer = layers
+    .slice(layerOf(event.target as Node) + 1)
+    .findLast(item => item.popover);
+  return layer && isReachable(layer) ? layer : undefined;
 }
 
+// Dialogs of the app answer Escape on the document, before anything in them
+// or above them. Hide the key from there, and show it from the next element.
 let hidden: KeyboardEvent | undefined;
 const setKey = (event: KeyboardEvent, value: string) =>
   Object.defineProperty(event, 'key', { value, configurable: true });
 
+function answer(event: KeyboardEvent, layer = answering(event)) {
+  layer?.onKeyDown(event);
+  if (layer && event.defaultPrevented) {
+    event.stopImmediatePropagation();
+  }
+}
+
 function onKeyDown(event: KeyboardEvent) {
+  hidden = undefined;
   const target = event.target as Node;
-  const escape = event.key === 'Escape';
   const popover = answering(event);
-  if (
-    popover &&
+  const origin =
+    popover && (target === document.body || popover.origin?.contains(target));
+  if (event.key !== 'Escape') {
     // Typing in another part of the app has nothing to do with it.
-    (target === document.body ||
-      popover.origin?.contains(target) ||
-      // An editor uses up every Escape, and a dialog below closes with it, so
-      // they cannot have this one first.
-      (escape &&
-        target instanceof Element &&
-        target.closest(`editor-host,${appDialog}`) &&
-        !isAbove(target, popover)))
-  ) {
-    popover.onKeyDown(event);
-    if (event.defaultPrevented) {
-      event.stopImmediatePropagation();
+    if (origin) {
+      answer(event, popover);
     }
     return;
   }
-  if (!escape || event.defaultPrevented) {
+  if (event.defaultPrevented) {
     return;
   }
-  const inside = layers.findLast(({ dialog }) => dialog.contains(target));
-  if (inside) {
-    // Radix answers Escape on the document, before the panel that has it, and
-    // closes the dialog below. Hide the key on the way to the panel.
+  if (
+    layerOf(target) >= 0 ||
+    origin ||
+    (popover &&
+      target instanceof Element &&
+      target.closest(`editor-host,${appDialog}`) &&
+      !isAbove(target, popover))
+  ) {
     setKey(event, 'Unidentified');
     hidden = event;
     return;
   }
   // Nothing in the topmost panel has the focus.
   const modal = topModal();
-  const layer = layers.find(({ dialog }) => dialog === modal);
+  const layer = popover
+    ? undefined
+    : layers.find(({ dialog }) => dialog === modal);
   if (layer) {
     layer.onKeyDown(event);
     event.stopImmediatePropagation();
+  }
+}
+
+function showKey(event: KeyboardEvent) {
+  if (event === hidden) {
+    setKey(event, 'Escape');
+  }
+}
+
+// A menu of the editor leaves the focus in the text and uses the key there.
+// The editor itself and the app listen on the document, where every Escape is
+// used up. So a popover answers between the two.
+function onEscape(event: KeyboardEvent) {
+  if (event === hidden) {
+    answer(event);
   }
 }
 
@@ -100,6 +131,34 @@ function onUnusedKeyDown(event: KeyboardEvent) {
   if (popover && !isAbove(event.target as Node, popover)) {
     popover.onKeyDown(event);
   }
+}
+
+function onFocusIn({ target }: FocusEvent) {
+  const index = layerOf(target as Node);
+  layers.forEach((layer, i) => {
+    if (i === index) {
+      layer.used = true;
+    } else if (i > index && !isAbove(target as Node, layer, appLayer)) {
+      layer.used = false;
+    }
+  });
+}
+
+/**
+ * Whether the user is busy with a panel, or with something that belongs to it.
+ * The place of a panel is often the caret, which goes away meanwhile.
+ */
+export function isInUse(layer: Layer) {
+  const now = document.activeElement ?? document.body;
+  return (
+    !!layer.asking ||
+    !!layer.used ||
+    pressing ||
+    layer.refused === now ||
+    layerOf(now) >= layers.indexOf(layer) ||
+    isAbove(now, layer, appLayer) ||
+    !isReachable(layer)
+  );
 }
 
 // A modal dialog of the app takes the focus back when it moves elsewhere. For
@@ -119,6 +178,23 @@ function onFocusOut(event: FocusEvent) {
       Object.defineProperty(event, 'relatedTarget', { value: dialog });
     }
   }
+}
+
+// An anchor that follows the selection finds the one in the panel itself, or in
+// a panel above it, as soon as the user presses or selects something there.
+function isOwnSelection(box: DOMRect, layer: Layer) {
+  const node = document.getSelection()?.anchorNode;
+  const index = node ? layerOf(node) : -1;
+  if (index < 0 || index < layers.indexOf(layer)) {
+    return false;
+  }
+  const panel = layers[index].dialog.getBoundingClientRect();
+  return (
+    box.left >= panel.left &&
+    box.right <= panel.right &&
+    box.top >= panel.top &&
+    box.bottom <= panel.bottom
+  );
 }
 
 // The popovers above the one that was pressed, or all of them.
@@ -152,12 +228,14 @@ const dismiss = (items: Layer[]) => {
 // with a click. A question that opened before that would lose its focus, or be
 // answered by the click. So ask once the press is over.
 let pressed: Layer[] = [];
+let pressing = false;
 let released = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function forget() {
   clearTimeout(timer);
   pressed = [];
+  pressing = false;
   released = false;
 }
 function ask() {
@@ -169,6 +247,7 @@ const dismissSilent = () => dismiss(pressed.filter(item => !item.asks()));
 
 function onPointerDown(event: PointerEvent) {
   forget();
+  pressing = true;
   pressed = outside(event);
   // A touch may be the start of a scroll. The browser cancels the pointer then.
   if (event.pointerType !== 'touch') {
@@ -176,7 +255,7 @@ function onPointerDown(event: PointerEvent) {
   }
 }
 function onPointerUp(event: PointerEvent) {
-  if (pressed.length) {
+  if (pressing) {
     clearTimeout(timer);
     dismissSilent();
     released = true;
@@ -192,6 +271,7 @@ function onClick() {
 
 const events = {
   keydown: onKeyDown,
+  focusin: onFocusIn,
   focusout: onFocusOut,
   pointerdown: onPointerDown,
   pointerup: onPointerUp,
@@ -199,26 +279,30 @@ const events = {
   click: onClick,
 };
 
+function listen(change: 'addEventListener' | 'removeEventListener') {
+  const root = document.documentElement;
+  for (const [name, listener] of Object.entries(events)) {
+    window[change](name, listener as EventListener, true);
+  }
+  window[change]('keydown', onUnusedKeyDown as EventListener);
+  root[change]('keydown', showKey as EventListener, true);
+  root[change]('keydown', onEscape as EventListener);
+}
+
 export function openLayer(layer: Layer) {
   const { dialog } = layer;
   if (!layers.length) {
-    for (const [name, listener] of Object.entries(events)) {
-      window.addEventListener(name, listener as EventListener, true);
-    }
-    window.addEventListener('keydown', onUnusedKeyDown);
+    listen('addEventListener');
   }
-  below.set(layer, new Set(document.querySelectorAll(appDialog)));
+  below.set(layer, new Set(document.querySelectorAll(appLayer)));
+  // The page behind a modal panel cannot be used.
+  layer.used = !layer.popover;
   layers.push(layer);
-  dialog.addEventListener(
-    'keydown',
-    event => {
-      if (event === hidden) {
-        hidden = undefined;
-        setKey(event, 'Escape');
-      }
-    },
-    true
-  );
+  dialog.addEventListener('keydown', event => {
+    event.stopPropagation();
+    const above = event.key === 'Escape' ? answering(event) : undefined;
+    (above ?? layer).onKeyDown(event);
+  });
   if (layer.popover) {
     for (const name of ['focusin', 'focusout']) {
       dialog.addEventListener(name, event => event.stopPropagation());
@@ -232,10 +316,7 @@ export function openLayer(layer: Layer) {
     layers.splice(index, 1);
     if (!layers.length) {
       forget();
-      for (const [name, listener] of Object.entries(events)) {
-        window.removeEventListener(name, listener as EventListener, true);
-      }
-      window.removeEventListener('keydown', onUnusedKeyDown);
+      listen('removeEventListener');
     }
   };
 }
@@ -246,38 +327,39 @@ export function openLayer(layer: Layer) {
  * event, so read it once per frame. Hidden pages have no frames.
  */
 export function follow({
-  dialog,
+  layer,
   header,
   body,
-  popover,
+  first,
   place,
   lost,
   keep,
 }: {
-  dialog: HTMLElement;
+  layer: Layer;
   header: HTMLElement;
   body: HTMLElement;
-  popover: boolean;
+  /** The place before the panel opened, which can take the caret from it. */
+  first: DOMRect | undefined;
   place(): DOMRect | undefined;
   lost(): void;
-  /** Stay put when the place is lost while the focus is inside. */
+  /** Stay put when the place is lost while the panel is in use. */
   keep: boolean;
 }) {
+  const { dialog, popover } = layer;
   let frame = 0;
   let previous = '';
-  let known = false;
   let failing = 0;
   // The page can be between two states when the frame starts. A place that
-  // stays unknown is gone. The first failure is for whoever opens the panel.
+  // stays unknown is gone.
   function read() {
+    if (!frame) {
+      return first;
+    }
     try {
       const box = place() ?? undefined;
       failing = 0;
       return box;
     } catch (error) {
-      if (!frame) {
-        throw error;
-      }
       if (!failing) {
         failing = performance.now();
         console.error('Panel anchor failed', error);
@@ -290,9 +372,8 @@ export function follow({
     if (box === null) {
       return true;
     }
-    const focused = dialog.contains(document.activeElement);
     if (!box) {
-      if (keep && known && focused) {
+      if (keep && frame && isInUse(layer)) {
         return true;
       }
       lost();
@@ -302,7 +383,11 @@ export function follow({
     if (!box.top && !box.left && !box.width && !box.height) {
       return true;
     }
-    known = true;
+    if (isOwnSelection(box, layer)) {
+      return true;
+    }
+    layer.refused = undefined;
+    const focused = dialog.contains(document.activeElement);
     const width = window.innerWidth;
     const height = window.innerHeight;
     const view = window.visualViewport;

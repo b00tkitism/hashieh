@@ -818,9 +818,9 @@ test('Escape closes a popover from wherever the user went on working', async t =
   await page.evaluate(() => {
     const host = document.createElement('editor-host');
     host.innerHTML = '<p id="block" contenteditable="true">Block</p>';
-    // The real editor uses Escape to select the block.
-    host.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {
+    // The real editor uses Escape to select the block. It listens here.
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && host.contains(event.target)) {
         event.preventDefault();
         window.selected = true;
       }
@@ -903,6 +903,339 @@ test('a popover survives an anchor callback that fails for a moment', async t =>
   const last = await page.evaluate(() => window.calls);
   await frames(page);
   assert.equal(await page.evaluate(() => window.calls), last);
+});
+
+// The caret in the note, and nothing while it is elsewhere. Browsers disagree
+// about the selection while a field or a button has the focus.
+const caretAnchor = page =>
+  page.evaluate(() => {
+    window.caret = () => {
+      const note = document.querySelector('#note');
+      return document.activeElement === note
+        ? note.getBoundingClientRect()
+        : undefined;
+    };
+    // The example in the types.
+    window.selected = () =>
+      getSelection()?.rangeCount
+        ? getSelection().getRangeAt(0).getBoundingClientRect()
+        : undefined;
+    window.draft = (presentation, anchor, focus) => {
+      window.log = [];
+      window.panel = ui.openPanel(
+        'Draft',
+        el => {
+          el.innerHTML = '<input id="field"><button id="save">Save</button>';
+          el.querySelector('#save').onclick = () => log.push('saved');
+          return { dispose: () => log.push('disposed') };
+        },
+        { presentation, anchor: window[anchor], focus }
+      );
+    };
+    window.guard = () =>
+      panel.onBeforeClose(async reason => {
+        log.push(reason);
+        const answer = await ui.confirm({
+          title: 'Discard?',
+          confirmLabel: 'Discard',
+          cancelLabel: 'Keep editing',
+          danger: true,
+          signal: panel.signal,
+        });
+        log.push(answer);
+        return answer;
+      });
+  });
+const hold = async (page, x, y) => {
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+};
+const middle = async locator => {
+  const { x, y, width, height } = await locator.boundingBox();
+  return [x + width / 2, y + height / 2];
+};
+
+for (const presentation of ['popover', 'dialog']) {
+  for (const anchor of ['caret', 'selected']) {
+    test(`a ${presentation} at the ${anchor} place keeps its draft while it is in use`, async t => {
+      const page = await open(t);
+      const field = page.locator('#field');
+      const prompt = page.getByRole('alertdialog', { name: 'Discard?' });
+      const log = () => page.evaluate(() => window.log.splice(0));
+      await caretAnchor(page);
+      await page.locator('#note').click();
+      await page.evaluate(
+        ([presentation, anchor]) => {
+          draft(presentation, anchor, true);
+          guard();
+        },
+        [presentation, anchor]
+      );
+      await page.evaluate(() =>
+        Promise.all(document.getAnimations().map(item => item.finished))
+      );
+      const before = await page.locator('dialog').boundingBox();
+      await field.click();
+      await page.keyboard.type('Half');
+      // An ordinary button, pressed as slowly as people do.
+      await hold(page, ...(await middle(page.locator('#save'))));
+      await page.waitForTimeout(100);
+      assert.deepEqual(await log(), ['saved']);
+      await page.evaluate(() => {
+        const away = document.createElement('input');
+        away.id = 'away';
+        away.style.cssText = 'position:fixed;top:20px;left:600px';
+        document.body.append(away);
+      });
+      const outside = await middle(page.locator('#away'));
+      for (const [reason, act] of [
+        ['escape', () => page.keyboard.press('Escape')],
+        [
+          'button',
+          () =>
+            page
+              .getByRole('dialog', { name: 'Draft' })
+              .getByRole('button', { name: 'Close' })
+              .click(),
+        ],
+        ['backdrop', () => hold(page, 900, 100)],
+        // This one gives the focus to something else in the page.
+        ['backdrop', () => hold(page, ...outside)],
+      ]) {
+        await field.focus();
+        await act();
+        await prompt.waitFor();
+        await page.waitForTimeout(100);
+        assert.deepEqual(await log(), [reason]);
+        await prompt.getByRole('button', { name: 'Keep editing' }).click();
+        await prompt.waitFor({ state: 'detached' });
+        await page.waitForTimeout(100);
+        assert.deepEqual(await log(), [false]);
+        assert.equal(await field.inputValue(), 'Half');
+      }
+      // The selection in the panel is not the place that it belongs to.
+      assert.deepEqual(await page.locator('dialog').boundingBox(), before);
+      await field.focus();
+      await page.keyboard.press('Escape');
+      await prompt.getByRole('button', { name: 'Discard' }).click();
+      await field.waitFor({ state: 'detached' });
+      assert.deepEqual(await log(), ['escape', true, 'disposed']);
+    });
+  }
+}
+
+test('a popover stays under what its plugin or the app opens above it, and then follows its place again', async t => {
+  const page = await open(t);
+  const popover = page.getByRole('dialog', { name: 'Draft' });
+  await caretAnchor(page);
+  await page.locator('#note').click();
+  await page.evaluate(() => {
+    draft('popover', 'caret');
+    void ui.confirm('Sure?');
+  });
+  const prompt = page.getByRole('alertdialog', { name: 'Sure?' });
+  await prompt.waitFor();
+  await page.waitForTimeout(100);
+  assert.equal(await popover.count(), 1);
+  await page.keyboard.press('Escape');
+  await prompt.waitFor({ state: 'detached' });
+  await page.waitForTimeout(100);
+  assert.equal(await popover.count(), 1);
+
+  await page.evaluate(() => {
+    ui.openPanel(
+      'Picker',
+      el => ((el.innerHTML = '<input>'), { dispose() {} }),
+      {
+        presentation: 'popover',
+        focus: true,
+      }
+    );
+  });
+  await page.waitForTimeout(100);
+  assert.equal(await popover.count(), 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  assert.equal(await popover.count(), 1);
+
+  await page.evaluate(() => {
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.innerHTML = '<button>Item</button>';
+    document.body.append(menu);
+    menu.firstChild.focus();
+  });
+  await page.waitForTimeout(100);
+  assert.equal(await popover.count(), 1);
+  // Work elsewhere in the page still ends it.
+  await page.evaluate(() => document.querySelector('#other').focus());
+  await popover.waitFor({ state: 'detached' });
+});
+
+for (const lower of ['popover', 'dialog']) {
+  test(`keys in a ${lower} reach the popover that was opened from it`, async t => {
+    const page = await open(t);
+    await page.evaluate(lower => {
+      window.keys = [];
+      ui.openPanel(
+        'A',
+        el => {
+          el.innerHTML = '<input id="field"><input id="second">';
+          return { dispose() {} };
+        },
+        { presentation: lower, focus: true }
+      ).focus();
+      ui.openPanel('B', () => ({ dispose() {} }), {
+        presentation: 'popover',
+      }).onKeyDown(event => {
+        keys.push(event.key);
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+        }
+      });
+    }, lower);
+    const names = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('dialog h3')].map(item => item.innerText)
+      );
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.type('x');
+    assert.equal(await page.locator('#field').inputValue(), 'x');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('y');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => keys), [
+      'ArrowDown',
+      'x',
+      'Tab',
+      'Escape',
+    ]);
+    assert.deepEqual(await names(), ['A']);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await names(), []);
+  });
+}
+
+test('Escape goes to a menu of the editor before the popover, and never to the editor', async t => {
+  const page = await open(t);
+  await openApp(page, true);
+  for (const inApp of [false, true]) {
+    await page.evaluate(inApp => {
+      const host = document.createElement('editor-host');
+      host.innerHTML = '<p id="block" contenteditable="true">Block</p>';
+      (inApp ? document.querySelector('.app-modal') : document.body).append(
+        host
+      );
+      window.selected = 0;
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && host.contains(event.target)) {
+          selected++;
+        }
+      });
+      host.firstChild.focus();
+      ui.openPanel('Card', () => ({ dispose() {} }), {
+        presentation: 'popover',
+      });
+      // Like the slash menu, which leaves the focus in the text.
+      const menu = document.createElement('div');
+      menu.id = 'menu';
+      document.body.append(menu);
+      const controller = new AbortController();
+      host.firstChild.addEventListener(
+        'keydown',
+        event => {
+          if (event.key === 'Escape') {
+            controller.abort();
+            menu.remove();
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        },
+        { capture: true, signal: controller.signal }
+      );
+    }, inApp);
+    const popover = page.getByRole('dialog', { name: 'Card' });
+    const state = async () => [
+      await page.locator('#menu').count(),
+      await popover.count(),
+      await page.evaluate(() => window.selected),
+      await page.locator('.app-modal').count(),
+    ];
+    if (!inApp) {
+      await page.evaluate(() => closeAppModal());
+      await page.locator('.app-modal').waitFor({ state: 'detached' });
+      await page.locator('#block').focus();
+    }
+    const app = inApp ? 1 : 0;
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await state(), [0, 1, 0, app]);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await state(), [0, 0, 0, app]);
+    await page.evaluate(() => document.querySelector('editor-host').remove());
+    if (!inApp) {
+      await openApp(page, true);
+    }
+  }
+});
+
+test('a panel takes the focus when its mount asks for it', async t => {
+  for (const presentation of ['popover', 'dialog']) {
+    const page = await open(t);
+    await page.locator('#note').click();
+    await page.evaluate(presentation => {
+      ui.openPanel(
+        'Card',
+        (el, panel) => {
+          el.innerHTML = '<input id="inside">';
+          panel.focus();
+          return { dispose() {} };
+        },
+        { presentation }
+      );
+    }, presentation);
+    await page.waitForTimeout(100);
+    await page.keyboard.type('x');
+    assert.equal(await page.locator('#inside').inputValue(), 'x');
+    assert.equal(await page.locator('#note').innerText(), 'Hello');
+  }
+});
+
+test('the time of a message stands still while the window is hidden', async t => {
+  const page = await open(t);
+  // No engine hides a page on request, so report it as a browser would.
+  await page.evaluate(() => {
+    window.hide = value => {
+      Object.defineProperty(document, 'hidden', {
+        value,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    ui.notify('Before', { kind: 'error', durationMs: 1500 });
+    hide(true);
+    ui.notify('During', { kind: 'error', durationMs: 1500 });
+  });
+  await page.waitForTimeout(2500);
+  const shown = await page.evaluate(async () => {
+    const start = performance.now();
+    hide(false);
+    const times = {};
+    while (Object.keys(times).length < 2 && performance.now() - start < 5000) {
+      const text = document.querySelector('.ext-toast-list')?.innerText ?? '';
+      for (const name of ['Before', 'During']) {
+        if (!text.includes(name)) {
+          times[name] ??= performance.now() - start;
+        }
+      }
+      await new Promise(done => setTimeout(done, 20));
+    }
+    return times;
+  });
+  for (const name of ['Before', 'During']) {
+    assert(shown[name] > 1200 && shown[name] < 3000, JSON.stringify(shown));
+  }
 });
 
 for (const [width, height] of [

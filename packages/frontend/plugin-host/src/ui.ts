@@ -8,7 +8,7 @@ import {
   type Lifetime,
 } from './lifetime';
 import { panelStyle } from './panel-style';
-import { type CloseReason, follow, openLayer } from './popover';
+import { type CloseReason, follow, type Layer, openLayer } from './popover';
 import {
   pickerList,
   type PickItem,
@@ -268,7 +268,14 @@ export function ui(
       return content?.dispose();
     }, 'panel');
 
-    let asking = false;
+    let focusWanted = popover && !!options.focus;
+    const layer: Layer = {
+      dialog,
+      popover,
+      onKeyDown,
+      requestClose,
+      asks: () => guards.size > 0,
+    };
     // Pressing Close or the backdrop takes the focus from the field in use.
     let used: HTMLElement | undefined;
     body.addEventListener('focusin', event => {
@@ -284,11 +291,12 @@ export function ui(
       ) {
         used?.focus({ preventScroll: true });
       }
+      layer.refused = document.activeElement ?? document.body;
     }
     // Every way in which a user can close the panel ends here. close() and
     // dispose() do not, so a callback can never keep a stopped plugin open.
     function requestClose(reason: CloseReason) {
-      if (asking || controller.signal.aborted) {
+      if (layer.asking || controller.signal.aborted) {
         return;
       }
       const pending = Array.from(guards);
@@ -309,11 +317,11 @@ export function ui(
             answer = failed(error);
           }
           if (typeof answer === 'object') {
-            asking = true;
+            layer.asking = true;
             Promise.resolve(answer)
               .catch(failed)
               .then(allowed => {
-                asking = false;
+                layer.asking = false;
                 if (allowed === false) {
                   stay(true);
                 } else {
@@ -348,6 +356,8 @@ export function ui(
               'input:enabled,textarea:enabled,button:enabled,[tabindex="0"]'
             );
           (target ?? close).focus();
+        } else {
+          focusWanted = true;
         }
       },
       setTitle(value) {
@@ -399,10 +409,6 @@ export function ui(
       acceptFocus();
     });
     keepScrolling(dialog);
-    dialog.addEventListener('keydown', event => {
-      event.stopPropagation();
-      onKeyDown(event);
-    });
     close.onclick = () => requestClose('button');
     dialog.addEventListener('click', event => {
       // Only a press that also started on the backdrop is meant for it. Others
@@ -455,13 +461,6 @@ export function ui(
       }
     });
 
-    const layer = {
-      dialog,
-      popover,
-      onKeyDown,
-      requestClose,
-      asks: () => guards.size > 0,
-    };
     // WebKit follows the autofocus attribute in the next frame even when the
     // user is typing elsewhere. It is meant for panel.focus() here.
     function refuseAutofocus() {
@@ -479,11 +478,11 @@ export function ui(
     function openPopover() {
       // show() would move the focus into the dialog.
       dialog.setAttribute('open', '');
-      const origin =
+      layer.origin =
         previous.element === document.body
           ? undefined
           : (previous.element?.closest('editor-host') ?? previous.element);
-      ending.push(openLayer({ ...layer, origin }));
+      ending.push(openLayer(layer));
       if (navigated) {
         ending.push(navigated(() => panel.dispose()));
       }
@@ -505,9 +504,7 @@ export function ui(
           event.preventDefault();
         }
       });
-      if (options.focus) {
-        panel.focus();
-      } else {
+      if (!focusWanted) {
         refuseAutofocus();
       }
     }
@@ -520,22 +517,26 @@ export function ui(
         return panel;
       }
       content = mounted;
+      const first = place?.() ?? undefined;
       if (popover) {
         openPopover();
       } else {
         dialog.showModal();
         ending.push(openLayer(layer));
       }
+      if (focusWanted) {
+        panel.focus();
+      }
       if (place) {
         ending.push(
           follow({
-            dialog,
+            layer,
             header,
             body,
-            popover,
+            first,
             place,
             lost: panel.dispose,
-            // Focus inside moves the caret away from the text it belonged to.
+            // Using it moves the caret away from the text it belonged to.
             keep: typeof options.anchor === 'function',
           })
         );

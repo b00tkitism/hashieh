@@ -307,7 +307,7 @@ export function notify(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let visible = true;
   let left = 0;
-  let since = 0;
+  let since: number | undefined;
   let speaking: ReturnType<typeof setTimeout> | undefined;
   let cameFrom: EventTarget | null = null;
   toast.addEventListener('focusin', event => {
@@ -323,6 +323,7 @@ export function notify(
     open = false;
     clearTimeout(timer);
     observer?.disconnect();
+    document.removeEventListener('visibilitychange', resume);
     clearTimeout(speaking);
     const focused = toast.contains(document.activeElement);
     toast.remove();
@@ -332,36 +333,35 @@ export function notify(
     settle();
     closed?.();
   }
-  // The time of a message runs only while there is room for it in the list.
+  // The time of a message runs only while there is room for it in the list and
+  // the window is shown.
   const observer =
     typeof IntersectionObserver === 'undefined'
       ? undefined
       : new IntersectionObserver(
           entries => {
-            const next = (entries.at(-1)?.intersectionRatio ?? 1) >= 0.5;
-            if (next === visible) {
-              return;
-            }
-            visible = next;
-            if (visible) {
-              resume();
-            } else {
-              clearTimeout(timer);
-              left -= performance.now() - since;
-            }
+            visible = (entries.at(-1)?.intersectionRatio ?? 1) >= 0.5;
+            resume();
           },
           { root: list, threshold: 0.5 }
         );
-  function resume() {
+  function pause() {
     clearTimeout(timer);
-    if (visible && left < Infinity) {
+    if (since !== undefined) {
+      left -= performance.now() - since;
+      since = undefined;
+    }
+  }
+  function resume() {
+    pause();
+    if (visible && !document.hidden && left < Infinity) {
       since = performance.now();
       timer = setTimeout(expire, Math.min(left, 2 ** 31 - 1));
     }
   }
   function expire() {
-    // Someone is reading or about to press it, or has not seen it yet.
-    if (document.hidden || toast.matches(':hover,:focus-within')) {
+    // Someone is reading or about to press it.
+    if (toast.matches(':hover,:focus-within')) {
       timer = setTimeout(expire, 1000);
     } else {
       close();
@@ -415,6 +415,7 @@ export function notify(
     const { kind, action, durationMs } = current;
     // Errors and actions need time to read and to reach.
     const time = durationMs ?? (action || kind === 'error' ? 12_000 : 6000);
+    pause();
     left = durationMs === null ? Infinity : time;
     resume();
   }
@@ -427,6 +428,7 @@ export function notify(
   list.append(toast);
   show();
   observer?.observe(toast);
+  document.addEventListener('visibilitychange', resume);
   reveal(toast);
   speak(message);
   return {
