@@ -1477,6 +1477,7 @@
   "com.affine.plugins.failed-starts": "Disabled after three failed starts",
   "com.affine.plugins.crashed-starts": "Turned off because AFFiNE froze, closed or reloaded twice while this plugin was starting",
   "com.affine.plugins.checking-starts": "AFFiNE did not finish its last starts. Checking which plugin caused this, for up to {{seconds}} seconds…",
+  "com.affine.plugins.slow-start": "Not loaded in time: {{names}}. Reload to start.",
   "com.affine.plugins.blocked": "Waits for {{name}}, which is not running",
   "com.affine.plugins.changed-elsewhere": "Changed in another window and stopped here: {{names}}",
   "com.affine.plugins.safe.title": "Plugins are off",

@@ -35,6 +35,7 @@ import {
   isStopped,
   matchesActivation,
   type Options,
+  type Plugin,
   type SlotRegistration,
   type Source,
 } from './plugin';
@@ -57,6 +58,37 @@ import { WorkspaceBinding } from './workspace';
 type Command = Manifest['contributes']['commands'][number];
 
 const maxStrikes = 3;
+/** How long a start may wait for plugin files before it shows the app. */
+const bootTimeoutMs = 8_000;
+/** Files still get this long after a slow catalog has used up the above. */
+const lastWaitMs = 1_000;
+
+/** Whether `job` settles before the deadline. A settled one always counts. */
+async function settlesBy(job: Promise<unknown>, deadline: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settled = job.then(
+    () => true,
+    () => true
+  );
+  const late = new Promise<boolean>(resolve => {
+    timer = setTimeout(
+      () => resolve(false),
+      Math.max(0, deadline - performance.now())
+    );
+  });
+  try {
+    return await Promise.race([settled, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** It has nothing to do before the app is built. */
+const needsNoSetup = ({ configure, migrateSettings }: Plugin) =>
+  !configure && !migrateSettings;
+
+/** The device remembers the revision that a plugin needs no setup for. */
+const lazyKey = (id: string) => `lazy:${id}`;
 
 /** One plugin in a change that the user approves as a whole. */
 export type PlannedChange = {
@@ -88,6 +120,7 @@ const removedKeys = [
   'revoked',
   'notified',
   'stopped-with',
+  'lazy',
 ];
 
 /** Phases that every start repeats. An error in another one is no strike. */
@@ -152,6 +185,11 @@ export class Host {
   private readonly preferences: PluginPreferences;
   private transitions = Promise.resolve();
   private maintenance?: AbortController;
+  /** Plugins that this start did not wait for. */
+  private readonly late = new Set<Entry>();
+  /** The settings files and the code of each plugin, read once per lifetime. */
+  private readonly prepared = new WeakMap<Lifetime, Promise<void>>();
+  private readonly fetched = new WeakMap<Lifetime, Promise<void>>();
   /** Settles when this start has finished with the saved files. */
   maintained?: Promise<void>;
   /**
@@ -435,7 +473,12 @@ export class Host {
     };
   }
 
-  async load(sources: Source[], withdrawn: Source[] = []) {
+  async load(
+    sources: Source[],
+    withdrawn: Source[] = [],
+    /** When this start began, on the clock of `performance.now()`. */
+    since = performance.now()
+  ) {
     const candidates = new Map<string, Manifest>();
     // Other windows must not take the starts in this one for broken ones.
     const release = await this.guard.stay();
@@ -482,7 +525,13 @@ export class Host {
     this.reconcile();
     try {
       if (!this.options.managementOnly) {
-        await this.configureAll(candidates);
+        const budget = this.options.bootTimeout ?? bootTimeoutMs;
+        const deadline = Math.max(
+          since + budget,
+          performance.now() + Math.min(budget, lastWaitMs)
+        );
+        await this.configureAll(candidates, deadline);
+        this.showLate();
       }
     } finally {
       release();
@@ -492,7 +541,10 @@ export class Host {
 
   // A plugin that cannot load leaves its IDs free. Resolve the others again,
   // so that a plugin it kept out runs instead of neither.
-  private async configureAll(candidates: Map<string, Manifest>) {
+  private async configureAll(
+    candidates: Map<string, Manifest>,
+    deadline: number
+  ) {
     const { platform, version } = this.options;
     const { order, failures } = resolvePlugins(candidates, platform, version);
     for (const [id, reason] of failures) {
@@ -504,11 +556,22 @@ export class Host {
         this.keepOut(entry, this.awaitedProviderApproval(entry) ?? reason);
       }
     }
+    const waiting = order
+      .map(id => this.requireEntry(id))
+      .filter(
+        entry =>
+          !entry.lifetime.disposed &&
+          ['disabled', 'discovered'].includes(entry.status)
+      );
     const pauses = this.guard.plan(
-      order.filter(id =>
-        ['disabled', 'discovered'].includes(this.requireEntry(id).status)
-      )
+      waiting
+        .filter(entry => !this.canDefer(entry))
+        .map(entry => entry.manifest.id)
     );
+    // Read all files at once. Code runs below, in the order of dependencies.
+    for (const entry of waiting) {
+      this.readFiles(entry, !this.canDefer(entry)).catch(() => {});
+    }
     // The app is not there yet, so say why this start takes so long.
     const notice =
       pauses > 1000
@@ -529,7 +592,7 @@ export class Host {
         entry.reason = undefined;
       }
       if (entry.status === 'discovered') {
-        await this.configure(entry, 'startup');
+        await this.configure(entry, 'startup', deadline);
       }
     }
     await this.guard.finish();
@@ -541,7 +604,130 @@ export class Host {
       for (const id of [...loaded, ...failures.keys()]) {
         remaining.set(id, this.requireEntry(id).manifest);
       }
-      await this.configureAll(remaining);
+      await this.configureAll(remaining, deadline);
+    }
+  }
+
+  private showLate() {
+    const names = [...this.late].map(({ manifest }) => manifest.name);
+    if (names.length) {
+      notify(
+        I18n['com.affine.plugins.slow-start']({ names: names.join(', ') }),
+        { kind: 'warning' }
+      );
+    }
+  }
+
+  /**
+   * Its code can wait until something activates it: an event, a command, a
+   * view or an AI tool. It declares nothing for the editor, and this very
+   * revision exported no `configure` or `migrateSettings` when it last ran on
+   * this device. A plugin under suspicion of a broken start loads as before,
+   * where the boot guard can tell it from others.
+   */
+  private canDefer({ manifest, source }: Entry) {
+    const { commands, views, aiTools, blockFlavours, inlineAttributes } =
+      manifest.contributes;
+    return (
+      !this.guard.isSuspect(manifest.id) &&
+      !blockFlavours.length &&
+      !inlineAttributes.length &&
+      !!(
+        manifest.activation.length ||
+        commands.length ||
+        views.length ||
+        aiTools.length
+      ) &&
+      this.options.storage.getItem(lazyKey(manifest.id)) === source.approval
+    );
+  }
+
+  private rememberSetup({ manifest, source }: Entry, plugin: Plugin) {
+    const key = lazyKey(manifest.id);
+    try {
+      if (needsNoSetup(plugin)) {
+        this.options.storage.setItem(key, source.approval);
+      } else {
+        this.options.storage.removeItem(key);
+      }
+    } catch (error) {
+      // The next start loads it before the app again.
+      console.warn(error);
+    }
+  }
+
+  /**
+   * Read what a plugin needs before its code can run, and with `code` the code
+   * itself. None of it runs here. A failed read is tried again when asked.
+   */
+  private readFiles(entry: Entry, code: boolean): Promise<void> {
+    const { lifetime, source, timings } = entry;
+    const { prepare, preload } = source;
+    const { timeout } = this.options;
+    const settings = this.once(this.prepared, lifetime, () =>
+      prepare
+        ? timings.measure('prepare', () =>
+            bounded(() => prepare(lifetime.signal), timeout)
+          )
+        : Promise.resolve()
+    );
+    if (!code || !preload) {
+      return settings;
+    }
+    return this.once(this.fetched, lifetime, () =>
+      settings.then(() => {
+        lifetime.assertActive();
+        return timings.measure('fetch', () =>
+          bounded(() => preload(lifetime.signal), timeout)
+        );
+      })
+    );
+  }
+
+  private once(
+    jobs: WeakMap<Lifetime, Promise<void>>,
+    lifetime: Lifetime,
+    start: () => Promise<void>
+  ) {
+    let job = jobs.get(lifetime);
+    if (!job) {
+      job = start();
+      jobs.set(lifetime, job);
+      job.catch(() => jobs.delete(lifetime));
+    }
+    return job;
+  }
+
+  /** Import the plugin's code. Its first module statements run here. */
+  private async importPlugin(entry: Entry, phase: 'load' | 'activate') {
+    const { manifest, lifetime, source, timings } = entry;
+    const plugin = await this.guard.run(
+      manifest.id,
+      source.approval,
+      phase,
+      () =>
+        timings.measure('load', () =>
+          bounded(() => source.load(lifetime.signal), this.options.timeout)
+        )
+    );
+    if (lifetime.disposed || entry.lifetime !== lifetime) {
+      return;
+    }
+    entry.plugin = plugin;
+    this.rememberSetup(entry, plugin);
+    return plugin;
+  }
+
+  /** The code of a plugin that the start left for later. */
+  private async loadDeferred(entry: Entry) {
+    await this.readFiles(entry, true);
+    const plugin = await this.importPlugin(entry, 'activate');
+    if (plugin?.configure) {
+      // Only if it exports another thing than it did before.
+      this.stop(entry, 'pending reload');
+      this.update();
+      notify(I18n['com.affine.plugins.reload-notice']());
+      throw new PluginError('unavailable', 'Reload to start this plugin.');
     }
   }
 
@@ -587,25 +773,43 @@ export class Host {
     return this.withdrawn.get(id) ?? this.requireEntry(id);
   }
 
-  private async configure(entry: Entry, phase: 'startup' | 'enable') {
+  private async configure(
+    entry: Entry,
+    phase: 'startup' | 'enable',
+    deadline?: number
+  ) {
     const { manifest, lifetime, source } = entry;
     const { id } = manifest;
     let step = 'load';
     try {
+      let postpone = false;
       for (const required of Object.keys(manifest.dependencies)) {
         const dependency = this.requireEntry(required);
-        if (!isEnabled(dependency.status)) {
+        if (this.late.has(dependency)) {
+          postpone = true;
+        } else if (!isEnabled(dependency.status)) {
           this.block(entry, dependency);
           return;
         }
       }
-      const { prepare } = source;
-      if (prepare) {
-        await entry.timings.measure('prepare', () =>
-          bounded(() => prepare(lifetime.signal), this.options.timeout)
-        );
-        lifetime.assertActive();
+      // A plugin enabled now runs at once, to say whether it needs a reload.
+      const deferred = phase === 'startup' && this.canDefer(entry);
+      const files = this.readFiles(entry, !deferred);
+      if (
+        postpone ||
+        (deadline !== undefined && !(await settlesBy(files, deadline)))
+      ) {
+        // The download goes on, so that the next start finds the files.
+        files.catch(error => console.warn(error));
+        this.late.add(entry);
+        entry.status = 'pending reload';
+        entry.reason = I18n['com.affine.plugins.slow-start']({
+          names: manifest.name,
+        });
+        return;
       }
+      await files;
+      lifetime.assertActive();
       if (manifest.contributes.settings) {
         if (!source.schema) {
           throw new Error('Missing settings schema');
@@ -619,19 +823,23 @@ export class Host {
           useDefaults: true,
         }).compile(source.schema);
       }
+      if (deferred) {
+        this.registerCommands(entry);
+        if (source.css !== undefined) {
+          addStyle(lifetime, source.css);
+        }
+        entry.status = 'configured';
+        this.observeWhileEnabled();
+        return;
+      }
       if (phase === 'startup') {
         await this.guard.separate(id);
         lifetime.assertActive();
       }
-      const plugin = await this.guard.run(id, source.approval, step, () =>
-        entry.timings.measure('load', () =>
-          bounded(() => source.load(lifetime.signal), this.options.timeout)
-        )
-      );
-      if (lifetime.disposed || entry.lifetime !== lifetime) {
+      const plugin = await this.importPlugin(entry, 'load');
+      if (!plugin) {
         return;
       }
-      entry.plugin = plugin;
       entry.status = 'loaded';
       step = 'configure';
       const { blockFlavours, inlineAttributes } = manifest.contributes;
@@ -883,6 +1091,12 @@ export class Host {
         if (generation !== entry.generation) {
           throw new PluginError('unavailable', 'Activation canceled');
         }
+        if (!entry.plugin) {
+          await this.loadDeferred(entry);
+        }
+        if (generation !== entry.generation) {
+          throw new PluginError('unavailable', 'Activation canceled');
+        }
         const result = await this.guard.run(
           id,
           entry.source.approval,
@@ -912,11 +1126,20 @@ export class Host {
       })
       .catch(err => {
         if (generation === entry.generation) {
-          this.fail(entry, err, 'activate');
+          if (!entry.plugin && this.isUnread(entry, err)) {
+            // Only its files are missing for now. The next call tries again.
+            entry.pending = undefined;
+          } else {
+            this.fail(entry, err, 'activate');
+          }
         }
         throw err;
       });
     return entry.pending;
+  }
+
+  private isUnread({ source }: Entry, error: unknown) {
+    return !!source.awaitingFiles?.() || isTransient(error);
   }
 
   context(entry: Entry) {

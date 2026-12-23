@@ -123,6 +123,8 @@ export type Source = {
   };
   checkApproval?: () => void;
   prepare?: (signal: AbortSignal) => Promise<void>;
+  /** Read and check the code that `load` imports, without running any of it. */
+  preload?: (signal: AbortSignal) => Promise<void>;
   load: (signal: AbortSignal) => Promise<Plugin>;
 };
 
@@ -201,6 +203,11 @@ export type Options = {
   managementOnly?: boolean;
   /** How starts are watched. Defaults to the browser's page. */
   page?: Page;
+  /**
+   * How long a start waits for plugin files, in milliseconds, before the app
+   * opens without the plugins that are not ready. Defaults to 8 seconds.
+   */
+  bootTimeout?: number;
   platform: Platform;
   version: string;
   modules: Record<string, unknown>;

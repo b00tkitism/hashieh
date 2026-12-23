@@ -184,6 +184,8 @@ export async function bootPluginHost(
   if (!BUILD_CONFIG.enablePlugins) {
     return;
   }
+  // The budget of this start covers the catalog and the plugin files.
+  const started = performance.now();
   try {
     const api = platform === 'desktop' ? claimDesktop() : undefined;
     const safe = await isSafeMode(api);
@@ -309,7 +311,7 @@ export async function bootPluginHost(
       });
       // Loading can take a while. Do not miss what the user decides meanwhile.
       connectWindows(runtime);
-      await runtime.load(sources, withdrawn);
+      await runtime.load(sources, withdrawn, started);
 
       if (runtime.entries.size) {
         const [{ documentServices }, { organisationServices }] =

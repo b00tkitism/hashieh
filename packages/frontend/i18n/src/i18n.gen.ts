@@ -6040,6 +6040,12 @@ export function useAFFiNEI18N(): {
         readonly seconds: string;
     }): string;
     /**
+      * `Not loaded in time: {{names}}. Reload to start.`
+      */
+    ["com.affine.plugins.slow-start"](options: {
+        readonly names: string;
+    }): string;
+    /**
       * `Waits for {{name}}, which is not running`
       */
     ["com.affine.plugins.blocked"](options: {
