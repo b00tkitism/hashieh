@@ -1,4 +1,3 @@
-import { sourceScopedBlobUrl } from '@affine/nbstore/cloud';
 import { parsePageDoc } from '@affine/reader';
 import { LifeCycleWatcher } from '@blocksuite/affine/std';
 import { Extension, type Store } from '@blocksuite/affine/store';
@@ -6,11 +5,13 @@ import { type Container, createIdentifier } from '@blocksuite/global/di';
 import { LiveData } from '@toeverything/infra';
 import type { Subscription } from 'rxjs';
 
+import { getMarkdownParserContext } from '../../utils';
 import { applyPatchToDoc } from '../utils/apply-model/apply-patch-to-doc';
 import {
   generateRenderDiff,
   type RenderDiffs,
 } from '../utils/apply-model/generate-render-diff';
+import { parseMarkdownToBlocks } from '../utils/apply-model/markdown-diff';
 
 interface RejectMap {
   deletes: string[];
@@ -226,15 +227,28 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
     this.diffMap$.next(diffMap);
   }
 
-  // A block that changed its type has a new ID. The changed Markdown must refer
-  // to it, or the accepted change would be offered again.
-  private _renameBlocks(newIds: Map<string, string>) {
-    if (!this.changedMarkdown || !newIds.size) return;
-    this.changedMarkdown = this.changedMarkdown.replace(
-      /^(\s*<!--\s*block_id=)(\S+)/gm,
-      (match, prefix: string, id: string) =>
-        newIds.has(id) ? prefix + newIds.get(id) : match
-    );
+  // An accepted change must not be offered again. The document can write it in
+  // another way than the AI did, hold it in several blocks, or in a block with
+  // a new ID because its type changed.
+  private async _settle(doc: Store, newIds: Map<string, string[]>) {
+    const markdown = await this.getMarkdownFromDoc(doc);
+    this.originalMarkdown = markdown;
+    if (this.changedMarkdown) {
+      const blocks = new Map(
+        parseMarkdownToBlocks(markdown).map(block => [block.id, block])
+      );
+      this.changedMarkdown = parseMarkdownToBlocks(this.changedMarkdown)
+        .flatMap(block => {
+          const ids = newIds.get(block.id);
+          return ids ? ids.flatMap(id => blocks.get(id) ?? []) : [block];
+        })
+        .map(
+          ({ id, type, content }) =>
+            `<!-- block_id=${id} flavour=${type} -->\n${content}\n`
+        )
+        .join('\n');
+    }
+    this._refreshDiff();
   }
 
   getDiff(): RenderDiffs {
@@ -270,17 +284,17 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
           content,
         }))
       );
-      this._renameBlocks(newIds);
       for (const [anchor, blocks] of Object.entries(inserts)) {
-        const from = newIds.get(anchor) ?? anchor;
-        let baseIndex = 0;
+        const from = newIds.get(anchor)?.at(-1) ?? anchor;
+        let index = 0;
         if (from !== 'HEAD') {
-          baseIndex = this.getBlockIndexById(doc, from) + 1;
+          index = this.getBlockIndexById(doc, from) + 1;
         }
-        for (const [offset, block] of blocks.entries()) {
-          await applyPatchToDoc(doc, [
-            { op: 'insert', index: baseIndex + offset, after: from, block },
+        for (const block of blocks) {
+          const ids = await applyPatchToDoc(doc, [
+            { op: 'insert', index, after: from, block },
           ]);
+          index += ids.get(block.id)?.length ?? 0;
         }
       }
       for (const id of deletes) {
@@ -307,11 +321,7 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
         const newIds = await applyPatchToDoc(doc, [
           { op: 'replace', id: payload.id, content: payload.content },
         ]);
-        if (newIds.size) {
-          this._renameBlocks(newIds);
-          this.originalMarkdown = await this.getMarkdownFromDoc(doc);
-          this._refreshDiff();
-        }
+        await this._settle(doc, newIds);
         break;
       }
       case 'insert': {
@@ -320,7 +330,7 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
         if (payload.from !== 'HEAD') {
           baseIndex = this.getBlockIndexById(doc, payload.from) + 1;
         }
-        await applyPatchToDoc(doc, [
+        const newIds = await applyPatchToDoc(doc, [
           {
             op: 'insert',
             index: baseIndex + payload.offset,
@@ -328,6 +338,7 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
             block,
           },
         ]);
+        await this._settle(doc, newIds);
         break;
       }
     }
@@ -403,23 +414,11 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
   getMarkdownFromDoc = async (doc: Store) => {
     const job = doc.getTransformer();
     const snapshot = job.docToSnapshot(doc);
-    const spaceDoc = doc.doc.spaceDoc;
     if (!snapshot) {
       throw new Error('Failed to get snapshot');
     }
     const parsed = parsePageDoc({
-      doc: spaceDoc,
-      workspaceId: doc.workspace.id,
-      buildBlobUrl: (blobId: string) => {
-        return sourceScopedBlobUrl(doc.workspace.id, blobId, {
-          type: 'currentDoc',
-          workspaceId: doc.workspace.id,
-          docId: doc.id,
-        });
-      },
-      buildDocUrl: (docId: string) => {
-        return `/workspace/${doc.workspace.id}/${docId}`;
-      },
+      ...getMarkdownParserContext(doc),
       aiEditable: true,
     });
 

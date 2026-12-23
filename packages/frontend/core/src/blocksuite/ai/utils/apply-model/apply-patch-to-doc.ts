@@ -7,13 +7,14 @@ import type { PatchOp } from './markdown-diff';
  * Apply a list of PatchOp to the page doc (children of the first note block)
  * @param doc The page document Store
  * @param patch Array of PatchOp
- * @returns The new ID of each replaced block whose type changed, by its old ID
+ * @returns The IDs of the blocks that now hold the content of each replaced or
+ * inserted block, in order, by the ID in the patch
  */
 export async function applyPatchToDoc(
   doc: Store,
   patch: PatchOp[]
-): Promise<Map<string, string>> {
-  const newIds = new Map<string, string>();
+): Promise<Map<string, string[]>> {
+  const newIds = new Map<string, string[]>();
   // Get all note blocks
   const notes = doc.getBlocksByFlavour('affine:note');
   if (notes.length === 0) return newIds;
@@ -26,19 +27,25 @@ export async function applyPatchToDoc(
       doc.deleteBlock(op.id);
     } else if (op.op === 'replace') {
       if (!note.children.some(child => child.id === op.id)) continue;
-      const id = await replaceFromMarkdown(undefined, op.content, doc, op.id);
-      if (id && id !== op.id) newIds.set(op.id, id);
+      newIds.set(
+        op.id,
+        await replaceFromMarkdown(undefined, op.content, doc, op.id)
+      );
     } else if (op.op === 'insert') {
       // Insert new block
       const parentId = note.id;
       const index = op.index;
-      await insertFromMarkdown(
+      const models = await insertFromMarkdown(
         undefined,
         op.block.content,
         doc,
         parentId,
         index,
         op.block.id
+      );
+      newIds.set(
+        op.block.id,
+        models.map(({ id }) => id)
       );
     }
   }

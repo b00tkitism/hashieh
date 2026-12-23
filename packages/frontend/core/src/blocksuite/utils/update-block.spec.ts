@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 
 import { getStoreManager } from '@affine/core/blocksuite/manager/store';
 import { removeBlockData, replaceBlockData } from '@affine-ext/host/snapshot';
+import type { TableBlockModel } from '@blocksuite/affine/model';
 import {
   type BlockModel,
   type Store,
@@ -14,6 +15,8 @@ import * as Y from 'yjs';
 
 import { BlockDiffService } from '../ai/services/block-diff';
 import { applyPatchToDoc } from '../ai/utils/apply-model/apply-patch-to-doc';
+import { parseMarkdownToBlocks } from '../ai/utils/apply-model/markdown-diff';
+import { insertFromMarkdown } from './markdown-utils';
 import { deleteForReplacement } from './update-block';
 
 const extensions = getStoreManager().config.init().value.get('store');
@@ -119,7 +122,7 @@ describe('AI edits of whole blocks', () => {
     const [block] = note.children;
     expect(note.children).toHaveLength(1);
     expect(block.flavour).toBe('affine:list');
-    expect(newIds).toEqual(new Map([[id, block.id]]));
+    expect(newIds).toEqual(new Map([[id, [block.id]]]));
     expect(record(block.id)).toBe('Hello');
     expect(record(id)).toBeUndefined();
     expect(store.getParent('card')?.id).toBe(block.id);
@@ -252,4 +255,469 @@ describe('AI edits of whole blocks', () => {
     expect(added.map(record)).toEqual(['a', 'b']);
     expect(store.getParent('card')?.id).toBe(added[1]);
   });
+
+  type Tree = [
+    flavour: string,
+    text: string,
+    props?: object,
+    children?: Tree[],
+  ];
+  function build([flavour, text, props, children]: Tree, parent = note) {
+    const id =
+      flavour === 'affine:divider'
+        ? store.addBlock(flavour, {}, parent)
+        : store.addBlock(flavour, { text: new Text(text), ...props }, parent);
+    store.spaceDoc.getMap(`${cards}:${id}`).set('question', text);
+    children?.forEach(child => build(child, store.getModelById(id)!));
+    return id;
+  }
+  type Read = [string, string | undefined, string | undefined, ...Read[]];
+  const read = (model: BlockModel): Read => [
+    model.text?.toString() ?? model.flavour,
+    (model.props as { type?: string }).type,
+    record(model.id) as string,
+    ...model.children.map(read),
+  ];
+  const ids = (model: BlockModel): string[] => [
+    model.id,
+    ...model.children.flatMap(ids),
+  ];
+  async function getContent(id: string) {
+    const markdown = await new BlockDiffService().getMarkdownFromDoc(store);
+    return parseMarkdownToBlocks(markdown).find(block => block.id === id)!
+      .content;
+  }
+
+  const [text, list, code] = ['paragraph', 'list', 'code'].map(
+    name => 'affine:' + name
+  );
+  const [bulleted, numbered, todo] = ['bulleted', 'numbered', 'todo'].map(
+    type => ({ type })
+  );
+  const line: Tree = ['affine:divider', ''];
+
+  test.each<[string, Tree]>([
+    [
+      'bullets',
+      [
+        list,
+        'top',
+        bulleted,
+        [
+          [list, 'b', bulleted, [[list, 'c', bulleted]]],
+          [list, 'd', bulleted],
+        ],
+      ],
+    ],
+    [
+      'numbers',
+      [
+        list,
+        'top',
+        numbered,
+        [
+          [list, 'b', numbered, [[list, 'c', numbered]]],
+          [list, 'd', numbered],
+        ],
+      ],
+    ],
+    [
+      'different lists',
+      [
+        list,
+        'top',
+        numbered,
+        [
+          [list, 'b', bulleted],
+          [list, 'c', { type: 'todo', checked: true }],
+          [list, 'd', numbered],
+        ],
+      ],
+    ],
+    [
+      'paragraphs in a list',
+      [
+        list,
+        'top',
+        bulleted,
+        [
+          [text, 'one two'],
+          [list, 'b', bulleted],
+          [text, 'c'],
+          [text, ''],
+          [text, 'd'],
+        ],
+      ],
+    ],
+    [
+      'code in a list',
+      [
+        list,
+        'top',
+        bulleted,
+        [
+          [code, 'if x:\n    y\n\n        * z', { language: 'python' }],
+          [list, 'b', bulleted],
+        ],
+      ],
+    ],
+    [
+      'paragraphs and headings',
+      [
+        text,
+        'top',
+        {},
+        [
+          [text, 'one two', {}, [[text, 'c'], line, [text, 'd']]],
+          [text, 'e', { type: 'h2' }],
+          [text, 'f', { type: 'quote' }],
+        ],
+      ],
+    ],
+    [
+      'lists and code in a paragraph',
+      [
+        text,
+        'top',
+        {},
+        [
+          [list, 'b', bulleted, [[list, 'c', bulleted]]],
+          [text, 'd'],
+          [list, 'e', numbered],
+          [code, 'x\n  y'],
+          [text, 'f'],
+        ],
+      ],
+    ],
+    [
+      'lines with line breaks',
+      [
+        list,
+        'top\nmore',
+        bulleted,
+        [
+          [list, 'b\nmore', bulleted],
+          [text, 'c\nmore'],
+        ],
+      ],
+    ],
+  ])('an edit of one line leaves nested %s alone', async (_, tree) => {
+    const id = build(tree);
+    const before = ids(note);
+    const expected = read(note);
+    const content = await getContent(id);
+    await replace(id, content);
+    expect(read(note)).toEqual(expected);
+
+    await replace(id, content.replace('top', 'Top'));
+    const top = expected[3] as Read;
+    top[0] = top[0].replace('top', 'Top');
+    expect(read(note)).toEqual(expected);
+    expect(ids(note)).toEqual(before);
+  });
+
+  test('changes of nested lines that leave the text alone are applied', async () => {
+    const id = build([
+      list,
+      'Release',
+      todo,
+      [
+        [list, 'write notes', todo],
+        [text, 'title'],
+        [text, 'loud'],
+        [list, 'item', bulleted],
+      ],
+    ]);
+    const before = ids(note);
+    const service = new BlockDiffService();
+    const original = await service.getMarkdownFromDoc(store);
+    await service.apply(
+      store,
+      original
+        .replace('- [ ] write', '- [x] write')
+        .replace('title', '## title')
+        .replace('loud', '**loud**')
+        .replace('* item', '1. item')
+    );
+    await service.acceptAll(store);
+    const [notes, title, loud, item] = store.getModelById(id)!.children;
+    expect(notes.props).toMatchObject({ type: 'todo', checked: true });
+    expect(title.props).toMatchObject({ type: 'h2' });
+    expect(loud.text!.toDelta()).toEqual([
+      { insert: 'loud', attributes: { bold: true } },
+    ]);
+    expect(item.props).toMatchObject({ type: 'numbered' });
+    expect(ids(note)).toEqual(before);
+  });
+
+  test('formatting that Markdown cannot show survives an edit elsewhere', async () => {
+    const id = add('top');
+    const nested = add('', id, {
+      text: new Text([
+        { insert: 'red', attributes: { color: 'red' } as never },
+      ]),
+    });
+    const content = await getContent(id);
+    await replace(id, content.replace('top', '# top'));
+    expect(store.getModelById(id)!.props).toMatchObject({ type: 'h1' });
+    expect(store.getModelById(nested)!.text!.toDelta()).toEqual([
+      { insert: 'red', attributes: { color: 'red' } },
+    ]);
+  });
+
+  test('an unchanged line that looks like a list stays a paragraph', async () => {
+    const id = add('top');
+    const nested = add('1. of May', id);
+    const content = await getContent(id);
+    await replace(id, content.replace('top', 'Top'));
+    expect(store.getModelById(nested)?.flavour).toBe('affine:paragraph');
+    expect(record(nested)).toBe('1. of May');
+  });
+
+  test('a line that moves out of another keeps its records', async () => {
+    const id = build([list, 'a', bulleted, [[list, 'b', bulleted]]]);
+    await replace(id, '* a\n* b');
+    expect(read(note).slice(3)).toEqual([
+      ['a', 'bulleted', 'a'],
+      ['b', 'bulleted', 'b'],
+    ]);
+  });
+
+  test('nested items with a small indentation become nested blocks', async () => {
+    const id = add('a');
+    await replace(id, '* a\n  * b\n    1. c\n  * d');
+    expect(read(note)[3]).toEqual([
+      'a',
+      'bulleted',
+      'a',
+      ['b', 'bulleted', undefined, ['c', 'numbered', undefined]],
+      ['d', 'bulleted', undefined],
+    ]);
+  });
+
+  test('an empty block takes new content', async () => {
+    const id = add('');
+    await replace(id, 'text');
+    expect(note.children.map(child => child.id)).toEqual([id]);
+    expect(lines()).toEqual(['text']);
+  });
+
+  test('a block that nothing can be nested in goes after its line', async () => {
+    const id = add('a');
+    const nested = add('b', id);
+    await replace(id, 'a\n\n    b\n\n    | x |\n    | --- |\n    | y |');
+    expect(note.children.map(child => child.flavour)).toEqual([
+      'affine:paragraph',
+      'affine:table',
+    ]);
+    expect(store.getParent(nested)?.id).toBe(id);
+  });
+
+  test('text of a callout below the block is not added again', async () => {
+    const id = add('a');
+    const callout = store.addBlock('affine:callout', {}, note);
+    const inside = add('inside', callout);
+    add('last');
+    const content = await getContent(id);
+    expect(content).toContain('inside');
+    await replace(id, content.replace('a', 'A'));
+    expect(note.children.map(({ flavour }) => flavour)).toEqual([
+      'affine:paragraph',
+      'affine:callout',
+      'affine:paragraph',
+    ]);
+    expect(lines()[0]).toBe('A');
+    expect(store.getModelById(callout)!.children.map(({ id }) => id)).toEqual([
+      inside,
+    ]);
+    // An answer that leaves the text out does not ask to delete it.
+    await replace(id, 'B');
+    expect(store.hasBlock(inside)).toBe(true);
+  });
+
+  test('a table keeps its ID and everything the edit does not change', async () => {
+    const [{ id }] = await insertFromMarkdown(
+      undefined,
+      '| a | b |\n| --- | --- |\n| 1 | 2 |\n| 5 | 6 |',
+      store,
+      note.id
+    );
+    const table = store.getModelById<TableBlockModel>(id)!;
+    const { props } = table;
+    const byOrder = <T extends { order: string }>(items: Record<string, T>) =>
+      Object.values(items).sort((a, b) => (a.order < b.order ? -1 : 1));
+    const cells = () =>
+      byOrder(props.rows).map(({ rowId }) =>
+        byOrder(props.columns).map(({ columnId }) =>
+          props.cells[`${rowId}:${columnId}`].text.toString()
+        )
+      );
+    const rows = byOrder(props.rows).map(({ rowId }) => rowId);
+    const columns = byOrder(props.columns).map(({ columnId }) => columnId);
+    store.transact(() => {
+      props.rows[rows[2]].backgroundColor = 'red';
+      props.columns[columns[1]].width = 321;
+      props.cells[`${rows[2]}:${columns[0]}`].text.format(0, 1, {
+        color: 'red',
+      } as never);
+    });
+    store.captureSync();
+
+    await replace(id, '| a | b |\n| --- | --- |\n| 1 | 3 |\n| 5 | 6 |');
+    expect(note.children.map(child => child.id)).toEqual([id]);
+    expect(cells()).toEqual([
+      ['a', 'b'],
+      ['1', '3'],
+      ['5', '6'],
+    ]);
+    expect(byOrder(props.rows).map(({ rowId }) => rowId)).toEqual(rows);
+
+    // A row before and a column after the others.
+    await replace(id, '|a|b|c|\n|---|---|---|\n|0|0|0|\n|1|3|x|\n|5|6|y|');
+    expect(note.children.map(child => child.id)).toEqual([id]);
+    expect(cells()).toEqual([
+      ['a', 'b', 'c'],
+      ['0', '0', '0'],
+      ['1', '3', 'x'],
+      ['5', '6', 'y'],
+    ]);
+
+    store.captureSync();
+    await replace(id, '|b|\n|---|\n|6|');
+    expect(cells()).toEqual([['b'], ['6']]);
+    expect(props.columns[columns[1]].width).toBe(321);
+    expect(props.rows[rows[2]].backgroundColor).toBe('red');
+    expect(Object.keys(props.cells)).toHaveLength(2);
+
+    store.undo();
+    expect(props.cells[`${rows[2]}:${columns[0]}`].text.toDelta()).toEqual([
+      { insert: '5', attributes: { color: 'red' } },
+    ]);
+  });
+
+  describe('an accepted change is not offered again', () => {
+    async function offer(change: (markdown: string) => string) {
+      const service = new BlockDiffService();
+      const original = await service.getMarkdownFromDoc(store);
+      await service.apply(store, change(original));
+      // The widget does this after every change of the document.
+      const refresh = async () =>
+        service.setOriginalMarkdown(await service.getMarkdownFromDoc(store));
+      return { service, refresh };
+    }
+
+    test('if one update holds several blocks', async () => {
+      const id = add('one');
+      add('last');
+      const { service, refresh } = await offer(markdown =>
+        markdown.replace('one', '* one\n* two\n\nthree')
+      );
+      const { updates } = service.getDiff();
+      await service.accept(
+        { type: 'update', payload: { id, content: updates[id] } },
+        store
+      );
+      await refresh();
+      expect(lines()).toEqual(['one', 'two', 'three', 'last']);
+      expect(service.hasDiff()).toBe(false);
+    });
+
+    test('if one inserted block holds several, or is written differently', async () => {
+      const id = add('one');
+      add('last');
+      const { service, refresh } = await offer(markdown =>
+        markdown.replace(
+          'one\n',
+          'one\n\n<!-- block_id=new flavour=affine:list -->\n- a\n    - b\n- c\n'
+        )
+      );
+      await service.accept(
+        { type: 'insert', payload: { from: id, offset: 0, content: '' } },
+        store
+      );
+      await refresh();
+      expect(lines()).toEqual(['one', 'a', 'c', 'last']);
+      expect(lines(note.children[1])).toEqual(['b']);
+      expect(service.hasDiff()).toBe(false);
+    });
+
+    test('and the other changes are still offered', async () => {
+      const first = add('one');
+      const last = add('last');
+      const { service, refresh } = await offer(markdown =>
+        markdown.replace('one', 'one\n\ntwo').replace('last', 'Last')
+      );
+      const { updates } = service.getDiff();
+      await service.accept(
+        { type: 'update', payload: { id: first, content: updates[first] } },
+        store
+      );
+      await refresh();
+      expect(service.getDiff()).toEqual({
+        deletes: [],
+        inserts: {},
+        updates: { [last]: 'Last' },
+      });
+    });
+  });
+
+  test('accepting everything keeps the order of blocks that hold several', async () => {
+    add('one');
+    add('last');
+    const service = new BlockDiffService();
+    const original = await service.getMarkdownFromDoc(store);
+    const insert = (id: string, content: string) =>
+      `\n<!-- block_id=${id} flavour=affine:paragraph -->\n${content}\n`;
+    await service.apply(
+      store,
+      original.replace(
+        'one\n',
+        `one\n\ntwo\n${insert('x', 'x1\n\nx2')}${insert('y', 'y')}`
+      )
+    );
+    await service.acceptAll(store);
+    expect(lines()).toEqual(['one', 'two', 'x1', 'x2', 'y', 'last']);
+  });
+
+  test.each<[string, Tree, Tree[], Read[]]>([
+    [
+      'with the same structure',
+      [text, 'p', {}, [[text, 'c', {}, [[text, 'd']]]]],
+      [[text, 'P', {}, [[text, 'C', {}, [[text, 'D']]]]]],
+      [['P', 'text', 'p', ['C', 'text', 'c', ['D', 'text', 'd']]]],
+    ],
+    [
+      'by lines that are not nested',
+      [text, 'p', {}, [[text, 'c']]],
+      [
+        [text, 'P'],
+        [text, 'C'],
+      ],
+      [
+        ['P', 'text', 'p'],
+        ['C', 'text', 'c'],
+      ],
+    ],
+  ])(
+    'replacing a block %s keeps the records of nested lines',
+    (_, from, to, expected) => {
+      const old = store.getModelById(build(from))!;
+      const [child] = old.children;
+      addHidden(child.id);
+      const added = to.map(tree => store.getModelById(build(tree))!);
+      added.flatMap(ids).forEach(id => {
+        store.spaceDoc.getMap(`${cards}:${id}`).clear();
+      });
+      // The selection may or may not name the nested line.
+      deleteForReplacement(expected.length > 1 ? [old, child] : [old], added);
+      expect(note.children.map(read).map(clean)).toEqual(expected);
+      expect(store.getParent('card')?.text?.toString()).toBe('C');
+    }
+  );
+  const clean = ([name, type, data, ...children]: Read): Read => [
+    name,
+    type,
+    data,
+    ...children.filter(([name]) => !name.startsWith('org.')).map(clean),
+  ];
 });
