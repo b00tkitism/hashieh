@@ -449,11 +449,12 @@ const PageHeaderMenuItem = ({
         pageMode={currentMode}
         docId={pageId}
       />
-      <PluginMenuItems menu="doc.menu" docIds={[pageId]} separator="before" />
-      {hideShare ? (
-        // The header has no room for buttons either.
-        <PluginMenuItems menu="doc.header" docIds={[pageId]} />
-      ) : null}
+      <PluginMenuItems
+        // Without room for Share, the header has none for buttons either.
+        menu={hideShare ? ['doc.menu', 'doc.header'] : 'doc.menu'}
+        docIds={[pageId]}
+        separator="before"
+      />
       <MenuSeparator />
       <MoveToTrash
         data-testid="editor-option-menu-delete"

@@ -88,12 +88,13 @@ export function activate(ctx) {
   }
 
   ctx.ui.slots.register('doc.sidebar', panel(`${name}.panel`, true));
+  ctx.ui.slots.register('settings', panel(`${name}.settings`, false));
   if (ctx.ui.views) {
     ctx.ui.views.register(`${name}.board`, panel(`${name}.board`, true));
     ctx.ui.views.register(`${name}.chat`, panel(`${name}.chat`, false));
     ctx.ui.views.register(`${name}.list`, panel(`${name}.list`, false));
   }
-  for (const id of ['one', 'write', 'many', 'export', 'header']) {
+  for (const id of ['one', 'write', 'many', 'export', 'header', 'all']) {
     ctx.commands.register(`${name}.${id}`, target => {
       (window.menuCalls ??= []).push([`${name}.${id}`, target]);
     });

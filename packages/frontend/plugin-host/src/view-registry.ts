@@ -107,21 +107,26 @@ export function readViewPath(pathname: string, search: string) {
 
 export class ViewRegistry {
   private readonly mounts = new Map<string, ViewRegistration>();
-  /** What sidebar views were opened with or have set, until a reload. */
-  private readonly panels = new Map<
-    string,
-    { params: ViewParams; title?: string }
+  /**
+   * What sidebar views were opened with or have set, until a reload. Each pane
+   * of a split view has a sidebar of its own; mobile has one sheet.
+   */
+  private panels = new WeakMap<
+    object,
+    Map<string, { params: ViewParams; title?: string }>
   >();
   /** Core opens an address below the workspace. */
   navigate?: (path: string, at: ViewPlace) => void;
-  /** Core shows the tab beside the note in use, or throws. */
-  showTab?: (tab: string) => void;
+  /** Core shows the tab beside the note in use, or throws. Returns the pane. */
+  showTab?: (tab: string) => object | undefined;
   /** The tab that the mobile sheet should show. */
   readonly requested = new Signal<string>();
 
   constructor(private readonly host: Host) {
     // The parameters can name a note of the workspace they were made in.
-    host.binding.closed.subscribe(() => this.panels.clear());
+    host.binding.closed.subscribe(() => {
+      this.panels = new WeakMap();
+    });
   }
 
   context(entry: Entry, check: () => void) {
@@ -187,23 +192,29 @@ export class ViewRegistry {
       throw new PluginError('unavailable', 'Open a note first');
     }
     const tab = viewTab(pluginId, view.id);
-    this.showTab(tab);
+    const pane = this.showTab(tab);
     if (params) {
-      this.setPanel(tab, { params });
+      this.setPanel(tab, { params }, pane);
     }
   }
 
-  panel(tab: string) {
-    return this.panels.get(tab);
+  panel(tab: string, pane: object = this) {
+    return this.panels.get(pane)?.get(tab);
   }
 
-  setPanel(tab: string, change: { params?: ViewParams; title?: string }) {
-    this.panels.set(tab, { params: {}, ...this.panels.get(tab), ...change });
+  setPanel(
+    tab: string,
+    change: { params?: ViewParams; title?: string },
+    pane: object = this
+  ) {
+    const panels = this.panels.get(pane) ?? new Map();
+    this.panels.set(pane, panels);
+    panels.set(tab, { params: {}, ...panels.get(tab), ...change });
     this.host.update();
   }
 
   /** What plugins put beside a note, before they start. */
-  listPanels(): Panel[] {
+  listPanels(pane?: object): Panel[] {
     return this.enabled().flatMap(({ manifest }) => {
       const { id: pluginId, icon, contributes } = manifest;
       return [
@@ -231,7 +242,7 @@ export class ViewRegistry {
                   kind: 'view',
                   pluginId,
                   id: view.id,
-                  title: this.panels.get(tab)?.title || view.title,
+                  title: this.panel(tab, pane)?.title || view.title,
                   icon: view.icon ?? icon,
                   keepMounted: !!view.keepMounted,
                 },

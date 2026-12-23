@@ -104,19 +104,15 @@ export const isLink = (str: string) => {
 };
 
 /**
- * The pages of a workspace that are not notes. All other addresses count as
- * notes, so each route in the desktop and mobile `workbench-router.ts` needs
- * its first segment here.
+ * All other addresses count as notes. Links to chat, journals and settings rely
+ * on that to open in place.
+ *
+ * @see /packages/frontend/core/src/router.tsx
  */
 export const routeModulePaths = [
   'all',
-  'chat',
   'collection',
-  'home',
-  'journals',
   'plugin',
-  'search',
-  'settings',
   'tag',
   'trash',
 ] as const;

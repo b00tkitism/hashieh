@@ -30,7 +30,8 @@ export const PluginSidebarTabs = ({
   pageId: string;
   canAccess?: boolean;
 }) => {
-  const panels = usePluginPanels();
+  const { view } = useService(ViewService);
+  const panels = usePluginPanels(view);
   const docId = usePluginDocId(pageId);
   const { list } = useService(DocsService);
   const listed = useLiveData(list.doc$(pageId));
@@ -57,8 +58,10 @@ const PluginTab = ({
   const { workspace } = useService(WorkspaceService);
   const openSettings = usePluginSettingsDialog();
   const open = useLiveData(workbench.sidebarOpen$);
-  const visible =
-    useLiveData(view.activeSidebarTab$)?.id === panel.tab && !!open;
+  const front = useLiveData(view.activeSidebarTab$)?.id === panel.tab;
+  // The sidebar shows the tabs of the pane in use only.
+  const inUse = useLiveData(workbench.activeView$) === view;
+  const visible = !!open && front && inUse;
   // Nobody has asked for it before the first visit, so it does not start.
   const [visited, setVisited] = useState(visible);
   if (visible && !visited) {
@@ -67,6 +70,7 @@ const PluginTab = ({
   const content = visited && docId && (
     <PluginPanel
       panel={panel}
+      pane={view}
       workspaceId={workspace.id}
       docId={docId}
       visible={visible}

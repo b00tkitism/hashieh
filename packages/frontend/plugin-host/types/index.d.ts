@@ -77,13 +77,17 @@ export type PluginPanelInfo = {
   keepMounted: boolean;
 };
 
-/** The tabs of plugins beside a note. */
-export function usePluginPanels(): (PluginPanelInfo & {
+/**
+ * The tabs of plugins beside a note. Each `pane` of a split view keeps titles
+ * and parameters of its own; pass the same object to PluginPanel.
+ */
+export function usePluginPanels(pane?: object): (PluginPanelInfo & {
   glyph: ReactElement;
 })[];
 
 export function PluginPanel(props: {
   panel: PluginPanelInfo;
+  pane?: object;
   workspaceId: string;
   docId: string;
   visible: boolean;
@@ -131,8 +135,11 @@ export function readPluginViewPath(
   | { pluginId: string; id: string; params: Record<string, string> }
   | undefined;
 
+type PluginMenu = 'doc.header' | 'doc.menu' | 'docs.context' | 'app.export';
+
+/** With several places, a command for more than one of them comes once. */
 export function usePluginMenu(
-  menu: 'doc.header' | 'doc.menu' | 'docs.context' | 'app.export',
+  menu: PluginMenu | PluginMenu[],
   docIds: string[]
 ): {
   id: string;

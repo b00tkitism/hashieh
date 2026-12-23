@@ -11,15 +11,24 @@ export async function bindNavigation(
   services: () => FrameworkProvider | undefined,
   bridge: () => EditorBridge | undefined
 ) {
-  const [{ WorkbenchService }, { EditorService }, { PeekViewService }] =
-    await Promise.all([
-      import('../../core/src/modules/workbench'),
-      import('../../core/src/modules/editor'),
-      import('../../core/src/modules/peek-view'),
-    ]);
+  const [
+    { WorkbenchService },
+    { EditorService },
+    { PeekViewService },
+    { uncoverPage },
+  ] = await Promise.all([
+    import('../../core/src/modules/workbench'),
+    import('../../core/src/modules/editor'),
+    import('../../core/src/modules/peek-view'),
+    import('../../core/src/components/plugin-view/uncover-page'),
+  ]);
   const scope = () => affineWorkspace(runtime.binding.require()).scope;
   const workbench = () => scope().get(WorkbenchService).workbench;
-  const peekView = () => scope().get(PeekViewService).peekView;
+  const uncover = (options?: Parameters<typeof uncoverPage>[1]) => {
+    if (!uncoverPage(scope(), options)) {
+      throw new PluginError('unavailable', 'A dialog covers the page');
+    }
+  };
   runtime.binding.view = () => {
     const editor = services()?.get(EditorService).editor;
     if (!editor || editor.doc.id !== runtime.binding.activeDocId) {
@@ -44,8 +53,11 @@ export async function bindNavigation(
       blockId &&
       bridge()?.reveal(blockId)
     ) {
+      // The note can be in the preview itself.
+      uncoverPage(scope(), { keepPreview: true });
       return;
     }
+    uncoverPage(scope());
     workbench().openDoc({
       docId,
       blockIds: blockId ? [blockId] : undefined,
@@ -55,30 +67,33 @@ export async function bindNavigation(
     const current = workbench();
     // Like links: browsers have tabs instead of a split view, phones neither.
     if (place === 'active' || BUILD_CONFIG.isMobileEdition) {
+      uncover();
       current.open(path, { at: 'active' });
     } else if (place === 'beside' && BUILD_CONFIG.isElectron) {
+      uncover();
       const index = current.activeViewIndex$.value + 1;
       current.open(path, { at: 'beside' });
       current.active(index);
     } else {
       current.open(path, { at: 'new-tab' });
-      return;
     }
-    // It would cover the page.
-    peekView().close(false);
   };
   runtime.views.showTab = tab => {
     if (BUILD_CONFIG.isMobileEdition) {
+      uncover({ keepPreview: true, keepSheet: true });
       runtime.views.requested.emit(tab);
       return;
     }
     // The note in use is always in the active pane, unless a preview shows it.
     // The sidebar belongs to the pane, and the preview covers both.
-    if (peekView().show$.value?.value) {
+    if (scope().get(PeekViewService).peekView.show$.value?.value) {
       throw new PluginError('unavailable', 'A preview covers the sidebar');
     }
+    uncover();
     const current = workbench();
+    const pane = current.activeView$.value;
     current.openSidebar();
-    current.activeView$.value.activeSidebarTab(tab);
+    pane.activeSidebarTab(tab);
+    return pane;
   };
 }

@@ -1,7 +1,6 @@
 import { WorkspaceServerService } from '@affine/core/modules/cloud';
 import { WorkspaceDialogService } from '@affine/core/modules/dialogs';
 import { resolveRouteLinkMeta } from '@affine/core/modules/navigation';
-import { PeekViewService } from '@affine/core/modules/peek-view';
 import {
   ViewIcon,
   ViewTitle,
@@ -17,7 +16,7 @@ import {
   readPluginViewPath,
   usePluginViewInfo,
 } from '@affine-ext/host';
-import { useLiveData, useService } from '@toeverything/infra';
+import { useFramework, useLiveData, useService } from '@toeverything/infra';
 import {
   type ReactNode,
   useCallback,
@@ -25,6 +24,8 @@ import {
   useMemo,
   useState,
 } from 'react';
+
+import { uncoverPage } from './uncover-page';
 
 /** What the pages of `/plugin/:pluginId/:viewId` share on all platforms. */
 export const PluginViewPage = ({
@@ -120,42 +121,72 @@ const Content = ({
 export const PluginViewLinks = () => {
   const { workbench } = useService(WorkbenchService);
   const { workspace } = useService(WorkspaceService);
-  const { peekView } = useService(PeekViewService);
+  const framework = useFramework();
   const baseUrl = useLiveData(
     useService(WorkspaceServerService).server$
   )?.baseUrl;
 
   useEffect(() => {
-    const open = (event: MouseEvent) => {
+    const find = (event: MouseEvent) => {
       const [target] = event.composedPath();
       const link =
         event.button < 2 &&
         target instanceof Element &&
         target.closest<HTMLAnchorElement>('a[target="_blank"]');
       const meta = link && resolveRouteLinkMeta(link.href, baseUrl);
-      if (
-        !meta ||
-        meta.workspaceId !== workspace.id ||
-        !readPluginViewPath(meta.location.pathname, meta.location.search)
-      ) {
+      return meta &&
+        meta.workspaceId === workspace.id &&
+        readPluginViewPath(meta.location.pathname, meta.location.search)
+        ? meta
+        : undefined;
+    };
+    const open = (event: MouseEvent) => {
+      // Code that handles the link itself, as plugins can, has said so.
+      const meta = event.defaultPrevented ? undefined : find(event);
+      if (!meta) {
+        return;
+      }
+      const at = inferOpenMode(event);
+      if (at !== 'new-tab' && !uncoverPage(framework)) {
+        // Behind a dialog nobody would see it. The browser opens a tab.
         return;
       }
       event.preventDefault();
-      const at = inferOpenMode(event);
       workbench.open(meta.location, { at });
-      if (at !== 'new-tab') {
-        // It would cover the page.
-        peekView.close(false);
+    };
+    // Some parts of the page, such as database cells, keep clicks to themselves.
+    // Then the listener that does so is the last one. Microtasks run after it,
+    // before the browser follows the link.
+    const watch = (event: MouseEvent) => {
+      if (!find(event)) {
+        return;
+      }
+      for (const name of [
+        'stopPropagation',
+        'stopImmediatePropagation',
+      ] as const) {
+        const stop = event[name];
+        event[name] = () => {
+          stop.call(event);
+          queueMicrotask(() => {
+            if (event.eventPhase !== Event.NONE) {
+              open(event);
+            }
+          });
+        };
       }
     };
-    // Some links keep their clicks to themselves, so listen first.
-    document.addEventListener('click', open, true);
-    document.addEventListener('auxclick', open, true);
+    for (const type of ['click', 'auxclick'] as const) {
+      window.addEventListener(type, watch, true);
+      window.addEventListener(type, open);
+    }
     return () => {
-      document.removeEventListener('click', open, true);
-      document.removeEventListener('auxclick', open, true);
+      for (const type of ['click', 'auxclick'] as const) {
+        window.removeEventListener(type, watch, true);
+        window.removeEventListener(type, open);
+      }
     };
-  }, [baseUrl, peekView, workbench, workspace]);
+  }, [baseUrl, framework, workbench, workspace]);
   return null;
 };
 

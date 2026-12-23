@@ -109,13 +109,21 @@ for (const [input, expected] of testCases) {
   defineTest(input, expected);
 }
 
-const pages = desktopRoutes
+const pages = ['chat', 'home', 'journals', 'search', 'settings'];
+const lists = desktopRoutes
   .map(({ path }) => path)
-  .filter(path => !path.startsWith('/:') && path !== '*');
+  .filter(path => !/^\/:|^\*/.test(path) && !pages.includes(path.slice(1)));
 
-test.each([...pages, '/home', '/search'])('%s is not a note', path => {
+test.each(lists)('%s is not a note', path => {
   const link = '/workspace/48__RTCSwASvWZxyAk3Jw' + path.replaceAll(':', '');
   expect(resolveLinkToDoc(link)).toBeNull();
+});
+
+// Whoever follows a link opens the address of the "note" it leads to. That is
+// how links to these pages open in the same tab.
+test.each(pages)('a link to %s keeps its address', docId => {
+  const link = `/workspace/48__RTCSwASvWZxyAk3Jw/${docId}`;
+  expect(resolveLinkToDoc(link)).toMatchObject({ docId });
 });
 
 test('a link to a plugin view keeps its address', () => {

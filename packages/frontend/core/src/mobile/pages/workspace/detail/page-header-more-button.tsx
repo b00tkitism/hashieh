@@ -168,9 +168,10 @@ export const PageHeaderMenuButton = () => {
         </MobileMenuItem>
       </MobileMenu>
       <JournalConflictsMenuItem />
-      <PluginMenuItems menu="doc.header" docIds={[docId]} />
-      <PluginMenuItems menu="doc.menu" docIds={[docId]} />
-      <PluginMenuItems menu="app.export" docIds={[docId]} />
+      <PluginMenuItems
+        menu={['doc.menu', 'doc.header', 'app.export']}
+        docIds={[docId]}
+      />
       <Guard docId={docId} permission="Doc_Trash">
         {canMoveToTrash => (
           <MobileMenuItem

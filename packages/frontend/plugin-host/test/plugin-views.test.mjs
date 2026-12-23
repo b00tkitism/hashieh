@@ -17,6 +17,8 @@ const commands = [
     docs: { write: true, multiple: true },
   },
   { id: 'words.plain', title: 'Plain' },
+  { id: 'words.head', title: 'Head', menus: ['doc.header'] },
+  { id: 'words.both', title: 'Both', menus: ['app.export', 'doc.header'] },
 ];
 const contributes = {
   commands,
@@ -53,7 +55,7 @@ async function setup(t, activate = () => {}) {
   await host.start();
   const went = [];
   host.views.navigate = (path, at) => went.push([path, at]);
-  host.views.showTab = tab => went.push(tab);
+  host.views.showTab = tab => void went.push(tab);
   return {
     host,
     workspace,
@@ -161,6 +163,48 @@ test('parameters of a sidebar view do not reach the next workspace', async t => 
   assert(host.views.panel(tab));
   host.binding.set();
   assert.equal(host.views.panel(tab), undefined);
+});
+
+test('each pane of a split view keeps its own parameters and title', async t => {
+  const { host, start } = await setup(t);
+  const { views } = (await start()).ui;
+  const tab = `plugin-view:${id}/words.chat`;
+  const [left, right] = [{}, {}];
+  const open = (pane, params) => {
+    host.views.showTab = () => pane;
+    views.open('words.chat', { params });
+  };
+  open(left, { room: 'a' });
+  host.views.setPanel(tab, { title: 'Room a' }, left);
+  open(right, { room: 'b' });
+  assert.deepEqual(host.views.panel(tab, left).params, { room: 'a' });
+  assert.deepEqual(host.views.panel(tab, right).params, { room: 'b' });
+  const title = pane =>
+    host.views.listPanels(pane).find(panel => panel.tab === tab).title;
+  assert.equal(title(left), 'Room a');
+  assert.equal(title(right), 'Chat');
+  // Its view has closed.
+  host.views.setPanel(tab, { title: '' }, right);
+  assert.equal(title(left), 'Room a');
+  host.binding.set();
+  assert.equal(host.views.panel(tab, left), undefined);
+});
+
+test('a menu that stands for several places has each command once', async t => {
+  const { host, start } = await setup(t);
+  const list = (...menus) =>
+    host.docMenus.list(menus, ['note']).map(({ title }) => title);
+  assert.deepEqual(list('doc.header'), ['Head', 'Both']);
+  assert.deepEqual(list('doc.menu', 'app.export', 'doc.header'), [
+    'Both',
+    'Head',
+  ]);
+  // It is hidden in one of the places only.
+  const { commands } = await start();
+  commands.presentMenu('words.both', ({ menu }) =>
+    menu === 'app.export' ? false : 'Shown'
+  );
+  assert.deepEqual(list('app.export', 'doc.header'), ['Head', 'Shown']);
 });
 
 test('a published page counts as shared, and views stay closed there', async t => {

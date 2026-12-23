@@ -131,6 +131,7 @@ export function MobilePluginSheet({
       <dialog
         ref={dialog}
         className="affine-ext-panel affine-ext-sheet"
+        data-plugin-sheet
         aria-label={t['com.affine.plugins.title']()}
         onClose={() => setOpen(false)}
         onCancel={event => {

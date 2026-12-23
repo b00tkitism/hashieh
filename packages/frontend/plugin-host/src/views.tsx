@@ -327,9 +327,11 @@ export function usePluginViewInfo(pluginId: string, viewId: string) {
 export const pluginViewPath = viewPath;
 
 /** What plugins put beside a note, each with a tab of its own. */
-export function usePluginPanels(): (Panel & { glyph: ReactElement })[] {
+export function usePluginPanels(
+  pane?: object
+): (Panel & { glyph: ReactElement })[] {
   usePluginRevision();
-  return (host?.views.listPanels() ?? []).map(panel => ({
+  return (host?.views.listPanels(pane) ?? []).map(panel => ({
     ...panel,
     glyph: <Glyph path={panel.icon} />,
   }));
@@ -350,12 +352,14 @@ export function usePluginDocId(pageId: string) {
 
 export function PluginPanel({
   panel,
+  pane,
   workspaceId,
   docId,
   visible,
   onSettings,
 }: {
   panel: Panel;
+  pane?: object;
   workspaceId: string;
   docId: string;
   visible: boolean;
@@ -365,13 +369,13 @@ export function PluginPanel({
   const place = useMemo<Place>(
     () => ({
       onTitle(title) {
-        if ((host?.views.panel(tab)?.title ?? '') !== title) {
-          host?.views.setPanel(tab, { title });
+        if ((host?.views.panel(tab, pane)?.title ?? '') !== title) {
+          host?.views.setPanel(tab, { title }, pane);
         }
       },
-      onParams: params => host?.views.setPanel(tab, { params }),
+      onParams: params => host?.views.setPanel(tab, { params }, pane),
     }),
-    [tab]
+    [tab, pane]
   );
   if (kind === 'slot') {
     return (
@@ -391,7 +395,7 @@ export function PluginPanel({
       location="sidebar"
       workspaceId={workspaceId}
       docId={docId}
-      params={host?.views.panel(tab)?.params ?? {}}
+      params={host?.views.panel(tab, pane)?.params ?? {}}
       visible={visible}
       onSettings={onSettings}
       {...place}
@@ -399,19 +403,24 @@ export function PluginPanel({
   );
 }
 
-/** Plugin commands for a menu about these notes. Render it with the menu. */
-export function usePluginMenu(menu: DocMenu, docIds: string[]) {
+/**
+ * Plugin commands for a menu about these notes. Render it with the menu. If it
+ * stands for several places, a command for more than one of them comes once.
+ */
+export function usePluginMenu(menu: DocMenu | DocMenu[], docIds: string[]) {
   usePluginRevision();
+  const items = host?.docMenus.list(menu, docIds) ?? [];
+  const offered = items.length > 0;
   const [, refresh] = useReducer((count: number) => count + 1, 0);
   const key = docIds.join();
   useEffect(() => {
     // Ask now, so that the answer is there when the user picks something.
-    if (host?.docMenus.list(menu, key.split(',')).length) {
+    if (offered) {
       key.split(',').forEach(id => host?.binding.access?.refresh(id));
     }
-  }, [menu, key]);
+  }, [offered, key]);
   useEffect(() => host?.binding.accessChanged.subscribe(refresh), []);
-  return (host?.docMenus.list(menu, docIds) ?? []).map(item => ({
+  return items.map(item => ({
     ...item,
     glyph: item.icon ? <Glyph path={item.icon} /> : <Glyph />,
   }));

@@ -53,7 +53,15 @@ export class DocMenus {
     };
   }
 
-  list(menu: DocMenu, docIds: string[]): DocMenuItem[] {
+  /** Several places can share one menu, which shows each command once. */
+  list(menu: DocMenu | DocMenu[], docIds: string[]): DocMenuItem[] {
+    const items = [menu].flat().flatMap(menu => this.listOne(menu, docIds));
+    return items.filter(
+      ({ id }, index) => items.findIndex(item => item.id === id) === index
+    );
+  }
+
+  private listOne(menu: DocMenu, docIds: string[]): DocMenuItem[] {
     const { binding, entries } = this.host;
     const { workspace } = binding;
     if (

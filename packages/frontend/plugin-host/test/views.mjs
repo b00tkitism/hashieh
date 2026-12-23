@@ -45,6 +45,7 @@ const plugins = new Map(
         blockFlavours: name === 'alpha' ? [`${id}:card`] : [],
         slots: [
           { id: `${name}.panel`, slot: 'doc.sidebar', title: `${name} panel` },
+          { id: `${name}.settings`, slot: 'settings', title: 'Settings' },
         ],
         views: [
           { id: `${name}.board`, title: `${name} board` },
@@ -79,6 +80,11 @@ const plugins = new Map(
             id: `${name}.header`,
             title: `${name} header`,
             menus: ['doc.header'],
+          },
+          {
+            id: `${name}.all`,
+            title: `${name} all`,
+            menus: ['doc.header', 'doc.menu', 'app.export'],
           },
         ],
       },
@@ -331,6 +337,27 @@ async function openPreview(page, pageId) {
   await page.locator('affine-reference').click({ modifiers: ['Shift'] });
   await preview(page).locator('affine-page-root').waitFor();
 }
+/** Put a link in a plugin's own interface. It shows what its code sees. */
+const addOwnLink = (page, id, url, how) =>
+  panel(page, id).evaluate(
+    (el, [url, how]) => {
+      const link = Object.assign(document.createElement('a'), {
+        href: url,
+        target: '_blank',
+        textContent: 'Own link',
+      });
+      const handler = event => {
+        window.ownClicks = (window.ownClicks ?? 0) + 1;
+        event[how]?.();
+      };
+      // React and others listen further up.
+      (how === 'preventDefault' ? el : link).addEventListener('click', handler);
+      el.querySelector('a')?.remove();
+      el.prepend(link);
+    },
+    [url, how]
+  );
+const ownLink = page => page.getByRole('link', { name: 'Own link' });
 const menuCalls = page => page.evaluate(() => window.menuCalls ?? []);
 const entry = (page, id) => page.getByTestId(`plugin-menu-${id}`);
 
@@ -577,6 +604,194 @@ if (!mobile) {
     assert.equal(await open(page, 'beta', 'beta.board'), 'opened');
     await expect(preview(page)).toHaveCount(0);
     await expect(panel(page, 'beta.board')).toBeVisible();
+  });
+
+  await check('views open in front of the settings', async (page, context) => {
+    await startFromSidebar(page);
+    const note = new URL(page.url()).pathname;
+    const docId = note.split('/').pop();
+    const dialog = page.getByRole('dialog');
+    const board = panel(page, 'alpha.board');
+    const chat = panel(page, 'alpha.chat');
+    const openSettings = async () => {
+      await page.getByTestId('settings-modal-trigger').click();
+      await page.getByTestId('plugin-settings-org.example.alpha').click();
+      await expect(panel(page, 'alpha.settings')).toBeVisible();
+    };
+    const back = async () => {
+      await page.goBack();
+      await page.waitForURL(url => url.pathname === note);
+      await openNote(page);
+    };
+    await openSettings();
+    assert.equal(await open(page, 'alpha', 'alpha.board'), 'opened');
+    await expect(dialog).toHaveCount(0);
+    await board.getByText('alpha.board last').click();
+    await back();
+
+    await openSettings();
+    const params = { room: 'a' };
+    assert.equal(await open(page, 'alpha', 'alpha.chat', { params }), 'opened');
+    await expect(dialog).toHaveCount(0);
+    await chat.getByText('alpha.chat last').click();
+
+    await openSettings();
+    const url = workspaceUrl(page) + boardPath('alpha');
+    await addOwnLink(page, 'alpha.settings', url);
+    await ownLink(page).click();
+    await expect(dialog).toHaveCount(0);
+    await board.getByText('alpha.board last').click();
+    assert.equal(context.pages().length, 1);
+
+    // The properties of a note can hold links, too.
+    await back();
+    await page.getByTestId('header-dropDownButton').first().click();
+    await page.getByTestId('editor-option-menu-info').click();
+    await expect(dialog).toBeVisible();
+    assert.equal(await open(page, 'alpha', 'alpha.board'), 'opened');
+    await expect(dialog).toHaveCount(0);
+    await board.getByText('alpha.board last').click();
+
+    // A note that plugin code opens.
+    await openSettings();
+    await page.evaluate(id => {
+      const { docs, workspaces } = window.viewContexts.alpha;
+      docs.open(workspaces.current, id);
+    }, docId);
+    await expect(dialog).toHaveCount(0);
+    await openNote(page);
+  });
+
+  await check('a dialog that waits for an answer stays', async page => {
+    await startFromSidebar(page);
+    const note = page.url();
+    const dialog = page.getByRole('dialog');
+    const chat = panel(page, 'alpha.chat');
+    const refused = async () => {
+      await expect(dialog).toBeVisible();
+      for (const id of ['alpha.board', 'alpha.chat']) {
+        const params = { room: 'hidden' };
+        assert.equal(await open(page, 'alpha', id, { params }), 'unavailable');
+      }
+      await expect(dialog).toBeVisible();
+      assert.equal(page.url(), note);
+      assert.equal(await chat.count(), 0);
+    };
+    await page.getByTestId('slider-bar-import-button').click();
+    await refused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    // A plugin's own.
+    await page.evaluate(() => {
+      window.ownPanel = window.viewContexts.alpha.ui.openPanel('Mine', () => ({
+        dispose() {},
+      }));
+    });
+    await refused();
+    await page.evaluate(() => window.ownPanel.close());
+    assert.equal(await open(page, 'alpha', 'alpha.chat'), 'opened');
+    await expect(chat).toBeVisible();
+    assert.deepEqual((await shown(page, 'alpha.chat')).params, {});
+  });
+
+  await check('each pane of a split view has its own tabs', async page => {
+    await startFromSidebar(page);
+    const chats = page.locator('[data-panel="beta.chat"]');
+    const front = chats.filter({ visible: true });
+    const state = () =>
+      chats.evaluateAll(all =>
+        all.map(el => [
+          JSON.parse(el.querySelector('p').textContent).params.room,
+          el.view.visible,
+        ])
+      );
+    const room = room => open(page, 'beta', 'beta.chat', { params: { room } });
+    const activate = index =>
+      page.evaluate(index => window.workbench.active(index), index);
+    assert.equal(await room('a'), 'opened');
+    await front.evaluate(el => el.view.setTitle('Room a'));
+    await expect.poll(state).toEqual([['a', true]]);
+
+    await page.evaluate(() => {
+      const { docCollection } = window.currentWorkspace;
+      const other = [...docCollection.docs.keys()].find(
+        id => !location.pathname.includes(id)
+      );
+      window.workbench.open(`/${other ?? 'all'}`, { at: 'beside' });
+      window.workbench.active(1);
+    });
+    await expect.poll(state).toEqual([['a', false]]);
+    assert.equal((await logged(page, 'beta.chat')).at(-1), 'hidden');
+
+    // The other pane shows a note as well.
+    await page.getByTestId('sidebar-new-page-button').click();
+    await expect.poll(() => room('b')).toBe('opened');
+    await expect.poll(state).toEqual([
+      ['a', false],
+      ['b', true],
+    ]);
+    await expect(tab(page, 'Room a')).toHaveCount(0);
+    await expect(tab(page, 'beta chat')).toBeVisible();
+    await activate(0);
+    await expect.poll(state).toEqual([
+      ['a', true],
+      ['b', false],
+    ]);
+    // Closing a pane ends its view, and not the title of the other one.
+    await page.evaluate(() => {
+      const { workbench } = window;
+      workbench.close(workbench.views$.value[1]);
+    });
+    await expect.poll(state).toEqual([['a', true]]);
+    await expect(tab(page, 'Room a')).toBeVisible();
+  });
+
+  await check('a plugin can handle its own links', async (page, context) => {
+    await startFromSidebar(page);
+    const note = page.url();
+    const url = workspaceUrl(page) + boardPath('alpha');
+    const clicks = () => page.evaluate(() => window.ownClicks);
+    await addOwnLink(page, 'alpha.panel', url, 'preventDefault');
+    await ownLink(page).click();
+    assert.equal(await clicks(), 1);
+    // Time for a page or tab that should not come.
+    await page.waitForTimeout(500);
+    assert.equal(page.url(), note);
+    assert.equal(context.pages().length, 1);
+
+    // It keeps the click to itself, but does not follow the link.
+    await addOwnLink(page, 'alpha.panel', url, 'stopPropagation');
+    await ownLink(page).click();
+    await expect(panel(page, 'alpha.board')).toBeVisible();
+    assert.equal(await clicks(), 2);
+    assert.equal(context.pages().length, 1);
+  });
+
+  await check('links to pages of AFFiNE stay in this tab', async page => {
+    await openNote(page);
+    const base = workspaceUrl(page);
+    for (const path of ['chat', 'journals']) {
+      await newNote(page);
+      await addText(page, 'My page', { link: `${base}/${path}` });
+      await page.getByRole('link', { name: 'My page' }).click();
+      await page.waitForURL(url => url.pathname.endsWith(`/${path}`));
+    }
+  });
+
+  await check('a narrow header lists each command once', async page => {
+    await openNote(page);
+    await page.setViewportSize({ width: 900, height: 800 });
+    await openSidebar(page);
+    await expect(entry(page, 'alpha.header')).toHaveCount(0);
+    await page.getByTestId('header-dropDownButton').first().click();
+    await expect(entry(page, 'alpha.header')).toBeVisible();
+    await expect(entry(page, 'alpha.write')).toBeVisible();
+    await expect(entry(page, 'alpha.all')).toHaveCount(1);
+    await entry(page, 'alpha.all').click();
+    await expect
+      .poll(async () => (await menuCalls(page))[0]?.[1].menu)
+      .toBe('doc.menu');
   });
 
   await check('a page says why it has nothing to show', async page => {
@@ -864,6 +1079,48 @@ if (!mobile) {
     await openNote(page);
   });
 
+  await check('views open in front of what covers the page', async page => {
+    await goHome(page);
+    const board = panel(page, 'alpha.board');
+    const last = board.getByText('alpha.board last');
+    const chat = panel(page, 'alpha.chat');
+    await launcher(page).tap();
+    await sheet(page).getByRole('button', { name: 'alpha board' }).tap();
+    await last.tap();
+    await page.goBack();
+    await page.getByTestId('settings-button').tap();
+    const settings = page.getByRole('dialog').filter({ hasText: 'Alpha' });
+    await settings.locator('[data-plugin="org.example.alpha"]').waitFor();
+    assert.equal(await open(page, 'alpha', 'alpha.board'), 'opened');
+    await expect(settings).toHaveCount(0);
+    await last.tap();
+    await page.goBack();
+
+    await page.getByRole('tab', { name: 'New Page' }).tap();
+    await openNote(page);
+    // The Plugins sheet makes way for a page, and shows a sidebar view itself.
+    await launcher(page).tap();
+    assert.equal(await open(page, 'alpha', 'alpha.chat'), 'opened');
+    await chat.getByText('alpha.chat last').tap();
+    assert.equal(await open(page, 'alpha', 'alpha.board'), 'opened');
+    await expect(sheet(page)).not.toBeVisible();
+    await last.tap();
+    await page.goBack();
+    await openNote(page);
+
+    await page.evaluate(() => {
+      window.ownPanel = window.viewContexts.alpha.ui.openPanel('Mine', () => ({
+        dispose() {},
+      }));
+    });
+    for (const id of ['alpha.board', 'alpha.chat']) {
+      assert.equal(await open(page, 'alpha', id), 'unavailable');
+    }
+    await page.evaluate(() => window.ownPanel.close());
+    assert.equal(await open(page, 'alpha', 'alpha.chat'), 'opened');
+    await expect(chat).toBeVisible();
+  });
+
   await check('a page of a missing plugin says so', async page => {
     await goHome(page);
     await page.goto(workspaceUrl(page) + '/plugin/org.example.none/none.board');
@@ -905,8 +1162,9 @@ if (!mobile) {
     await page.getByRole('tab', { name: 'New Page' }).tap();
     await openNote(page);
     await page.getByTestId('detail-page-header-more-button').tap();
-    for (const id of ['alpha.header', 'alpha.write', 'alpha.export']) {
-      await expect(entry(page, id)).toBeVisible();
+    for (const id of ['header', 'write', 'export', 'all']) {
+      await expect(entry(page, `alpha.${id}`)).toHaveCount(1);
+      await expect(entry(page, `alpha.${id}`)).toBeVisible();
     }
     await entry(page, 'alpha.write').tap();
     await expect
