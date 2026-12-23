@@ -18,7 +18,14 @@ import { blockAdapters } from './block-adapters';
 import { cardToolbar } from './card-toolbar';
 import { Contributions, framesOf, inlineFields } from './contributions';
 import type { coreScopes, coreServices } from './core-services';
-import { blockView, fallbackStyle, inlineView } from './custom-views';
+import {
+  blockView,
+  defineViews,
+  fallbackStyle,
+  inlineView,
+} from './custom-views';
+import { databaseAccess } from './database-access';
+import type { DataContext } from './doc-handle';
 import { fileViewer, linkEmbed } from './embeds';
 import { errorText, PluginError } from './errors';
 import { assertSynchronous, Signal } from './lifetime';
@@ -53,7 +60,11 @@ export class ExtensionRegistry {
       entry: Entry,
       phase: string,
       run: () => void
-    ) => void
+    ) => void,
+    /** What the cells and views of a plugin in databases can do. */
+    private readonly access: (
+      entry: Entry
+    ) => Pick<DataContext, 'binding' | 'check' | 'mayWrite'>
   ) {}
 
   configure(entry: Entry) {
@@ -116,7 +127,30 @@ export class ExtensionRegistry {
       }
       names.add(name);
     };
+    const { databases } = this.options;
+    const owner = () =>
+      databaseAccess({
+        id: entry.manifest.id,
+        lifetime,
+        contributions: declarations,
+        ...this.access(entry),
+      });
     return {
+      registerDatabaseColumn: (input: unknown) => {
+        guard();
+        const spec = declarations.database.addColumn(input, entry);
+        const remove = databases?.addColumn?.(owner(), spec);
+        lifetime.add(() => remove?.(), 'host:extension');
+      },
+      registerDatabaseView: (input: unknown) => {
+        guard();
+        const spec = declarations.database.addView(input, entry);
+        if (databases?.addView) {
+          defineViews(shared);
+          const remove = databases.addView(owner(), spec);
+          lifetime.add(remove, 'host:extension');
+        }
+      },
       registerBlock: (input: unknown) => {
         guard();
         const spec = declarations.addBlock(input, entry);

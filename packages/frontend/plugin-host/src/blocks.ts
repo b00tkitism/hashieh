@@ -77,13 +77,14 @@ export function blockAPI(
   guard: (write?: boolean) => void,
   active: () => BlockEditor | undefined,
   contributions: Contributions | undefined,
-  references: References,
+  known: References,
   onDidChange: DatabaseContext['onDidChange']
 ) {
   const access = blockAccess(blocks, guard, active);
   const { get, text, children, parent, writable, container, position, place } =
     access;
   const custom = customBlockAPI(access, contributions);
+  const references = { ...known, types: contributions?.database };
   const flavourOf = (id: string) => String(get(id).get('sys:flavour'));
   /** Whether this plugin registered the block. Others must be native. */
   const isOwn = (id: string) => {
@@ -258,6 +259,7 @@ export function blockAPI(
           access,
           deleteBlock: row => deleteBlock(row, { recursive: true }),
           onDidChange,
+          types: contributions?.database,
         },
         id
       ),

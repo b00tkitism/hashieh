@@ -244,7 +244,17 @@ export class Host {
       (entry, reason) => this.fail(entry, reason, 'setup'),
       this.refresh,
       ({ manifest, source }, phase, run) =>
-        this.guard.runOnce(manifest.id, source.approval, phase, run)
+        this.guard.runOnce(manifest.id, source.approval, phase, run),
+      entry => ({
+        binding: this.binding,
+        check: capability => {
+          entry.lifetime.assertActive();
+          if (capability) {
+            this.grants.check(entry, capability);
+          }
+        },
+        mayWrite: () => this.grants.has(entry, 'workspace.write'),
+      })
     );
     this.preferences = new PluginPreferences(
       options.storage,

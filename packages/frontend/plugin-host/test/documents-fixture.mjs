@@ -101,6 +101,7 @@ export async function openWorkspace(
     plugin = { activate: ctx => ctx },
     engine = {},
     modules = {},
+    databases,
     from,
     openOptions = {},
     configure,
@@ -150,7 +151,7 @@ export async function openWorkspace(
   }
   docCollection.meta.initialize();
 
-  const host = createHost({ modules });
+  const host = createHost({ modules, databases });
   host.binding.documents = app.documentServices();
   host.binding.permission = async () => true;
   host.binding.docPermission = async () => () => true;

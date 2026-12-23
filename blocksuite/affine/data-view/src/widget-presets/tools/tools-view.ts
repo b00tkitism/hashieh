@@ -48,7 +48,8 @@ export class DataViewHeaderTools extends WidgetBase {
       'show-toolbar': IS_MOBILE,
       'affine-database-toolbar': true,
     });
-    const tools = this.toolsMap[this.view.type];
+    // The view of a plugin has what a table has.
+    const tools = this.toolsMap[this.view.type] ?? this.toolsMap.table;
     return html` <div class="${classList}">
       ${repeat(tools ?? [], uni => {
         return renderUniLit(uni, {

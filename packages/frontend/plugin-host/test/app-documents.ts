@@ -23,13 +23,19 @@ export { blockAdapters } from '../src/block-adapters';
 export { Contributions } from '../src/contributions';
 export { exportNote, readContent } from '../src/convert';
 export { documentServices } from '../src/core-documents';
+export { databaseExtensions } from '../src/database-views';
+export { modules } from '../src/shared';
 export { organisationServices } from '../src/core-organisation';
 export { coreUserData, userDataServices } from '../src/core-user-data';
 export { connectWorkspaces } from '../src/known-workspaces';
 export { Lifetime } from '../src/lifetime';
+export { MountPoint } from '../src/mount';
 export { bindNavigation } from '../src/navigation';
 export * from './core-services';
 export { DatabaseBlockDataSource } from '@blocksuite/affine/blocks/database';
-export { BlockSchemaExtension, defineBlockSchema } from '@blocksuite/affine/store';
+export {
+  BlockSchemaExtension,
+  defineBlockSchema,
+} from '@blocksuite/affine/store';
 export { LiveData } from '@toeverything/infra';
 export { OpClient, OpConsumer } from '@toeverything/infra/op';

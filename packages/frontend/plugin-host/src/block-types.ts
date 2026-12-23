@@ -1,8 +1,14 @@
 import type { Store, Text } from '@blocksuite/affine/store';
 import { z } from 'zod';
 
-import { type NewColumn, newColumn, type NewView, newView } from './database';
-import { columnKinds } from './database-columns';
+import {
+  kindOf,
+  type NewColumn,
+  newColumn,
+  type NewView,
+  newView,
+} from './database';
+import { type DatabaseTypes, storedColumn } from './database-types';
 import { parse, PluginError } from './errors';
 import type { Json } from './json';
 import { rectangle, tableProps } from './tables';
@@ -20,6 +26,8 @@ export type References = {
   hasNote(id: string): boolean;
   /** The type of something on the canvas of the note. */
   element(id: string): string | undefined;
+  /** Columns and views of the plugin. */
+  types?: DatabaseTypes;
 };
 
 /** Marks what becomes a shared text of the store that the block is for. */
@@ -131,9 +139,10 @@ function shapeOf(flavour: string) {
 
 function newDatabase(
   { title = '', columns = [], rows = [], views }: Values<'affine:database'>,
-  newId: () => string
+  newId: () => string,
+  types?: DatabaseTypes
 ): Omit<NewBlockTree, 'flavour'> {
-  const stored = columns.map(column => newColumn(column, newId));
+  const stored = columns.map(column => newColumn(column, newId, types));
   if (new Set(stored.map(({ id }) => id)).size < stored.length) {
     throw new PluginError('invalid', 'Two columns have the same ID');
   }
@@ -156,22 +165,17 @@ function newDatabase(
     cells[id] = Object.fromEntries(
       Object.entries(values).map(([key, value]) => {
         const { id: columnId, name, type, data } = find(key);
-        const kind = columnKinds.get(type);
+        const kind = kindOf(type, types);
         if (!kind || kind.readonly) {
           throw new PluginError('invalid', `AFFiNE sets the column "${name}"`);
         }
         const options = (
           (data.options ?? []) as { id: string; value: string; color: string }[]
         ).map(({ id, value: name, color }) => ({ id, name, color }));
-        const next = kind.check(value, {
-          id: columnId,
-          name,
-          type,
-          options,
-          data: {},
-        });
-        const isText = type === 'rich-text' && typeof next === 'string';
-        return [columnId, { columnId, value: isText ? asText(next) : next }];
+        const column = { id: columnId, name, type, options, data: {} };
+        const next = kind.check(value, column);
+        const stored = kind.asText ? asText(kind.toText(next, column)) : next;
+        return [columnId, { columnId, value: stored }];
       })
     );
     return {
@@ -189,8 +193,8 @@ function newDatabase(
   return {
     props: {
       title: asText(title),
-      columns: stored,
-      views: own.map(view => newView(view, stored, newId)),
+      columns: stored.map(storedColumn),
+      views: own.map(view => newView(view, stored, newId, types)),
       cells,
     },
     children,
@@ -254,7 +258,11 @@ function storedProps(
       return only(tableProps(rectangle(cells), newId, text));
     }
     case 'affine:database':
-      return newDatabase(values as Values<typeof flavour>, newId);
+      return newDatabase(
+        values as Values<typeof flavour>,
+        newId,
+        references.types
+      );
     default:
       return only(values);
   }

@@ -29,6 +29,7 @@ import {
 } from '../../../core/src/blocksuite/ai/blocks/transcription-block/model';
 import { ActiveViews } from '../../src/active-views';
 import { EditorBridge } from '../../src/editor';
+import { databaseExtensions } from '../../src/database-views';
 import {
   PluginStoreBridge,
   PluginViewBridge,
@@ -107,6 +108,7 @@ const newHost = () =>
     version: '0.27.5',
     platform: 'web',
     modules,
+    databases: databaseExtensions,
     storage: {
       getItem: key => saved.get(key) ?? null,
       setItem: (key, value) => saved.set(key, value),

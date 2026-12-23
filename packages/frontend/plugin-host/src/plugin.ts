@@ -7,6 +7,7 @@ import type { AIEditAdapter } from './ai-edits';
 import type { AIReview } from './ai-proposals';
 import type { Page } from './boot-guard';
 import type { createContext } from './context';
+import type { DatabaseExtensions } from './database-views';
 import type { ExtensionRegistry } from './extension-registry';
 import type { PermissionRequest } from './grants';
 import type { Json } from './json';
@@ -223,6 +224,8 @@ export type Options = {
   modules: Record<string, unknown>;
   /** AFFiNE's service classes, for internals plugins. */
   services?: Record<string, unknown>;
+  /** Adds columns and views to databases. It is loaded with the first plugin. */
+  databases?: Partial<DatabaseExtensions>;
   /** The scopes in which they, and a plugin's own services, are registered. */
   scopes?: Record<string, unknown>;
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &

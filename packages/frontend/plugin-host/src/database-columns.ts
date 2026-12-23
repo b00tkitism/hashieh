@@ -17,6 +17,11 @@ export type Column = {
 /** How the cells of a column type look to plugins, and in the note. */
 export type ColumnKind = {
   readonly?: boolean;
+  /**
+   * The cells are shared texts. Those that people write are merged. One that
+   * stands for a value is replaced as a whole, or two edits would be mixed.
+   */
+  asText?: 'merge' | 'replace';
   /** The value that a plugin gave, in the form that plugins read. */
   check(value: Json, column: Column): Json;
   /** The value of a cell, or that of an empty one. */
@@ -153,7 +158,7 @@ const falsy = new Set(['', 'false', 'no', '0', 'undefined', 'null']);
 
 export const columnKinds: ReadonlyMap<string, ColumnKind> = new Map([
   ['title', text],
-  ['rich-text', text],
+  ['rich-text', { ...text, asText: 'merge' }],
   ['text', text],
   ['link', text],
   [

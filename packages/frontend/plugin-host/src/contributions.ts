@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { DatabaseTypes } from './database-types';
 import { parse, PluginError } from './errors';
 import { assertSynchronous, type Lifetime } from './lifetime';
 import type { Entry, Mount } from './plugin';
@@ -201,6 +202,7 @@ export function inlineFields(spec: InlineSpec) {
 export class Contributions {
   readonly blocks = new Map<string, BlockSpec>();
   readonly inlines = new Map<string, InlineSpec>();
+  readonly database = new DatabaseTypes();
 
   addBlock(input: unknown, owner: Entry) {
     const spec = parse<BlockSpec>(block, input);

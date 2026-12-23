@@ -102,7 +102,10 @@ export function lifecycleAPI(context: DataContext) {
     const core = await readyServices(context, ws, signal);
     const trees = newBlocks(
       (blocks ?? []) as NewBlock[],
-      referencesOf(context, binding.require(ws)),
+      {
+        ...referencesOf(context, binding.require(ws)),
+        types: context.contributions?.database,
+      },
       core.newId
     );
     await authorize(context, ws, 'Workspace_CreateDoc', undefined, signal);

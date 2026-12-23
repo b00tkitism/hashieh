@@ -5,7 +5,6 @@ import type { BlockAccess } from './block-access';
 import {
   colorName,
   type Column,
-  type ColumnKind,
   columnKinds,
   hasOptions,
   newOptions,
@@ -13,6 +12,14 @@ import {
   type Option,
   storedOptions,
 } from './database-columns';
+import {
+  columnKindOf,
+  type DatabaseTypes,
+  extensionKey,
+  shownType,
+  storedColumn,
+  tableType,
+} from './database-types';
 import { parse, PluginError } from './errors';
 import { copy, type Json } from './json';
 import type { Disposable } from './lifetime';
@@ -35,11 +42,18 @@ const columnSpec = z
     decimal: z.number().int().min(0).max(20).optional(),
   })
   .strict();
+type Types = Pick<DatabaseTypes, 'columns' | 'views'>;
+/** What this host and the plugin know. */
+export function kindOf(type: string, types?: Types) {
+  const own = types?.columns.get(type);
+  return own ? columnKindOf(own) : columnKinds.get(type);
+}
+
 export type NewColumn = z.input<typeof columnSpec>;
 const columnPatch = columnSpec.omit({ id: true }).partial();
 const viewSpec = z
   .object({
-    type: z.enum(['table', 'kanban']),
+    type: z.string(),
     name: z.string().max(1000).optional(),
     groupBy: z.string().optional(),
   })
@@ -98,6 +112,9 @@ function newColumnData(
   if (hasOptions(type)) {
     return { options: storedOptions(options ?? [], newId) };
   }
+  if (!columnKinds.has(type)) {
+    return { [extensionKey]: type };
+  }
   return type === 'number'
     ? { decimal: decimal ?? 0, format: format ?? 'number' }
     : {};
@@ -107,12 +124,17 @@ function newColumnData(
 export function newView(
   input: NewView,
   columns: { id: string; type: string }[],
-  newId: () => string
+  newId: () => string,
+  types?: Types
 ) {
   const { type, name, groupBy } = parse<z.infer<typeof viewSpec>>(
     viewSpec,
     input
   );
+  const own = types?.views.get(type);
+  if (!own && type !== tableType && type !== 'kanban') {
+    throw new PluginError('invalid', `Unknown view type: ${type}`);
+  }
   const column = columns.find(({ id }) => id === groupBy);
   if (type === 'kanban' ? !groups[column?.type ?? ''] : groupBy !== undefined) {
     throw new PluginError(
@@ -124,7 +146,13 @@ export function newView(
   }
   const header = { titleColumn: titleId, iconColumn: 'type' };
   const filter = { type: 'group', op: 'and', conditions: [] };
-  const view = { id: newId(), mode: type, filter, header };
+  const view = {
+    id: newId(),
+    mode: own ? tableType : type,
+    ...(own && { [extensionKey]: type }),
+    filter,
+    header,
+  };
   return column
     ? {
         ...view,
@@ -138,17 +166,16 @@ export function newView(
         },
         groupProperties: [],
       }
-    : { ...view, name: name ?? 'Table View', columns: [] };
+    : { ...view, name: name ?? own?.name ?? 'Table View', columns: [] };
 }
 
 export function newColumn(
   input: NewColumn,
   newId: () => string,
-  kinds: (type: string) => ColumnKind | undefined = type =>
-    columnKinds.get(type)
+  types?: Types
 ) {
   const spec = parse<z.infer<typeof columnSpec>>(columnSpec, input);
-  if (!kinds(spec.type) || spec.type === titleId) {
+  if (!kindOf(spec.type, types) || spec.type === titleId) {
     throw new PluginError('invalid', `Unknown column type: ${spec.type}`);
   }
   const { id = newId(), name, type } = spec;
@@ -160,6 +187,8 @@ export function newColumn(
 
 type OnChange = (event: ReturnType<typeof deliver>) => void;
 export type DatabaseContext = {
+  /** What the plugin adds. */
+  types?: Types;
   access: BlockAccess;
   deleteBlock(id: string): void;
   onDidChange(
@@ -170,11 +199,11 @@ export type DatabaseContext = {
 
 /** One database block. AFFiNE merges changes to different cells and columns. */
 export function databaseAPI(
-  { access, deleteBlock, onDidChange }: DatabaseContext,
+  { access, deleteBlock, onDidChange, types }: DatabaseContext,
   database: string
 ) {
   const { blocks, get, guard, writable, children, text } = access;
-  const kindOf = (type: string) => columnKinds.get(type);
+  const kind = (type: string) => kindOf(type, types);
 
   const block = () => {
     const found = get(database);
@@ -205,9 +234,16 @@ export function databaseAPI(
   };
 
   const describe = (column: Y.Map<unknown>): Column => {
-    const type = String(column.get('type'));
     const raw = plain(column.get('data'));
-    const { options, ...data } = isObject(raw) ? raw : {};
+    const {
+      options,
+      [extensionKey]: _extension,
+      ...data
+    } = isObject(raw) ? raw : {};
+    const type = shownType(
+      String(column.get('type')),
+      isObject(raw) ? raw : undefined
+    );
     return {
       id: String(column.get('id')),
       name: String(column.get('name') ?? ''),
@@ -265,9 +301,9 @@ export function databaseAPI(
         : of.type === 'created-by'
           ? get(row).get('prop:meta:createdBy')
           : plain(storedCell(row, of.id));
-    const kind = kindOf(of.type);
+    const known = kind(of.type);
     // What a type means that this host does not know is up to the plugin.
-    return copy(kind ? kind.read(value, of) : ((value ?? null) as Json));
+    return copy(known ? known.read(value, of) : ((value ?? null) as Json));
   };
   const readRow = (id: string, all = columns()): Row => ({
     id,
@@ -287,7 +323,9 @@ export function databaseAPI(
       cells.set(row, own);
     }
     const old = storedCell(row, of.id);
-    if (of.type === 'rich-text' && old instanceof Y.Text) {
+    const known = kind(of.type);
+    const asText = known?.asText;
+    if (asText === 'merge' && old instanceof Y.Text) {
       // Other people can be typing in it.
       updateText(old, value as string);
       return;
@@ -296,22 +334,22 @@ export function databaseAPI(
       of.id,
       share({
         columnId: of.id,
-        value: of.type === 'rich-text' ? new Y.Text(value as string) : value,
+        value: asText ? new Y.Text(known.toText(value, of)) : value,
       })
     );
   };
   const checked = (of: Column, value: Json) => {
-    const kind = kindOf(of.type);
-    if (!kind) {
+    const known = kind(of.type);
+    if (!known) {
       throw new PluginError(
         'invalid',
         `This device does not know the column type ${of.type}`
       );
     }
-    if (kind.readonly) {
+    if (known.readonly) {
       throw new PluginError('invalid', `AFFiNE sets the column "${of.name}"`);
     }
-    return kind.check(copy(value), of);
+    return known.check(copy(value), of);
   };
   const same = (a: Json, b: Json) => JSON.stringify(a) === JSON.stringify(b);
   const findIndex = (key: string, id: string) => {
@@ -365,19 +403,22 @@ export function databaseAPI(
   ) => {
     const from = describe(target);
     const { type = from.type, name = from.name, options, ...rest } = patch;
-    const kind = kindOf(type);
-    if (!kind || type === titleId || from.type === titleId) {
+    const next = kind(type);
+    if (!next || type === titleId || from.type === titleId) {
       throw new PluginError('invalid', `Cannot convert to ${type}`);
     }
-    const old = kindOf(from.type);
+    const old = kind(from.type);
     const texts = rowIds().map(row => {
       const value = read(row, from);
-      const shown = old
-        ? old.toText(value, from)
-        : typeof value === 'string'
-          ? value
-          : '';
-      return [row, shown ? kind.fromText(shown) : undefined] as const;
+      // The text of a plugin can say more than the plugin understands.
+      const shown =
+        old && old.asText !== 'replace'
+          ? old.toText(value, from)
+          : plain(storedCell(row, from.id));
+      return [
+        row,
+        typeof shown === 'string' && shown ? next.fromText(shown) : undefined,
+      ] as const;
     });
     const used = hasOptions(type)
       ? texts.flatMap(([, value]) => (value ?? []) as string | string[])
@@ -407,13 +448,13 @@ export function databaseAPI(
       },
       newId
     );
-    target.set('type', type);
+    target.set('type', storedColumn({ type, data }).type);
     target.set('data', share(data));
-    const next = describe(target);
+    const column = describe(target);
     for (const [row, value] of texts) {
-      cellsOf(row)?.delete(next.id);
-      if (value !== undefined && !kind.readonly) {
-        writeCell(row, next, kind.check(value, next));
+      cellsOf(row)?.delete(column.id);
+      if (value !== undefined && !next.readonly) {
+        writeCell(row, column, next.check(value, column));
       }
     }
   };
@@ -456,7 +497,10 @@ export function databaseAPI(
         return {
           id: String(view.get('id')),
           name: String(view.get('name') ?? ''),
-          type: String(view.get('mode')),
+          type:
+            view.get('mode') === tableType && view.get(extensionKey)
+              ? String(view.get(extensionKey))
+              : String(view.get('mode')),
           ...(isObject(group) && { groupBy: String(group.columnId) }),
         };
       });
@@ -539,11 +583,11 @@ export function databaseAPI(
     addColumn(spec: NewColumn, before?: string) {
       assertWritable();
       block();
-      const next = newColumn(spec, newId, kindOf);
+      const next = newColumn(spec, newId, types);
       if (columns().some(({ id }) => id === next.id)) {
         throw new PluginError('invalid', `This column exists: ${next.id}`);
       }
-      insert('columns', next, before);
+      insert('columns', storedColumn(next), before);
       return next.id;
     },
     updateColumn(id: string, input: z.input<typeof columnPatch>) {
@@ -584,7 +628,7 @@ export function databaseAPI(
     addView(spec: NewView, before?: string) {
       assertWritable();
       const own = list('columns').map(describe);
-      const next = newView(spec, own, newId);
+      const next = newView(spec, own, newId, types);
       insert('views', next, before);
       return next.id;
     },

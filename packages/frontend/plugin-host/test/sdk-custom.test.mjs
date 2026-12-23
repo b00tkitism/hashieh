@@ -360,6 +360,8 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
         retained = api;
         assert.deepEqual(Object.keys(api).sort(), [
           'registerBlock',
+          'registerDatabaseColumn',
+          'registerDatabaseView',
           'registerEmbed',
           'registerFileViewer',
           'registerInline',

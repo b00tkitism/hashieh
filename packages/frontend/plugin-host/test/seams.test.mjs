@@ -238,6 +238,21 @@ seams['core/src/blocksuite/utils/update-block.ts'] = [
 seams['core/src/blocksuite/ai/utils/editor-actions.ts'] = [
   'deleteForReplacement',
 ];
+// Columns and views of plugins in databases.
+Object.assign(seams, {
+  '../../blocksuite/affine/blocks/database/src/data-source.ts': [
+    'extensionProperties',
+    'extensionViews',
+    'storedType',
+  ],
+  '../../blocksuite/affine/data-view/src/widget-presets/tools/tools-view.ts': [
+    'table',
+  ],
+  // Without it, a write in an effect replaces every cell of a database.
+  '../../blocksuite/framework/store/src/model/block/sync-controller.ts': [
+    '_synced',
+  ],
+});
 // Files and workspace data of plugins outlive the plugins themselves.
 for (const [file, name] of [
   ['core/src/modules/blob-management/entity/unused-blobs.ts', 'pluginBlobKeys'],
