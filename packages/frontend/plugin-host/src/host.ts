@@ -831,7 +831,7 @@ export class Host {
       options?.signal?.throwIfAborted();
       // A corrupt download is retryable. Never mark the code approved or
       // count it against the plugin's failed activation limit.
-      entry.reason = String(error);
+      entry.reason = errorText(error);
       this.update();
       return false;
     }
