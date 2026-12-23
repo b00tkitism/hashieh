@@ -255,3 +255,23 @@ export const arrangement = z
   })
   .strict();
 export type Arrangement = z.infer<typeof arrangement>;
+
+export const renderSchema = z
+  .object({
+    ids: z.array(z.string()).optional(),
+    bounds: bounds.optional(),
+    format: z.enum(['png', 'svg', 'pdf']).optional(),
+    scale: z.number().positive().max(16).optional(),
+    background: z.string().min(1).max(200).optional(),
+    signal: z.instanceof(AbortSignal).optional(),
+  })
+  .strict();
+export const presentSchema = z
+  .object({
+    frames: ids.optional(),
+    start: id.optional(),
+    signal: z.instanceof(AbortSignal).optional(),
+  })
+  .strict();
+export type PresentOptions = z.infer<typeof presentSchema>;
+export type RenderOptions = z.input<typeof renderSchema>;

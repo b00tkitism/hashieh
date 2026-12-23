@@ -10,11 +10,30 @@ export type OverlayOptions = {
 };
 type Position = { x: number; y: number };
 
+/**
+ * Convert between the window and the canvas. The editor measures its place only
+ * when its size changes, not when something beside it does.
+ */
+export function clientSpace(editor: HTMLElement, { viewport }: GfxController) {
+  return {
+    toCanvas([clientX, clientY]: readonly [number, number]): [number, number] {
+      const { left, top } = editor.getBoundingClientRect();
+      const [x, y] = viewport.toModelCoord(clientX - left, clientY - top);
+      return [x, y];
+    },
+    toClient(point: readonly [number, number]): [number, number] {
+      const { left, top } = editor.getBoundingClientRect();
+      const [x, y] = viewport.toViewCoord(...point);
+      return [x + left, y + top];
+    },
+  };
+}
+
 // An overlay lies beside the editor, so the editor sees nothing of what happens
 // on it. Hand over the gestures that move the view, and end what the overlay
 // was doing with the same fingers.
 function passGestures(
-  root: HTMLElement,
+  editor: EditorHost,
   gfx: GfxController,
   element: HTMLElement,
   passed: ReadonlySet<string>
@@ -26,6 +45,8 @@ function passGestures(
     signal: controller.signal,
   };
   const { viewport } = gfx;
+  const { toCanvas } = clientSpace(editor, gfx);
+  const root = editor.querySelector('affine-edgeless-root') ?? editor;
   element.addEventListener(
     'wheel',
     event => {
@@ -109,17 +130,16 @@ function passGestures(
         return;
       }
       const [from, to] = [center(before), center(after)];
+      // What is between the fingers stays there.
+      const pans = passed.has('pan');
+      const [x, y] = toCanvas(pans ? [from.x, from.y] : [to.x, to.y]);
       if (gesture === 'fingers' && after.length === 2 && passed.has('pinch')) {
-        const [x, y] = viewport.toModelCoordFromClientCoord([to.x, to.y]);
         const scale = spread(after) / (spread(before) || 1);
         viewport.setZoom(viewport.zoom * scale, { x, y }, false, true, true);
       }
-      if (passed.has('pan')) {
-        const scale = viewport.zoom * viewport.viewScale;
-        viewport.applyDeltaCenter(
-          (from.x - to.x) / scale,
-          (from.y - to.y) / scale
-        );
+      if (pans) {
+        const [nextX, nextY] = toCanvas([to.x, to.y]);
+        viewport.applyDeltaCenter(x - nextX, y - nextY);
       }
     },
     options
@@ -143,13 +163,20 @@ function passGestures(
 
 // Keep a layer aligned with the canvas, so that its content can be placed with
 // canvas coordinates.
-function followCanvas(parent: Element, gfx: GfxController, layer: HTMLElement) {
+function followCanvas(
+  editor: EditorHost,
+  parent: Element,
+  gfx: GfxController,
+  layer: HTMLElement
+) {
   const { viewport } = gfx;
+  const { toClient } = clientSpace(editor, gfx);
   const update = () => {
     const { left, top } = parent.getBoundingClientRect();
-    const { zoom, viewScale, viewportX, viewportY } = viewport;
-    const x = (viewport.left - left) / viewScale - viewportX * zoom;
-    const y = (viewport.top - top) / viewScale - viewportY * zoom;
+    const { zoom, viewScale } = viewport;
+    const origin = toClient([0, 0]);
+    const x = (origin[0] - left) / viewScale;
+    const y = (origin[1] - top) / viewScale;
     layer.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
   };
   update();
@@ -210,14 +237,11 @@ export function mountOverlay(
       transformOrigin: '0 0',
     });
     mounted.append(element);
-    stops.push(followCanvas(viewport, gfx, mounted));
+    stops.push(followCanvas(editor, viewport, gfx, mounted));
   }
   viewport.append(mounted);
   if (passthrough.length) {
-    const root = editor.querySelector<HTMLElement>('affine-edgeless-root');
-    stops.push(
-      passGestures(root ?? editor, gfx, element, new Set(passthrough))
-    );
+    stops.push(passGestures(editor, gfx, element, new Set(passthrough)));
   }
   return () => {
     stops.forEach(stop => stop());

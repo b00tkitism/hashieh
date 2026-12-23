@@ -4,9 +4,21 @@ import type * as Y from 'yjs';
 
 import { canvasContent, validBounds } from './canvas-content';
 import { nextFrame } from './canvas-events';
-import { mountOverlay, type OverlayOptions } from './canvas-overlay';
-import { PluginError } from './errors';
+import {
+  clientSpace,
+  mountOverlay,
+  type OverlayOptions,
+} from './canvas-overlay';
+import {
+  type PresentOptions,
+  presentSchema,
+  type RenderOptions,
+  renderSchema,
+} from './canvas-schema';
+import { pluginTool, type ToolSpec } from './canvas-tool';
+import { parse, PluginError } from './errors';
 import type { Json } from './json';
+import { isField } from './keybindings';
 import { invoke, Lifetime, Signal } from './lifetime';
 import type { ReadonlyReason, WorkspaceBinding } from './workspace';
 
@@ -191,6 +203,7 @@ function attach(
     watch: stop => scope.add(stop),
     lifetime,
   });
+  const space = clientSpace(editor, gfx);
   const view = () => {
     guard();
     const { center, zoom, width, height } = gfx.viewport;
@@ -219,7 +232,11 @@ function attach(
       return editor.inert;
     },
     viewport: view,
-    setViewport(center: Point, zoom: number) {
+    setViewport(
+      center: Point,
+      zoom: number,
+      { animate = false }: { animate?: boolean } = {}
+    ) {
       guard();
       if (
         !Array.isArray(center) ||
@@ -230,7 +247,12 @@ function attach(
       ) {
         throw new PluginError('invalid', 'Invalid viewport');
       }
-      gfx.viewport.setViewport(zoom, [...center]);
+      const now = view();
+      const smooth =
+        animate &&
+        (now.zoom !== zoom || now.center.some((at, i) => at !== center[i])) &&
+        !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      gfx.viewport.setViewport(zoom, [...center], smooth);
     },
     onViewportChange(
       fn: (value: ReturnType<typeof view>) => void,
@@ -258,16 +280,53 @@ function attach(
     },
     toCanvas(client: Point): Point {
       guard();
-      const [x, y] = gfx.viewport.toModelCoordFromClientCoord([
-        ...checkPoint(client),
-      ]);
-      return [x, y];
+      return space.toCanvas(checkPoint(client));
     },
     toClient(point: Point): Point {
       guard();
-      const { left, top } = gfx.viewport;
-      const [x, y] = gfx.viewport.toViewCoord(...checkPoint(point));
-      return [x + left, y + top];
+      return space.toClient(checkPoint(point));
+    },
+    /** Your own tool that the user has chosen here, if so. */
+    get tool(): string | undefined {
+      const key = current() ? binding.tools.active(gfx) : undefined;
+      return key?.startsWith(`${id}/`) ? key.slice(id.length + 1) : undefined;
+    },
+    setTool(name: string) {
+      guard();
+      if (name === 'default') {
+        binding.tools.use(gfx);
+        return;
+      }
+      const key = `${id}/${name}`;
+      const tool = binding.tools.get(key);
+      if (!tool) {
+        throw new PluginError('not_found', 'Unknown canvas tool');
+      }
+      if (!tool.readonly && (readonly() || store.readonly)) {
+        throw new PluginError('read_only', 'Read-only canvas');
+      }
+      binding.tools.use(gfx, key);
+      // Escape leaves the tool, also before the first click on the canvas.
+      if (!isField(document.activeElement)) {
+        editor.std.event.active = true;
+      }
+    },
+    /** A picture of the canvas, or of a part. */
+    async render(options: RenderOptions = {}) {
+      guard();
+      const parsed = parse(renderSchema, options);
+      const { renderCanvas } = await import('./canvas-render');
+      const { query, elements } = content;
+      return renderCanvas({ editor, gfx, guard, query, elements }, parsed);
+    },
+    /** Show frames one after the other, in full screen where possible. */
+    async present(options: PresentOptions = {}) {
+      guard();
+      const parsed = parse(presentSchema, options);
+      const { present } = await import('./canvas-present');
+      guard();
+      const frames = () => content.elements('frame');
+      return present({ editor, gfx, guard, scope, frames }, parsed);
     },
     selection() {
       guard();
@@ -345,6 +404,7 @@ function attach(
 }
 
 type Handle = ReturnType<typeof attach>;
+const editors = new WeakMap<Handle, GfxController>();
 
 export function canvasAPI(
   binding: WorkspaceBinding,
@@ -410,6 +470,7 @@ export function canvasAPI(
       verify,
       check
     );
+    editors.set(handle, root.gfx);
     cached = { scope, handle };
     return handle;
   };
@@ -464,6 +525,18 @@ export function canvasAPI(
       return lifetime.add(
         changes.subscribe(lifetime.timed('event:canvas', fn)),
         'event:canvas'
+      );
+    },
+    /** Put a tool of your own into the toolbar of every canvas. */
+    registerTool(spec: ToolSpec<Handle>) {
+      check();
+      const canvasOf = (gfx: GfxController) => {
+        const canvas = current();
+        return canvas && editors.get(canvas) === gfx ? canvas : undefined;
+      };
+      return lifetime.add(
+        binding.tools.add(pluginTool(id, spec, canvasOf, lifetime)),
+        'canvas.tool'
       );
     },
     async open(options?: { signal?: AbortSignal }) {

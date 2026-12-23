@@ -16,7 +16,7 @@ const pluginName = name.regex(
   /^[^\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]*$/u
 );
 const token = z.string().regex(/^[\w.-]+$/);
-const icon = z
+export const icon = z
   .string()
   .min(1)
   .max(2048)

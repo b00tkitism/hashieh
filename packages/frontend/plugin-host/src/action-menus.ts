@@ -21,7 +21,7 @@ type SlashItem = {
 };
 
 export const fallbackIcon = 'M5 5h14v14H5zM8 12h8m-4-4v8';
-const drawn = (path: string, size = 20) =>
+export const drawn = (path: string, size = 20) =>
   html`<svg
     width=${size}
     height=${size}

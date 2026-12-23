@@ -3,6 +3,7 @@ import type { Store } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 
 import type { ActiveEditor, BlockEditor } from './block-access';
+import { ToolRegistry } from './canvas-tool';
 import type { CoreDocuments } from './core-documents';
 import type { CoreOrganisation } from './core-organisation';
 import type { UserData } from './core-user-data';
@@ -217,6 +218,8 @@ export class WorkspaceBinding {
   editor?: (doc: Y.Doc) => ActiveEditor | undefined;
   /** Geometry and layout of the editor. They arrive with its code. */
   canvasTools?: ActiveEditor['canvas'];
+  /** The tools of plugins in the toolbar of canvases. */
+  readonly tools = new ToolRegistry();
   /** Every editor on screen that shows this note, the one in use first. */
   editors?: (doc: Y.Doc) => Store[];
   openDoc?: (docId: string, target?: OpenTarget) => void;

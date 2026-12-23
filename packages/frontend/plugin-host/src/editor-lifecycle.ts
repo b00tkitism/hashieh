@@ -7,6 +7,7 @@ import {
 import { LifeCycleWatcher } from '@blocksuite/affine/std';
 import type { BlockSchemaType } from '@blocksuite/affine/store';
 
+import { canvasToolExtensions } from './canvas-toolbar';
 import { editor, host } from './runtime';
 import { snapshotMiddleware } from './snapshot';
 import { WorkspaceBinding } from './workspace';
@@ -102,6 +103,11 @@ export class PluginViewBridge extends ViewExtensionProvider {
     context.register(PluginEditor);
     if (host?.entries.size && !context.scope.startsWith('preview')) {
       context.register({ setup: di => editor?.setup(di) });
+      if (this.isEdgeless(context.scope)) {
+        canvasToolExtensions(host.binding.tools).forEach(extension =>
+          context.register(extension)
+        );
+      }
     }
     bridge(context, 'views');
   }

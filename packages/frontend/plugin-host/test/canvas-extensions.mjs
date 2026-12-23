@@ -1,0 +1,811 @@
+// Plugin tools, overlays, export and presentation on a real canvas.
+//
+//   node packages/frontend/plugin-host/test/canvas-extensions.mjs [--webkit]
+import assert from 'node:assert/strict';
+
+import { check, finish, isWebKit, settle } from './editor-page.mjs';
+
+/** One canvas with a plugin, and `canvas` and `edit` in the page. */
+const open = async (page, { readonly = false } = {}) => {
+  await page.evaluate(async readonly => {
+    addNote('a');
+    activate('a', readonly);
+    await start();
+    const editor = await openEditor('a', 'left', 'edgeless');
+    const { binding } = host;
+    // As the detail page has it.
+    binding.view = () => ({
+      mode: 'edgeless',
+      host: editor.host ?? editor.querySelector('editor-host'),
+      switchMode() {},
+    });
+    binding.viewChanged.emit();
+    window.editor = editor;
+    window.canvas = await ctx.canvas.open();
+    const doc = await ctx.docs.current();
+    window.edit = fn => {
+      let result;
+      doc.transact(() => (result = fn(doc)));
+      return result;
+    };
+    window.shape = (x, y, more) => ({
+      kind: 'shape',
+      shape: 'rect',
+      bounds: [x, y, 100, 60],
+      filled: true,
+      ...more,
+    });
+    window.gfx = document.querySelector('affine-edgeless-root').gfx;
+    canvas.setViewport([0, 0], 1);
+    if (readonly) stores.a.readonly = true;
+  }, readonly);
+  await settle(page);
+};
+const client = (page, point) =>
+  page.evaluate(point => canvas.toClient(point), point);
+const register = (page, spec = {}) =>
+  page.evaluate(spec => {
+    window.events = [];
+    window.tool = ctx.canvas.registerTool({
+      id: 'pen',
+      title: 'My pen',
+      ...spec,
+      onPointer: event => {
+        const { phase, point, hit, pressure, pointerType, coalesced } = event;
+        events.push({
+          phase,
+          point: point.map(Math.round),
+          hit,
+          pressure,
+          pointerType,
+          coalesced: coalesced.length,
+          own: event.canvas === ctx.canvas.current(),
+        });
+        window.onPointer?.(event);
+      },
+      onActivate: () => events.push('on'),
+      onDeactivate: () => events.push('off'),
+    });
+  }, spec);
+const take = page => page.evaluate(() => events.splice(0));
+const phases = events => events.map(event => event.phase ?? event);
+const strip = events =>
+  events.filter(event => !['hover', 'leave'].includes(event.phase));
+const drag = async (page, from, to) => {
+  await page.mouse.move(...(await client(page, from)));
+  await page.mouse.down();
+  await page.mouse.move(...(await client(page, to)), { steps: 4 });
+};
+
+await check('a tool draws from the toolbar, with one Undo step', async page => {
+  await open(page);
+  const button = page.getByTestId('extension-canvas-tools');
+  assert.equal(await button.count(), 0);
+  await register(page, { icon: 'M4 20L20 4' });
+  await button.waitFor();
+  assert.equal(await button.getAttribute('aria-label'), 'My pen');
+  await button.click();
+  assert.deepEqual(await take(page), ['on']);
+  assert.equal(await page.evaluate(() => canvas.tool), 'pen');
+  assert.equal(await button.getAttribute('aria-pressed'), 'true');
+  await page.evaluate(() => {
+    const points = [];
+    window.onPointer = event => {
+      if (event.phase === 'down') points.length = 0;
+      points.push(...event.coalesced.map(({ point }) => point));
+      if (event.phase === 'up') {
+        window.stroke = edit(doc =>
+          canvas.insertElement(doc, { kind: 'brush', points })
+        );
+      }
+    };
+  });
+  await drag(page, [-150, -100], [-50, -60]);
+  await page.mouse.up();
+  const events = strip(await take(page));
+  assert.equal(events[0].phase, 'down');
+  assert.deepEqual(events[0].point, [-150, -100]);
+  assert.equal(events.at(-1).phase, 'up');
+  assert.deepEqual(events.at(-1).point, [-50, -60]);
+  assert(events.slice(1, -1).every(({ phase }) => phase === 'move'));
+  assert(events.every(({ own, pointerType }) => own && pointerType));
+  assert.equal(
+    await page.evaluate(() => canvas.element(stroke)?.kind),
+    'brush'
+  );
+  // The editor itself did nothing with the same pointer.
+  assert.deepEqual(await page.evaluate(() => canvas.selection()), []);
+  await page.evaluate(() => stores.a.undo());
+  assert.equal(await page.evaluate(() => canvas.element(stroke)), undefined);
+  // What is under the pointer.
+  const id = await page.evaluate(() =>
+    edit(doc => canvas.insertElement(doc, shape(0, -100)))
+  );
+  await page.mouse.click(...(await client(page, [50, -70])));
+  assert.deepEqual(
+    strip(await take(page)).map(({ phase, hit }) => [phase, hit]),
+    [
+      ['down', id],
+      ['up', id],
+    ]
+  );
+  await page.keyboard.press('Escape');
+  assert.deepEqual(strip(await take(page)), ['off']);
+  assert.equal(await page.evaluate(() => canvas.tool), undefined);
+});
+
+await check('a stroke ends when the tool or its plugin does', async page => {
+  await open(page);
+  await register(page);
+  const start = async () => {
+    await page.evaluate(() => canvas.setTool('pen'));
+    await drag(page, [-150, -100], [-50, -60]);
+    assert(phases(await take(page)).includes('move'));
+  };
+  const rest = async () => {
+    await page.mouse.up();
+    return phases(strip(await take(page)));
+  };
+  await start();
+  await page.evaluate(() => canvas.setTool('default'));
+  assert.deepEqual(await rest(), ['cancel', 'off']);
+  await start();
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await rest(), ['cancel', 'off']);
+  await start();
+  await page.evaluate(() => tool.dispose());
+  assert.deepEqual(await rest(), ['cancel', 'off']);
+  assert.equal(await page.getByTestId('extension-canvas-tools').count(), 0);
+  await register(page);
+  await start();
+  await page.evaluate(() => host.disable([...host.entries.values()][0]));
+  assert.deepEqual(await rest(), []);
+  assert.equal(await page.getByTestId('extension-canvas-tools').count(), 0);
+  assert.equal(
+    await page.evaluate(() => gfx.tool.currentToolName$.value),
+    'default'
+  );
+});
+
+await check('several tools share a menu, also for the keyboard', async page => {
+  await open(page);
+  await register(page);
+  await page.evaluate(() =>
+    ctx.canvas.registerTool({
+      id: 'ruler',
+      title: 'My ruler',
+      onPointer: () => {},
+    })
+  );
+  const button = page.getByTestId('extension-canvas-tools');
+  assert.equal(await button.getAttribute('aria-label'), 'Plugins');
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('My ruler', { exact: true }).click();
+  assert.equal(await page.evaluate(() => canvas.tool), 'ruler');
+  const errors = await page.evaluate(() =>
+    [
+      () => canvas.setTool('none'),
+      () => ctx.canvas.registerTool({ id: 'pen', title: 'x', onPointer() {} }),
+      () => ctx.canvas.registerTool({ id: 'x', title: '', onPointer() {} }),
+    ].map(run => {
+      try {
+        run();
+      } catch (error) {
+        return error.code;
+      }
+      return 'done';
+    })
+  );
+  assert.deepEqual(errors, ['not_found', 'conflict', 'invalid']);
+  // The hand tool in between comes back to the tool.
+  await page.mouse.move(...(await client(page, [-100, -100])));
+  await page.keyboard.down('Space');
+  assert.equal(await page.evaluate(() => canvas.tool), undefined);
+  await page.keyboard.up('Space');
+  assert.equal(await page.evaluate(() => canvas.tool), 'ruler');
+});
+
+await check(
+  'a read-only canvas has only tools that change nothing',
+  async page => {
+    await open(page, { readonly: true });
+    await register(page);
+    assert.equal(
+      await page.evaluate(() => {
+        try {
+          canvas.setTool('pen');
+        } catch (error) {
+          return error.code;
+        }
+      }),
+      'read_only'
+    );
+    await page.evaluate(() => {
+      tool.dispose();
+      events.length = 0;
+    });
+    await register(page, { readonly: true });
+    await page.evaluate(() => canvas.setTool('pen'));
+    await drag(page, [-150, -100], [-50, -60]);
+    await page.mouse.up();
+    const seen = phases(strip(await take(page)));
+    assert.deepEqual([seen[0], seen[1], seen.at(-1)], ['on', 'down', 'up']);
+  }
+);
+
+const pointer = (page, type, id, [x, y], more = {}) =>
+  page.evaluate(
+    ([type, id, x, y, more]) => {
+      const root = document.querySelector('affine-edgeless-root');
+      root.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: id,
+          pointerType: 'touch',
+          isPrimary: id === 11,
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+          ...more,
+        })
+      );
+    },
+    [type, id, x, y, more]
+  );
+
+await check(
+  'a pen has pressure, and two fingers move the canvas',
+  async page => {
+    await open(page);
+    await register(page);
+    await page.evaluate(() => canvas.setTool('pen'));
+    const [x, y] = await client(page, [-100, -100]);
+    await take(page);
+    const pen = { pointerType: 'pen', pressure: 0.25 };
+    await pointer(page, 'pointerdown', 11, [x, y], pen);
+    await pointer(page, 'pointermove', 11, [x + 20, y], {
+      ...pen,
+      pressure: 0.75,
+    });
+    await pointer(page, 'pointerup', 11, [x + 20, y], pen);
+    assert.deepEqual(
+      (await take(page)).map(({ phase, pressure, pointerType }) => [
+        phase,
+        pressure,
+        pointerType,
+      ]),
+      [
+        ['down', 0.25, 'pen'],
+        ['move', 0.75, 'pen'],
+        ['up', 0.25, 'pen'],
+      ]
+    );
+    const zoom = () => page.evaluate(() => canvas.viewport().zoom);
+    await pointer(page, 'pointerdown', 11, [x, y]);
+    await pointer(page, 'pointermove', 11, [x + 5, y]);
+    await pointer(page, 'pointerdown', 12, [x + 100, y]);
+    assert.deepEqual(phases(await take(page)), ['down', 'move', 'cancel']);
+    for (let step = 1; step < 6; step++) {
+      await pointer(page, 'pointermove', 11, [x + 5 - step * 8, y]);
+      await pointer(page, 'pointermove', 12, [x + 100 + step * 8, y]);
+    }
+    assert((await zoom()) > 1.1, String(await zoom()));
+    // The finger that stays does not start to draw.
+    await pointer(page, 'pointerup', 12, [x + 140, y]);
+    await pointer(page, 'pointermove', 11, [x, y + 30]);
+    await pointer(page, 'pointerup', 11, [x, y + 30]);
+    assert.deepEqual(await take(page), []);
+    await pointer(page, 'pointerdown', 11, [x, y]);
+    await pointer(page, 'pointercancel', 11, [x, y]);
+    assert.deepEqual(phases(await take(page)), ['down', 'cancel']);
+  }
+);
+
+const rectOf = (page, selector) =>
+  page.evaluate(selector => {
+    const { x, y, width, height } = document
+      .querySelector(selector)
+      .getBoundingClientRect();
+    return [x, y, width, height];
+  }, selector);
+const near = (actual, expected, name) =>
+  actual.forEach((value, index) =>
+    assert(
+      Math.abs(value - expected[index]) <= 1,
+      `${name}: ${actual}, ${expected}`
+    )
+  );
+
+await check('an overlay in canvas space stays on its place', async page => {
+  await open(page);
+  await page.evaluate(() => {
+    const box = document.createElement('div');
+    box.id = 'box';
+    box.style.cssText =
+      'position:absolute;left:-80px;top:-60px;width:120px;height:40px;background:#f008;pointer-events:none';
+    window.mounted = canvas.mount(box, { space: 'canvas' });
+  });
+  const agrees = async name => {
+    const [from, to, origin] = await page.evaluate(() => [
+      canvas.toClient([-80, -60]),
+      canvas.toClient([40, -20]),
+      canvas.toCanvas(canvas.toClient([-80, -60])),
+    ]);
+    near(origin, [-80, -60], name);
+    near(
+      await rectOf(page, '#box'),
+      [...from, to[0] - from[0], to[1] - from[1]],
+      name
+    );
+  };
+  await agrees('start');
+  await page.evaluate(() => canvas.setViewport([30, -20], 0.5));
+  await agrees('zoom out');
+  await page.evaluate(() => canvas.setViewport([-50, 10], 2.5));
+  await agrees('zoom in');
+  await page.evaluate(() => {
+    document.querySelector('.pane').style.width = '420px';
+  });
+  await settle(page);
+  await settle(page);
+  await agrees('resize');
+  // A second pane pushes this one aside.
+  await page.evaluate(async () => {
+    addNote('b');
+    const other = await openEditor('b', 'right', 'edgeless');
+    const pane = other.closest('.pane');
+    pane.parentElement.prepend(pane);
+  });
+  await settle(page);
+  await settle(page);
+  await agrees('split view');
+  // The shape below agrees with the overlay on it.
+  await page.evaluate(() => {
+    canvas.setViewport([0, 0], 1);
+    mounted.dispose();
+  });
+  assert.equal(await page.locator('#box').count(), 0);
+});
+
+await check(
+  'an overlay lets the gestures through that it names',
+  async page => {
+    await open(page);
+    const mount = passthrough =>
+      page.evaluate(passthrough => {
+        window.mounted?.dispose();
+        const box = document.createElement('div');
+        box.id = 'box';
+        box.style.cssText = 'position:absolute;inset:0;touch-action:none';
+        window.cancelled = 0;
+        box.addEventListener('pointercancel', () => window.cancelled++);
+        window.mounted = canvas.mount(box, { passthrough });
+        canvas.setViewport([0, 0], 1);
+      }, passthrough);
+    const view = () => page.evaluate(() => canvas.viewport());
+    const [x, y] = await client(page, [0, 0]);
+    await page.mouse.move(x, y);
+    await mount([]);
+    await page.mouse.wheel(0, 100);
+    await settle(page);
+    assert.deepEqual((await view()).center, [0, 0]);
+    await mount(['wheel']);
+    await page.mouse.wheel(0, 100);
+    await settle(page);
+    near((await view()).center, [0, 100], 'wheel');
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, 100);
+    await page.keyboard.up('Control');
+    await settle(page);
+    assert.equal((await view()).zoom, 1);
+    await mount(['wheel', 'pinch', 'pan']);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, 100);
+    await page.keyboard.up('Control');
+    await settle(page);
+    assert((await view()).zoom < 1);
+    await mount(['pinch', 'pan']);
+    const touch = (type, id, [x, y]) =>
+      page.evaluate(
+        ([type, id, x, y]) =>
+          document.querySelector('#box').dispatchEvent(
+            new PointerEvent(type, {
+              pointerId: id,
+              pointerType: 'touch',
+              clientX: x,
+              clientY: y,
+              bubbles: true,
+              cancelable: true,
+            })
+          ),
+        [type, id, x, y]
+      );
+    await touch('pointerdown', 1, [x - 50, y]);
+    await touch('pointerdown', 2, [x + 50, y]);
+    assert.equal(await page.evaluate(() => cancelled), 1);
+    await touch('pointermove', 1, [x - 100, y]);
+    await touch('pointermove', 2, [x + 100, y]);
+    const { zoom, center } = await view();
+    near([zoom, ...center], [2, 0, 0], 'pinch');
+    await touch('pointermove', 1, [x - 100, y + 40]);
+    await touch('pointermove', 2, [x + 100, y + 40]);
+    near((await view()).center, [0, -20], 'pan');
+    await touch('pointerup', 1, [x, y]);
+    await touch('pointerup', 2, [x, y]);
+  }
+);
+
+/** The colour of one pixel of a picture, or its size. */
+const inspect = (page, points) =>
+  page.evaluate(async points => {
+    const picture = await createImageBitmap(window.picture);
+    const view = document.createElement('canvas');
+    [view.width, view.height] = [picture.width, picture.height];
+    const context = view.getContext('2d');
+    context.drawImage(picture, 0, 0);
+    return {
+      type: window.picture.type,
+      size: [picture.width, picture.height],
+      pixels: points.map(([x, y]) => [
+        ...context.getImageData(x, y, 1, 1).data,
+      ]),
+    };
+  }, points);
+const isColor = ([r, g, b, a], [er, eg, eb, ea = 255], name) =>
+  assert(
+    [r - er, g - eg, b - eb, a - ea].every(by => Math.abs(by) < 12),
+    `${name}: ${[r, g, b, a]}, expected ${[er, eg, eb, ea]}`
+  );
+const codeOf = (page, fn, arg) =>
+  page.evaluate(
+    async ([source, arg]) => {
+      try {
+        await (0, eval)(`(${source})`)(arg);
+      } catch (error) {
+        const { name, code, message } = error;
+        return [name === 'AbortError' ? name : code, message];
+      }
+    },
+    [String(fn), arg]
+  );
+
+await check('pictures have exact bounds and what lies in them', async page => {
+  await open(page);
+  await page.evaluate(async () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#0000ff"/></svg>';
+    const blob = new Blob([svg], { type: 'image/svg+xml' });
+    const plain = color => ({
+      filled: true,
+      style: { fill: color, strokeStyle: 'none', radius: 0 },
+    });
+    window.image = await canvas.prepareImage?.(blob);
+    window.ids = edit(doc => ({
+      red: canvas.insertElement(doc, shape(0, 0, plain('#ff0000'))),
+      green: canvas.insertElement(doc, shape(50, 0, plain('#00ff00'))),
+      // Far outside of what is on screen.
+      note: canvas.insertElement(doc, {
+        kind: 'note',
+        bounds: [5000, 0, 300, 120],
+        text: 'Far away',
+        style: { fill: '#ffff00' },
+      }),
+      text: canvas.insertElement(
+        doc,
+        shape(0, 200, { text: 'A <b> & "c"', style: { fill: '#ffffff' } })
+      ),
+    }));
+    window.picture = await canvas.render({
+      bounds: [0, 0, 200, 60],
+      background: '#ffffff',
+    });
+  });
+  let found = await inspect(page, [
+    [20, 30],
+    [80, 30],
+    [170, 30],
+  ]);
+  assert.deepEqual([found.type, ...found.size], ['image/png', 200, 60]);
+  isColor(found.pixels[0], [255, 0, 0], 'left');
+  isColor(found.pixels[1], [0, 255, 0], 'on top');
+  isColor(found.pixels[2], [255, 255, 255], 'background');
+  // Only some elements, larger, on nothing.
+  await page.evaluate(async () => {
+    window.picture = await canvas.render({
+      ids: [ids.red],
+      bounds: [0, 0, 200, 60],
+      background: 'transparent',
+      scale: 2,
+    });
+  });
+  found = await inspect(page, [
+    [160, 60],
+    [300, 60],
+  ]);
+  assert.deepEqual(found.size, [400, 120]);
+  isColor(found.pixels[0], [255, 0, 0], 'alone');
+  isColor(found.pixels[1], [0, 0, 0, 0], 'transparent');
+  // A block outside the view.
+  await page.evaluate(async () => {
+    // The bundle of this test has no style sheets of BlockSuite.
+
+    document.head.insertAdjacentHTML(
+      'beforeend',
+
+      '<style>edgeless-note-background{position:absolute;inset:0;z-index:-1}[data-testid=edgeless-note-container]{position:relative;height:100%}</style>'
+    );
+
+    window.picture = await canvas.render({ ids: [ids.note] });
+  });
+  found = await inspect(page, [[290, 30]]);
+  assert.deepEqual(found.size, [332, 152]);
+  isColor(found.pixels[0], [255, 255, 0], 'note');
+  // The same as a drawing.
+  const source = await page.evaluate(async () => {
+    const svg = await canvas.render({
+      ids: [ids.red, ids.green, ids.text],
+      format: 'svg',
+    });
+    window.svg = svg;
+    return svg.text();
+  });
+  assert(/&lt;b&gt;.*&amp;/s.test(source), source);
+  const size = await page.evaluate(async () => {
+    const parsed = new DOMParser().parseFromString(
+      await svg.text(),
+      'image/svg+xml'
+    );
+    const image = new Image();
+    image.src = URL.createObjectURL(svg);
+    await image.decode();
+    const view = document.createElement('canvas');
+    [view.width, view.height] = [image.width, image.height];
+    view.getContext('2d').drawImage(image, 0, 0);
+    window.picture = await new Promise(done => view.toBlob(done));
+    return [parsed.querySelector('parsererror')?.textContent ?? ''];
+  });
+  assert.deepEqual(size, ['']);
+  found = await inspect(page, [
+    [36, 46],
+    [96, 46],
+  ]);
+  isColor(found.pixels[0], [255, 0, 0], 'svg left');
+  isColor(found.pixels[1], [0, 255, 0], 'svg right');
+});
+
+await check('a drawing agrees with the picture for every kind', async page => {
+  await open(page);
+  const difference = await page.evaluate(async () => {
+    const bounds = [-20, -20, 700, 420];
+    edit(doc => {
+      const style = { fill: '#ffcc00', stroke: '#0000ff', strokeWidth: 4 };
+      const kinds = ['rect', 'ellipse', 'diamond', 'triangle'];
+      const made = kinds.map((kind, index) =>
+        canvas.insertElement(
+          doc,
+          shape(index * 160, 0, { shape: kind, style, rotate: index * 15 })
+        )
+      );
+      canvas.insertElement(
+        doc,
+        shape(0, 300, { style: { ...style, radius: 0.2, strokeStyle: 'dash' } })
+      );
+      for (const [index, mode] of ['straight', 'orthogonal', 'curve'].entries())
+        canvas.insertElement(doc, {
+          kind: 'connector',
+          source: { id: made[index] },
+          target: { at: [150 + index * 150, 250] },
+          mode,
+          label: 'go',
+          startArrow: 'circle',
+          endArrow: ['arrow', 'triangle', 'diamond'][index],
+          style: { strokeWidth: 4, stroke: '#ff0000' },
+        });
+      canvas.insertElement(doc, {
+        kind: 'brush',
+        points: [
+          [200, 320],
+          [260, 380],
+          [330, 310],
+        ],
+        style: { stroke: '#008800', strokeWidth: 8 },
+      });
+      canvas.insertElement(doc, {
+        kind: 'text',
+        bounds: [400, 320, 200, 30],
+        text: 'Plain text',
+      });
+    });
+    const pixels = async blob => {
+      const image = new Image();
+      image.src = URL.createObjectURL(blob);
+      await image.decode();
+      const view = document.createElement('canvas');
+      [view.width, view.height] = [700, 420];
+      const context = view.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, 700, 420).data;
+    };
+    const [png, svg] = await Promise.all(
+      ['png', 'svg'].map(async format =>
+        pixels(await canvas.render({ bounds, format, background: '#ffffff' }))
+      )
+    );
+    let [different, drawn] = [0, 0];
+    for (let at = 0; at < png.length; at += 4) {
+      const by = [0, 1, 2].map(i => Math.abs(png[at + i] - svg[at + i]));
+      if (Math.max(...by) > 128) different++;
+      if (png[at] + png[at + 1] + png[at + 2] < 700) drawn++;
+    }
+    return different / drawn;
+  });
+  // Text and edges are smoothed in another way.
+  assert(difference < 0.03, `${difference}`);
+});
+
+await check(
+  'a picture fails with the reason, and can be stopped',
+  async page => {
+    await open(page);
+    const id = await page.evaluate(() =>
+      edit(doc =>
+        canvas.insertImage(doc, {
+          caption: 'gone',
+          sourceId: 'missing',
+          size: 10,
+          bounds: [0, 0, 80, 60],
+        })
+      )
+    );
+    const [code, message] = await codeOf(page, () => canvas.render());
+    assert.equal(code, 'not_downloaded');
+    assert(message.includes(id), message);
+    const codes = [];
+    for (const options of [
+      { bounds: [0, 0, 100_000, 100] },
+      { bounds: [0, 0, 100, 100], scale: 0 },
+      { ids: ['none'] },
+      { ids: [] },
+      { format: 'gif' },
+    ])
+      codes.push(
+        (await codeOf(page, options => canvas.render(options), options))?.[0]
+      );
+    assert.deepEqual(codes, [
+      'limit',
+      'invalid',
+      'not_found',
+      'invalid',
+      'invalid',
+    ]);
+    const aborted = await codeOf(page, async () => {
+      const controller = new AbortController();
+      const picture = canvas.render({ signal: controller.signal });
+      controller.abort();
+      await picture;
+    });
+    assert.equal(aborted[0], 'AbortError');
+  }
+);
+
+const frames = page =>
+  page.evaluate(() => {
+    window.frames3 = [0, 1, 2].map(index =>
+      edit(doc =>
+        canvas.insertElement(doc, {
+          kind: 'frame',
+          title: `Slide ${index}`,
+          bounds: [index * 1000, 0, 400, 300],
+        })
+      )
+    );
+  });
+
+await check('a PDF has a page for each frame', async page => {
+  await open(page);
+  await frames(page);
+  const { type, head, pages } = await page.evaluate(async () => {
+    const pdf = await canvas.render({ ids: frames3, format: 'pdf' });
+    const text = await pdf.text();
+    return { type: pdf.type, head: text.slice(0, 5), pages: pdf.size };
+  });
+  assert.deepEqual([type, head], ['application/pdf', '%PDF-']);
+  assert(pages > 1000);
+});
+
+await check('a presentation shows the chosen frames', async page => {
+  await open(page);
+  await frames(page);
+  const at = () =>
+    page.evaluate(() => canvas.viewport().center.map(Math.round));
+  await page.evaluate(async () => {
+    window.seen = [];
+    window.show = await canvas.present({
+      frames: [frames3[2], frames3[0]],
+      start: frames3[0],
+    });
+    show.onDidChange(id => seen.push(id ? frames3.indexOf(id) : 'end'));
+  });
+  // Full screen, if the browser allows it, goes to the frame once more.
+  await page.waitForTimeout(1000);
+  assert.deepEqual(await at(), [200, 150]);
+  assert.equal(await page.evaluate(() => show.next()), false);
+  assert.equal(await page.evaluate(() => show.previous()), true);
+  await settle(page);
+  assert.deepEqual(await at(), [2200, 150]);
+  assert.equal(
+    (await codeOf(page, () => show.goTo(frames3[1])))[0],
+    'not_found'
+  );
+  assert.equal((await codeOf(page, () => canvas.present()))[0], 'busy');
+  await page.keyboard.press('ArrowRight');
+  await settle(page);
+  assert.deepEqual(await at(), [200, 150]);
+  assert.equal(await page.evaluate(() => frames3.indexOf(show.current)), 0);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => seen.at(-1) === 'end');
+  assert.deepEqual(await page.evaluate(() => seen), [2, 0, 'end']);
+  assert.equal((await codeOf(page, () => show.next()))[0], 'closed');
+});
+
+await check(
+  'a presentation ends with Back, its signal or the plugin',
+  async page => {
+    await open(page);
+    await frames(page);
+    await page.evaluate(() => (stores.a.readonly = true));
+    const begin = () =>
+      page.evaluate(async () => {
+        window.stop = new AbortController();
+        window.show = await canvas.present({ signal: stop.signal });
+      });
+    const name = () => page.evaluate(() => gfx.tool.currentToolName$.value);
+    const over = async () => {
+      await page.waitForFunction(() => show.current === undefined);
+      assert.notEqual(await name(), 'frameNavigator');
+      assert.equal(await page.locator('dialog').count(), 0);
+      await page.waitForTimeout(500);
+    };
+    await begin();
+    assert.equal(await name(), 'frameNavigator');
+    // What the mobile app does for the system's Back button.
+    await page.evaluate(() =>
+      document
+        .querySelector('dialog[open]')
+        .dispatchEvent(new Event('cancel', { cancelable: true }))
+    );
+    await over();
+    await begin();
+    await page.evaluate(() => stop.abort());
+    await over();
+    await begin();
+    await page.evaluate(() => show.dispose());
+    await over();
+    await begin();
+    await page.evaluate(() => host.disable([...host.entries.values()][0]));
+    await over();
+  }
+);
+
+await check('a move of the view can be animated', async page => {
+  await open(page);
+  const move = () =>
+    page.evaluate(async () => {
+      canvas.setViewport([0, 0], 1);
+      const seen = [];
+      const sub = canvas.onViewportChange(({ center }) => seen.push(center[0]));
+      canvas.setViewport([300, 0], 1, { animate: true });
+      await new Promise(resolve => setTimeout(resolve, 700));
+      sub.dispose();
+      return seen;
+    });
+  const seen = await move();
+  assert(seen.length > 3 && seen[0] < 300, String(seen));
+  assert.equal(Math.round(seen.at(-1)), 300);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.deepEqual(await move(), [300]);
+});
+
+await finish(isWebKit);
