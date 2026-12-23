@@ -6715,6 +6715,71 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.publisher.license"](): string;
     /**
+      * `Developer mode`
+      */
+    ["com.affine.plugins.developer.title"](): string;
+    /**
+      * `Load the plugins that a server on this device publishes, such as affine-plugin dev --serve. Each new build then runs without a new approval.`
+      */
+    ["com.affine.plugins.developer.help"](): string;
+    /**
+      * `Server address`
+      */
+    ["com.affine.plugins.developer.address"](): string;
+    /**
+      * `Enter an http:// address on this device: localhost, 127.0.0.1 or [::1].`
+      */
+    ["com.affine.plugins.developer.invalid"](): string;
+    /**
+      * `Connect`
+      */
+    ["com.affine.plugins.developer.connect"](): string;
+    /**
+      * `Leave developer mode`
+      */
+    ["com.affine.plugins.developer.leave"](): string;
+    /**
+      * `Load plugins from {{origin}}?`
+      */
+    ["com.affine.plugins.developer.review-title"](options: {
+        readonly origin: string;
+    }): string;
+    /**
+      * `Every new build from this address runs without asking, until it wants more access. It replaces the installed plugin with the same ID and can use its saved data, settings and secrets. Leaving developer mode brings the installed version back.`
+      */
+    ["com.affine.plugins.developer.review-note"](): string;
+    /**
+      * `Load`
+      */
+    ["com.affine.plugins.developer.load"](): string;
+    /**
+      * `Development`
+      */
+    ["com.affine.plugins.developer.badge"](): string;
+    /**
+      * `Developer mode: {{names}} from {{origin}}`
+      */
+    ["com.affine.plugins.developer.banner"](options: Readonly<{
+        names: string;
+        origin: string;
+    }>): string;
+    /**
+      * `Developer mode: {{origin}} does not answer`
+      */
+    ["com.affine.plugins.developer.offline"](options: {
+        readonly origin: string;
+    }): string;
+    /**
+      * `{{names}} now asks for more access. The previous build runs until you review it.`
+      */
+    ["com.affine.plugins.developer.access"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Review`
+      */
+    ["com.affine.plugins.developer.review"](): string;
+    /**
       * `Back to plugins`
       */
     ["com.affine.plugins.view.back"](): string;
