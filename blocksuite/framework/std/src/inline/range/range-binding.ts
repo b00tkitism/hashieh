@@ -323,6 +323,9 @@ export class RangeBinding {
         // when switching between tabs,
         // the browser will focus to the top-level content-editable element
         this.host.focus({ preventScroll: true });
+        // Browsers then put a caret into the first text, and the editor would
+        // select that instead of the block.
+        document.getSelection()?.removeAllRanges();
       }
     }
 
