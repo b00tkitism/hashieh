@@ -64,8 +64,12 @@ async function setup({ plugin = {} } = {}) {
     dev.time++;
   };
   /** A second plugin, as `dev --serve --with` adds one. */
-  dev.publishOther = version => {
-    dev.builds[other] = files(version, { id: other, name: 'Other' });
+  dev.publishOther = (version, changes) => {
+    dev.builds[other] = files(version, {
+      id: other,
+      name: 'Other',
+      ...changes,
+    });
     dev.time++;
   };
   device.respond = url => {
@@ -525,9 +529,10 @@ const button = (context, label) =>
     label.test(node.textContent)
   );
 
+// The screen reader's copy of a notice stays after the notice is gone.
 const offered = context =>
   /developer\.access|more access/.test(
-    context.window.document.body.textContent
+    context.window.document.querySelector('.ext-toast-list')?.textContent ?? ''
   );
 
 async function loadFromNotice(context) {
@@ -680,3 +685,113 @@ test('a build that needs the internals tier waits for a new page', async () => {
   assert.equal(started.host.entries.get(id).manifest.version, '2.0.0');
   assert.deepEqual(context.log, []);
 });
+
+const decline = /developer\.decline$|^Don't ask again$/;
+
+async function answerNotice(context, label) {
+  const review = /developer\.review$|^Review$/;
+  await until(() => button(context, review));
+  button(context, review).click();
+  await until(() => button(context, label));
+  button(context, label).click();
+  await until(() => !button(context, label));
+}
+
+/** Forget the notices, so that only a new one counts. */
+const clear = context => context.window.document.body.replaceChildren();
+
+test('a new plugin that the user refuses is not offered again', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const started = await context.start();
+  const { reloads } = watch(context, started);
+  context.dev.publishOther('1.0.0');
+
+  // Closing the dialog answers nothing.
+  await answerNotice(context, /^Cancel$/);
+  context.dev.publishOther('1.0.1');
+  await answerNotice(context, decline);
+  await pause();
+  assert.equal(offered(context), false);
+  context.dev.publishOther('1.0.2');
+  context.dev.publish('2.0.1');
+  await until(() => runs(started, '2.0.1'));
+  await pause();
+  assert.equal(offered(context), false);
+  assert.equal(reloads(), 0);
+  watchers.pop().dispose();
+  clear(context);
+
+  const next = await context.start();
+  watch(context, next);
+  await pause();
+  assert.equal(offered(context), false);
+  assert.notEqual(next.host.entries.get(other)?.status, 'active');
+});
+
+test('refused access stays quiet until the build wants something else', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const started = await context.start();
+  const { reloads } = watch(context, started);
+
+  context.dev.publish('2.1.0', { capabilities: ['storage'] });
+  await answerNotice(context, decline);
+  await pause();
+  context.dev.publish('2.1.1', { capabilities: ['storage'] });
+  await pause();
+  assert.equal(offered(context), false);
+  // The build that the user approved goes on.
+  assert.ok(runs(started, '2.0.0'));
+  assert.equal(reloads(), 0);
+
+  context.dev.publish('2.2.0', {
+    capabilities: ['storage', 'net'],
+    hosts: ['api.example.com'],
+  });
+  await until(() => offered(context));
+  await loadFromNotice(context);
+  await until(() => runs(started, '2.2.0'));
+});
+
+const blocks = {
+  contributes: { blockFlavours: [`${other}:card`] },
+};
+
+for (const [name, decision] of [
+  ['left out', { access: [], left: true }],
+  ['turned off', { access: [], off: true }],
+]) {
+  test(`a build of a ${name} plugin with blocks does not reload`, async () => {
+    const context = await setup();
+    context.dev.publish('2.0.0');
+    context.dev.publishOther('1.0.0', blocks);
+    await context.install();
+    await context.connect((await context.start()).host);
+    const saved = JSON.parse(
+      context.device.globals.localStorage.getItem(developerKey)
+    );
+    saved.plugins[other] = decision;
+    context.device.globals.localStorage.setItem(
+      developerKey,
+      JSON.stringify(saved)
+    );
+
+    const started = await context.start();
+    assert.equal(started.host.entries.get(other).status, 'disabled');
+    const { reloads } = watch(context, started);
+    context.dev.publish('2.0.1');
+    context.dev.publishOther('1.0.1', blocks);
+    await until(
+      () => started.host.entries.get(other).manifest.version === '1.0.1'
+    );
+    await until(() => runs(started, '2.0.1'));
+    await pause();
+    assert.equal(started.host.entries.get(other).status, 'disabled');
+    assert.equal(reloads(), 0);
+  });
+}

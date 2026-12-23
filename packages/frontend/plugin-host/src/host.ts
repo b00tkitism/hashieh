@@ -2364,17 +2364,24 @@ export class Host {
       const entry = this.entries.get(id);
       const editor = ({ contributes }: Manifest) =>
         contributes.blockFlavours.length || contributes.inlineAttributes.length;
+      if (!entry?.source.development || !source.development) {
+        return;
+      }
+      // Nothing of it was loaded and nothing will be, so nothing holds on.
+      const idle =
+        entry.status === 'disabled' &&
+        !entry.plugin &&
+        !(source.installed && source.enabled);
       if (
-        !entry?.source.development ||
-        !source.development ||
-        entry.plugin?.configure ||
-        editor(entry.manifest) ||
-        editor(manifest) ||
-        // The core services are loaded only when the page starts.
-        (manifest.tier === 'internals' &&
-          !Object.keys(this.options.services ?? {}).length) ||
-        entry.status === 'pending reload' ||
-        this.dependents(id).length
+        !idle &&
+        (entry.plugin?.configure ||
+          editor(entry.manifest) ||
+          editor(manifest) ||
+          // The core services are loaded only when the page starts.
+          (manifest.tier === 'internals' &&
+            !Object.keys(this.options.services ?? {}).length) ||
+          entry.status === 'pending reload' ||
+          this.dependents(id).length)
       ) {
         return;
       }

@@ -29,9 +29,13 @@ export type Developer = {
   root: string;
   /**
    * What the user approved for each plugin, and whether it is turned off. One
-   * that was offered and not chosen is `left`.
+   * that was offered and not chosen is `left`. For an approved one, `declined`
+   * is the access that the user then refused.
    */
-  plugins: Record<string, { access: string[]; off?: boolean; left?: boolean }>;
+  plugins: Record<
+    string,
+    { access: string[]; off?: boolean; left?: boolean; declined?: string[] }
+  >;
 };
 
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -121,6 +125,13 @@ export function decideDeveloper(
   writeDeveloper(storage, developer);
 }
 
+function sameAccess(refused: string[] | undefined, wanted: string[]) {
+  return (
+    refused?.length === wanted.length &&
+    wanted.every(item => refused.includes(item))
+  );
+}
+
 /** Keep these answers about the plugins that were offered together. */
 function decideAll(storage: Storage, offered: Source[], chosen: string[]) {
   for (const source of offered) {
@@ -130,10 +141,14 @@ function decideAll(storage: Storage, offered: Source[], chosen: string[]) {
       continue;
     }
     const developer = readDeveloper(storage);
-    if (developer && !developer.plugins[manifest.id]) {
-      developer.plugins[manifest.id] = { access: [], left: true };
-      writeDeveloper(storage, developer);
+    if (!developer) {
+      continue;
     }
+    const decision = developer.plugins[manifest.id];
+    developer.plugins[manifest.id] = decision
+      ? { ...decision, declined: accessOf(manifest) }
+      : { access: [], left: true };
+    writeDeveloper(storage, developer);
   }
 }
 
@@ -386,7 +401,7 @@ export function watchDeveloper(
   const controller = new AbortController();
   const { signal } = controller;
   let last = build;
-  let approvedSince = false;
+  let answered = false;
   // The start itself may hold back a build that needs a review.
   let unoffered = !failed;
   let notice: ReturnType<typeof notify> | undefined;
@@ -448,8 +463,9 @@ export function watchDeveloper(
         // The same build, and no new answer about it.
         (current?.approval === source.approval &&
           current.installed === source.installed) ||
-        // What was not approved replaces only another developer build.
-        (!source.installed && !current?.development)
+        // What was not approved replaces only a developer build that is off.
+        (!source.installed &&
+          (!current?.development || (current.installed && current.enabled)))
       ) {
         continue;
       }
@@ -461,24 +477,37 @@ export function watchDeveloper(
   }
 
   async function review(sources: Source[]) {
-    const approved = await reviewDeveloper(host, root, sources);
-    if (!approved?.length || signal.aborted) {
-      return;
+    const answer = (chosen: string[]) => {
+      if (!signal.aborted) {
+        decideAll(storage, sources, chosen);
+        // The next round reads the server again, which may be newer by now.
+        answered = true;
+      }
+    };
+    // Closing the dialog answers nothing, so the next build asks again.
+    const approved = await reviewDeveloper(host, root, sources, () =>
+      answer([])
+    );
+    if (approved?.length) {
+      answer(approved);
     }
-    decideAll(storage, sources, approved);
-    // The next round reads the server again, which may be newer by now.
-    approvedSince = true;
   }
 
   /**
    * The plugins that the user was never asked about, and the approved ones that
-   * want more. One that the user turned off or left out stays quiet.
+   * want more. One that the user turned off or left out stays quiet, and so
+   * does a refused request until the build wants something else.
    */
   function unanswered(sources: Source[]) {
     const decisions = readDeveloper(storage)?.plugins ?? {};
     return sources.filter(source => {
       const decision = decisions[idOf(source)];
-      return !source.installed && !decision?.off && !decision?.left;
+      return (
+        !source.installed &&
+        !decision?.off &&
+        !decision?.left &&
+        !sameAccess(decision?.declined, accessOf(source.manifest as Manifest))
+      );
     });
   }
 
@@ -527,7 +556,7 @@ export function watchDeveloper(
       return unreachable();
     }
     connected();
-    if (current === last && !approvedSince) {
+    if (current === last && !answered) {
       if (unoffered) {
         offer(unanswered(await listedNow()));
         unoffered = false;
@@ -540,12 +569,12 @@ export function watchDeveloper(
       await reload();
       return;
     }
-    const approvals = approvedSince;
-    approvedSince = false;
+    const unapplied = answered;
+    answered = false;
     try {
       await apply();
     } catch (error) {
-      approvedSince ||= approvals;
+      answered ||= unapplied;
       throw error;
     }
     unoffered = false;
@@ -583,9 +612,21 @@ export function watchDeveloper(
   };
 }
 
-/** The user agrees to run what this server sends. Resolves to the chosen IDs. */
-export function reviewDeveloper(host: Host, root: string, sources: Source[]) {
+/**
+ * The user agrees to run what this server sends. Resolves to the chosen IDs.
+ * `decline` adds a way to refuse for good.
+ */
+export function reviewDeveloper(
+  host: Host,
+  root: string,
+  sources: Source[],
+  decline?: () => void
+) {
   return reviewPlugins({
+    decline: decline && {
+      label: I18n['com.affine.plugins.developer.decline'](),
+      run: decline,
+    },
     title: I18n['com.affine.plugins.developer.review-title']({
       origin: new URL(root).origin,
     }),

@@ -207,6 +207,7 @@ try {
   await source('third');
   await page.getByRole('button', { name: 'Review', exact: true }).click();
   assert.equal(await page.evaluate(() => window.builds.at(-1)), 'second');
+  await page.getByRole('button', { name: "Don't ask again" }).waitFor();
   await page.getByRole('button', { name: 'Load', exact: true }).click();
   await page.waitForFunction(() => window.builds.at(-1) === 'third');
   assert.equal(await page.evaluate(() => window.sameDocument), true);

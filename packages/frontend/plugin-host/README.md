@@ -185,8 +185,11 @@ choose **Connect** and confirm.
 - Approval is bound to the address and to each plugin ID that was confirmed.
   A new build runs without asking while its tier, capabilities, hosts, AI
   actions and dependencies are within what was approved. Anything more, or a new
-  ID on the server, waits for **Review**, also when the page starts. A plugin
-  that was offered and not chosen is not offered again.
+  ID on the server, waits for **Review**, also when the page starts. A new
+  plugin that is left unticked there, or answered with **Don't ask again**, is
+  not offered again until you connect again. For an approved plugin, the same
+  refuses the access that it asked for, until a build asks for something else.
+  Closing the dialog decides nothing, so the next build or page start asks again.
 - A developer build that was loaded replaces the installed plugin with the same
   ID and uses its settings, secrets and local data. Until then, or if it was
   left out, the installed version keeps running. The normal approval, saved files and
@@ -195,9 +198,10 @@ choose **Connect** and confirm.
   higher local storage version keeps the older build from opening it.
 - The host reads `revision.json` every second (every five in a hidden tab). A
   plugin without `configure`, blocks, inline attributes or running dependents is
-  swapped in place. Otherwise, and for the first `internals` build of a page, the
-  page reloads once unsaved plugin work is done. If you keep that work instead,
-  the next build asks again.
+  swapped in place, and so is one that is off and was never loaded, whatever it
+  contributes. Otherwise, and for the first `internals` build of a page, the page
+  reloads once unsaved plugin work is done. If you keep that work instead, the
+  next build asks again.
 - Activation may take ten minutes, so breakpoints work, and failed starts do
   not switch a developer build off. A crash that takes the page down still does.
 - If the server does not answer at startup, the installed versions run, and the

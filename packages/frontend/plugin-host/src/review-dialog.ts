@@ -48,6 +48,8 @@ export type Review = {
   check: (ids: string[]) => { issues: string[]; warnings: string[] };
   /** More that the host has to say about all of them. */
   note?: string;
+  /** A refusal that lasts, unlike closing the dialog. */
+  decline?: { label: string; run: () => void };
 };
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -268,6 +270,7 @@ export function reviewPlugins({
   items,
   check,
   note,
+  decline,
 }: Review): Promise<string[] | undefined> {
   // The host asks, so this does not count as a panel of a plugin.
   const lifetime = new Lifetime();
@@ -329,7 +332,17 @@ export function reviewPlugins({
           ...rows
         );
         // Next to the button that they disable, wherever the user has scrolled.
-        footer.append(problems, cancel, accept);
+        footer.append(problems);
+        if (decline) {
+          const refuse = element('button', decline.label);
+          refuse.type = 'button';
+          refuse.onclick = () => {
+            decline.run();
+            lifetime.dispose();
+          };
+          footer.append(refuse);
+        }
+        footer.append(cancel, accept);
         body.append(content, footer);
         update();
         return {
