@@ -166,6 +166,22 @@ export function compare(
     aGroup = aGroup ?? a;
     bGroup = bGroup ?? b;
 
-    return compareIndex(aGroup.index, bGroup.index);
+    const order = compareIndex(aGroup.index, bGroup.index);
+    if (order !== SortOrder.SAME) {
+      return order;
+    }
+    // The contents of a group count as equal to whatever counts as equal to the
+    // group, so sorting could put them before the group.
+    const [aIsGroup, bIsGroup] = [aGroup, bGroup].map(
+      isGfxGroupCompatibleModel
+    );
+    if (aIsGroup && bIsGroup) {
+      return compareIndex(aGroup.id, bGroup.id);
+    }
+    return aIsGroup
+      ? SortOrder.BEFORE
+      : bIsGroup
+        ? SortOrder.AFTER
+        : SortOrder.SAME;
   }
 }

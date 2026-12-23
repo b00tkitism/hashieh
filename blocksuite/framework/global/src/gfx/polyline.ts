@@ -123,6 +123,8 @@ export class Polyline {
       const d = Vec.dist(a, b);
 
       if (len <= tmp + d) {
+        // Two equal points have no direction to go in.
+        if (d === 0) return a;
         const t = ((fromStart ? 1 : -1) * (len - tmp)) / d;
         return Vec.lrp(a, b, t) as IVec;
       }

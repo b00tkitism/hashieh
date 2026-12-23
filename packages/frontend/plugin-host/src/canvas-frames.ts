@@ -331,10 +331,13 @@ export function canvasFrames(
       const current = (
         surface.getElementById(id) as { labelXYWH?: number[] } | null
       )?.labelXYWH;
+      // The same condition as in ConnectorPathGenerator.updatePath, also for a
+      // position in an old note that is not a number.
       if (
         label &&
         current &&
-        label.some((value, i) => Math.abs(value - current[i]) >= 0.0001)
+        label.every(Number.isFinite) &&
+        label.some((value, i) => !(Math.abs(value - current[i]) < 0.0001))
       ) {
         surface.updateElement<Record<string, unknown>>(id, {
           labelXYWH: label,

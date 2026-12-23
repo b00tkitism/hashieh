@@ -1260,8 +1260,12 @@ export class ConnectorPathGenerator extends PathGenerator {
       const [, , w, h] = current;
       const next: XYWH = [cx - w / 2, cy - h / 2, w, h];
       // This is shared data. Writing it again unchanged would clear Redo after
-      // each Undo, and add an Undo step on devices that only watch.
-      if (next.some((value, i) => !almostEqual(value, current[i]))) {
+      // each Undo, and add an Undo step on devices that only watch. A value that
+      // is not a number never equals itself, so it must not get into the note.
+      if (
+        next.every(Number.isFinite) &&
+        next.some((value, i) => !almostEqual(value, current[i]))
+      ) {
         model.labelXYWH = next;
       }
     }

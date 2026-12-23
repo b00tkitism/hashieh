@@ -1669,3 +1669,426 @@ test('orderFrames leaves frames that are locked or not listed alone', async t =>
   );
   assert.deepEqual(note.data(), before);
 });
+
+test('what changes and then goes in one Undo step comes back whole for everyone', async t => {
+  const label = () => ({
+    text: new Y.Text('yes'),
+    labelXYWH: [0, 0, 40, 20],
+    labelOffset: { distance: 0.5 },
+  });
+  const make = async () => {
+    const note = await setup(t);
+    const { canvas, doc } = note;
+    const f = note.draw(0, 0, 900, 700);
+    const [a, b, over] = await note.insert(
+      shape(10, 10),
+      shape(400, 10),
+      shape(2000, 0)
+    );
+    const [first, second] = await note.insert(
+      frame(10, 300, 100, 100),
+      frame(300, 300, 100, 100)
+    );
+    const image = await note.edit(() =>
+      canvas.insertImage(doc, picture([600, 400, 50, 50]))
+    );
+    const edge = await note.join(a, b, {
+      mode: ConnectorMode.Orthogonal,
+      ...label(),
+    });
+    // A watching device, and a server that keeps the note without opening it.
+    const start = Y.encodeStateAsUpdate(note.store.spaceDoc);
+    const peer = nativeNote(start);
+    t.after(peer.dispose);
+    const server = new Y.Doc();
+    Y.applyUpdate(server, start);
+    note.store.spaceDoc.on('update', update => {
+      Y.applyUpdate(peer.store.spaceDoc, update);
+      Y.applyUpdate(server, update);
+    });
+    return { ...note, peer, server, f, a, b, over, first, second, image, edge };
+  };
+  const move = ({ canvas, doc }, id, kind = 'shape') =>
+    canvas.updateElement(doc, id, { kind, bounds: [50, 60, 70, 80] });
+  const changes = {
+    shape: note => {
+      move(note, note.over);
+      note.canvas.updateElement(note.doc, note.over, {
+        kind: 'shape',
+        shape: 'ellipse',
+        text: 'Other',
+        filled: true,
+      });
+      note.canvas.removeElement(note.doc, note.over);
+    },
+    image: note => {
+      note.canvas.updateImage(note.doc, note.image, {
+        ...picture([500, 500, 60, 60]),
+        caption: 'New',
+      });
+      note.canvas.removeImage(note.doc, note.image);
+    },
+    frame: note => {
+      move(note, note.first, 'frame');
+      note.canvas.removeElement(note.doc, note.first);
+    },
+    order: note => {
+      note.canvas.orderFrames(note.doc, [note.second, note.first, note.f]);
+      note.canvas.removeElements(note.doc, [note.first, note.second]);
+    },
+    // The entry of the shape in the frame is written again, and the label of
+    // the connector is placed.
+    contents: note => {
+      const { canvas, doc, f, a, b } = note;
+      canvas.updateElement(doc, f, { kind: 'frame', children: [b] });
+      canvas.updateElement(doc, f, { kind: 'frame', children: [a, b] });
+      move(note, a);
+      canvas.updateElement(doc, f, {
+        kind: 'frame',
+        bounds: [100, 100, 950, 750],
+        moveContents: true,
+      });
+      canvas.removeElements(doc, [f], {
+        contents: 'remove',
+        connectors: 'remove',
+      });
+    },
+  };
+  // One transaction, or two that become one step.
+  const ways = [
+    (note, change) => note.edit(() => change(note)),
+    async (note, change) => {
+      const steps = [];
+      const { canvas } = note;
+      const record = Object.fromEntries(
+        Object.keys(canvas)
+          .filter(key => typeof canvas[key] === 'function')
+          .map(key => [key, (...args) => steps.push([key, args])])
+      );
+      change({ ...note, canvas: record });
+      for (const [key, args] of steps) {
+        note.doc.transact(() => canvas[key](...args), {
+          undo: 'merge',
+          mergeKey: 'one',
+        });
+        await settled();
+      }
+    },
+  ];
+  const plain = doc => JSON.parse(JSON.stringify(doc.getMap('blocks')));
+  const matches = ({ peer, server, data, store }, when) => {
+    assert.deepEqual(peer.data(), data(), when);
+    assert.deepEqual(plain(server), plain(store.spaceDoc), when);
+    assert.equal(peer.history.undoStack.length, 0, when);
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    for (const way of ways) {
+      const note = await make();
+      const { history } = note;
+      const before = note.data();
+      const boxes = () =>
+        [note.a, note.over, note.first, note.image].map(
+          id => note.peer.gfx.getElementById(id)?.xywh
+        );
+      const places = boxes();
+      history.stopCapturing();
+      const steps = history.undoStack.length;
+      await way(note, change);
+      assert.equal(history.undoStack.length, steps + 1, name);
+      const after = note.data();
+      matches(note, `${name} done`);
+      // The copies that Undo makes are deleted and copied in turn.
+      for (let i = 0; i < 3; i++) {
+        history.undo();
+        await settled();
+        assert.deepEqual(note.data(), before, name);
+        matches(note, `${name} undone`);
+        assert.deepEqual(boxes(), places);
+        history.redo();
+        await settled();
+        assert.deepEqual(note.data(), after, name);
+        matches(note, `${name} redone`);
+      }
+    }
+  }
+  // The same without any plugin.
+  const note = await make();
+  const { crud, gfx, history, store, over } = note;
+  const image = await note.edit(() =>
+    note.canvas.insertImage(note.doc, picture([2500, 0, 50, 50]))
+  );
+  const before = note.data();
+  history.stopCapturing();
+  store.transact(() => {
+    crud.updateElement(over, { xywh: '[1,2,30,40]' });
+    crud.updateElement(image, { xywh: '[3,4,50,60]' });
+    crud.deleteElements([over, image].map(id => gfx.getElementById(id)));
+  });
+  await settled();
+  matches(note, 'deleted by the user');
+  history.undo();
+  await settled();
+  assert.deepEqual(note.data(), before);
+  matches(note, 'restored by the user');
+});
+
+test('a label stays on its elbow connector wherever the shapes are', async t => {
+  const note = await setup(t);
+  const { doc, canvas, surface } = note;
+  const [a, b] = await note.insert(shape(0, 0), shape(400, 0));
+  const edges = [];
+  for (const position of [undefined, [1, 0.5]]) {
+    edges.push(
+      await note.join(a, b, {
+        source: { id: a, position },
+        mode: ConnectorMode.Orthogonal,
+        text: new Y.Text('yes'),
+        labelXYWH: [0, 0, 40, 20],
+        labelOffset: { distance: 0.5 },
+      })
+    );
+  }
+  const peer = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+  t.after(peer.dispose);
+  note.store.spaceDoc.on('update', update =>
+    Y.applyUpdate(peer.store.spaceDoc, update)
+  );
+  // A gap of 20 makes the route as short as it can be.
+  const places = [[-120, 0]];
+  for (const x of [-240, -120, -100, -50, 0, 60, 120, 300]) {
+    for (const y of [-160, -80, -60, 0, 20, 80, 160]) {
+      places.push([x, y]);
+    }
+  }
+  for (const [x, y] of places) {
+    if (canvas.element(b).bounds.join() === [x, y, 100, 60].join()) {
+      continue;
+    }
+    await oneStep(note, () =>
+      note.edit(() =>
+        canvas.updateElement(doc, b, { kind: 'shape', bounds: [x, y, 100, 60] })
+      )
+    );
+    for (const id of edges) {
+      const { labelXYWH } = surface.getElementById(id);
+      assert(labelXYWH.every(Number.isFinite), `${x},${y}: ${labelXYWH}`);
+    }
+    assert.deepEqual(peer.data(), note.data());
+    assert.equal(peer.history.undoStack.length, 0);
+  }
+  const other = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+  t.after(other.dispose);
+  assert.deepEqual(other.data(), note.data());
+});
+
+// How often the editor asks which group holds an element. Time would depend on
+// the machine.
+function lookups({ surface }) {
+  let count = 0;
+  for (const name of ['getGroup', 'getGroups']) {
+    const native = surface[name];
+    surface[name] = function (...args) {
+      count++;
+      return native.apply(this, args);
+    };
+  }
+  return () => {
+    const result = count;
+    count = 0;
+    return result;
+  };
+}
+
+const groupOf = ({ surface, gfx }, ...ids) =>
+  surface.addElement({
+    type: 'group',
+    title: new Y.Text('Group'),
+    index: gfx.layer.generateIndex(),
+    children: Object.fromEntries(ids.map(id => [id, true])),
+  });
+
+test('routing connectors between groups grows with their number', async t => {
+  const measure = async size => {
+    const note = await setup(t);
+    const { crud } = note;
+    const shapes = await note.insert(
+      ...Array.from({ length: size }, (_, i) => shape(i * 200, 0))
+    );
+    const groups = [];
+    for (const id of shapes) {
+      groups.push(groupOf(note, id));
+    }
+    await settled();
+    note.store.transact(() => {
+      for (let i = 1; i < size; i++) {
+        crud.addElement('connector', {
+          source: { id: groups[i - 1] },
+          target: { id: groups[i] },
+          mode: ConnectorMode.Straight,
+        });
+      }
+    });
+    await settled();
+    // Move all of them at once.
+    const count = lookups(note);
+    await note.edit(() => {
+      for (const id of shapes) {
+        const [x] = note.canvas.element(id).bounds;
+        note.canvas.updateElement(note.doc, id, {
+          kind: 'shape',
+          bounds: [x, 50, 100, 60],
+        });
+      }
+    });
+    return count();
+  };
+  const [few, many] = [await measure(20), await measure(80)];
+  assert(many < few * 7, `${few} lookups for 20 groups, ${many} for 80`);
+});
+
+// Checks that the editor draws every element once and in order. Returns how many
+// there are.
+function ordered({ gfx, surface, store }) {
+  const { layer } = gfx;
+  const listed = [...layer.canvasElements, ...layer.blocks];
+  const ids = elements => elements.map(({ id }) => id);
+  assert.deepEqual(
+    ids(listed).toSorted(),
+    ids([
+      ...surface.elementModels,
+      ...surface.children,
+      ...store.getModelsByFlavour('affine:note'),
+    ]).toSorted()
+  );
+  assert.deepEqual(
+    ids(layer.layers.flatMap(({ elements }) => elements)),
+    ids(listed.toSorted(layer.compare))
+  );
+  for (const { set, elements } of layer.layers) {
+    assert.deepEqual([...set].toSorted(layer.compare), elements);
+  }
+  return listed.length;
+}
+
+test('a frame around many groups orders the canvas once', async t => {
+  const measure = async size => {
+    const note = await setup(t);
+    const { history } = note;
+    const shapes = await note.insert(
+      ...Array.from({ length: size }, (_, i) => shape(i * 200, 0))
+    );
+    const groups = [];
+    for (const id of shapes) {
+      groups.push(groupOf(note, id));
+    }
+    await settled();
+    const peer = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+    t.after(peer.dispose);
+    const results = [];
+    const counts = [lookups(note), lookups(peer)];
+    const run = async act => {
+      await act();
+      await settled();
+      sync(note, peer);
+      await settled();
+      results.push(...counts.map(count => count()));
+      const elements = ordered(note);
+      assert.equal(ordered(peer), elements);
+      counts.forEach(count => count());
+      return elements;
+    };
+    history.stopCapturing();
+    const all = await run(() => note.insert(frame(-50, -50, size * 200, 200)));
+    const [f] = note.canvas.elements('frame');
+    assert.deepEqual(note.children(f), groups.toSorted());
+    assert.equal(await run(() => history.undo()), all - 1);
+    assert.equal(await run(() => history.redo()), all);
+    return results;
+  };
+  const [few, many] = [await measure(20), await measure(80)];
+  many.forEach((count, i) =>
+    assert(count < few[i] * 8, `${few} lookups for 20 groups, ${many} for 80`)
+  );
+});
+
+test('groups come before their contents, also beside others with their index', async t => {
+  const note = await setup(t);
+  const { store, surface } = note;
+  // Devices that are apart can give several elements the same index.
+  const shapes = await note.insert(
+    ...Array.from({ length: 6 }, (_, i) => shape(i * 200, 0))
+  );
+  const groups = [shapes.slice(0, 2), shapes.slice(2, 4)].map(ids =>
+    groupOf(note, ...ids)
+  );
+  store.transact(() => {
+    for (const id of [...groups, ...shapes.slice(4)]) {
+      surface.updateElement(id, { index: 'aE' });
+    }
+  });
+  await settled();
+  const peer = nativeNote(Y.encodeStateAsUpdate(store.spaceDoc));
+  t.after(peer.dispose);
+  for (const { gfx } of [note, peer]) {
+    const order = gfx.layer.layers.flatMap(({ elements }) =>
+      elements.map(({ id }) => id)
+    );
+    for (const id of groups) {
+      const at = order.indexOf(id);
+      assert.deepEqual(
+        order.slice(at + 1, at + 3).toSorted(),
+        [...gfx.getElementById(id).childIds].toSorted()
+      );
+    }
+  }
+  assert.equal(ordered(peer), ordered(note));
+});
+
+test('the drawing order holds what is there, once', async t => {
+  const note = await setup(t);
+  const { doc, canvas, history, surface } = note;
+  const [a, b, c, d] = await note.insert(
+    ...[0, 1, 2, 3].map(i => shape(1000 + i * 200, 0))
+  );
+  surface.addElement({ type: 'group', index: 'a9', children: { [a]: true } });
+  await settled();
+  history.stopCapturing();
+  const peer = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+  t.after(peer.dispose);
+  const check = async () => {
+    await settled();
+    sync(note, peer);
+    await settled();
+    assert.equal(ordered(peer), ordered(note));
+  };
+  // A group takes its elements from between the others.
+  for (const ids of [
+    [a, b],
+    [b, c],
+    [d, b],
+    [a, c],
+  ]) {
+    history.undo();
+    await check();
+    groupOf(note, ...ids);
+    await check();
+    history.stopCapturing();
+  }
+  await note.edit(() => canvas.removeElements(doc, [a, c, d]));
+  await check();
+  for (let i = 0; i < 2; i++) {
+    history.undo();
+    await check();
+    history.redo();
+    await check();
+  }
+  // A group changes while a new element exists only for a moment.
+  const [e, g] = await note.insert(shape(2000, 0), shape(2200, 0));
+  groupOf(note, e, g);
+  await check();
+  await note.edit(() => {
+    canvas.removeElement(doc, e);
+    canvas.removeElement(doc, canvas.insertElement(doc, shape(3000, 0)));
+  });
+  await check();
+});

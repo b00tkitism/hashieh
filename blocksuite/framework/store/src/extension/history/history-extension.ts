@@ -5,6 +5,35 @@ import * as Y from 'yjs';
 import type { Store } from '../../model';
 import { StoreExtension } from '../store-extension';
 
+/**
+ * Undo restores a deleted object as a copy, but Yjs links a value that was
+ * changed and then deleted with that object to the last value in the original.
+ * Other devices have freed the original by then, so they would drop the value.
+ * In the copy it is the first one of its key.
+ */
+function unlinkFromOriginals({ doc, beforeState }: Y.Transaction) {
+  const start = beforeState.get(doc.clientID) ?? 0;
+  const structs = doc.store.clients.get(doc.clientID) ?? [];
+  for (let i = structs.length - 1; i >= 0; i--) {
+    const item = structs[i];
+    if (item.id.clock < start) {
+      return;
+    }
+    if (
+      item instanceof Y.Item &&
+      item.parentSub !== null &&
+      item.left &&
+      item.left.parent !== item.parent
+    ) {
+      if (item.left.right === item) {
+        item.left.right = null;
+      }
+      item.left = null;
+      item.origin = null;
+    }
+  }
+}
+
 export class HistoryExtension extends StoreExtension {
   static override readonly key = 'history';
 
@@ -22,6 +51,7 @@ export class HistoryExtension extends StoreExtension {
     this._history = new Y.UndoManager([this.store.doc.yBlocks], {
       trackedOrigins: new Set([this.store.doc.spaceDoc.clientID]),
     });
+    this.store.doc.spaceDoc.on('beforeObserverCalls', this._beforeObservers);
   }
 
   private readonly _updateCanUndoRedoSignals = () => {
@@ -55,6 +85,13 @@ export class HistoryExtension extends StoreExtension {
     return this._history;
   }
 
+  // The transaction is complete here, and nobody has seen it yet.
+  private readonly _beforeObservers = (transaction: Y.Transaction) => {
+    if (transaction.origin === this._history) {
+      unlinkFromOriginals(transaction);
+    }
+  };
+
   override loaded() {
     this._updateCanUndoRedoSignals();
     this._history.on('stack-cleared', this._historyObserver);
@@ -70,6 +107,7 @@ export class HistoryExtension extends StoreExtension {
 
   override disposed() {
     super.disposed();
+    this.store.doc.spaceDoc.off('beforeObserverCalls', this._beforeObservers);
     this._history.off('stack-cleared', this._historyObserver);
     this._history.off('stack-item-added', this._historyObserver);
     this._history.off('stack-item-popped', this._historyObserver);

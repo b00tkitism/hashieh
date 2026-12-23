@@ -547,6 +547,13 @@ export class LayerManager extends GfxExtension {
   }
 
   private _reset() {
+    const surface = this._surface;
+    // Without elements that a running transaction has added. It can still take
+    // them back, and nobody would then report that they are gone.
+    const types = new Set(surface?.elementModels.map(({ type }) => type));
+    const primitives = [...types].flatMap(
+      type => surface?.getElementsByType(type) ?? []
+    );
     const elements = (
       this._doc
         .getAllModels()
@@ -556,7 +563,7 @@ export class LayerManager extends GfxExtension {
             (model.parent instanceof SurfaceBlockModel ||
               model.parent?.role === 'root')
         ) as GfxModel[]
-    ).concat(this._surface?.elementModels ?? []);
+    ).concat(primitives);
 
     this.canvasElements = [];
     this.blocks = [];
@@ -569,8 +576,6 @@ export class LayerManager extends GfxExtension {
       }
     });
 
-    this.canvasElements.sort(compare);
-    this.blocks.sort(compare);
     this._groupChildSnapshot.clear();
     this.canvasElements.forEach(element => {
       if (isGfxGroupCompatibleModel(element)) {
@@ -583,8 +588,26 @@ export class LayerManager extends GfxExtension {
       }
     });
 
-    this._initLayers();
+    this._reorder();
     this._buildCanvasLayers();
+  }
+
+  private _reorder() {
+    this.canvasElements.sort(compare);
+    this.blocks.sort(compare);
+    this._initLayers();
+  }
+
+  /**
+   * The contents of a container move along with it in the order. Many of them,
+   * or containers among them, are cheaper to place by sorting everything once.
+   */
+  private _shouldReorder(contents: GfxModel[]) {
+    const total = this.canvasElements.length + this.blocks.length;
+    return (
+      contents.length > Math.log2(total + 1) ||
+      contents.some(isGfxGroupCompatibleModel)
+    );
   }
 
   /**
@@ -635,22 +658,35 @@ export class LayerManager extends GfxExtension {
     const modelType = this._getModelType(element);
     const isContainer = isGfxGroupCompatibleModel(element);
     const isLocalElem = element instanceof GfxLocalElementModel;
+    const children = isContainer ? element.childElements : [];
 
-    if (isContainer) {
-      element.childElements.forEach(child => {
+    const array = modelType === 'canvas' ? this.canvasElements : this.blocks;
+    // A container that arrives with its contents, or an ordering of the whole
+    // canvas, can have listed the element before its own event.
+    const listed = this.layers.some(layer =>
+      (layer.set as Set<unknown>).has(element)
+    );
+    const reorder = !listed && this._shouldReorder(children);
+
+    if (reorder) {
+      array.push(element as never);
+      this._reorder();
+    } else if (!listed) {
+      children.forEach(child => {
         const childModelType = this._getModelType(child);
         removeFromOrderedArray(
           childModelType === 'canvas' ? this.canvasElements : this.blocks,
           child
         );
+        // The layers have to be in order to find the place of the container.
+        this._removeFromLayer(child, childModelType);
       });
-    }
 
-    if (!isLocalElem) {
-      insertToOrderedArray(
-        modelType === 'canvas' ? this.canvasElements : this.blocks,
-        element
-      );
+      if (!isLocalElem) {
+        insertToOrderedArray(array, element);
+      }
+
+      this._insertIntoLayer(element as GfxModel, modelType);
     }
 
     if (isContainer) {
@@ -659,10 +695,8 @@ export class LayerManager extends GfxExtension {
       );
     }
 
-    this._insertIntoLayer(element as GfxModel, modelType);
-
-    if (isContainer) {
-      element.childElements.forEach(child => child && this._updateLayer(child));
+    if (!listed && !reorder) {
+      children.forEach(child => this._updateLayer(child));
     }
     this._buildCanvasLayers();
     this.slots.layerUpdated.next({
@@ -744,7 +778,11 @@ export class LayerManager extends GfxExtension {
 
       this._groupChildSnapshot.delete(element.id);
 
-      this._refreshElementsInLayer(descendants);
+      if (this._shouldReorder(descendants)) {
+        this._reorder();
+      } else {
+        this._refreshElementsInLayer(descendants);
+      }
       this._buildCanvasLayers();
       this.slots.layerUpdated.next({
         type: 'delete',

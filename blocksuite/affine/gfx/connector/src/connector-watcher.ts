@@ -29,13 +29,51 @@ export const connectorWatcher: SurfaceMiddleware = (
     }
   };
   const pendingList = new Set<ConnectorElementModel>();
+  // While connectors are routed: the group around each element, and how many
+  // pending connectors each group contains. Searching the groups for each
+  // connector would take far too long on a large canvas.
+  let holders: Map<string, string> | undefined;
+  const unsettled = new Map<string, number>();
+  const count = (id: string, change: 1 | -1) => {
+    const seen = new Set<string>();
+    let group = holders?.get(id);
+    while (group && !seen.has(group)) {
+      seen.add(group);
+      unsettled.set(group, (unsettled.get(group) ?? 0) + change);
+      group = holders?.get(group);
+    }
+  };
+  const addPending = (connector: ConnectorElementModel) => {
+    if (!pendingList.has(connector)) {
+      pendingList.add(connector);
+      count(connector.id, 1);
+    }
+  };
+  const removePending = (connector: ConnectorElementModel) => {
+    if (pendingList.delete(connector)) {
+      count(connector.id, -1);
+    }
+  };
   const endsAtUnsettledGroup = ({ source, target }: ConnectorElementModel) =>
     [source, target].some(end => {
-      const group = end?.id && surface.getElementById(end.id);
-      return (
-        group instanceof SurfaceGroupLikeModel &&
-        [...pendingList].some(other => group.hasDescendant(other))
-      );
+      if (
+        !end?.id ||
+        !(surface.getElementById(end.id) instanceof SurfaceGroupLikeModel)
+      ) {
+        return false;
+      }
+      if (!holders) {
+        holders = new Map();
+        for (const group of surface.elementModels) {
+          if (group instanceof SurfaceGroupLikeModel) {
+            for (const child of group.childIds) {
+              holders.set(child, group.id);
+            }
+          }
+        }
+        pendingList.forEach(({ id }) => count(id, 1));
+      }
+      return !!unsettled.get(end.id);
     });
   let pendingFlag = false;
   const updatePending = () => {
@@ -45,20 +83,22 @@ export const connectorWatcher: SurfaceMiddleware = (
     // is for a connector that ends at its own group.
     const visits = new Map<ConnectorElementModel, number>();
     pendingList.forEach(connector => {
-      pendingList.delete(connector);
+      removePending(connector);
       const visit = (visits.get(connector) ?? 0) + 1;
       if (visit > maxVisits) return;
       visits.set(connector, visit);
       if (visit < maxVisits / 2 && endsAtUnsettledGroup(connector)) {
-        pendingList.add(connector);
+        addPending(connector);
       } else {
         updateConnectorPath(connector);
       }
     });
+    holders = undefined;
+    unsettled.clear();
     pendingFlag = false;
   };
   const addToUpdateList = (connector: ConnectorElementModel) => {
-    pendingList.add(connector);
+    addPending(connector);
 
     if (!pendingFlag) {
       pendingFlag = true;
