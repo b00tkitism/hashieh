@@ -459,6 +459,26 @@ test('files of 10 MB reach the model, and other text than base64 does not', asyn
   }
 });
 
+test('long material in several messages of the user reaches the model whole', async t => {
+  const { app } = t.context;
+  await app.signupV1();
+  const workspace = await createWorkspace(app);
+  // How clients send text that would be too long as one JSON message.
+  const line = 'She said "yes" and went on to the next one of the houses.\n';
+  const note = line.repeat(Math.floor(262_100 / 2 / line.length));
+  const texts = ['Shorten this', `First\n${note}`, `Second\n${note}`];
+  const { status } = await send(app, {
+    workspaceId: workspace.id,
+    messages: texts.map(text => ({ role: 'user', text })),
+  });
+  t.is(status, 200);
+  const [, ...messages] = provider.calls[0].request.messages;
+  t.deepEqual(
+    messages,
+    texts.map(text => ({ role: 'user', content: [{ type: 'text', text }] }))
+  );
+});
+
 test('only members of a workspace can send, and only valid requests', async t => {
   const { app, db } = t.context;
   await app.signupV1();

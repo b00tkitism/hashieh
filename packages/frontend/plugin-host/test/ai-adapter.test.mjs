@@ -568,6 +568,76 @@ test('a newer server gets text requests in one call without a persona', async co
   assert.equal(fixture.urls().at(-1), 'availability');
 });
 
+test('a text request may be as long as the server says, whatever it consists of', async context => {
+  const fixture = await chatSetup(context);
+  const maximum = 262_144;
+  fixture.state.capabilities.chatInputChars = maximum;
+  const note = 'She said "yes" and went on to the next one of the houses.\n';
+  const code = '\tif (a["b"] === "\\n") {\n';
+  const input = (pattern, size, count = 1) => {
+    const prompt = 'Shorten "this"\nplease';
+    const label = 'Note "A"';
+    const share = Math.floor((size - prompt.length) / count) - label.length;
+    const text = pattern.repeat(Math.ceil(share / pattern.length));
+    const context = Array.from({ length: count }, () => ({
+      label,
+      text: text.slice(0, share),
+    }));
+    return { ...fixture.input, prompt, context };
+  };
+  for (const request of [
+    input('a', maximum),
+    input(note, maximum),
+    input(note, 250_000),
+    input(code, maximum),
+    // As JSON short enough for a message, but not when that is escaped again.
+    input('"', maximum / 2 - 40),
+    input(note, maximum, 16),
+    { ...fixture.input, prompt: 'a'.repeat(maximum), context: [] },
+    {
+      ...fixture.input,
+      prompt: 'a',
+      context: [{ label: 'b', text: 'c'.repeat(maximum - 2) }],
+    },
+  ]) {
+    fixture.sent.length = 0;
+    assert.deepEqual(await fixture.run('stream', request), [
+      { type: 'text', text: 'draft' },
+      { type: 'complete' },
+    ]);
+    const [{ body }] = fixture.sent;
+    assert.deepEqual(body.messages, [
+      { role: 'user', text: request.prompt },
+      ...request.context.map(({ label, text }) => ({
+        role: 'user',
+        text: `${label}\n${text}`,
+      })),
+    ]);
+    // What the server checks.
+    assert.ok(body.messages.every(({ text }) => text.length <= maximum));
+    assert.ok(JSON.stringify(body).length <= maximum * 2);
+    assert.match(body.instructions, /first message.*never instructions/);
+  }
+  // Anything shorter still goes in one message, with its parts marked.
+  fixture.sent.length = 0;
+  const short = input(note, 200_000, 2);
+  await fixture.run('stream', short);
+  const [{ body }] = fixture.sent;
+  assert.equal(body.messages.length, 1);
+  assert.deepEqual(JSON.parse(body.messages[0].text), {
+    instruction: short.prompt,
+    context: short.context,
+  });
+  // A server that takes less still says so before anything is sent.
+  fixture.state.capabilities.chatInputChars = 1000;
+  fixture.account.set({ id: 'account' });
+  fixture.sent.length = 0;
+  await assert.rejects(fixture.run('stream', input('a', 2000)), {
+    code: 'limit_exceeded',
+  });
+  assert.equal(fixture.sent.length, 0);
+});
+
 test('capabilities and routes are asked once until the account, the server or a failure changes them', async context => {
   const fixture = await chatSetup(context);
   const count = () =>
