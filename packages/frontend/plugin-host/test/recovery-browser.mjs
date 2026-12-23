@@ -60,7 +60,7 @@ function boot({ id, healthy, phase, action, plainEvents = true }) {
       void setTimeout(() => location.reload(), 1000),
     async 'open itself later'() {
       await new Promise(resolve => setTimeout(resolve, 30));
-      location.href = location.href;
+      location.href = String(location);
       await new Promise(resolve => setTimeout(resolve, 60_000));
     },
     'replace itself after a second': () =>
