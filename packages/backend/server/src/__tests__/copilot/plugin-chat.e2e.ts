@@ -5,12 +5,14 @@ import { type IncomingMessage, request as httpRequest } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import serverNativeModule from '@affine/server-native';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { PrismaClient } from '@prisma/client';
 import type { TestFn } from 'ava';
 import ava from 'ava';
 
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { Models } from '../../models';
+import { configureBodyParsers } from '../../server';
 import { createTestingApp, createWorkspace, type TestingApp } from '../utils';
 import { sse2array } from '../utils/copilot';
 
@@ -79,7 +81,10 @@ test.before(async t => {
       },
     };
   };
-  const app = await createTestingApp();
+  const app = await createTestingApp({
+    // The real limits, since files are larger than ordinary requests.
+    tapApp: app => configureBodyParsers(app as NestExpressApplication, ''),
+  });
   t.context = {
     app,
     db: app.get(PrismaClient),
@@ -394,6 +399,66 @@ test('a busy provider is told apart from a used-up quota', async t => {
   t.is(provider.calls.length, 0);
 });
 
+test('a request without a usable model is told apart from a failed one', async t => {
+  const { app } = t.context;
+  await app.signupV1();
+  const workspace = await createWorkspace(app);
+  const body = {
+    workspaceId: workspace.id,
+    messages: [{ role: 'user', text: 'question' }],
+  };
+  for (const [refusal, status] of [
+    ['[affine-runtime:invalid_state] no_compatible_target', 501],
+    ['[affine-runtime:invalid_state] byok_disabled', 501],
+    ['[affine-runtime:invalid_input] target_unavailable', 501],
+    ['managed_target_unavailable', 501],
+    ['database is not reachable', 500],
+  ] as const) {
+    provider.refuse = refusal;
+    t.is((await send(app, body)).status, status, refusal);
+  }
+  t.is(provider.calls.length, 0);
+  // Only the content of a request can also rule out every model.
+  provider.refuse = undefined;
+  provider.events = [{ type: 'error', message: 'no_compatible_target' }];
+  t.is((await send(app, body)).status, 501);
+});
+
+test('files of 10 MB reach the model, and other text than base64 does not', async t => {
+  const { app } = t.context;
+  await app.signupV1();
+  const workspace = await createWorkspace(app);
+  const ask = (...files: string[]) =>
+    send(app, {
+      workspaceId: workspace.id,
+      messages: [
+        {
+          role: 'user',
+          text: '',
+          files: files.map(data => ({ mimeType: 'image/jpeg', data })),
+        },
+      ],
+    });
+  const megabytes = (size: number) =>
+    Buffer.alloc(size * 1024 * 1024, 'synthetic').toString('base64');
+  for (const size of [3, 10]) {
+    const data = megabytes(size);
+    t.is((await ask(data)).status, 200, `${size} MB`);
+    const { content } =
+      provider.calls[provider.calls.length - 1].request.messages.at(-1);
+    t.true(content.at(-1).source.data === data);
+  }
+  provider.calls = [];
+  t.is((await ask(megabytes(6), megabytes(5))).status, 400);
+  for (const data of ['aGk', 'aG=k', 'a===', '====', 'aG k', 'aG-_', '']) {
+    t.is((await ask(data)).status, 400, data);
+  }
+  t.is(provider.calls.length, 0);
+  for (const data of ['aGkh', 'aGk=', 'aA==']) {
+    t.is((await ask(data)).status, 200, data);
+  }
+});
+
 test('only members of a workspace can send, and only valid requests', async t => {
   const { app, db } = t.context;
   await app.signupV1();
@@ -456,9 +521,14 @@ test('a lost connection stops the model and leaves no text', async t => {
   );
   const [response] = (await once(request, 'response')) as [IncomingMessage];
   response.on('error', () => {});
+  let received = '';
   for await (const chunk of response.iterator({ destroyOnReturn: false })) {
-    if (String(chunk).includes('draft')) break;
+    received += String(chunk);
+    if (/^event: ping$[^]*\n\n$/m.test(received)) break;
   }
+  t.regex(received, /draft/);
+  // Clients take this for a sign of life while the model is silent.
+  t.regex(received, /event: ping\nid: \d+\ndata: \n\n$/);
   t.is(provider.aborted, 0);
   request.destroy();
   for (let attempt = 0; attempt < 100 && !provider.aborted; attempt++) {

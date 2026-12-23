@@ -29,6 +29,15 @@ const toolName = z.string().regex(/^[\w-]{1,64}$/);
 const text = z.string().max(PLUGIN_CHAT_INPUT_CHARS);
 const object = z.record(z.string(), z.unknown());
 
+/** The check of zod repeats a group, which overflows the stack from 2 MB on. */
+function isBase64(value: string) {
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  return (
+    value.length % 4 === 0 &&
+    !/[^A-Za-z0-9+/]/.test(value.slice(0, value.length - padding))
+  );
+}
+
 export const PluginChatSchema = z
   .object({
     workspaceId: id,
@@ -53,7 +62,7 @@ export const PluginChatSchema = z
                         'image/gif',
                         'application/pdf',
                       ]),
-                      data: z.string().min(1).base64(),
+                      data: z.string().min(1).refine(isBase64),
                     })
                     .strict()
                 )

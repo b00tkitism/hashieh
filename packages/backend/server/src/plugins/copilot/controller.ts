@@ -52,6 +52,7 @@ import {
   ActionStreamHost,
   projectActionEventToChatEvent,
 } from './runtime/hosts/action-stream-host';
+import { isRouteUnavailable } from './runtime/native-errors';
 import {
   PLUGIN_CHAT_INPUT_CHARS,
   type PluginChatChunk,
@@ -142,15 +143,17 @@ export class CopilotController implements BeforeApplicationShutdown {
       /^(?:\[[^\]]*\] )?upstream returned status 429\b/.test(error.message);
     const status = isRateLimited
       ? 429
-      : error &&
-          typeof error === 'object' &&
-          'status' in error &&
-          typeof error.status === 'number' &&
-          [400, 401, 402, 403, 404, 408, 429, 500, 501, 503, 504].includes(
-            error.status
-          )
-        ? error.status
-        : 500;
+      : isRouteUnavailable(error)
+        ? 501
+        : error &&
+            typeof error === 'object' &&
+            'status' in error &&
+            typeof error.status === 'number' &&
+            [400, 401, 402, 403, 404, 408, 429, 500, 501, 503, 504].includes(
+              error.status
+            )
+          ? error.status
+          : 500;
     return of({ type: 'error', data: { status } });
   }
 
