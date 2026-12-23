@@ -1401,6 +1401,7 @@
   "com.affine.plugins.unsaved.retry": "Try again",
   "com.affine.plugins.unsaved.file": "Save as file",
   "com.affine.plugins.unsaved.discard": "Discard",
+  "com.affine.plugins.unsaved.newer": "The last file does not have the newest changes. Save as file again to include them.",
   "com.affine.plugins.unsaved.not-moved": "Some plugin data could not be copied to the new workspace. The local workspace was kept, so nothing is lost.",
   "com.affine.plugins.workspace-data.export-title": "Include plugin data for the whole workspace?",
   "com.affine.plugins.workspace-data.export-message": "The ZIP always contains this page with its plugin data and files. Plugins also keep data for the whole workspace, such as study schedules, and it can mention other pages. Include it in a backup. Leave it out if you want to share the ZIP.",

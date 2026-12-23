@@ -707,6 +707,91 @@ test('only a file that is known to be stored replaces a failed batch', async t =
   ]);
 });
 
+for (const failsAfter of [false, true]) {
+  const when = failsAfter ? 'just after' : 'before';
+  test(`a batch that fails ${when} the user saved a file is kept`, async t => {
+    const key = `exported-${failsAfter}`;
+    const { local, host } = await setup(t, workspace(key));
+    const store = await local.open('notes');
+    t.mock.method(console, 'error', () => {});
+    let answer;
+    let file;
+    host.options.nativeSave = blob => {
+      file = blob;
+      return new Promise(resolve => (answer = resolve));
+    };
+    const writes = failWrites(t);
+    const pending = [{ key: 'one', value: 'first' }];
+    const writer = local.writer('notes', () => pending.splice(0));
+    await main.flushWriters();
+    const exported = async () => JSON.parse(await file.text()).changes;
+    const save = () => {
+      if (!window.document.querySelector('dialog')) {
+        notices()[0].querySelector('.ext-toast-action').click();
+      }
+      const panel = window.document.querySelector('dialog');
+      panel.querySelectorAll('.ext-footer button')[1].click();
+      return panel.querySelector('[role=status]');
+    };
+    const status = save();
+    await until(() => answer);
+    // The save dialog of a phone hides the page, so the host asks for more.
+    pending.push({ key: 'two', value: 'second' });
+    const flushed = main.flushWriters();
+    if (!failsAfter) {
+      await flushed;
+    }
+    answer({ saved: true });
+    await flushed;
+    await wait();
+    assert.deepEqual(await exported(), [{ key: 'one', value: 'first' }]);
+    assert.equal(host.unsavedWork.labels().length, 1);
+    if (!failsAfter) {
+      assert.equal(status.textContent, 'com.affine.plugins.unsaved.newer');
+    }
+    // Another file has everything, and then nothing is left to lose.
+    answer = undefined;
+    save();
+    await until(() => answer);
+    answer({ saved: true });
+    await until(() => !host.unsavedWork.labels().length);
+    assert.deepEqual(await exported(), [
+      { key: 'one', value: 'first' },
+      { key: 'two', value: 'second' },
+    ]);
+    writes.mock.restore();
+    await writer.close();
+    assert.deepEqual(await pairs(store), []);
+  });
+}
+
+test('discarding after a download warns once about changes it lacks', async t => {
+  const { local, host } = await setup(t, workspace('downloaded'));
+  await local.open('notes');
+  t.mock.method(console, 'error', () => {});
+  // Nobody can tell whether the file was stored.
+  const nativeSave = t.mock.fn(async () => undefined);
+  host.options.nativeSave = nativeSave;
+  failWrites(t);
+  const pending = [{ key: 'one', value: 'first' }];
+  local.writer('notes', () => pending.splice(0));
+  await main.flushWriters();
+  notices()[0].querySelector('.ext-toast-action').click();
+  const panel = window.document.querySelector('dialog');
+  const [discard, file] = panel.querySelectorAll('.ext-footer button');
+  const status = panel.querySelector('[role=status]');
+  file.click();
+  await until(() => nativeSave.mock.callCount() && !file.disabled);
+  pending.push({ key: 'one', value: 'newer' });
+  await main.flushWriters();
+  discard.click();
+  await until(() => !discard.disabled);
+  assert.equal(host.unsavedWork.labels().length, 1);
+  assert.equal(status.textContent, 'com.affine.plugins.unsaved.newer');
+  discard.click();
+  await until(() => !host.unsavedWork.labels().length);
+});
+
 test('a dismissed failure is tried again with the next flush', async t => {
   const { local, host } = await setup(t, workspace('dismissed'));
   await local.open('notes');

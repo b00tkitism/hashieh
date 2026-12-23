@@ -174,6 +174,8 @@ export function offerUnsavedChanges(
     return notify(message, { kind: 'error', durationMs: null });
   }
   let panel: Disposable | undefined;
+  /** What the last file has that the user may have stored. */
+  let inFile: Set<Prepared> | undefined;
   lifetime.add(work.hold(plugin, I18n['com.affine.plugins.unsaved.changes']()));
   lifetime.add(() => panel?.dispose());
 
@@ -189,6 +191,21 @@ export function offerUnsavedChanges(
       },
     });
     lifetime.add(notice.dispose);
+  }
+
+  /**
+   * Give the changes up. More of them can have failed since the file was made,
+   * for example because its save dialog hid the page. Then this keeps them all,
+   * so that the next file is complete, and returns what to tell the user.
+   */
+  function giveUp() {
+    const saved = inFile;
+    inFile = undefined;
+    if (saved && !current().every(change => saved.has(change))) {
+      return I18n['com.affine.plugins.unsaved.newer']();
+    }
+    discard();
+    return '';
   }
 
   function choose() {
@@ -220,20 +237,24 @@ export function offerUnsavedChanges(
       const again = button(I18n['com.affine.plugins.unsaved.retry'](), retry);
       again.className = 'ext-accept';
       footer.append(
-        button(I18n['com.affine.plugins.unsaved.discard'](), async () =>
-          discard()
-        ),
+        button(I18n['com.affine.plugins.unsaved.discard'](), async () => {
+          status.textContent = giveUp();
+        }),
         button(I18n['com.affine.plugins.unsaved.file'](), async () => {
           // The download can outlast this panel.
           const { files } = platformFiles(new Lifetime(), nativeSave);
+          const changes = current();
           const result = await files.save(
             `${name} – ${collection.slice(0, 80)}.json`,
-            unsavedFile(plugin, collection, current())
+            unsavedFile(plugin, collection, changes)
           );
+          if (result !== 'cancelled') {
+            inFile = new Set(changes);
+          }
           // Nobody can tell whether a download or a shared copy was stored.
           // The user can check it and then discard the changes.
           if (result === 'saved') {
-            discard();
+            status.textContent = giveUp();
           }
         }),
         again

@@ -5710,6 +5710,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.unsaved.discard"](): string;
     /**
+      * `The last file does not have the newest changes. Save as file again to include them.`
+      */
+    ["com.affine.plugins.unsaved.newer"](): string;
+    /**
       * `Some plugin data could not be copied to the new workspace. The local workspace was kept, so nothing is lost.`
       */
     ["com.affine.plugins.unsaved.not-moved"](): string;
