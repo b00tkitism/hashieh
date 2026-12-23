@@ -3,8 +3,10 @@ import {
   IconButton,
   Modal,
   startViewTransition,
+  useConfirmModal,
 } from '@affine/component';
 import { getStoreManager } from '@affine/core/blocksuite/manager/store';
+import { askWorkspaceData } from '@affine/core/components/hooks/affine/workspace-data-prompt';
 import { useAsyncCallback } from '@affine/core/components/hooks/affine-async-hooks';
 import { useNavigateHelper } from '@affine/core/components/hooks/use-navigate-helper';
 import {
@@ -109,6 +111,7 @@ type ImportFunctionArgs = {
   importAffineFile: () => Promise<WorkspaceMetadata | undefined>;
   importService?: ImportService;
   context: ImportRunContext;
+  confirmWorkspaceData: () => Promise<boolean>;
 };
 
 function toImportErrorState(error: unknown): ImportErrorState {
@@ -392,7 +395,7 @@ const importConfigs: Record<ImportType, ImportConfig> = {
   },
   snapshot: {
     fileOptions: { acceptType: 'Zip', multiple: false },
-    importFunction: async ({ docCollection, files }) => {
+    importFunction: async ({ docCollection, files, confirmWorkspaceData }) => {
       const file = files.length === 1 ? files[0] : null;
       if (!file) {
         throw new Error('Expected a single zip file for snapshot import');
@@ -416,7 +419,8 @@ const importConfigs: Record<ImportType, ImportConfig> = {
                 message: `Skipped ${docs} document snapshot(s) that could not be imported`,
               });
             }
-          }
+          },
+          confirmWorkspaceData
         )
       )
         .filter((doc): doc is NonNullable<typeof doc> => doc !== undefined)
@@ -712,6 +716,7 @@ export const ImportDialog = ({
     };
   }, [globalDialogService]);
 
+  const { openConfirmModal } = useConfirmModal();
   const handleImport = useAsyncCallback(
     async (type: ImportType) => {
       setImportError(null);
@@ -762,6 +767,8 @@ export const ImportDialog = ({
           files,
           importAffineFile: handleImportAffineFile,
           importService,
+          confirmWorkspaceData: () =>
+            askWorkspaceData(openConfirmModal, 'import', t),
           context: {
             signal: abortController.signal,
             onProgress: progress => {
@@ -803,7 +810,7 @@ export const ImportDialog = ({
         logger.error('Failed to import', error);
       }
     },
-    [docCollection, handleImportAffineFile, importService, t]
+    [docCollection, handleImportAffineFile, importService, openConfirmModal, t]
   );
 
   const finishImport = useCallback(() => {

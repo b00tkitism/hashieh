@@ -30,6 +30,8 @@ import {
   removeBlockData,
   replaceBlockData,
   restoreBlockData,
+  restoreWorkspaceData,
+  saveWorkspaceData,
   snapshotMiddleware,
 } from './snapshot';
 import {
@@ -80,6 +82,10 @@ export async function bootPluginHost(platform: Platform) {
   transferHooks.afterCopy.add(replaceBlockData);
   transferHooks.afterRebuild.add(restoreBlockData);
   transferHooks.archiveNotices.set('plugins', archiveNotice);
+  transferHooks.archiveData.set('plugins', {
+    save: saveWorkspaceData,
+    restore: restoreWorkspaceData,
+  });
   if (!BUILD_CONFIG.enablePlugins) {
     return;
   }

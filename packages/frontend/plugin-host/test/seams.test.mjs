@@ -144,6 +144,18 @@ for (const file of [
 ]) {
   seams['../../blocksuite/affine/' + file] = ['deleteJoinedBlock'];
 }
+// Files and workspace data of plugins outlive the plugins themselves.
+for (const [file, name] of [
+  ['core/src/modules/blob-management/entity/unused-blobs.ts', 'pluginBlobKeys'],
+  [
+    '../../blocksuite/affine/widgets/linked-doc/src/transformers/zip.ts',
+    'archiveData',
+  ],
+  ['core/src/components/hooks/affine/use-export-page.ts', 'askWorkspaceData'],
+  ['core/src/desktop/dialogs/import/index.tsx', 'askWorkspaceData'],
+]) {
+  seams[file] = [...(seams[file] ?? []), name];
+}
 // Every "Duplicate" action that does not go through a snapshot.
 for (const file of [
   'blocks/attachment/src/configs/toolbar.ts',

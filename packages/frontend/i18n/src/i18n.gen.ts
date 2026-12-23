@@ -5672,6 +5672,38 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.archive-recovery"](): string;
     /**
+      * `Include plugin data for the whole workspace?`
+      */
+    ["com.affine.plugins.workspace-data.export-title"](): string;
+    /**
+      * `The ZIP always contains this page with its plugin data and files. Plugins also keep data for the whole workspace, such as study schedules, and it can mention other pages. Include it in a backup. Leave it out if you want to share the ZIP.`
+      */
+    ["com.affine.plugins.workspace-data.export-message"](): string;
+    /**
+      * `Include`
+      */
+    ["com.affine.plugins.workspace-data.include"](): string;
+    /**
+      * `This page only`
+      */
+    ["com.affine.plugins.workspace-data.page-only"](): string;
+    /**
+      * `Add plugin data for the whole workspace?`
+      */
+    ["com.affine.plugins.workspace-data.import-title"](): string;
+    /**
+      * `This ZIP also contains data that plugins keep for a whole workspace. Everyone in this workspace will receive it. Values that the workspace already has stay as they are. Add it only if you trust the source of the ZIP.`
+      */
+    ["com.affine.plugins.workspace-data.import-message"](): string;
+    /**
+      * `Add`
+      */
+    ["com.affine.plugins.workspace-data.add"](): string;
+    /**
+      * `Skip`
+      */
+    ["com.affine.plugins.workspace-data.skip"](): string;
+    /**
       * `Plugin host disabled`
       */
     ["com.affine.plugins.off"](): string;

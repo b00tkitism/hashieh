@@ -33,6 +33,21 @@ export const transferHooks = {
       generateId: () => string
     ) => DocSnapshot | undefined
   >(),
+  // Data outside documents that an archive can carry when the user wants it.
+  // `ids` maps the document and block IDs in the archive to the imported ones.
+  // Both functions name the blobs that belong to the data, and `restore`
+  // their MIME types, which file names in an archive cannot always express.
+  archiveData: new Map<
+    string,
+    {
+      save(root: Doc): { data: unknown; blobs: string[] } | undefined;
+      restore(
+        root: Doc,
+        data: unknown,
+        ids: ReadonlyMap<string, string>
+      ): { id: string; type?: string }[];
+    }
+  >(),
 };
 
 /**

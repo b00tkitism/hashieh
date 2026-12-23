@@ -1,4 +1,4 @@
-import { notify } from '@affine/component';
+import { notify, useConfirmModal } from '@affine/component';
 import {
   pushGlobalLoadingEventAtom,
   resolveGlobalLoadingEventAtom,
@@ -33,6 +33,7 @@ import { useSetAtom } from 'jotai';
 import { nanoid } from 'nanoid';
 
 import { useAsyncCallback } from '../affine-async-hooks';
+import { askWorkspaceData } from './workspace-data-prompt';
 
 type ExportType =
   | 'pdf'
@@ -47,6 +48,7 @@ interface ExportHandlerOptions {
   page: Store;
   editorContainer: AffineEditorContainer;
   type: ExportType;
+  workspaceData?: boolean;
 }
 
 interface AdapterResult {
@@ -174,6 +176,7 @@ async function exportHandler({
   page,
   type,
   editorContainer,
+  workspaceData,
 }: ExportHandlerOptions): Promise<boolean> {
   const editorRoot = document.querySelector('editor-host');
   track.$.sharePanel.$.export({
@@ -190,7 +193,8 @@ async function exportHandler({
       await ZipTransformer.exportDocs(
         page.workspace,
         getAFFiNEWorkspaceSchema(),
-        [page]
+        [page],
+        { workspaceData }
       );
       return true;
     case 'pdf':
@@ -218,6 +222,7 @@ export const useExportPage = () => {
   const pushGlobalLoadingEvent = useSetAtom(pushGlobalLoadingEventAtom);
   const resolveGlobalLoadingEvent = useSetAtom(resolveGlobalLoadingEventAtom);
   const t = useI18n();
+  const { openConfirmModal } = useConfirmModal();
 
   const onClickHandler = useAsyncCallback(
     async (type: ExportType) => {
@@ -226,6 +231,10 @@ export const useExportPage = () => {
       // editor container is wrapped by a proxy, we need to get the origin
       const originEditorContainer = (editorContainer as any)
         .origin as AffineEditorContainer;
+      const workspaceData =
+        type === 'snapshot' &&
+        ZipTransformer.hasWorkspaceData(blocksuiteDoc.workspace) &&
+        (await askWorkspaceData(openConfirmModal, 'export', t));
 
       const globalLoadingID = nanoid();
       pushGlobalLoadingEvent({
@@ -236,6 +245,7 @@ export const useExportPage = () => {
           page: blocksuiteDoc,
           type,
           editorContainer: originEditorContainer,
+          workspaceData,
         });
 
         if (!success) {
@@ -269,6 +279,7 @@ export const useExportPage = () => {
     [
       blocksuiteDoc,
       editorContainer,
+      openConfirmModal,
       pushGlobalLoadingEvent,
       resolveGlobalLoadingEvent,
       t,
