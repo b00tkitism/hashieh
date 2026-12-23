@@ -116,12 +116,25 @@ export function journalsAPI(context: DataContext) {
       const id = documents.newId();
       const release = binding.attribute([id], plugin);
       let keep: () => void;
+      let opened: string;
       try {
         keep = documents.hold();
-        core.journals.create(id, date);
+        opened = core.journals.create(id, date);
       } catch (error) {
         release();
         throw error;
+      }
+      // The app had one that was not found above, so no note has the new ID.
+      if (opened !== id) {
+        release();
+        keep();
+        if (!visible(context, workspace, opened)) {
+          throw new PluginError(
+            'permission_denied',
+            'This account may not read that journal'
+          );
+        }
+        return complete(opened);
       }
       // The note is theirs to use at once, so this goes on without the plugin.
       const copy = core.journals.settled(id) ?? Promise.resolve();

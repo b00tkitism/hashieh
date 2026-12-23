@@ -96,26 +96,23 @@ export function coreOrganisation(source: Workspace) {
     journals: {
       /**
        * In the order of the note list, so that the first one of a date is the
-       * one that the app opens. Trashed and deleted journals are still in here.
+       * one that the app opens, and with the properties as the app reads them,
+       * which include dates that older versions stored. Trashed journals are
+       * still in here.
        */
-      all() {
-        const order = new Map(
-          scope
-            .get(DocsService)
-            .list.docs$.value.map((doc, index) => [doc.id, index])
-        );
-        const at = (id: string) => order.get(id) ?? order.size;
-        return database()
-          .db.docProperties.find()
-          .flatMap(({ id, journal }) =>
-            journal && day.test(journal) ? { id, date: journal } : []
-          )
-          .sort((a, b) => at(a.id) - at(b.id));
-      },
-      /** A new journal note, made as the app makes it, with its template. */
-      create(id: string, date: string) {
-        journals().ensureJournalByDate(date, id);
-      },
+      all: () =>
+        scope.get(DocsService).list.docs$.value.flatMap(doc => {
+          const { journal } = doc.getProperties();
+          return journal && day.test(journal)
+            ? { id: doc.id, date: journal }
+            : [];
+        }),
+      /**
+       * A new journal note, made as the app makes it, with its template. Gives
+       * the journal that the app has for the date, which may be an older one.
+       */
+      create: (id: string, date: string) =>
+        journals().ensureJournalByDate(date, id).id,
       /** Settles when the template of a new journal has been copied. */
       settled: (id: string) => journals().templateCopy(id),
     },

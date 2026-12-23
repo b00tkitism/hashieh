@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { BehaviorSubject, Subject } from 'rxjs';
 
 import { app, openWorkspace, sync } from './documents-fixture.mjs';
+import { Y } from './load-module.mjs';
 
 const code = value => ({ code: value });
 const settle = () => new Promise(setImmediate);
@@ -992,4 +993,64 @@ test('a collection that two devices changed is the copy the app uses', async t =
   await ctx.collections.remove(ws, id);
   assert.deepEqual(await ctx.collections.list(ws), []);
   assert.deepEqual(stored(), []);
+});
+
+/** A journal date as AFFiNE versions before the properties table stored it. */
+function oldJournal(workspace, id, date) {
+  const map = entries => new Y.Map(Object.entries(entries));
+  const root = workspace.rootYDoc.getMap('affine:workspace-properties');
+  if (!root.get('pageProperties')) {
+    root.set('pageProperties', new Y.Map());
+  }
+  root
+    .get('pageProperties')
+    .set(id, map({ system: map({ journal: map({ value: date }) }) }));
+}
+
+test('a journal of an older AFFiNE version is a journal of its day', async t => {
+  const { ctx, ws, scope, workspace } = await open(t);
+  const date = '2024-03-04';
+  const old = await ctx.docs.create(ws, { title: date });
+  const days = [];
+  ctx.journals.onDidChange(ws, () =>
+    days.push(ctx.journals.list(ws).map(entry => entry.date))
+  );
+  // An event shows that the watch is running.
+  await ctx.journals.ensure(ws, '2024-01-01');
+  await until(() => days.length > 0, 'the first journal event');
+  oldJournal(workspace, old, date);
+  await until(() => days.at(-1).includes(date), 'the old journal event');
+  assert.deepEqual(
+    scope
+      .get(app.JournalService)
+      .journalsByDate$(date)
+      .value.map(doc => doc.id),
+    [old]
+  );
+  assert.deepEqual(ctx.journals.get(ws, date), [old]);
+  assert.equal(ctx.journals.date(ws, old), date);
+  assert.deepEqual(ctx.journals.list(ws, { from: '2024-02-01' }), [
+    { date, docIds: [old] },
+  ]);
+  assert.equal(await ctx.journals.ensure(ws, date), old);
+  assert.equal(ctx.docs.list(ws).length, 2);
+
+  // As in the app, a later change in the new store wins.
+  await ctx.docs.updateMeta(ws, old, { journal: null });
+  assert.deepEqual(ctx.journals.get(ws, date), []);
+  assert.equal(ctx.journals.date(ws, old), undefined);
+});
+
+test('ensure never returns the ID of a note that was not made', async t => {
+  const { ctx, ws, host } = await open(t);
+  const date = '2026-09-10';
+  const held = await ctx.journals.ensure(ws, date);
+  const services = app.organisationServices();
+  // The app holds a journal that the list of journals does not show.
+  host.binding.organisation = workspace => {
+    const core = services(workspace);
+    return { ...core, journals: { ...core.journals, all: () => [] } };
+  };
+  assert.equal(await ctx.journals.ensure(ws, date), held);
+  assert.equal(ctx.docs.list(ws).length, 1);
 });
