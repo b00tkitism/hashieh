@@ -95,12 +95,12 @@ window.openSlots = async code => {
   window.show({ docId: 'one' });
 };
 
-window.openEditor = async code => {
+window.openEditor = async (code, mode = 'page') => {
   await start(code, true);
   effects();
   const { extensions } = window.host;
   const hook = kind => ({
-    setup: di => extensions.applyExtensions(di, kind, 'page'),
+    setup: di => extensions.applyExtensions(di, kind, mode),
   });
   const schema = new Schema();
   schema.register(AffineSchemas);
@@ -138,6 +138,16 @@ window.openEditor = async code => {
       [`${id}.chip`]: 'a',
       [`${id}.note`]: 'first',
     });
+    for (const [name, text] of [
+      ['first', 'alpha beta'],
+      ['second', 'gamma delta'],
+    ]) {
+      blocks[name] = store.addBlock(
+        'affine:paragraph',
+        { text: new Text(text) },
+        note
+      );
+    }
   });
   store.resetHistory();
   window.save = (block, props) => store.updateBlock(block, props);
@@ -153,7 +163,8 @@ window.openEditor = async code => {
   };
   const editor = new TestAffineEditorContainer();
   editor.doc = store;
-  editor.pageSpecs = [...getTestViewManager().get('page'), hook('views')];
+  editor[`${mode}Specs`] = [...getTestViewManager().get(mode), hook('views')];
+  editor.mode = mode;
   const app = document.createElement('div');
   app.style.cssText = 'width:900px;height:700px;overflow:auto';
   app.append(editor);

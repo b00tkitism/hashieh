@@ -10,6 +10,7 @@ import {
 } from './contributions';
 import { type MountContent, MountPoint } from './mount';
 import type { modules } from './shared';
+import { separateFields, separateSelection } from './view-selection';
 
 type Modules = typeof modules;
 type Content = MountContent & { fallback: string };
@@ -40,6 +41,11 @@ function defineViews(shared: Modules) {
           run: ({ lifetime }, call) => lifetime.timed('view', call)(),
         });
 
+        constructor() {
+          super();
+          separateFields(this);
+        }
+
         set content(next: Content) {
           this.value = next;
           if (this.isConnected) {
@@ -58,6 +64,7 @@ function defineViews(shared: Modules) {
         }
       }
     );
+    separateSelection('affine-ext-mount');
   }
   if (customElements.get('affine-ext-block')) {
     return;

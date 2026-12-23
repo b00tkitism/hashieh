@@ -282,6 +282,245 @@ await check('an inline view follows its attributes in place', async page => {
   await until(page, 'chip', { mount: 1, update: 1, dispose: 0 });
 });
 
+// What the user selected in the note before turning to a card.
+const selections = {
+  caret: async (page, line) => {
+    await line('alpha beta').click();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+  },
+  word: async (page, line) => {
+    await line('alpha beta').click();
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press('Shift+ArrowRight');
+    }
+  },
+  'two lines': async (page, line) => {
+    const [from, to] = await Promise.all(
+      ['alpha beta', 'gamma delta'].map(text => line(text).boundingBox())
+    );
+    await page.mouse.move(from.x + 20, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 30, to.y + to.height / 2, { steps: 5 });
+    await page.mouse.up();
+  },
+  blocks: page =>
+    page.evaluate(() => {
+      const { selection } = editor.std;
+      const { BlockSelection } =
+        __AFFINE_EXT__.modules['@blocksuite/affine/std'];
+      selection.setGroup(
+        'note',
+        [blocks.first, blocks.second].map(blockId =>
+          selection.create(BlockSelection, { blockId })
+        )
+      );
+    }),
+};
+const noteState = page =>
+  page.evaluate(() => ({
+    order: store.getModelById(blocks.first).parent.children.map(b => b.id),
+    texts: Object.values(blocks).map(
+      id => store.getModelById(id)?.text.toString() ?? null
+    ),
+  }));
+const selected = (page, count) =>
+  page.waitForFunction(
+    count => editor.std.selection.getGroup('note').length === count,
+    count
+  );
+const focusedField = page =>
+  page.evaluate(() => {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) {
+      el = el.shadowRoot.activeElement;
+    }
+    return el && 'value' in el ? el.value : `focus on ${el?.tagName}`;
+  });
+
+for (const [selection, select] of Object.entries(selections)) {
+  await check(
+    `keys in a card's field spare a selected ${selection}`,
+    async page => {
+      await page.evaluate(code => openEditor(code), blocks);
+      await page.locator('.react-card input').waitFor();
+      // A field in a shadow root, reached from a button beside it.
+      await page.evaluate(() => {
+        const shadow = document.createElement('div');
+        shadow.className = 'shadow-card';
+        document.querySelector('.react-card').parentElement.append(shadow);
+        shadow.attachShadow({ mode: 'open' }).innerHTML =
+          '<button>Edit</button><input value="hello">';
+      });
+      const line = text => page.locator('v-line', { hasText: text });
+      for (const [name, field] of [
+        ['block', page.locator('.react-card input')],
+        ['inline', page.locator('.chip')],
+        ['shadow', page.locator('.shadow-card input')],
+        ['focus()', page.locator('.lit-card input')],
+      ]) {
+        await field.evaluate(el => (el.value = 'hello'));
+        await select(page, line);
+        await selected(page, selection === 'blocks' ? 2 : 1);
+        const before = await noteState(page);
+        if (name === 'focus()') {
+          await field.evaluate(el => el.focus());
+        } else {
+          // The toolbar for the selected text can lie over the field.
+          await page.evaluate(() =>
+            document.querySelector('affine-toolbar-widget')?.remove()
+          );
+          if (name === 'shadow') {
+            await page.locator('.shadow-card button').click();
+          }
+          await field.click();
+        }
+        const keys = async (want, ...presses) => {
+          for (const key of presses) {
+            await page.keyboard.press(key);
+          }
+          assert.equal(await focusedField(page), want, `${name} ${presses}`);
+          assert.deepEqual(await noteState(page), before, `${name} ${presses}`);
+        };
+        await keys('hello', 'End', 'Enter');
+        await keys('helloz', 'z');
+        await keys('hello', 'Backspace');
+        await keys('hello', 'Control+a', 'Control+c');
+        await keys('hellohello', 'End', 'Control+v');
+        await keys('', 'Control+a', 'Control+x');
+        await keys('hellohello', 'Control+v');
+        await keys('', 'Control+a', 'Delete');
+        // Long after the editor has dealt with the native selection.
+        await page.waitForTimeout(100);
+        await keys('a', 'a');
+        await selected(page, 0);
+      }
+    }
+  );
+}
+
+await check("keys in a card's field stay there on a canvas", async page => {
+  await page.evaluate(code => openEditor(code, 'edgeless'), blocks);
+  const line = page.locator('v-line', { hasText: 'alpha beta' });
+  await line.waitFor();
+  await page.addStyleTag({
+    content: 'edgeless-toolbar-widget { display: none }',
+  });
+  // A mask covers the note until it is opened for editing.
+  await line.dblclick({ force: true });
+  await line.click();
+  await selected(page, 1);
+  const editing = () =>
+    page.evaluate(() =>
+      editor.std.selection.value.some(({ editing }) => editing)
+    );
+  assert.equal(await editing(), true);
+  const before = await noteState(page);
+  const input = page.locator('.react-card input');
+  await input.click();
+  await page.keyboard.press('End');
+  for (const key of ['Enter', 't', 'v', 'Backspace', 'Control+a']) {
+    await page.keyboard.press(key);
+  }
+  for (const key of ['Control+c', 'End', 'Control+v']) {
+    await page.keyboard.press(key);
+  }
+  await page.waitForTimeout(100);
+  assert.equal(await focusedField(page), 'hellothellot');
+  assert.deepEqual(await noteState(page), before);
+  await selected(page, 0);
+  assert.equal(await editing(), true);
+});
+
+await check('Undo in a card returns to the note as a whole', async page => {
+  await page.evaluate(code => openEditor(code), blocks);
+  const line = page.locator('v-line', { hasText: 'alpha beta' });
+  await line.click();
+  await page.keyboard.press('Home');
+  await page.keyboard.type('x');
+  const input = page.locator('.react-card input');
+  await input.click();
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(100);
+  // Wherever Undo leaves the caret, what is typed next goes there alone.
+  const before = await noteState(page);
+  const inField = await input.evaluate(el => document.activeElement === el);
+  await page.keyboard.type('y');
+  await page.waitForTimeout(100);
+  const after = await noteState(page);
+  assert.equal(await input.inputValue(), inField ? 'helloy' : 'hello');
+  assert.equal(
+    before.texts.filter((text, i) => text !== after.texts[i]).length,
+    inField ? 0 : 1
+  );
+});
+
+await check(
+  'selecting text in a card ends the selection in the note',
+  async page => {
+    await page.evaluate(code => openEditor(code), blocks);
+    const line = text => page.locator('v-line', { hasText: text });
+    await page.locator('.react-card input').waitFor();
+    await page.evaluate(() => {
+      const label = document.createElement('p');
+      label.className = 'label';
+      label.textContent = 'label';
+      label.style.userSelect = 'text';
+      document.querySelector('.react-card').after(label);
+    });
+    await selections['two lines'](page, line);
+    await selected(page, 1);
+    const before = await noteState(page);
+    await page.locator('p.label').dblclick({ position: { x: 8, y: 8 } });
+    await selected(page, 0);
+    assert.equal(
+      await page.evaluate(() => String(getSelection()).trim()),
+      'label'
+    );
+    await page.keyboard.press('Control+c');
+    for (const key of ['Backspace', 'Enter', 'z', 'Control+x']) {
+      await page.keyboard.press(key);
+    }
+    assert.deepEqual(await noteState(page), before);
+    // The same place in the note can be selected again.
+    await selections.caret(page, line);
+    await selected(page, 1);
+    await page.keyboard.type('z');
+    await line('azlpha beta').waitFor();
+    const input = page.locator('.react-card input');
+    await input.click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Control+v');
+    assert.equal((await input.inputValue()).trim(), 'hellolabel');
+  }
+);
+
+await check(
+  'a button in a card can use the selection in the note',
+  async page => {
+    await page.evaluate(code => openEditor(code), blocks);
+    const line = text => page.locator('v-line', { hasText: text });
+    await page.locator('.react-card input').waitFor();
+    await selections.word(page, line);
+    await selected(page, 1);
+    const before = await noteState(page);
+    await page.locator('.react-card button').click();
+    await page.waitForTimeout(100);
+    await selected(page, 1);
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await noteState(page), before);
+    // Copy still means the text that is shown as selected.
+    await page.keyboard.press('Control+c');
+    await page.waitForTimeout(100);
+    const input = page.locator('.react-card input');
+    await input.click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Control+v');
+    assert.equal((await input.inputValue()).trim(), 'helloalpha');
+  }
+);
+
 await check('slots keep their views when props change', async page => {
   await page.evaluate(code => openSlots(code), panels);
   for (const [name, input] of [
