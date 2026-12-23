@@ -474,9 +474,15 @@ export class ChatContentStreamObjects extends SignalWatcher(
       typeof proposal.proposalId === 'string'
     ) {
       const state = bridge?.proposal(proposal.proposalId);
-      const label = state
-        ? I18n[`com.affine.plugins.ai.status.${state.status}`]()
-        : I18n['com.affine.plugins.ai.status.expired']();
+      const status = state?.status ?? 'unknown';
+      const isAction =
+        status !== 'unknown' &&
+        !!state &&
+        'isAction' in state &&
+        state.isAction;
+      const label = isAction
+        ? I18n[`com.affine.plugins.ai.action.${status}`]()
+        : I18n[`com.affine.plugins.ai.status.${status}`]();
       return html`<div role="status" aria-live="polite">
         <p>${label}</p>
         ${
@@ -485,7 +491,11 @@ export class ChatContentStreamObjects extends SignalWatcher(
                 type="button"
                 @click=${() => bridge?.review(state.id)}
               >
-                ${I18n['com.affine.plugins.ai.review']()}
+                ${
+                  isAction
+                    ? I18n['com.affine.plugins.ai.review-action']()
+                    : I18n['com.affine.plugins.ai.review']()
+                }
               </button>`
             : nothing
         }

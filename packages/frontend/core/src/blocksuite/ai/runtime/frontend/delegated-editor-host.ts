@@ -37,6 +37,8 @@ type HostOptions = {
   workspaceId: string;
   docId: string;
   plugins?: PluginAIBridge;
+  /** Whether the chat still answers. If unknown, it counts as answering. */
+  isAnswering?: () => boolean;
 };
 
 const capabilities: DelegatedToolName[] = [
@@ -157,11 +159,15 @@ export class DelegatedEditorHost {
   constructor(private readonly options: HostOptions) {}
 
   context() {
+    // The user decides about proposals after the answer that made them.
+    const proposals =
+      this.options.plugins?.outcomes?.(this.options.sessionId) ?? [];
     return JSON.stringify({
       workspace_id: this.options.workspaceId,
       doc_id: this.options.docId,
       session_id: this.options.sessionId,
       ...lightEditorContext(this.options.host, this.editorStateId),
+      ...(proposals.length && { plugin_proposals: proposals }),
     });
   }
 
@@ -228,7 +234,13 @@ export class DelegatedEditorHost {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.cancelWork();
+    // Stop also ends what the answer has proposed. The next question does not:
+    // then the user can still review what a finished answer has proposed.
+    if (this.options.isAnswering?.() ?? true) {
+      this.cancelWork();
+    } else {
+      this.abortRequests();
+    }
     this.lifetimeAbort.abort();
     this.pluginUnsubscribe?.();
     this.pluginUnsubscribe = undefined;
@@ -273,9 +285,13 @@ export class DelegatedEditorHost {
     if (this.subscriptionError) throw this.subscriptionError;
   }
 
-  cancelWork() {
+  private abortRequests() {
     for (const request of this.inFlight.values()) request.abort.abort();
     this.inFlight.clear();
+  }
+
+  cancelWork() {
+    this.abortRequests();
     this.options.plugins?.cancel(this.clientId, this.options.sessionId);
   }
 

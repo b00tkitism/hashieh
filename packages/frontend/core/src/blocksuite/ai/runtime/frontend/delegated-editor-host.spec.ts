@@ -58,6 +58,7 @@ async function setup({
   available = true,
   supported = true,
   autostart = true,
+  isAnswering = undefined as undefined | (() => boolean),
 } = {}) {
   const events = new Subject<unknown>();
   const changes = new Subject<void>();
@@ -75,9 +76,11 @@ async function setup({
     accountId: vi.fn(() => 'account'),
     list: vi.fn<PluginAIBridge['list']>(() => (available ? [descriptor] : [])),
     invoke: vi.fn<PluginAIBridge['invoke']>(async () => ({ text: 'answer' })),
-    proposal: vi.fn(() => undefined),
+    proposal: vi.fn((id: string) => ({ id, status: 'unknown' as const })),
+    outcomes: vi.fn<PluginAIBridge['outcomes']>(() => []),
     review: vi.fn(),
     cancel: vi.fn(),
+    endSession: vi.fn(),
     subscribe: vi.fn((listener: () => void) => {
       const subscription = changes.subscribe(listener);
       return () => subscription.unsubscribe();
@@ -127,6 +130,7 @@ async function setup({
     docId: 'doc',
     sessionId: 'session',
     plugins: enabled ? plugins : undefined,
+    isAnswering,
   });
   hosts.add(host);
   if (autostart) await host.start();
@@ -227,6 +231,29 @@ describe('delegated plugin tool integration', () => {
     expect(state.requests.some(item => item.op.endsWith('.release'))).toBe(
       false
     );
+  });
+  test('the next question keeps the proposals of a finished answer, and Stop does not', async () => {
+    let answering = false;
+    const finished = await setup({ isAnswering: () => answering });
+    finished.host.dispose();
+    expect(finished.plugins.cancel).not.toHaveBeenCalled();
+    answering = true;
+    const stopped = await setup({ isAnswering: () => answering });
+    stopped.host.dispose();
+    expect(stopped.plugins.cancel).toHaveBeenCalledWith(
+      stopped.host.clientId,
+      'session'
+    );
+  });
+  test('the next question tells the model what became of proposals', async () => {
+    const state = await setup();
+    expect(JSON.parse(state.host.context())).not.toHaveProperty(
+      'plugin_proposals'
+    );
+    const outcomes = [{ id: 'proposal', status: 'applied' as const }];
+    state.plugins.outcomes.mockReturnValue(outcomes);
+    expect(JSON.parse(state.host.context()).plugin_proposals).toEqual(outcomes);
+    expect(state.plugins.outcomes).toHaveBeenLastCalledWith('session');
   });
   test.each([{ enabled: false }, { available: false }])(
     'does not negotiate without approved tools: %j',

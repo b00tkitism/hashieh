@@ -241,7 +241,7 @@ describe('AI tool result image proxy', () => {
   test('proposal cards use live host state, never a provider claim of approval', async () => {
     defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
     let update: (() => void) | undefined;
-    let status: 'pending' | 'applied' = 'pending';
+    let status: 'pending' | 'applied' | 'unknown' = 'pending';
     const unsubscribe = vi.fn();
     const review = vi.fn();
     plugins.bridge = {
@@ -262,6 +262,8 @@ describe('AI tool result image proxy', () => {
       }),
       review,
       cancel: vi.fn(),
+      outcomes: () => [],
+      endSession: vi.fn(),
     };
     const stream = document.createElement(
       'chat-content-stream-objects'
@@ -299,6 +301,16 @@ describe('AI tool result image proxy', () => {
         I18n['com.affine.plugins.ai.status.applied']()
       );
       expect(stream.querySelector('button')).toBeNull();
+      // Another device made it, so nobody here knows how it ended.
+      status = 'unknown';
+      update!();
+      await stream.updateComplete;
+      expect(stream.textContent).toContain(
+        I18n['com.affine.plugins.ai.status.unknown']()
+      );
+      expect(stream.textContent).not.toContain(
+        I18n['com.affine.plugins.ai.status.expired']()
+      );
     } finally {
       stream.remove();
     }

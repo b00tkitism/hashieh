@@ -191,10 +191,27 @@ export const EditorChatPanel = ({
           workspaceId,
           docId: doc.id,
           plugins: getPluginAI(),
+          isAnswering: () =>
+            ['loading', 'transmitting'].includes(
+              runtime?.getSnapshot().status ?? 'idle'
+            ),
         })
     );
     return () => requestService.setActiveEditorFactory(undefined);
-  }, [doc.id, host, serverRealtimeService, requestService, workspaceId]);
+  }, [
+    doc.id,
+    host,
+    runtime,
+    serverRealtimeService,
+    requestService,
+    workspaceId,
+  ]);
+  const activeSessionId = session?.sessionId;
+  useEffect(() => {
+    if (!activeSessionId) return;
+    // Nobody can see the proposals of a chat that is not open.
+    return () => getPluginAI()?.endSession(activeSessionId);
+  }, [activeSessionId]);
   const appSidebarConfig = useMemo<AppSidebarConfig>(() => {
     return {
       getWidth: () =>
