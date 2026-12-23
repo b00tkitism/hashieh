@@ -84,15 +84,15 @@ export function createContext(
       // The contract the plugin was built for, not the host's newest.
       sdkVersion: manifest.sdkVersion as SdkVersion,
       supports: (feature: string) => features.has(feature),
+      get shared() {
+        return host.isShared;
+      },
       modules: moduleVersions(options.version) as Readonly<
         Record<string, string>
       >,
     }),
     signal: lifetime.signal,
     ai: { ...aiContext(host, entry, options), ...host.ai.context(entry) },
-      get shared() {
-        return host.isShared;
-      },
     selection: actions.selection,
     ...pluginAssets(entry, check),
     ...platformFiles(lifetime, options.nativeSave),
@@ -172,13 +172,13 @@ export function createContext(
     },
     commands: {
       ...actions.commands,
+      ...host.docMenus.context(manifest.contributes, lifetime),
       register: (key: string, fn: (...args: Json[]) => unknown) => {
         checkInteractive();
         // Callers pass JSON; the host itself forwards arguments untyped.
         return host.registerHandler(entry, key, fn as Handler);
       },
       execute: (key: string, ...args: unknown[]) => {
-      ...host.docMenus.context(manifest.contributes, lifetime),
         checkInteractive();
         return host.execute(key, ...args);
       },
@@ -239,6 +239,7 @@ export function createContext(
       },
       decorateText: host.decorations.register.bind(host.decorations, lifetime),
       registerBlockMarkers: actions.registerBlockMarkers,
+      views: host.views.context(entry, check),
       slots: {
         register: (key: string, fn: Mount) => {
           check();
@@ -246,7 +247,6 @@ export function createContext(
             slot => slot.id === key || slot.slot === key
           );
           // Slot IDs only have to be unique within one plugin.
-      views: host.views.context(entry, check),
           const registration = `${id}/${declaration?.id}`;
           if (!declaration || host.slots.has(registration)) {
             throw new PluginError(

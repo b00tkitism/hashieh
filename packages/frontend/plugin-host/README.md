@@ -370,16 +370,16 @@ Settings use a JSON schema referenced by `contributes.settings.$ref`.
 Available slot names are `app.sidebar`, `doc.sidebar`, `settings` and
 `viewer.pdf.overlay`. A slot mount receives an element and props. Slot and
 panel mounts must synchronously return an object with a `dispose()` method.
-To add a slot, render `<PluginSlot>`, then extend `slotNames` in
-`src/manifest.ts` and the SDK's `SlotProps`, CLI list and JSON Schema.
-`test/sdk-contract.mjs` fails until they agree. It also runs the SDK's manifest
-table through the host, the CLI and the JSON Schema.
 Views are pages at `/plugin/<plugin>/<view>` or tabs beside a note. Both
 render `<PluginView>`, which mounts the view or says why it cannot. The
 registry in `src/view-registry.ts` knows nothing about routes: core passes
 `navigate` and `showTab` to it. Commands in AFFiNE's own menus come from
 `src/doc-menus.ts` through `usePluginMenu`.
 
+To add a slot, render `<PluginSlot>`, then extend `slotNames` in
+`src/manifest.ts` and the SDK's `SlotProps`, CLI list and JSON Schema.
+`test/sdk-contract.mjs` fails until they agree. It also runs the SDK's manifest
+table through the host, the CLI and the JSON Schema.
 
 Command, slot, view and AI tool IDs start with the plugin ID or its last
 segment and a dot. Command IDs and inline attributes are shared by all plugins.
@@ -504,11 +504,11 @@ node packages/frontend/plugin-host/test/e2e.mjs
 node packages/frontend/plugin-host/test/e2e.mjs --desktop
 node packages/frontend/plugin-host/test/mobile.mjs
 node packages/frontend/plugin-host/test/mobile.mjs --webkit
+node packages/frontend/plugin-host/test/views.mjs
+node packages/frontend/plugin-host/test/views.mjs --mobile
 node packages/frontend/plugin-host/test/credentials-browser.mjs
 node packages/frontend/plugin-host/test/credentials-browser.mjs --webkit
 node packages/frontend/plugin-host/test/net-browser.mjs
 node packages/frontend/plugin-host/test/net-browser.mjs --webkit
 xvfb-run -a node packages/frontend/plugin-host/test/desktop-net.mjs
 ```
-node packages/frontend/plugin-host/test/views.mjs
-node packages/frontend/plugin-host/test/views.mjs --mobile
