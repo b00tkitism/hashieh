@@ -204,6 +204,14 @@ function combinedStore(store: SecretStore, encrypted: boolean): SecretStore {
   };
 }
 
+/**
+ * How a pinned write passes the time in which one of the plugin's AI tools
+ * runs: it is accepted, and takes effect when the tool is over. The tool itself
+ * may not write, but the host cannot tell its calls from those of a refresh,
+ * whose token the provider may already have replaced.
+ */
+type PinnedWrites = { check(): void; ready(): Promise<unknown> };
+
 type Change = SecretOwner & { key: string };
 
 export class PluginSecrets {
@@ -248,7 +256,8 @@ export class PluginSecrets {
     plugin: string,
     lifetime: Lifetime,
     check: () => void,
-    checkInstallation: () => void
+    checkInstallation: () => void,
+    pinned: PinnedWrites
   ) {
     const active = () => ({ plugin, account: this.account() });
     const stored = (key: string) => {
@@ -267,10 +276,12 @@ export class PluginSecrets {
     const write = (
       from: SecretOwner,
       key: string,
+      ready: Promise<unknown> | undefined,
       run: (name: string) => Promise<void>
     ) => {
       const name = stored(key);
       return next(async () => {
+        await ready;
         await run(name);
         try {
           checkInstallation();
@@ -282,7 +293,10 @@ export class PluginSecrets {
         this.announce({ ...from, key });
       });
     };
-    const values = (owner: () => SecretOwner): AccountSecrets => ({
+    const values = (
+      owner: () => SecretOwner,
+      writes?: PinnedWrites
+    ): AccountSecrets => ({
       get: async key => {
         check();
         const from = owner();
@@ -292,7 +306,7 @@ export class PluginSecrets {
         return value;
       },
       set: async (key, value) => {
-        check();
+        (writes?.check ?? check)();
         if (typeof value !== 'string') {
           throw new PluginError('invalid', 'A secret must be a string');
         }
@@ -303,12 +317,16 @@ export class PluginSecrets {
           );
         }
         const from = owner();
-        await write(from, key, name => this.store.set(from, name, value));
+        await write(from, key, writes?.ready(), name =>
+          this.store.set(from, name, value)
+        );
       },
       delete: async key => {
-        check();
+        (writes?.check ?? check)();
         const from = owner();
-        await write(from, key, name => this.store.delete(from, name));
+        await write(from, key, writes?.ready(), name =>
+          this.store.delete(from, name)
+        );
       },
       keys: async () => {
         check();
@@ -324,7 +342,7 @@ export class PluginSecrets {
       // Its calls check the capability. A sign-in pins without having it.
       pin: () => {
         const owner = active();
-        return values(() => owner);
+        return values(() => owner, pinned);
       },
       onDidChange: (fn: (keys: string[]) => void): Disposable => {
         check();

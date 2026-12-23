@@ -39,6 +39,16 @@ export function createContext(
       );
     }
   };
+  /** Without the limits for the time that one of the plugin's AI tools runs. */
+  const checkCapability = (capability?: string) => {
+    lifetime.assertActive();
+    if (capability === 'storage') {
+      checkInstallation();
+    }
+    if (capability) {
+      host.grants.check(entry, capability);
+    }
+  };
   const check = (capability?: string) => {
     lifetime.assertActive();
     if (
@@ -47,12 +57,7 @@ export function createContext(
     ) {
       throw new AIError('permission_denied');
     }
-    if (capability === 'storage') {
-      checkInstallation();
-    }
-    if (capability) {
-      host.grants.check(entry, capability);
-    }
+    checkCapability(capability);
   };
   const checkInteractive = () => {
     check();
@@ -79,7 +84,11 @@ export function createContext(
     id,
     lifetime,
     () => check('storage'),
-    checkInstallation
+    checkInstallation,
+    {
+      check: () => checkCapability('storage'),
+      ready: () => host.ai.ended(entry),
+    }
   );
 
   return {

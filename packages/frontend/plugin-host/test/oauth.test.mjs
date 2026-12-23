@@ -416,6 +416,41 @@ for (const resumed of [false, true]) {
   });
 }
 
+for (const resumed of [false, true]) {
+  test(`tokens are saved although an AI tool runs meanwhile, ${resumed ? 'onDidResume' : 'authorize'}`, async () => {
+    const device = desktop();
+    const address = resumed && (await interrupted(device));
+    const { host, context } = await device.page();
+    const received = Promise.withResolvers();
+    if (resumed) {
+      context.auth.onDidResume(received.resolve);
+    } else {
+      context.auth.authorize({ url }).then(received.resolve, received.reject);
+    }
+    const reply = address || answer(await device.next());
+    // ai-tools.test.mjs runs a real tool; this needs only its record.
+    const task = {
+      owner: host.entries.get(id),
+      controller: new AbortController(),
+    };
+    host.ai.running.add(task);
+    device.inbox.receive(reply);
+    const { params, secrets } = await received.promise;
+    const saved = secrets.set('tokens', params.code);
+    await assert.rejects(context.secrets.set('tokens', 'x'), {
+      code: 'permission_denied',
+    });
+    await quiet();
+    const { store } = host.secrets;
+    const owner = { plugin: id, account: 'alice' };
+    assert.equal(await store.get(owner, 'data:tokens'), undefined);
+    task.controller.abort();
+    host.ai.running.delete(task);
+    await saved;
+    assert.equal(await context.secrets.get('tokens'), code);
+  });
+}
+
 test('a tab that is already open takes over when the sign-in tab closes', async () => {
   const device = desktop();
   const tab = await device.page();
@@ -435,6 +470,93 @@ test('a tab that is already open takes over when the sign-in tab closes', async 
   await quiet();
   assert.deepEqual([...results, ...late.results], [code]);
   assert.equal(await tab.context.secrets.get('tokens'), code);
+});
+
+// Each step that a tab needs for an answer can fail while the key store is busy.
+for (const [step, web] of [
+  ['get', false],
+  ['get', true],
+  ['take', true],
+  ['keys', false],
+]) {
+  test(`a tab still takes over after its store fails once, ${step} on ${web ? 'the web without locks' : 'desktop'}`, async t => {
+    t.mock.method(console, 'warn', () => {});
+    const device = desktop({ web, locks: !web });
+    // `keys` is for a sign-in from before this tab, the others for a later one.
+    let address = step === 'keys' && (await interrupted(device));
+    const tab = await device.page();
+    const { store } = tab.host.secrets;
+    let failures = 0;
+    tab.host.secrets.store = {
+      ...store,
+      [step]: async (...args) => {
+        if (!failures++) {
+          throw new Error('busy');
+        }
+        return store[step](...args);
+      },
+    };
+    const { results } = saveResumed(tab.context);
+    if (!address) {
+      await quiet();
+      const page = await device.page();
+      page.context.auth.authorize({ url, pkce: !web }).catch(() => {});
+      address = answer(await device.next());
+      await quiet();
+      page.close();
+    }
+    if (web) {
+      device.callbackPage(address);
+    } else {
+      device.inbox.receive(address);
+    }
+    await setTimeout(2000);
+    assert(failures > 1);
+    assert.deepEqual(results, [code]);
+    assert.deepEqual(await store.keys({ plugin: id, account: 'alice' }), [
+      'data:tokens',
+    ]);
+  });
+}
+
+test('an answer is not delivered again when its sign-in cannot be deleted', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const device = desktop();
+  const address = await interrupted(device);
+  const { host, context } = await device.page();
+  const { store } = host.secrets;
+  host.secrets.store = {
+    ...store,
+    delete: async () => {
+      throw new Error('busy');
+    },
+  };
+  const { results } = saveResumed(context);
+  device.inbox.receive(address);
+  await setTimeout(1000);
+  assert.deepEqual(results, [code]);
+});
+
+test('a disposed handler stops trying', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const device = desktop();
+  const address = await interrupted(device);
+  const { host, context } = await device.page();
+  let tries = 0;
+  host.secrets.store = {
+    ...host.secrets.store,
+    get: async () => {
+      tries++;
+      throw new Error('busy');
+    },
+  };
+  const { results, subscription } = saveResumed(context);
+  device.inbox.receive(address);
+  await quiet();
+  subscription.dispose();
+  await setTimeout(700);
+  assert.equal(tries, 1);
+  assert.deepEqual(results, []);
 });
 
 test('a waiting tab gets nothing from a sign-in that ends in its own tab', async () => {

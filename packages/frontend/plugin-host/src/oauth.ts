@@ -245,6 +245,9 @@ const savedChannel = 'affine-plugin-sign-in';
 // before another one does. That page needs one database write.
 const graceMs = 500;
 
+// The wait after a failure of the key store. It grows by this much each time.
+const retryMs = 500;
+
 /** Browsers have no locks on a server without HTTPS. */
 const hasLocks = () => !!globalThis.navigator?.locks;
 
@@ -261,6 +264,38 @@ function exclusively<T>(
   return locks
     ? locks.request(`affine:plugin-sign-in:${state}`, { signal }, run)
     : run();
+}
+
+/**
+ * Repeat work that a key store may refuse for a moment, until the signal aborts
+ * or every sign-in that was saved before the first try has expired.
+ */
+async function persist(signal: AbortSignal, run: () => Promise<void>) {
+  const end = Date.now() + signInLimitMs;
+  for (let tries = 1; !signal.aborted; tries++) {
+    try {
+      return await run();
+    } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
+      if (tries === 1) {
+        console.warn('Could not resume a sign-in', error);
+      }
+    }
+    if (Date.now() >= end) {
+      return;
+    }
+    await new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, tries * retryMs);
+      signal.addEventListener('abort', done, { once: true });
+    });
+  }
 }
 
 export class PluginAuth {
@@ -472,7 +507,8 @@ export class PluginAuth {
 
   /**
    * Finish a saved sign-in once the page that ran it is gone. After an abort it
-   * stays saved, with any answer, for the next handler.
+   * stays saved, with any answer, for the next handler. Rejects only if nothing
+   * was delivered, so the caller can try again.
    */
   private async resume(
     owner: SecretOwner,
@@ -502,11 +538,16 @@ export class PluginAuth {
       signal.throwIfAborted();
       deliver(flow, params);
     } catch (error) {
-      if (!(error instanceof PluginError && error.code === 'timeout')) {
+      const code = error instanceof PluginError ? error.code : undefined;
+      if (code === 'closed') {
+        return; // Another handler took this one's place.
+      }
+      if (code !== 'timeout') {
         throw error;
       }
     }
-    await this.forget(owner, flow);
+    // The answer is gone from the inbox even if this fails.
+    await this.forget(owner, flow).catch(console.warn);
   }
 
   /**
@@ -528,18 +569,17 @@ export class PluginAuth {
         return;
       }
       seen.add(name);
-      exclusively(state, signal, () =>
-        this.resume(owner, name, signal, (flow, params) =>
-          invoke(
-            () => fn(result(flow, params, secrets)),
-            'Plugin sign-in handler failed'
+      // Each try takes the lock anew, so a tab with a working store can go first.
+      persist(signal, () =>
+        exclusively(state, signal, () =>
+          this.resume(owner, name, signal, (flow, params) =>
+            invoke(
+              () => fn(result(flow, params, secrets)),
+              'Plugin sign-in handler failed'
+            )
           )
         )
-      ).catch(error => {
-        if (!signal.aborted) {
-          console.warn('Could not resume a sign-in', error);
-        }
-      });
+      ).catch(console.warn);
     };
     if (typeof BroadcastChannel !== 'undefined') {
       const channel = new BroadcastChannel(savedChannel);
@@ -550,9 +590,9 @@ export class PluginAuth {
       };
       signal.addEventListener('abort', () => channel.close(), { once: true });
     }
-    this.unfinished(owner)
-      .then(names => names.forEach(add))
-      .catch(console.warn);
+    persist(signal, async () => {
+      (await this.unfinished(owner)).forEach(add);
+    }).catch(console.warn);
   }
 
   /** Remove what interrupted sign-ins left, also if nobody resumes them. */

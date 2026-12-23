@@ -180,6 +180,81 @@ test('AI action arguments and outputs are validated before use or disclosure', a
   );
 });
 
+test('a token refresh that began before a tool saves its token after it', async context => {
+  const state = await setup(context);
+  const values = new Map();
+  state.runtime.secrets.store = {
+    get: async (_, key) => values.get(key),
+    set: async (_, key, value) => void values.set(key, value),
+    delete: async (_, key) => void values.delete(key),
+    keys: async () => [...values.keys()],
+  };
+  const { secrets } = state.plugin;
+  await secrets.set('tokens', 'old');
+  const pinned = secrets.pin();
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  state.plugin.ai.registerTool(
+    tool(async input => {
+      started.resolve();
+      await finish.promise;
+      return input;
+    })
+  );
+  const [descriptor] = state.list();
+  const call = state.invoke(descriptor);
+  await started.promise;
+  const saved = Promise.all([
+    pinned.set('tokens', 'lost'),
+    pinned.delete('tokens'),
+    pinned.set('tokens', 'new'),
+  ]);
+  const denied = { code: 'permission_denied' };
+  await assert.rejects(pinned.get('tokens'), denied);
+  await assert.rejects(pinned.keys(), denied);
+  await assert.rejects(secrets.get('tokens'), denied);
+  await assert.rejects(secrets.set('tokens', 'other'), denied);
+  await assert.rejects(secrets.delete('tokens'), denied);
+  await assert.rejects(pinned.set('tokens', 1), { code: 'invalid' });
+  await delay(20);
+  assert.equal(values.get('data:tokens'), 'old');
+  finish.resolve();
+  assert.deepEqual(await call, { query: 'hello' });
+  // Later calls still come after the ones that waited.
+  assert.equal(await secrets.get('tokens'), 'new');
+  await saved;
+});
+
+test('a tool that waits for its own pinned write ends without stopping the plugin', async context => {
+  const state = await setup(context);
+  const values = new Map();
+  state.runtime.secrets.store = {
+    set: async (_, key, value) => void values.set(key, value),
+  };
+  const pinned = state.plugin.secrets.pin();
+  const started = Promise.withResolvers();
+  state.plugin.ai.registerTool(
+    tool(async input => {
+      started.resolve();
+      await pinned.set('tokens', 'new');
+      return input;
+    })
+  );
+  const controller = new AbortController();
+  const call = state.invoke(state.list()[0], undefined, {
+    signal: controller.signal,
+  });
+  await started.promise;
+  await delay(20);
+  assert.equal(values.size, 0);
+  controller.abort();
+  await assert.rejects(call, { code: 'cancelled' });
+  await delay(1100);
+  assert.equal(values.get('data:tokens'), 'new');
+  assert.equal(state.runtime.entries.get(id).lifetime.disposed, false);
+  assert.equal(state.runtime.ai.running.size, 0);
+});
+
 test('AI actions cannot access private storage, mutate cached documents or recurse into generation', async context => {
   const state = await setup(context);
   state.plugin.storage.device.set('secret', 'private');

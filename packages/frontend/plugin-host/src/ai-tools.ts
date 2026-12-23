@@ -108,6 +108,20 @@ export class AITools {
     return [...this.running].some(task => task.owner === owner);
   }
 
+  /** Resolves when the tools that this plugin runs now are over. */
+  ended(owner: Entry) {
+    const running = [...this.running].filter(task => task.owner === owner);
+    return Promise.all(
+      running.map(async ({ controller: { signal } }) => {
+        if (!signal.aborted) {
+          await new Promise(resolve =>
+            signal.addEventListener('abort', resolve, { once: true })
+          );
+        }
+      })
+    );
+  }
+
   context(owner: Entry) {
     return { registerTool: (tool: AITool) => this.register(owner, tool) };
   }
