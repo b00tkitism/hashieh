@@ -24,6 +24,8 @@ export type Page = {
   reloaded: boolean;
   /** The browser tells the page before its own code loads it again. */
   seesReloads: boolean;
+  /** WebKit tells it this long after the code that asked for it returned. */
+  lateMs: number;
 };
 
 /** After as many unfinished starts of one revision, it stays off. */
@@ -42,6 +44,7 @@ function browserPage(): Page {
   return {
     reloaded: entry?.type === 'reload',
     seesReloads: 'navigation' in globalThis,
+    lateMs: 200,
     async others() {
       const { held = [] } = (await locks?.query()) ?? {};
       return new Set(
@@ -88,6 +91,8 @@ function readJSON<T>(storage: Options['storage'], key: string) {
 export class BootGuard {
   private readonly window = Math.random().toString(36).slice(2);
   private readonly running = new Set<Running>();
+  /** Phases that ended a moment ago and may have asked for a reload. */
+  private readonly recent = new Set<Running>();
   private others = new Set<string>();
   private onStack?: Running;
   /** Phases that this page has already been through. */
@@ -166,10 +171,18 @@ export class BootGuard {
     run: () => Promise<T>
   ): Promise<T> {
     const release = await this.stay();
+    const { lateMs } = this.page;
+    const wasSuspect = this.isSuspect(id);
     const running = this.begin(id, approval, phase);
     try {
       return await this.call(running, run);
     } finally {
+      if (!wasSuspect) {
+        this.remember(running);
+      } else if (lateMs) {
+        // No other plugin may start before this one is cleared.
+        await new Promise(resolve => setTimeout(resolve, lateMs));
+      }
       this.end(running);
       release();
     }
@@ -229,6 +242,17 @@ export class BootGuard {
     return running;
   }
 
+  private remember(running: Running) {
+    if (this.leaving || !this.page.lateMs) {
+      return;
+    }
+    this.recent.add(running);
+    setTimeout(() => {
+      this.recent.delete(running);
+      this.rest();
+    }, this.page.lateMs);
+  }
+
   private end(running: Running) {
     running.settled = true;
     if (running.marker.reloaded) {
@@ -240,7 +264,11 @@ export class BootGuard {
     if (this.crash(running.id)?.phase === running.marker.phase) {
       this.forget(running.id);
     }
-    if (!this.running.size) {
+    this.rest();
+  }
+
+  private rest() {
+    if (!this.running.size && !this.recent.size) {
       this.stopWatching?.();
       this.stopWatching = undefined;
     }
@@ -329,12 +357,19 @@ export class BootGuard {
     }
     // Browsers do not report their own reload button here, only code. After
     // a click, that is more likely a button of the app than a plugin.
-    const suspects =
-      onStack ??
-      (navigationType === 'reload' && !navigator.userActivation?.isActive
-        ? [...this.running].filter(({ settled }) => !settled)
-        : []);
-    for (const running of [suspects].flat()) {
+    const byCode =
+      navigationType === 'reload' && !navigator.userActivation?.isActive;
+    const suspects = onStack
+      ? [onStack]
+      : byCode
+        ? [...this.recent, ...this.running].filter(
+            running => !running.settled || this.recent.has(running)
+          )
+        : [];
+    // Only the last phase of each plugin, which its next start repeats.
+    const last = new Map(suspects.map(running => [running.id, running]));
+    for (const running of last.values()) {
+      this.running.add(running);
       running.marker.reloaded = true;
       this.mark(running);
       setTimeout(() => {

@@ -21,6 +21,7 @@ function windows() {
     page: (changes = {}) => ({
       reloaded: false,
       seesReloads: true,
+      lateMs: 0,
       others: async () => new Set(alive),
       stay: async name => {
         alive.add(name);
@@ -59,7 +60,7 @@ test('a plugin whose start never ends is off at the third launch, and only that 
     const healthy = key =>
       fixture(key, onStartup, { activate: () => started.push(key) });
     const launch = async () => {
-      const runtime = createHost({ storage, page: page(), timeout: 60_000 });
+      const runtime = createHost({ storage, page: page(), timeout: 3000 });
       const sources = [healthy(dependencyId), broken(), healthy(other)];
       runtime
         .load(sources)
@@ -101,7 +102,7 @@ test('plugins that started at the same time as a broken one are cleared again', 
     },
   });
   const launch = async (waitForOthers, broken = forever) => {
-    const runtime = createHost({ storage, page: page(), timeout: 60_000 });
+    const runtime = createHost({ storage, page: page(), timeout: 3000 });
     await runtime.load([
       fixture(dependencyId, onStartup, slow(waitForOthers)),
       fixture(id, onStartup, slow(broken)),
@@ -133,7 +134,7 @@ test('closing the app or another window during a start is no crash', async () =>
   const storage = memory();
   const { alive, page } = windows();
   const start = async (options = {}) => {
-    const runtime = createHost({ storage, page: page(options), timeout: 1e5 });
+    const runtime = createHost({ storage, page: page(options), timeout: 3000 });
     await runtime.load([fixture(id, onStartup, { activate: forever })]);
     runtime.start().catch(assert.fail);
     await tick();
@@ -153,7 +154,7 @@ test('a start that works, a new revision or the user clears the record', async (
   const storage = memory();
   const { alive, page } = windows();
   const launch = async (activate, approval = 'sha256:one') => {
-    const runtime = createHost({ storage, page: page(), timeout: 60_000 });
+    const runtime = createHost({ storage, page: page(), timeout: 3000 });
     await runtime.load([{ ...fixture(id, onStartup, { activate }), approval }]);
     runtime.start().catch(assert.fail);
     await tick();
@@ -180,7 +181,7 @@ test('a dependent of a plugin that crashed says so and starts with it again', as
   const { alive, page } = windows();
   let activate = forever;
   const launch = async () => {
-    const runtime = createHost({ storage, page: page(), timeout: 60_000 });
+    const runtime = createHost({ storage, page: page(), timeout: 3000 });
     await runtime.load([
       fixture(id, { dependencies: { [dependencyId]: '^1' } }),
       fixture(dependencyId, onStartup, { activate: () => activate() }),

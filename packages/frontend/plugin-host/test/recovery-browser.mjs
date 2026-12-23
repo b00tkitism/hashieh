@@ -45,6 +45,7 @@ function boot({ id, healthy, phase, action }) {
       for (;;);
     },
     reload: () => location.reload(),
+    'reload afterwards': () => void setTimeout(() => location.reload()),
     async 'reload later'() {
       await new Promise(resolve => setTimeout(resolve, 30));
       location.reload();
@@ -166,6 +167,8 @@ try {
   for (const [phase, action] of [
     ['activate', 'reload'],
     ['activate', 'reload later'],
+    ['activate', 'reload afterwards'],
+    ['configure', 'reload afterwards'],
     ['configure', 'reload'],
   ]) {
     if (!seesReloads && action === 'reload') {
