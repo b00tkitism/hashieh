@@ -234,7 +234,7 @@ export class SyncController {
           model.keys.includes(p)
         ) {
           this.yBlock.delete(`prop:${p}`);
-          setValue(target, p, undefined);
+          this._setSignal(target, p, undefined);
         }
 
         return Reflect.deleteProperty(target, p);

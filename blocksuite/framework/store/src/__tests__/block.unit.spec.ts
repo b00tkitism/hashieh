@@ -603,3 +603,19 @@ test('a change inside a batch or an effect does not replace the whole prop', () 
     one: { size: 9 },
   });
 });
+
+test('deleting a prop removes it from the document and its signal', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'page');
+  yBlock.set('sys:children', new Y.Array());
+  yBlock.set('prop:count', 5);
+  const model = new Block(doc.schema, yBlock).model as RootModel;
+  expect(model.props.count$.value).toBe(5);
+  delete (model.props as Partial<RootModel['props']>).count;
+  expect(yBlock.has('prop:count')).toBe(false);
+  expect(model.props.count).toBeUndefined();
+  expect(model.props.count$.value).toBeUndefined();
+});
