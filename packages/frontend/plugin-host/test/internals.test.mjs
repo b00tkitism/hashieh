@@ -10,7 +10,8 @@ import { loadModule } from './load-module.mjs';
 // The editor reads browser classes as globals while it loads.
 const window = new Window();
 for (const key of Object.getOwnPropertyNames(window)) {
-  if (!(key in globalThis)) {
+  // The host may have loaded Lit, which leaves an empty registry for servers.
+  if (!(key in globalThis) || key === 'customElements') {
     Object.defineProperty(globalThis, key, {
       configurable: true,
       writable: true,
