@@ -13,15 +13,8 @@ import { unified } from 'unified';
 import { LifeCycleWatcher } from '../extension/index.js';
 import { TextSelection } from '../selection/index.js';
 import { ClipboardAdapterConfigIdentifier } from './clipboard-adapter.js';
+import { PASTE_PLACE, PastePlace } from './paste-place.js';
 import { onlyContainImgElement } from './utils.js';
-
-/**
- * The transformer config with the `PastePlace` of a paste that does not follow
- * the selection.
- */
-export const PASTE_PLACE = 'pastePlace';
-
-export type PastePlace = { selection: TextSelection | null };
 
 export class Clipboard extends LifeCycleWatcher {
   static override key = 'clipboard';
@@ -179,9 +172,9 @@ export class Clipboard extends LifeCycleWatcher {
 
   /**
    * Run `start`, which sends a paste or a drop to the editor, and wait for its
-   * result. What it pastes goes to the place that is selected then, also if something
-   * else is selected before the content is ready. The caret then stays with
-   * the new selection.
+   * result. What it pastes goes to the place that is selected then, also if
+   * something else is selected or the text is edited before the content is
+   * ready. The caret then stays with the new selection.
    */
   follow = async (start: () => void) => {
     const followed: Promise<unknown>[] = [];
@@ -201,17 +194,36 @@ export class Clipboard extends LifeCycleWatcher {
     return work;
   };
 
-  private readonly _getPlace = (): PastePlace | undefined =>
-    this.std.clipboard._followed && {
-      selection: this.std.selection.find(TextSelection) ?? null,
-    };
+  /** Run `paste` with the place that is selected now, if `follow` started it. */
+  private readonly _placed = async <T>(
+    doc: Store,
+    parent: string | undefined,
+    index: number | undefined,
+    paste: (place?: PastePlace) => Promise<T>
+  ) => {
+    if (!this.std.clipboard._followed) {
+      return paste();
+    }
+    const selection = this.std.selection.find(TextSelection) ?? null;
+    const place = new PastePlace(doc, selection, parent, index);
+    try {
+      return await paste(place);
+    } finally {
+      place.dispose();
+    }
+  };
 
   paste = (
     event: ClipboardEvent,
     doc: Store,
     parent?: string,
     index?: number
-  ) => this.track(this._paste(event, doc, parent, index, this._getPlace()));
+  ) =>
+    this.track(
+      this._placed(doc, parent, index, place =>
+        this._paste(event, doc, parent, index, place)
+      )
+    );
 
   private readonly _paste = async (
     event: ClipboardEvent,
@@ -260,12 +272,8 @@ export class Clipboard extends LifeCycleWatcher {
    */
   pasteFiles = (files: File[], doc: Store, parent?: string, index?: number) =>
     this.track(
-      this._getSnapshotByPriority(
-        () => files,
-        doc,
-        parent,
-        index,
-        this._getPlace()
+      this._placed(doc, parent, index, place =>
+        this._getSnapshotByPriority(() => files, doc, parent, index, place)
       )
     );
 
@@ -311,9 +319,20 @@ export class Clipboard extends LifeCycleWatcher {
     const setPlace: TransformerMiddleware = ({ transformerConfigs }) => {
       transformerConfigs.set(PASTE_PLACE, place);
     };
-    return this.std.store.getTransformer(
+    const job = this.std.store.getTransformer(
       place ? [setPlace, ...this._jobMiddlewares] : this._jobMiddlewares
     );
+    if (place) {
+      const { snapshotToSlice } = job;
+      job.snapshotToSlice = (snapshot, doc) => {
+        const { parent, index } = place.position;
+        const slice = snapshotToSlice(snapshot, doc, parent, index);
+        // The text is in its place now. The blocks follow without a pause.
+        place.dispose();
+        return slice;
+      };
+    }
+    return job;
   }
 
   readFromClipboard(clipboardData: DataTransfer) {
