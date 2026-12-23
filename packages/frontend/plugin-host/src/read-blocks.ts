@@ -108,7 +108,10 @@ function decode(
         children instanceof Y.Array &&
         children.toArray().includes(block.get('sys:id'))
       ) {
-        shown = parent;
+        // Without its line, the block has only its own text.
+        if (parent.get('sys:flavour') === 'affine:paragraph') {
+          shown = parent;
+        }
         break;
       }
     }

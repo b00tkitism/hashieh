@@ -572,4 +572,150 @@ await check(
   }
 );
 
+await check('a linked note takes only what is selected', async page => {
+  await page.evaluate(() => openCard());
+  await caret(page, 'below', 'Home');
+  await press(page, 'Tab');
+  const before = await tree(page);
+  await page.evaluate(() => {
+    store.resetHistory();
+    selectBlock(card);
+  });
+  await press(page, `${mod}+Shift+l`);
+  await page.waitForFunction(() => collection.docs.size === 2);
+  await settle(page);
+  assert.deepEqual(await tree(page), ['above', 'embed-linked-doc: ', 'below']);
+  const inside = await page.evaluate(() => {
+    const linked = [...collection.docs.values()].find(
+      ({ id }) => id !== 'note'
+    );
+    return linked
+      .getStore()
+      .getAllModels()
+      .map(({ flavour }) => flavour)
+      .sort();
+  });
+  assert.deepEqual(inside, [
+    'affine:note',
+    'affine:page',
+    'affine:paragraph',
+    'affine:surface',
+    'org.example.cards:card',
+  ]);
+  await undo(page);
+  assert.deepEqual(await tree(page), before);
+
+  // A native line takes the lines below it along.
+  await page.evaluate(() => {
+    doc.transact(() => {
+      const kid = { flavour: 'affine:paragraph', text: 'kid' };
+      doc.insertBlock(above, kid);
+    });
+    selectBlock(above);
+  });
+  await press(page, `${mod}+Shift+l`);
+  await page.waitForFunction(() => collection.docs.size === 3);
+  await settle(page);
+  assert.deepEqual(await tree(page), [
+    'embed-linked-doc: ',
+    ...before.slice(1),
+  ]);
+  const texts = await page.evaluate(() =>
+    [...collection.docs.values()]
+      .at(-1)
+      .getStore()
+      .getModelsByFlavour('affine:paragraph')
+      .map(({ text }) => text.toString())
+  );
+  assert.deepEqual(texts.sort(), ['above', 'kid']);
+});
+
+await check('a card becomes code without the lines below it', async page => {
+  await page.evaluate(() => openCard());
+  await caret(page, 'below', 'Home');
+  await press(page, 'Tab');
+  await page.evaluate(() => selectBlock(card));
+  await press(page, `${mod}+Alt+c`);
+  assert.deepEqual(await tree(page), ['above', 'code: Fallback', 'below']);
+  await undo(page);
+  assert.deepEqual(await tree(page), [...whole.slice(0, 3), '  below']);
+});
+
+await check('a card goes back out with Shift+Tab', async page => {
+  for (const back of ['Shift+Tab', `${mod}+Backspace`]) {
+    await page.evaluate(() => openCard());
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(card));
+    await press(page, back);
+    assert.deepEqual(await tree(page), whole);
+    await press(page, 'Tab');
+    assert.deepEqual(await tree(page), [
+      'above',
+      '  Fallback',
+      '    card: Fallback',
+      'below',
+    ]);
+    await press(page, back);
+    assert.deepEqual(await tree(page), whole, back);
+  }
+  // As with any line, those after it stay below it at their level.
+  await page.evaluate(() => {
+    const [, holder] = store.getModelById(note).children;
+    store.moveBlocks(
+      [holder, store.getModelById(below)],
+      store.getModelById(above)
+    );
+    selectBlock(card);
+  });
+  await press(page, 'Shift+Tab');
+  assert.deepEqual(await tree(page), [...whole.slice(0, 3), '  below']);
+});
+
+await check('nothing lands between a card and its text', async page => {
+  await page.evaluate(() => openCard());
+  const insert = before =>
+    page.evaluate(before => {
+      const parent = doc.parent(card);
+      doc.transact(() =>
+        doc.insertBlock(
+          parent,
+          { flavour: 'affine:paragraph', text: 'new' },
+          before ? card : undefined
+        )
+      );
+      return tree();
+    }, before);
+  const above = ['above', 'new', 'Fallback', '  card: Fallback'];
+  assert.deepEqual(await insert(true), [...above, 'below']);
+  assert.deepEqual(await insert(false), [...above, '  new', 'below']);
+  await page.evaluate(() =>
+    doc.transact(() => {
+      doc.moveBlock(below, doc.parent(card), card);
+      doc.updateCustomBlock(card, { text: 'Changed' });
+    })
+  );
+  await settle(page);
+  assert.deepEqual(await visible(page), [
+    'above',
+    'new',
+    'below',
+    'Changed',
+    'new',
+  ]);
+  // The editor itself adds a line too.
+  await caret(page, 'above');
+  await page.evaluate(() => selectBlock(card));
+  await page.keyboard.press(`${mod}+Alt+d`);
+  await settle(page);
+  assert.deepEqual(await tree(page), [
+    'above',
+    'new',
+    'below',
+    'Changed',
+    '  card: Changed',
+    '  divider: ',
+    '  new',
+  ]);
+});
+
 await finish();

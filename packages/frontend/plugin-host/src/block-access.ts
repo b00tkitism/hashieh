@@ -105,23 +105,26 @@ export function blockAccess(
     return around && get(around).get('sys:flavour') === mirror ? around : id;
   };
   const position = (at: string, before?: string) => {
-    const parent = container(at);
-    const flavour = String(get(parent).get('sys:flavour'));
+    const holder = container(at);
+    // A custom block stands for the hidden paragraph around it, and nothing
+    // goes between the two, even if the plugin names that paragraph as parent.
+    const around = before && active()?.store.getMirror(before)?.id;
+    const target = around ?? before;
+    const isOutside = around === holder && before !== at;
+    const to = (isOutside && parent(holder)) || holder;
+    const flavour = String(get(to).get('sys:flavour'));
     if (!['affine:note', 'affine:paragraph', 'affine:list'].includes(flavour)) {
       throw new PluginError('invalid', 'Unsupported parent');
     }
-    const list = children(parent);
-    if (before === undefined) {
-      return list.length;
+    const list = children(to);
+    if (target === undefined) {
+      return { parent: to, flavour, index: list.length };
     }
-    // A custom block stands for the hidden paragraph around it.
-    const index = list.includes(before)
-      ? list.indexOf(before)
-      : list.indexOf(active()?.store.getMirror(before)?.id ?? '');
+    const index = list.indexOf(target);
     if (index < 0) {
       throw new PluginError('stale', 'Target is not a child of the parent');
     }
-    return index;
+    return { parent: to, flavour, index };
   };
   /** Where a plugin wants a block. `blank` is an empty line to replace. */
   const place = (at: string | Placement = {}) => {
@@ -138,10 +141,7 @@ export function blockAccess(
       if (target === undefined) {
         throw new PluginError('not_found', 'No note in this document');
       }
-      const index = position(target);
-      const holder = container(target);
-      const flavour = String(get(holder).get('sys:flavour'));
-      return { parent: holder, flavour, index };
+      return { ...position(target), blank: undefined };
     }
     const target = store.getBlock(beside)?.model;
     const anchor = target && (store.getMirror(target) ?? target);

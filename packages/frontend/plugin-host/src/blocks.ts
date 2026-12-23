@@ -226,9 +226,9 @@ export function blockAPI(
         content.format(start, length, attributes);
       }
     },
-    insertBlock(parent: string, input: Input, before?: string) {
+    insertBlock(at: string, input: Input, before?: string) {
       const { store, Text } = writable();
-      const index = position(parent, before);
+      const { parent, index } = position(at, before);
       const values = props(input.flavour, input.props ?? {});
       if (input.text !== undefined && typeof input.text !== 'string') {
         throw new PluginError('invalid', 'Expected text');
@@ -236,7 +236,7 @@ export function blockAPI(
       return store.addBlock(
         input.flavour,
         { ...values, text: new Text(input.text ?? '') },
-        container(parent),
+        parent,
         index
       );
     },
@@ -259,11 +259,7 @@ export function blockAPI(
         index,
         blank,
       } = typeof at === 'string'
-        ? {
-            parent: container(at),
-            index: position(at, before),
-            blank: undefined,
-          }
+        ? { ...position(at, before), blank: undefined }
         : place(at);
       // A custom block moves together with the hidden paragraph around it.
       const moved = store.getMirror(id)?.id ?? id;

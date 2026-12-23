@@ -3,13 +3,15 @@ import type { ServiceIdentifier } from '@blocksuite/affine/global/di';
 import type { AttachmentBlockModel } from '@blocksuite/affine/model';
 import type { EmbedIframeConfig } from '@blocksuite/affine/shared/services';
 import type { ExtensionType } from '@blocksuite/affine/store';
+import { effect, untracked } from '@preact/signals-core';
+import { ref } from 'lit/directives/ref.js';
 import { until } from 'lit/directives/until.js';
 import { z } from 'zod';
 
 import { defineViews } from './custom-views';
 import { parse, PluginError } from './errors';
 import { assertSynchronous, type Lifetime } from './lifetime';
-import type { MountContent, MountedView } from './mount';
+import type { MountedView } from './mount';
 import type { Entry, Mount } from './plugin';
 import type { modules } from './shared';
 
@@ -199,25 +201,37 @@ export function fileViewer(
     return new Blob([blob], { type });
   };
   const show = async (model: AttachmentBlockModel) => {
-    const { name } = model.props;
     try {
-      const content: MountContent & { fallback: string; canRetry: boolean } = {
+      const live = { file: await load(model) };
+      const content = (name: string) => ({
         lifetime,
         mount,
         props: { name, docId: model.store.id, blockId: model.id },
-        live: { file: await load(model) },
+        live,
         fallback: name,
         canRetry: true,
+      });
+      let stop: (() => void) | undefined;
+      // AFFiNE does not render the viewer again when the file gets a new name.
+      const follow = (el?: Element) => {
+        stop?.();
+        stop =
+          el &&
+          effect(() => {
+            const next = content(model.props.name$.value);
+            // The plugin's code must not subscribe this to its own signals.
+            untracked(() => Object.assign(el, { content: next }));
+          });
       };
       return html`<affine-ext-mount
         style="display:block;height:100%"
         contenteditable="false"
         data-range-sync-exclude="true"
-        .content=${content}
+        ${ref(follow)}
       ></affine-ext-mount>`;
     } catch (error) {
       lifetime.report(`File viewer ${spec.name}`, error);
-      return name;
+      return model.props.name;
     }
   };
   const config: AttachmentEmbedConfig = {

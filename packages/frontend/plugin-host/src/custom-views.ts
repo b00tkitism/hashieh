@@ -363,9 +363,8 @@ export function defineViews(shared: Modules) {
         element: HTMLElement
       ) {
         const isFrame = this.model.isFrame;
-        const own = isFrame
-          ? this.store.getMirror(this.model)?.text?.toString()
-          : this.model.props.text;
+        const line = isFrame && this.store.getMirror(this.model);
+        const own = line ? line.text : this.model.props.text;
         const text = String(own ?? '');
         if (!definition) {
           return text;

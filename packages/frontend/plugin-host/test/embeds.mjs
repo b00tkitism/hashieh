@@ -32,7 +32,11 @@ const register = page =>
               el.querySelector('td').textContent = text;
             }
           });
-          return { dispose() {} };
+          return {
+            dispose() {},
+            // A viewer can take a new name in place.
+            ...(window.updates && { update: next => void updates.push(next) }),
+          };
         },
       });
     };
@@ -199,6 +203,23 @@ await check('an attached file opens in the viewer of a plugin', async page => {
     ),
     [['a.csv', 'text/csv', true, file, false]]
   );
+  // Someone renames it. A view without an update starts over.
+  const rename = name =>
+    page.evaluate(
+      ([id, name]) => store.updateBlock(store.getModelById(id), { name }),
+      [file, name]
+    );
+  await rename('b.csv');
+  await page.waitForFunction(() => views.at(-1).name === 'b.csv');
+  await page.evaluate(() => (window.updates = []));
+  await rename('c.csv');
+  await page.waitForFunction(() => views.at(-1).name === 'c.csv');
+  await rename('d.csv');
+  await page.waitForFunction(() => updates.length);
+  assert.deepEqual(
+    await page.evaluate(() => [views.length, updates.map(({ name }) => name)]),
+    [3, ['d.csv']]
+  );
   // Someone replaces the file.
   await page.evaluate(async id => {
     const blob = new Blob(['3,4'], { type: 'text/csv' });
@@ -206,7 +227,7 @@ await check('an attached file opens in the viewer of a plugin', async page => {
     store.updateBlock(store.getModelById(id), { sourceId, size: blob.size });
   }, file);
   await page.locator('.sheet td', { hasText: '3,4' }).waitFor();
-  assert.equal(await page.evaluate(() => views[0].signal.aborted), true);
+  assert.equal(await page.evaluate(() => views.at(-2).signal.aborted), true);
 
   // Without the plugin, the card is back.
   const before = await stateOf(page);

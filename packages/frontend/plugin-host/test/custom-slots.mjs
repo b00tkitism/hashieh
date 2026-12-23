@@ -617,4 +617,194 @@ await check('a canvas, a phone and a read-only note', async page => {
   assert.equal(await page.evaluate(() => view.props.readonly), true);
 });
 
+await check('a code block takes the text of selected views', async page => {
+  const toCode = async (name, ids, expected, options) => {
+    await open(page, name, options);
+    const before = await tree(page);
+    await caret(page, 'above');
+    await page.evaluate(ids => selectBlock(...ids.map(id => window[id])), ids);
+    await press(page, `${mod}+Alt+c`);
+    assert.deepEqual(await tree(page), expected, `${name} ${ids}`);
+    await undo(page);
+    assert.deepEqual(await tree(page), before);
+  };
+  for (const name of ['box', 'callout']) {
+    await toCode(name, ['card'], ['above', 'code: head\none\ntwo', 'below']);
+    await toCode(
+      name,
+      ['card', 'below'],
+      ['above', 'code: head\none\ntwo\nbelow']
+    );
+    await toCode(
+      name,
+      ['above', 'card', 'below'],
+      ['code: above\nhead\none\ntwo\nbelow']
+    );
+  }
+  await toCode('title', ['card', 'below'], ['above', 'code: head\nbelow'], {
+    lines: [],
+  });
+});
+
+await check('a linked note takes a view with its lines', async page => {
+  for (const [name, whole] of [
+    ['box', box],
+    ['callout', callout],
+  ]) {
+    await open(page, name);
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(card));
+    await press(page, `${mod}+Shift+l`);
+    await page.waitForFunction(() => collection.docs.size === 2);
+    await settle(page);
+    assert.deepEqual(await tree(page), [
+      'above',
+      'embed-linked-doc: ',
+      'below',
+    ]);
+    const texts = await page.evaluate(() =>
+      [...collection.docs.values()]
+        .at(-1)
+        .getStore()
+        .getModelsByFlavour('affine:paragraph')
+        .map(({ yBlock }) => yBlock.get('prop:text').toString())
+    );
+    assert.deepEqual(texts.sort(), ['head', 'one', 'two']);
+    await undo(page);
+    assert.deepEqual(await tree(page), whole);
+  }
+  // A selection that ends in the view leaves the other lines.
+  await page.evaluate(() => {
+    const [, first] = store.getModelById(holder).children;
+    std.selection.setGroup('note', [
+      std.selection.create(TextSelection, {
+        from: { blockId: above, index: 0, length: 5 },
+        to: { blockId: first.id, index: 0, length: 3 },
+      }),
+    ]);
+  });
+  await page.getByLabel('Create Linked Doc').click();
+  await page.waitForFunction(() => collection.docs.size === 3);
+  await settle(page);
+  const left = await tree(page);
+  assert(left.includes('two'), left.join());
+  assert.equal(left.at(-1), 'below');
+});
+
+await check('a line joins the text of a view above it', async page => {
+  await open(page, 'callout');
+  await caret(page, 'one', 'Home');
+  await press(page, 'Backspace');
+  assert.deepEqual(await tree(page), [
+    'above',
+    'headone',
+    '  callout: ',
+    '  two',
+    'below',
+  ]);
+  await page.keyboard.type('+');
+  await settle(page);
+  assert.equal((await shown(page))[1], '|head+one');
+  await undo(page);
+  await undo(page);
+  // Delete at the end of the text does the same.
+  await caret(page, 'head');
+  await press(page, 'Delete');
+  assert.deepEqual(await shown(page), ['above', '|headone', '|two', 'below']);
+  for (const name of ['title', 'callout']) {
+    await open(page, name, { lines: [] });
+    await caret(page, 'below', 'Home');
+    await press(page, 'Backspace');
+    assert.deepEqual(await tree(page), ['above', 'headbelow', `  ${name}: `]);
+  }
+  // From the view itself, the way up still leaves it.
+  await page.evaluate(() => selectBlock(card));
+  await press(page, 'ArrowUp');
+  const [item] = await selection(page);
+  assert.equal(
+    item.from?.blockId ?? item.blockId,
+    await page.evaluate(() => above)
+  );
+});
+
+await check('a view goes back out with its lines', async page => {
+  for (const [name, whole] of [
+    ['box', box],
+    ['callout', callout],
+  ]) {
+    await open(page, name);
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(card));
+    await press(page, 'Tab');
+    assert.deepEqual(await tree(page), [
+      'above',
+      ...whole.slice(1, -1).map(line => `  ${line}`),
+      'below',
+    ]);
+    await press(page, 'Shift+Tab');
+    assert.deepEqual(await tree(page), whole);
+    // A line after it stays outside.
+    await page.evaluate(() => selectBlock(card));
+    await press(page, `${mod}+Alt+d`);
+    assert.deepEqual(await tree(page), [
+      ...whole.slice(0, -1),
+      'divider: ',
+      'below',
+    ]);
+  }
+});
+
+// The handle beside a block did not show for the mouse of the test in WebKit.
+if (!isWebKit) {
+  await check(
+    'the button for a new line adds it below the view',
+    async page => {
+      await open(page, 'box');
+      const { x, y } = await page.locator('.box b').boundingBox();
+      await page.mouse.move(x + 40, y + 60);
+      await page.mouse.move(x + 5, y + 5, { steps: 4 });
+      await page.getByLabel('Add block below').click();
+      await settle(page);
+      assert.deepEqual(await tree(page), [...box.slice(0, -1), '', 'below']);
+    }
+  );
+}
+
+await check(
+  'a block that lost its line can be read and changed',
+  async page => {
+    await open(page, 'callout');
+    await page.evaluate(async () => {
+      const update = stateOf();
+      await start(false);
+      await openNote({ update });
+      window.note = store.getModelsByFlavour('affine:note')[0].id;
+    });
+    await page.evaluate(() =>
+      store.moveBlocks([store.getModelById(card)], store.getModelById(note))
+    );
+    const result = await page.evaluate(async () => {
+      const update = stateOf();
+      await start();
+      await openNote({ update });
+      const before = [doc.readCustomBlock(card), doc.customBlock(card)];
+      doc.transact(() => {
+        doc.updateCustomBlock(card, { props: { tone: 'warn' } });
+        doc.updateCustomBlock(card, { text: 'mine' }, { replaceInvalid: true });
+      });
+      return [...before, doc.customBlock(card)];
+    });
+    const block = {
+      flavour: 'org.example.cards:callout',
+      text: '',
+      props: { tone: 'info' },
+    };
+    assert.deepEqual(result, [
+      { status: 'ready', block },
+      block,
+      { ...block, text: 'mine', props: { tone: 'warn' } },
+    ]);
+  }
+);
+
 await finish();

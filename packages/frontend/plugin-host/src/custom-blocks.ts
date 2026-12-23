@@ -60,9 +60,16 @@ export function customBlockAPI(
   { blocks, guard, text, parent, writable, place }: BlockAccess,
   contributions = new Contributions()
 ) {
-  /** The text of a custom block, which can be that of the line around it. */
-  const textOf = (id: string, { editableText }: BlockSpec) =>
-    text((editableText && parent(id)) || id);
+  /**
+   * The text of a custom block, which can be that of the line around it. An
+   * edit without the plugin can delete that line and keep the block.
+   */
+  const textOf = (id: string, { editableText }: BlockSpec) => {
+    const around = editableText ? parent(id) : undefined;
+    const isLine =
+      around && blocks.get(around)?.get('sys:flavour') === 'affine:paragraph';
+    return text(isLine ? around : id);
+  };
   /** A block that this plugin registered, with its stored fields. */
   function own(id: string) {
     guard();
