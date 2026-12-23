@@ -3,8 +3,9 @@ import { join } from 'node:path';
 
 import { app, type IpcMainInvokeEvent } from 'electron';
 
-import type { SecretRequest, SignIn } from '../types/preload';
+import type { NetRequest, SecretRequest, SignIn } from '../types/preload';
 import { CallbackInbox } from './callbacks';
+import { desktopNet } from './desktop-net';
 import { desktopSecrets } from './desktop-secrets';
 
 export { isPluginAddress } from './callbacks';
@@ -40,6 +41,8 @@ export const pluginHandlers = {
   safeMode: async () => safe,
   secrets: async (_: IpcMainInvokeEvent, request: SecretRequest) =>
     desktopSecrets(request),
+  net: async ({ sender }: IpcMainInvokeEvent, request: NetRequest) =>
+    desktopNet(sender, request),
   waitForCallback: async (_: IpcMainInvokeEvent, { plugin, state }: SignIn) =>
     inbox.wait(plugin, state),
   dropCallback: async (_: IpcMainInvokeEvent, { plugin, state }: SignIn) =>

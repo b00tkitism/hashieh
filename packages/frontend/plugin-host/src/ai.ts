@@ -216,7 +216,7 @@ export function aiAuthorization(
       throw new AIError('cancelled');
     }
     if (
-      !manifest.capabilities.includes(capability) ||
+      !host.grants.has(entry, capability) ||
       host.entries.get(manifest.id) !== entry ||
       !isEnabled(entry.status) ||
       !source.enabled ||

@@ -479,7 +479,7 @@ test('the settings let a user disable a failed plugin and then install its rival
   }
 });
 
-test('the update prompt lists only requirements that the host acts on', async () => {
+test('the update prompt names servers and optional capabilities', async () => {
   const { manifest } = await loadModule('../src/manifest.ts');
   const { changes } = await loadModule('../src/permissions.ts');
   const make = fields =>
@@ -488,8 +488,14 @@ test('the update prompt lists only requirements that the host acts on', async ()
     hosts: ['api.example.org'],
     optionalCapabilities: ['ai.generate'],
   });
-  assert.deepEqual(changes(make({}), next), []);
-  assert.deepEqual(changes(next, make({})), []);
+  assert.deepEqual(changes(make({}), next), [
+    '+ ai.generate (optional)',
+    '+ Server api.example.org',
+  ]);
+  assert.deepEqual(changes(next, make({})), [
+    '− ai.generate (optional)',
+    '− Server api.example.org',
+  ]);
 });
 
 test('plugins cannot share an inline attribute, but views and tools stay separate', async () => {

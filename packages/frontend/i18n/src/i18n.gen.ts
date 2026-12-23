@@ -5975,6 +5975,31 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.sign-in.open"](): string;
     /**
+      * `Allow {{name}} to contact {{host}}?`
+      */
+    ["com.affine.plugins.permission.server"](options: Readonly<{
+        name: string;
+        host: string;
+    }>): string;
+    /**
+      * `Allow {{name}} to do more?`
+      */
+    ["com.affine.plugins.permission.capability"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Allow`
+      */
+    ["com.affine.plugins.permission.allow"](): string;
+    /**
+      * `Don’t allow`
+      */
+    ["com.affine.plugins.permission.refuse"](): string;
+    /**
+      * `Permissions you can change`
+      */
+    ["com.affine.plugins.permission.optional"](): string;
+    /**
       * `Trust {{name}} {{version}} ({{id}})?`
       */
     ["com.affine.plugins.trust-install"](options: Readonly<{

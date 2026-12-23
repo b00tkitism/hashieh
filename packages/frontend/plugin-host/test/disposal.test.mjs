@@ -4,10 +4,10 @@ import { test } from 'node:test';
 import { createHost, fixture, id } from './host-fixture.mjs';
 import { Y } from './load-module.mjs';
 
-async function activate(runtime, capabilities = []) {
+async function activate(runtime, capabilities = [], hosts) {
   const source = fixture(
     id,
-    { capabilities },
+    { capabilities, hosts },
     { activate: context => context }
   );
   await runtime.load([source]);
@@ -157,7 +157,7 @@ test('network requests respect both the caller signal and plugin disposal', asyn
     });
   });
   const runtime = createHost();
-  const context = await activate(runtime, ['net']);
+  const context = await activate(runtime, ['net'], ['example.test']);
   const caller = new AbortController();
   const url = 'https://example.test/fixture';
   const first = context.net.fetch(url, { signal: caller.signal });

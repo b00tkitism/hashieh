@@ -28,8 +28,10 @@ export type DataContext = {
   id: string;
   lifetime: Lifetime;
   check: (capability?: string) => void;
-  /** The manifest requests workspace.write. */
+  /** The manifest requests workspace.write, perhaps as optional. */
   writer: boolean;
+  /** The plugin has workspace.write now. */
+  mayWrite: () => boolean;
   contributions?: Contributions;
   /** Proves to other APIs that a handle came from this plugin and may write. */
   authorizations: WeakMap<object, (doc: Y.Doc, transaction: boolean) => void>;
@@ -47,6 +49,7 @@ export function documentHandle(
     lifetime,
     check,
     writer,
+    mayWrite,
     contributions,
     authorizations,
     writers,
@@ -69,7 +72,7 @@ export function documentHandle(
     return canWrite();
   };
   const writable = () =>
-    writer &&
+    mayWrite() &&
     !workspace.openOptions?.isSharedMode &&
     !(
       binding.activeDocId === docId &&

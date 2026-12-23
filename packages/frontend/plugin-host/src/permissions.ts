@@ -1,3 +1,4 @@
+import { asksForServers, type Permission } from './grants';
 import type { Manifest } from './manifest';
 
 // Reading needs no capability, so it belongs in every approval.
@@ -22,11 +23,57 @@ export function permissionDescription(
   return `${capability}: ${descriptions[capability]}`;
 }
 
-// Only what the host acts on. A server in the approval would read as a limit,
-// so `hosts` and `optionalCapabilities` belong here once the host enforces them.
+/** Which servers `net` means, for people. */
+function serverDescription(manifest: Manifest) {
+  const servers = (manifest.hosts ?? []).filter(host => host !== '*');
+  const asks = asksForServers(manifest);
+  return [
+    servers.length ? `Servers: ${servers.join(', ')}.` : '',
+    asks ? 'It asks you before it contacts any other server.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+const describe = (
+  manifest: Manifest,
+  capability: Manifest['capabilities'][number]
+) =>
+  permissionDescription(capability) +
+  (capability === 'net' ? ` ${serverDescription(manifest)}` : '');
+
+/** Everything the user approves by installing, and what may be asked later. */
+export function permissionDescriptions(manifest: Manifest) {
+  return [
+    ...manifest.capabilities.map(name => describe(manifest, name)),
+    ...(manifest.optionalCapabilities ?? []).map(
+      name => `Asks you first: ${describe(manifest, name)}`
+    ),
+  ];
+}
+
+/** The text of a question that a running plugin causes. */
+export function permissionQuestion(manifest: Manifest, permission: Permission) {
+  if (permission.startsWith('net:')) {
+    return `net: ${descriptions.net}`;
+  }
+  return describe(manifest, permission as Manifest['capabilities'][number]);
+}
+
+/** What a plugin may do, in a form to compare with another version. */
+export function requestedAccess(manifest: Manifest): string[] {
+  return [
+    ...manifest.capabilities,
+    ...(manifest.optionalCapabilities ?? []).map(key => `${key} (optional)`),
+    ...(manifest.hosts ?? []).map(host =>
+      host === '*' ? 'Servers that you allow' : `Server ${host}`
+    ),
+  ];
+}
+
 function requirements(manifest: Manifest) {
   return new Set([
-    ...manifest.capabilities,
+    ...requestedAccess(manifest),
     `SDK ${manifest.sdkVersion}`,
     ...Object.entries(manifest.dependencies).map(
       ([id, range]) => `${id}@${range}`

@@ -7,8 +7,10 @@ import type { AIEditAdapter } from './ai-edits';
 import type { AIReview } from './ai-proposals';
 import type { createContext } from './context';
 import type { ExtensionRegistry } from './extension-registry';
+import type { PermissionRequest } from './grants';
 import type { Disposable, Lifetime } from './lifetime';
 import type { Manifest, Platform } from './manifest';
+import type { SendRequest } from './net';
 import type { AuthPlatform } from './oauth';
 import type {
   ReferencePage,
@@ -139,6 +141,10 @@ export type Options = {
     forget(key: string): void;
   };
   auth?: AuthPlatform;
+  /** The app's own network stack. The browser's fetch is used without it. */
+  net?: SendRequest;
+  /** Shows a question. Without it, nothing optional can be allowed. */
+  askPermission?: (request: PermissionRequest) => Promise<boolean>;
   /** Opens a web page outside the app where a link cannot. */
   openExternal?: (url: string) => void;
   ai?: AIAdapter;

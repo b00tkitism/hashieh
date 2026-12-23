@@ -1,0 +1,736 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+
+import { createHost, fixture, id, memory } from './host-fixture.mjs';
+import { loadModule } from './load-module.mjs';
+
+const service = 'https://api.example.test';
+
+async function install(changes = {}, options = {}) {
+  const runtime = createHost(options);
+  await runtime.load([
+    fixture(
+      id,
+      {
+        capabilities: ['net'],
+        platforms: ['web', 'desktop', 'android', 'ios'],
+        ...changes,
+      },
+      { activate: context => context }
+    ),
+  ]);
+  await runtime.start();
+  const context = await runtime.activate(id);
+  return { runtime, context, entry: runtime.entries.get(id) };
+}
+
+/** Answers questions of the host, and lists them. */
+function user(answer = true) {
+  const asked = [];
+  return {
+    asked,
+    decide: value => {
+      answer = value;
+    },
+    askPermission: async ({ permission }) => {
+      asked.push(permission);
+      return answer;
+    },
+  };
+}
+
+/** Replaces the browser's fetch. Records what would be sent. */
+function browser(t, respond = () => new Response('ok')) {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const request = new Request(input, init);
+    calls.push(request);
+    return respond(request);
+  });
+  return calls;
+}
+
+/** The native protocol on top of Node, with its own cookie-free requests. */
+function native() {
+  const open = new Map();
+  const bodies = new Map();
+  const requests = [];
+  const send = async request => {
+    requests.push(request);
+    const { id: key } = request;
+    if (request.type === 'write') {
+      bodies.set(key, [...(bodies.get(key) ?? []), request.data]);
+      return { ok: true };
+    }
+    if (request.type === 'open') {
+      const controller = new AbortController();
+      open.set(key, { controller });
+      try {
+        const response = await nodeFetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: bodies.has(key) ? new Blob(bodies.get(key)) : undefined,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        open.get(key).reader = response.body?.getReader();
+        return {
+          ok: true,
+          status: response.status,
+          statusText: response.statusText,
+          headers: [...response.headers],
+        };
+      } catch (error) {
+        return { ok: false, code: 'unavailable', message: String(error.cause) };
+      }
+    }
+    if (request.type === 'close') {
+      open.get(key)?.controller.abort();
+      open.delete(key);
+      return { ok: true };
+    }
+    const part = await open.get(key)?.reader?.read();
+    return { ok: true, data: part?.value };
+  };
+  return { send, requests, open };
+}
+const nodeFetch = globalThis.fetch;
+
+async function serve(t, handler) {
+  const server = createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return `127.0.0.1:${server.address().port}`;
+}
+
+test('a plugin contacts only the servers that its manifest names', async t => {
+  const calls = browser(t);
+  const { context } = await install({
+    hosts: ['api.example.test', '*.cdn.test', 'files.test:8443'],
+  });
+  for (const url of [
+    service,
+    'https://eu.cdn.test/a',
+    'https://a.eu.cdn.test/a',
+    'https://files.test:8443/a',
+  ]) {
+    assert.equal((await context.net.fetch(url)).status, 200);
+  }
+  assert.equal(calls.length, 4);
+  for (const url of [
+    'https://other.test/',
+    'https://cdn.test/',
+    'https://api.example.test:444/',
+    'https://files.test/',
+    'https://api.example.test.other.test/',
+  ]) {
+    await assert.rejects(context.net.fetch(url), {
+      name: 'PluginError',
+      code: 'missing_capability',
+      message: /"hosts" does not include/,
+    });
+  }
+  for (const url of [
+    '/api/auth/session',
+    'blob:https://api.example.test/1',
+    'file:///etc/passwd',
+    'https://user:password@api.example.test/',
+  ]) {
+    await assert.rejects(context.net.fetch(url), { code: 'invalid' });
+  }
+  assert.equal(calls.length, 4);
+});
+
+test('a request acts for the plugin, never for the AFFiNE user', async t => {
+  const calls = browser(t);
+  const origin = 'https://notes.example.test';
+  for (const platform of ['web', 'desktop', 'android', 'ios']) {
+    const { runtime, context } = await install(
+      { hosts: ['*', 'api.example.test'] },
+      { ...user(), platform }
+    );
+    runtime.grants.appOrigins = () => [origin, 'not an address'];
+    await assert.rejects(context.net.fetch(`${origin}/graphql`), {
+      code: 'missing_capability',
+      message: /AFFiNE server/,
+    });
+    calls.length = 0;
+    await context.net.fetch(service);
+    assert.equal(calls[0].credentials, 'omit');
+    // Only a browser has cookies of the service itself.
+    await context.net.fetch(service, { credentials: 'include' });
+    assert.equal(calls[1].credentials, platform === 'web' ? 'include' : 'omit');
+  }
+  const { runtime, context } = await install({ hosts: ['notes.example.test'] });
+  runtime.grants.appOrigins = () => [origin];
+  calls.length = 0;
+  await context.net.fetch(`${origin}/api`, { credentials: 'include' });
+  assert.equal(calls[0].credentials, 'omit');
+  await assert.rejects(context.net.connect('wss://notes.example.test/'), {
+    code: 'permission_denied',
+  });
+});
+
+test('the mobile apps add no AFFiNE token to a plugin request', async t => {
+  const sent = [];
+  const { createAuthFetch } = await loadModule(
+    '../../apps/mobile-shared/src/auth/request.ts',
+    {},
+    {},
+    { packages: 'bundle' }
+  );
+  const authFetch = createAuthFetch(
+    {
+      getValidAccessToken: async () => 'affine-session',
+      refreshAccessToken: async () => 'affine-session',
+    },
+    async request => {
+      sent.push(request);
+      return new Response('ok');
+    }
+  );
+  t.mock.method(globalThis, 'fetch', authFetch);
+  const { context } = await install(
+    { hosts: ['api.example.test'] },
+    { platform: 'ios' }
+  );
+  await authFetch(service);
+  assert.equal(sent[0].headers.get('authorization'), 'Bearer affine-session');
+  await context.net.fetch(service, {
+    credentials: 'include',
+    headers: { authorization: 'Bearer service' },
+  });
+  assert.equal(sent[1].headers.get('authorization'), 'Bearer service');
+  await context.net.fetch(service);
+  assert.equal(sent[2].headers.get('authorization'), null);
+});
+
+test('a server that no manifest names needs the consent of the user', async t => {
+  const calls = browser(t);
+  for (const hosts of [undefined, ['*']]) {
+    const answers = user();
+    const { context } = await install({ hosts }, answers);
+    assert.equal(context.permissions.has('net:nas.local'), false);
+    await Promise.all([
+      context.net.fetch('https://nas.local/a'),
+      context.net.fetch('https://nas.local/b'),
+    ]);
+    await context.net.fetch('https://nas.local/c');
+    await context.net.fetch('http://localhost:11434/');
+    assert.deepEqual(answers.asked, ['net:nas.local', 'net:localhost:11434']);
+    assert.equal(context.permissions.has('net:nas.local'), true);
+    assert.equal(context.permissions.has('net:nas.local:8443'), false);
+  }
+  const { context } = await install({ hosts: undefined });
+  const before = calls.length;
+  await assert.rejects(context.net.fetch('https://nas.local/'), {
+    code: 'permission_denied',
+  });
+  assert.equal(calls.length, before);
+});
+
+test('after a refusal only a click asks again, also after a restart', async t => {
+  browser(t);
+  const activation = { isActive: false };
+  t.mock.getter(globalThis, 'navigator', () => ({
+    userActivation: activation,
+    onLine: true,
+  }));
+  const storage = memory();
+  const answers = user(false);
+  const first = await install({ hosts: ['*'] }, { ...answers, storage });
+  const attempt = ({ context }) =>
+    assert.rejects(context.net.fetch('https://nas.local/'), {
+      code: 'permission_denied',
+    });
+  await attempt(first);
+  await attempt(first);
+  const second = await install({ hosts: ['*'] }, { ...answers, storage });
+  await attempt(second);
+  assert.equal(answers.asked.length, 1);
+  activation.isActive = true;
+  await attempt(second);
+  assert.equal(answers.asked.length, 2);
+});
+
+test('an optional capability is off until the user allows it', async t => {
+  browser(t);
+  const answers = user(false);
+  const { runtime, context, entry } = await install(
+    {
+      capabilities: [],
+      optionalCapabilities: ['net', 'storage'],
+      hosts: ['api.example.test'],
+    },
+    answers
+  );
+  const changes = [];
+  context.permissions.onDidChange(names => changes.push(names));
+  assert.equal(context.permissions.has('net'), false);
+  assert.throws(() => context.net.fetch(service), {
+    code: 'permission_denied',
+  });
+  assert.throws(() => context.storage.device.set('a', 1), {
+    code: 'permission_denied',
+  });
+  await assert.rejects(context.permissions.request('ai.generate'), {
+    code: 'missing_capability',
+  });
+  await assert.rejects(context.permissions.request('net:other.test'), {
+    code: 'missing_capability',
+  });
+  await assert.rejects(context.permissions.request('net:https://a.test/b'), {
+    code: 'invalid',
+  });
+  assert.equal(await context.permissions.request('net'), false);
+  assert.equal(context.permissions.has('net'), false);
+  runtime.grants.set(entry, ['net'], false);
+  answers.decide(true);
+  // A server from the manifest needs no more than the capability.
+  assert.equal(await context.permissions.request('net:api.example.test'), true);
+  assert.deepEqual(answers.asked, ['net', 'net']);
+  assert.equal(await context.permissions.request('net'), true);
+  assert.equal(answers.asked.length, 2);
+  assert.equal((await context.net.fetch(service)).status, 200);
+  assert.deepEqual(changes, [['net'], ['net']]);
+});
+
+test('decisions end with an update, a removal and another approval', async t => {
+  browser(t);
+  const storage = memory();
+  const answers = user();
+  const changes = { optionalCapabilities: ['storage'], hosts: ['*'] };
+  const first = await install(changes, { ...answers, storage });
+  await first.context.permissions.request('storage');
+  await first.context.net.fetch('https://nas.local/');
+  const restarted = await install(changes, { ...answers, storage });
+  assert.equal(restarted.context.permissions.has('storage'), true);
+  assert.equal(restarted.context.permissions.has('net:nas.local'), true);
+
+  const updated = createHost({ ...answers, storage });
+  await updated.load([
+    {
+      ...fixture(
+        id,
+        { capabilities: ['net'], ...changes },
+        {
+          activate: context => context,
+        }
+      ),
+      approval: 'sha256:next',
+    },
+  ]);
+  await updated.start();
+  const { permissions } = await updated.activate(id);
+  assert.equal(permissions.has('storage'), false);
+  assert.equal(permissions.has('net:nas.local'), false);
+  assert.equal(permissions.has('net'), true);
+
+  restarted.runtime.grants.clear(id);
+  assert.equal(storage.getItem(`grants:${id}`), null);
+});
+
+test('taking a permission away ends the work that used it', async t => {
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (_, { signal }) =>
+      new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+      })
+  );
+  const { runtime, context, entry } = await install({ hosts: ['*'] }, user());
+  const nas = context.net.fetch('https://nas.local/');
+  const other = context.net.fetch('https://other.test/');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  let updates = 0;
+  runtime.updates.subscribe(() => updates++);
+  runtime.grants.set(entry, ['net:nas.local'], false);
+  await assert.rejects(nas, {
+    code: 'permission_denied',
+    message: /nas\.local/,
+  });
+  assert.equal(updates, 1);
+  assert.deepEqual(
+    runtime.grants.list(entry).map(({ permission }) => permission),
+    ['net:other.test']
+  );
+  await runtime.enable(id, false);
+  await assert.rejects(other, { name: 'AbortError' });
+});
+
+test('an optional workspace.write makes open documents writable', async () => {
+  const { runtime, context, entry } = await install(
+    { capabilities: [], optionalCapabilities: ['workspace.write'] },
+    user()
+  );
+  let accessChanged = 0;
+  runtime.binding.accessChanged.subscribe(() => accessChanged++);
+  assert.throws(() => runtime.save(id, {}, true), /workspace\.write/);
+  await context.permissions.request('workspace.write');
+  assert.equal(accessChanged, 1);
+  assert.throws(
+    () => runtime.save(id, {}, true),
+    error => {
+      assert.doesNotMatch(String(error), /Requires workspace\.write/);
+      return true;
+    }
+  );
+  runtime.grants.set(entry, ['workspace.write'], false);
+  assert.equal(accessChanged, 2);
+});
+
+test('a browser failure says what may be wrong', async t => {
+  const failure = new TypeError('Failed to fetch');
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw failure;
+  });
+  const online = { onLine: true };
+  t.mock.getter(globalThis, 'navigator', () => online);
+  const { context } = await install({ hosts: ['api.example.test'] });
+  assert.equal(context.net.mode, 'browser');
+  await assert.rejects(context.net.fetch(service), {
+    name: 'PluginError',
+    code: 'unavailable',
+    message: /api\.example\.test.*CORS/,
+    cause: failure,
+  });
+  online.onLine = false;
+  await assert.rejects(context.net.fetch(service), { code: 'offline' });
+  await assert.rejects(
+    context.net.fetch(service, { method: 'GET', body: 'x' }),
+    { code: 'invalid' }
+  );
+  await assert.rejects(
+    context.net.fetch(service, { signal: AbortSignal.abort('stop') }),
+    error => error === 'stop'
+  );
+});
+
+test('a browser redirect to another server is refused', async t => {
+  const address = await serve(t, (request, response) => {
+    if (request.url === '/away') {
+      response.writeHead(302, { location: `http://localhost:${port}/` });
+    }
+    response.end('ok');
+  });
+  const port = address.split(':')[1];
+  const { context } = await install({ hosts: [address] });
+  assert.equal(
+    await (await context.net.fetch(`http://${address}/`)).text(),
+    'ok'
+  );
+  await assert.rejects(context.net.fetch(`http://${address}/away`), {
+    code: 'permission_denied',
+    message: /redirects to localhost/,
+  });
+});
+
+test('native requests check each redirect before they follow it', async t => {
+  const seen = [];
+  const record = async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) {
+      chunks.push(chunk);
+    }
+    seen.push({
+      method: request.method,
+      url: request.url,
+      authorization: request.headers.authorization,
+      type: request.headers['content-type'],
+      body: String(Buffer.concat(chunks)),
+    });
+    const target = new URL(request.url, 'http://local').searchParams;
+    if (target.has('to')) {
+      response.writeHead(Number(target.get('status') ?? 302), {
+        location: target.get('to'),
+      });
+    } else {
+      response.setHeader('retry-after', '5');
+    }
+    response.end(request.method === 'HEAD' ? undefined : 'done');
+  };
+  const first = await serve(t, record);
+  const second = await serve(t, record);
+  const third = await serve(t, record);
+  let turns = 0;
+  const loop = await serve(t, (_, response) => {
+    turns++;
+    response.writeHead(302, { location: '/' }).end();
+  });
+  const { send } = native();
+  const { context } = await install(
+    { hosts: [first, second, loop] },
+    { platform: 'desktop', net: send }
+  );
+  assert.equal(context.net.mode, 'native');
+  const post = (path, init) =>
+    context.net.fetch(`http://${first}${path}`, {
+      method: 'POST',
+      body: 'text',
+      headers: { authorization: 'Bearer service' },
+      ...init,
+    });
+
+  const direct = await post('/plain');
+  assert.equal(await direct.text(), 'done');
+  assert.equal(direct.headers.get('retry-after'), '5');
+  assert.equal(direct.redirected, false);
+
+  const kept = await post(`/a?status=307&to=http://${second}/b`);
+  assert.equal(kept.url, `http://${second}/b`);
+  assert.equal(kept.redirected, true);
+  assert.deepEqual(seen.at(-1), {
+    method: 'POST',
+    url: '/b',
+    authorization: undefined,
+    type: 'text/plain;charset=UTF-8',
+    body: 'text',
+  });
+
+  await post('/a?to=/same');
+  assert.deepEqual(seen.at(-1), {
+    method: 'GET',
+    url: '/same',
+    authorization: 'Bearer service',
+    type: undefined,
+    body: '',
+  });
+
+  seen.length = 0;
+  await assert.rejects(post(`/a?to=http://${third}/`), {
+    code: 'missing_capability',
+  });
+  assert.equal(seen.length, 1);
+  await assert.rejects(post('/a?to=/a?to=file:///etc/passwd'), {
+    code: 'unavailable',
+  });
+  await assert.rejects(post('/a?to=/same', { redirect: 'error' }), {
+    code: 'unavailable',
+  });
+  const manual = await post('/a?to=/same', { redirect: 'manual' });
+  assert.equal(manual.status, 302);
+  assert.equal(manual.headers.get('location'), '/same');
+  await assert.rejects(context.net.fetch(`http://${loop}/`), {
+    code: 'unavailable',
+  });
+  assert.equal(turns, 21);
+  const head = await context.net.fetch(`http://${first}/`, { method: 'HEAD' });
+  assert.equal(head.body, null);
+});
+
+test('native responses stream, stop with their signal and leave nothing open', async t => {
+  const large = 8 * 1024 * 1024;
+  const address = await serve(t, async (request, response) => {
+    if (request.url === '/large') {
+      response.end(Buffer.alloc(large, 1));
+      return;
+    }
+    if (request.url === '/upload') {
+      let size = 0;
+      for await (const chunk of request) {
+        size += chunk.length;
+      }
+      response.end(String(size));
+      return;
+    }
+    if (request.url === '/empty') {
+      response.writeHead(204).end();
+      return;
+    }
+    response.write('first');
+  });
+  const { send, open, requests } = native();
+  const { runtime, context } = await install(
+    { hosts: [address] },
+    { platform: 'android', net: send }
+  );
+  const get = (path, init) =>
+    context.net.fetch(`http://${address}${path}`, init);
+  assert.equal((await (await get('/large')).arrayBuffer()).byteLength, large);
+  const upload = { method: 'POST', body: new Uint8Array(large + 1) };
+  assert.equal(await (await get('/upload', upload)).text(), String(large + 1));
+  assert.equal(requests.filter(({ type }) => type === 'write').length, 9);
+  assert.equal((await get('/empty')).status, 204);
+
+  const reading = async init => {
+    const reader = (await get('/stream', init)).body.getReader();
+    assert.equal(String(Buffer.from((await reader.read()).value)), 'first');
+    return reader;
+  };
+  const cancelled = await reading();
+  await cancelled.cancel();
+  const controller = new AbortController();
+  const aborted = await reading({ signal: controller.signal });
+  const next = aborted.read();
+  controller.abort(new Error('enough'));
+  await assert.rejects(next, /enough/);
+  const stopped = await reading();
+  await runtime.enable(id, false);
+  await assert.rejects(stopped.read(), { name: 'AbortError' });
+  const left = [...open.values()].filter(({ reader }) => reader);
+  assert.ok(left.length <= 2, 'finished responses only');
+});
+
+test('native errors keep their meaning', async t => {
+  const online = { onLine: true };
+  t.mock.getter(globalThis, 'navigator', () => online);
+  let answer = { ok: false, code: 'timeout', message: 'slow' };
+  const { context } = await install(
+    { hosts: ['api.example.test'] },
+    { platform: 'desktop', net: async () => answer }
+  );
+  await assert.rejects(context.net.fetch(service), { code: 'timeout' });
+  answer = { ok: false, code: 'unavailable', message: 'net::ERR_CERT' };
+  await assert.rejects(context.net.fetch(service), {
+    code: 'unavailable',
+    message: /ERR_CERT/,
+  });
+  online.onLine = false;
+  await assert.rejects(context.net.fetch(service), { code: 'offline' });
+});
+
+class TestSocket extends EventTarget {
+  static all = [];
+  readyState = 0;
+  constructor(url, protocols) {
+    super();
+    Object.assign(this, { url: String(url), protocols, closes: [] });
+    TestSocket.all.push(this);
+  }
+  open() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event('open'));
+  }
+  close(code) {
+    if (this.readyState < 2) {
+      this.closes.push(code);
+      this.readyState = 3;
+      queueMicrotask(() => this.dispatchEvent(new Event('close')));
+    }
+  }
+}
+
+async function socketAt(index) {
+  for (let turn = 0; turn < 50 && !TestSocket.all[index]; turn++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return TestSocket.all[index];
+}
+
+test('sockets need a declared server and close with the plugin, not the workspace', async t => {
+  TestSocket.all.length = 0;
+  const { WebSocket } = globalThis;
+  globalThis.WebSocket = TestSocket;
+  t.after(() => {
+    globalThis.WebSocket = WebSocket;
+  });
+  const { runtime, context, entry } = await install(
+    { hosts: ['live.example.test', '*'] },
+    user()
+  );
+  const url = 'wss://live.example.test/updates';
+  await assert.rejects(
+    (await install({ hosts: ['live.example.test'] })).context.net.connect(
+      'wss://other.test/'
+    ),
+    { code: 'missing_capability' }
+  );
+  await assert.rejects(context.net.connect('https://live.example.test/'), {
+    code: 'invalid',
+  });
+  const held = () => entry.lifetime.resources().socket ?? 0;
+
+  const connecting = context.net.connect(url, { protocols: ['v1'] });
+  (await socketAt(0)).open();
+  const socket = await connecting;
+  assert.deepEqual(socket.protocols, ['v1']);
+  assert.equal(held(), 1);
+  runtime.binding.set();
+  assert.equal(socket.readyState, 1);
+  socket.dispose();
+  assert.deepEqual(socket.closes, [1000]);
+  assert.equal(held(), 0);
+
+  // The server ends one connection, and the plugin opens the next.
+  const failed = context.net.connect(url);
+  (await socketAt(1)).close();
+  await assert.rejects(failed, { code: 'unavailable' });
+  assert.equal(held(), 0);
+
+  const controller = new AbortController();
+  const aborted = context.net.connect(url, { signal: controller.signal });
+  await socketAt(2);
+  controller.abort();
+  await assert.rejects(aborted, { name: 'AbortError' });
+  assert.equal(TestSocket.all[2].readyState, 3);
+
+  const asked = context.net.connect('wss://nas.local/');
+  (await socketAt(3)).open();
+  await asked;
+  runtime.grants.set(entry, ['net:nas.local'], false);
+  assert.equal(TestSocket.all[3].readyState, 3);
+
+  const last = context.net.connect(url);
+  (await socketAt(4)).open();
+  await last;
+  await runtime.enable(id, false);
+  assert.equal(TestSocket.all[4].readyState, 3);
+  assert.throws(() => context.net.connect(url), { code: 'disposed' });
+});
+
+test('another tab can take a permission away', async t => {
+  browser(t);
+  const listeners = new Set();
+  t.mock.method(console, 'error');
+  globalThis.window = {
+    addEventListener: (type, fn) => type === 'storage' && listeners.add(fn),
+  };
+  t.after(() => delete globalThis.window);
+  const storage = memory();
+  const { context } = await install({ hosts: ['*'] }, { ...user(), storage });
+  await context.net.fetch('https://nas.local/');
+  const changes = [];
+  context.permissions.onDidChange(names => changes.push(...names));
+  const key = `grants:${id}`;
+  const saved = JSON.parse(storage.getItem(key));
+  saved.allowed['net:nas.local'] = false;
+  storage.setItem(key, JSON.stringify(saved));
+  listeners.forEach(fn => fn({ key: 'extensions:alice:' + key }));
+  assert.deepEqual(changes, ['net:nas.local']);
+  assert.equal(context.permissions.has('net:nas.local'), false);
+});
+
+test('the approval names the servers and what may be asked later', async () => {
+  const { manifest } = await loadModule('../src/manifest.ts');
+  const { changes, permissionDescriptions } = await loadModule(
+    '../src/permissions.ts'
+  );
+  const make = fields =>
+    manifest.parse(fixture(id, { capabilities: ['net'], ...fields }).manifest);
+  const before = make({ hosts: ['api.example.org'] });
+  const after = make({
+    hosts: ['api.example.org', 'new.example.org', '*'],
+    optionalCapabilities: ['ai.generate'],
+  });
+  assert.deepEqual(changes(before, after), [
+    '+ ai.generate (optional)',
+    '+ Server new.example.org',
+    '+ Servers that you allow',
+  ]);
+  assert.match(
+    permissionDescriptions(before).join(),
+    /^net: .*Servers: api\.example\.org\.$/
+  );
+  assert.match(
+    permissionDescriptions(after).join('\n'),
+    /new\.example\.org\. It asks you before .*\nAsks you first: ai\.generate: /
+  );
+  assert.match(permissionDescriptions(make({})).join(), /asks you before/);
+});

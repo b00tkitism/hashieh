@@ -20,6 +20,9 @@ export class PluginPreferences {
   }>();
   private readonly deviceChanged = new Signal<{ id: string; keys: string[] }>();
 
+  /** Whether the plugin has workspace.write now. */
+  mayShare: (entry: Entry) => boolean = () => false;
+
   constructor(
     private readonly storage: Options['storage'],
     private readonly binding: WorkspaceBinding,
@@ -178,7 +181,7 @@ export class PluginPreferences {
       throw new PluginError('invalid', JSON.stringify(entry.validate.errors));
     }
     if (workspace) {
-      if (!entry.manifest.capabilities.includes('workspace.write')) {
+      if (!this.mayShare(entry)) {
         throw new PluginError('missing_capability', 'Requires workspace.write');
       }
       // The Yjs observer publishes changes for local and remote writes.

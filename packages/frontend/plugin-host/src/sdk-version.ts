@@ -15,6 +15,8 @@ export const features: ReadonlySet<string> = new Set([
   'secrets',
   'auth',
   'open-external',
+  'permissions',
+  'sockets',
   'access',
   'blob-refs',
   'modules',

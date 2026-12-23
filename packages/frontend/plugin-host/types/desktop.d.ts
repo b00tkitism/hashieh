@@ -1,6 +1,12 @@
 import type { IpcMainInvokeEvent } from 'electron';
 
-import type { SecretRequest, SecretResponse, SignIn } from './preload';
+import type {
+  NetRequest,
+  NetResponse,
+  SecretRequest,
+  SecretResponse,
+  SignIn,
+} from './preload';
 
 export function checkPluginSafeMode(): void;
 export const pluginHandlers: {
@@ -9,6 +15,7 @@ export const pluginHandlers: {
     event: IpcMainInvokeEvent,
     request: SecretRequest
   ): Promise<SecretResponse>;
+  net(event: IpcMainInvokeEvent, request: NetRequest): Promise<NetResponse>;
   waitForCallback(
     event: IpcMainInvokeEvent,
     signIn: SignIn

@@ -82,6 +82,17 @@ describe('plugin secrets IPC', () => {
         ok: true,
         value,
       });
+      const sender = { on() {}, once() {} } as unknown as Electron.WebContents;
+      const headers = [['authorization', `Bearer ${value}`]];
+      expect(
+        await invoke?.({ ...event, sender }, 'plugins:net', {
+          type: 'open',
+          id: '1',
+          url: `file:///${value}`,
+          method: 'GET',
+          headers,
+        })
+      ).toMatchObject({ ok: false, code: 'invalid' });
       const logged = [logger.debug, logger.error].flatMap(
         log => vi.mocked(log).mock.calls
       );

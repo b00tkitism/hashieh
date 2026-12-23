@@ -7,7 +7,7 @@ export function pluginPreload(ipc: DesktopIpc, scheme: string) {
       return;
     }
     claimed = true;
-    const { safeMode, secrets, waitForCallback, dropCallback } = ipc;
-    return { scheme, safeMode, secrets, waitForCallback, dropCallback };
+    const { safeMode, secrets, net, waitForCallback, dropCallback } = ipc;
+    return { scheme, safeMode, secrets, net, waitForCallback, dropCallback };
   };
 }

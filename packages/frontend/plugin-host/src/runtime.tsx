@@ -23,7 +23,9 @@ import { Host } from './host';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
 import { bindNavigation } from './navigation';
+import type { SendRequest } from './net';
 import { authPlatform } from './oauth';
+import { askPermission } from './permission-question';
 import { commandPalette } from './palette';
 import { type Options } from './plugin';
 import { listen } from './search';
@@ -94,6 +96,7 @@ type SendSecret = (request: SecretRequest) => Promise<SecretResponse>;
 /** What the Android and iOS apps lend to plugins. */
 export type NativeClient = {
   secrets?: SendSecret;
+  net?: SendRequest;
   openExternal?: (url: string) => void;
 };
 
@@ -161,6 +164,8 @@ export async function bootPluginHost(
         openExternal,
       }),
       openExternal,
+      net: api?.net ?? native.net,
+      askPermission,
       ai: lazyAI(() => affineWorkspace(runtime.binding.require())),
       aiEdits: (...args) =>
         prepareAIEdit(runtime.binding, 'affine-ext:ai')(...args),
@@ -184,6 +189,9 @@ export async function bootPluginHost(
       references: (...args) => documentReferences(runtime.binding)(...args),
       watchIndex: (...args) => indexProgress(runtime.binding)(...args),
     } satisfies Options);
+    if (!nativeData) {
+      runtime.grants.appOrigins = () => [location.origin];
+    }
     host = runtime;
     setPluginAIHost(runtime);
     const bridge = new EditorBridge(runtime);
@@ -278,6 +286,11 @@ export function PluginStartup() {
       const cloud = await import('../../core/src/modules/cloud');
       if (!active) {
         return;
+      }
+      if (runtime.account === undefined) {
+        const { servers$ } = provider.get(cloud.ServersService);
+        runtime.grants.appOrigins = () =>
+          servers$.value.map(({ baseUrl }) => baseUrl);
       }
       accounts = connectAccounts(runtime, {
         cloud,

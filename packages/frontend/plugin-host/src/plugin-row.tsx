@@ -4,8 +4,14 @@ import { useId, useState } from 'react';
 import { changelogText } from './changelog';
 import { Glyph } from './glyph';
 import type { Host } from './host';
-import { changes, permissionDescription, readAccess } from './permissions';
+import {
+  changes,
+  permissionDescriptions,
+  readAccess,
+  requestedAccess,
+} from './permissions';
 import { type Entry, isEnabled } from './plugin';
+import { PluginGrants } from './plugin-grants';
 import type { Perform } from './plugin-install';
 import { SettingsForm } from './settings-form';
 import { PluginSlot } from './slots';
@@ -125,10 +131,10 @@ export function PluginRow({
   const optional = Object.keys(manifest.optionalDependencies ?? {});
   const difference = changes(source.previousManifest, manifest);
   const changelog = changelogText(manifest, source.updateFrom);
-  const addedPermissions = manifest.capabilities.filter(
-    permission =>
-      source.previousManifest &&
-      !source.previousManifest.capabilities.includes(permission)
+  const { previousManifest } = source;
+  const before = previousManifest && requestedAccess(previousManifest);
+  const addedPermissions = requestedAccess(manifest).filter(
+    permission => before && !before.includes(permission)
   );
   const dependents = runtime
     .dependents(manifest.id)
@@ -136,13 +142,11 @@ export function PluginRow({
 
   function changeEnabled(enable: boolean) {
     if (enable) {
-      const { name, version, id, tier, capabilities } = manifest;
+      const { name, version, id, tier } = manifest;
       const message = [
         source.base,
         t['com.affine.plugins.trust-install']({ name, version, id }),
-        [tier, readAccess, ...capabilities.map(permissionDescription)].join(
-          ' · '
-        ),
+        [tier, readAccess, ...permissionDescriptions(manifest)].join(' · '),
         ...difference,
         ...(changelog ? [changelog] : []),
         t['com.affine.plugins.trust'](),
@@ -183,14 +187,14 @@ export function PluginRow({
     if (!next) {
       return;
     }
-    const { name, version, id, tier, capabilities } = next.manifest;
+    const { name, version, id, tier } = next.manifest;
     if (
       !confirm(
         [
           `${next.action} · ${manifest.version} → ${version}`,
           source.base,
           t['com.affine.plugins.trust-install']({ name, version, id }),
-          [tier, readAccess, ...capabilities.map(permissionDescription)].join(
+          [tier, readAccess, ...permissionDescriptions(next.manifest)].join(
             ' · '
           ),
           ...changes(manifest, next.manifest),
@@ -358,10 +362,11 @@ export function PluginRow({
           <p>{source.base}</p>
           <p>
             <b>{t['com.affine.plugins.permissions']()}</b>{' '}
-            {manifest.capabilities.map(permissionDescription).join(' · ') ||
+            {permissionDescriptions(manifest).join(' · ') ||
               t['com.affine.plugins.none-requested']()}
           </p>
           <p>{readAccess}</p>
+          {enabled && <PluginGrants runtime={runtime} entry={entry} />}
           {!!dependencies.length && (
             <p>
               <b>{t['com.affine.plugins.requires']()}</b>{' '}

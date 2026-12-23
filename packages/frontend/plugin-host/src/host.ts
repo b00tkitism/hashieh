@@ -9,6 +9,7 @@ import { createContext } from './context';
 import { Decorations } from './decorations';
 import { errorText, PluginError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
+import { Grants } from './grants';
 import type { Json } from './json';
 import { bounded, Lifetime, Signal } from './lifetime';
 import { dropLocal } from './local';
@@ -61,6 +62,7 @@ export class Host {
   readonly proposals?: AIProposals;
   readonly secrets: PluginSecrets;
   readonly auth: PluginAuth;
+  readonly grants: Grants;
   /**
    * The web session whose catalog, approvals and data this page uses. Native
    * clients leave it undefined: there, approvals belong to the device.
@@ -107,6 +109,18 @@ export class Host {
       this.update,
       options.dataStorage
     );
+    this.grants = new Grants(
+      options.storage,
+      this.entries,
+      () => {
+        // Handles that may write now, or no longer, tell their plugins.
+        this.binding.accessChanged.emit();
+        this.update();
+      },
+      options.askPermission
+    );
+    this.preferences.mayShare = entry =>
+      this.grants.has(entry, 'workspace.write');
     const account = () => this.dataAccount;
     this.secrets = new PluginSecrets(account);
     this.auth = new PluginAuth(account, this.secrets, options.auth);
@@ -640,6 +654,7 @@ export class Host {
           this.checkDecision(entry);
           await this.secrets.clear(id, this.account);
           this.clearDeviceData(id);
+          this.grants.clear(id);
           this.options.storage.removeItem(`pin:${id}`);
           this.options.storage.removeItem(`rollback:${id}`);
           this.options.storage.setItem(

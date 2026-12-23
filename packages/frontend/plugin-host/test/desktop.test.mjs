@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 import { loadModule } from './load-module.mjs';
 
-const calls = ['safeMode', 'secrets', 'waitForCallback', 'dropCallback'];
+const calls = ['safeMode', 'secrets', 'net', 'waitForCallback', 'dropCallback'];
 
 test('desktop exposes only its own calls, even with legacy plugin flags and paths', async () => {
   const { pluginHandlers, checkPluginSafeMode } = await loadModule(

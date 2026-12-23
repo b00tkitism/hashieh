@@ -319,7 +319,9 @@ loading code. Keep module evaluation free of side effects: execution of
 | Release resources                                 | `ctx.onDispose`, `ctx.signal`                                              |
 
 Declare `workspace.write` for document and workspace mutations, `storage`
-for device, workspace and blob storage, and `net` for `ctx.net.fetch`.
+for device, workspace and blob storage, and `net` for `ctx.net`. Name the
+servers in `hosts`. `optionalCapabilities` start switched off until the user
+allows them through `ctx.permissions.request`.
 Settings use a JSON schema referenced by `contributes.settings.$ref`.
 Available slot names are `app.sidebar`, `doc.sidebar`, `settings` and
 `viewer.pdf.overlay`. A slot mount receives an element and props. Slot and
@@ -387,6 +389,26 @@ to `configure`. See `test/fixtures/matrix.mjs` for a working example.
   one of them, that check fails; update the SDK types and `engines.affine`.
 - Capabilities guard host APIs. Renderer plugins run with the page's
   privileges. Install only reviewed code.
+- `grants.ts` keeps what the user allows after the installation, with the
+  approval hash, so an update starts over. Use `host.grants.has` or `check`
+  for every capability, never `manifest.capabilities`, and
+  `host.grants.signal` for work that must end when a permission is taken away.
+  A saved `false` also switches off a required capability.
+
+### Network
+
+`net.ts` checks servers and follows redirects. Requests must act for the
+plugin, never for the AFFiNE user:
+
+- **Desktop:** `desktop-net.ts` sends them from the main process in a session of
+  their own. The default session adds the user's token to requests.
+- **Android:** `PluginHttp.kt` sends them, without cookies or app headers.
+- **Web and iOS:** the page's `fetch`, with `credentials: "omit"` unless a web
+  plugin asks for a service's own cookies. The iOS app adds the user's token to
+  any other value.
+
+The page checks every redirect before the app follows it. A browser follows
+redirects by itself, so the last address is checked afterwards.
 
 ### Desktop access
 
@@ -420,4 +442,7 @@ node packages/frontend/plugin-host/test/mobile.mjs
 node packages/frontend/plugin-host/test/mobile.mjs --webkit
 node packages/frontend/plugin-host/test/credentials-browser.mjs
 node packages/frontend/plugin-host/test/credentials-browser.mjs --webkit
+node packages/frontend/plugin-host/test/net-browser.mjs
+node packages/frontend/plugin-host/test/net-browser.mjs --webkit
+xvfb-run -a node packages/frontend/plugin-host/test/desktop-net.mjs
 ```

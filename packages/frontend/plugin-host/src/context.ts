@@ -5,6 +5,7 @@ import { PluginError } from './errors';
 import { platformFiles } from './files';
 import type { Host } from './host';
 import type { Json } from './json';
+import { abortable } from './lifetime';
 import { localStorageAPI } from './local';
 import { pluginLog } from './log';
 import { moduleVersions } from './module-versions';
@@ -48,14 +49,8 @@ export function createContext(
     if (capability === 'storage') {
       checkInstallation();
     }
-    if (
-      capability &&
-      !manifest.capabilities.some(value => value === capability)
-    ) {
-      throw new PluginError(
-        'missing_capability',
-        `Missing capability: ${capability}`
-      );
+    if (capability) {
+      host.grants.check(entry, capability);
     }
   };
   const checkInteractive = () => {
@@ -69,7 +64,11 @@ export function createContext(
     id,
     lifetime,
     check,
-    manifest.capabilities.includes('workspace.write'),
+    [
+      ...manifest.capabilities,
+      ...(manifest.optionalCapabilities ?? []),
+    ].includes('workspace.write'),
+    () => host.grants.has(entry, 'workspace.write'),
     host.extensions.contributions.get(entry)
   );
   const actions = host.actions.context(manifest, host.binding, lifetime, check);
@@ -179,7 +178,22 @@ export function createContext(
       checkInteractive();
       checkInstallation();
     }),
-    net: networkAPI(lifetime, check),
+    permissions: host.grants.context(entry, checkInteractive),
+    net: networkAPI({
+      lifetime,
+      platform: options.platform,
+      send: options.net,
+      check: () => check('net'),
+      allowed: url => host.grants.has(entry, url),
+      async allow(url, signal) {
+        if (!host.grants.has(entry, url)) {
+          checkInteractive();
+          await abortable(signal, host.grants.request(entry, url));
+        }
+        return host.grants.signal(entry, url);
+      },
+      isApp: (url, anyPort) => host.grants.isApp(url, anyPort),
+    }),
     search: {
       query: search.query,
       onDidChangeIndex: search.onDidChangeIndex,

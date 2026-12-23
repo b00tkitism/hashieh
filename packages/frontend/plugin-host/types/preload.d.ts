@@ -13,11 +13,41 @@ export type SecretResponse =
   | { ok: true; encrypted?: boolean; value?: string; keys?: string[] }
   | { ok: false; code: 'quota' | 'unavailable' };
 
+/**
+ * One request over the app's own network stack, which CORS does not limit. It
+ * carries no cookies or AFFiNE credentials, and never follows a redirect: the
+ * page checks each server first. `write` adds to the body before `open`, and
+ * each `read` takes what has arrived, so a slow reader holds the server back.
+ */
+export type NetRequest =
+  | { type: 'write'; id: string; data: Uint8Array }
+  | {
+      type: 'open';
+      id: string;
+      url: string;
+      method: string;
+      headers: [string, string][];
+    }
+  | { type: 'read' | 'close'; id: string };
+
+export type NetResponse =
+  | {
+      ok: true;
+      /** Answers to `open`. */
+      status?: number;
+      statusText?: string;
+      headers?: [string, string][];
+      /** Answers to `read`. Left out at the end of the body. */
+      data?: Uint8Array;
+    }
+  | { ok: false; code: 'invalid' | 'timeout' | 'unavailable'; message: string };
+
 export type SignIn = { plugin: string; state: string };
 
 export type DesktopIpc = {
   safeMode(): Promise<boolean>;
   secrets(request: SecretRequest): Promise<SecretResponse>;
+  net(request: NetRequest): Promise<NetResponse>;
   /** Resolves with the address the provider returned to. */
   waitForCallback(signIn: SignIn): Promise<string | undefined>;
   dropCallback(signIn: SignIn): Promise<void>;

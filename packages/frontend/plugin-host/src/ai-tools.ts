@@ -139,7 +139,7 @@ export class AITools {
     }
     if (
       tool.kind === 'propose-edit' &&
-      !owner.manifest.capabilities.includes('workspace.write')
+      !this.host.grants.has(owner, 'workspace.write')
     ) {
       throw new AIError('permission_denied');
     }

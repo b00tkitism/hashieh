@@ -121,6 +121,7 @@ export function SettingsForm({
   schema: Record<string, unknown>;
 }) {
   const t = useI18n();
+  const entry = runtime.entries.get(id);
   const [workspace, setWorkspace] = useState(false);
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const fields = (schema.properties ?? {}) as Record<string, Field>;
@@ -165,9 +166,8 @@ export function SettingsForm({
       }}
     >
       {runtime.binding.current &&
-        runtime.entries
-          .get(id)
-          ?.manifest.capabilities.includes('workspace.write') && (
+        entry &&
+        runtime.grants.has(entry, 'workspace.write') && (
           <label>
             <input
               type="checkbox"

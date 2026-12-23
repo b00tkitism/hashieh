@@ -141,6 +141,10 @@ export const settingsStyle = `
   display: grid;
   gap: 10px;
 }
+.ext-settings .ext-grants label {
+  display: block;
+  padding-block: 4px;
+}
 .ext-settings .ext-install legend {
   float: left;
   font-weight: 550;

@@ -19,6 +19,10 @@ export function bootPluginHost(
     secrets?: (
       request: import('./preload').SecretRequest
     ) => Promise<import('./preload').SecretResponse>;
+    /** Requests without CORS. Omitting it uses the browser's fetch. */
+    net?: (
+      request: import('./preload').NetRequest
+    ) => Promise<import('./preload').NetResponse>;
     openExternal?: (url: string) => void;
   }
 ): Promise<void>;

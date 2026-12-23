@@ -13,6 +13,7 @@ export function dataAPI(
   lifetime: Lifetime,
   check: (cap?: string) => void,
   writer: boolean,
+  mayWrite: () => boolean,
   contributions?: Contributions
 ) {
   const context: DataContext = {
@@ -21,6 +22,7 @@ export function dataAPI(
     lifetime,
     check,
     writer,
+    mayWrite,
     contributions,
     authorizations: new WeakMap(),
     writers: new WeakMap(),
