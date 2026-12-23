@@ -100,6 +100,7 @@ export async function openWorkspace(
     manifest = { capabilities: ['workspace.write'] },
     plugin = { activate: ctx => ctx },
     engine = {},
+    modules = {},
     from,
     openOptions = {},
   } = {}
@@ -147,7 +148,7 @@ export async function openWorkspace(
   }
   docCollection.meta.initialize();
 
-  const host = createHost();
+  const host = createHost({ modules });
   host.binding.documents = app.documentServices();
   host.binding.permission = async () => true;
   host.binding.docPermission = async () => () => true;

@@ -5,7 +5,12 @@ import { PluginError } from './errors';
 import { copy } from './json';
 import type { Signal } from './lifetime';
 import { deliver } from './observe';
-import { readBlocks } from './read-blocks';
+import {
+  readNote,
+  type ReadOptions,
+  readVersions,
+  waitForContent,
+} from './read-blocks';
 import {
   answered,
   assertReadable,
@@ -132,7 +137,9 @@ export function docsAPI(context: DataContext) {
   const docs = {
     ...lifecycleAPI(context),
     ...linksAPI(context),
-    scan: scanner(binding, lifetime),
+    scan: scanner(context),
+    versions: (ws: WorkspaceInfo, options?: CallOptions) =>
+      readVersions(context, ws, options?.signal),
     async access(ws: WorkspaceInfo, id: string, options?: CallOptions) {
       check();
       return documentAccess(binding, lifetime, ws, id, options?.signal);
@@ -200,22 +207,12 @@ export function docsAPI(context: DataContext) {
       );
     },
 
-    readBlocks(
+    readBlocks: async (
       ws: WorkspaceInfo,
       docId: string,
       ids?: string[],
-      options?: { textRuns?: boolean; signal?: AbortSignal }
-    ) {
-      return readBlocks(
-        binding,
-        lifetime,
-        ws,
-        docId,
-        ids,
-        options?.textRuns === true,
-        options?.signal
-      );
-    },
+      options?: ReadOptions
+    ) => (await readNote(context, ws, docId, ids, options))?.blocks,
     onDidChange: (
       ws: WorkspaceInfo,
       callback: (event: ReturnType<typeof deliver>) => void
@@ -237,7 +234,11 @@ export function docsAPI(context: DataContext) {
       }, 'event:docs.change');
       return subscription;
     },
-    async get(ws: WorkspaceInfo, docId: string, options?: CallOptions) {
+    async get(
+      ws: WorkspaceInfo,
+      docId: string,
+      options?: CallOptions & { requireContent?: boolean }
+    ) {
       options?.signal?.throwIfAborted();
       const bound = binding.bindDocument(ws, docId, lifetime);
       if (!bound) {
@@ -254,6 +255,17 @@ export function docsAPI(context: DataContext) {
       }
       await waitForLoad(options?.signal);
       validate();
+      if (options?.requireContent) {
+        const signal = callSignal(binding, lifetime, options.signal);
+        const { spaceDoc } = document;
+        if (!(await waitForContent(signal, workspace, docId, spaceDoc))) {
+          throw new PluginError(
+            'not_downloaded',
+            'This note is not on this device yet'
+          );
+        }
+        validate();
+      }
       const permission = binding.docPermission;
       let canWrite: (() => boolean) | undefined;
       if (writer && permission) {

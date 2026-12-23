@@ -1,32 +1,50 @@
+import type { DataContext } from './doc-handle';
 import { errorText, PluginError } from './errors';
-import { abortable, type Lifetime } from './lifetime';
-import { readBlocks } from './read-blocks';
+import { abortable } from './lifetime';
+import {
+  readNote,
+  type ReadOptions,
+  readVersions,
+  wantedFlavours,
+} from './read-blocks';
 import { callSignal, isDenied } from './read-permission';
-import type { WorkspaceBinding, WorkspaceInfo } from './workspace';
+import type { WorkspaceInfo } from './workspace';
 
-type Options = {
+type Options = ReadOptions & {
   ids?: string[];
-  textRuns?: boolean;
   concurrency?: number;
-  signal?: AbortSignal;
+  since?: Record<string, string>;
 };
 
 // Keep at most one small batch alive. Invalidations between a storage read
 // and consumption are visible to the caller, including deletion and restore.
-export function scanner(binding: WorkspaceBinding, lifetime: Lifetime) {
-  return function scan(ws: WorkspaceInfo, options: Options = {}) {
+export function scanner(context: DataContext) {
+  const { binding, lifetime } = context;
+  return function scan(ws: WorkspaceInfo, input: Options = {}) {
+    const options = { ...input };
     lifetime.assertActive();
     const workspace = binding.require(ws);
     const signal = callSignal(binding, lifetime, options.signal);
-    const { concurrency = 4, textRuns = false } = options;
+    const { concurrency = 4, since } = options;
+    wantedFlavours(options);
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
       throw new PluginError('invalid', 'Expected concurrency between 1 and 8');
     }
-    const ids = [
+    const selected = [
       ...new Set(options.ids ?? workspace.docCollection.docs.keys()),
     ].filter(id => binding.hasDocument(id));
     async function* results() {
       signal.throwIfAborted();
+      let ids = selected;
+      if (since) {
+        const versions = await readVersions(context, ws, signal);
+        ids = selected.filter(
+          id =>
+            !versions[id] ||
+            !Object.hasOwn(since, id) ||
+            since[id] !== versions[id]
+        );
+      }
       for (let offset = 0; offset < ids.length; offset += concurrency) {
         signal.throwIfAborted();
         const batch = ids.slice(offset, offset + concurrency);
@@ -35,7 +53,7 @@ export function scanner(binding: WorkspaceBinding, lifetime: Lifetime) {
           signal,
           Promise.allSettled(
             batch.map(id =>
-              readBlocks(binding, lifetime, ws, id, undefined, textRuns, signal)
+              readNote(context, ws, id, undefined, { ...options, signal }, true)
             )
           )
         );
@@ -59,7 +77,7 @@ export function scanner(binding: WorkspaceBinding, lifetime: Lifetime) {
           } else if (result.value === undefined) {
             yield { id, status: 'missing' as const };
           } else {
-            yield { id, status: 'ready' as const, blocks: result.value };
+            yield { id, status: 'ready' as const, ...result.value };
           }
         }
         if (offset + concurrency < ids.length) {

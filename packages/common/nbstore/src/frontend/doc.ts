@@ -234,6 +234,19 @@ export class DocFrontend {
     return this.storage.applyDocLifecycle(docId, lifecycle);
   }
 
+  /** The part of `docState$` that this side knows without asking the storage. */
+  localState(docId: string) {
+    return {
+      ready: this.status.readyDocs.has(docId),
+      loaded: this.status.connectedDocs.has(docId),
+      updating:
+        (this.status.jobMap.get(docId)?.length ?? 0) > 0 ||
+        this.status.currentJob?.docId === docId ||
+        this.status.held.has(docId),
+      localError: this.status.held.get(docId)?.error ?? null,
+    };
+  }
+
   private _docState$(docId: string): Observable<DocFrontendDocState> {
     const frontendState$ = new Observable<{
       ready: boolean;
@@ -242,15 +255,7 @@ export class DocFrontend {
       localError: DocStorageError | null;
     }>(subscribe => {
       const next = () => {
-        subscribe.next({
-          ready: this.status.readyDocs.has(docId),
-          loaded: this.status.connectedDocs.has(docId),
-          updating:
-            (this.status.jobMap.get(docId)?.length ?? 0) > 0 ||
-            this.status.currentJob?.docId === docId ||
-            this.status.held.has(docId),
-          localError: this.status.held.get(docId)?.error ?? null,
-        });
+        subscribe.next(this.localState(docId));
       };
       next();
       return this.statusUpdatedSubject$.subscribe(updatedId => {

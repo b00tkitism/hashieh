@@ -38,6 +38,7 @@ export const features: ReadonlySet<string> = new Set([
   'doc-lifecycle',
   'doc-metadata',
   'doc-links',
+  'doc-reads',
   'workspace-info',
   'ai-tool-context',
 ]);

@@ -100,6 +100,8 @@ export type Workspace = {
       };
       /** This page is creating the note. The list has it before the server. */
       isCreatingDoc?(id: string): boolean;
+      /** What this page has done with a loaded note, known at once. */
+      localState?(id: string): { ready: boolean; updating: boolean };
       waitForDocLoaded(id: string, signal?: AbortSignal): Promise<void>;
       waitForSynced?(
         id: string,
@@ -108,7 +110,12 @@ export type Workspace = {
       ): Promise<void>;
       waitForUpdated?(id: string, signal?: AbortSignal): Promise<void>;
       storage: {
-        getDoc(id: string): Promise<{ bin: Uint8Array } | null>;
+        getDoc(
+          id: string
+        ): Promise<{ bin: Uint8Array; timestamp?: Date } | null>;
+        /** When this device last stored something for a note. */
+        getDocTimestamp?(id: string): Promise<{ timestamp: Date } | null>;
+        getDocTimestamps?(): Promise<Record<string, Date>>;
         subscribeDocUpdate(
           cb: (event: { docId: string }, origin?: string) => void
         ): () => void;
@@ -116,7 +123,7 @@ export type Workspace = {
       };
     };
     blob: {
-      storage?: {
+      storage: {
         list(): Promise<{ key: string; size: number; mime: string }[]>;
       };
       upload?(key: string, force?: boolean): Promise<boolean>;
