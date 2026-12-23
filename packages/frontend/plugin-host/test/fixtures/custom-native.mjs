@@ -139,6 +139,7 @@ window.start = async (withPlugin = true, inlineAttributes = []) => {
   const bridge = new EditorBridge(host);
   connect(host, bridge);
   window.host = host;
+  window.ctx = undefined;
   if (withPlugin) {
     await host.load([
       {

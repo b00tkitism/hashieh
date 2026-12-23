@@ -310,9 +310,32 @@ export function customBlocks(host: SDK.ConfigureHost, doc: SDK.DocHandle) {
     mount: () => ({ dispose() {} }),
   });
   const card = doc.customBlock<Card>('card');
+  host.registerInline({
+    name: 'cardsDate',
+    fields: ['cardsZone'],
+    prefix: '@(',
+    suffix: ')',
+    mount: (el, { fields, blockId, range }) => {
+      const at = range();
+      el.title = fields.cardsDate;
+      if (at && blockId) {
+        const { start } = doc.setInline(
+          blockId,
+          at.start,
+          at.length,
+          { cardsDate: 'x', cardsZone: null },
+          fields.cardsDate
+        );
+        start satisfies number;
+      }
+      return { dispose() {} };
+    },
+  });
   card?.props.known satisfies boolean | undefined;
   doc.updateCustomBlock<Card>('card', { props: { known: true } });
-  doc.updateCustomBlock('card', { ...card!, text: 'New' }, card);
+  if (card) {
+    doc.updateCustomBlock('card', { ...card, text: 'New' }, card);
+  }
   doc.updateCustomBlock('card', { text: 'New' }, { expected: card });
   // @ts-expect-error The type of the field is another one.
   doc.updateCustomBlock<Card>('card', { props: { known: 'yes' } });

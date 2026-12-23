@@ -8,4 +8,5 @@ export * from './query.js';
 export * from './range-conversion.js';
 export * from './renderer.js';
 export * from './text.js';
+export * from './token.js';
 export * from './transform-input.js';

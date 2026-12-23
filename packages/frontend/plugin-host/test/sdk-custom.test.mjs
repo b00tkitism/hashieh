@@ -469,7 +469,7 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
 
 test('merged tokens keep adjacent text, hidden UTF-16 offsets and empty caret stops', async () => {
   const { inlineSpec } = await loadModule('../src/custom-views.ts');
-  const lifetime = { disposed: false };
+  const lifetime = { disposed: false, add() {} };
   const spec = inlineSpec(
     {
       lit: {
@@ -495,8 +495,10 @@ test('merged tokens keep adjacent text, hidden UTF-16 offsets and empty caret st
         return;
       }
       if (part.markup.includes('v-text hidden')) {
-        assert.deepEqual(part.values[0].props, attributes);
-        assert.equal(part.values[1], token);
+        const [place, content, text] = part.values;
+        assert.deepEqual(content.props.fields, attributes);
+        assert.equal(place.start, pieces.join('').length);
+        assert.equal(text, token);
         pieces.push(token);
       } else if (part.markup.includes('affine-text')) {
         pieces.push(part.values[0].insert);
@@ -504,7 +506,19 @@ test('merged tokens keep adjacent text, hidden UTF-16 offsets and empty caret st
         part.values.forEach(inspect);
       }
     };
-    inspect(spec.renderer({ delta }));
+    // The rest of the run is what the real editor of editor-adapters.mjs gives.
+    inspect(
+      spec.renderer({
+        delta,
+        startOffset: 0,
+        endOffset: insert.length,
+        editor: {
+          yText: insert,
+          isReadonly: false,
+          getDeltaByRangeIndex: () => delta,
+        },
+      })
+    );
     assert.equal(pieces.join(''), insert);
     assert.equal(
       pieces.filter(p => p === token).length,

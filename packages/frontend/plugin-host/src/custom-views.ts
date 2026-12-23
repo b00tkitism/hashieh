@@ -1,4 +1,6 @@
 import { I18n } from '@affine/i18n';
+import type { BlockComponent } from '@blocksuite/affine/std';
+import type { InlineSpecs } from '@blocksuite/affine/std/inline';
 import type { BaseTextAttributes, BlockModel } from '@blocksuite/affine/store';
 import { z } from 'zod';
 
@@ -19,9 +21,16 @@ import {
 
 type Modules = typeof modules;
 type Content = MountContent & {
+  /** The text to show if there is no view. */
   fallback: string;
   /** Offer to mount a view again that failed. */
   canRetry?: boolean;
+};
+
+type TokenPlace = {
+  editor: RenderedInline['editor'];
+  start: number;
+  token: string;
 };
 
 /** What uses a click itself, so that it does not select the block around it. */
@@ -37,6 +46,20 @@ function defineViews(shared: Modules) {
       'affine-ext-mount',
       class extends HTMLElement {
         private value?: Content;
+        /** Where the token of this view is, if it stands for one. */
+        place?: TokenPlace;
+        private readonly range = () => {
+          const { place } = this;
+          if (!this.isConnected || !place) {
+            return undefined;
+          }
+          const { editor, start, token } = place;
+          const text = editor.yText.toString();
+          // The editor renders a moment after the text changed.
+          return text.startsWith(token, start)
+            ? { start, length: token.length }
+            : undefined;
+        };
         private readonly point = new MountPoint({
           name: 'Custom view',
           open: () => {
@@ -64,7 +87,10 @@ function defineViews(shared: Modules) {
           separateInput(this);
         }
 
-        set content(next: Content) {
+        set content(content: Content) {
+          const next = this.place
+            ? { ...content, live: { range: this.range } }
+            : content;
           this.value = next;
           if (this.isConnected) {
             this.point.show(next);
@@ -252,6 +278,37 @@ export function blockView(shared: Modules, definition: Definition<BlockSpec>) {
 }
 
 type Attributes = BaseTextAttributes & Record<string, string | undefined>;
+type RenderedInline = Parameters<InlineSpecs<Attributes>['renderer']>[0];
+
+/** The names of the tokens in use. Their text cannot hold the caret. */
+const tokenNames = new Set<string>();
+const isToken = ({ attributes }: { attributes?: Attributes }) =>
+  !!attributes && Object.keys(attributes).some(key => tokenNames.has(key));
+
+/** Whether the caret has a place in the text at one side of an inline run. */
+function hasTextBeside(
+  { editor, startOffset, endOffset }: RenderedInline,
+  side: 'before' | 'after'
+) {
+  const index = side === 'before' ? startOffset - 1 : endOffset;
+  const character = editor.yText.toString()[index];
+  // This finds the run that ends after the index.
+  const delta = editor.getDeltaByRangeIndex(index + 1);
+  return (
+    !!character &&
+    character !== '\n' &&
+    !!delta &&
+    !isToken(delta) &&
+    !editor.isEmbed(delta)
+  );
+}
+
+/** The block whose own text a run belongs to, and not a title or a table cell. */
+function blockAround({ editor }: RenderedInline) {
+  const block =
+    editor.rootElement?.closest<BlockComponent>('[data-block-id]')?.model;
+  return block?.text?.yText === editor.yText ? block : undefined;
+}
 
 export function inlineSpec(
   shared: Modules,
@@ -279,6 +336,8 @@ export function inlineSpec(
         html`<mark class=${spec.mark}>${children}</mark>`,
     });
   }
+  tokenNames.add(name);
+  lifetime.add(() => tokenNames.delete(name), 'host:extension');
   const tokenFor = (value: string) => spec.prefix + value + spec.suffix;
   return InlineSpecExtension<Attributes>({
     name,
@@ -292,44 +351,63 @@ export function inlineSpec(
         delta.insert.includes(tokenFor(value))
       );
     },
-    renderer: ({ delta }) => {
-      const props = Object.fromEntries(
+    renderer: run => {
+      const { delta, editor } = run;
+      const values = Object.fromEntries(
         fields.map(key => {
           const value = delta.attributes?.[key];
           return [key, typeof value === 'string' ? value : ''];
         })
       );
-      const token = tokenFor(props[name]);
+      const token = tokenFor(values[name]);
+      const block = blockAround(run);
       const content: Content = {
         lifetime,
         mount: spec.mount,
-        props,
+        props: {
+          // Early plugins read the fields from here.
+          ...values,
+          fields: values,
+          docId: block?.store.id,
+          blockId: block?.id,
+          readonly: editor.isReadonly,
+        },
         fallback: token,
       };
+      const parts = delta.insert.split(token);
+      let start = run.startOffset - token.length;
       // The hidden v-text preserves UTF-16 offsets. Adjacent text can inherit
       // the same mark, and Yjs can coalesce identical tokens into a single run.
-      return html`${delta.insert
-        .split(token)
-        .map(
-          (insert, index) =>
-            html`${
-              index
-                ? html`<span contenteditable="false"
-                    ><affine-ext-mount
-                      data-range-sync-exclude="true"
-                      .content=${content}
-                    ></affine-ext-mount
-                    ><v-text hidden .str=${token}></v-text
-                  ></span>`
-                : null
-            }${
-              insert
-                ? html`<affine-text
-                    .delta=${{ ...delta, insert }}
-                  ></affine-text>`
-                : html`<v-text></v-text>`
-            }`
-        )}`;
+      // An empty v-text is a place for the caret. Beside text, it would be a
+      // second one at the same spot.
+      return html`${parts.map((insert, index) => {
+        start += token.length;
+        const place = { editor, start, token };
+        start += insert.length;
+        const isFirst = index === 0;
+        const isLast = index === parts.length - 1;
+        const isCovered =
+          (isFirst && hasTextBeside(run, 'before')) ||
+          (isLast && hasTextBeside(run, 'after'));
+        return html`${
+          index
+            ? html`<span contenteditable="false" data-v-token
+                ><affine-ext-mount
+                  data-range-sync-exclude="true"
+                  .place=${{ ...place, start: place.start - token.length }}
+                  .content=${content}
+                ></affine-ext-mount
+                ><v-text hidden .str=${token}></v-text
+              ></span>`
+            : null
+        }${
+          insert
+            ? html`<affine-text .delta=${{ ...delta, insert }}></affine-text>`
+            : isCovered
+              ? null
+              : html`<v-text></v-text>`
+        }`;
+      })}`;
     },
   });
 }

@@ -7,12 +7,13 @@ import {
   Contributions,
   type CustomBlock,
   type CustomProperties,
+  inlineFields,
   readProperties,
   repairProperties,
 } from './contributions';
 import { errorText, parse, PluginError } from './errors';
 import type { Json } from './json';
-import { updateText } from './text-diff';
+import { formatAt, updateText } from './text-diff';
 
 const updateOptions = z
   .object({
@@ -38,6 +39,20 @@ const storedFields = (block: Y.Map<unknown>): Record<string, Json> =>
       )
     )
   );
+
+/** The formats of a range, one for each run of the same format. */
+function formatsIn(content: Y.Text, start: number, length: number) {
+  const formats: Record<string, unknown>[] = [];
+  let offset = 0;
+  for (const { insert, attributes = {} } of content.toDelta()) {
+    const next = offset + insert.length;
+    if (offset < start + length && next > start) {
+      formats.push(attributes);
+    }
+    offset = next;
+  }
+  return formats;
+}
 
 // Registered plugin blocks and inline fields. Native blocks use blocks.ts.
 export function customBlockAPI(
@@ -82,6 +97,52 @@ export function customBlockAPI(
         value,
         contributions.validateInline(value, attributes)
       );
+    },
+    setInline(
+      id: string,
+      start: number,
+      length: number,
+      attributes: Record<string, string | null>,
+      expected?: string
+    ) {
+      writable();
+      const content = text(id);
+      range(content, start, length);
+      const { changes, token } = contributions.inlineChanges(attributes);
+      const current = content.toString().slice(start, start + length);
+      if (expected !== undefined && current !== expected) {
+        throw new PluginError('stale', 'The text changed');
+      }
+      if (!length) {
+        throw new PluginError('invalid', 'Expected a range with text');
+      }
+      if (!token) {
+        content.format(start, length, changes);
+        return { start, length };
+      }
+      const styles = formatsIn(content, start, length);
+      const old = styles[0][token.name];
+      const isToken =
+        typeof old === 'string' &&
+        current === token.prefix + old + token.suffix &&
+        styles.every(style => style[token.name] === old);
+      if (!isToken && !changes[token.name]) {
+        throw new PluginError('invalid', 'There is no token at this range');
+      }
+      const value = token.name in changes ? changes[token.name] : old;
+      if (!value) {
+        // Its other fields mean nothing without it.
+        for (const field of inlineFields(token)) {
+          changes[field] = null;
+        }
+      }
+      const next = value ? token.prefix + value + token.suffix : current;
+      if (next !== current) {
+        content.insert(start, next, formatAt(content, start));
+        content.delete(start + next.length, length);
+      }
+      content.format(start, next.length, changes);
+      return { start, length: next.length };
     },
     /**
      * The same as customBlock, but it does not throw if the stored fields are

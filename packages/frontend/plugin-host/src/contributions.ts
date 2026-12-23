@@ -223,6 +223,27 @@ export class Contributions {
     }
   }
 
+  /** The checked changes of setInline, and the token they are about, if any. */
+  inlineChanges(input: unknown) {
+    const changes = parse(z.record(z.string().min(1).nullable()), input);
+    const specs = [...this.inlines.values()].filter(spec =>
+      inlineFields(spec).some(key => key in changes)
+    );
+    const known = new Set(specs.flatMap(inlineFields));
+    const tokens = specs.filter(spec => 'prefix' in spec);
+    if (
+      !specs.length ||
+      tokens.length > 1 ||
+      Object.keys(changes).some(key => !known.has(key))
+    ) {
+      throw new PluginError(
+        'invalid',
+        'Expected inline fields of this plugin, of one token at most'
+      );
+    }
+    return { changes, token: tokens[0] };
+  }
+
   validateInline(text: string, attrs: Record<string, string>) {
     const values = parse(z.record(z.string()), attrs);
     const spec = [...this.inlines.values()].find(item => !!values[item.name]);

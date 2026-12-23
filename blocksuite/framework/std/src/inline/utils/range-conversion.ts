@@ -9,6 +9,7 @@ import {
   textPointToDomPoint,
 } from './point-conversion.js';
 import { calculateTextLength, getTextNodesFromElement } from './text.js';
+import { isInToken } from './token.js';
 
 type InlineRangeRunnerContext = {
   rootElement: HTMLElement;
@@ -273,17 +274,25 @@ export function inlineRangeToDomRange(
 
     for (const text of texts) {
       const textLength = calculateTextLength(text);
+      if (isInToken(text)) {
+        // The caret goes to the text after it.
+        index += textLength;
+        continue;
+      }
 
       if (!startText && index + textLength >= inlineRange.index) {
         startText = text;
-        anchorOffset = inlineRange.index - index;
+        anchorOffset = Math.max(0, inlineRange.index - index);
       }
       if (
         !endText &&
         index + textLength >= inlineRange.index + inlineRange.length
       ) {
         endText = text;
-        focusOffset = inlineRange.index + inlineRange.length - index;
+        focusOffset = Math.max(
+          0,
+          inlineRange.index + inlineRange.length - index
+        );
       }
 
       if (startText && endText) {

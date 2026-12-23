@@ -7,6 +7,7 @@ import throttle from 'lodash-es/throttle';
 
 import { TextSelection } from '../../selection/index.js';
 import { type BlockComponent, EditorHost } from '../../view/index.js';
+import { isBesideToken } from '../utils/token.js';
 import { isActiveInEditor } from './active.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
 import type { RangeManager } from './range-manager.js';
@@ -242,7 +243,10 @@ export class RangeBinding {
     const startElement = getElement(range.startContainer);
     const endElement = getElement(range.endContainer);
     const hasInlineEndpoint =
-      !!startElement?.closest('v-text') || !!endElement?.closest('v-text');
+      !!startElement?.closest('v-text') ||
+      !!endElement?.closest('v-text') ||
+      isBesideToken(range.startContainer) ||
+      isBesideToken(range.endContainer);
 
     const el = getElement(range.commonAncestorContainer);
     if (!el) return;

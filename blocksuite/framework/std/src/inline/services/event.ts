@@ -10,6 +10,7 @@ import { INLINE_ROOT_ATTR } from '../consts.js';
 import type { InlineEditor } from '../inline-editor.js';
 import type { InlineRange } from '../types.js';
 import {
+  growOverTokens,
   isInEmbedElement,
   isInEmbedGap,
   isInEmptyLine,
@@ -342,6 +343,9 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     inlineRange: InlineRange,
     androidIME = false
   ) => {
+    if (inlineRange.length && this.editor.rootElement) {
+      inlineRange = growOverTokens(this.editor.rootElement, inlineRange);
+    }
     const ctx: BeforeinputHookCtx<TextAttributes> = {
       inlineEditor: this.editor,
       raw: event,
