@@ -40,7 +40,7 @@ import {
 } from './plugin';
 import { ErrorLog, isTransient } from './plugin-errors';
 import { PluginPreferences } from './preferences';
-import { rememberRevoked, revokedIssue } from './revisions';
+import { rememberRevoked, rememberWithdrawn, revokedIssue } from './revisions';
 import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
 import { Shortcuts } from './shortcuts';
@@ -1794,7 +1794,8 @@ export class Host {
   /**
    * Ask the server what it lists now. This reads the catalog's index and no
    * plugin files. New versions are offered after a reload; a version that the
-   * server revoked stops at once, and stays off on the next offline start.
+   * server revoked stops at once, and stays off on the next offline start. A
+   * plugin that the server withdrew stops with the next start, also offline.
    */
   async checkForUpdates() {
     const server = this.server;
@@ -1835,6 +1836,8 @@ export class Host {
         // The next start may run a revision that is not loaded here.
         rememberRevoked(this.options.storage, id, hashes);
       }
+      const isListed = listed.ids.has(id);
+      rememberWithdrawn(this.options.storage, id, source.base, !isListed);
       const revision = listed.revisions.get(id);
       const known = [
         source.approval,
@@ -1844,7 +1847,7 @@ export class Host {
       ];
       if (revision && !known.includes(revision.approval)) {
         published.set(id, revision);
-      } else if (!listed.ids.has(id)) {
+      } else if (!isListed) {
         unlisted.add(id);
       }
     }

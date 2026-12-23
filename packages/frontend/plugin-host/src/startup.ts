@@ -26,7 +26,9 @@ import { savedKeys } from './resource';
 import {
   chooseRevision,
   readDecision,
+  rememberedWithdrawn,
   rememberRevoked,
+  rememberWithdrawn,
   revokedIssue,
   revokedKey,
 } from './revisions';
@@ -469,9 +471,12 @@ async function findWithdrawn({ root, platform, storage, listing }: Selection) {
     if (!keys?.has(descriptorKey(new URL(`${id}/`, root).href, approval))) {
       continue;
     }
+    if (listing.fresh || listing.missing) {
+      rememberWithdrawn(storage, id, `${root}${id}/`, true);
+    }
     // The user kept a version of what the server offers. It offers none now. A
     // catalog that is missing as a whole can be a fault, and says nothing.
-    if (!listing.missing) {
+    if (listing.fresh) {
       storage.removeItem(`hold:${id}`);
       storage.removeItem(`pin:${id}`);
     }
@@ -628,6 +633,19 @@ export async function discoverSources(
     errors.push('Plugin loading deferred: catalog changed. Reload to retry.');
     return { sources: [] };
   }
+  const ids = new Set(listing.ids);
+  for (const id of rememberedWithdrawn(storage, root)) {
+    if (listing.fresh && ids.has(id)) {
+      rememberWithdrawn(storage, id, `${root}${id}/`, false);
+    } else {
+      // The saved catalog is from before the server withdrew this plugin.
+      ids.delete(id);
+    }
+  }
+  listing = { ...listing, ids };
+  sources = sources.filter(({ manifest }) =>
+    ids.has((manifest as Manifest).id)
+  );
   const selection: Selection = {
     root,
     platform,

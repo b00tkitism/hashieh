@@ -26,6 +26,28 @@ async function installed(...ids) {
   return device;
 }
 
+/** IndexedDB refuses every write from now on, until the result is called. */
+function fillStorage(device) {
+  const { indexedDB } = device.globals;
+  device.globals.indexedDB = {
+    open(...args) {
+      const request = indexedDB.open(...args);
+      request.addEventListener('success', () => {
+        const { result } = request;
+        const transaction = result.transaction.bind(result);
+        result.transaction = (stores, mode, ...rest) => {
+          if (mode === 'readwrite') {
+            throw new DOMException('Full', 'QuotaExceededError');
+          }
+          return transaction(stores, mode, ...rest);
+        };
+      });
+      return request;
+    },
+  };
+  return () => (device.globals.indexedDB = indexedDB);
+}
+
 const state = ({ host }, plugin = id) => {
   const { status, manifest } = host.entries.get(plugin);
   return [manifest.version, status];
@@ -463,28 +485,85 @@ test('a revocation counts offline although the catalog could not be saved', asyn
   const device = await installed(id);
   device.publish(id, '1.1.0');
   device.revoked.set(id, [device.approval(id, '1.0.0')]);
-  // Storage is full: IndexedDB refuses every write.
-  const { indexedDB } = device.globals;
-  const full = {
-    open(...args) {
-      const request = indexedDB.open(...args);
-      request.addEventListener('success', () => {
-        const { result } = request;
-        const transaction = result.transaction.bind(result);
-        result.transaction = (stores, mode, ...rest) => {
-          if (mode === 'readwrite') {
-            throw new DOMException('Full', 'QuotaExceededError');
-          }
-          return transaction(stores, mode, ...rest);
-        };
-      });
-      return request;
-    },
-  };
-  device.globals.indexedDB = full;
+  fillStorage(device);
   assert.equal(state(await device.start())[1], 'disabled');
   device.respond = offline;
   assert.deepEqual(state(await device.start()), ['1.0.0', 'disabled']);
+});
+
+const answerIndex = answer => url =>
+  url.endsWith('/index.json') ? answer() : null;
+
+for (const [how, answer] of [
+  ['removes', () => Response.json([])],
+  [
+    'switches off and revokes',
+    device =>
+      Response.json([
+        { id, enabled: false, revoked: [device.approval(id, '1.0.0')] },
+      ]),
+  ],
+  ['loses with its catalog (404)', () => new Response(null, { status: 404 })],
+  ['loses with its catalog (410)', () => new Response(null, { status: 410 })],
+])
+  test(`a plugin that the server ${how} stays off offline although that could not be saved`, async () => {
+    const device = await installed(id);
+    device.publish(id, '1.1.0');
+    await (await device.start()).host.keepVersion(id);
+    assert.deepEqual(state(await device.start()), ['1.0.0', 'configured']);
+    const free = fillStorage(device);
+    const withdrawn = answerIndex(() => answer(device));
+    for (const respond of [withdrawn, offline, offline]) {
+      device.respond = respond;
+      const { host } = await device.start();
+      assert.deepEqual([...host.withdrawn.keys()], [id]);
+      assert.equal(host.entries.size, 0);
+    }
+    // The server lists it again, and that answer counts offline too.
+    device.respond = null;
+    const back = await device.start();
+    assert.equal(back.host.withdrawn.size, 0);
+    // Only a catalog that is gone as a whole leaves the user's choice alone.
+    const expected = how.startsWith('loses')
+      ? ['1.0.0', 'configured']
+      : ['1.1.0', 'disabled'];
+    assert.deepEqual(state(back), expected);
+    device.respond = offline;
+    assert.deepEqual(state(await device.start()), expected);
+    free();
+  });
+
+test('a plugin that an open window finds withdrawn stays off offline', async () => {
+  const device = await installed(id, dependencyId);
+  const { host } = await device.start();
+  device.respond = answerIndex(() => Response.json([]));
+  await host.checkForUpdates();
+  device.respond = offline;
+  const next = await device.start();
+  assert.deepEqual([...next.host.withdrawn.keys()], [id, dependencyId]);
+  assert.equal(next.host.entries.size, 0);
+  // The server can also take it back.
+  device.respond = null;
+  await host.checkForUpdates();
+  device.respond = offline;
+  assert.deepEqual(state(await device.start()), ['1.0.0', 'configured']);
+});
+
+test('a plugin that one server withdrew still runs from another', async () => {
+  const other = 'https://other.test/plugins/';
+  const device = await installed(id);
+  device.select(other);
+  await (await device.start()).host.enable(id, true);
+  await device.start();
+  device.select(root);
+  await (await device.start()).host.enable(id, true);
+  fillStorage(device);
+  device.respond = answerIndex(() => Response.json([]));
+  await device.start();
+  device.respond = offline;
+  assert.equal((await device.start()).host.entries.size, 0);
+  device.select(other);
+  assert.equal((await device.start()).host.entries.has(id), true);
 });
 
 test('a version that was revoked is not offered as a rollback, also offline', async () => {

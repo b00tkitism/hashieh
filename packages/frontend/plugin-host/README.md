@@ -213,8 +213,9 @@ this device ever runs.
 | The plugin no longer                         | Nothing. Settings lists it, so that the user can remove it.            |
 | Nothing, because `index.json` is gone        | The same for every plugin. Choices to keep a version stay.             |
 
-A revocation also counts offline from the moment that this device sees it, even
-if the rest of the new catalog could not be saved.
+A revocation or withdrawal also counts offline from the moment that this device
+sees it, even if the new catalog could not be saved. Each account remembers what
+it has seen of the plugins that it approved.
 
 A paused plugin can be disabled or removed without approving or downloading the
 new version. Its cards stay in documents as inert blocks. `whileUpdateWaits` in

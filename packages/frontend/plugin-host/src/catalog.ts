@@ -266,10 +266,11 @@ async function readCatalog(root: string, errors: string[]) {
   const manifests: CatalogIndex['manifests'] = new Map();
   if (withdrawn) {
     if (!saved) {
-      // It must stay withdrawn on the next offline start.
+      // It must stay withdrawn on the next offline start. If it cannot be
+      // saved, startup still remembers that for every approved plugin.
       await updateIndex(url, limits.index, async current =>
         isNewer(current, fetched, before) ? undefined : { value, fetched }
-      );
+      ).catch(console.warn);
     }
     const listing = { ...readListing([]), missing: true };
     return { list: [], listing, manifests, save: async () => true };

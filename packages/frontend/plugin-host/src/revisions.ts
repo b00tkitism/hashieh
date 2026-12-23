@@ -143,6 +143,47 @@ export const revokedIssue = 'The server withdrew this version';
  */
 export const revokedKey = (id: string) => `revoked:${id}`;
 
+const withdrawnPrefix = 'withdrawn:';
+
+/**
+ * Remember in `withdrawn:<id>` that the server lists no plugin at this base URL
+ * any more. The saved catalog can be from before that, for example because
+ * storage was full.
+ */
+export function rememberWithdrawn(
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
+  id: string,
+  base: string,
+  withdrawn: boolean
+) {
+  const key = withdrawnPrefix + id;
+  if ((storage.getItem(key) === base) === withdrawn) {
+    return;
+  }
+  try {
+    if (withdrawn) {
+      storage.setItem(key, base);
+    } else {
+      storage.removeItem(key);
+    }
+  } catch (error) {
+    // Storage is full. The plugin still has to stop here.
+    console.warn(error);
+  }
+}
+
+/** The plugins of this catalog that the server listed no more. */
+export function rememberedWithdrawn(
+  storage: Pick<Storage, 'getItem'> & { keys(): string[] },
+  root: string
+) {
+  return storage
+    .keys()
+    .filter(key => key.startsWith(withdrawnPrefix))
+    .map(key => key.slice(withdrawnPrefix.length))
+    .filter(id => storage.getItem(withdrawnPrefix + id) === `${root}${id}/`);
+}
+
 /** Remember more of them. A start that reaches the server replaces them. */
 export function rememberRevoked(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
