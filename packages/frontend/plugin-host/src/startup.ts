@@ -22,9 +22,9 @@ import {
 
 export const trustedServerKey = 'affine:trusted-plugin-server';
 
-// Followed by the base URL of a removed plugin whose files may still be saved,
-// because another window was using them. Any account can install it again.
-const removedKey = 'affine:removed-plugin:';
+// Followed by a plugin's base URL. The value is the revision that an account
+// began to download after the last removal and has not approved yet.
+const unfinishedKey = 'affine:unfinished-plugin:';
 
 // The server root defaults to /plugins/. A directory or an index URL can
 // select a catalog mounted under any HTTPS path.
@@ -56,6 +56,7 @@ function savedReferences(): SavedReferences {
   const roots = new Set<string>();
   const approvals = new Set<string>();
   const removed = new Set<string>();
+  const unfinished = new Set<string>();
   for (let index = 0; index < localStorage.length; index++) {
     const key = localStorage.key(index) ?? '';
     const value = localStorage.getItem(key) ?? '';
@@ -64,15 +65,19 @@ function savedReferences(): SavedReferences {
       if (root) {
         roots.add(root);
       }
-    } else if (key.startsWith(removedKey)) {
-      removed.add(key.slice(removedKey.length));
+    } else if (key.startsWith(unfinishedKey)) {
+      unfinished.add(value);
     } else if (/^extensions:.+:(enabled|rollback|pin):[^:]+$/.test(key)) {
       for (const [approval] of value.matchAll(/sha256:[a-f\d]{64}/g)) {
         approvals.add(approval);
       }
+      // This decision stays until the account installs the plugin again.
+      if (value.startsWith('removed:')) {
+        removed.add(value.slice('removed:'.length));
+      }
     }
   }
-  return { roots, approvals, removed };
+  return { roots, approvals, removed, unfinished };
 }
 
 function catalogServer(
@@ -103,9 +108,6 @@ function catalogServer(
           // Another window may have changed the catalog since this start.
           if (references.roots.has(catalogRoot(value) ?? '')) {
             await pruneFiles(references);
-            for (const base of references.removed) {
-              localStorage.removeItem(removedKey + base);
-            }
           }
         })
       ),
@@ -114,7 +116,7 @@ function catalogServer(
      * The next start deletes what other windows save or still use now.
      */
     async removeFiles(base: string) {
-      localStorage.setItem(removedKey + base, '1');
+      localStorage.removeItem(unfinishedKey + base);
       await whenFilesUnused(() => pruneFiles(savedReferences(), base));
     },
     async checkInstall() {
@@ -269,6 +271,10 @@ export function setSourceEnabled(
   }
   const value = enabled ? source.approval : `disabled:${source.approval}`;
   storage.setItem(`enabled:${id}`, value);
+  const unfinished = unfinishedKey + source.base;
+  if (localStorage.getItem(unfinished) === source.approval) {
+    localStorage.removeItem(unfinished);
+  }
 }
 
 async function selectRevision(
@@ -403,11 +409,11 @@ export async function discoverSources(
   sources = await Promise.all(
     sources.map(async current => {
       const { id } = current.manifest as Manifest;
-      const { base, verifyFiles } = current;
+      const { base, approval, verifyFiles } = current;
       if (verifyFiles) {
         // A download that is interrupted now continues after a restart.
         current.verifyFiles = options => {
-          localStorage.removeItem(removedKey + base);
+          localStorage.setItem(unfinishedKey + base, approval);
           return verifyFiles(options);
         };
       }

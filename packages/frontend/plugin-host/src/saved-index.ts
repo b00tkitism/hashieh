@@ -1,3 +1,4 @@
+import { whileReplacingIndex } from './catalog-lock';
 import { offline, transact } from './resource';
 
 /** 404 and 410 mean that the server withdrew the catalog. */
@@ -18,14 +19,29 @@ type Record = {
 export type SavedIndex = Record & {
   /** Differs for every save. Earlier hosts saved none. */
   id?: string;
+  /** The browser cannot return the record. It may have lost its contents. */
+  unreadable?: boolean;
 };
+
+function getRecord(url: string) {
+  return transact<SavedIndex>('readonly', files => files.get(url));
+}
 
 export async function savedIndex(
   url: string,
   limit: number
 ): Promise<SavedIndex> {
-  const saved = await transact<unknown>('readonly', files => files.get(url));
-  const { id, fetched, latest } = (saved ?? {}) as SavedIndex;
+  let saved: SavedIndex | undefined;
+  try {
+    saved = await getRecord(url);
+  } catch (error) {
+    console.warn(error);
+    return { fetched: 0, unreadable: true };
+  }
+  if (!saved) {
+    return { fetched: 0 };
+  }
+  const { id, fetched, latest } = saved;
   let value: Index | undefined;
   try {
     const index = await offline(url, limit, saved);
@@ -53,12 +69,30 @@ export async function updateIndex(
     if (!next) {
       return;
     }
+    if (current.unreadable) {
+      await removeUnreadable(url);
+    }
     const id = crypto.randomUUID();
     if (await replace(url, limit, current.id, { ...next, id })) {
       return id;
     }
   }
   throw new Error('The saved plugin catalog keeps changing');
+}
+
+/**
+ * A failed read ends its transaction, so a record that cannot be read cannot be
+ * compared and replaced in one. Delete it first, unless another window already
+ * replaced it.
+ */
+function removeUnreadable(url: string) {
+  return whileReplacingIndex(async () => {
+    try {
+      await getRecord(url);
+    } catch {
+      await transact('readwrite', files => files.delete(url));
+    }
+  });
 }
 
 async function replace(

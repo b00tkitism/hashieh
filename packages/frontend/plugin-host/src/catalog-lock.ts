@@ -44,3 +44,10 @@ export function whenFilesUnused(run: () => Promise<void>): Promise<void> {
       })
     : run();
 }
+
+// Two windows can find the same unreadable catalog. The second one must not
+// delete what the first one saved instead.
+export function whileReplacingIndex(run: () => Promise<void>): Promise<void> {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request('affine:plugin-index', run) : run();
+}

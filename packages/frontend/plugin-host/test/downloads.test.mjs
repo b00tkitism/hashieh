@@ -829,6 +829,127 @@ test('an unreadable saved catalog never hides the one the server returned', asyn
   assert.equal(repaired.host.entries.get(other)?.status, 'configured');
 });
 
+// The browser lost the contents of a large record. Like Chromium, fail every
+// read and its transaction until the record is deleted or overwritten.
+function loseRecord(t, lostKey) {
+  const { get } = IDBObjectStore.prototype;
+  const state = { lost: true };
+  t.mock.method(IDBObjectStore.prototype, 'get', function (key) {
+    return state.lost && key === lostKey
+      ? this.transaction._execRequestAsync({
+          source: this,
+          operation: () => {
+            this.transaction._abort('UnknownError');
+            throw new DOMException('Data lost', 'NotReadableError');
+          },
+        })
+      : get.call(this, key);
+  });
+  for (const method of ['put', 'delete']) {
+    const change = IDBObjectStore.prototype[method];
+    t.mock.method(IDBObjectStore.prototype, method, function (...args) {
+      const request = change.apply(this, args);
+      if (args.at(-1) === lostKey) {
+        state.lost = false;
+      }
+      return request;
+    });
+  }
+  return state;
+}
+
+test('a saved catalog that the browser lost is replaced by the next one', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  device.publish(other, '1.0.0');
+  await (await device.start()).host.enable(id, true);
+  const record = loseRecord(t, `${root}index.json`);
+
+  // An outage has nothing to fall back to, but no file is given up.
+  const files = await device.keys(root);
+  device.respond = offline;
+  assert.equal((await device.start()).host.entries.size, 0);
+  assert(record.lost);
+  assert.deepEqual(await device.keys(root), files);
+
+  device.respond = null;
+  const { host, errors } = await device.start();
+  assert.deepEqual(errors, []);
+  assert.equal(record.lost, false);
+  assert.equal(host.entries.get(id).source.offlineReady, true);
+  device.respond = offline;
+  const later = await device.start();
+  assert.deepEqual(later.errors, []);
+  assert.equal(later.host.entries.get(id)?.status, 'configured');
+  assert.equal(later.host.entries.size, 2);
+});
+
+test('a window never deletes the catalog that replaced a lost one', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const locks = createLocks();
+  const device = createDevice(root, { globalThis: { navigator: { locks } } });
+  const url = `${root}index.json`;
+  const { savedIndex, updateIndex } = await loadModule(
+    '../src/saved-index.ts',
+    device.globals
+  );
+  await updateIndex(url, 100, async () => ({ value: '[0]', fetched: 0 }));
+  loseRecord(t, url);
+  const seen = [];
+  await updateIndex(url, 100, async current => {
+    seen.push(current.value);
+    if (seen.length === 1) {
+      await updateIndex(url, 100, async () => ({ value: '[1]', fetched: 1 }));
+    }
+    return { value: '[2]', fetched: 2 };
+  });
+  assert.deepEqual(seen, [undefined, '[1]']);
+  assert.equal((await savedIndex(url, 100)).value, '[2]');
+});
+
+test('a withdrawal replaces a saved catalog that the browser lost', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await device.start();
+  const record = loseRecord(t, `${root}index.json`);
+  device.respond = url =>
+    url.endsWith('index.json') ? new Response(null, { status: 410 }) : null;
+  const { host, errors } = await device.start();
+  assert.deepEqual(errors, []);
+  assert.equal(host.entries.size, 0);
+  assert.equal(record.lost, false);
+  device.respond = offline;
+  assert.equal((await device.start()).host.entries.size, 0);
+});
+
+test('cleanup continues when the browser lost a record', async t => {
+  t.mock.method(console, 'warn', () => {});
+  for (const lostRecord of ['the catalog', 'a rollback revision']) {
+    const device = createDevice(root);
+    for (const version of ['1.0.0', '1.1.0', '1.2.0']) {
+      device.publish(id, version);
+      await (await device.start()).host.enable(id, true);
+    }
+    const obsolete = `${base}#${device.approval(id, '1.0.0')}`;
+    assert((await device.keys(base)).includes(obsolete));
+    const key =
+      lostRecord === 'the catalog'
+        ? `${root}index.json`
+        : `${base}#${device.approval(id, '1.1.0')}`;
+    loseRecord(t, key);
+    // Storage is full too, so the catalog cannot be replaced yet.
+    const storage = fillStorage(t, saved => saved === key);
+    const { host } = await device.start();
+    assert.equal(host.entries.get(id).status, 'configured');
+    assert(!(await device.keys(base)).includes(obsolete), lostRecord);
+    storage.full = false;
+    t.mock.restoreAll();
+    t.mock.method(console, 'warn', () => {});
+  }
+});
+
 for (const [damage, record] of [
   ['damaged', new Blob(['?'])],
   ['unreadable', new Blob(['?'], { type: lost })],
@@ -962,6 +1083,29 @@ test('files of a plugin removed during an installation are deleted by the next s
   await host.enable(other, true);
   assert(!device.requests.some(url => url.includes('note.bin')));
   assert.equal(host.entries.get(other).source.offlineReady, true);
+});
+
+test('files of a plugin removed under an earlier host are deleted', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0', versioned('1.0.0'));
+  const { host } = await device.start();
+  await host.enable(id, true);
+  assert.equal((await device.keys(base)).length, 5);
+  // Earlier hosts recorded only this decision and kept every file.
+  const { localStorage } = device.globals;
+  localStorage.setItem(`extensions:alice:enabled:${id}`, `removed:${base}`);
+  for (let i = 0; i < 2; i++) {
+    const { host } = await device.start();
+    assert.equal(host.entries.get(id).source.removed, true);
+    const kept = await device.keys(base);
+    assert.equal(kept.length, 1);
+    assert(kept[0].startsWith(`${base}affine-plugin.json#`));
+  }
+  // Nothing about the installation is left to protect these files.
+  const keys = Array.from({ length: localStorage.length }, (_, index) =>
+    localStorage.key(index)
+  );
+  assert(!keys.some(key => key.includes('unfinished')));
 });
 
 test('startup never waits for the cleanup of another window', async () => {

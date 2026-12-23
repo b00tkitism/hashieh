@@ -81,8 +81,8 @@ function manifestKey(root: string, { id, files }: CatalogEntry) {
 }
 
 /** Another window saved a catalog that it read after this one. */
-function isNewer(current: SavedIndex, fetched: number, before?: SavedIndex) {
-  return current.id !== before?.id && current.fetched > fetched;
+function isNewer(current: SavedIndex, fetched: number, before: SavedIndex) {
+  return current.id !== before.id && current.fetched > fetched;
 }
 
 /**
@@ -95,7 +95,7 @@ function indexWriter(
   root: string,
   value: string,
   fetched: number,
-  before: SavedIndex | undefined,
+  before: SavedIndex,
   manifests: CatalogIndex['manifests']
 ) {
   const url = indexURL(root);
@@ -208,10 +208,8 @@ async function lists(entries: unknown[], { id, files }: CatalogEntry) {
 
 /** The catalog of the last start. It works without the server. */
 async function readSavedCatalog(root: string) {
-  const index = await savedIndex(indexURL(root), limits.index).catch(
-    console.warn
-  );
-  const entries = await parseSaved(index?.value);
+  const index = await savedIndex(indexURL(root), limits.index);
+  const entries = await parseSaved(index.value);
   const list = new Map<string, CatalogEntry | undefined>();
   for (const value of entries) {
     const entry = readEntry(value);
@@ -228,7 +226,7 @@ async function readSavedCatalog(root: string) {
 
 async function readCatalog(root: string, errors: string[]) {
   const url = indexURL(root);
-  const before = await savedIndex(url, limits.index).catch(() => undefined);
+  const before = await savedIndex(url, limits.index);
   let fetched = 0;
   const { value, stale, saved } = await resource(url, {
     save: false,
@@ -709,8 +707,10 @@ async function rememberDescriptor(
 export type SavedReferences = {
   roots: Set<string>;
   approvals: Set<string>;
-  /** Base URLs of plugins that were removed and not installed again since. */
+  /** Base URLs of plugins that some account removed. */
   removed: Set<string>;
+  /** Revisions whose installation began after the removal. */
+  unfinished: Set<string>;
 };
 
 /**
@@ -720,7 +720,7 @@ export type SavedReferences = {
  * plugin. Pass a plugin's base URL to clean up only that plugin.
  */
 export function pruneFiles(
-  { roots, approvals, removed }: SavedReferences,
+  { roots, approvals, removed, unfinished }: SavedReferences,
   only = ''
 ): Promise<void> {
   return prune(only, async keys => {
@@ -739,6 +739,15 @@ export function pruneFiles(
       const url = indexURL(root);
       keep.add(url);
       const index = await savedIndex(url, limits.index);
+      if (index.unreadable) {
+        // Until the next catalog replaces it, any file here may be in use.
+        for (const key of keys) {
+          if (key.startsWith(root)) {
+            keep.add(key);
+          }
+        }
+        continue;
+      }
       const entries = [
         ...(await parseSaved(index.value)),
         ...(await parseSaved(index.latest)),
@@ -753,7 +762,11 @@ export function pruneFiles(
           continue;
         }
         const approval = await catalogApproval(base, entry);
-        if (approvals.has(approval) || !removed.has(base)) {
+        if (
+          approvals.has(approval) ||
+          unfinished.has(approval) ||
+          !removed.has(base)
+        ) {
           retain(root, base, entry, approval);
         } else {
           keep.add(manifestKey(root, entry));
@@ -763,7 +776,8 @@ export function pruneFiles(
     for (const key of keys) {
       const [base, approval] = key.split('#');
       if (approvals.has(approval)) {
-        const saved = await offline(key, limits.index);
+        // A record that cannot be read must not stop the cleanup.
+        const saved = await offline(key, limits.index).catch(() => undefined);
         const entry =
           saved instanceof Blob &&
           readEntry(await new Response(saved).json().catch(() => undefined));
