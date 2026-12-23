@@ -32,6 +32,7 @@ export const BlockSchema = z.object({
     isFlatData: z.boolean().optional(),
     lazyDefaults: z.boolean().optional(),
     mirror: FlavourSchema.optional(),
+    frames: z.array(z.enum(['text', 'children'])).optional(),
     props: z
       .function()
       .args(z.custom<InternalPrimitives>())
@@ -74,6 +75,12 @@ export function defineBlockSchema<
      * for the user. See `Store.getMirror`.
      */
     mirror?: string;
+    /**
+     * What this block shows of its mirror, so that it belongs to this block.
+     * - `text`: the user edits it there, and it need not be a copy.
+     * - `children`: the other children. They move and go with this block.
+     */
+    frames?: ('text' | 'children')[];
   }>,
   Model extends BlockModel<Props>,
   Transformer extends BaseBlockTransformer<Props>,
@@ -108,6 +115,7 @@ export function defineBlockSchema({
     isFlatData?: boolean;
     lazyDefaults?: boolean;
     mirror?: string;
+    frames?: ('text' | 'children')[];
   };
   props?: (internalPrimitives: InternalPrimitives) => Record<string, unknown>;
   toModel?: () => BlockModel;
@@ -127,6 +135,7 @@ export function defineBlockSchema({
       isFlatData: metadata.isFlatData,
       lazyDefaults: metadata.lazyDefaults,
       mirror: metadata.mirror,
+      frames: metadata.frames,
     },
     transformer,
   } satisfies z.infer<typeof BlockSchema>;

@@ -1456,6 +1456,7 @@
   "com.affine.plugins.save-settings": "Save settings",
   "com.affine.plugins.selected-text": "Selected text",
   "com.affine.plugins.block-actions": "Block actions",
+  "com.affine.plugins.block-add-line": "Add a line",
   "com.affine.plugins.close": "Close",
   "com.affine.plugins.commands": "Plugin commands",
   "com.affine.plugins.shortcut.change": "Change",

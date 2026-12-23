@@ -14,6 +14,19 @@ export class FallbackTextModel<
   }
 }
 
+/** A block around the text of its parent. See `BlockModel.isFrame`. */
+export class FrameBlockModel<
+  Props extends object = Record<string, unknown>,
+> extends FallbackTextModel<Props> {
+  override get isUnknown() {
+    return true;
+  }
+
+  override get isFrame() {
+    return true;
+  }
+}
+
 /**
  * Stands in for a block whose plugin is not installed, not approved or turned
  * off. It keeps the block's raw props, stored version and place in the tree, so

@@ -5946,6 +5946,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.block-actions"](): string;
     /**
+      * `Add a line`
+      */
+    ["com.affine.plugins.block-add-line"](): string;
+    /**
       * `Close`
       */
     ["com.affine.plugins.close"](): string;

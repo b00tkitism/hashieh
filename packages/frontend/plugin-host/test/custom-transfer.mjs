@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   caret,
   check,
+  drag,
   finish,
   isWebKit,
   mod,
@@ -17,35 +18,6 @@ import {
 
 const whole = ['above', 'Fallback', '  card: Fallback', 'below'];
 const own = whole.slice(1, 3);
-
-/** Drag a block with its handle to the upper or lower edge of another one. */
-async function drag(page, from, to, place) {
-  await page.evaluate(() => {
-    window.dragged = false;
-    window.addEventListener('dragstart', () => (window.dragged = true), true);
-  });
-  // The handle moves as the pointer does, so the first press can miss it.
-  for (let i = 0; i < 5 && !(await page.evaluate(() => dragged)); i++) {
-    await page.mouse.up();
-    await page.mouse.move(2, 2);
-    const box = await page.locator(from).first().boundingBox();
-    await page.mouse.move(box.x + 20, box.y + box.height / 2, { steps: 4 });
-    const grabber = page.locator('.affine-drag-handle-grabber');
-    await grabber.waitFor();
-    await settle(page);
-    const { x, y, width, height } = await grabber.boundingBox();
-    await page.mouse.move(x + width / 2, y + height / 2, { steps: 2 });
-    await page.mouse.down();
-    await page.mouse.move(x + 20, y + height / 2, { steps: 4 });
-  }
-  assert(await page.evaluate(() => dragged));
-  const { x, y, height } = await page.locator(to).first().boundingBox();
-  const at = place === 'before' ? y + 1 : y + height - 1;
-  await page.mouse.move(x + 30, at - 8, { steps: 8 });
-  await page.mouse.move(x + 30, at, { steps: 4 });
-  await page.mouse.up();
-  await settle(page);
-}
 
 const line = (page, name) =>
   page.evaluate(

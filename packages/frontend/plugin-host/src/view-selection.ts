@@ -17,12 +17,22 @@ import {
 
 type EditorSelection = EditorHost['selection'];
 
-/** The editor around a view, unless the target is in an editor of its own. */
+/** The view that an element belongs to. A line of the note in it does not. */
+function viewAround(element: Element | null | undefined, viewTag: string) {
+  const found = element?.closest<HTMLElement>(`${viewTag}, [data-ext-slot]`);
+  return found?.localName === viewTag ? found : undefined;
+}
+
+/**
+ * The editor around a view, unless the target is in an editor of its own or in
+ * a line of the note that the view shows.
+ */
 function editorAround(target: EventTarget | null, view: Element) {
   const host = view.closest<EditorHost>('editor-host');
   return host &&
     target instanceof Element &&
-    target.closest('editor-host') === host
+    target.closest('editor-host') === host &&
+    viewAround(target, view.localName) === view
     ? host
     : undefined;
 }
@@ -175,10 +185,10 @@ function focusedElement() {
 /** The view that has the focus, or else the one with selected text. */
 function viewInUse(viewTag: string) {
   return (
-    document.activeElement?.closest(viewTag) ??
+    viewAround(document.activeElement, viewTag) ??
     (document.getSelection()?.isCollapsed
       ? undefined
-      : nativeSelection()?.closest(viewTag))
+      : viewAround(nativeSelection(), viewTag))
   );
 }
 
@@ -237,7 +247,7 @@ export function watchEditor(viewElement: HTMLElement) {
     // Later, as the canvas may still have to hear of this change.
     queueMicrotask(() => checkMark(selection, viewTag));
     const inView = (element: Element | null) => {
-      const view = element?.closest(viewTag);
+      const view = viewAround(element, viewTag);
       const host = view && editorAround(element, view);
       return (
         !!host &&
@@ -280,7 +290,7 @@ function selectAllIn(view: HTMLElement, target: EventTarget | undefined) {
 
 function fieldAt(node: Node | null, viewTag: string) {
   const element = node instanceof Element ? node : node?.parentElement;
-  const view = element?.closest<HTMLElement>(viewTag);
+  const view = viewAround(element, viewTag);
   const field =
     element &&
     view &&
@@ -423,7 +433,7 @@ export function separateSelection(viewTag: string) {
     if (document.getSelection()?.isCollapsed && element?.closest(buttons)) {
       return;
     }
-    const view = element?.closest(viewTag);
+    const view = viewAround(element, viewTag);
     const host = view && editorAround(element, view);
     if (host) {
       if (host.selection.getGroup('note').length) {
@@ -454,7 +464,7 @@ export function separateSelection(viewTag: string) {
     'selectstart',
     event => {
       const active = document.activeElement;
-      const view = active?.closest<HTMLElement>(viewTag);
+      const view = viewAround(active, viewTag);
       const target = focusedElement();
       if (
         !pressed &&
@@ -474,7 +484,7 @@ export function separateSelection(viewTag: string) {
 
   // The canvas gets its keys back when nothing in a view has them any more.
   // A window that loses the focus still knows its focused element.
-  const inView = (element: Element | null) => !!element?.closest(viewTag);
+  const inView = (element: Element | null) => !!viewAround(element, viewTag);
   const check = (next: Element | null = null) => {
     const host = holding();
     if (!host || inView(next) || viewInUse(viewTag)) {

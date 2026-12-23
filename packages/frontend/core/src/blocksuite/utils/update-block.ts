@@ -832,7 +832,7 @@ export function removeBlock(
     moved.remove(
       [{ shown, home }],
       getUnseen([shown]),
-      block => block.isUnknown
+      block => block.isUnknown && !block.isFrame
     );
   } else {
     if (home) keepHiddenBlocks(model, home);

@@ -97,7 +97,15 @@ export function blockAccess(
     }
     return editor;
   };
-  const position = (parent: string, before?: string) => {
+  /** The lines in a custom block are in the paragraph around it. */
+  const container = (id: string) => {
+    const flavour = String(get(id).get('sys:flavour'));
+    const { frames, mirror } = active()?.store.schema.get(flavour)?.model ?? {};
+    const around = frames?.includes('children') ? parent(id) : undefined;
+    return around && get(around).get('sys:flavour') === mirror ? around : id;
+  };
+  const position = (at: string, before?: string) => {
+    const parent = container(at);
     const flavour = String(get(parent).get('sys:flavour'));
     if (!['affine:note', 'affine:paragraph', 'affine:list'].includes(flavour)) {
       throw new PluginError('invalid', 'Unsupported parent');
@@ -125,25 +133,26 @@ export function blockAccess(
     const beside = before ?? after;
     if (beside === undefined) {
       const notes = store.getModelsByFlavour('affine:note') as NoteBlockModel[];
-      const container =
+      const target =
         parent ?? (notes.find(note => note.isPageBlock?.()) ?? notes[0])?.id;
-      if (container === undefined) {
+      if (target === undefined) {
         throw new PluginError('not_found', 'No note in this document');
       }
-      const index = position(container);
-      const flavour = String(get(container).get('sys:flavour'));
-      return { parent: container, flavour, index };
+      const index = position(target);
+      const holder = container(target);
+      const flavour = String(get(holder).get('sys:flavour'));
+      return { parent: holder, flavour, index };
     }
     const target = store.getBlock(beside)?.model;
     const anchor = target && (store.getMirror(target) ?? target);
-    const container = anchor && store.getParent(anchor);
-    if (!container) {
+    const holder = anchor && store.getParent(anchor);
+    if (!holder) {
       throw new PluginError('not_found', 'Source block removed');
     }
-    const index = container.children.findIndex(({ id }) => id === anchor.id);
+    const index = holder.children.findIndex(({ id }) => id === anchor.id);
     return {
-      parent: container.id,
-      flavour: container.flavour,
+      parent: holder.id,
+      flavour: holder.flavour,
       index: before === undefined ? index + 1 : index,
       blank:
         replaceEmpty && anchor.flavour === 'affine:paragraph'
@@ -159,6 +168,7 @@ export function blockAccess(
     children,
     parent,
     writable,
+    container,
     position,
     place,
   };

@@ -39,7 +39,7 @@ export class SyncController {
 
   private readonly _observeYBlockChanges = () => {
     this.yBlock.observe(event => {
-      if (this.model.isUnknown) {
+      if (this.model.isUnknown && !this.model.isFrame) {
         // Without a schema, only the document says which props exist.
         this.model.keys = [...this.yBlock.keys()]
           .filter(key => key.startsWith('prop:'))

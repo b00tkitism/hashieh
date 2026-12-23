@@ -310,6 +310,18 @@ export function customBlocks(host: SDK.ConfigureHost, doc: SDK.DocHandle) {
     },
     mount: () => ({ dispose() {} }),
   });
+  host.registerBlock({
+    flavour: 'org.example.cards:callout',
+    version: 1,
+    defaults: { tone: 'info' },
+    children: true,
+    editableText: true,
+    mount: (el, { renderText, renderChildren, text }) => {
+      text satisfies string;
+      const slots = [renderText(el), renderChildren(el)];
+      return { dispose: () => slots.forEach(slot => slot.dispose()) };
+    },
+  });
   host.registerEmbed({
     name: 'design',
     match: url => url.startsWith('https://design.example.org/'),
@@ -349,8 +361,8 @@ export function customBlocks(host: SDK.ConfigureHost, doc: SDK.DocHandle) {
       return { dispose() {} };
     },
   });
-  card?.props.known satisfies boolean | undefined;
   const card = doc.customBlock<Card>('card');
+  card?.props.known satisfies boolean | undefined;
   doc.updateCustomBlock<Card>('card', { props: { known: true } });
   if (card) {
     doc.updateCustomBlock('card', { ...card, text: 'New' }, card);

@@ -48,5 +48,10 @@ export function toDraftModel<Model extends BlockModel = BlockModel>(
  */
 export function draftWithMirror(store: Store, draft: DraftModel): DraftModel {
   const mirror = store.getMirror(draft.id);
-  return mirror ? { ...toDraftModel(mirror), children: [draft] } : draft;
+  if (!mirror) return draft;
+  const parent = toDraftModel(mirror);
+  const { frames } = store.schema.get(draft.flavour)?.model ?? {};
+  return frames?.includes('children')
+    ? parent
+    : { ...parent, children: [draft] };
 }

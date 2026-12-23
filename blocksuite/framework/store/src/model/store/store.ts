@@ -940,6 +940,8 @@ export class Store {
    * @param options.deleteChildren - Optional flag to delete children
    * @param options.keepHiddenChildren - With `deleteChildren`, keep the blocks of
    * absent plugins, which the user can neither see nor select
+   * @param options.keepMirror - Keep the block's mirror, see {@link getMirror}.
+   * Its text then shows as a normal line.
    *
    * @category Block CRUD
    */
@@ -951,6 +953,7 @@ export class Store {
       bringRejectedAt?: number;
       deleteChildren?: boolean;
       keepHiddenChildren?: boolean;
+      keepMirror?: boolean;
     } = {
       deleteChildren: true,
     }
@@ -1067,7 +1070,8 @@ export class Store {
   /**
    * Get the parent that only repeats the text of a block, for clients without
    * its schema. Such a parent is not shown. Deleting or moving the block takes
-   * the parent along, and leaves the lines nested below the block in place.
+   * the parent along, and leaves the lines nested below the block in place,
+   * unless the block shows them itself, see `frames` in its schema.
    * @param block - Block model or block ID to find the mirror for
    * @returns The parent, or null if it is a block of its own
    *
@@ -1081,26 +1085,34 @@ export class Store {
 
   /**
    * Get the block that is shown in place of a parent. See {@link getMirror}.
+   * The text of a parent with a frame is shown, so there it is the parent.
    * @param parent - Block model that can be the mirror of its first child
    * @returns That child, or null if the parent is shown itself
    *
    * @category Block CRUD
    */
   getMirrored(parent: BlockModel): BlockModel | null {
-    const [child] = parent.children;
-    return child && this.getMirror(child) === parent ? child : null;
+    const child = parent.children.find(({ schema }) => schema.model.mirror);
+    return child && !child.isFrame && this.getMirror(child) === parent
+      ? child
+      : null;
   }
 
   /**
    * Get the block beside which a sibling of a given block goes: its mirror, if
-   * nothing else is in there, or the block itself. See {@link getMirror}.
+   * nothing else is in there or the rest belongs to the block, or the block
+   * itself. See {@link getMirror}.
    * @param block - Block model to find the anchor for
    *
    * @category Block CRUD
    */
   getAnchor(block: BlockModel): BlockModel {
     const mirror = this.getMirror(block);
-    return mirror?.children.length === 1 ? mirror : block;
+    return mirror &&
+      (mirror.children.length === 1 ||
+        block.schema.model.frames?.includes('children'))
+      ? mirror
+      : block;
   }
 
   /**
@@ -1143,9 +1155,9 @@ export class Store {
    * @category Block CRUD
    */
   getNext(block: BlockModel | string): BlockModel | null {
-    const model = typeof block === 'string' ? this.getModelById(block) : block;
+    const mirror = this.getMirror(block);
     return this._getSiblings(
-      model ? this.getAnchor(model) : block,
+      mirror?.children.length === 1 ? mirror : block,
       (parent, index) =>
         parent.children.slice(index + 1).find(child => !child.isUnknown) ?? null
     );

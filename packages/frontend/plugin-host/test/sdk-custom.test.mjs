@@ -311,6 +311,7 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
         : null;
     },
     schema: {
+      get: () => undefined,
       validate(...args) {
         assert.deepEqual(args, ['affine:paragraph', 'affine:note', [flavour]]);
       },
@@ -359,6 +360,8 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
         retained = api;
         assert.deepEqual(Object.keys(api).sort(), [
           'registerBlock',
+          'registerEmbed',
+          'registerFileViewer',
           'registerInline',
         ]);
         api.registerBlock(block);

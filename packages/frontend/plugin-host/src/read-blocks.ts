@@ -97,10 +97,24 @@ function decode(
   if (!spec) {
     return undefined;
   }
+  let shown = block;
+  if (spec.editableText) {
+    const blocks = block.doc?.getMap<Y.Map<unknown>>('blocks').values() ?? [];
+    for (const parent of blocks) {
+      const children = parent.get('sys:children');
+      if (
+        children instanceof Y.Array &&
+        children.toArray().includes(block.get('sys:id'))
+      ) {
+        shown = parent;
+        break;
+      }
+    }
+  }
   try {
     return {
       flavour,
-      text: String(block.get('prop:text') ?? ''),
+      text: String(shown.get('prop:text') ?? ''),
       props: readProperties(spec, key => block.get('prop:' + key)),
     };
   } catch {

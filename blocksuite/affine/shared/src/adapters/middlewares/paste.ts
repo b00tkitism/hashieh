@@ -102,6 +102,13 @@ class PasteTr {
   private readonly _isHidden = (snapshot: BlockSnapshot) =>
     this.std.store.schema.isUnknown(snapshot.flavour);
 
+  // The text of such a line belongs to a block in it. See `Store.getMirror`.
+  private readonly _isMirror = ({ flavour, children }: BlockSnapshot) =>
+    children.some(
+      child =>
+        this.std.store.schema.get(child.flavour)?.model.mirror === flavour
+    );
+
   // Text of a plugin block, present or absent, and the rows of a table are no
   // lines of the note. The text after the caret must not end up in them.
   private readonly _isOpaque = ({ flavour }: BlockSnapshot) =>
@@ -252,7 +259,9 @@ class PasteTr {
       !this.firstSnapshot!.props.text ||
       this._isHidden(this.firstSnapshot!) ||
       // Merging the text of a plugin block would drop the block itself.
-      (isPluginFlavour(this.firstSnapshot!.flavour) && !this._isCode())
+      ((isPluginFlavour(this.firstSnapshot!.flavour) ||
+        this._isMirror(this.firstSnapshot!)) &&
+        !this._isCode())
     ) {
       return false;
     }

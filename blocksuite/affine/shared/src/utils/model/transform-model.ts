@@ -21,9 +21,10 @@ export function transformModel(
     children?: BlockModel[];
   } = {
     text: model?.text?.clone(), // should clone before `deleteBlock`
-    // The deletion below finds a place for the others.
-    children: model.children.filter(child =>
-      doc.schema.isValid(child.flavour, flavour)
+    // The deletion below finds a place for the others. A frame is only for the
+    // old type of block and goes with it.
+    children: model.children.filter(
+      child => !child.isFrame && doc.schema.isValid(child.flavour, flavour)
     ),
     ...props,
   };

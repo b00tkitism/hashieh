@@ -98,22 +98,41 @@ export class DocCRUD {
 
   /**
    * The parent that only repeats the text of this block for clients without
-   * its schema: this block is its first child, and nobody changed the text.
+   * its schema: this block is its first child, and nobody changed the text. A
+   * block that shows a part of the parent stays with it, see `frames`.
    */
   getMirror(id: string): string | null {
     const block = this._yBlocks.get(id);
-    const flavour = this._schema.get(block?.get('sys:flavour') as string)?.model
-      .mirror;
+    const { mirror: flavour, frames } = this._modelSchemaOf(id) ?? {};
     if (!block || !flavour) return null;
     const parentId = this.getParent(id);
     const parent = parentId ? this._yBlocks.get(parentId) : undefined;
+    if (!parentId || parent?.get('sys:flavour') !== flavour) return null;
+    const children = parent.get('sys:children').toArray();
+    // A client without this block can add a line before it.
+    const first = frames
+      ? children.find(child => this._modelSchemaOf(child)?.frames)
+      : children[0];
+    if (first !== id) return null;
     const text = block.get('prop:text')?.toString();
-    return parent?.get('sys:flavour') === flavour &&
-      parent.get('sys:children').get(0) === id &&
-      text !== undefined &&
-      parent.get('prop:text')?.toString() === text
+    return frames?.includes('text') ||
+      (text !== undefined && parent.get('prop:text')?.toString() === text)
       ? parentId
       : null;
+  }
+
+  private _modelSchemaOf(id: string) {
+    const flavour = this._yBlocks.get(id)?.get('sys:flavour');
+    return this._schema.get(flavour as string)?.model;
+  }
+
+  /** The child that shows a part of this block. See `frames`. */
+  private _getFrame(id: string) {
+    const children = this._yBlocks.get(id)?.get('sys:children').toArray();
+    return children?.find(
+      child =>
+        this._modelSchemaOf(child)?.frames && this.getMirror(child) === id
+    );
   }
 
   /** Move what else a mirror holds out of it, to the lines after it. */
@@ -225,6 +244,7 @@ export class DocCRUD {
       bringRejectedAt?: number;
       deleteChildren?: boolean;
       keepHiddenChildren?: boolean;
+      keepMirror?: boolean;
     } = {
       deleteChildren: true,
     }
@@ -235,6 +255,7 @@ export class DocCRUD {
       bringRejectedAt,
       deleteChildren,
       keepHiddenChildren,
+      keepMirror,
     } = options;
     if (bringChildrenTo && deleteChildren) {
       console.error(
@@ -246,6 +267,7 @@ export class DocCRUD {
     const yModel = this._yBlocks.get(id);
     if (!yModel) return;
     const mirror = this.getMirror(id);
+    const framed = this._modelSchemaOf(id)?.frames ?? [];
 
     const yModelChildren = yModel.get('sys:children') as Y.Array<string>;
 
@@ -285,6 +307,14 @@ export class DocCRUD {
           targetFlavour as string
         );
       });
+    }
+
+    // A frame is nothing without the block that it is around.
+    const frame = deleteChildren ? undefined : this._getFrame(id);
+    if (frame) {
+      yModelChildren.delete(yModelChildren.toArray().indexOf(frame), 1);
+      transferHooks.beforeDelete.forEach(fn => fn(this._yBlocks.doc, frame));
+      this._yBlocks.delete(frame);
     }
 
     if (modelIndex > -1) {
@@ -358,9 +388,11 @@ export class DocCRUD {
     this._yBlocks.delete(id);
 
     // Without this block, its fallback text would appear in the note.
-    if (mirror) {
-      this._emptyMirror(mirror, id);
-      this.deleteBlock(mirror);
+    if (mirror && !keepMirror) {
+      // A selection can end within the block. Then the other lines stay.
+      const deleteChildren = framed.includes('children') && !bringChildrenTo;
+      if (!deleteChildren) this._emptyMirror(mirror, id);
+      this.deleteBlock(mirror, { deleteChildren, keepHiddenChildren });
     }
   }
 
@@ -428,7 +460,12 @@ export class DocCRUD {
     const sibling = targetSibling && this.getMirror(targetSibling);
     if (sibling && sibling === newParent) {
       const { length } = this._yBlocks.get(sibling)!.get('sys:children');
-      if (shouldInsertBeforeSibling || length === 1 || mirrors.has(sibling)) {
+      if (
+        shouldInsertBeforeSibling ||
+        length === 1 ||
+        mirrors.has(sibling) ||
+        this._getFrame(sibling)
+      ) {
         targetSibling = sibling;
       }
     }
@@ -518,7 +555,11 @@ export class DocCRUD {
       );
     });
 
-    mirrors.forEach((id, mirror) => this._emptyMirror(mirror, id));
+    mirrors.forEach((id, mirror) => {
+      if (!this._modelSchemaOf(id)?.frames?.includes('children')) {
+        this._emptyMirror(mirror, id);
+      }
+    });
 
     let insertIndex = 0;
     Array.from(childBlocksPerParent.entries()).forEach(

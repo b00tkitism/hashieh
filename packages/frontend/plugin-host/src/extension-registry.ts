@@ -15,7 +15,7 @@ import type {
 } from '@toeverything/infra';
 
 import { cardToolbar } from './card-toolbar';
-import { Contributions, inlineFields } from './contributions';
+import { Contributions, framesOf, inlineFields } from './contributions';
 import type { coreScopes, coreServices } from './core-services';
 import { blockView, fallbackStyle, inlineView } from './custom-views';
 import { fileViewer, linkEmbed } from './embeds';
@@ -119,7 +119,7 @@ export class ExtensionRegistry {
       registerBlock: (input: unknown) => {
         guard();
         const spec = declarations.addBlock(input, entry);
-        const { defineBlockSchema, FallbackTextModel } =
+        const { defineBlockSchema, FallbackTextModel, FrameBlockModel } =
           shared['@blocksuite/affine/store'];
         editor.registerSchema(
           defineBlockSchema({
@@ -133,13 +133,17 @@ export class ExtensionRegistry {
               lazyDefaults: true,
               // insertCustomBlock puts it into a paragraph with its text.
               mirror: 'affine:paragraph',
+              frames: framesOf(spec),
             },
             props: internal => ({
               ...(spec.storage?.defaults ?? spec.defaults),
               text: internal.Text(''),
             }),
             // The view decides what it shows of the text.
-            toModel: () => new FallbackTextModel() as BlockModel<never>,
+            toModel: () =>
+              (spec.editableText
+                ? new FrameBlockModel()
+                : new FallbackTextModel()) as BlockModel<never>,
           })
         );
         const definition = { spec, lifetime };

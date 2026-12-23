@@ -1,7 +1,10 @@
 import { beforeEach, expect, test } from 'vitest';
 
 import { BlockSchemaExtension } from '../extension/schema.js';
-import { FallbackTextModel } from '../model/block/unknown-block.js';
+import {
+  FallbackTextModel,
+  FrameBlockModel,
+} from '../model/block/unknown-block.js';
 import type { Store } from '../model/index.js';
 import { defineBlockSchema } from '../model/index.js';
 import { Text } from '../reactive/index.js';
@@ -38,17 +41,36 @@ const extensions = [
       toModel: () => new FallbackTextModel<{ text: Text }>() as never,
     })
   ),
+  ...(['text', 'children'] as const).map(part =>
+    BlockSchemaExtension(
+      defineBlockSchema({
+        flavour: `org.example:${part}`,
+        metadata: {
+          version: 1,
+          role: 'content',
+          children: [],
+          mirror: 'affine:paragraph',
+          frames: [part],
+        },
+        props: internal => ({ text: internal.Text() }),
+        toModel: () =>
+          (part === 'text'
+            ? new FrameBlockModel<{ text: Text }>()
+            : new FallbackTextModel<{ text: Text }>()) as never,
+      })
+    )
+  ),
 ];
 
 let store: Store;
 let note: string;
 const line = (text: string, parent = note, index?: number) =>
   store.addBlock('affine:paragraph', { text: new Text(text) }, parent, index);
-const card = (text: string, parent = note) => {
+const card = (text: string, parent = note, type = 'card') => {
   const mirror = line(text, parent);
   const id = store.addBlock(
-    'org.example:card' as never,
-    { text: new Text(text) },
+    `org.example:${type}` as never,
+    { text: new Text(type === 'text' ? '' : text) },
     mirror
   );
   return { mirror, id };
@@ -56,7 +78,7 @@ const card = (text: string, parent = note) => {
 const tree = (root = note): unknown[] =>
   store.getModelById(root)!.children.flatMap(({ id, flavour, children }) => {
     const text = store.spaceDoc.getMap<any>('blocks').get(id).get('prop:text');
-    const name = flavour === 'org.example:card' ? `[${text}]` : `${text}`;
+    const name = flavour.startsWith('org') ? `[${text}]` : `${text}`;
     return children.length ? [name, tree(id)] : [name];
   });
 const model = (id: string) => store.getModelById(id)!;
@@ -172,4 +194,60 @@ test('siblings and copies treat the block and its mirror as one', () => {
   const [copy] = Slice.fromModels(store, [model(id)]).content;
   expect(copy.flavour).toBe('affine:paragraph');
   expect(copy.children.map(child => child.id)).toEqual([id]);
+});
+
+test('a block that shows the other children takes them along', () => {
+  const { mirror, id } = card('a', note, 'children');
+  line('one', mirror);
+  line('two', mirror);
+  const end = line('end');
+  expect(store.getAnchor(model(id)).id).toBe(mirror);
+  expect(store.getMirrored(model(mirror))?.id).toBe(id);
+  // For the user, the lines come next.
+  expect(store.getNext(id)?.text?.toString()).toBe('one');
+  store.moveBlocks([model(id)], model(note), model(end), false);
+  expect(tree()).toEqual(['end', 'a', ['[a]', 'one', 'two']]);
+  // Beside the block is beside all of it.
+  store.moveBlocks([model(end)], model(mirror), model(id), false);
+  expect(tree()).toEqual(['a', ['[a]', 'one', 'two'], 'end']);
+  const slice = Slice.fromModels(store, [model(id)]);
+  expect(slice.content[0].children.length).toBe(3);
+  store.captureSync();
+  store.deleteBlock(id);
+  expect(tree()).toEqual(['end']);
+  store.undo();
+  expect(tree()).toEqual(['a', ['[a]', 'one', 'two'], 'end']);
+  // Another client can add a line before it.
+  line('zero', mirror, 0);
+  expect(store.getMirror(id)?.id).toBe(mirror);
+  // Without its line, the block has no place.
+  store.deleteBlock(mirror, { bringChildrenTo: model(note) });
+  expect(tree()).toEqual(['zero', 'one', 'two', 'end']);
+});
+
+test('a frame around a text goes with it and is no block of its own', () => {
+  const { mirror, id } = card('a', note, 'text');
+  const end = line('end');
+  expect(model(id).text).toBeUndefined();
+  model(mirror).text!.insert('b', 1);
+  expect(store.getMirror(id)?.id).toBe(mirror);
+  // The user is in the line, and the frame is nothing to go to.
+  expect(store.getMirrored(model(mirror))).toBeNull();
+  expect(model(mirror).firstChild()).toBeNull();
+  expect(store.getBlock(id)!.blockViewType).toBe('display');
+  expect(store.getAnchor(model(id)).id).toBe(mirror);
+  store.moveBlocks([model(id)], model(note), model(end), false);
+  expect(tree()).toEqual(['end', 'ab', ['[]']]);
+  store.captureSync();
+  store.deleteBlock(id, { keepMirror: true });
+  expect(tree()).toEqual(['end', 'ab']);
+  store.undo();
+  // A line below is not a part of it.
+  line('below', mirror);
+  store.captureSync();
+  store.deleteBlock(id);
+  expect(tree()).toEqual(['end', 'below']);
+  store.undo();
+  store.deleteBlock(mirror, { bringChildrenTo: model(note) });
+  expect(tree()).toEqual(['end', 'below']);
 });

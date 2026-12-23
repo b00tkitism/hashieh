@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { type BlockAccess, type Placement, range } from './block-access';
 import {
+  type BlockSpec,
   Contributions,
   type CustomBlock,
   type CustomProperties,
@@ -56,9 +57,12 @@ function formatsIn(content: Y.Text, start: number, length: number) {
 
 // Registered plugin blocks and inline fields. Native blocks use blocks.ts.
 export function customBlockAPI(
-  { blocks, guard, text, writable, place }: BlockAccess,
+  { blocks, guard, text, parent, writable, place }: BlockAccess,
   contributions = new Contributions()
 ) {
+  /** The text of a custom block, which can be that of the line around it. */
+  const textOf = (id: string, { editableText }: BlockSpec) =>
+    text((editableText && parent(id)) || id);
   /** A block that this plugin registered, with its stored fields. */
   function own(id: string) {
     guard();
@@ -72,7 +76,7 @@ export function customBlockAPI(
     { block, spec }: NonNullable<ReturnType<typeof own>>
   ): CustomBlock<P> => ({
     flavour: spec.flavour,
-    text: text(id).toString(),
+    text: textOf(id, spec).toString(),
     props: readProperties(spec, key => block.get('prop:' + key)) as P,
   });
   function customBlock<P extends CustomProperties = CustomProperties>(
@@ -160,7 +164,7 @@ export function customBlockAPI(
         return {
           status: 'invalid' as const,
           flavour: spec.flavour,
-          text: text(id).toString(),
+          text: textOf(id, spec).toString(),
           stored: storedFields(block),
           reason: errorText(error),
         };
@@ -173,7 +177,11 @@ export function customBlockAPI(
       // Check both relationships before writing the portable parent, so that a
       // plugin can catch the error and go on.
       store.schema.validate('affine:paragraph', flavour, [input.flavour]);
-      const child = { ...values, text: new Text(input.text) };
+      const spec = contributions.blocks.get(input.flavour);
+      const child = {
+        ...values,
+        text: new Text(spec?.editableText ? '' : input.text),
+      };
       const holder = store.addBlock(
         'affine:paragraph',
         { text: new Text(input.text) },
@@ -202,7 +210,7 @@ export function customBlockAPI(
       }
       const { spec, block } = found;
       const { flavour } = spec;
-      const content = text(id);
+      const content = textOf(id, spec);
       const changes = Object.fromEntries(
         Object.entries(input.props ?? {}).filter(
           (entry): entry is [string, string | boolean | number] =>
@@ -250,7 +258,7 @@ export function customBlockAPI(
       // Another device may be writing in the same text. Keep it, and with it
       // what is typed there now.
       updateText(content, next);
-      if (mirror) {
+      if (mirror && !spec.editableText) {
         updateText(text(mirror.id), next);
       }
     },

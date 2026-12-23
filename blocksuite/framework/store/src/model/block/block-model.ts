@@ -53,8 +53,19 @@ export class BlockModel<Props extends object = object> {
     return this.children.length === 0;
   }
 
-  /** Whether this block's plugin is absent. See `UnknownBlockModel`. */
+  /**
+   * Whether editor commands skip this block, because the user sees no block
+   * here: its plugin is absent, see `UnknownBlockModel`, or {@link isFrame}.
+   */
   get isUnknown() {
+    return false;
+  }
+
+  /**
+   * Whether this block only puts a frame around the text of its parent. For the
+   * user, the two are the line with that text. See `Store.getMirror`.
+   */
+  get isFrame() {
     return false;
   }
 

@@ -1,0 +1,620 @@
+// Custom blocks that show lines and editable text of the note in their view.
+//   node test/custom-slots.mjs [--webkit]
+import assert from 'node:assert/strict';
+
+import {
+  caret,
+  check,
+  drag,
+  finish,
+  isWebKit,
+  mod,
+  settle,
+  tree,
+  undo,
+} from './custom-page.mjs';
+
+/**
+ * A note with the lines `above` and `below`, and between them a `box`, which
+ * shows lines, or a `callout`, which also shows its text.
+ */
+const open = async (page, name, options = {}) => {
+  await page.evaluate(
+    async ([name, { lines = ['one', 'two'], ...options }]) => {
+      window.moreFlavours = ['box', 'callout', 'title'];
+      window.mounts = 0;
+      window.registerMore = api => {
+        const mount = parts => (el, props) => {
+          mounts++;
+          window.view = { el, props };
+          el.innerHTML =
+            '<div class="box" style="border:1px solid;padding:12px"><b>Tip</b> <input> <button>flip</button></div>';
+          const slots = parts.map(part => {
+            const slot = document.createElement('div');
+            slot.className = `slot-${part}`;
+            el.firstChild.append(slot);
+            return props[part === 'text' ? 'renderText' : 'renderChildren'](
+              slot
+            );
+          });
+          return {
+            update: next => void (window.view.props = next),
+            dispose: () => slots.forEach(slot => slot.dispose()),
+          };
+        };
+        const spec = { version: 1, defaults: { tone: 'info' } };
+        const id = 'org.example.cards';
+        api.registerBlock({
+          ...spec,
+          flavour: `${id}:box`,
+          children: true,
+          mount: mount(['children']),
+          ...window.boxSpec,
+        });
+        api.registerBlock({
+          ...spec,
+          flavour: `${id}:callout`,
+          label: 'Callout',
+          children: true,
+          editableText: true,
+          mount: mount(['text', 'children']),
+        });
+        api.registerBlock({
+          ...spec,
+          flavour: `${id}:title`,
+          editableText: true,
+          mount: mount(['text']),
+        });
+      };
+      await start();
+      await openNote({
+        ...options,
+        fill: (store, note) => {
+          const add = text =>
+            store.addBlock('affine:paragraph', { text: new YText(text) }, note);
+          window.above = add('above');
+          window.below = add('below');
+        },
+      });
+      doc.transact(() => {
+        window.card = doc.insertCustomBlock(
+          {
+            flavour: `org.example.cards:${name}`,
+            text: 'head',
+            props: { tone: 'info' },
+          },
+          above
+        );
+      });
+      window.holder = doc.parent(card);
+      doc.transact(() => {
+        for (const text of lines) {
+          doc.insertBlock(card, { flavour: 'affine:paragraph', text });
+        }
+      });
+      store.resetHistory();
+    },
+    [name, options]
+  );
+  await settle(page);
+};
+const box = ['above', 'head', '  box: head', '  one', '  two', 'below'];
+const callout = ['above', 'head', '  callout: ', '  one', '  two', 'below'];
+/** The text that the user can read in the view and below it. */
+const shown = page =>
+  page.evaluate(() =>
+    [
+      ...document.querySelectorAll(
+        ':is(affine-note, affine-edgeless-note) v-line'
+      ),
+    ]
+      .filter(el => el.checkVisibility())
+      .map(
+        el =>
+          (el.closest('.box') ? '|' : '') +
+          el.textContent.replaceAll(/[\u200b\ufeff]/g, '').trim()
+      )
+  );
+const selection = page =>
+  page.evaluate(() =>
+    std.selection.value
+      .filter(item => item.group === 'note')
+      .map(item => item.toJSON())
+  );
+const selectedCard = page =>
+  page.evaluate(() => selectedBlocks().join() === card);
+
+await check('lines in a view are lines of the note', async page => {
+  await open(page, 'box');
+  assert.deepEqual(await tree(page), box);
+  assert.deepEqual(await shown(page), ['above', '|one', '|two', 'below']);
+  await caret(page, 'one');
+  await page.keyboard.type('!');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('new');
+  await settle(page);
+  assert.deepEqual(await shown(page), [
+    'above',
+    '|one!',
+    '|new',
+    '|two',
+    'below',
+  ]);
+  // Backspace joins two lines in there.
+  await caret(page, 'two', 'Home');
+  await page.keyboard.press('Backspace');
+  await settle(page);
+  assert.deepEqual(await tree(page), [
+    'above',
+    'head',
+    '  box: head',
+    '  one!',
+    '  new',
+    'two',
+    'below',
+  ]);
+  await undo(page);
+  // Arrows go in and out. The block is a stop on the way, as other cards are.
+  await caret(page, 'above');
+  const first = await page.evaluate(
+    () => store.getModelById(holder).children[1].id
+  );
+  for (const [key, id] of [
+    ['ArrowDown', await page.evaluate(() => card)],
+    ['ArrowDown', first],
+    ['ArrowUp', await page.evaluate(() => card)],
+    ['ArrowUp', await page.evaluate(() => above)],
+  ]) {
+    await page.keyboard.press(key);
+    await settle(page);
+    const [item] = await selection(page);
+    assert.equal(item.from?.blockId ?? item.blockId, id, key);
+  }
+  assert.equal(await page.evaluate(() => mounts), 1);
+});
+
+await check('the frame of a view is not text', async page => {
+  await open(page, 'callout');
+  await page.locator('.box input').fill('typed');
+  await page.keyboard.press('Backspace');
+  assert.equal(await page.locator('.box input').inputValue(), 'type');
+  assert.deepEqual(await tree(page), callout);
+  // A click beside the text selects the block, with its toolbar.
+  await page.locator('.box b').click();
+  await settle(page);
+  assert(await selectedCard(page));
+  await page.getByLabel('Delete', { exact: true }).click();
+  await settle(page);
+  assert.deepEqual(await tree(page), ['above', 'below']);
+  await undo(page);
+  assert.deepEqual(await tree(page), callout);
+  assert.deepEqual(await shown(page), [
+    'above',
+    '|head',
+    '|one',
+    '|two',
+    'below',
+  ]);
+});
+
+await check('the text of a view is edited in place', async page => {
+  await open(page, 'callout');
+  await caret(page, 'head');
+  await page.keyboard.type('er');
+  await settle(page);
+  assert.deepEqual(await page.evaluate(() => doc.customBlock(card)), {
+    flavour: 'org.example.cards:callout',
+    text: 'header',
+    props: { tone: 'info' },
+  });
+  assert.equal(await page.evaluate(() => view.props.text), 'header');
+  assert.equal(await page.evaluate(() => mounts), 1);
+  // Enter splits it into the first line.
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await settle(page);
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('+');
+  await settle(page);
+  assert.deepEqual(await shown(page), [
+    'above',
+    '|head',
+    '|+er',
+    '|one',
+    '|two',
+    'below',
+  ]);
+  // The plugin changes the same text.
+  await page.evaluate(() =>
+    doc.transact(() => doc.updateCustomBlock(card, { text: 'by plugin' }))
+  );
+  await settle(page);
+  assert.equal((await shown(page))[1], '|by plugin');
+});
+
+await check('Backspace at the start takes the frame away', async page => {
+  await open(page, 'callout');
+  await caret(page, 'head', 'Home');
+  await page.keyboard.press('Backspace');
+  await settle(page);
+  assert.deepEqual(await tree(page), [
+    'above',
+    'head',
+    '  one',
+    '  two',
+    'below',
+  ]);
+  assert.deepEqual(await shown(page), ['above', 'head', 'one', 'two', 'below']);
+  assert.equal(await page.locator('.box').count(), 0);
+  await page.keyboard.type('a');
+  await settle(page);
+  assert.equal((await shown(page))[1], 'ahead');
+  await undo(page);
+  await undo(page);
+  await settle(page);
+  assert.deepEqual(await tree(page), callout);
+  assert.equal((await shown(page))[1], '|head');
+});
+
+await check(
+  'deleting, copying and moving takes the lines along',
+  async page => {
+    for (const [name, whole] of [
+      ['box', box],
+      ['callout', callout],
+    ]) {
+      await open(page, name);
+      await caret(page, 'above');
+      await page.evaluate(() => selectBlock(card));
+      await page.keyboard.press('Backspace');
+      await settle(page);
+      assert.deepEqual(await tree(page), ['above', 'below']);
+      await undo(page);
+      assert.deepEqual(await tree(page), whole);
+      if (!isWebKit) {
+        await page.evaluate(() => selectBlock(card));
+        await page.keyboard.press(`${mod}+c`);
+        await caret(page, 'below');
+        await page.keyboard.press(`${mod}+v`);
+        await settle(page);
+        assert.deepEqual(await tree(page), [...whole, ...whole.slice(1, -1)]);
+        assert.equal(await page.locator('.box').count(), 2);
+        await undo(page);
+      }
+      await page.evaluate(() =>
+        doc.transact(() => doc.moveBlock(card, { after: below }))
+      );
+      await settle(page);
+      assert.deepEqual(await tree(page), [
+        'above',
+        'below',
+        ...whole.slice(1, -1),
+      ]);
+      assert.equal((await shown(page)).at(-1), '|two');
+    }
+  }
+);
+
+await check('methods for blocks take the lines in a view', async page => {
+  await open(page, 'box');
+  const run = (method, ...args) =>
+    page.evaluate(
+      ([method, args]) => {
+        try {
+          doc.transact(() => doc[method](...args));
+        } catch (error) {
+          return error.code;
+        }
+        return tree();
+      },
+      [method, args]
+    );
+  const { card, holder, above, below, first } = await page.evaluate(() => ({
+    card,
+    holder,
+    above,
+    below,
+    first: store.getModelById(holder).children[1].id,
+  }));
+  const inside = ['above', 'head', '  box: head'];
+  assert.deepEqual(await run('moveBlock', below, card, first), [
+    ...inside,
+    '  below',
+    '  one',
+    '  two',
+  ]);
+  assert.deepEqual(await run('moveBlock', first, { parent: card }), [
+    ...inside,
+    '  below',
+    '  two',
+    '  one',
+  ]);
+  for (const to of [card, holder, first]) {
+    assert.equal(await run('moveBlock', card, to), 'invalid');
+  }
+  assert.equal(await run('deleteBlock', card), 'invalid');
+  assert.deepEqual(await run('moveBlock', card, { before: above }), [
+    'head',
+    '  box: head',
+    '  below',
+    '  two',
+    '  one',
+    'above',
+  ]);
+  assert.deepEqual(await run('deleteBlock', card, { recursive: true }), [
+    'above',
+  ]);
+});
+
+await check('a selection goes across the edge of a view', async page => {
+  await open(page, 'box');
+  await caret(page, 'above', 'End');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Shift+ArrowDown');
+  await settle(page);
+  const [item] = await selection(page);
+  assert.equal(item.from.blockId, await page.evaluate(() => above));
+  assert.equal(
+    item.to?.blockId,
+    await page.evaluate(() => store.getModelById(holder).children[1].id)
+  );
+});
+
+await check('an empty view offers a line', async page => {
+  await open(page, 'box', { lines: [] });
+  await page.getByLabel('Add a line').click();
+  await settle(page);
+  await page.keyboard.type('first');
+  await settle(page);
+  assert.deepEqual(await shown(page), ['above', '|first', 'below']);
+  assert.equal(await page.getByLabel('Add a line').count(), 0);
+  // Backspace in the empty line selects the block.
+  await page.keyboard.press(`${mod}+a`);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await settle(page);
+  assert(await selectedCard(page));
+});
+
+const press = async (page, ...keys) => {
+  for (const key of keys) {
+    await page.keyboard.press(key);
+    await settle(page);
+  }
+};
+
+await check('lines go in and out of a view with Tab', async page => {
+  await open(page, 'box');
+  await caret(page, 'below');
+  await press(page, 'Tab');
+  assert.deepEqual(await shown(page), ['above', '|one', '|two', '|below']);
+  await press(page, 'Shift+Tab');
+  assert.deepEqual(await tree(page), box);
+  await page.keyboard.type('!');
+  await settle(page);
+  assert.equal((await shown(page)).at(-1), 'below!');
+});
+
+await check('a selection over a part of a view is deleted', async page => {
+  await open(page, 'callout');
+  await caret(page, 'above');
+  await page.evaluate(() => {
+    const [, first] = store.getModelById(holder).children;
+    std.selection.setGroup('note', [
+      std.selection.create(TextSelection, {
+        from: { blockId: above, index: 2, length: 3 },
+        to: { blockId: first.id, index: 0, length: 2 },
+      }),
+    ]);
+  });
+  await settle(page);
+  await press(page, 'Backspace');
+  // The text of the block is gone, and with it the frame.
+  assert.deepEqual(await shown(page), ['abe', 'two', 'below']);
+  assert.equal(await page.locator('.box').count(), 0);
+  await undo(page);
+  assert.deepEqual(await tree(page), callout);
+  assert.equal((await shown(page))[1], '|head');
+});
+
+await check('a line that becomes a list has no frame', async page => {
+  await open(page, 'callout');
+  await caret(page, 'head', 'Home');
+  await page.keyboard.type('- ');
+  await settle(page);
+  assert.deepEqual(await tree(page), [
+    'above',
+    'list: head',
+    '  one',
+    '  two',
+    'below',
+  ]);
+  await undo(page);
+  await settle(page);
+  assert.equal(await page.locator('.box').count(), 1);
+});
+
+await check('a view inside a view', async page => {
+  await open(page, 'box');
+  await page.evaluate(() => {
+    doc.transact(() => {
+      window.inner = doc.insertCustomBlock(
+        {
+          flavour: 'org.example.cards:callout',
+          text: 'inner',
+          props: { tone: 'info' },
+        },
+        { parent: card }
+      );
+      doc.insertBlock(inner, { flavour: 'affine:paragraph', text: 'deep' });
+    });
+  });
+  await settle(page);
+  assert.equal(await page.locator('.box .box').count(), 1);
+  await caret(page, 'deep');
+  await page.keyboard.type('er');
+  await page.locator('.box .box input').fill('x');
+  await settle(page);
+  assert.deepEqual(await shown(page), [
+    'above',
+    '|one',
+    '|two',
+    '|inner',
+    '|deeper',
+    'below',
+  ]);
+  await page.locator('.box .box b').click();
+  await settle(page);
+  assert(await page.evaluate(() => selectedBlocks().join() === inner));
+  await page.evaluate(() =>
+    doc.transact(() => doc.moveBlock(card, { before: above }))
+  );
+  await settle(page);
+  assert.equal(await page.locator('.box .box').count(), 1);
+  assert.equal((await shown(page))[3], '|deeper');
+});
+
+await check('a view can move its slots and take them back', async page => {
+  await open(page, 'callout');
+  await page.evaluate(() => {
+    const box = view.el.firstChild;
+    const wrapper = document.createElement('section');
+    box.append(wrapper);
+    wrapper.append(view.el.querySelector('.slot-text'));
+    wrapper.append(view.el.querySelector('.slot-children'));
+  });
+  await settle(page);
+  const all = ['above', '|head', '|one', '|two', 'below'];
+  assert.deepEqual(await shown(page), all);
+  await caret(page, 'one');
+  await page.keyboard.type('!');
+  await page.evaluate(() => view.el.querySelector('.slot-children').remove());
+  await settle(page);
+  assert.deepEqual(await shown(page), [
+    'above',
+    '|head',
+    'one!',
+    'two',
+    'below',
+  ]);
+  assert.equal(await page.evaluate(() => mounts), 1);
+});
+
+if (!isWebKit) {
+  await check(
+    'the drag handle moves lines into a view, and the view',
+    async page => {
+      await open(page, 'box');
+      const line = name =>
+        page.evaluate(
+          name => `affine-paragraph[data-block-id="${window[name]}"]`,
+          name
+        );
+      await page.evaluate(() => {
+        window.last = store.getModelById(holder).children[2].id;
+      });
+      await drag(page, await line('below'), await line('last'), 'after');
+      assert.deepEqual(await shown(page), ['above', '|one', '|two', '|below']);
+      await undo(page);
+      await drag(page, '.box b', await line('below'), 'after');
+      assert.deepEqual(await tree(page), [
+        'above',
+        'below',
+        ...box.slice(1, -1),
+      ]);
+    }
+  );
+}
+
+await check('an archive and Markdown have the lines once', async page => {
+  await open(page, 'callout');
+  const markdown = await page.evaluate(async () =>
+    (await exportNote('markdown')).text()
+  );
+  for (const text of ['head', 'one', 'two']) {
+    assert.equal(markdown.split(text).length, 2, markdown);
+  }
+  await page.evaluate(async () => importNote(await exportNote('zip')));
+  await settle(page);
+  assert.deepEqual(await tree(page), callout);
+  assert.equal((await shown(page))[1], '|head');
+});
+
+await check('two people type in the text at once', async page => {
+  await open(page, 'callout');
+  await caret(page, 'head');
+  await page.evaluate(() => {
+    const other = new Y.Doc();
+    Y.applyUpdate(other, stateOf());
+    other.getMap('blocks').get(holder).get('prop:text').insert(0, 'my ');
+    window.update = Y.encodeStateAsUpdate(other);
+  });
+  await page.keyboard.type('er');
+  await page.evaluate(() => Y.applyUpdate(store.spaceDoc, update));
+  await settle(page);
+  assert.equal((await shown(page))[1], '|my header');
+  await page.keyboard.type('s');
+  await settle(page);
+  assert.equal((await shown(page))[1], '|my headers');
+  assert.equal(await page.evaluate(() => mounts), 1);
+});
+
+await check(
+  'without the plugin, or if its view fails, all of it is editable',
+  async page => {
+    await open(page, 'callout');
+    await page.evaluate(async () => {
+      const update = stateOf();
+      await start(false);
+      await openNote({ update });
+      window.note = store.getModelsByFlavour('affine:note')[0].id;
+    });
+    await settle(page);
+    assert.deepEqual(await shown(page), [
+      'above',
+      'head',
+      'one',
+      'two',
+      'below',
+    ]);
+    await caret(page, 'one');
+    await page.keyboard.type('!');
+    await settle(page);
+    assert.equal((await shown(page))[2], 'one!');
+
+    await page.evaluate(() => {
+      window.boxSpec = {
+        mount: () => {
+          throw new Error('Broken view');
+        },
+      };
+    });
+    await open(page, 'box');
+    assert.deepEqual(await shown(page), ['above', 'one', 'two', 'below']);
+    await caret(page, 'one');
+    await page.keyboard.type('!');
+    await settle(page);
+    assert.equal((await shown(page))[1], 'one!');
+  }
+);
+
+await check('a canvas, a phone and a read-only note', async page => {
+  for (const options of [{ mode: 'edgeless' }, { scope: 'mobile-page' }]) {
+    await open(page, 'callout', options);
+    await page.locator('.box').waitFor();
+    await settle(page);
+    assert.deepEqual(await shown(page), [
+      'above',
+      '|head',
+      '|one',
+      '|two',
+      'below',
+    ]);
+  }
+  await page.evaluate(() => (store.readonly = true));
+  await settle(page);
+  assert.equal((await shown(page)).length, 5);
+  assert.equal(await page.evaluate(() => view.props.readonly), true);
+});
+
+await finish();

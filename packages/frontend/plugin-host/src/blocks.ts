@@ -129,7 +129,8 @@ export function blockAPI(
   contributions?: Contributions
 ) {
   const access = blockAccess(blocks, guard, active);
-  const { get, text, children, parent, writable, position, place } = access;
+  const { get, text, children, parent, writable, container, position, place } =
+    access;
   const custom = customBlockAPI(access, contributions);
   /** Whether this plugin registered the block. Others must be native. */
   const isOwn = (id: string) => {
@@ -235,7 +236,7 @@ export function blockAPI(
       return store.addBlock(
         input.flavour,
         { ...values, text: new Text(input.text ?? '') },
-        parent,
+        container(parent),
         index
       );
     },
@@ -258,7 +259,11 @@ export function blockAPI(
         index,
         blank,
       } = typeof at === 'string'
-        ? { parent: at, index: position(at, before), blank: undefined }
+        ? {
+            parent: container(at),
+            index: position(at, before),
+            blank: undefined,
+          }
         : place(at);
       // A custom block moves together with the hidden paragraph around it.
       const moved = store.getMirror(id)?.id ?? id;
@@ -266,7 +271,7 @@ export function blockAPI(
       if (next === moved || (moved !== id && next === id)) {
         return;
       }
-      const seen = new Set([id]);
+      const seen = new Set([id, container(id)]);
       for (
         let ancestor: string | undefined = to;
         ancestor;
@@ -309,7 +314,10 @@ export function blockAPI(
       if (!parent(id)) {
         throw new PluginError('invalid', 'Cannot remove a root');
       }
-      if (children(id).length && options?.recursive !== true) {
+      const below = container(id);
+      // The block itself is in there too, if that is another one.
+      const others = children(below).length - (below === id ? 0 : 1);
+      if (others && options?.recursive !== true) {
         throw new PluginError(
           'invalid',
           'Block has children; request recursive deletion explicitly'

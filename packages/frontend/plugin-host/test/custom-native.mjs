@@ -185,6 +185,17 @@ if (!isWebKit) {
     ]);
   });
 
+  await check('a card pasted in a line with text goes below it', async page => {
+    await page.evaluate(() => openCard());
+    await caret(page, 'above');
+    await page.evaluate(() => selectBlock(card));
+    await press(page, `${mod}+c`);
+    await caret(page, 'below');
+    await press(page, `${mod}+v`);
+    const own = ['Fallback', '  card: Fallback'];
+    assert.deepEqual(await tree(page), ['above', ...own, 'below', ...own]);
+  });
+
   await check('a selection of several blocks includes the card', async page => {
     await page.evaluate(() => openCard());
     await caret(page, 'above');

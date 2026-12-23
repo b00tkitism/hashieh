@@ -30,6 +30,8 @@ const block = z
     flavour: z.string(),
     version: z.number().int().positive().safe(),
     label: z.string().min(1).max(80).optional(),
+    children: z.boolean().optional(),
+    editableText: z.boolean().optional(),
     defaults: properties,
     storage: z
       .object({ defaults: properties, decode: convert, encode: convert })
@@ -54,6 +56,15 @@ const inline = z.union([
 ]);
 export type BlockSpec = z.infer<typeof block>;
 export type InlineSpec = z.infer<typeof inline>;
+/** What a block shows of the paragraph around it, as in its schema. */
+export function framesOf({ children, editableText }: BlockSpec) {
+  const frames = [
+    ...(editableText ? (['text'] as const) : []),
+    ...(children ? (['children'] as const) : []),
+  ];
+  return frames.length ? frames : undefined;
+}
+
 export type CustomProperties = Record<string, string | boolean | number>;
 export type CustomBlock<P extends CustomProperties = CustomProperties> = {
   flavour: string;
@@ -204,7 +215,12 @@ export class Contributions {
 
   validateBlock(input: CustomBlock) {
     const spec = this.blocks.get(input.flavour);
-    if (!spec || typeof input.text !== 'string' || !input.text.trim()) {
+    if (
+      !spec ||
+      typeof input.text !== 'string' ||
+      // The user can empty a text, but a block without one needs a fallback.
+      !(spec.editableText || input.text.trim())
+    ) {
       throw new PluginError(
         'invalid',
         'Expected a registered block with a text fallback'

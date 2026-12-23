@@ -45,7 +45,7 @@ export function isHiddenBlockInTextSelection(
 export function keepHiddenBlocks(
   model: BlockModel,
   target: BlockModel,
-  isKept = (block: BlockModel) => block.isUnknown
+  isKept = (block: BlockModel) => block.isUnknown && !block.isFrame
 ): string[] {
   const { store } = model;
   const kept: BlockModel[] = [];

@@ -65,7 +65,8 @@ export const ListMarkdownExtension =
           {
             type: type,
             text: model.text?.clone(),
-            children: model.children,
+            // A frame is only for the paragraph and goes with it.
+            children: model.children.filter(child => !child.isFrame),
             ...(type === 'todo' ? { checked } : {}),
           },
           parent,
