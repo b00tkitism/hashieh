@@ -21,6 +21,7 @@ import { claimDesktop, reportPageWork } from './desktop-bridge';
 import { EditorBridge } from './editor';
 import { errorText, PluginError } from './errors';
 import { Host } from './host';
+import { connectWorkspaces } from './known-workspaces';
 import { flushWriters } from './local-writer';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
@@ -362,27 +363,15 @@ export function PluginStartup() {
     let accounts: ReturnType<typeof connectAccounts> | undefined;
     let updates: ReturnType<typeof connectUpdates> | undefined;
     let list: WorkspacesService['list'] | undefined;
-    let watching: { unsubscribe(): void } | undefined;
+    let disconnectWorkspaces: (() => void) | undefined;
     import('../../core/src/modules/workspace')
       .then(({ WorkspacesService }) => {
         if (!active) {
           return;
         }
         const workspaces = provider.get(WorkspacesService);
-        const { workspaces$ } = (list = workspaces.list);
-        runtime.binding.listWorkspaces = () =>
-          workspaces$.value.map(metadata => ({
-            id: metadata.id,
-            flavour: metadata.flavour,
-            name: workspaces.getProfile(metadata).name$.value,
-            activeDocId:
-              metadata.id === runtime.binding.current?.id
-                ? runtime.binding.activeDocId
-                : undefined,
-          }));
-        watching = workspaces$.subscribe(() =>
-          runtime.binding.workspacesChanged.emit()
-        );
+        list = workspaces.list;
+        disconnectWorkspaces = connectWorkspaces(runtime.binding, workspaces);
       })
       .catch(console.warn);
     const disconnectIndex = connectIndex(runtime);
@@ -436,9 +425,8 @@ export function PluginStartup() {
       active = false;
       updates?.dispose();
       accounts?.dispose();
-      watching?.unsubscribe();
+      disconnectWorkspaces?.();
       rootServices = undefined;
-      runtime.binding.listWorkspaces = undefined;
       disconnectIndex();
     };
   }, [provider]);
