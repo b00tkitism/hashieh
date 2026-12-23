@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { errorText } from './errors';
 import { Glyph } from './glyph';
 import { type Entry, hasUpdate, isEnabled } from './plugin';
+import { UnlistedPluginData } from './plugin-data';
 import { TrustedServer } from './plugin-install';
 import { PluginRow } from './plugin-row';
 import { reviewChanges } from './review-dialog';
@@ -358,6 +359,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       })}
       {available.length > 0 && <h4>{t['com.affine.plugins.available']()}</h4>}
       {available.map(row)}
+      {installing && <UnlistedPluginData runtime={runtime} />}
       <div className="ext-help">
         <small>{t['com.affine.plugins.help']()}</small>
         <small>{t['com.affine.plugins.trust']()}</small>

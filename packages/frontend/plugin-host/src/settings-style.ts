@@ -198,6 +198,9 @@ export const settingsStyle = `
 .ext-settings .ext-color:hover:not(:disabled) {
   filter: brightness(0.95);
 }
+.ext-settings .ext-data {
+  justify-self: start;
+}
 .ext-settings .ext-danger,
 .ext-settings [role='alert'] {
   color: var(--affine-v2-input-border-error, #c64a4a);

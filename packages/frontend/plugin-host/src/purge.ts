@@ -1,0 +1,350 @@
+import * as Y from 'yjs';
+
+import {
+  type BlobInfo,
+  blockRefs,
+  readBlockRefs,
+  readWorkspaceRefs,
+  releaseBlob,
+} from './blob-refs';
+import { identifier } from './manifest';
+import { isDenied } from './read-permission';
+import { recordBlock, recordNamespace, removedSuffix } from './records';
+import { settingsKeys } from './shared-settings';
+import { clearText, parseTextRoot } from './shared-text';
+import { userMap } from './user-storage';
+import type { Workspace, WorkspaceBinding } from './workspace';
+
+// Turning a plugin off or removing it keeps what it saved in the workspace,
+// because other members may still use it. This finds that data and, once the
+// user has confirmed it, deletes it. Blocks and text of notes are never
+// touched, and neither are the files themselves: other plugins or blocks can
+// use the same ones, and the app lists those that nobody uses.
+
+const origin = 'affine-ext:purge';
+/** Notes that are read at the same time. */
+const concurrency = 4;
+
+export type PluginData = {
+  /** Values for all members, in `storage.workspace`. */
+  shared: number;
+  settings: number;
+  /** Values of this user, in `storage.user`. Nobody can see those of others. */
+  own: number;
+  /** Values beside blocks, and the notes that have them. */
+  records: number;
+  notes: number;
+  files: number;
+  /** Of the files whose size is known. */
+  fileBytes: number;
+  /** Of everything but the files. */
+  bytes: number;
+  /** Notes that may still have data. */
+  left: { id: string; reason: 'missing' | 'denied' | 'failed' }[];
+};
+
+export type PurgeOptions = {
+  /** Delete what is found. */
+  remove?: boolean;
+  signal: AbortSignal;
+  /** Throws if the plugin may be writing. Called again before every change. */
+  check: () => void;
+  onProgress?: (done: number, total: number) => void;
+};
+
+type Found = {
+  count: number;
+  bytes: number;
+  files: Map<string, BlobInfo>;
+  /** Runs in a transaction. */
+  removals: (() => void)[];
+};
+
+const sizeOf = (value: unknown) =>
+  new TextEncoder().encode(JSON.stringify(value) ?? '').length;
+
+function found(): Found {
+  return { count: 0, bytes: 0, files: new Map(), removals: [] };
+}
+
+function addFiles(
+  { files, removals }: Found,
+  doc: Y.Doc,
+  block: string | undefined,
+  plugin: string
+) {
+  const refs =
+    block === undefined ? readWorkspaceRefs(doc) : readBlockRefs(doc, block);
+  for (const { plugin: owner, key, info } of refs) {
+    if (owner === plugin) {
+      files.set(key, { ...files.get(key), ...info });
+      removals.push(() => releaseBlob(doc, block, plugin, key));
+    }
+  }
+}
+
+function addMap(result: Found, map: Y.Map<unknown>, names = [...map.keys()]) {
+  if (names.length) {
+    for (const name of names) {
+      const value = map.get(name);
+      // Entries for joined lines and in older snapshots hold a map of their
+      // own. The others there only note what was removed before.
+      if (value instanceof Y.Map) {
+        result.count += value.size;
+      } else if (!name.endsWith(removedSuffix)) {
+        result.count++;
+      }
+      result.bytes += sizeOf(name) + sizeOf(value);
+    }
+    result.removals.push(() => names.forEach(name => map.delete(name)));
+  }
+}
+
+/** What a plugin keeps beside the blocks of one note. */
+function inNote(doc: Y.Doc, plugin: string) {
+  const result = found();
+  for (const name of doc.share.keys()) {
+    const text = parseTextRoot(name);
+    if (text?.plugin === plugin) {
+      const { length } = doc.getText(name);
+      if (length) {
+        result.count++;
+        result.bytes += sizeOf(doc.getText(name).toString());
+        result.removals.push(() => clearText(doc, name));
+      }
+    } else if (name.startsWith(blockRefs + ':')) {
+      // Also of blocks that are gone.
+      addFiles(result, doc, recordBlock(name), plugin);
+    } else if (recordNamespace(name) === 'ext:' + plugin) {
+      addMap(result, doc.getMap(name));
+    }
+  }
+  return result;
+}
+
+/** What a plugin keeps in the workspace itself. */
+function inRoot(doc: Y.Doc, plugin: string) {
+  const [shared, settings] = [found(), found()];
+  // Reading a root that does not exist would create it.
+  if (doc.share.has('plugin:' + plugin)) {
+    addMap(shared, doc.getMap('plugin:' + plugin));
+  }
+  addFiles(shared, doc, undefined, plugin);
+  if (doc.share.has('plugin-settings')) {
+    const keys = settingsKeys(doc, plugin);
+    addMap(settings, doc.getMap('plugin-settings'), keys);
+  }
+  return { shared, settings };
+}
+
+function inUserData(doc: Y.Doc, plugin: string) {
+  const result = found();
+  if (doc.share.has(userMap(plugin))) {
+    addMap(result, doc.getMap(userMap(plugin)));
+  }
+  return result;
+}
+
+/** The origin keeps this out of Undo. */
+function removeFrom(doc: Y.Doc, ...parts: Found[]) {
+  doc.transact(
+    () => parts.forEach(({ removals }) => removals.forEach(run => run())),
+    origin
+  );
+}
+
+/** Yjs stores the names of roots as plain UTF-8. */
+const mentions = (update: Uint8Array, plugin: string) =>
+  new TextDecoder('latin1').decode(update).includes(plugin);
+
+/**
+ * Handle one note. A closed one is changed in storage, from where the change
+ * reaches the server and every open copy, so that a workspace with thousands
+ * of notes is never in memory as a whole. Such a change only deletes, so it
+ * merges with everything that others write meanwhile.
+ */
+async function visit(
+  workspace: Workspace,
+  id: string,
+  plugin: string,
+  approve?: () => Promise<boolean>
+): Promise<Found | 'missing' | 'denied'> {
+  // Permission can take a request, during which the note can open or close.
+  let approved = !approve;
+  for (;;) {
+    const document = workspace.docCollection.docs.get(id);
+    if (!document) {
+      return found();
+    }
+    const isLive =
+      document.loaded && document.spaceDoc.getMap('blocks').size > 0;
+    if (isLive) {
+      const data = inNote(document.spaceDoc, plugin);
+      if (!data.removals.length || !approve) {
+        return data;
+      }
+      if (approved) {
+        removeFrom(document.spaceDoc, data);
+        return data;
+      }
+    } else {
+      const { storage } = workspace.engine.doc;
+      const record = await storage.getDoc(id);
+      if (!record) {
+        return 'missing';
+      }
+      if (!mentions(record.bin, plugin)) {
+        return found();
+      }
+      const copy = new Y.Doc({ guid: id });
+      try {
+        Y.applyUpdate(copy, record.bin);
+        const data = inNote(copy, plugin);
+        if (!data.removals.length || !approve) {
+          return data;
+        }
+        if (approved) {
+          const updates: Uint8Array[] = [];
+          copy.on('update', update => updates.push(update));
+          removeFrom(copy, data);
+          await storage.pushDocUpdate(
+            { docId: id, bin: Y.mergeUpdates(updates) },
+            origin
+          );
+          return data;
+        }
+      } finally {
+        copy.destroy();
+      }
+    }
+    if (!(await approve())) {
+      return 'denied';
+    }
+    approved = true;
+  }
+}
+
+/**
+ * Count what a plugin keeps in the open workspace, or delete it with `remove`.
+ * A deletion that is cancelled or fails can be repeated.
+ */
+export async function pluginData(
+  binding: WorkspaceBinding,
+  plugin: string,
+  { remove = false, signal, check, onProgress }: PurgeOptions
+): Promise<PluginData> {
+  const workspace = binding.require();
+  const ended = AbortSignal.any([signal, binding.session]);
+  const validate = () => {
+    ended.throwIfAborted();
+    check();
+    if (remove) {
+      binding.writable();
+    }
+  };
+  validate();
+
+  const { rootYDoc, docCollection } = workspace;
+  const { shared, settings } = inRoot(rootYDoc, plugin);
+  const { files } = shared;
+  const userDoc = binding.userData?.(workspace).current();
+  const own = userDoc ? inUserData(userDoc, plugin) : found();
+
+  const result: PluginData = {
+    shared: shared.count,
+    settings: settings.count && countSettings(rootYDoc, plugin),
+    own: own.count,
+    records: 0,
+    notes: 0,
+    files: 0,
+    fileBytes: 0,
+    bytes: shared.bytes + settings.bytes + own.bytes,
+    left: [],
+  };
+
+  // Notes in Trash as well: they can be restored.
+  const ids = [...docCollection.docs.keys()];
+  const read = async (id: string) => {
+    const approve = async () => {
+      const permission = await binding.docPermission?.(workspace, id);
+      validate();
+      return permission ? permission() : binding.canWriteWorkspace;
+    };
+    try {
+      const data = isDenied(binding, workspace, id)
+        ? 'denied'
+        : await visit(workspace, id, plugin, remove ? approve : undefined);
+      if (typeof data === 'string') {
+        result.left.push({ id, reason: data });
+        return;
+      }
+      result.records += data.count;
+      result.notes += data.removals.length ? 1 : 0;
+      result.bytes += data.bytes;
+      data.files.forEach((info, key) =>
+        files.set(key, { ...files.get(key), ...info })
+      );
+    } catch (error) {
+      validate();
+      console.warn('Plugin data of a note', error);
+      result.left.push({ id, reason: 'failed' });
+    }
+  };
+  onProgress?.(0, ids.length);
+  for (let start = 0; start < ids.length; start += concurrency) {
+    await Promise.all(ids.slice(start, start + concurrency).map(read));
+    onProgress?.(Math.min(start + concurrency, ids.length), ids.length);
+    // Reading and decoding can take most of a frame.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    validate();
+  }
+
+  if (remove) {
+    // Last, and again as it is now, so that the user still finds the rest if
+    // the notes were not finished.
+    const now = inRoot(rootYDoc, plugin);
+    removeFrom(rootYDoc, now.shared, now.settings);
+    if (userDoc) {
+      removeFrom(userDoc, inUserData(userDoc, plugin));
+    }
+  }
+  result.files = files.size;
+  for (const { size = 0 } of files.values()) {
+    result.fileBytes += size;
+  }
+  return result;
+}
+
+/** One setting can have several keys, see shared-settings.ts. */
+function countSettings(root: Y.Doc, plugin: string) {
+  const names = new Set<string>();
+  for (const key of settingsKeys(root, plugin)) {
+    const [, name] = key.split('@set:');
+    if (name !== undefined) {
+      names.add(name);
+    } else if (key === plugin) {
+      const all = root.getMap('plugin-settings').get(key);
+      Object.keys(all && typeof all === 'object' ? all : {}).forEach(key =>
+        names.add(key)
+      );
+    }
+  }
+  return names.size;
+}
+
+/** Plugins that have something in the workspace itself, without its notes. */
+export function pluginsWithData(root: Y.Doc) {
+  const plugins = new Set<string>();
+  for (const name of root.share.keys()) {
+    if (name.startsWith('plugin:') && root.getMap(name).size) {
+      plugins.add(name.slice('plugin:'.length));
+    }
+  }
+  if (root.share.has('plugin-settings')) {
+    for (const key of root.getMap('plugin-settings').keys()) {
+      plugins.add(key.split('@')[0]);
+    }
+  }
+  readWorkspaceRefs(root).forEach(({ plugin }) => plugins.add(plugin));
+  return [...plugins].filter(id => identifier.safeParse(id).success).sort();
+}

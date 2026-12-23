@@ -12,6 +12,7 @@ import {
   readAccess,
 } from './permissions';
 import { type Entry, isEnabled } from './plugin';
+import { PluginDataButton } from './plugin-data';
 import { PluginGrants } from './plugin-grants';
 import type { Perform } from './plugin-install';
 import { PluginProblems } from './plugin-problems';
@@ -587,6 +588,13 @@ export function PluginRow({
             entry={entry}
             editable={enabled}
           />
+          {!enabled && status !== 'pending reload' && (
+            <PluginDataButton
+              runtime={runtime}
+              id={manifest.id}
+              name={manifest.name}
+            />
+          )}
           {(source.installed || source.recorded) && (
             <button className="ext-danger" disabled={busy} onClick={remove}>
               {t['com.affine.plugins.remove']()}

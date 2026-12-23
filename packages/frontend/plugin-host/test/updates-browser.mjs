@@ -335,6 +335,45 @@ async function run(mobile) {
   assert.deepEqual(await started(), []);
   assert.equal(requests.includes(`${extra}/dist/renderer.js`), false);
 
+  // What it kept in the workspace can be deleted afterwards. So can the data of
+  // a plugin that the catalog does not have.
+  await page.evaluate(() => {
+    const { rootYDoc } = window.runtime.binding.workspace;
+    for (const id of ['org.example.extra', 'org.example.unlisted']) {
+      rootYDoc.getMap(`plugin:${id}`).set('deck', { cards: 3 });
+    }
+  });
+  await page.getByRole('button', { name: 'Add plugin' }).click();
+  await row(extra).getByRole('button', { name: 'Extra details' }).click();
+  const unlisted = page.getByRole('button', {
+    name: 'Workspace data of org.example.unlisted',
+  });
+  await unlisted.waitFor();
+  await row(extra)
+    .getByRole('button', { name: 'Workspace data of Extra' })
+    .click();
+  await dialog.getByText('Values shared by all members').waitFor();
+  await shot('data');
+  await inside();
+  const remove = dialog.getByRole('button', { name: 'Delete data' });
+  assert.equal(await remove.isDisabled(), true);
+  await dialog.getByLabel('To delete it, type Extra').fill('extra');
+  await remove.click();
+  await dialog.getByText('The workspace data of Extra was deleted.').waitFor();
+  await dialog.getByRole('button', { name: 'Close' }).last().click();
+  await dialog.waitFor({ state: 'detached' });
+  await unlisted.click();
+  await dialog.getByLabel(/type org\.example\.unlisted/).waitFor();
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const { rootYDoc } = window.runtime.binding.workspace;
+      return ['extra', 'unlisted'].map(
+        name => rootYDoc.getMap(`plugin:org.example.${name}`).size
+      );
+    }),
+    [0, 1]
+  );
+
   // Safe mode uses the same names and shows no switch without a version.
   await open('', '?safe');
   await page.getByText('Base').first().waitFor();
@@ -343,6 +382,6 @@ async function run(mobile) {
   await context.close();
   console.log(
     mobile ? 'mobile' : 'desktop',
-    'install, notice, review, keep, revoke and remove passed'
+    'install, notice, review, keep, revoke, remove and data passed'
   );
 }

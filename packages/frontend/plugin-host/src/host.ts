@@ -40,6 +40,7 @@ import {
 } from './plugin';
 import { ErrorLog, isTransient } from './plugin-errors';
 import { PluginPreferences } from './preferences';
+import { pluginData, type PurgeOptions } from './purge';
 import { rememberRevoked, rememberWithdrawn, revokedIssue } from './revisions';
 import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
@@ -2296,6 +2297,17 @@ export class Host {
       this.grants.check(entry, 'storage');
     };
     return this.secrets.context(id, lifetime, check, checkInstallation);
+  }
+
+  /** What a plugin keeps in the open workspace while it is off. */
+  pluginData(id: string, options: Omit<PurgeOptions, 'check'>) {
+    const check = () => {
+      const status = this.entries.get(id)?.status;
+      if (status && (isEnabled(status) || status === 'pending reload')) {
+        throw new PluginError('unavailable', 'Turn the plugin off first');
+      }
+    };
+    return pluginData(this.binding, id, { ...options, check });
   }
 
   clearDeviceData(id: string) {

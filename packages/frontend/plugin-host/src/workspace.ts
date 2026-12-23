@@ -145,6 +145,11 @@ export type Workspace = {
           update: { docId: string; bin: Uint8Array },
           origin?: string
         ): Promise<unknown>;
+        /** Reaches the server and every open copy of the note. */
+        pushDocUpdate(
+          update: { docId: string; bin: Uint8Array },
+          origin?: string
+        ): Promise<unknown>;
         /** When this device last stored something for a note. */
         getDocTimestamp?(id: string): Promise<{ timestamp: Date } | null>;
         getDocTimestamps?(): Promise<Record<string, Date>>;

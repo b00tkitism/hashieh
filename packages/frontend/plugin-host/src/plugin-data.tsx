@@ -1,0 +1,57 @@
+import { useI18n } from '@affine/i18n';
+
+import type { Host } from './host';
+import { pluginsWithData } from './purge';
+import { openPluginData } from './purge-dialog';
+
+const mayDelete = ({ binding }: Host) =>
+  !!binding.workspace && binding.canWriteWorkspace;
+
+/** Offers to delete what a plugin that is off left in the workspace. */
+export function PluginDataButton({
+  runtime,
+  id,
+  name,
+}: {
+  runtime: Host;
+  id: string;
+  name: string;
+}) {
+  const t = useI18n();
+  return (
+    mayDelete(runtime) && (
+      <button
+        className="ext-data"
+        aria-label={t['com.affine.plugins.data.title']({ name })}
+        onClick={() => openPluginData(runtime, id, name)}
+      >
+        {t['com.affine.plugins.data']()}…
+      </button>
+    )
+  );
+}
+
+/** The same for plugins that the catalog no longer has, by their ID. */
+export function UnlistedPluginData({ runtime }: { runtime: Host }) {
+  const t = useI18n();
+  const { workspace } = runtime.binding;
+  if (!workspace || !mayDelete(runtime)) {
+    return null;
+  }
+  const ids = pluginsWithData(workspace.rootYDoc).filter(
+    id => !runtime.entries.has(id)
+  );
+  return (
+    ids.length > 0 && (
+      <section>
+        <h4>{t['com.affine.plugins.data.unlisted']()}</h4>
+        {ids.map(id => (
+          <div className="ext-line" key={id}>
+            <code dir="ltr">{id}</code>
+            <PluginDataButton runtime={runtime} id={id} name={id} />
+          </div>
+        ))}
+      </section>
+    )
+  );
+}

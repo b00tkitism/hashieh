@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { app, openWorkspace } from './documents-fixture.mjs';
+import { dependencyId as other, id } from './host-fixture.mjs';
+import { loadModule, Y } from './load-module.mjs';
+
+const { pluginsWithData } = await loadModule('../src/purge.ts');
+
+const manifest = { capabilities: ['storage', 'workspace.write'] };
+const signal = new AbortController().signal;
+const open = async (t, options) => {
+  const page = await openWorkspace(t, { manifest, ...options });
+  page.host.binding.userData = app.userDataServices();
+  return page;
+};
+const live = ({ workspace }, note) =>
+  workspace.docCollection.docs.get(note).spaceDoc;
+
+const lineOf = doc =>
+  [...doc.getMap('blocks')].find(
+    ([, block]) => block.get('sys:flavour') === 'affine:paragraph'
+  )[0];
+
+/** Everything that two plugins can keep in one note. */
+function fill(doc) {
+  const line = lineOf(doc);
+  doc.transact(() => {
+    for (const plugin of [id, other]) {
+      doc.getMap(`ext:${plugin}:${line}`).set('color', 'red');
+      doc.getMap(`ext:${plugin}`).set(line, new Y.Map([['old', 1]]));
+      const joined = doc.getMap(`ext:${plugin}$joined:${line}`);
+      joined.set('from', new Y.Map([['a', 1]]));
+      joined.set('from$removed', []);
+      doc.getText(`ext-text:${plugin}:body:${line}`).insert(0, 'draft');
+      doc
+        .getMap(`ext:$blobs:${line}`)
+        .set(`${plugin}$1:file`, { size: 2000, mime: 'image/png' });
+    }
+  });
+}
+
+/** Undefined if a note has nothing of the plugin. */
+const kept = (doc, plugin) => {
+  const found = {};
+  for (const name of doc.share.keys()) {
+    if (name.startsWith('ext:$blobs')) {
+      const own = [...doc.getMap(name).keys()].filter(key =>
+        key.startsWith(plugin)
+      );
+      if (own.length) {
+        found[name] = own;
+      }
+    } else if (name.startsWith('ext') && name.includes(plugin)) {
+      const root = name.startsWith('ext-text:')
+        ? doc.getText(name)
+        : doc.getMap(name);
+      const value = root.toJSON();
+      if (value.length ?? Object.keys(value).length) {
+        found[name] = value;
+      }
+    }
+  }
+  return Object.keys(found).length ? found : undefined;
+};
+const blocksOf = doc => doc.getMap('blocks').toJSON();
+
+async function stored({ engine }, note) {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, (await engine.storage.getDoc(note)).bin);
+  return doc;
+}
+
+/** Notes with data of two plugins: closed, open, in Trash and without any. */
+async function filled(t, options) {
+  const first = await open(t);
+  const { ctx, ws } = first;
+  const notes = {};
+  for (const name of ['closed', 'open', 'trash', 'plain']) {
+    notes[name] = await ctx.docs.create(ws, {
+      title: name,
+      blocks: [{ flavour: 'affine:paragraph', text: name }],
+    });
+    if (name !== 'plain') {
+      fill(live(first, notes[name]));
+    }
+  }
+  const { rootYDoc } = first.workspace;
+  for (const plugin of [id, other]) {
+    rootYDoc.getMap(`plugin:${plugin}`).set('deck', { cards: 3 });
+    rootYDoc
+      .getMap('plugin:$blobs')
+      .set(`${plugin}$1:cover`, { size: 500, mime: 'image/png' });
+    const settings = rootYDoc.getMap('plugin-settings');
+    settings.set(plugin, { size: 1, color: 'red' });
+    settings.set(`${plugin}@version`, '1.0.0');
+    settings.set(`${plugin}@set:size`, { version: '1.0.0', value: 1 });
+  }
+  first.ctx.storage.user.set('page', 7);
+  first.workspace.docCollection.meta.setDocMeta(notes.trash, { trash: true });
+  await first.engine.waitForUpdated();
+
+  const page = await open(t, { name: ws.id, ...options });
+  await page.engine.waitForDocLoaded(page.workspace.rootYDoc.guid);
+  for (let i = 0; !page.workspace.docCollection.docs.has(notes.plain); i++) {
+    assert(i < 200, 'The notes are not listed');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  page.workspace.docCollection.docs.get(notes.open).load();
+  await page.engine.waitForDocLoaded(notes.open);
+  return { ...page, notes, first };
+}
+
+test('the data of one plugin is counted and deleted, and nothing else', async t => {
+  const page = await filled(t);
+  const { host, workspace, notes } = page;
+  const { docs } = workspace.docCollection;
+  const run = remove => host.pluginData(id, { remove, signal });
+  await assert.rejects(run(false), { code: 'unavailable' });
+  await host.enable(id, false);
+
+  const progress = [];
+  const data = await host.pluginData(id, {
+    signal,
+    onProgress: (...step) => progress.push(step),
+  });
+  const { bytes, ...counts } = data;
+  assert.deepEqual(counts, {
+    shared: 1,
+    settings: 2,
+    own: 1,
+    records: 12,
+    notes: 3,
+    files: 2,
+    fileBytes: 2500,
+    left: [],
+  });
+  assert(bytes > 100 && bytes < 2000);
+  assert.deepEqual(progress.at(-1), [4, 4]);
+  assert.equal(docs.get(notes.closed).loaded, false);
+  assert.deepEqual(pluginsWithData(workspace.rootYDoc), [other, id].sort());
+
+  // Another member has the note open and writes in it meanwhile.
+  const names = ['closed', 'open', 'trash'];
+  const before = {};
+  for (const name of names) {
+    before[name] = await stored(page, notes[name]);
+    assert(kept(before[name], id));
+  }
+  const peer = await stored(page, notes.closed);
+  const paragraph = peer.getMap('blocks').get(lineOf(peer));
+  paragraph.get('prop:text').insert(0, 'still ');
+
+  const { left, records } = await run(true);
+  assert.deepEqual([left, records], [[], 12]);
+  assert.equal(docs.get(notes.closed).loaded, false);
+  await page.engine.waitForUpdated();
+  for (const name of names) {
+    const after = await stored(page, notes[name]);
+    assert.equal(kept(after, id), undefined);
+    assert.deepEqual(kept(after, other), kept(before[name], other));
+    assert.deepEqual(blocksOf(after), blocksOf(before[name]));
+  }
+  assert.equal(kept(live(page, notes.open), id), undefined);
+
+  const mine = await stored(page, notes.closed);
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(mine));
+  Y.applyUpdate(mine, Y.encodeStateAsUpdate(peer));
+  for (const doc of [mine, peer]) {
+    assert.equal(kept(doc, id), undefined);
+    assert(kept(doc, other));
+    const text = doc.getMap('blocks').get(lineOf(doc)).get('prop:text');
+    assert.equal(text.toString(), 'still closed');
+  }
+
+  assert.deepEqual(pluginsWithData(workspace.rootYDoc), [other]);
+  assert.equal(
+    [...workspace.rootYDoc.getMap('plugin-settings').keys()].some(key =>
+      key.startsWith(id)
+    ),
+    false
+  );
+  const again = await run(false);
+  assert.deepEqual(
+    [again.shared, again.settings, again.own, again.notes, again.files],
+    [0, 0, 0, 0, 0]
+  );
+});
+
+test('Undo does not bring deleted plugin data back', async t => {
+  const page = await filled(t);
+  const { host, notes } = page;
+  const doc = live(page, notes.open);
+  const history = new Y.UndoManager(doc.getMap('blocks'), {
+    trackedOrigins: new Set(['user']),
+  });
+  t.after(host.binding.attach(doc, history));
+  const text = doc.getMap('blocks').get(lineOf(doc)).get('prop:text');
+  doc.transact(() => text.insert(0, 'more '), 'user');
+  await host.enable(id, false);
+  await host.pluginData(id, { remove: true, signal });
+  history.undo();
+  assert.equal(text.toString(), 'open');
+  assert.equal(kept(doc, id), undefined);
+});
+
+test('a member who can only read deletes nothing', async t => {
+  const { host, notes, ...page } = await filled(t);
+  await host.enable(id, false);
+  host.binding.canWriteWorkspace = false;
+  await assert.rejects(host.pluginData(id, { remove: true, signal }), {
+    code: 'read_only',
+  });
+  assert(kept(await stored(page, notes.closed), id));
+  // Looking is allowed.
+  assert.equal((await host.pluginData(id, { signal })).notes, 3);
+});
+
+test('notes that cannot be checked or changed are named', async t => {
+  const { host, notes, ...page } = await filled(t);
+  const { docs } = page.workspace.docCollection;
+  await host.enable(id, false);
+  // Listed by the server, but its content has not arrived.
+  docs.set('missing', { loaded: false });
+  host.binding.docPermission = async (_, note) => () => note !== notes.closed;
+  const { left, notes: changed } = await host.pluginData(id, {
+    remove: true,
+    signal,
+  });
+  assert.equal(changed, 2);
+  assert.deepEqual(
+    left.sort((a, b) => (a.reason < b.reason ? -1 : 1)),
+    [
+      { id: notes.closed, reason: 'denied' },
+      { id: 'missing', reason: 'missing' },
+    ]
+  );
+  assert(kept(await stored(page, notes.closed), id));
+});
+
+test('deleting stops when it is cancelled or the plugin is turned on', async t => {
+  const { host, notes, ...page } = await filled(t);
+  await host.enable(id, false);
+  const cancel = new AbortController();
+  host.binding.docPermission = async () => {
+    cancel.abort();
+    return () => true;
+  };
+  await assert.rejects(
+    host.pluginData(id, { remove: true, signal: cancel.signal }),
+    { name: 'AbortError' }
+  );
+  host.binding.docPermission = async () => {
+    await host.enable(id, true);
+    return () => true;
+  };
+  await assert.rejects(host.pluginData(id, { remove: true, signal }), {
+    code: 'unavailable',
+  });
+  for (const name of ['closed', 'trash']) {
+    assert(kept(await stored(page, notes[name]), id));
+  }
+  assert(page.workspace.rootYDoc.getMap(`plugin:${id}`).size);
+});
