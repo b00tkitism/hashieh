@@ -193,6 +193,9 @@ describe('plugin completion protocol', () => {
       'cancelled'
     );
     expect(pluginAIError({ type: 'PaymentRequired' }).code).toBe('quota');
+    expect(pluginAIError({ status: 504, type: 'NETWORK_ERROR' }).code).toBe(
+      'transport'
+    );
   });
 
   test('unconsumed queues and ignored-event floods are bounded', async () => {

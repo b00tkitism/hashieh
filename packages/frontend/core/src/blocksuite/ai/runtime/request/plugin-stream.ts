@@ -29,6 +29,10 @@ export function pluginAIError(error: unknown): PluginAIError {
   if (record.name === 'AbortError' || record.type === 'REQUEST_ABORTED') {
     return new PluginAIError('cancelled');
   }
+  // FetchService gives a failed connection the status of a gateway timeout.
+  if (record.type === 'NETWORK_ERROR') {
+    return new PluginAIError('transport');
+  }
   if (
     record.status === 401 ||
     record.status === 403 ||
