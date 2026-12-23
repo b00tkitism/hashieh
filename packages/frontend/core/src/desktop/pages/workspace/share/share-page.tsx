@@ -322,13 +322,22 @@ const SharePageInner = ({
     editor.setSelector(selector);
   }, [editor, selector]);
 
-  // Plugins draw their blocks here too. The host lets them read this workspace,
-  // which contains only published notes, and refuses every change.
-  usePluginWorkspace(workspace);
-
   const t = useI18n();
   const pageTitle = useLiveData(page?.title$);
   const { jumpToPageBlock, openPage } = useNavigateHelper();
+  const openNote = useCallback(
+    (id: string, blockId?: string) => {
+      if (blockId) {
+        jumpToPageBlock(workspaceId, id, undefined, [blockId]);
+      } else if (id !== docId) {
+        openPage(workspaceId, id);
+      }
+    },
+    [docId, jumpToPageBlock, openPage, workspaceId]
+  );
+  // Plugins draw their blocks here too. The host lets them read this workspace,
+  // which contains only published notes, and refuses every change.
+  usePluginWorkspace(workspace, openNote);
   useUpdateBasename(workspace);
 
   const onEditorLoad = useCallback(

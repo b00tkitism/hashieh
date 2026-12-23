@@ -33,6 +33,7 @@ export const DocInfoDialog = ({
       <Modal
         contentOptions={{
           className: styles.container,
+          ['data-yields-to-page' as string]: '',
         }}
         open
         onOpenChange={() => close()}

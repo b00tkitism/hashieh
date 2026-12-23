@@ -117,6 +117,8 @@ export class ViewRegistry {
   >();
   /** Core opens an address below the workspace. */
   navigate?: (path: string, at: ViewPlace) => void;
+  /** Opens another note where no workbench does it, as on a published page. */
+  openNote?: (docId: string, blockId?: string) => void;
   /** Core shows the tab beside the note in use, or throws. Returns the pane. */
   showTab?: (tab: string) => object | undefined;
   /** The tab that the mobile sheet should show. */

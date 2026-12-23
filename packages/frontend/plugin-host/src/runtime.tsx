@@ -408,7 +408,23 @@ export function PluginStartup() {
   return host?.entries.size ? <style>{markerStyle}</style> : null;
 }
 
-export function usePluginWorkspace(workspace: unknown) {
+/** Without a workbench, the page has to pass `openNote`. */
+export function usePluginWorkspace(
+  workspace: unknown,
+  openNote?: (docId: string, blockId?: string) => void
+) {
+  useEffect(() => {
+    const views = host?.views;
+    if (!views || !openNote) {
+      return;
+    }
+    views.openNote = openNote;
+    return () => {
+      if (views.openNote === openNote) {
+        views.openNote = undefined;
+      }
+    };
+  }, [openNote]);
   useEffect(() => {
     if (!workspace || !host) {
       return;

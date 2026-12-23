@@ -94,6 +94,10 @@ class ModalTransitionContainer extends HTMLElement {
    */
   override removeChild<T extends Node>(child: T): T {
     if (typeof document.startViewTransition === 'function') {
+      if (child instanceof HTMLElement) {
+        // It is still on the page, and looks open to whoever searches there.
+        child.dataset.modalRemoved = '';
+      }
       this.pendingTransitionNodes.push(child);
       this.requestTransition();
       return child;

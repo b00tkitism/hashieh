@@ -32,7 +32,11 @@ export function receivePluginCallback(address: string): boolean;
 
 export function PluginStartup(): ReactElement | null;
 
-export function usePluginWorkspace(workspace: unknown): void;
+/** Without a workbench, the page has to pass `openNote`. */
+export function usePluginWorkspace(
+  workspace: unknown,
+  openNote?: (docId: string, blockId?: string) => void
+): void;
 
 export function PluginDocument(props: {
   workspace: unknown;

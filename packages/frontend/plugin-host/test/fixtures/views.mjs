@@ -97,6 +97,7 @@ export function activate(ctx) {
   for (const id of ['one', 'write', 'many', 'export', 'header', 'all']) {
     ctx.commands.register(`${name}.${id}`, target => {
       (window.menuCalls ??= []).push([`${name}.${id}`, target]);
+      window.onMenuCall?.(ctx);
     });
   }
 }

@@ -154,36 +154,50 @@ export const PluginViewLinks = () => {
       event.preventDefault();
       workbench.open(meta.location, { at });
     };
-    // Some parts of the page, such as database cells, keep clicks to themselves.
-    // Then the listener that does so is the last one. Microtasks run after it,
-    // before the browser follows the link.
+    // The last listener decides, because each one can call preventDefault. That
+    // is the last one of the window, or of the element where the event stops:
+    // some parts of the page, such as database cells, keep clicks to themselves.
+    // Listeners added now come after all others there.
     const watch = (event: MouseEvent) => {
       if (!find(event)) {
         return;
       }
-      for (const name of [
-        'stopPropagation',
-        'stopImmediatePropagation',
-      ] as const) {
-        const stop = event[name];
-        event[name] = () => {
-          stop.call(event);
-          queueMicrotask(() => {
-            if (event.eventPhase !== Event.NONE) {
-              open(event);
-            }
-          });
-        };
+      const added = new AbortController();
+      const { signal } = added;
+      const last = (current: Event) => {
+        if (
+          current === event &&
+          (event.cancelBubble ||
+            (event.currentTarget === window &&
+              event.eventPhase === Event.BUBBLING_PHASE))
+        ) {
+          open(event);
+        }
+      };
+      for (const target of event.composedPath()) {
+        target.addEventListener(event.type, last, { signal });
+        target.addEventListener(event.type, last, { signal, capture: true });
       }
+      // The browser follows the link before it runs the next task.
+      setTimeout(() => added.abort());
+      // Nothing runs after this call but the rest of its listener. Microtasks
+      // follow that one, before the browser follows the link.
+      const stop = event.stopImmediatePropagation;
+      event.stopImmediatePropagation = () => {
+        stop.call(event);
+        queueMicrotask(() => {
+          if (event.eventPhase !== Event.NONE) {
+            open(event);
+          }
+        });
+      };
     };
     for (const type of ['click', 'auxclick'] as const) {
       window.addEventListener(type, watch, true);
-      window.addEventListener(type, open);
     }
     return () => {
       for (const type of ['click', 'auxclick'] as const) {
         window.removeEventListener(type, watch, true);
-        window.removeEventListener(type, open);
       }
     };
   }, [baseUrl, framework, workbench, workspace]);

@@ -58,6 +58,10 @@ export async function bindNavigation(
       return;
     }
     uncoverPage(scope());
+    if (runtime.views.openNote) {
+      runtime.views.openNote(docId, blockId);
+      return;
+    }
     workbench().openDoc({
       docId,
       blockIds: blockId ? [blockId] : undefined,

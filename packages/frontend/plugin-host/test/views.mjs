@@ -338,9 +338,9 @@ async function openPreview(page, pageId) {
   await preview(page).locator('affine-page-root').waitFor();
 }
 /** Put a link in a plugin's own interface. It shows what its code sees. */
-const addOwnLink = (page, id, url, how) =>
+const addOwnLink = (page, id, url, how, then) =>
   panel(page, id).evaluate(
-    (el, [url, how]) => {
+    (el, [url, how, then]) => {
       const link = Object.assign(document.createElement('a'), {
         href: url,
         target: '_blank',
@@ -351,13 +351,33 @@ const addOwnLink = (page, id, url, how) =>
         event[how]?.();
       };
       // React and others listen further up.
-      (how === 'preventDefault' ? el : link).addEventListener('click', handler);
+      window.endOwnLink?.abort();
+      const { signal } = (window.endOwnLink = new AbortController());
+      const target = how === 'preventDefault' ? el : link;
+      target.addEventListener('click', handler, { signal });
+      if (then) {
+        // Other code on the same link, such as a library.
+        link.addEventListener('click', event => event[then]());
+      }
       el.querySelector('a')?.remove();
       el.prepend(link);
     },
-    [url, how]
+    [url, how, then]
   );
 const ownLink = page => page.getByRole('link', { name: 'Own link' });
+/** From now on, the commands of plugins show this view at once. */
+const openByCommand = (page, id) =>
+  page.evaluate(id => {
+    window.onMenuCall = ctx => {
+      try {
+        ctx.ui.views.open(id);
+        window.menuResult = 'opened';
+      } catch (error) {
+        window.menuResult = error.code;
+      }
+    };
+  }, id);
+const menuResult = page => page.evaluate(() => window.menuResult);
 const menuCalls = page => page.evaluate(() => window.menuCalls ?? []);
 const entry = (page, id) => page.getByTestId(`plugin-menu-${id}`);
 
@@ -682,6 +702,38 @@ if (!mobile) {
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
 
+    // Only the component that asks knows about this one.
+    await page.getByTestId('header-dropDownButton').first().click();
+    await page.getByTestId('editor-option-menu-delete').click();
+    await refused();
+    // It takes a moment to fade out, but the user has answered.
+    const answered = await page.evaluate(async () => {
+      document.querySelector('[data-testid="confirm-modal-cancel"]').click();
+      await new Promise(done => setTimeout(done));
+      try {
+        window.viewContexts.beta.ui.views.open('beta.list');
+        return 'opened';
+      } catch (error) {
+        return error.code;
+      }
+    });
+    assert.equal(answered, 'opened');
+    await expect(dialog).toHaveCount(0);
+
+    // Above the settings, which would close by themselves.
+    await page.getByTestId('settings-modal-trigger').click();
+    await page.getByTestId('workspace-setting:preference').click();
+    await page.getByTestId('delete-workspace-button').click();
+    await expect(page.getByTestId('delete-workspace-input')).toBeVisible();
+    for (const id of ['alpha.board', 'alpha.chat']) {
+      assert.equal(await open(page, 'alpha', id), 'unavailable');
+    }
+    await expect(page.getByTestId('delete-workspace-input')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('delete-workspace-input')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
     // A plugin's own.
     await page.evaluate(() => {
       window.ownPanel = window.viewContexts.alpha.ui.openPanel('Mine', () => ({
@@ -693,6 +745,37 @@ if (!mobile) {
     assert.equal(await open(page, 'alpha', 'alpha.chat'), 'opened');
     await expect(chat).toBeVisible();
     assert.deepEqual((await shown(page, 'alpha.chat')).params, {});
+  });
+
+  await check('views open in front of the command palette', async page => {
+    await startFromSidebar(page);
+    const note = page.url();
+    const palette = page.locator('[cmdk-root]');
+    const openPalette = async () => {
+      await page.keyboard.press('ControlOrMeta+k');
+      await expect(palette).toBeVisible();
+    };
+    await openPalette();
+    assert.equal(await open(page, 'alpha', 'alpha.chat'), 'opened');
+    await expect(palette).toHaveCount(0);
+    await panel(page, 'alpha.chat').getByText('alpha.chat last').click();
+    await openPalette();
+    assert.equal(await open(page, 'alpha', 'alpha.board'), 'opened');
+    await expect(palette).toHaveCount(0);
+    const last = panel(page, 'alpha.board').getByText('alpha.board last');
+    await last.click();
+    await page.goBack();
+    await page.waitForURL(note);
+    await openNote(page);
+
+    // The palette is still open while a command from it runs.
+    await openByCommand(page, 'alpha.board');
+    await openPalette();
+    await palette.locator('input').fill('alpha all');
+    await palette.getByText('alpha all', { exact: true }).click();
+    await expect.poll(() => menuResult(page)).toBe('opened');
+    await expect(palette).toHaveCount(0);
+    await last.click();
   });
 
   await check('each pane of a split view has its own tabs', async page => {
@@ -753,19 +836,46 @@ if (!mobile) {
     const url = workspaceUrl(page) + boardPath('alpha');
     const clicks = () => page.evaluate(() => window.ownClicks);
     await addOwnLink(page, 'alpha.panel', url, 'preventDefault');
-    await ownLink(page).click();
-    assert.equal(await clicks(), 1);
-    // Time for a page or tab that should not come.
-    await page.waitForTimeout(500);
-    assert.equal(page.url(), note);
-    assert.equal(context.pages().length, 1);
+    const board = panel(page, 'alpha.board');
+    const stays = async count => {
+      await ownLink(page).click();
+      assert.equal(await clicks(), count);
+      // Time for a page or tab that should not come.
+      await page.waitForTimeout(500);
+      assert.equal(page.url(), note);
+      assert.equal(context.pages().length, 1);
+    };
+    await stays(1);
+    // Two listeners on the link: the first only keeps the click to itself.
+    await addOwnLink(
+      page,
+      'alpha.panel',
+      url,
+      'stopPropagation',
+      'preventDefault'
+    );
+    await stays(2);
+    // Code that listens on the window, and came later than the app.
+    await addOwnLink(page, 'alpha.panel', url);
+    await page.evaluate(() =>
+      window.addEventListener('click', event => event.preventDefault(), {
+        once: true,
+      })
+    );
+    await stays(3);
 
-    // It keeps the click to itself, but does not follow the link.
-    await addOwnLink(page, 'alpha.panel', url, 'stopPropagation');
-    await ownLink(page).click();
-    await expect(panel(page, 'alpha.board')).toBeVisible();
-    assert.equal(await clicks(), 2);
-    assert.equal(context.pages().length, 1);
+    // These keep the click to themselves, but do not follow the link.
+    let count = 3;
+    for (const how of ['stopPropagation', 'stopImmediatePropagation']) {
+      await addOwnLink(page, 'alpha.panel', url, how);
+      await ownLink(page).click();
+      await expect(board).toBeVisible();
+      assert.equal(await clicks(), ++count);
+      assert.equal(context.pages().length, 1);
+      await page.goBack();
+      await page.waitForURL(note);
+      await panel(page, 'alpha.panel').waitFor();
+    }
   });
 
   await check('links to pages of AFFiNE stay in this tab', async page => {
@@ -883,8 +993,12 @@ if (!mobile) {
     await expect(entry(page, 'alpha.many')).toBeVisible();
     // It takes one note at a time.
     assert.equal(await entry(page, 'alpha.one').count(), 0);
+    // The bar with this button is no dialog that a view has to wait for.
+    await openByCommand(page, 'alpha.board');
     await entry(page, 'alpha.many').click();
     await expect.poll(() => menuCalls(page)).toHaveLength(3);
+    assert.equal(await menuResult(page), 'opened');
+    await expect(panel(page, 'alpha.board')).toBeVisible();
     const [, target] = (await menuCalls(page))[2];
     assert.equal(target.menu, 'docs.context');
     assert.equal(new Set(target.docIds).size, 2);
@@ -908,8 +1022,11 @@ if (!mobile) {
   const published = {};
   await check('a note with a plugin block can be published', async page => {
     await startFromSidebar(page);
+    // The plugin block of the other note opens this one.
+    const secondId = new URL(page.url()).pathname.split('/').pop();
+    await addText(page, 'Second note');
     await newNote(page);
-    const made = await page.evaluate(async () => {
+    const made = await page.evaluate(async secondId => {
       const ctx = window.viewContexts.alpha;
       const workspace = ctx.workspaces.current;
       const doc = await ctx.docs.get(workspace, workspace.activeDocId);
@@ -927,8 +1044,10 @@ if (!mobile) {
         docId: doc.id,
         root: bytes(root),
         note: bytes(docs.get(doc.id).spaceDoc),
+        secondId,
+        second: bytes(docs.get(secondId).spaceDoc),
       };
-    });
+    }, secondId);
     await expect(page.locator('[data-card]')).toContainText('"shared":false');
     Object.assign(published, made);
   });
@@ -939,13 +1058,13 @@ if (!mobile) {
     answer: (url, request) => {
       const { pathname } = url;
       const id = 'reader';
-      const base = `/api/workspaces/${published.workspaceId}/public-docs/${published.docId}`;
-      const bytes =
-        pathname === base
-          ? published.note
-          : pathname === `${base}/root-doc`
-            ? published.root
-            : undefined;
+      const base = `/api/workspaces/${published.workspaceId}/public-docs/`;
+      const bytes = {
+        [base + published.docId]: published.note,
+        [base + published.secondId]: published.second,
+        [`${base}${published.docId}/root-doc`]: published.root,
+        [`${base}${published.secondId}/root-doc`]: published.root,
+      }[pathname];
       if (bytes) {
         return {
           contentType: 'application/octet-stream',
@@ -1015,6 +1134,34 @@ if (!mobile) {
         await expect(signIn).toHaveCount(signedIn ? 0 : 1);
         assert.equal(await entry(page, 'alpha.header').count(), 0);
         assert.equal(await tab(page, 'alpha panel').count(), 0);
+
+        // Plugin code can lead to another published note, as links do.
+        const go = (docId, blockId) =>
+          page.evaluate(
+            ([docId, blockId]) => {
+              const { docs, workspaces } = window.viewContexts.alpha;
+              docs.open(workspaces.current, docId, blockId);
+            },
+            [docId, blockId]
+          );
+        const at = id => page.waitForURL(url => url.pathname.endsWith(id));
+        const second = page.locator('affine-paragraph', {
+          hasText: 'Second note',
+        });
+        const first = page.url();
+        await go(published.docId);
+        await go(published.secondId);
+        await at(published.secondId);
+        await expect(second).toBeVisible();
+        await expect(card).toHaveCount(0);
+        const blockId = await second.getAttribute('data-block-id');
+        await page.goBack();
+        await expect(card).toContainText('"read":true');
+        assert.equal(page.url(), first);
+        await go(published.secondId, blockId);
+        await at(published.secondId);
+        assert.equal(new URL(page.url()).searchParams.get('blockIds'), blockId);
+        await expect(second).toBeVisible();
       },
       reader(signedIn)
     );
@@ -1166,10 +1313,29 @@ if (!mobile) {
       await expect(entry(page, `alpha.${id}`)).toHaveCount(1);
       await expect(entry(page, `alpha.${id}`)).toBeVisible();
     }
+    // The menu closes after its command has run.
+    await openByCommand(page, 'alpha.board');
     await entry(page, 'alpha.write').tap();
     await expect
       .poll(async () => (await menuCalls(page))[0]?.[1].docIds.length)
       .toBe(1);
+    assert.equal(await menuResult(page), 'opened');
+    await panel(page, 'alpha.board').getByText('alpha.board last').tap();
+    await page.goBack();
+    await openNote(page);
+
+    // A question to the user stays in front.
+    await page.getByTestId('detail-page-header-more-button').tap();
+    await page.getByRole('button', { name: 'Move to trash' }).tap();
+    const cancel = page.getByTestId('confirm-modal-cancel');
+    await expect(cancel).toBeVisible();
+    for (const id of ['alpha.board', 'alpha.chat']) {
+      assert.equal(await open(page, 'alpha', id), 'unavailable');
+    }
+    await cancel.tap();
+    await expect(cancel).toHaveCount(0);
+    assert.equal(await open(page, 'alpha', 'alpha.board'), 'opened');
+    await expect(panel(page, 'alpha.board')).toBeVisible();
   });
 }
 
