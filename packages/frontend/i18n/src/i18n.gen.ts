@@ -1516,6 +1516,94 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.reject"](): string;
     /**
+      * `Review suggested action`
+      */
+    ["com.affine.plugins.ai.review-action"](): string;
+    /**
+      * `Confirm action`
+      */
+    ["com.affine.plugins.ai.confirm"](): string;
+    /**
+      * `Do not do this`
+      */
+    ["com.affine.plugins.ai.reject-action"](): string;
+    /**
+      * `Undo changes`
+      */
+    ["com.affine.plugins.ai.undo"](): string;
+    /**
+      * `Add`
+      */
+    ["com.affine.plugins.ai.add"](): string;
+    /**
+      * `Change`
+      */
+    ["com.affine.plugins.ai.change"](): string;
+    /**
+      * `Move`
+      */
+    ["com.affine.plugins.ai.move"](): string;
+    /**
+      * `Remove`
+      */
+    ["com.affine.plugins.ai.remove"](): string;
+    /**
+      * `The server could not be reached, so nothing has been changed. Try again when you are online.`
+      */
+    ["com.affine.plugins.ai.notice.offline"](): string;
+    /**
+      * `The server took too long to answer, so nothing has been changed. Try again.`
+      */
+    ["com.affine.plugins.ai.notice.timeout"](): string;
+    /**
+      * `The changes could not be undone. Nothing else has been changed.`
+      */
+    ["com.affine.plugins.ai.notice.undo-failed"](): string;
+    /**
+      * `This action awaits your review. Nothing has been done.`
+      */
+    ["com.affine.plugins.ai.action.pending"](): string;
+    /**
+      * `Read what the plugin will do before you confirm. Nothing has been done.`
+      */
+    ["com.affine.plugins.ai.action.reviewing"](): string;
+    /**
+      * `The plugin is working…`
+      */
+    ["com.affine.plugins.ai.action.applying"](): string;
+    /**
+      * `Done.`
+      */
+    ["com.affine.plugins.ai.action.applied"](): string;
+    /**
+      * `Undone.`
+      */
+    ["com.affine.plugins.ai.action.undone"](): string;
+    /**
+      * `Rejected. Nothing was done.`
+      */
+    ["com.affine.plugins.ai.action.rejected"](): string;
+    /**
+      * `The plugin or your account changed. Nothing was done. Request it again.`
+      */
+    ["com.affine.plugins.ai.action.stale"](): string;
+    /**
+      * `This suggestion expired. Request it again.`
+      */
+    ["com.affine.plugins.ai.action.expired"](): string;
+    /**
+      * `The plugin could not finish this action.`
+      */
+    ["com.affine.plugins.ai.action.failed"](): string;
+    /**
+      * `It is not known whether these changes were applied. Check the document.`
+      */
+    ["com.affine.plugins.ai.status.unknown"](): string;
+    /**
+      * `The applied changes were undone.`
+      */
+    ["com.affine.plugins.ai.status.undone"](): string;
+    /**
       * `Proposed changes await your review. Nothing has been applied.`
       */
     ["com.affine.plugins.ai.status.pending"](): string;
