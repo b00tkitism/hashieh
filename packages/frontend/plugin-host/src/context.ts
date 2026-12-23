@@ -1,4 +1,6 @@
 import { aiContext } from './ai';
+import { AIError } from './ai-error';
+import type { AIReviewRequest } from './ai-proposals';
 import { toolContext } from './ai-tool-context';
 import { pluginAssets } from './assets';
 import { dataAPI } from './data';
@@ -66,7 +68,7 @@ export function createContext(
     check();
     checkCaller();
   };
-  const { reads, ...data } = dataAPI(
+  const { reads, reviewed, ...data } = dataAPI(
     host.binding,
     id,
     lifetime,
@@ -183,7 +185,18 @@ export function createContext(
     signal: lifetime.signal,
     ai: {
       ...ai.api,
-      ...host.ai.context(entry, call => toolContext(toolSources, call)),
+      ...host.ai.context(
+        entry,
+        call => toolContext(toolSources, call),
+        reviewed
+      ),
+      async review(plan: AIReviewRequest, options?: { signal?: AbortSignal }) {
+        checkInteractive();
+        if (!host.proposals) {
+          throw new AIError('unavailable');
+        }
+        return host.proposals.request(entry, reviewed, plan, options);
+      },
     },
     selection: actions.selection,
     ...pluginAssets(entry, check),

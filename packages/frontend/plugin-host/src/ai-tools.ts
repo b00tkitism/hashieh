@@ -5,7 +5,11 @@ import {
   safeAIError,
   sessionAIError,
 } from './ai';
-import type { AIProposalTicket } from './ai-proposals';
+import type {
+  AIProposalHooks,
+  AIProposalTicket,
+  AISettledStatus,
+} from './ai-proposals';
 import {
   type AIJson,
   type AIToolSchema,
@@ -14,6 +18,7 @@ import {
   plainText,
 } from './ai-schema';
 import type { ToolCall, ToolContext } from './ai-tool-context';
+import type { DataContext } from './doc-handle';
 import { PluginError, type PluginErrorCode } from './errors';
 import { toolNetwork } from './grants';
 import type { Host } from './host';
@@ -21,23 +26,29 @@ import { Signal } from './lifetime';
 import type { Manifest } from './manifest';
 import type { Entry, Options } from './plugin';
 
+export const toolKinds = ['read', 'propose-edit', 'propose-action'] as const;
 type Dependence = 'selection' | 'document';
 
 export type AITool = {
   id: string;
   description: string;
-  kind: 'read' | 'propose-edit';
+  kind: (typeof toolKinds)[number];
   editor?: 'page' | 'edgeless';
   inputSchema: AIToolSchema;
-  outputSchema: AIToolSchema;
+  /** Only needed to read. The host knows what a proposal looks like. */
+  outputSchema?: AIToolSchema;
   network?: boolean;
   dependsOn?: Dependence;
-  run(input: AIJson, context: ToolContext): AIJson | Promise<AIJson>;
+  run(input: AIJson, context: ToolContext): unknown;
+  /** Does what `propose-action` suggested, once the user has agreed. */
+  confirm?(input: AIJson, options: { signal: AbortSignal }): unknown;
+  /** How the proposal that `run` returned for this input has ended. */
+  onSettled?(status: AISettledStatus, input: AIJson): unknown;
 };
 
 export type AIToolDescriptor = Omit<
   AITool,
-  'run' | 'dependsOn' | 'outputSchema'
+  'run' | 'confirm' | 'onSettled' | 'dependsOn' | 'outputSchema'
 > & {
   owner: { id: string; name: string; version: string };
   revision: string;
@@ -80,9 +91,12 @@ type Declaration = {
 
 type Registration = Declaration & {
   approved(): void;
-  output: CompiledSchema;
+  output?: CompiledSchema;
   scope: AIToolScope;
   run: AITool['run'];
+  confirm?: AITool['confirm'];
+  onSettled?: AITool['onSettled'];
+  reviewed?: DataContext;
   createContext: CreateContext;
   /** A call that is over still runs here, so there can be no other. */
   isLate?: boolean;
@@ -204,7 +218,7 @@ function checkedResult({ output }: Registration, value: unknown) {
           cause: error,
         });
   }
-  const problem = output.explain(result);
+  const problem = output?.explain(result);
   if (problem) {
     throw new PluginError(
       'invalid',
@@ -234,7 +248,9 @@ export class AITools {
     tool: AIToolDescriptor,
     input: AIJson,
     output: AIJson,
-    signal: AbortSignal
+    signal: AbortSignal,
+    hooks: AIProposalHooks,
+    context?: DataContext
   ) => AIProposalTicket | Promise<AIProposalTicket>;
 
   constructor(
@@ -272,10 +288,40 @@ export class AITools {
     }
   }
 
-  context(owner: Entry, createContext: CreateContext) {
+  context(
+    owner: Entry,
+    createContext: CreateContext,
+    /** What its reviewed edits go through. */
+    reviewed?: DataContext
+  ) {
     return {
-      registerTool: (tool: AITool) => this.register(owner, tool, createContext),
+      registerTool: (tool: AITool) =>
+        this.register(owner, tool, createContext, reviewed),
     };
+  }
+
+  /** Throws once this is no longer the plugin that the user has approved. */
+  installed(owner: Entry) {
+    return aiAuthorization(this.host, owner, this.options);
+  }
+
+  /** Throws unless the plugin still offers the tool of a proposal. */
+  assertOffered(owner: Entry, { id, revision, kind }: AIToolDescriptor) {
+    const registration = this.registrations.get(id);
+    if (
+      registration?.owner !== owner ||
+      registration.descriptor.revision !== revision ||
+      owner.status !== 'active'
+    ) {
+      throw new AIError('tool_unavailable');
+    }
+    registration.approved();
+    if (
+      kind === 'propose-edit' &&
+      !this.host.grants.has(owner, 'workspace.write')
+    ) {
+      throw new AIError('permission_denied');
+    }
   }
 
   /** Undefined if the manifest's schema is too large to use. */
@@ -361,7 +407,12 @@ export class AITools {
     return declaration;
   }
 
-  private register(owner: Entry, tool: AITool, createContext: CreateContext) {
+  private register(
+    owner: Entry,
+    tool: AITool,
+    createContext: CreateContext,
+    reviewed?: DataContext
+  ) {
     if (this.isRunning()) {
       throw new AIError('permission_denied');
     }
@@ -385,15 +436,25 @@ export class AITools {
       typeof tool.description !== 'string' ||
       !tool.description.trim() ||
       tool.description.length > 400 ||
-      !['read', 'propose-edit'].includes(tool.kind) ||
+      !toolKinds.includes(tool.kind) ||
       (tool.editor !== undefined &&
         !['page', 'edgeless'].includes(tool.editor)) ||
       (tool.network !== undefined && typeof tool.network !== 'boolean') ||
       (tool.dependsOn !== undefined &&
         !['selection', 'document'].includes(tool.dependsOn)) ||
-      typeof tool.run !== 'function'
+      typeof tool.run !== 'function' ||
+      (tool.onSettled !== undefined && typeof tool.onSettled !== 'function')
     ) {
       throw new AIError('invalid_request');
+    }
+    if ((tool.kind === 'propose-action') !== !!tool.confirm) {
+      throw new AIError(
+        'invalid_request',
+        'A tool has confirm() exactly if its kind is propose-action.'
+      );
+    }
+    if (tool.kind === 'read' && tool.onSettled) {
+      throw new AIError('invalid_request', 'Only proposals call onSettled().');
     }
     if (tool.kind === 'propose-edit' && !isDeclared(owner, 'workspace.write')) {
       throw new AIError('permission_denied');
@@ -419,7 +480,7 @@ export class AITools {
     }
     const compile = (key: 'inputSchema' | 'outputSchema') => {
       try {
-        return compileAIToolSchema(tool[key]);
+        return compileAIToolSchema(tool[key] as AIToolSchema);
       } catch (error) {
         const detail = error instanceof AIError ? error.detail : undefined;
         throw new AIError(
@@ -429,7 +490,10 @@ export class AITools {
       }
     };
     const input = compile('inputSchema');
-    const output = compile('outputSchema');
+    const output =
+      tool.kind === 'read' || tool.outputSchema
+        ? compile('outputSchema')
+        : undefined;
     if (!('type' in input.schema) || input.schema.type !== 'object') {
       throw new AIError('invalid_schema', 'inputSchema must be an object.');
     }
@@ -448,7 +512,7 @@ export class AITools {
       ...(tool.editor === undefined ? {} : { editor: tool.editor }),
       ...(tool.network && { network: true }),
       inputSchema: input.schema,
-      outputSchema: output.schema,
+      ...(output && { outputSchema: output.schema }),
     };
     const registration: Registration = {
       owner,
@@ -459,6 +523,9 @@ export class AITools {
       scope:
         tool.kind === 'propose-edit' ? 'editor' : (tool.dependsOn ?? 'session'),
       run: tool.run.bind(tool),
+      confirm: tool.confirm?.bind(tool),
+      onSettled: tool.onSettled?.bind(tool),
+      reviewed,
       createContext,
     };
     const bytes = new TextEncoder().encode(
@@ -527,7 +594,7 @@ export class AITools {
         this.assertApproved(item);
         if (
           !this.applicable(item) ||
-          (descriptor.kind === 'propose-edit' && !this.prepareProposal)
+          (descriptor.kind !== 'read' && !this.prepareProposal)
         ) {
           continue;
         }
@@ -629,7 +696,7 @@ export class AITools {
     if (problem) {
       throw new AIError('invalid_request', problem);
     }
-    if (descriptor.kind === 'propose-edit' && !this.prepareProposal) {
+    if (descriptor.kind !== 'read' && !this.prepareProposal) {
       throw new AIError('unavailable');
     }
     if (
@@ -802,14 +869,20 @@ export class AITools {
       if (!propose) {
         throw new AIError('unavailable');
       }
+      const { confirm, onSettled, reviewed } = registration;
       prepared = await wait(() =>
         propose(
           owner,
-          identity,
+          {
+            ...identity,
+            current: () => identity.current(registration.scope),
+          },
           descriptorCopy(registration.descriptor),
           args,
           output,
-          signal
+          signal,
+          { confirm, onSettled },
+          reviewed
         )
       );
       check();

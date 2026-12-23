@@ -243,7 +243,8 @@ export function aiAuthorization(
   host: Host,
   entry: Entry,
   options: Options,
-  capability: 'ai.generate' | 'ai.tools'
+  /** Without one, only that the plugin is the one that the user approved. */
+  capability?: 'ai.generate' | 'ai.tools'
 ) {
   const { lifetime, manifest, source } = entry;
   const account = host.account;
@@ -255,7 +256,7 @@ export function aiAuthorization(
       throw new AIError('cancelled');
     }
     if (
-      !host.grants.has(entry, capability) ||
+      (capability && !host.grants.has(entry, capability)) ||
       host.entries.get(manifest.id) !== entry ||
       !isEnabled(entry.status) ||
       !source.enabled ||

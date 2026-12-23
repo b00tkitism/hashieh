@@ -121,7 +121,7 @@ const aiTool = z
   .object({
     id: z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/),
     description: z.string().trim().min(1).max(400),
-    kind: z.enum(['read', 'propose-edit']),
+    kind: z.enum(['read', 'propose-edit', 'propose-action']),
     editor: z.enum(['page', 'edgeless']).optional(),
     network: z.boolean().optional(),
     inputSchema: z.record(z.unknown()).refine(isToolInput).optional(),

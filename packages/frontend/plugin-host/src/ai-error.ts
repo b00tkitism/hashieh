@@ -59,7 +59,7 @@ export class AIError extends PluginError {
   constructor(
     code: AIErrorCode,
     readonly detail?: string,
-    options?: { retryAfterMs?: number }
+    options?: { retryAfterMs?: number; cause?: unknown }
   ) {
     super(
       code,

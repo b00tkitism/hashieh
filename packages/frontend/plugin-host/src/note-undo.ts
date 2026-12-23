@@ -334,6 +334,33 @@ function restoreChildren(
   });
 }
 
+/** Whether `restore` can take back these changes now. It writes nothing. */
+export function canRestore(doc: Y.Doc, changes: Difference[]) {
+  return changes.every(({ path, before, after, isData }) => {
+    const current = readAt(doc, path, present);
+    if (
+      path.at(-1) === childrenKey &&
+      current?.type === 'list' &&
+      before?.type === 'list' &&
+      after?.type === 'list'
+    ) {
+      const [was, is, now] = [before, after, current].map(idsOf);
+      const kept = (ids: string[], others: string[]) =>
+        ids.filter(id => others.includes(id));
+      return isEqual(kept(was, is), kept(is, was))
+        ? is.every(id => was.includes(id) || now.includes(id))
+        : isEqual(now, is);
+    }
+    const isGone =
+      !current || (current.type === 'text' && !current.runs.length);
+    return (
+      (isData && (isGone || isEqual(current, before))) ||
+      isEqual(current, after) ||
+      (isGone && after?.type === 'text' && !after.runs.length)
+    );
+  });
+}
+
 /**
  * Write the values of before the edit. Throws "stale" if the note has other
  * values there now. Call it in a transaction that is taken back in that case.

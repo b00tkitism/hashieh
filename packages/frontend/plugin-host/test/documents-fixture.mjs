@@ -105,6 +105,7 @@ export async function openWorkspace(
     from,
     openOptions = {},
     configure,
+    hostOptions,
   } = {}
 ) {
   const doc = openStore(t, name);
@@ -151,7 +152,7 @@ export async function openWorkspace(
   }
   docCollection.meta.initialize();
 
-  const host = createHost({ modules, databases });
+  const host = createHost({ modules, databases, ...hostOptions });
   host.binding.documents = app.documentServices();
   host.binding.permission = async () => true;
   host.binding.docPermission = async () => () => true;

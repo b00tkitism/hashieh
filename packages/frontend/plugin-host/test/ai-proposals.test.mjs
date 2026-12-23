@@ -6,6 +6,7 @@ import { createHost, fixture, id, memory } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
 
 const { prepareAIEdit } = await loadModule('../src/ai-edits.ts');
+const { PluginError } = await loadModule('../src/errors.ts');
 const string = maxLength => ({ type: 'string', maxLength });
 const object = properties => ({
   type: 'object',
@@ -279,11 +280,93 @@ test('locked blocks, missing write permissions and shared documents cannot produ
   assert.equal(state.text.toString(), 'Hello world 🌏');
 });
 
+for (const [name, happen] of [
+  // The bridge calls all of these a change of the editor's state.
+  ['focus, selection and viewport changes', state => state.staleSelection()],
+  [
+    'an unrelated edit',
+    state => state.blocks.get('other').get('prop:text').insert(0, 'Mine '),
+  ],
+  [
+    'an unrelated edit by someone else',
+    state => {
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(state.doc));
+      peer.getMap('blocks').get('other').get('prop:text').insert(0, 'Mine ');
+      Y.applyUpdate(state.doc, Y.encodeStateAsUpdate(peer), 'remote');
+      peer.destroy();
+    },
+  ],
+]) {
+  test(`a proposal can still be applied after ${name}`, async context => {
+    const state = await setup(context);
+    const { proposalId } = await state.invoke();
+    happen(state);
+    await delay(300);
+    assert.equal(state.runtime.proposals.state(proposalId).status, 'pending');
+    state.runtime.proposals.review(proposalId);
+    happen(state);
+    await delay(300);
+    assert.equal(state.runtime.proposals.state(proposalId).status, 'reviewing');
+    await state.reviews[0].controls.confirm();
+    assert.equal(state.runtime.proposals.state(proposalId).status, 'applied');
+    assert.equal(state.text.toString(), 'Hello friend 🌏');
+  });
+}
+
+test('the editor has to be as the model saw it until the proposal is made', async context => {
+  const held = Promise.withResolvers();
+  const state = await setup(context, { holdPreparation: held });
+  const pending = state.invoke();
+  await delay(0);
+  state.staleSelection();
+  held.resolve();
+  await assert.rejects(pending, { code: 'stale_context' });
+});
+
+for (const code of ['offline', 'timeout', 'unavailable']) {
+  test(`Apply can be repeated when the session check fails with ${code}`, async context => {
+    const state = await setup(context);
+    const { proposalId } = await state.invoke();
+    state.runtime.proposals.review(proposalId);
+    state.source.checkSession = async () => {
+      throw new PluginError(code, 'Could not check your session.');
+    };
+    const { controls } = state.reviews[0];
+    await controls.confirm();
+    const waiting = state.runtime.proposals.state(proposalId);
+    assert.equal(waiting.status, 'reviewing');
+    assert.equal(waiting.notice, code === 'timeout' ? 'timeout' : 'offline');
+    assert.equal(state.text.toString(), 'Hello world 🌏');
+    assert.equal(state.history.undoStack.length, 0);
+    state.source.checkSession = async () => {};
+    await Promise.all([controls.confirm(), controls.confirm()]);
+    const applied = state.runtime.proposals.state(proposalId);
+    assert.equal(applied.status, 'applied');
+    assert.equal(applied.notice, undefined);
+    assert.equal(state.text.toString(), 'Hello friend 🌏');
+    assert.equal(state.history.undoStack.length, 1);
+  });
+}
+
+test('another account at Apply ends the proposal for good', async context => {
+  const state = await setup(context);
+  const { proposalId } = await state.invoke();
+  state.runtime.proposals.review(proposalId);
+  state.source.checkSession = async () => {
+    throw new PluginError('stale', 'Session changed. Reload to retry.');
+  };
+  await state.reviews[0].controls.confirm();
+  assert.equal(state.runtime.proposals.state(proposalId).status, 'stale');
+  state.source.checkSession = async () => {};
+  await state.reviews[0].controls.confirm();
+  assert.equal(state.text.toString(), 'Hello world 🌏');
+});
+
 for (const change of [
-  'selection',
+  'target',
   'account',
   'permission',
-  'revision',
   'approval',
   'installation',
   'editor',
@@ -294,12 +377,10 @@ for (const change of [
     const state = await setup(context);
     const proposal = await state.invoke();
     state.runtime.proposals.review(proposal.proposalId);
-    if (change === 'selection') state.staleSelection();
+    if (change === 'target') state.text.insert(0, 'Oh, ');
     if (change === 'account') state.runtime.aiAccount = 'different';
     if (change === 'permission')
       state.runtime.binding.docPermission = async () => () => false;
-    if (change === 'revision')
-      state.blocks.get('other').get('prop:text').insert(0, 'Independent ');
     if (change === 'approval')
       state.storage.setItem(`enabled:${id}`, 'revoked');
     if (change === 'installation')
@@ -308,8 +389,9 @@ for (const change of [
     if (change === 'readonly') state.store.readonly = true;
     if (change === 'tool') state.registration.dispose();
     const previousUndoEntries = state.history.undoStack.length;
+    const before = state.text.toString();
     await state.reviews[0].controls.confirm();
-    assert.equal(state.text.toString(), 'Hello world 🌏');
+    assert.equal(state.text.toString(), before);
     assert.equal(state.history.undoStack.length, previousUndoEntries);
     if (change !== 'account')
       assert.equal(
@@ -390,7 +472,7 @@ test('permission revalidation cannot apply after a late Stop', async context => 
   );
 });
 
-test('confirmation timeout fails without writes even if session validation resolves later', async context => {
+test('a confirmation that times out writes nothing, even if its session check resolves later', async context => {
   const state = await setup(context);
   const proposal = await state.invoke();
   state.runtime.proposals.review(proposal.proposalId);
@@ -401,14 +483,16 @@ test('confirmation timeout fails without writes even if session validation resol
   context.mock.timers.tick(5001);
   await applying;
   context.mock.timers.reset();
-  assert.equal(
-    state.runtime.proposals.state(proposal.proposalId).status,
-    'failed'
-  );
+  const waiting = state.runtime.proposals.state(proposal.proposalId);
+  assert.equal(waiting.status, 'reviewing');
+  assert.equal(waiting.notice, 'timeout');
   validation.resolve();
   await delay(0);
   assert.equal(state.text.toString(), 'Hello world 🌏');
   assert.equal(state.history.undoStack.length, 0);
+  await state.reviews[0].controls.confirm();
+  assert.equal(state.text.toString(), 'Hello friend 🌏');
+  assert.equal(state.history.undoStack.length, 1);
 });
 
 test('expired proposals and capacity limits cannot be bypassed by repeated review', async context => {
@@ -457,4 +541,59 @@ test('finished proposals release editor, owner and input references while retain
   assert(state.runtime.proposals.records.size <= 64);
   assert.equal(state.runtime.proposals.monitor, undefined);
   assert.equal(state.doc._observers.get('update')?.size ?? 0, baseline);
+});
+
+test('a chat still knows after a reload how its proposals ended', async context => {
+  const state = await setup(context);
+  const first = await state.invoke();
+  state.runtime.proposals.review(first.proposalId);
+  await state.reviews[0].controls.confirm();
+  state.history.undo();
+  const second = await state.invoke();
+  state.runtime.proposals.review(second.proposalId);
+  state.reviews[1].controls.reject();
+  const open = await state.invoke();
+  assert.deepEqual(
+    state.runtime.proposals.ofSession('session').map(({ status }) => status),
+    ['applied', 'rejected', 'pending']
+  );
+
+  const reloaded = createHost({
+    storage: state.storage,
+    aiEdits: () => {},
+    aiReview: () => {},
+  });
+  reloaded.aiAccount = 'account';
+  const { proposals } = reloaded;
+  assert.equal(proposals.state(first.proposalId), undefined);
+  assert.equal(proposals.outcome(first.proposalId), 'applied');
+  assert.equal(proposals.outcome(second.proposalId), 'rejected');
+  // It was open when the page closed, so nothing is known about it.
+  assert.equal(proposals.outcome(open.proposalId), undefined);
+  assert.deepEqual(proposals.ofSession('session'), [
+    { id: first.proposalId, status: 'applied' },
+    { id: second.proposalId, status: 'rejected' },
+  ]);
+  assert.deepEqual(proposals.ofSession('another'), []);
+  reloaded.aiAccount = 'another';
+  assert.equal(proposals.outcome(first.proposalId), undefined);
+  // Only how it ended is saved, and nothing of the note or the plan.
+  assert(!state.storage.getItem('ai-outcomes').includes('friend'));
+});
+
+test('leaving the chat or the note ends a proposal, opening its dialog does not', async context => {
+  const state = await setup(context);
+  const first = await state.invoke();
+  state.runtime.proposals.review(first.proposalId);
+  // A dialog takes the focus away from the editor.
+  state.staleSelection();
+  await delay(300);
+  const { proposals } = state.runtime;
+  assert.equal(proposals.state(first.proposalId).status, 'reviewing');
+  proposals.cancel('another-answer', 'session');
+  assert.equal(proposals.state(first.proposalId).status, 'reviewing');
+  proposals.endSession('session');
+  assert.equal(proposals.state(first.proposalId).status, 'stale');
+  await state.reviews[0].controls.confirm();
+  assert.equal(state.text.toString(), 'Hello world 🌏');
 });

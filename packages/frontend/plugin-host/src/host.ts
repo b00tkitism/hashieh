@@ -232,7 +232,8 @@ export class Host {
       const proposals = new AIProposals(
         this,
         options.aiEdits,
-        options.aiReview
+        options.aiReview,
+        options.storage
       );
       this.proposals = proposals;
       this.ai.prepareProposal = (...args) => proposals.prepare(...args);

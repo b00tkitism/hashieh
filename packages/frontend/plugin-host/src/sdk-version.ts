@@ -56,6 +56,7 @@ export const features: ReadonlySet<string> = new Set([
   'database-types',
   'workspace-info',
   'ai-tool-context',
+  'ai-review',
   'journals',
   'folders',
   'collections',

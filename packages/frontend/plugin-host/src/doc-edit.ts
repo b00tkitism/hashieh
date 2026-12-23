@@ -1,3 +1,5 @@
+import type * as Y from 'yjs';
+
 import type { DataContext, documentHandle } from './doc-handle';
 import { whenSaved } from './doc-writes';
 import { PluginError } from './errors';
@@ -14,13 +16,53 @@ export type GetNote = (
 ) => Promise<Handle>;
 type EditOptions = TransactOptions & { signal?: AbortSignal };
 
-function contentOf(workspace: Workspace, id: string) {
+export function contentOf(workspace: Workspace, id: string) {
   const document = workspace.docCollection.docs.get(id);
   if (!document) {
     throw new PluginError('closed', 'Closed document');
   }
   return document.spaceDoc;
 }
+
+/** Writes to a note and remembers how to take that back. */
+export function recordWrite(
+  doc: Handle,
+  content: Y.Doc,
+  work: () => unknown,
+  options?: TransactOptions
+) {
+  let changes: ReturnType<typeof differences> = [];
+  let time = 0;
+  doc.transact(() => {
+    const result = work();
+    const record = () => {
+      if (content._transaction) {
+        changes = differences(content._transaction);
+        time = purgeTime();
+      }
+    };
+    // After what the work itself wants done at the end.
+    const running = runningWrite(content);
+    if (running) {
+      running.finish.push(record);
+    } else {
+      // The handle comes from another copy of this code, as in the test kit.
+      record();
+    }
+    return result;
+  }, options);
+  return { changes, time };
+}
+export type RecordedWrite = ReturnType<typeof recordWrite>;
+
+/** What of a write can still be taken back. */
+export const remaining = (
+  workspace: Workspace,
+  id: string,
+  { changes, time }: RecordedWrite
+) =>
+  // What the user has deleted since stays deleted.
+  changes.filter(({ path }) => !wasPurged(workspace, id, path, time));
 
 /** Changes a note, on screen or not, and lets go of it afterwards. */
 export function noteEditor(context: DataContext, get: GetNote) {
@@ -34,35 +76,24 @@ export function noteEditor(context: DataContext, get: GetNote) {
   ) {
     const doc = await get(ws, id, { signal, requireContent: true });
     const workspace = binding.require(ws);
-    let changes: ReturnType<typeof differences> = [];
-    let time = 0;
+    let written: RecordedWrite;
     const restorePriority = workspace.engine.doc.addPriority?.(id, 100);
     try {
       try {
         signal?.throwIfAborted();
         const content = contentOf(workspace, id);
-        doc.transact(() => {
-          const result = work(doc);
-          // After what the work itself wants done at the end.
-          runningWrite(content)?.finish.push(() => {
-            if (content._transaction) {
-              changes = differences(content._transaction);
-              time = purgeTime();
-            }
-          });
-          return result;
-        }, options);
+        written = recordWrite(doc, content, () => work(doc), options);
       } finally {
         // It stays loaded until this device has stored the change.
         doc.dispose();
       }
-      if (changes.length) {
+      if (written.changes.length) {
         await whenSaved(context, workspace, [id]);
       }
     } finally {
       restorePriority?.();
     }
-    return { changes, time };
+    return written;
   }
 
   return async (
@@ -88,10 +119,7 @@ export function noteEditor(context: DataContext, get: GetNote) {
             const work = () =>
               restore(
                 contentOf(workspace, id),
-                // What the user has deleted since stays deleted.
-                changes.filter(
-                  ({ path }) => !wasPurged(workspace, id, path, edited.time)
-                )
+                remaining(workspace, id, edited)
               );
             await edit(ws, id, work, rest);
             changes = [];

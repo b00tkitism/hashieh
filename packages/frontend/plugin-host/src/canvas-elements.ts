@@ -84,6 +84,34 @@ type Label = {
 };
 type TextModel = Font & { hasMaxWidth: boolean; text: Y.Text; xywh: string };
 
+// What the caller leaves out is not compared, at any depth.
+const agrees = (expected: unknown, known: unknown): boolean =>
+  expected && typeof expected === 'object' && !Array.isArray(expected)
+    ? Object.entries(expected).every(
+        ([key, value]) =>
+          value === undefined ||
+          agrees(value, (known as Record<string, unknown> | undefined)?.[key])
+      )
+    : same(expected, known);
+
+/** Throws "stale" unless the element still has all that `expected` names. */
+export function assertUnchanged(
+  current: CanvasElement,
+  expected: Record<string, unknown>
+) {
+  const known = current as Record<string, unknown>;
+  // The order of what is in a container means nothing.
+  const sorted = (key: string, value: unknown) =>
+    key === 'children' && current.kind !== 'note' && Array.isArray(value)
+      ? value.map(String).sort((a, b) => (a < b ? -1 : 1))
+      : value;
+  for (const [key, value] of Object.entries(expected)) {
+    if (!agrees(sorted(key, value), sorted(key, known[key]))) {
+      throw new PluginError('stale', 'Element changed');
+    }
+  }
+}
+
 // Keep native instances and their Yjs values inside the adapter. Fields that
 // the public values do not name stay as they are.
 export function canvasElements(
@@ -679,28 +707,6 @@ export function canvasElements(
     contents(id).forEach(node => layout.moved(node));
     layout.moved(id);
   }
-  // What the caller leaves out is not compared, at any depth.
-  const agrees = (expected: unknown, known: unknown): boolean =>
-    expected && typeof expected === 'object' && !Array.isArray(expected)
-      ? Object.entries(expected).every(
-          ([key, value]) =>
-            value === undefined ||
-            agrees(value, (known as Record<string, unknown> | undefined)?.[key])
-        )
-      : same(expected, known);
-  function checkExpected(current: CanvasElement, expected: CanvasElement) {
-    const known = current as Record<string, unknown>;
-    // The order of what is in a container means nothing.
-    const sorted = (key: string, value: unknown) =>
-      key === 'children' && current.kind !== 'note' && Array.isArray(value)
-        ? value.map(String).sort((a, b) => (a < b ? -1 : 1))
-        : value;
-    for (const [key, value] of Object.entries(parse(schema, expected))) {
-      if (!agrees(sorted(key, value), sorted(key, known[key]))) {
-        throw new PluginError('stale', 'Element changed');
-      }
-    }
-  }
   // The editor does not delete this one either.
   const isPageNote = (id: string) =>
     !!block(id, 'affine:note') &&
@@ -1009,7 +1015,7 @@ export function canvasElements(
       throw new PluginError('stale', 'Element kind changed');
     }
     if (expected !== undefined) {
-      checkExpected(current, expected);
+      assertUnchanged(current, parse(schema, expected));
     }
     checkFixed(patch, current);
     // Write only what differs. A value sent back unchanged would compete

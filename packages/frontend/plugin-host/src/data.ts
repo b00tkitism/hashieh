@@ -9,6 +9,9 @@ import { organisationAPI } from './organisation';
 import type { WorkspaceBinding } from './workspace';
 import { workspaceStorage } from './workspace-storage';
 
+/** Its colon keeps it apart from plugins: the user has confirmed the edit. */
+export const reviewedOrigin = 'affine-ext:ai';
+
 export function dataAPI(
   binding: WorkspaceBinding,
   id: string,
@@ -45,6 +48,13 @@ export function dataAPI(
       authorizations: new WeakMap(),
       writers: new WeakMap(),
     }),
+    /** For edits that the user reviews. The rights are still the plugin's. */
+    reviewed: {
+      ...context,
+      id: reviewedOrigin,
+      authorizations: new WeakMap(),
+      writers: new WeakMap(),
+    } as DataContext,
     canvas: canvasAPI(
       binding,
       id,

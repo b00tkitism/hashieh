@@ -1061,3 +1061,56 @@ test('turning AI tools off hides them, stops running ones and leaves the plugin 
     code: 'permission_denied',
   });
 });
+
+test('an action that the model suggests runs once, after the user has read it', async context => {
+  const reviews = [];
+  const state = await setup(context, undefined, {
+    options: {
+      aiEdits: () => assert.fail('It changes no note'),
+      aiReview: (initial, preview, controls) => {
+        reviews.push({ initial, preview, controls });
+        return { dispose() {} };
+      },
+    },
+  });
+  const confirmed = [];
+  const settled = [];
+  const { outputSchema: _, ...action } = tool(input => ({
+    summary: `Send ${input.query}`,
+    details: [{ label: 'Text', value: input.query }],
+  }));
+  assert.throws(
+    () => state.plugin.ai.registerTool({ ...action, kind: 'propose-action' }),
+    { code: 'invalid_request' }
+  );
+  state.plugin.ai.registerTool({
+    ...action,
+    kind: 'propose-action',
+    async confirm(input, { signal }) {
+      confirmed.push(input);
+      assert.equal(signal.aborted, false);
+    },
+    onSettled: (status, input) => settled.push([status, input]),
+  });
+  const result = await state.invoke(state.list()[0]);
+  assert.equal(result.type, 'proposal');
+  assert.equal(result.summary, 'Send hello');
+  assert.deepEqual(confirmed, []);
+  const { proposals } = state.runtime;
+  proposals.review(result.proposalId);
+  assert.deepEqual(reviews[0].preview.details, [
+    { label: 'Text', value: 'hello' },
+  ]);
+  const { controls } = reviews[0];
+  await Promise.all([controls.confirm(), controls.confirm()]);
+  await controls.confirm();
+  assert.deepEqual(confirmed, [{ query: 'hello' }]);
+  assert.deepEqual(settled, [['applied', { query: 'hello' }]]);
+  assert.equal(proposals.state(result.proposalId).status, 'applied');
+
+  const second = await state.invoke(state.list()[0]);
+  proposals.review(second.proposalId);
+  reviews[1].controls.reject();
+  assert.equal(confirmed.length, 1);
+  assert.equal(settled[1][0], 'rejected');
+});

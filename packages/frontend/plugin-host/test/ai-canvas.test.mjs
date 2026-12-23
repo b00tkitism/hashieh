@@ -236,6 +236,8 @@ test('existing endpoints must stay unlocked and attached to the same canvas', as
 test('closed, read-only and cross-document canvases reject without writes', async context => {
   const state = await setup(context);
   state.view.mode = 'page';
+  // Outside the canvas, its elements come from the store. This one has none.
+  state.store.getModelsByFlavour = () => [];
   await assert.rejects(state.prepare(), { code: 'unavailable' });
   state.view.mode = 'edgeless';
   state.store.readonly = true;

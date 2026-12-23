@@ -17,6 +17,7 @@ import { lazyAI } from './ai-lazy';
 import { presentAIReview } from './ai-review';
 import { archiveNotice } from './archive-notice';
 import { connectWindows } from './cross-window';
+import { reviewedOrigin } from './data';
 import { claimDesktop, reportPageWork } from './desktop-bridge';
 import { watchDeveloper, withDeveloper } from './dev-mode';
 import { EditorBridge } from './editor';
@@ -238,7 +239,7 @@ export async function bootPluginHost(
       askPermission,
       ai: lazyAI(() => affineWorkspace(runtime.binding.require())),
       aiEdits: (...args) =>
-        prepareAIEdit(runtime.binding, 'affine-ext:ai')(...args),
+        prepareAIEdit(runtime.binding, reviewedOrigin)(...args),
       aiReview: presentAIReview,
       nativeSave:
         platform === 'android' || platform === 'ios' ? saveInApp : undefined,

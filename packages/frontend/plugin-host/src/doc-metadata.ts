@@ -64,7 +64,7 @@ export const newMeta = z
     signal: signal.optional(),
   })
   .strict();
-const patch = z
+export const metaPatch = z
   .object({
     ...fields,
     tags: z
@@ -80,7 +80,8 @@ const patch = z
       .optional(),
   })
   .strict();
-type Patch = z.infer<typeof patch>;
+export type MetaPatch = z.infer<typeof metaPatch>;
+type Patch = MetaPatch;
 
 const colors = [
   'red',
@@ -133,13 +134,13 @@ function value(type: PropertyType, raw: unknown): Json | undefined {
 }
 
 // The other rows of the app show fields that DocMeta has anyway.
-const propertiesOf = (core: CoreDocuments): Property[] =>
+export const propertiesOf = (core: CoreDocuments): Property[] =>
   core.definitions().flatMap(({ id, name, type, show }) => {
     const known = types.find(item => item === type);
     return known ? { id, name, type: known, ...(show && { show }) } : [];
   });
 
-function reader(workspace: Workspace, core: CoreDocuments) {
+export function metaReader(workspace: Workspace, core: CoreDocuments) {
   const definitions = propertiesOf(core);
   const tags = new Set(core.tags().map(({ id }) => id));
   const favorites = core.favorites();
@@ -298,7 +299,7 @@ export function metadataAPI(context: DataContext) {
       const workspace = binding.require(ws);
       const core = services(context, workspace);
       binding.watchMetadata(workspace);
-      const read = reader(workspace, core);
+      const read = metaReader(workspace, core);
       const selected =
         ids ??
         [...workspace.docCollection.docs.keys()].filter(id =>
@@ -314,7 +315,7 @@ export function metadataAPI(context: DataContext) {
       input: Patch,
       expected?: Partial<DocMeta>
     ) {
-      const changes = parse(patch, input);
+      const changes = parse(metaPatch, input);
       assertChangeable(context, binding.require(ws));
       const core = await readyServices(context, ws);
       const { title } = changes;
@@ -329,7 +330,7 @@ export function metadataAPI(context: DataContext) {
         if (note && binding.activeDocId === id && binding.readOnly) {
           throw new PluginError('read_only', 'Read-only document');
         }
-        const current = reader(workspace, core)(id);
+        const current = metaReader(workspace, core)(id);
         if (current && expected) {
           assertExpected(current, expected);
         }

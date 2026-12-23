@@ -126,10 +126,10 @@ export function nativeNote(update) {
 }
 
 // The same note, opened by two activated plugins through the real host.
-export async function nativeCanvas(t, update) {
+export async function nativeCanvas(t, update, hostOptions) {
   const note = nativeNote(update);
   const { store, gfx, history } = note;
-  const host = createHost();
+  const host = createHost(hostOptions);
   const { binding } = host;
   const detach = binding.attach(store.spaceDoc, history);
   const root = { gfx, isConnected: true };
