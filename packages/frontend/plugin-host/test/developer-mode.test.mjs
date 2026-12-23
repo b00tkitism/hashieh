@@ -668,6 +668,75 @@ test('keeping unsaved work on leaving asks once and leaves a way out', async () 
   await until(() => reloads() === 2);
 });
 
+/**
+ * A plugin that the user left out keeps the installed version running, so
+ * loading it later takes a new page.
+ */
+async function leftOut() {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  context.dev.publishOther('1.0.0');
+  await context.install();
+  await context.connect((await context.start()).host, () => [other]);
+  const started = await context.start();
+  return { context, started, ...watch(context, started) };
+}
+
+test('keeping unsaved work after connecting again in Settings asks once', async () => {
+  const { context, started, answer, reloads } = await leftOut();
+  answer.keep = true;
+  await context.connect(started.host);
+  // As Settings does after a connection.
+  await started.host.unsavedWork.reload();
+  await pause();
+  assert.equal(reloads(), 1);
+  // Another answer about the same builds is no reason to ask again.
+  await started.host.enable(other, false);
+  await pause();
+  assert.equal(reloads(), 1);
+  context.dev.publish('2.0.1');
+  await until(() => reloads() === 2);
+});
+
+for (const [name, change] of [
+  [
+    'leaving in Settings',
+    (context, host) => context.developer.leaveDeveloper(host),
+  ],
+  [
+    'connecting to another server in Settings',
+    (context, host) =>
+      context.developer.connectDeveloper(
+        host,
+        'http://localhost:8791/token/',
+        async (_, __, sources) => sources.map(source => source.manifest.id)
+      ),
+  ],
+]) {
+  test(`keeping unsaved work after ${name} asks once`, async () => {
+    const { context, started, answer, reloads, banner } = await leftOut();
+    answer.keep = true;
+    await change(context, started.host);
+    await started.host.unsavedWork.reload();
+    await pause();
+    assert.equal(reloads(), 1);
+    // The old server is no longer followed.
+    const shown = banner();
+    context.dev.down = true;
+    await pause();
+    assert.equal(banner(), shown);
+    // The way out stays.
+    context.window.document.querySelector('.ext-developer button').click();
+    await until(() => reloads() === 2);
+  });
+}
+
+test('leaving or connecting in another window still asks about the page', async () => {
+  const { context, started, reloads } = await leftOut();
+  context.developer.writeDeveloper(started.host.storage);
+  await until(() => reloads() === 1);
+});
+
 test('a build that needs the internals tier waits for a new page', async () => {
   const context = await setup();
   context.dev.publish('2.0.0');
@@ -894,6 +963,26 @@ test('refusing a build that waited at the start brings the installed version bac
   await pause();
   assert.equal(after.reloads(), 0);
   assert.equal(offered(context), false);
+});
+
+test('a kept refusal is not asked about again at another setting', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  context.dev.publishOther('1.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  context.dev.publish('2.1.0', { capabilities: ['storage'] });
+
+  const started = await context.start();
+  const { answer, reloads } = watch(context, started);
+  answer.keep = true;
+  await answerNotice(context, decline);
+  await until(() => reloads() === 1);
+  await started.host.enable(other, false);
+  await pause();
+  await started.host.enable(other, true);
+  await pause();
+  assert.equal(reloads(), 1);
 });
 
 const blocks = {

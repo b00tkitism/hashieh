@@ -382,9 +382,19 @@ function showBanner(leave: () => void) {
   };
 }
 
+/** The answers that Settings saved, and loads the page for by itself. */
+const fromSettings = new WeakMap<Host, string | null>();
+
+/** Leave from Settings, which then loads the page again. */
+export function leaveDeveloper(host: Host) {
+  writeDeveloper(host.storage);
+  fromSettings.set(host, null);
+}
+
 /**
  * Ask about what a server on this device publishes, and keep the answer.
- * Resolves to false if the user declines.
+ * Resolves to false if the user declines. After true the caller loads the page
+ * again, and only it asks about unsaved work.
  */
 export async function connectDeveloper(
   host: Host,
@@ -419,6 +429,7 @@ export async function connectDeveloper(
   await server.checkInstall();
   writeDeveloper(storage, { root, plugins: {} });
   decideAll(storage, sources, approved);
+  fromSettings.set(host, storage.getItem(key));
   return true;
 }
 
@@ -456,7 +467,9 @@ export function watchDeveloper(
   let warned: number | undefined;
   let timer: ReturnType<typeof setTimeout>;
 
-  // The page stays if the user keeps unsaved work. The next build asks again.
+  // The page stays if the user keeps unsaved work. Only the next build asks
+  // again, so this keeps what was asked about.
+  const asked = new Set<string>();
   let reloading: Promise<unknown> | undefined;
   const reload = () =>
     (reloading ??= host.unsavedWork
@@ -464,9 +477,13 @@ export function watchDeveloper(
       .catch(console.error)
       .finally(() => (reloading = undefined)));
   // Nothing more to follow once the mode is over.
-  const leave = () => {
+  const stop = () => {
     controller.abort();
     clearTimeout(timer);
+    notice?.dispose();
+  };
+  const leave = () => {
+    stop();
     return reload();
   };
   const show = showBanner(() => {
@@ -500,8 +517,13 @@ export function watchDeveloper(
     return developerSources(root, storage, server, host.errors);
   }
 
-  async function replace(sources: Source[]) {
-    let stuck = false;
+  async function replace(
+    sources: Source[],
+    time: number | undefined,
+    handled: boolean
+  ) {
+    // What only a new page brings, at this build of the server.
+    const stuck: string[] = [];
     const decisions = readDeveloper(storage)?.plugins;
     for (const source of sources) {
       if (signal.aborted) {
@@ -509,6 +531,7 @@ export function watchDeveloper(
       }
       const id = idOf(source);
       const current = host.entries.get(id)?.source;
+      const wanted = `${time} ${id} ${source.approval} ${source.installed}`;
       // Refused while it keeps the installed version out, which only a new page
       // brings back.
       if (
@@ -517,7 +540,7 @@ export function watchDeveloper(
         !current.installed &&
         refused(decisions?.[id], source)
       ) {
-        stuck = true;
+        stuck.push(wanted);
         continue;
       }
       if (
@@ -530,9 +553,15 @@ export function watchDeveloper(
       ) {
         continue;
       }
-      stuck = !(await host.reloadDevelopment(source)) || stuck;
+      if (!(await host.reloadDevelopment(source))) {
+        stuck.push(wanted);
+      }
     }
-    if (stuck) {
+    // Once for each build: the user may keep unsaved work, and another answer
+    // about the same builds is no reason to ask again.
+    const fresh = stuck.filter(item => !asked.has(item));
+    fresh.forEach(item => asked.add(item));
+    if (fresh.length && !handled) {
       await reload();
     }
   }
@@ -593,19 +622,27 @@ export function watchDeveloper(
     }
   }
 
-  async function apply() {
+  async function apply(time: number | undefined, handled: boolean) {
     const sources = await listedNow();
     const asking = unanswered(sources);
     notice?.dispose();
-    await replace(sources.filter(source => !asking.includes(source)));
+    await replace(
+      sources.filter(source => !asking.includes(source)),
+      time,
+      handled
+    );
     offer(asking);
     connected();
   }
 
   async function poll() {
-    // Left, or connected elsewhere, in another window.
+    // Left, or connected elsewhere, in Settings or in another window.
     if (readDeveloper(storage)?.root !== root) {
-      await leave();
+      if (storage.getItem(key) === fromSettings.get(host)) {
+        stop();
+      } else {
+        await leave();
+      }
       return;
     }
     const current = await readBuild(root);
@@ -631,7 +668,11 @@ export function watchDeveloper(
       await reload();
       return;
     }
-    await apply();
+    // Settings asks about the page itself, unless there is also a new build.
+    await apply(
+      current,
+      current === last && answers === fromSettings.get(host)
+    );
     applied = answers;
     unoffered = false;
     last = current;
@@ -659,13 +700,7 @@ export function watchDeveloper(
   };
   schedule();
 
-  return {
-    dispose() {
-      controller.abort();
-      clearTimeout(timer);
-      notice?.dispose();
-    },
-  };
+  return { dispose: stop };
 }
 
 /**

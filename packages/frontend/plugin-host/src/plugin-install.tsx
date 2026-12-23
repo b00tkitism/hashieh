@@ -1,7 +1,7 @@
 import { useI18n } from '@affine/i18n';
 import { useState } from 'react';
 
-import { connectDeveloper, readDeveloper, writeDeveloper } from './dev-mode';
+import { connectDeveloper, leaveDeveloper, readDeveloper } from './dev-mode';
 import type { Host } from './host';
 import { catalogRoot, type CatalogServer } from './startup';
 
@@ -48,7 +48,7 @@ export function DeveloperMode({
           <button
             onClick={() =>
               perform(async () => {
-                writeDeveloper(runtime.storage);
+                leaveDeveloper(runtime);
                 await runtime.unsavedWork.reload();
               })
             }
