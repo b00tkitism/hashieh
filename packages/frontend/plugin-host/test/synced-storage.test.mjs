@@ -836,6 +836,241 @@ test('members with three versions agree however often some of them meet', async 
   }
 });
 
+const splitSize = ({ size, ...rest }) => {
+  const [width, height] = size.split('x').map(Number);
+  return { ...rest, width, height };
+};
+
+for (const client of [2, 5])
+  test(`an older version that changes a part of a split setting leaves the others alone (client ${client})`, async () => {
+    const old = await memberOf(3, '1.0.0', texts('size', 'k'));
+    const names = texts('width', 'height', 'k');
+    const current = await memberOf(client, '2.0.0', names, splitSize);
+    change(old, 'size', '10x20');
+    sync(old, current);
+    change(old, 'size', '5x20');
+    sync(old, current);
+    change(current, 'width', 99);
+    sync(old, current);
+    change(old, 'size', '5x30');
+    sync(old, current);
+    assert.deepEqual(settingsOf(current), { width: 99, height: 30 });
+    // Also after more changes than are kept, and for good.
+    for (let height = 31; height < 60; height++) {
+      change(old, 'size', `5x${height}`);
+      sync(old, current);
+      assert.deepEqual(settingsOf(current), { width: 99, height });
+    }
+    change(current, 'k', 1);
+    sync(old, current);
+    assert.deepEqual(settingsOf(current), { width: 99, height: 59, k: 1 });
+    change(old, 'size', '6x59');
+    sync(old, current);
+    assert.deepEqual(settingsOf(current), { width: 6, height: 59, k: 1 });
+    noProblems(old, current);
+  });
+
+test('a part of a split setting that starts with its default is not set back', async () => {
+  const older = texts('k');
+  const [text, background] = ['black', 'gray'];
+  older.properties.colors = { type: 'object', default: { text, background } };
+  const old = await memberOf(3, '1.0.0', older);
+  const current = await memberOf(
+    2,
+    '2.0.0',
+    texts('text', 'background', 'k'),
+    ({ colors, ...rest }) => ({ ...rest, ...colors })
+  );
+  change(old, 'colors', { text, background: 'white' });
+  sync(old, current);
+  change(current, 'background', 'blue');
+  sync(old, current);
+  change(old, 'colors', { text: 'red', background: 'white' });
+  sync(old, current);
+  const expected = { text: 'red', background: 'blue' };
+  assert.deepEqual(settingsOf(current), expected);
+  change(current, 'k', 1);
+  sync(old, current);
+  assert.deepEqual(settingsOf(current), { ...expected, k: 1 });
+  noProblems(old, current);
+});
+
+for (const client of [2, 9])
+  test(`many changes of a split setting reach a member who missed them (client ${client})`, async () => {
+    const names = texts('width', 'height', 'm');
+    const a = await memberOf(3, '1.0.0', texts('size', 'm'));
+    const b = await memberOf(5, '2.0.0', names, splitSize);
+    const c = await memberOf(client, '2.0.0', names, splitSize);
+    change(a, 'size', '10x20');
+    sync(a, b, c);
+    change(c, 'm', 'away');
+    change(a, 'size', '5x20');
+    for (let height = 21; height < 50; height++) {
+      change(a, 'size', `5x${height}`);
+    }
+    sync(a, b);
+    change(b, 'height', 99);
+    sync(a, b, c);
+    for (const member of [b, c]) {
+      assert.deepEqual(settingsOf(member), {
+        width: 5,
+        height: 99,
+        m: 'away',
+      });
+    }
+    noProblems(a, b, c);
+  });
+
+for (const client of [2, 9])
+  test(`the first settings of an older version reach a member who has its own (client ${client})`, async () => {
+    const convert = ({ family, weight, ...rest }) => ({
+      ...rest,
+      // Throws until both are set.
+      font: `${family.toLowerCase()} ${weight.toLowerCase()}`,
+    });
+    const old = await memberOf(3, '1.0.0', texts('family', 'weight', 'k', 'n'));
+    const current = await memberOf(
+      client,
+      '2.0.0',
+      texts('font', 'k', 'm', 'n'),
+      convert
+    );
+    change(current, 'k', 'mine');
+    change(current, 'm', 1);
+    change(old, 'n', 7);
+    change(old, 'family', 'Sans');
+    change(old, 'weight', 'Bold');
+    sync(old, current);
+    const expected = { font: 'sans bold', k: 'mine', m: 1, n: 7 };
+    assert.deepEqual(settingsOf(current), expected);
+    change(old, 'weight', 'Light');
+    sync(old, current);
+    expected.font = 'sans light';
+    assert.deepEqual(settingsOf(current), expected);
+  });
+
+test('a newer version that changes the same setting does not hide what an older one changed', async () => {
+  // The theme is still there in 2.0.0, which also takes an accent from it.
+  const convert = ({ theme, ...rest }) => ({ ...rest, theme, accent: theme });
+  const names = texts('theme', 'accent', 'm');
+  const a = await memberOf(3, '1.0.0', texts('theme', 'm'));
+  const b = await memberOf(5, '2.0.0', names, convert);
+  const c = await memberOf(9, '2.0.0', names, convert);
+  change(a, 'theme', 'red');
+  sync(a, b, c);
+  change(b, 'm', 1);
+  sync(a, b, c);
+  change(c, 'm', 2);
+  change(c, 'm', 3);
+  change(a, 'theme', 'green');
+  sync(a, b);
+  change(b, 'theme', 'blue');
+  sync(a, b, c);
+  for (const member of [b, c]) {
+    assert.deepEqual(settingsOf(member), {
+      theme: 'blue',
+      accent: 'green',
+      m: 3,
+    });
+  }
+  noProblems(a, b, c);
+});
+
+for (const apart of [false, true])
+  test(`three versions keep each part of a split setting (${apart ? 'some of them meet' : 'online'})`, async () => {
+    let seed = apart ? 31 : 17;
+    const random = limit => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % limit;
+    };
+    const names = [
+      texts('size', 'k'),
+      texts('width', 'height', 'k'),
+      // The same names as before for one of them, and another one for both.
+      texts('width', 'tall', 'k'),
+    ];
+    const third = ({ height, ...rest }) => ({ ...rest, tall: height * 10 });
+    const convert = [
+      undefined,
+      splitSize,
+      (values, version) =>
+        third(version === '1.0.0' ? splitSize(values) : values),
+    ];
+    for (let run = 0; run < 40; run++) {
+      const members = [];
+      for (let index = 0; index < 6; index++) {
+        const version = index % 3;
+        members.push(
+          await memberOf(
+            1 + index + 10 * random(9),
+            `${version + 1}.0.0`,
+            names[version],
+            convert[version]
+          )
+        );
+      }
+      change(members[0], 'size', '1x1');
+      sync(...members);
+      // What each version shows as [width, height].
+      const shown = [
+        [1, 1],
+        [1, 1],
+        [1, 1],
+      ];
+      let k = 0;
+      for (let round = 1; round <= 12; round++) {
+        // While apart, each part has one writer.
+        const writers = [random(6), random(6)];
+        if (writers[0] % 3 === 0 && writers[1] % 3 === 0) {
+          writers[1] = writers[0];
+        }
+        const counter = random(6);
+        for (let step = 0; step < (apart ? 5 : 1); step++) {
+          for (const [part, index] of writers.entries()) {
+            const version = index % 3;
+            const value = 1 + random(4);
+            if (random(2) && value !== shown[version][part]) {
+              if (version === 0) {
+                shown[0][part] = value;
+                change(members[index], 'size', shown[0].join('x'));
+              } else {
+                const name = ['width', version === 1 ? 'height' : 'tall'][part];
+                const factor = part && version === 2 ? 10 : 1;
+                change(members[index], name, value * factor);
+              }
+              for (let viewer = version; viewer < 3; viewer++) {
+                shown[viewer][part] = value;
+              }
+              // An older version reads a newer one's setting with the same name.
+              if (version === 2 && !part) {
+                shown[1][0] = value;
+              }
+            }
+          }
+          if (random(2)) {
+            change(members[counter], 'k', ++k);
+          }
+          if (apart) {
+            sync(members[random(6)], members[random(6)]);
+          }
+        }
+        sync(...members);
+        members.forEach((member, index) => {
+          const values = settingsOf(member);
+          const actual = [
+            values.size,
+            [values.width, values.height].join('x'),
+            [values.width, values.tall / 10].join('x'),
+          ][index % 3];
+          const at = `run ${run}, round ${round}, member ${index}`;
+          assert.equal(actual, shown[index % 3].join('x'), at);
+          assert.equal(values.k, k || undefined, at);
+        });
+      }
+      noProblems(...members);
+    }
+  });
+
 test('a change that an earlier build saved without the values before it is converted', async () => {
   const current = await memberOf(
     5,
@@ -857,6 +1092,37 @@ test('a change that an earlier build saved without the values before it is conve
   assert.deepEqual(settingsOf(current), { k: 1, ms: 2000 });
   change(current, 'k', 2);
   assert.deepEqual(settingsOf(current), { k: 2, ms: 2000 });
+});
+
+test('a change of an earlier build that saved only values before it is about its last part', async () => {
+  const names = texts('width', 'height', 'k');
+  const old = await memberOf(3, '1.0.0', texts('size', 'k'));
+  const current = await memberOf(5, '2.0.0', names, splitSize);
+  const map = current.doc.getMap('plugin-settings');
+  const object = { width: 99, height: 20 };
+  map.set(id, object);
+  map.set(`${id}@version`, '2.0.0');
+  map.set(`${id}@object`, {
+    text: stableText(object),
+    seen: { size: '2.3', width: '3.5' },
+    base: { '1.0.0': { size: '5x20' } },
+  });
+  map.set(`${id}@values:1.0.0`, { size: '5x30' });
+  const width = { version: '2.0.0', value: 99, at: 3, by: 5 };
+  map.set(`${id}@set:width`, { ...width, was: [{ value: 5 }] });
+  map.set(`${id}@set:size`, {
+    version: '1.0.0',
+    value: '5x30',
+    was: [{}, { value: '10x20' }, { value: '5x20' }],
+    at: 4,
+    by: 3,
+  });
+  sync(old, current);
+  assert.deepEqual(settingsOf(current), { width: 99, height: 30 });
+  change(old, 'size', '5x40');
+  sync(old, current);
+  assert.deepEqual(settingsOf(current), { width: 99, height: 40 });
+  noProblems(old, current);
 });
 
 test('nothing keeps a value of a setting that has become a secret', async () => {

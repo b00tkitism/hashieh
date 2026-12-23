@@ -17,15 +17,14 @@ export const savedVersion = (version: unknown) =>
 /** Settings that one version of a plugin saved. */
 export type Saved = { version: string; values: Settings };
 
-/** Settings that one version changed. */
+/** What one version changed at once. */
 export type Step = {
   version: string;
   /**
-   * All its settings, each time with other values that the changed ones had
-   * before. What a conversion makes of them shows what depends on the change.
+   * All its settings before and after. What a conversion makes of the two shows
+   * which settings of a newer version the change is about.
    */
-  before: Settings[];
-  /** All its settings now. */
+  before: Settings;
   after: Settings;
   names: string[];
 };
@@ -42,17 +41,26 @@ export type Step = {
 //   at its last change, while a change of that version is left. `base` is not
 //   enough: the object of a member who has not seen that version can win, and
 //   only the version itself can convert what still older ones have changed.
-// Earlier builds saved `<id>@object` as text only, and changes without `at`.
+// Earlier builds saved `<id>@object` as text only, changes without `at`, and in
+// `was` only values.
 // A plugin ID has no "@", and hosts ignore what they do not know.
-type Change = {
+type Edit = {
   version: string;
   value?: Json;
-  /** The last different values that this version had here before. */
-  was: { value?: Json }[];
+  /** The value before, if it is not that of the edit before this one. */
+  from?: { value?: Json };
   /** Higher than that of every change that the member knew. */
   at: number;
   /** The Yjs client, because two members can use the same number. */
   by: number;
+};
+type Change = Edit & {
+  /**
+   * The edits of this setting before the last one, the oldest first. A newer
+   * version can have several settings for this one. Each of them follows the
+   * last edit that was about it, not the last of all.
+   */
+  was: Edit[];
 };
 type Origin = {
   /** The object as text. If it differs, an older host has saved since. */
@@ -71,15 +79,14 @@ type State = {
   changes: Map<string, Change>;
   /** The highest number of a change, also of one that no longer counts. */
   last: number;
-  /** Whether the object has a change. */
-  has: (change: [string, Change]) => boolean;
+  /** The changes that the object has, by setting. */
+  seen: Origin['seen'];
 };
 
-/**
- * How many values Change.was keeps. More than one, because a conversion can make
- * the same of several values, and a member may have seen any of them last.
- */
-const maxWas = 4;
+/** How many edits of a setting are kept: fewer if their values are long. */
+const isTooMuch = (edits: Edit[]) =>
+  edits.length > 17 ||
+  (edits.length > 5 && JSON.stringify(edits).length > 2000);
 
 const root = (doc: Y.Doc) => doc.getMap<unknown>('plugin-settings');
 const versionKey = (id: string) => `${id}@version`;
@@ -91,7 +98,42 @@ const valuesKey = (id: string) => `${id}@values:`;
 export const settingsKeys = (doc: Y.Doc, id: string) =>
   [...root(doc).keys()].filter(key => key === id || key.startsWith(`${id}@`));
 
-const nameOf = ({ at, by }: Change) => `${at}.${by}`;
+/**
+ * All that is saved for one plugin. While nothing has changed, these are the
+ * same objects, so comparing them tells whether to read the settings again.
+ */
+export const sharedState = (doc: Y.Doc, id: string): unknown[] => [
+  doc,
+  ...settingsKeys(doc, id).flatMap(key => [key, root(doc).get(key)]),
+];
+
+const nameOf = ({ at, by }: Edit) => `${at}.${by}`;
+
+const valueOf = (from: object, name = 'value'): { value?: Json } =>
+  Object.hasOwn(from, name) ? { value: (from as Settings)[name] } : {};
+
+function editOf(saved: Settings): Edit {
+  const { version, from, at, by } = saved;
+  return {
+    version: savedVersion(version),
+    ...valueOf(saved),
+    ...(isSettings(from) ? { from: valueOf(from) } : {}),
+    at: Number(at) || 0,
+    by: Number(by) || 0,
+  };
+}
+
+function changeOf(saved: Settings): Change {
+  const edit = editOf(saved);
+  const was = Array.isArray(saved.was) ? saved.was.filter(isSettings) : [];
+  const last = was.at(-1);
+  // An earlier build did not save when it had these values.
+  return last && !('version' in last)
+    ? { ...edit, from: valueOf(last), was: [] }
+    : { ...edit, was: was.map(editOf) };
+}
+
+const editsOf = ({ was, ...last }: Change): Edit[] => [...was, last];
 
 function originOf(value: unknown): Origin | undefined {
   if (!isSettings(value) || !isSettings(value.seen)) {
@@ -120,8 +162,6 @@ function readState(doc: Y.Doc, id: string): State {
   const object = map.get(objectKey(id));
   const origin = originOf(object);
   const { seen = {}, base = {} } = origin ?? {};
-  const has: State['has'] = ([name, change]) =>
-    Object.hasOwn(seen, name) && seen[name] === nameOf(change);
   const changes: State['changes'] = new Map();
   let last = Math.max(
     0,
@@ -132,25 +172,18 @@ function readState(doc: Y.Doc, id: string): State {
   const prefix = changedKey(id);
   for (const [key, value] of map) {
     if (key.startsWith(prefix) && isSettings(value)) {
-      const change: [string, Change] = [
-        key.slice(prefix.length),
-        {
-          version: savedVersion(value.version),
-          value: value.value,
-          was: Array.isArray(value.was) ? value.was.filter(isSettings) : [],
-          at: Number(value.at) || 0,
-          by: Number(value.by) || 0,
-        },
-      ];
-      last = Math.max(last, change[1].at);
+      const name = key.slice(prefix.length);
+      const change = changeOf(value);
+      last = Math.max(last, change.at);
       // Without an origin, a change with a number was made after the object: an
       // earlier build deletes those that it knows when it saves.
-      if (isCurrent || ((origin || change[1].at) && !has(change))) {
-        changes.set(...change);
+      const isNew = (origin || change.at) && seen[name] !== nameOf(change);
+      if (isCurrent || isNew) {
+        changes.set(name, change);
       }
     }
   }
-  return { saved, base, changes, last, has };
+  return { saved, base, changes, last, seen };
 }
 
 function apply(
@@ -206,46 +239,108 @@ export function readShared(
   if (own !== undefined) {
     saved = { version: own, values: state.base[own] };
   }
-  const all = [...state.changes].sort(
-    ([, a], [, b]) =>
-      a.at - b.at || compare(a.version, b.version) || a.by - b.by
-  );
-  // The object of a newer version can have changes that the older one lacks. And
-  // what the object has counts again after a change that it lacks.
-  const first =
-    own === undefined ? all.findIndex(change => !state.has(change)) : 0;
-  const changes = first < 0 ? [] : all.slice(first);
-  const groups: [string, Change][][] = [];
-  for (const change of changes) {
-    const last = groups.at(-1);
-    if (last?.[0][1].version === change[1].version) {
-      last.push(change);
-    } else {
-      groups.push([change]);
+  const edits = [...state.changes].flatMap(([name, change]) => {
+    const all = editsOf(change);
+    const known = all.findIndex(edit => nameOf(edit) === state.seen[name]);
+    const found = all.flatMap((edit, index) => {
+      const copies = savedBy(doc, id, state, edit.version);
+      if (edit !== all.at(-1) && !copies.length) {
+        // Nothing is left of the other settings of that version.
+        return [];
+      }
+      // Earlier builds did not save the value before.
+      const old = copies.find(item => !same(item[name], edit.value));
+      const last = all[index - 1] ?? (old ? undefined : edit);
+      const from =
+        edit.from ?? (last ? valueOf(last) : valueOf(old ?? {}, name));
+      return { ...edit, name, from, isKnown: index <= known };
+    });
+    const [head] = found;
+    const base =
+      head.version === state.saved.version
+        ? state.saved.values
+        : state.base[head.version];
+    if (known >= 0 || !base || same(base[name], head.from.value)) {
+      return found;
     }
-  }
-  const steps = groups.map((group): Step => {
-    const [[, { version: from }]] = group;
-    const after = settingsBy(doc, id, state, from);
-    const count = Math.max(...group.map(([, { was }]) => was.length));
-    const before = Array.from({ length: count }, (_, index) =>
-      group.map(([name, { was, value }]): [string, { value?: Json }] => [
-        name,
-        was.at(-1 - index) ?? was[0] ?? { value },
-      ])
-    );
-    // What the object has, and changes of earlier builds, which have no `was`.
-    for (const values of savedBy(doc, id, state, from)) {
-      before.push(group.map(([name]) => [name, { value: values[name] }]));
-    }
-    return {
-      version: from,
-      before: before.map(items => apply(after, items)),
-      after,
-      names: group.map(([name]) => name),
-    };
+    // The object has an edit that lost against another one made at the same
+    // time, or lacks some that are no longer kept. All others count after that.
+    const { value } = head.from;
+    return [{ ...head, value, from: valueOf(base, name), at: 0 }, ...found];
   });
-  return copy({ saved, steps });
+  edits.sort(
+    (a, b) => a.at - b.at || compare(a.version, b.version) || a.by - b.by
+  );
+  // The object of a newer version can have edits that the older one lacks. And
+  // what the object has counts again after an edit that it lacks.
+  const first = own === undefined ? edits.findIndex(edit => !edit.isKnown) : 0;
+  const rest = first < 0 ? [] : edits.slice(first);
+
+  // The settings of each version, first as they were before these edits.
+  const now = new Map<string, Settings>();
+  for (const edit of [...rest].reverse()) {
+    const { version: from } = edit;
+    const values = now.get(from) ?? settingsBy(doc, id, state, from);
+    now.set(from, apply(values, [[edit.name, edit.from]]));
+  }
+  const steps: Step[] = [];
+  let last: Edit | undefined;
+  for (const edit of rest) {
+    const { version: from, name } = edit;
+    const values = now.get(from) ?? {};
+    const before = apply(values, [[name, edit.from]]);
+    const after = apply(before, [[name, edit]]);
+    now.set(from, after);
+    const step = steps.at(-1);
+    if (step && last?.version === from && nameOf(last) === nameOf(edit)) {
+      // Saved at once with the one before.
+      step.before = apply(step.before, [[name, edit.from]]);
+      step.after = after;
+      step.names.push(name);
+    } else {
+      steps.push({ version: from, before, after, names: [name] });
+    }
+    last = edit;
+  }
+  return { saved: copy(saved), steps };
+}
+
+/**
+ * Drops edits that are too many. If no other version changed anything between
+ * two of them, the later one can stand for both, unless it only takes back the
+ * other: that still replaces what a newer version had set before. For the same
+ * reason the first of several in a row stays if possible.
+ */
+function shorten(edits: Edit[], known: Edit[]) {
+  const result = [...edits];
+  while (isTooMuch(result)) {
+    const follows = result.map((next, index) => {
+      const last = result[index - 1];
+      return (
+        last?.version === next.version &&
+        !known.some(
+          ({ version, at }) =>
+            version !== next.version && at >= last.at && at <= next.at
+        )
+      );
+    });
+    const canJoin = follows.map(
+      (is, index) =>
+        is &&
+        !same(
+          (result[index - 1].from ?? result[index - 2])?.value,
+          result[index].value
+        )
+    );
+    const third = canJoin.findIndex((is, index) => is && follows[index - 1]);
+    const found = third < 0 ? canJoin.indexOf(true) : third;
+    const at = Math.max(1, found);
+    const [edit, next] = result.slice(at - 1);
+    // Without the oldest one, the next only needs the value before.
+    const from = found < 0 ? (next.from ?? valueOf(edit)) : edit.from;
+    result.splice(at - 1, 2, from ? { ...next, from } : next);
+  }
+  return result;
 }
 
 /**
@@ -280,21 +375,21 @@ export function writeShared(
     const state = readState(doc, id);
     const { saved } = state;
     const changes = new Map(state.changes);
+    const known = [...changes.values()].flatMap(editsOf);
     for (const name of new Set([...names, ...secrets])) {
       const last = changes.get(name);
-      const value = (from: Settings) =>
-        Object.hasOwn(from, name) ? { value: from[name] } : {};
-      const was = last?.version === version ? last.was : [];
-      const now = value(previous);
-      const change: Change = {
+      const from = valueOf(previous, name);
+      const isNext = last?.version === version && same(valueOf(last), from);
+      const edit: Edit = {
         version,
-        ...value(values),
-        was: secrets.includes(name)
-          ? []
-          : [...was.filter(item => !same(item, now)), now].slice(-maxWas),
+        ...valueOf(values, name),
+        ...(isNext || secrets.includes(name) ? {} : { from }),
         at: 1 + state.last,
         by: doc.clientID,
       };
+      const kept = last && !secrets.includes(name) ? editsOf(last) : [];
+      const was = shorten([...kept, edit], known);
+      const change: Change = { ...edit, ...was.pop(), was };
       changes.set(name, change);
       map.set(changedKey(id) + name, change);
     }

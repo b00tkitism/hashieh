@@ -13,6 +13,7 @@ import {
   type Saved,
   savedVersion,
   type Settings,
+  sharedState,
   writeShared,
 } from './shared-settings';
 import type { WorkspaceBinding } from './workspace';
@@ -62,6 +63,12 @@ export class PluginPreferences {
   private readonly migrated = new WeakMap<
     Entry,
     { workspace: boolean; version: string; from: string; values?: Settings }[]
+  >();
+
+  /** The last result of migrate() for a workspace, and what it was made from. */
+  private readonly merged = new WeakMap<
+    Entry,
+    { from: unknown[]; start: Settings; settings: Settings }
   >();
 
   /** Whether the plugin has workspace.write now. */
@@ -295,23 +302,56 @@ export class PluginPreferences {
 
   /** What members with different versions saved, the last changes on top. */
   private migrate(entry: Entry, workspace: boolean) {
+    if (!workspace) {
+      return this.merge(entry, workspace);
+    }
+    const { id } = entry.manifest;
+    const from = [
+      entry.plugin?.migrateSettings,
+      ...sharedState(this.binding.require().rootYDoc, id),
+    ];
+    let last = this.merged.get(entry);
+    if (
+      last?.from.length !== from.length ||
+      from.some((item, index) => item !== last?.from[index])
+    ) {
+      last = { from, ...this.merge(entry, workspace) };
+      this.merged.set(entry, last);
+    }
+    return { start: copy(last.start), settings: copy(last.settings) };
+  }
+
+  private merge(entry: Entry, workspace: boolean) {
     const { saved, steps } = this.saved(entry, workspace);
     const convert = this.converter(entry, workspace);
+    const own = entry.manifest.version;
     const isEmpty = !Object.keys(saved.values).length;
     const start = (isEmpty ? undefined : convert(saved)) ?? saved.values;
     const settings = { ...start };
-    for (const { version, before, after, names } of steps) {
-      const converted = convert({ version, values: after });
+    const skipped: Record<string, string[]> = {};
+    for (const [index, { version, before, after, names }] of steps.entries()) {
+      const isLast = !steps.slice(index + 1).some(s => s.version === version);
+      const converts = !!entry.plugin?.migrateSettings && gt(own, version);
+      const converted = convert({ version, values: after }, isLast);
+      if (converts && !converted && !isLast) {
+        // Only what comes later completes these settings.
+        skipped[version] = [...(skipped[version] ?? []), ...names];
+        continue;
+      }
       const next = converted ?? after;
-      const changed = new Set(names);
-      // A conversion can rename a setting or make one out of several.
-      for (const values of converted ? before : []) {
-        const previous = convert({ version, values }, false);
-        if (previous) {
-          Object.keys({ ...previous, ...next })
-            .filter(name => !same(previous[name], next[name]))
-            .forEach(name => changed.add(name));
-        }
+      const changed = new Set([...names, ...(skipped[version] ?? [])]);
+      delete skipped[version];
+      // A conversion can rename a setting, split it or make one out of several.
+      if (converted) {
+        const previous = convert({ version, values: before }, false);
+        // Without earlier ones, all that it makes of the settings is new.
+        const isNew = (name: string) =>
+          previous
+            ? !same(previous[name], next[name])
+            : !same(after[name], next[name]);
+        Object.keys({ ...previous, ...next })
+          .filter(isNew)
+          .forEach(name => changed.add(name));
       }
       for (const name of changed) {
         if (Object.hasOwn(next, name)) {
