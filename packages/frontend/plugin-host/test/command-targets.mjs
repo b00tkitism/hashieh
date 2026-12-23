@@ -122,6 +122,21 @@ const last = async (page, name) => {
 const notice = (page, text) =>
   page.getByText(text, { exact: true }).first().waitFor();
 
+/** Dispatch a key as another keyboard or system would report it. */
+const pressRaw = (page, init) =>
+  page.evaluate(
+    init =>
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          ...init,
+        })
+      ),
+    init
+  );
+
 await check('toolbar item receives the selected text', async page => {
   await single(page);
   await select(page, 'left', 0, 0, 5);
@@ -336,32 +351,46 @@ await check('no shortcut runs while an input method composes', async page => {
   await last(page, 'write');
 });
 
-await check('letters work on other layouts and with Option', async page => {
+await check('letters work on other layouts', async page => {
   await single(page);
-  const press = init =>
-    page.evaluate(
-      init =>
-        document.activeElement.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            bubbles: true,
-            cancelable: true,
-            composed: true,
-            ...init,
-          })
-        ),
-      init
-    );
+  const alt = { altKey: true, shiftKey: true };
+  const ctrl = { ctrlKey: true, shiftKey: true };
   for (const [name, init] of [
-    ['text', { key: 'Ç', code: 'KeyC', altKey: true, shiftKey: true }],
-    ['text', { key: 'ژ', code: 'KeyC', altKey: true, shiftKey: true }],
-    ['write', { key: 'ل', code: 'KeyG', ctrlKey: true, shiftKey: true }],
-    ['write', { key: 'G', code: 'KeyI', ctrlKey: true, shiftKey: true }],
+    ['text', { key: 'ژ', code: 'KeyC', ...alt }],
+    ['menu', { key: 'پ', code: 'KeyM', ...alt }],
+    ['menu', { key: 'پ', code: 'KeyM', keyCode: 77, ...alt }],
+    ['write', { key: 'ل', code: 'KeyG', ...ctrl }],
+    // Some layouts type two characters with one key.
+    ['write', { key: 'لا', code: 'KeyG', ...ctrl }],
+    ['write', { key: 'G', code: 'KeyI', ...ctrl }],
   ]) {
     await page.evaluate(() => (window.calls.length = 0));
     await select(page, 'left', 0, 0, 5);
-    assert.equal(await press(init), false, `${init.key} was not handled`);
+    assert.equal(
+      await pressRaw(page, init),
+      false,
+      `${init.key} was not handled`
+    );
     await last(page, name);
   }
+});
+
+await check('only the key of the letter runs its shortcut', async page => {
+  await single(page);
+  await select(page, 'left', 0, 0, 5);
+  // Latin layouts have the letter elsewhere: "," is at KeyM on AZERTY and at
+  // KeyW on Dvorak, and "é" is at KeyW on BÉPO. A binding like "KeyM" names
+  // the position instead.
+  for (const key of [',', ';', '?', '<', 'é', 'É']) {
+    for (const init of [
+      { key, code: 'KeyG', ctrlKey: true, shiftKey: true },
+      { key, code: 'KeyM', altKey: true, shiftKey: true },
+    ]) {
+      assert.equal(await pressRaw(page, init), true, `${key} ran a command`);
+    }
+  }
+  await settle(page);
+  assert.deepEqual(await calls(page), []);
 });
 
 await check(
@@ -369,32 +398,69 @@ await check(
   async page => {
     await single(page);
     const press = init =>
-      page.evaluate(
-        init =>
-          document.activeElement.dispatchEvent(
-            new KeyboardEvent('keydown', {
-              key: 'Ç',
-              code: 'KeyC',
-              altKey: true,
-              shiftKey: true,
-              bubbles: true,
-              cancelable: true,
-              ...init,
-            })
-          ),
-        init
-      );
+      pressRaw(page, {
+        key: 'Ç',
+        code: 'KeyC',
+        altKey: true,
+        shiftKey: true,
+        ...init,
+      });
     await select(page, 'left', 0, 0, 5);
     assert.equal(await press({}), true);
     assert.equal(await press({ metaKey: true }), false);
     await last(page, 'text');
     assert.equal((await calls(page)).length, 1);
-    assert.equal(
-      await page.evaluate(
-        () => registry.get('targets.text').keyBinding.binding
+    // A shortcut that works everywhere needs Command as well: usually, the
+    // caret is in a note.
+    const menu = { key: 'Â', code: 'KeyM' };
+    assert.equal(await press(menu), true);
+    assert.equal(await press({ ...menu, metaKey: true }), false);
+    await last(page, 'menu');
+    await page.evaluate(() => document.activeElement.blur());
+    assert.equal(await press(menu), true);
+    assert.equal(await press({ ...menu, metaKey: true }), false);
+    await page.waitForFunction(() => window.calls.length === 3);
+    assert.deepEqual(
+      await page.evaluate(() =>
+        ['text', 'menu', 'app'].map(
+          name => registry.get(`targets.${name}`).keyBinding.binding
+        )
       ),
-      '$mod+Alt+Shift+KeyC'
+      ['$mod+Alt+Shift+KeyC', '$mod+Alt+Shift+M', '$mod+Shift+KeyJ']
     );
+  },
+  { platform: 'MacIntel' }
+);
+
+await check(
+  'Option hides the letter, and the key code still names it',
+  async page => {
+    await single(page);
+    const press = init =>
+      pressRaw(page, {
+        altKey: true,
+        shiftKey: true,
+        metaKey: true,
+        ...init,
+      });
+    for (const init of [
+      // Option can give ASCII characters and dead keys.
+      { key: '@', code: 'KeyM' },
+      { key: 'Dead', code: 'KeyM' },
+      // M is at Semicolon on AZERTY.
+      { key: 'Ò', code: 'Semicolon', keyCode: 77 },
+    ]) {
+      await page.evaluate(() => (window.calls.length = 0));
+      await select(page, 'left', 0, 0, 5);
+      assert.equal(await press(init), false, `${init.key} was not handled`);
+      await last(page, 'menu');
+    }
+    await page.evaluate(() => (window.calls.length = 0));
+    // "," is at KeyM on AZERTY.
+    const comma = { key: '∞', code: 'KeyM', keyCode: 188 };
+    assert.equal(await press(comma), true);
+    await settle(page);
+    assert.deepEqual(await calls(page), []);
   },
   { platform: 'MacIntel' }
 );
@@ -509,6 +575,49 @@ await check('markers stay in every pane and act on their block', async page => {
   await badges('right').waitFor({ state: 'detached' });
 });
 
+await check('a pane reached by keyboard becomes the active one', async page => {
+  await page.evaluate(async () => {
+    addNote('a');
+    addNote('b', ['other note']);
+    await start();
+    await openEditor('a', 'left');
+    await openEditor('b', 'right');
+    splitView({ left: 'a', right: 'b' });
+  });
+  await page.waitForFunction(() => host.binding.activeDocId === 'a');
+  await page.evaluate(() => {
+    ctx.ui.registerBlockMarkers('targets.mark').set('b', [blocks.b[0]]);
+  });
+  await line(page, 'left').click();
+  const active = () => page.evaluate(() => host.binding.activeDocId);
+  const badge = page.locator('[data-pane="right"] .affine-ext-marker');
+  await badge.focus();
+  // Focus alone can come from the app, such as when a dialog closes.
+  assert.equal(await active(), 'a');
+  await page.keyboard.press('Enter');
+  assert.equal((await last(page, 'mark')).doc, 'b');
+  assert.equal(await active(), 'b');
+  await line(page, 'left').click();
+  assert.equal(await active(), 'a');
+  // The caret, moved there without a click.
+  await page.evaluate(() => {
+    const pane = document.querySelector('[data-pane="right"]');
+    const line = pane.querySelector('affine-paragraph v-line');
+    line.closest('[contenteditable="true"]').focus();
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()?.data !== 'other note');
+    getSelection().collapse(walker.currentNode, 2);
+  });
+  await page.keyboard.press(`${mod}+Shift+G`);
+  const at = await last(page, 'write');
+  assert.deepEqual(
+    [at.doc, at.id],
+    ['b', await page.evaluate(() => blocks.b[0])]
+  );
+  assert.equal(await page.getByText('Document changed').count(), 0);
+  assert.equal(await page.getByText('Action unavailable').count(), 0);
+});
+
 await check('the pane used last counts for a note open twice', async page => {
   await single(page);
   await page.evaluate(() => openEditor('a', 'again'));
@@ -592,6 +701,40 @@ await check(
     assert.deepEqual(await calls(page), []);
     await page.keyboard.press(`${mod}+Shift+G`);
     await last(page, 'write');
+  }
+);
+
+await check(
+  'another note while the plugin starts stops the command',
+  async page => {
+    await page.evaluate(async () => {
+      addNote('a');
+      addNote('b', ['other note']);
+      activate('a');
+      const { promise, resolve } = Promise.withResolvers();
+      window.finish = resolve;
+      await start({ lazy: true, activating: promise });
+      await openEditor('a', 'left');
+      await openEditor('b', 'right');
+    });
+    // Nothing is selected, so no target tells which note was meant.
+    assert.equal(await page.evaluate(() => host.actions.read().length), 0);
+    await page.evaluate(() => {
+      window.running = registry.get('targets.write').run();
+      activate('b', false, true);
+      finish();
+    });
+    await notice(page, 'Document changed');
+    await page.evaluate(() => running);
+    assert.deepEqual(await calls(page), []);
+    // The same note again is no reason to stop.
+    await page.evaluate(() => {
+      const running = registry.get('targets.write').run();
+      views.peek.dispose();
+      activate('b', false, true);
+      return running;
+    });
+    assert.equal(await last(page, 'write'), null);
   }
 );
 

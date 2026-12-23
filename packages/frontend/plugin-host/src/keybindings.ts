@@ -20,13 +20,14 @@ const split = (keybinding: string): Press[] =>
     });
 
 const printable =
-  /^(?:.|(?:Key|Digit|Bracket|Intl).+|Backquote|Minus|Equal|Backslash|Semicolon|Quote|Comma|Period|Slash|Space)$/u;
+  /^(?:.|(?:Key|Digit|Bracket|Intl).+|Numpad(?:\d|Add|Comma|Decimal|Divide|Equal|Multiply|Subtract)|Backquote|Minus|Equal|Backslash|Semicolon|Quote|Comma|Period|Slash|Space)$/u;
 
 /**
- * On Apple devices, Option with a character key types text in the editor. A
- * shortcut that would replace it also needs Command there.
+ * On Apple devices, Option with a character key types text. A shortcut that
+ * would replace it also needs Command there, whatever its scope: the caret is
+ * usually in a note.
  */
-export function editorKeybinding(keybinding: string) {
+export function systemKeybinding(keybinding: string) {
   if (!isApple()) {
     return keybinding;
   }
@@ -51,15 +52,28 @@ function isHeld(event: KeyboardEvent, name: string) {
   );
 }
 
-function isKey({ key: pressed, code }: KeyboardEvent, key: string) {
-  if (/^[a-z]$/i.test(key) && !/^[a-z]$/i.test(pressed)) {
-    // Another alphabet, or Option. Only the position of the key is left.
-    return code === `Key${key.toUpperCase()}`;
+function isKey(event: KeyboardEvent, key: string) {
+  const { key: pressed, code, keyCode } = event;
+  if (pressed.toUpperCase() === key.toUpperCase() || code === key) {
+    return true;
   }
-  if (/^\d$/.test(key) && /^\P{ASCII}$/u.test(pressed)) {
-    return code === `Digit${key}`;
+  // Option changes the character of any key, also to an ASCII one.
+  const option = isApple() && event.altKey;
+  if (/^\d$/.test(key)) {
+    return (option || /^\P{ASCII}$/u.test(pressed)) && code === `Digit${key}`;
   }
-  return pressed.toUpperCase() === key.toUpperCase() || code === key;
+  // A Latin layout has the letter on another key, so this one is not meant.
+  if (
+    !/^[a-z]$/i.test(key) ||
+    (!option && /^(?:[ -~]|\p{Script=Latin})$/u.test(pressed))
+  ) {
+    return false;
+  }
+  // Browsers derive keyCode from the layout without Option, and from the
+  // position if the layout has another alphabet.
+  return keyCode
+    ? String.fromCharCode(keyCode) === key.toUpperCase()
+    : code === `Key${key.toUpperCase()}`;
 }
 
 function matches(event: KeyboardEvent, { held, key }: Press) {

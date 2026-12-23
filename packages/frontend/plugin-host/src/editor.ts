@@ -405,6 +405,8 @@ export class EditorBridge {
       this.host.execute(id, ...args).catch(error => notify(errorText(error)))
   ) {
     const { actions, binding } = this.host;
+    // Without a target, the command acts on the active note.
+    const { workspace: startedIn, activeDocId: startedOn } = binding;
     const check = () => {
       const { workspace } = binding;
       const now = targets.map(at => ({
@@ -413,9 +415,9 @@ export class EditorBridge {
           at.writable && !!workspace && isWritable(binding, workspace, at.doc),
       }));
       if (
-        now.some(
-          at => at.doc !== binding.activeDocId || !isTargetValid(binding, at)
-        )
+        workspace !== startedIn ||
+        binding.activeDocId !== startedOn ||
+        now.some(at => at.doc !== startedOn || !isTargetValid(binding, at))
       ) {
         notify(I18n['com.affine.plugins.doc-changed']());
         return;

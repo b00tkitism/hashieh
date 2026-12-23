@@ -5,7 +5,7 @@ import type { Source } from './actions';
 import type { EditorBridge } from './editor';
 import { PluginError } from './errors';
 import { Glyph } from './glyph';
-import { bindKeys, editorKeybinding } from './keybindings';
+import { bindKeys, systemKeybinding } from './keybindings';
 import type { Options } from './plugin';
 
 // Plugin commands in AFFiNE's palette, and native commands for plugins. The
@@ -30,10 +30,7 @@ export function commandPalette(
         const target = editor && bridge();
         return target ? target.launch(id, source, run) : run();
       };
-      const binding =
-        keybinding && scope === 'editor'
-          ? editorKeybinding(keybinding)
-          : keybinding;
+      const binding = keybinding && systemKeybinding(keybinding);
       const unregister = registry()?.registerAffineCommand({
         id,
         label: title,

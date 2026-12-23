@@ -116,6 +116,8 @@ const seams = {
     'PluginDocument',
   ],
   'core/src/commands/registry/registry.ts': ['skipRegister'],
+  // Plugins see the note in the active pane, also when only keys were used.
+  'core/src/modules/workbench/view/workbench-root.tsx': ['watchUse'],
   // editor.ts adds plugin commands to the menus under these names.
   '../../blocksuite/affine/shared/src/services/toolbar-service/registry.ts': [
     'AffineToolbarModuleIdentifier',

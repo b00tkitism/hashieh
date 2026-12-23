@@ -7,7 +7,7 @@ import { AffineSchemas } from '@blocksuite/affine/schemas';
 import * as std from '@blocksuite/affine/std';
 import { Schema, Text } from '@blocksuite/affine/store';
 import { TestWorkspace } from '@blocksuite/affine/store/test';
-import { createElement } from 'react';
+import { createElement, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as Y from 'yjs';
 
@@ -15,7 +15,9 @@ import { TestAffineEditorContainer } from '../../../../../blocksuite/integration
 import { effects } from '../../../../../blocksuite/integration-test/src/effects';
 import { getTestStoreManager } from '../../../../../blocksuite/integration-test/src/store';
 import { getTestViewManager } from '../../../../../blocksuite/integration-test/src/view';
+import { LiveData, useLiveData } from '../../../../common/infra/src/livedata';
 import * as registry from '../../../core/src/commands/registry';
+import { watchUse } from '../../../core/src/modules/workbench/view/watch-use';
 import { ActiveViews } from '../../src/active-views';
 import { EditorBridge } from '../../src/editor';
 import { PluginViewBridge } from '../../src/editor-lifecycle';
@@ -37,7 +39,7 @@ const commands = [
     '$mod+Shift+KeyH',
     { surfaces: ['slash'], flavours: ['affine:paragraph'] },
   ],
-  ['menu', 'Alt+Shift+KeyM', { surfaces: ['slash'] }],
+  ['menu', 'Alt+Shift+M', { surfaces: ['slash'] }],
   ['app', '$mod+Shift+KeyJ', undefined],
   ['anywhere', '$mod+Shift+KeyU', { surfaces: ['slash'], write: true }, 'app'],
 ].map(([name, keybinding, editor, keybindingScope]) => ({
@@ -162,6 +164,35 @@ window.activate = (name, readonly = false, overlay = false) => {
     readonly,
     overlay,
   });
+};
+const activePane = new LiveData();
+/** What the detail page does: only the active pane has a PluginDocument. */
+function PaneDocument({ pane, name }) {
+  const active = useLiveData(activePane) === pane;
+  useEffect(() => {
+    if (active) {
+      const view = views.show({
+        provider: pane,
+        workspace,
+        id: name,
+        readonly: false,
+        overlay: false,
+      });
+      return () => view.dispose();
+    }
+  }, [active, pane, name]);
+  return null;
+}
+/** Split view: using a pane makes it the active one. */
+window.splitView = notes => {
+  for (const [pane, name] of Object.entries(notes)) {
+    const use = () => activePane.next(pane);
+    watchUse(document.querySelector(`.pane[data-pane="${pane}"]`), use);
+    createRoot(document.createElement('div')).render(
+      createElement(PaneDocument, { pane, name })
+    );
+  }
+  activePane.next(Object.keys(notes)[0]);
 };
 window.showSheet = () => {
   const el = document.createElement('div');
