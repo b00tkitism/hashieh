@@ -56,7 +56,7 @@ export const calloutToParagraphCommand: Command<
 
     // Remove current block after text has been merged
     deleteJoinedBlock(model, previousBlock.id, {
-      deleteChildren: false,
+      bringChildrenTo: previousBlock,
     });
 
     // Focus at merge point in previous block
@@ -64,13 +64,14 @@ export const calloutToParagraphCommand: Command<
   } else if (previousBlock && !hasText) {
     // Move cursor to end of previous block
     doc.deleteBlock(model, {
-      deleteChildren: false,
+      bringChildrenTo: previousBlock,
     });
 
     const previousText = previousBlock.text || new Text();
     focusTextModel(std, previousBlock.id, previousText.length);
   } else {
-    // No previous block, select the entire callout
+    // No previous block, select the entire callout. Nested lines stay in it,
+    // and blocks that it does not accept move below it.
     doc.deleteBlock(model, {
       deleteChildren: false,
     });

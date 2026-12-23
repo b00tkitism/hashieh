@@ -41,9 +41,8 @@ export const DividerMarkdownExtension =
         });
         store.addBlock<DividerBlockModel>(
           DividerBlockSchema.model.flavour,
-          {
-            children: model.children,
-          },
+          // The line stays below the divider and keeps its nested blocks.
+          {},
           parent,
           index
         );

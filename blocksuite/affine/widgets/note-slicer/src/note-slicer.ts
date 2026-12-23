@@ -234,8 +234,8 @@ export class NoteSlicer extends WidgetComponent<RootBlockModel> {
     const noteTop = noteRect.top;
     const noteBottom = noteRect.bottom;
 
-    for (let i = 0; i < this._anchorNote.children.length - 1; i++) {
-      const child = this._anchorNote.children[i];
+    const lines = this._anchorNote.children.filter(child => !child.isUnknown);
+    for (const child of lines.slice(0, -1)) {
       const rect = this.host.view.getBlock(child.id)?.getBoundingClientRect();
 
       if (rect && rect.bottom > noteTop && rect.bottom < noteBottom) {

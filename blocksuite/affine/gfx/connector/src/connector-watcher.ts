@@ -4,17 +4,17 @@ import {
   surfaceMiddlewareExtension,
 } from '@blocksuite/affine-block-surface';
 import type { ConnectorElementModel } from '@blocksuite/affine-model';
-import type { GfxModel } from '@blocksuite/std/gfx';
+import { getGfxBlockById, type GfxModel } from '@blocksuite/std/gfx';
 
 import { ConnectorPathGenerator } from './connector-manager';
 
 export const connectorWatcher: SurfaceMiddleware = (
   surface: SurfaceBlockModel
 ) => {
-  const hasElementById = (id: string) =>
-    surface.hasElementById(id) || surface.store.hasBlock(id);
   const elementGetter = (id: string) =>
-    surface.getElementById(id) ?? (surface.store.getModelById(id) as GfxModel);
+    (surface.getElementById(id) ??
+      getGfxBlockById(surface.store, id)) as GfxModel;
+  const hasElementById = (id: string) => !!elementGetter(id);
   const updateConnectorPath = (connector: ConnectorElementModel) => {
     if (
       ((connector.source?.id && hasElementById(connector.source.id)) ||

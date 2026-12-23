@@ -19,6 +19,7 @@ import {
 import { GfxExtension } from './extension.js';
 import type { GfxController } from './index.js';
 import {
+  getGfxBlockById,
   type GfxGroupCompatibleInterface,
   isGfxGroupCompatibleModel,
 } from './model/base.js';
@@ -153,11 +154,7 @@ export class LayerManager extends GfxExtension {
   private _getModelById(id: string): GfxModel | null {
     if (!this._surface) return null;
 
-    return (
-      this._surface.getElementById(id) ??
-      (this._doc.getModelById(id) as GfxModel | undefined) ??
-      null
-    );
+    return this._surface.getElementById(id) ?? getGfxBlockById(this._doc, id);
   }
 
   private _getRelatedGroupElements(

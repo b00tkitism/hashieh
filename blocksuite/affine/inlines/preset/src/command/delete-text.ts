@@ -61,21 +61,38 @@ export const deleteTextCommand: Command<{
   if (!toText) return;
 
   const { store } = ctx.std;
-  if (ctx.deleteHiddenBlocks) {
-    selectedElements
-      // Only content blocks are copied from a text selection, not a note.
-      .filter(el => el.model.role === 'content')
-      .flatMap(el => el.model.children)
-      .filter(({ id }) =>
-        isHiddenBlockInTextSelection(store, id, textSelection)
-      )
-      .forEach(model => store.deleteBlock(model));
-  }
+  const hidden = ctx.deleteHiddenBlocks
+    ? selectedElements
+        // Only content blocks are copied from a text selection, not a note.
+        .filter(el => el.model.role === 'content')
+        .flatMap(el => el.model.children)
+        .filter(({ id }) =>
+          isHiddenBlockInTextSelection(store, id, textSelection)
+        )
+    : [];
+  const setCaret = () =>
+    ctx.std.selection.setGroup('note', [
+      ctx.std.selection.create(TextSelection, {
+        from: {
+          blockId: from.blockId,
+          index: from.index,
+          length: 0,
+        },
+        to: null,
+      }),
+    ]);
 
   fromText.delete(from.index, from.length);
   toText.delete(0, to.length);
 
   fromText.join(toText);
+
+  if (hidden.length) {
+    // While lines are selected, every deleted block makes the toolbar visit all
+    // of them. Undo restores the selection from before the first change.
+    setCaret();
+    hidden.forEach(model => store.deleteBlock(model));
+  }
 
   selectedElements
     .filter(el => el.model.id !== fromElement.model.id)
@@ -100,16 +117,7 @@ export const deleteTextCommand: Command<{
       }
     });
 
-  ctx.std.selection.setGroup('note', [
-    ctx.std.selection.create(TextSelection, {
-      from: {
-        blockId: from.blockId,
-        index: from.index,
-        length: 0,
-      },
-      to: null,
-    }),
-  ]);
+  setCaret();
 
   next();
 };

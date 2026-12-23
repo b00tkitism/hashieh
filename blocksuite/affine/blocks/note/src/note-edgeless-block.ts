@@ -483,7 +483,7 @@ export const EdgelessNoteInteraction =
                     return;
                   }
 
-                  if (model.children.length === 0) {
+                  if (!model.firstChild()) {
                     const blockId = std.store.addBlock(
                       'affine:paragraph',
                       { type: 'text' },

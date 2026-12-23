@@ -1,12 +1,13 @@
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
 import * as Y from 'yjs';
 
-import { isPureObject, native2Y } from '../../reactive/index.js';
+import { native2Y } from '../../reactive/index.js';
 import type { Schema } from '../../schema/index.js';
 import { transferHooks } from '../../transfer-hooks.js';
 import type { BlockModel } from '../block/block-model.js';
 import type { YBlock } from '../block/types.js';
 import { internalPrimitives } from '../block/zod.js';
+import { flattenProps } from './utils.js';
 
 export class DocCRUD {
   get root(): string | null {
@@ -42,6 +43,55 @@ export class DocCRUD {
     if (index === -1) return null;
 
     return fn(index, parent);
+  }
+
+  /**
+   * A block without a parent is lost for the user, although it stays in the
+   * document. Give the children of a deleted block a place, unless another
+   * block already lists them: at the position of the deleted block, or after
+   * the nearest container that does not accept them.
+   */
+  private _keepDetachedChildren(
+    children: string[],
+    parent: string,
+    index: number
+  ) {
+    if (children.length === 0 || !this.root) return;
+    const attached = new Set<string>();
+    const visit = (id: string) => {
+      if (attached.has(id)) return;
+      attached.add(id);
+      this._yBlocks.get(id)?.get('sys:children').forEach(visit);
+    };
+    visit(this.root);
+
+    const detached = children.filter(
+      id => this._yBlocks.has(id) && !attached.has(id)
+    );
+    const flavourOf = (id: string) =>
+      this._yBlocks.get(id)?.get('sys:flavour') as string;
+    // Insert from last to first, so that the position stays the same.
+    detached.reverse().forEach(id => {
+      let target = parent;
+      let position = index;
+      while (!this._schema.isValid(flavourOf(id), flavourOf(target))) {
+        const next = this.getParent(target);
+        if (!next) {
+          // No container accepts it. Keep it close to where it was.
+          target = parent;
+          position = index;
+          break;
+        }
+        position =
+          this._yBlocks
+            .get(next)!
+            .get('sys:children')
+            .toArray()
+            .indexOf(target) + 1;
+        target = next;
+      }
+      this._yBlocks.get(target)!.get('sys:children').insert(position, [id]);
+    });
   }
 
   addBlock(
@@ -98,17 +148,9 @@ export class DocCRUD {
 
     const isFlatData = schema.model.isFlatData;
     if (isFlatData) {
-      const run = (obj: unknown, basePath: string) => {
-        if (isPureObject(obj)) {
-          Object.entries(obj).forEach(([key, value]) => {
-            const fullPath = basePath ? `${basePath}.${key}` : key;
-            run(value, fullPath);
-          });
-        } else {
-          yBlock.set(`prop:${basePath}`, native2Y(obj));
-        }
-      };
-      run(props, '');
+      Object.entries(flattenProps(props)).forEach(([path, value]) => {
+        yBlock.set(`prop:${path}`, native2Y(value));
+      });
     } else {
       Object.entries(props).forEach(([key, value]) => {
         if (value === undefined) return;
@@ -225,7 +267,10 @@ export class DocCRUD {
         };
 
         yModelChildren.forEach(id => deleteById(id));
+        return;
       }
+
+      this._keepDetachedChildren(yModelChildren.toArray(), parent, modelIndex);
     };
 
     apply();

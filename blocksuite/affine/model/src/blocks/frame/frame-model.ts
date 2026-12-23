@@ -1,6 +1,5 @@
 import { Bound } from '@blocksuite/global/gfx';
 import type {
-  GfxBlockElementModel,
   GfxCompatibleProps,
   GfxElementGeometry,
   GfxGroupCompatibleInterface,
@@ -11,6 +10,7 @@ import {
   canSafeAddToContainer,
   descendantElementsImpl,
   generateKeyBetweenV2,
+  getGfxBlockById,
   GfxCompatible,
   gfxGroupCompatibleSymbol,
   hasDescendantElementImpl,
@@ -80,7 +80,7 @@ export class FrameBlockModel
     for (const key of this.childIds) {
       const element =
         this.surface.getElementById(key) ||
-        (this.surface.store.getModelById(key) as GfxBlockElementModel);
+        getGfxBlockById(this.surface.store, key);
 
       element && elements.push(element);
     }

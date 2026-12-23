@@ -34,8 +34,7 @@ import type {
   GfxGroupCompatibleInterface,
   PointTestOptions,
 } from '../base.js';
-import { gfxGroupCompatibleSymbol } from '../base.js';
-import type { GfxBlockElementModel } from '../gfx-block-model.js';
+import { getGfxBlockById, gfxGroupCompatibleSymbol } from '../base.js';
 import type { GfxGroupModel, GfxModel } from '../model.js';
 import {
   convertProps,
@@ -401,7 +400,7 @@ export abstract class GfxGroupLikeElementModel<
     for (const key of this.childIds) {
       const element =
         this.surface.getElementById(key) ||
-        (this.surface.store.getModelById(key) as GfxBlockElementModel);
+        getGfxBlockById(this.surface.store, key);
 
       element && elements.push(element);
     }

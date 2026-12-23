@@ -21,15 +21,19 @@ export function getNextContinuousNumberedLists(
   if (!model) return [];
   const parent = doc.getParent(model);
   if (!parent) return [];
-  const modelIndex = parent.children.indexOf(model);
+  // The user cannot see a block of an absent plugin, so it ends no list.
+  const siblings = parent.children.filter(
+    child => child === model || !child.isUnknown
+  );
+  const modelIndex = siblings.indexOf(model);
   if (modelIndex === -1) return [];
 
-  const firstNotNumberedListIndex = parent.children.findIndex(
+  const firstNotNumberedListIndex = siblings.findIndex(
     (model, i) =>
       i > modelIndex &&
       (!matchModels(model, [ListBlockModel]) || model.props.type !== 'numbered')
   );
-  const newContinuousLists = parent.children.slice(
+  const newContinuousLists = siblings.slice(
     modelIndex + 1,
     firstNotNumberedListIndex === -1 ? undefined : firstNotNumberedListIndex
   );
@@ -71,8 +75,7 @@ export function correctNumberedListsOrderToPrev(
     // step 1
     const parent = doc.getParent(model);
     if (!parent) return;
-    const index = parent.children.indexOf(model);
-    const previousSibling = index > 0 ? parent.children[index - 1] : null;
+    const previousSibling = doc.getPrev(model);
 
     if (
       previousSibling &&

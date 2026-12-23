@@ -432,14 +432,15 @@ export class GridManager extends GfxExtension {
           });
           lastChildMap.forEach((_, id) => {
             const model = store.getModelById(id);
-            if (model) {
-              this.remove(model as GfxBlockElementModel);
+            if (model instanceof GfxBlockElementModel) {
+              this.remove(model);
             }
           });
           currentChildMap.forEach((_, id) => {
             const model = store.getModelById(id);
-            if (model) {
-              this.add(model as GfxBlockElementModel);
+            // A block of an absent plugin has no known place on the canvas.
+            if (model instanceof GfxBlockElementModel) {
+              this.add(model);
             }
           });
           lastChildMap = new Map(currentChildMap);

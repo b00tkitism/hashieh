@@ -55,6 +55,7 @@ export type {
   PointTestOptions,
 } from './model/base.js';
 export {
+  getGfxBlockById,
   gfxGroupCompatibleSymbol,
   isGfxGroupCompatibleModel,
 } from './model/base.js';

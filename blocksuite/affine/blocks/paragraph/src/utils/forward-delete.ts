@@ -19,7 +19,7 @@ import {
   type BlockStdScope,
   TextSelection,
 } from '@blocksuite/std';
-import { deleteJoinedBlock } from '@blocksuite/store';
+import { canKeepChildren, deleteJoinedBlock } from '@blocksuite/store';
 
 export function forwardDelete(std: BlockStdScope) {
   const { store, host } = std;
@@ -58,31 +58,25 @@ export function forwardDelete(std: BlockStdScope) {
   }
 
   if (matchModels(nextSibling, [ParagraphBlockModel, ListBlockModel])) {
+    if (!canKeepChildren(nextSibling, model, parent)) return false;
     model.props.text.join(nextSibling.props.text);
-    if (nextSibling.children) {
-      const parent = store.getParent(nextSibling);
-      if (!parent) return false;
-      store.moveBlocks(nextSibling.children, parent, model, false);
-    }
-
-    deleteJoinedBlock(nextSibling, model.id);
+    deleteJoinedBlock(nextSibling, model.id, { bringChildrenTo: parent });
     return true;
   }
 
   const nextBlock = getNextContentBlock(host, model);
   if (nextBlock?.text) {
-    model.props.text.join(nextBlock.text);
-    if (nextBlock.children) {
-      const parent = store.getParent(nextBlock);
-      if (!parent) return false;
-      store.moveBlocks(
-        nextBlock.children,
-        parent,
-        store.getParent(model),
-        false
-      );
+    const nextBlockParent = store.getParent(nextBlock);
+    if (
+      !nextBlockParent ||
+      !canKeepChildren(nextBlock, model, nextBlockParent)
+    ) {
+      return false;
     }
-    deleteJoinedBlock(nextBlock, model.id);
+    model.props.text.join(nextBlock.text);
+    deleteJoinedBlock(nextBlock, model.id, {
+      bringChildrenTo: nextBlockParent,
+    });
     return true;
   }
 

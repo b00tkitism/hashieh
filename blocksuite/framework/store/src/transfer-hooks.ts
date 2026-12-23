@@ -86,15 +86,44 @@ function replaceBlocks(
   });
 }
 
+/** Whether {@link deleteJoinedBlock} can keep every child of the block. */
+export function canKeepChildren(
+  model: BlockModel,
+  target: BlockModel,
+  bringChildrenTo: BlockModel
+) {
+  const { schema } = model.store;
+  return model.children.every(
+    ({ flavour }) =>
+      schema.isValid(flavour, bringChildrenTo.flavour) ||
+      schema.isValid(flavour, target.flavour)
+  );
+}
+
 /**
  * Delete a block whose text was just joined to block `targetId`. Metadata
  * follows the text. A block that was emptied first has nothing to hand over.
+ *
+ * A child that `bringChildrenTo` does not accept follows the text too. A
+ * callout or a table accepts only lines, but a line can own a plugin's block.
  */
 export function deleteJoinedBlock(
   model: BlockModel,
   targetId: string,
   options?: Parameters<Store['deleteBlock']>[1]
 ) {
+  const { store, children } = model;
+  const target = store.getModelById(targetId);
+  const home = options?.bringChildrenTo;
+  if (target && home && home.id !== targetId) {
+    children
+      .filter(
+        ({ flavour }) =>
+          !store.schema.isValid(flavour, home.flavour) &&
+          store.schema.isValid(flavour, target.flavour)
+      )
+      .forEach(child => store.moveBlocks([child], target));
+  }
   if (model.text?.length) {
     replaceBlocks(model, targetId, true, options);
   } else {

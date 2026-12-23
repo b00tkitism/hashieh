@@ -1,10 +1,27 @@
 import type { z } from 'zod';
 
 import { SYS_KEYS } from '../../consts.js';
+import { isPureObject } from '../../reactive/index.js';
 import type { BlockModel } from '../block/block-model.js';
 import type { BlockProps, YBlock } from '../block/types.js';
 import type { BlockSchema } from '../block/zod.js';
 import { internalPrimitives } from '../block/zod.js';
+
+/** The paths and values under which a block with flat data stores its props. */
+export function flattenProps(props: Record<string, unknown>) {
+  const flat: Record<string, unknown> = {};
+  const visit = (value: unknown, path: string) => {
+    if (isPureObject(value)) {
+      Object.entries(value).forEach(([key, value]) =>
+        visit(value, path ? `${path}.${key}` : key)
+      );
+    } else {
+      flat[path] = value;
+    }
+  };
+  visit(props, '');
+  return flat;
+}
 
 export function syncBlockProps(
   schema: z.infer<typeof BlockSchema>,

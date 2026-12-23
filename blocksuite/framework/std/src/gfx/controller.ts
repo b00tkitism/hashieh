@@ -23,7 +23,7 @@ import { GridManager } from './grid.js';
 import { gfxControllerKey } from './identifiers.js';
 import { KeyboardController } from './keyboard.js';
 import { LayerManager } from './layer.js';
-import type { PointTestOptions } from './model/base.js';
+import { getGfxBlockById, type PointTestOptions } from './model/base.js';
 import { GfxBlockElementModel } from './model/gfx-block-model.js';
 import type { GfxModel } from './model/model.js';
 import { GfxPrimitiveElementModel } from './model/surface/element-model.js';
@@ -118,9 +118,7 @@ export class GfxController extends LifeCycleWatcher {
     T extends GfxModel | BlockModel<object> = GfxModel | BlockModel<object>,
   >(id: string): T | null {
     // @ts-expect-error FIXME: ts error
-    return (
-      this.surface?.getElementById(id) ?? this.doc.getBlock(id)?.model ?? null
-    );
+    return this.surface?.getElementById(id) ?? getGfxBlockById(this.doc, id);
   }
 
   /**

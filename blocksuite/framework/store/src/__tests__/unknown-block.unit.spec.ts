@@ -347,3 +347,104 @@ test('opening an older block under a newer schema writes nothing, so a peer keep
     (store.spaceDoc.getMap('blocks').get(ids.id) as YBlock).get('prop:status')
   ).toBe('ready');
 });
+
+test('a deletion that keeps the children never leaves them without a parent', () => {
+  const { update: saved, ids } = create('affine:database');
+  const { store } = open(saved);
+  const nested = store.addBlock('affine:paragraph', {}, ids.fallback);
+  const note = store.getParent(ids.parent)!;
+  store.resetHistory();
+  store.deleteBlock(ids.fallback, { deleteChildren: false });
+  expect(store.hasBlock(ids.fallback)).toBe(false);
+  // The table accepts the line but not the card, so the note takes the card.
+  expect(store.getModelById(ids.parent)?.children.map(({ id }) => id)).toEqual([
+    ids.first,
+    nested,
+    ids.last,
+  ]);
+  expect(note.children.map(({ id }) => id)).toEqual([ids.parent, ids.id]);
+  store.undo();
+  expect(store.getParent(ids.id)?.id).toBe(ids.fallback);
+
+  // Children that a new block already took over stay there.
+  const next = store.addBlock(
+    'affine:paragraph',
+    { children: store.getModelById(ids.fallback)!.children },
+    ids.parent,
+    1
+  );
+  store.deleteBlock(ids.fallback, { deleteChildren: false });
+  expect(store.getModelById(next)?.children.map(({ id }) => id)).toEqual([
+    ids.id,
+    nested,
+  ]);
+  expect(note.children.map(({ id }) => id)).toEqual([ids.parent]);
+});
+
+test('a block with flat data survives an import without its plugin', async () => {
+  const flat = BlockSchemaExtension(
+    defineBlockSchema({
+      flavour: 'org.example.cards:table',
+      metadata: { version: 2, role: 'content', isFlatData: true },
+      props: () => ({
+        rows: {} as Record<string, { title: string }>,
+        note: '',
+      }),
+    })
+  );
+  const present = open(undefined, [...native, flat]);
+  const page = present.store.addBlock('affine:page', {});
+  const parent = present.store.addBlock('affine:note', {}, page);
+  const id = present.store.addBlock(
+    'org.example.cards:table',
+    { rows: { r1: { title: 'kept' }, r2: { title: 'two' } }, note: 'n' },
+    parent
+  );
+  const raw = (doc: Y.Doc, key = id) => {
+    const block = (doc.getMap('blocks').get(key) as YBlock).toJSON();
+    return Object.fromEntries(
+      Object.entries(block).filter(([key]) => key.startsWith('prop:'))
+    );
+  };
+  const original = raw(present.store.spaceDoc);
+  expect(original).toEqual({
+    'prop:rows.r1.title': 'kept',
+    'prop:rows.r2.title': 'two',
+    'prop:note': 'n',
+  });
+
+  const exported = present.transformer().docToSnapshot(present.store)!;
+  let snapshot = JSON.parse(JSON.stringify(exported)) as DocSnapshot;
+  // Import and export twice without the plugin, then open it with the plugin.
+  for (let i = 0; i < 2; i++) {
+    const absent = open();
+    snapshot.meta.id = `copy-${i}`;
+    const imported = (await absent.transformer().snapshotToDoc(snapshot))!;
+    expect(raw(imported.spaceDoc)).toEqual(original);
+    const { store } = open(update(imported.spaceDoc), [...native, flat]);
+    const model = store.getModelById(id)!;
+    expect(model.props).toMatchObject({
+      rows: { r1: { title: 'kept' }, r2: { title: 'two' } },
+      note: 'n',
+    });
+    snapshot = JSON.parse(
+      JSON.stringify(absent.transformer().docToSnapshot(imported))
+    );
+  }
+  snapshot.meta.id = 'enabled';
+  const enabled = open(undefined, [...native, flat]);
+  const imported = (await enabled.transformer().snapshotToDoc(snapshot))!;
+  expect(raw(imported.spaceDoc)).toEqual(original);
+
+  // The same on the clipboard.
+  const slice = present
+    .transformer()
+    .sliceToSnapshot(
+      Slice.fromModels(present.store, [present.store.getModelById(id)!])
+    )!;
+  const { store, transformer } = open();
+  const root = store.addBlock('affine:page', {});
+  const target = store.addBlock('affine:note', {}, root);
+  await transformer().snapshotToSlice(slice, store, target);
+  expect(raw(store.spaceDoc)).toEqual(original);
+});

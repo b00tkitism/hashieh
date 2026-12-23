@@ -8,6 +8,7 @@ import * as Y from 'yjs';
 
 import { measureOperation } from '../../perf.js';
 import {
+  getGfxBlockById,
   type GfxGroupCompatibleInterface,
   isGfxGroupCompatibleModel,
 } from '../base.js';
@@ -173,7 +174,7 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
           return;
         }
 
-        if (this.store.hasBlock(childId)) {
+        if (getGfxBlockById(this.store, childId)) {
           deleteBlockIds.add(childId);
         }
       });

@@ -4,7 +4,11 @@ import {
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import { type BlockStdScope, TextSelection } from '@blocksuite/std';
-import { deleteJoinedBlock, type Text } from '@blocksuite/store';
+import {
+  canKeepChildren,
+  deleteJoinedBlock,
+  type Text,
+} from '@blocksuite/store';
 
 // When deleting at line end of a list block,
 // check current block's children and siblings
@@ -49,13 +53,9 @@ export function forwardDelete(std: BlockStdScope): true | undefined {
   const nextSibling = doc.getNext(model);
   const nextText = nextSibling?.text;
   if (nextSibling && nextText) {
+    if (!parent || !canKeepChildren(nextSibling, model, parent)) return;
     model.props.text.join(nextText);
-    if (nextSibling.children) {
-      if (!parent) return;
-      doc.moveBlocks(nextSibling.children, parent, model, false);
-    }
-
-    deleteJoinedBlock(nextSibling, model.id);
+    deleteJoinedBlock(nextSibling, model.id, { bringChildrenTo: parent });
     return true;
   }
 
@@ -63,13 +63,17 @@ export function forwardDelete(std: BlockStdScope): true | undefined {
   const nextBlock = getNextContentBlock(std.host, model);
   const nextBlockText = nextBlock?.text;
   if (nextBlock && nextBlockText) {
-    model.props.text.join(nextBlock.text as Text);
-    if (nextBlock.children) {
-      const nextBlockParent = doc.getParent(nextBlock);
-      if (!nextBlockParent) return;
-      doc.moveBlocks(nextBlock.children, nextBlockParent, parent, false);
+    const nextBlockParent = doc.getParent(nextBlock);
+    if (
+      !nextBlockParent ||
+      !canKeepChildren(nextBlock, model, nextBlockParent)
+    ) {
+      return;
     }
-    deleteJoinedBlock(nextBlock, model.id);
+    model.props.text.join(nextBlock.text as Text);
+    deleteJoinedBlock(nextBlock, model.id, {
+      bringChildrenTo: nextBlockParent,
+    });
   }
   return true;
 }

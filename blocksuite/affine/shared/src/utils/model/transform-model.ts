@@ -21,7 +21,10 @@ export function transformModel(
     children?: BlockModel[];
   } = {
     text: model?.text?.clone(), // should clone before `deleteBlock`
-    children: model.children,
+    // The deletion below finds a place for the others.
+    children: model.children.filter(child =>
+      doc.schema.isValid(child.flavour, flavour)
+    ),
     ...props,
   };
   const index = parent.children.indexOf(model);

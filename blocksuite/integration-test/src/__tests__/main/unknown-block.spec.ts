@@ -8,12 +8,17 @@ import { AffineSchemas } from '@blocksuite/affine/schemas';
 import { replaceSelectedTextWithBlocksCommand } from '@blocksuite/affine/shared/commands';
 import { ZipTransformer } from '@blocksuite/affine/widgets/linked-doc';
 import { updateBlockType } from '@blocksuite/affine-block-note';
+import type { SurfaceBlockModel } from '@blocksuite/affine-block-surface';
 import type {
   DatabaseBlockModel,
+  ListBlockModel,
   ParagraphBlockModel,
 } from '@blocksuite/affine-model';
 import { replaceIdMiddleware } from '@blocksuite/affine-shared/adapters';
+import { correctNumberedListsOrderToPrev } from '@blocksuite/affine-shared/utils';
+import { Bound } from '@blocksuite/global/gfx';
 import { BlockSelection, TextSelection } from '@blocksuite/std';
+import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 import {
   type BlockModel,
   BlockSchemaExtension,
@@ -755,6 +760,274 @@ describe('the block of an absent plugin', () => {
     });
   });
 
+  // Blocks that list the block as their child. More than one, or none, loses it.
+  function parentsOf(id: string) {
+    const parents: string[] = [];
+    doc.spaceDoc.getMap<Y.Map<unknown>>('blocks').forEach((block, key) => {
+      const children = block.get('sys:children') as Y.Array<string>;
+      children.forEach(child => {
+        if (child === id) parents.push(key);
+      });
+    });
+    return parents;
+  }
+
+  // Write more cards, as another client that has the plugin would.
+  function addCards(...targets: string[]) {
+    const { spaceDoc } = doc;
+    spaceDoc.transact(() => {
+      const blocks = spaceDoc.getMap<Y.Map<unknown>>('blocks');
+      targets.forEach((target, i) => {
+        blocks.set(
+          `card-${i}`,
+          new Y.Map<unknown>([
+            ['sys:id', `card-${i}`],
+            ['sys:flavour', flavour],
+            ['sys:version', 1],
+            ['sys:children', new Y.Array()],
+          ])
+        );
+        (blocks.get(target)!.get('sys:children') as Y.Array<string>).push([
+          `card-${i}`,
+        ]);
+      });
+    }, 'remote');
+  }
+
+  describe('Backspace inside a callout', () => {
+    let callout: string;
+    let nested: string;
+    beforeEach(async () => {
+      callout = doc.addBlock('affine:callout', {}, note, 1);
+      doc.moveBlocks([doc.getModelById(fallback)!], doc.getModelById(callout)!);
+      nested = doc.addBlock(
+        'affine:paragraph',
+        { text: new Text('nested') },
+        fallback
+      );
+      await wait(100);
+    });
+
+    test('joins the line above and keeps everything nested in the line', async () => {
+      const one = doc.addBlock(
+        'affine:paragraph',
+        { text: new Text('one') },
+        callout,
+        0
+      );
+      await wait(50);
+      await caret(fallback, 0);
+      await press('{Backspace}');
+      expect(doc.getModelById(one)?.text?.toString()).toBe('oneFront');
+      expect(doc.hasBlock(fallback)).toBe(false);
+      expect(parentsOf('card')).toEqual([one]);
+      expect(parentsOf(nested)).toEqual([one]);
+      expect(cards()).toEqual([{ ...saved, parent: 'oneFront' }]);
+      doc.undo();
+      expect(cards()).toEqual([saved]);
+      expect(parentsOf(nested)).toEqual([fallback]);
+    });
+
+    test('removes an empty line and keeps everything nested in it', async () => {
+      const one = doc.addBlock(
+        'affine:paragraph',
+        { text: new Text('one') },
+        callout,
+        0
+      );
+      doc.updateBlock(fallback, { text: new Text() });
+      await wait(50);
+      await caret(fallback, 0);
+      await press('{Backspace}');
+      expect(doc.hasBlock(fallback)).toBe(false);
+      expect(parentsOf('card')).toEqual([one]);
+      expect(parentsOf(nested)).toEqual([one]);
+      expect(cards()).toHaveLength(1);
+    });
+
+    test('at the first line keeps the card next to the callout', async () => {
+      await caret(fallback, 0);
+      await press('{Backspace}');
+      expect(doc.hasBlock(fallback)).toBe(false);
+      expect(parentsOf(nested)).toEqual([callout]);
+      // A callout accepts only lines, so the note takes the card.
+      expect(note.children.map(child => child.id)).toEqual([
+        first,
+        callout,
+        'card',
+        last,
+      ]);
+      expect(cards()).toHaveLength(1);
+    });
+  });
+
+  test.each(['affine:list', 'affine:paragraph'] as const)(
+    'Delete at the end of a %s keeps everything nested in the next line',
+    async lineFlavour => {
+      // A callout accepts only lines, so there the card stays with its text.
+      const inCallout = lineFlavour === 'affine:list';
+      const parent = inCallout
+        ? doc.addBlock('affine:callout', {}, note, 1)
+        : first;
+      const one = doc.addBlock(lineFlavour, { text: new Text('one') }, parent);
+      doc.moveBlocks([doc.getModelById(fallback)!], doc.getModelById(parent)!);
+      const nested = doc.addBlock(
+        'affine:paragraph',
+        { text: new Text('nested') },
+        fallback
+      );
+      await wait(100);
+      await caret(one, 3);
+      await press('{Delete}');
+      expect(doc.getModelById(one)?.text?.toString()).toBe('oneFront');
+      expect(doc.hasBlock(fallback)).toBe(false);
+      expect(parentsOf('card')).toEqual([inCallout ? one : parent]);
+      expect(parentsOf(nested)).toEqual([parent]);
+      expect(cards()).toHaveLength(1);
+    }
+  );
+
+  test('a divider typed on the fallback line does not take the card', async () => {
+    const nested = doc.addBlock(
+      'affine:paragraph',
+      { text: new Text('nested') },
+      fallback
+    );
+    await wait(50);
+    await caret(fallback, 0);
+    await userEvent.keyboard('--- ');
+    await wait(100);
+    const [divider] = doc.getModelsByFlavour('affine:divider');
+    expect(parentsOf('card')).toEqual([fallback]);
+    expect(parentsOf(nested)).toEqual([fallback]);
+    selectBlocks(divider.id);
+    await wait(50);
+    await press('{Backspace}');
+    expect(doc.hasBlock(divider.id)).toBe(false);
+    expect(lines()).toEqual(['first', 'Front', 'last']);
+    expect(doc.hasBlock(nested)).toBe(true);
+    expect(cards()).toEqual([saved]);
+  });
+
+  test('Backspace on the last visible nested line outdents it', async () => {
+    doc.moveBlocks([doc.getModelById(last)!], doc.getModelById(first)!);
+    addCards(first);
+    await wait(100);
+    await caret(last, 0);
+    await press('{Backspace}');
+    expect(doc.getParent(last)?.id).toBe(note.id);
+    expect(lines()).toEqual(['first', 'last', 'Front']);
+    expect(doc.getParent('card-0')).not.toBeNull();
+  });
+
+  test('a hidden card does not interrupt a numbered list', async () => {
+    doc.deleteBlock(first);
+    doc.deleteBlock(last);
+    const items = ['a', 'b', 'c'].map((text, i) =>
+      doc.addBlock(
+        'affine:list',
+        { type: 'numbered', order: i + 1, text: new Text(text) },
+        note
+      )
+    );
+    const [a, b] = items.map(id => doc.getModelById(id)!);
+    doc.moveBlocks([doc.getModelById('card')!], note, b);
+    doc.deleteBlock(fallback);
+    expect(note.children.map(child => child.id)).toEqual([
+      items[0],
+      'card',
+      items[1],
+      items[2],
+    ]);
+    await wait(100);
+    await caret(a.id, 1);
+    await press('{Enter}');
+    const orders = () =>
+      note.children
+        .filter(child => !child.isUnknown)
+        .map(child => (child as ListBlockModel).props.order);
+    expect(orders()).toEqual([1, 2, 3, 4]);
+    // Correct a list that starts right after the card.
+    doc.updateBlock(b, { order: 1 });
+    correctNumberedListsOrderToPrev(doc, b);
+    expect(orders()).toEqual([1, 2, 3, 4]);
+  });
+
+  test('a line whose only child is a hidden card has no collapse arrow', async () => {
+    const { std } = editor.host!;
+    const arrows = () =>
+      editor.host!.querySelectorAll('blocksuite-toggle-button').length;
+    await caret(fallback, 0);
+    std.command.exec(updateBlockType, {
+      flavour: 'affine:list',
+      props: { type: 'bulleted' },
+    });
+    await wait(50);
+    const [list] = doc.getModelsByFlavour('affine:list');
+    expect(arrows()).toBe(0);
+    const nested = doc.addBlock('affine:list', {}, list);
+    await wait(50);
+    expect(arrows()).toBe(1);
+    doc.deleteBlock(nested);
+
+    // The same for the lines below a heading.
+    doc.updateBlock(last, { type: 'h1' });
+    addCards(note.id);
+    await wait(50);
+    expect(note.children.at(-1)?.id).toBe('card-0');
+    expect(arrows()).toBe(0);
+    doc.addBlock('affine:paragraph', {}, note);
+    await wait(50);
+    expect(arrows()).toBe(1);
+  });
+
+  test('cutting many hidden cards does not visit every line for each card', async () => {
+    const count = 40;
+    const between = Array.from({ length: count }, (_, i) =>
+      doc.addBlock('affine:paragraph', { text: new Text(`${i}`) }, note, 1)
+    );
+    addCards(...between);
+    await wait(100);
+    await caret(first, 0);
+    selectText([first, 2, 3], [last, 2]);
+    await wait(100);
+    doc.resetHistory();
+    const walks = vi.spyOn(doc, 'getParent');
+    await toClipboard('cut');
+    expect(walks.mock.calls.length).toBeLessThan(count * count);
+    walks.mockRestore();
+    expect(lines()).toEqual(['fist']);
+    expect(cards()).toEqual([]);
+    doc.undo();
+    expect(lines()).toHaveLength(count + 3);
+    expect(cards()).toHaveLength(count + 1);
+    const restored = editor.host!.selection.find(TextSelection);
+    expect(restored?.from).toEqual({ blockId: first, index: 2, length: 3 });
+    expect(restored?.to).toEqual({ blockId: last, index: 0, length: 2 });
+    doc.redo();
+    expect(lines()).toEqual(['fist']);
+    await wait(50);
+    await caret(first, 2);
+    await paste();
+    expect(cards()).toHaveLength(count + 1);
+  });
+
+  test('a note that holds only a hidden card can still be written in', async () => {
+    doc.moveBlocks([doc.getModelById('card')!], note);
+    [first, fallback, last].forEach(id => doc.deleteBlock(id));
+    await wait(100);
+    const root = editor.host!.querySelector('affine-page-root')!;
+    for (const type of ['pointerdown', 'pointerup']) {
+      const init = { bubbles: true, isPrimary: true, clientX: 5, clientY: 9 };
+      root.dispatchEvent(new PointerEvent(type, init));
+    }
+    await wait(100);
+    expect(note.children.map(child => child.flavour)).toEqual([
+      flavour,
+      'affine:paragraph',
+    ]);
+  });
+
   // The same steps as DocsService.duplicate and duplicateFromTemplate.
   test('duplicating the note, or using it as a template, copies the card', async () => {
     const { workspace } = doc;
@@ -815,6 +1088,167 @@ describe('the block of an absent plugin', () => {
         .getModelsByFlavour('affine:paragraph')
         .find(model => (model as ParagraphBlockModel).children.length === 2)!;
       expect(parent.children[1].text?.toString()).toBe('last');
+    }
+  });
+});
+
+// Raw schemas can put a block on the canvas. Its model has no position here.
+describe('a canvas block of an absent plugin', () => {
+  test('leaves the canvas and the elements around it working', async () => {
+    const cleanup = await setupEditor('page');
+    const errors: unknown[] = [];
+    const add = (...values: unknown[]) =>
+      errors.push(
+        // The test machine may have no access to the fonts.
+        ...values.filter(value => (value as Error)?.name !== 'NetworkError')
+      );
+    const onError = (event: ErrorEvent | PromiseRejectionEvent) =>
+      add('reason' in event ? event.reason : event.error);
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onError);
+    const error = vi
+      .spyOn(console, 'error')
+      .mockImplementation((...args) => void add(...args));
+    try {
+      const noteId = addNote(doc);
+      const surface = doc.getModelsByFlavour(
+        'affine:surface'
+      )[0] as SurfaceBlockModel;
+      const { spaceDoc } = doc;
+      const addShape = (id: string) =>
+        spaceDoc.transact(() => {
+          const blocks = spaceDoc.getMap<Y.Map<unknown>>('blocks');
+          blocks.set(
+            id,
+            new Y.Map<unknown>([
+              ['sys:id', id],
+              ['sys:flavour', 'org.example.cards:shape'],
+              ['sys:version', 1],
+              ['sys:children', new Y.Array()],
+              ['prop:xywh', '[0,0,100,100]'],
+              ['prop:index', 'a0'],
+            ])
+          );
+          const parent = blocks.get(surface.id)!;
+          (parent.get('sys:children') as Y.Array<string>).push([id]);
+        }, 'remote');
+      addShape('early');
+      const frame = doc.addBlock(
+        'affine:frame',
+        {
+          xywh: '[0,0,400,400]',
+          childElementIds: { early: true, [noteId]: true },
+        },
+        surface
+      );
+      editor.mode = 'edgeless';
+      await wait(300);
+
+      const gfx = editor.std.get(GfxControllerIdentifier);
+      expect(gfx.tool.currentToolName$.peek()).toBe('default');
+      addShape('late');
+      const group = surface.addElement({
+        type: 'group',
+        children: new Y.Map([
+          ['late', true],
+          [noteId, true],
+        ]),
+      });
+      const connector = surface.addElement({
+        type: 'connector',
+        source: { id: 'early' },
+        target: { id: noteId },
+      });
+      await wait(100);
+      const ids = (id: string) =>
+        (
+          gfx.getElementById(id) as unknown as {
+            childElements: { id: string }[];
+          }
+        ).childElements.map(child => child.id);
+      expect(ids(frame)).toEqual([noteId]);
+      expect(ids(group)).toEqual([noteId]);
+      expect(gfx.getElementById('late')).toBeNull();
+      expect(
+        gfx.getElementsByBound(new Bound(-500, -500, 2000, 2000)).length
+      ).toBeGreaterThan(0);
+      gfx.fitToScreen();
+      gfx.selection.set({ elements: [group], editing: false });
+      await wait(100);
+
+      surface.deleteElement(connector);
+      surface.deleteElement(group);
+      expect(doc.getParent('late')?.id).toBe(surface.id);
+      doc.deleteBlock('late');
+      await wait(100);
+      expect(errors).toEqual([]);
+    } finally {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onError);
+      error.mockRestore();
+      await cleanup();
+    }
+  });
+
+  test('a text block on the canvas keeps the card of a joined line', async () => {
+    const cleanup = await setupEditor('edgeless');
+    try {
+      addNote(doc);
+      const [surface] = doc.getModelsByFlavour('affine:surface');
+      const text = doc.addBlock(
+        'affine:edgeless-text',
+        { xywh: '[0,0,300,100]' },
+        surface
+      );
+      const [one, two, three] = ['one', 'two', 'three'].map(value =>
+        doc.addBlock('affine:paragraph', { text: new Text(value) }, text)
+      );
+      const { spaceDoc } = doc;
+      spaceDoc.transact(() => {
+        const blocks = spaceDoc.getMap<Y.Map<unknown>>('blocks');
+        [two, three].forEach(line => {
+          const id = `card-of-${line}`;
+          blocks.set(
+            id,
+            new Y.Map<unknown>([
+              ['sys:id', id],
+              ['sys:flavour', flavour],
+              ['sys:version', 1],
+              ['sys:children', new Y.Array()],
+            ])
+          );
+          (blocks.get(line)!.get('sys:children') as Y.Array<string>).push([id]);
+        });
+      }, 'remote');
+      await wait(100);
+      // Key events only reach a page that has focus.
+      await userEvent.click(document.body);
+      const { std } = editor.host!;
+      const gfx = std.get(GfxControllerIdentifier);
+      gfx.selection.set({ elements: [text], editing: true });
+      await wait(100);
+      const at = async (blockId: string, index: number) => {
+        const line = editor.host!.view.getBlock(blockId)!;
+        line.querySelector<HTMLElement>('.inline-editor')!.focus();
+        await wait(50);
+        const from = { blockId, index, length: 0 };
+        std.selection.setGroup('note', [
+          std.selection.create(TextSelection, { from, to: null }),
+        ]);
+        await wait(50);
+      };
+      await at(two, 0);
+      await userEvent.keyboard('{Backspace}');
+      await wait(100);
+      expect(doc.getModelById(one)?.text?.toString()).toBe('onetwo');
+      expect(doc.getParent(`card-of-${two}`)?.id).toBe(one);
+      await at(one, 6);
+      await userEvent.keyboard('{Delete}');
+      await wait(100);
+      expect(doc.getModelById(one)?.text?.toString()).toBe('onetwothree');
+      expect(doc.getParent(`card-of-${three}`)?.id).toBe(one);
+    } finally {
+      await cleanup();
     }
   });
 });

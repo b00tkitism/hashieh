@@ -5,8 +5,10 @@ import { Subject } from 'rxjs';
 
 import { BlockModel } from '../model/block/block-model.js';
 import { type DraftModel, toDraftModel } from '../model/block/draft.js';
+import { isPluginFlavour } from '../model/block/unknown-block.js';
 import type { BlockSchemaType } from '../model/block/zod.js';
 import type { Store } from '../model/store/store.js';
+import { flattenProps } from '../model/store/utils.js';
 import type { Schema } from '../schema/schema.js';
 import { AssetsManager } from './assets.js';
 import { BaseBlockTransformer } from './base.js';
@@ -414,6 +416,9 @@ export class Transformer {
     const snapshot: BlockSnapshot = {
       type: 'block',
       ...snapshotLeaf,
+      ...(schema.model.isFlatData && isPluginFlavour(model.flavour)
+        ? { flat: true }
+        : {}),
       children,
     };
     this._slots.afterExport.next({
@@ -555,7 +560,12 @@ export class Transformer {
     for (let index = 0; index < nodes.length; index++) {
       const node = nodes[index];
       const { draft } = node;
-      const { id, flavour, props } = draft;
+      const { id, flavour } = draft;
+      const isUnknown = doc.schema.isUnknown(flavour);
+      const props =
+        isUnknown && node.snapshot.flat
+          ? flattenProps(draft.props as Record<string, unknown>)
+          : draft.props;
 
       const actualIndex =
         startIndex !== undefined ? startIndex + index : undefined;
@@ -563,7 +573,7 @@ export class Transformer {
         doc.addBlock(flavour, { id, ...props }, parentId, actualIndex);
         // Only the absent plugin can say which version its fields have.
         const { version } = node.snapshot;
-        if (version !== undefined && doc.schema.isUnknown(flavour)) {
+        if (version !== undefined && isUnknown) {
           doc.doc.yBlocks.get(id)?.set('sys:version', version);
         }
       });

@@ -306,10 +306,7 @@ export class PageRootBlockComponent extends BlockComponent<RootBlockModel> {
       );
 
       // make sure there is a block can be focused
-      if (
-        !this.store.readonly$.value &&
-        (notes.length === 0 || notes[notes.length - 1].children.length === 0)
-      ) {
+      if (!this.store.readonly$.value && !notes.at(-1)?.firstChild()) {
         this.std.command.exec(appendParagraphCommand);
         return;
       }

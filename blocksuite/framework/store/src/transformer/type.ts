@@ -9,6 +9,11 @@ export type BlockSnapshot = {
   flavour: string;
   version?: number;
   props: Record<string, unknown>;
+  /**
+   * The block stores each nested prop under its own path. Only blocks of
+   * plugins say so, for an import that cannot ask their schema.
+   */
+  flat?: boolean;
   children: BlockSnapshot[];
   /** Metadata an embedder attached on export. The embedder validates it. */
   pluginData?: unknown;
@@ -20,6 +25,7 @@ export const BlockSnapshotSchema: z.ZodType<BlockSnapshot> = z.object({
   flavour: z.string(),
   version: z.number().optional(),
   props: z.record(z.unknown()),
+  flat: z.boolean().optional(),
   children: z.lazy(() => BlockSnapshotSchema.array()),
   pluginData: z.unknown(),
 });

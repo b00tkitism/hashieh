@@ -177,7 +177,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
           })}
         >
           ${
-            this.model.children.length > 0
+            this.model.firstChild()
               ? html`
                   <blocksuite-toggle-button
                     .collapsed=${collapsed}

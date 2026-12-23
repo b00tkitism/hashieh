@@ -137,7 +137,7 @@ export const dedentListCommand: Command<{
   /**
    * eee
    */
-  const nextSibling = nextSiblings.at(0);
+  const nextSibling = nextSiblings.find(sibling => !sibling.isUnknown);
   if (nextSibling) correctNumberedListsOrderToPrev(store, nextSibling);
 
   /**

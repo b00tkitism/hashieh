@@ -28,6 +28,7 @@ import { IS_ANDROID, IS_MOBILE } from '@blocksuite/global/env';
 import { BlockSelection, type EditorHost } from '@blocksuite/std';
 import {
   type BlockModel,
+  canKeepChildren,
   deleteJoinedBlock,
   type Text,
 } from '@blocksuite/store';
@@ -56,7 +57,6 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
     return handleNoPreviousSibling(editorHost, model);
   }
 
-  const modelIndex = parent.children.indexOf(model);
   const prevSibling = doc.getPrev(model);
   if (matchModels(prevSibling, [CalloutBlockModel])) {
     editorHost.selection.setGroup('note', [
@@ -68,18 +68,9 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
   }
 
   if (matchModels(prevBlock, [ParagraphBlockModel, ListBlockModel])) {
-    if (
-      (modelIndex === -1 || modelIndex === parent.children.length - 1) &&
-      parent.role === 'content'
-    )
-      return false;
+    if (!doc.getNext(model) && parent.role === 'content') return false;
     // The deletion below would be refused after the text had been copied.
-    if (
-      !model.children.every(child =>
-        doc.schema.isValid(child.flavour, parent.flavour)
-      )
-    )
-      return false;
+    if (!canKeepChildren(model, prevBlock, parent)) return false;
 
     const lengthBeforeJoin = prevBlock.props.text?.length ?? 0;
     prevBlock.props.text.join(model.text as Text);
