@@ -1,10 +1,10 @@
 import type { BlockSnapshot, Schema } from '@blocksuite/affine/store';
 
-const INDENT = /^(?: {4}| {0,3}\t)/;
-const LIST_ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
+export const INDENT = /^(?: {4}| {0,3}\t)/;
+export const LIST_ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
 
 /** The line that ends a construct in which indentation is part of the text. */
-function getEnd(line: string): RegExp | undefined {
+export function getEnd(line: string): RegExp | undefined {
   const fence = line.match(/^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/)?.[1];
   if (fence) return new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`);
   if (/^ {0,3}\$\$\s*$/.test(line)) return /\$\$\s*$/;
@@ -28,14 +28,15 @@ export function splitNestedMarkdown(
   const sections: Section[] = [];
   let section: Section = { own: [], nested: [] };
   let end: RegExp | undefined;
-  // The last line with text, if it belongs to the section itself.
-  let above = '';
+  // Whether the lines above are standard Markdown, in which a nested item is
+  // indented by less than four spaces.
+  let isStandard = false;
   // Whether that line is part of a list item.
   let inItem = false;
   const next = () => {
     sections.push(section);
     section = { own: [], nested: [] };
-    above = '';
+    isStandard = false;
     inItem = false;
   };
   for (const line of markdown.split(/\r?\n/)) {
@@ -48,13 +49,13 @@ export function splitNestedMarkdown(
       if (section.nested.length) {
         section.nested.push(line.replace(INDENT, ''));
       } else {
-        section.own.push(line);
+        // The Markdown of a nested block can start with an indented blank line.
+        section.own.push('');
         inItem = false;
       }
       continue;
     }
-    // Under a line with a smaller indentation this is standard Markdown.
-    if (INDENT.test(line) && !/^\s+\S/.test(above)) {
+    if (INDENT.test(line) && !isStandard) {
       section.nested.push(line.replace(INDENT, ''));
       continue;
     }
@@ -69,7 +70,8 @@ export function splitNestedMarkdown(
       next();
     }
     section.own.push(line);
-    above = line;
+    if (/^\S/.test(line)) isStandard = false;
+    else if (inItem && LIST_ITEM.test(line)) isStandard = true;
     inItem ||= LIST_ITEM.test(line);
     end = getEnd(line);
   }

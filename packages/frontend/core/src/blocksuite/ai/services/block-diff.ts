@@ -5,7 +5,7 @@ import { type Container, createIdentifier } from '@blocksuite/global/di';
 import { LiveData } from '@toeverything/infra';
 import type { Subscription } from 'rxjs';
 
-import { getMarkdownParserContext } from '../../utils';
+import { getMarkdownParserContext, MovedBlocks } from '../../utils';
 import { applyPatchToDoc } from '../utils/apply-model/apply-patch-to-doc';
 import {
   generateRenderDiff,
@@ -171,6 +171,8 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
 
   private originalMarkdown: string | null = null;
   private changedMarkdown: string | null = null;
+  // The user can accept the changes of one answer in any order.
+  private moved = new MovedBlocks();
 
   isBatchingApply = false;
 
@@ -204,6 +206,7 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
 
   setChangedMarkdown(changedMarkdown: string) {
     this.changedMarkdown = changedMarkdown;
+    this.moved = new MovedBlocks();
     this.clearRejects();
     this._refreshDiff();
   }
@@ -211,6 +214,7 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
   async apply(doc: Store, changedMarkdown: string) {
     this.originalMarkdown = await this.getMarkdownFromDoc(doc);
     this.changedMarkdown = changedMarkdown;
+    this.moved = new MovedBlocks();
     this.clearRejects();
     this._refreshDiff();
   }
@@ -282,7 +286,8 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
           op: 'replace',
           id,
           content,
-        }))
+        })),
+        this.moved
       );
       for (const [anchor, blocks] of Object.entries(inserts)) {
         const from = newIds.get(anchor)?.at(-1) ?? anchor;
@@ -291,14 +296,16 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
           index = this.getBlockIndexById(doc, from) + 1;
         }
         for (const block of blocks) {
-          const ids = await applyPatchToDoc(doc, [
-            { op: 'insert', index, after: from, block },
-          ]);
+          const ids = await applyPatchToDoc(
+            doc,
+            [{ op: 'insert', index, after: from, block }],
+            this.moved
+          );
           index += ids.get(block.id)?.length ?? 0;
         }
       }
       for (const id of deletes) {
-        await applyPatchToDoc(doc, [{ op: 'delete', id }]);
+        await applyPatchToDoc(doc, [{ op: 'delete', id }], this.moved);
       }
       this.diffMap$.next({
         deletes: [],
@@ -314,13 +321,19 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
     const { type, payload } = accept;
     switch (type) {
       case 'delete': {
-        await applyPatchToDoc(doc, [{ op: 'delete', id: payload.id }]);
+        await applyPatchToDoc(
+          doc,
+          [{ op: 'delete', id: payload.id }],
+          this.moved
+        );
         break;
       }
       case 'update': {
-        const newIds = await applyPatchToDoc(doc, [
-          { op: 'replace', id: payload.id, content: payload.content },
-        ]);
+        const newIds = await applyPatchToDoc(
+          doc,
+          [{ op: 'replace', id: payload.id, content: payload.content }],
+          this.moved
+        );
         await this._settle(doc, newIds);
         break;
       }
@@ -330,14 +343,18 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
         if (payload.from !== 'HEAD') {
           baseIndex = this.getBlockIndexById(doc, payload.from) + 1;
         }
-        const newIds = await applyPatchToDoc(doc, [
-          {
-            op: 'insert',
-            index: baseIndex + payload.offset,
-            after: payload.from,
-            block,
-          },
-        ]);
+        const newIds = await applyPatchToDoc(
+          doc,
+          [
+            {
+              op: 'insert',
+              index: baseIndex + payload.offset,
+              after: payload.from,
+              block,
+            },
+          ],
+          this.moved
+        );
         await this._settle(doc, newIds);
         break;
       }

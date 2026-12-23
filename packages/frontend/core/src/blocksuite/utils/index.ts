@@ -1,2 +1,3 @@
+export * from './edit-from-markdown';
 export * from './markdown-utils';
-export { deleteForReplacement } from './update-block';
+export { deleteForReplacement, MovedBlocks } from './update-block';
