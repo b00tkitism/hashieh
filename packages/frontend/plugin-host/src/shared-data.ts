@@ -1,7 +1,15 @@
 import { catalogTransition } from './catalog-lock';
 import { PluginError } from './errors';
 import type { Json } from './json';
-import { database, enqueue, listDatabases, open, read } from './local';
+import {
+  claimedKey,
+  database,
+  enqueue,
+  listDatabases,
+  open,
+  read,
+  type RecordKey,
+} from './local';
 
 // Native clients used to keep the plugin data of every account in one place,
 // the scope that now belongs to local workspaces. Nothing recorded whose data
@@ -17,29 +25,48 @@ export type SharedData = {
   records: Map<string, string[]>;
 };
 
-const remaining = 'extensions:local:shared-device';
-const devicePattern = /^extensions:local:plugin:(.+):device$/;
+// Local workspaces keep writing to the old place, so the device data that was
+// there before the separation is copied to a scope of its own.
+const older = 'shared';
+const separated = `extensions:${older}:separated`;
 const deviceKey = (account: string, id: string) =>
   `extensions:${account}:plugin:${id}:device`;
 const choiceKey = (account: string) => `extensions:${account}:shared-data`;
 
+function deviceIds(account: string) {
+  const prefix = `extensions:${account}:plugin:`;
+  const suffix = ':device';
+  return Array.from({ length: localStorage.length }, (_, index) =>
+    localStorage.key(index)
+  ).flatMap(key =>
+    key?.startsWith(prefix) && key.endsWith(suffix)
+      ? [key.slice(prefix.length, -suffix.length)]
+      : []
+  );
+}
+
 /**
- * Note which device data predates the separation. The same place still serves
- * local workspaces, so this must run before plugins write there again.
+ * Set aside the device data from before the separation, once. This must run
+ * before plugins write again. Removing a plugin deletes its copy as well.
  */
 export function rememberSharedDevice() {
-  if (localStorage.getItem(remaining) !== null) {
-    return;
-  }
-  const ids: string[] = [];
-  for (let index = 0; index < localStorage.length; index++) {
-    const id = localStorage.key(index)?.match(devicePattern)?.[1];
-    if (id && Object.keys(values(deviceKey('local', id))).length) {
-      ids.push(id);
-    }
-  }
   try {
-    localStorage.setItem(remaining, JSON.stringify(ids));
+    if (localStorage.getItem(separated) === null) {
+      for (const id of deviceIds('local')) {
+        localStorage.setItem(deviceKey(older, id), '');
+      }
+      localStorage.setItem(separated, 'true');
+    }
+    for (const id of deviceIds(older)) {
+      const key = deviceKey(older, id);
+      // Still empty: not copied yet, because storage was full.
+      if (!localStorage.getItem(key)) {
+        localStorage.setItem(
+          key,
+          JSON.stringify(values(deviceKey('local', id)))
+        );
+      }
+    }
   } catch (error) {
     // Storage is full. Startup matters more; the next one tries again.
     console.warn(error);
@@ -64,14 +91,9 @@ function isValues(value: unknown): value is Values {
 }
 
 function sharedDevice() {
-  const ids = parse(remaining);
-  return Array.isArray(ids)
-    ? ids.filter(
-        (id): id is string =>
-          typeof id === 'string' &&
-          localStorage.getItem(deviceKey('local', id)) !== null
-      )
-    : [];
+  return deviceIds(older).filter(
+    id => Object.keys(values(deviceKey(older, id))).length
+  );
 }
 
 /** Find data that may belong to this account. `workspaces` are its own. */
@@ -126,9 +148,9 @@ export async function moveSharedData({
     const shared = new Set(sharedDevice());
     for (const id of device) {
       // Another window may have moved it to another account.
-      if (shared.delete(id)) {
+      if (shared.has(id)) {
         left += copyDevice(id, account);
-        localStorage.setItem(remaining, JSON.stringify([...shared]));
+        localStorage.removeItem(deviceKey(older, id));
       }
     }
     for (const [id, workspaces] of records) {
@@ -142,9 +164,8 @@ export async function moveSharedData({
   return left;
 }
 
-// Local workspaces keep using the original, so this one is a copy.
 function copyDevice(id: string, account: string) {
-  const { settings, ...source } = values(deviceKey('local', id));
+  const { settings, ...source } = values(deviceKey(older, id));
   const key = deviceKey(account, id);
   const { settings: ownSettings, ...target } = values(key);
   let left = 0;
@@ -191,32 +212,39 @@ async function moveRecords(from: string, to: string, workspaces: string[]) {
     );
     const source = await withStore(from, 'readonly', async store => ({
       version: await read<number>(store.get(collection)),
-      keys: await read(store.getAllKeys(range)),
+      keys: (await read(store.getAllKeys(range))) as RecordKey[],
       items: await read<Item[]>(store.getAll(range)),
     }));
     const moved = await withStore(to, 'readwrite', async store => {
       const version = await read(store.get(collection));
-      if (version !== undefined && version !== source.version) {
-        return [];
+      if (version === undefined) {
+        store.put(source.version, collection);
       }
-      store.put(source.version, collection);
-      const indexes: number[] = [];
+      const direct = version === undefined || version === source.version;
+      const copies: { index: number; target: IDBValidKey }[] = [];
       for (const [index, key] of source.keys.entries()) {
         const own = await read(store.get(key));
-        if (own === undefined) {
-          store.put(source.items[index], key);
-          indexes.push(index);
-        } else if (same(own, source.items[index])) {
+        if (!direct && own !== undefined) {
+          continue;
+        }
+        // Only the plugin can convert another format. It does so when it next
+        // opens the collection.
+        const target = direct ? key : claimedKey(key, source.version);
+        const saved = direct ? own : await read(store.get(target));
+        if (saved === undefined) {
+          store.put(source.items[index], target);
+          copies.push({ index, target });
+        } else if (same(saved, source.items[index])) {
           // An earlier move stopped before it deleted the original.
-          indexes.push(index);
+          copies.push({ index, target });
         }
       }
-      return indexes;
+      return copies;
     });
     left += source.keys.length - moved.length;
     await withStore(to, 'readonly', async store => {
-      for (const index of moved) {
-        const copy = await read(store.get(source.keys[index]));
+      for (const { index, target } of moved) {
+        const copy = await read(store.get(target));
         if (!same(copy, source.items[index])) {
           throw new PluginError(
             'unavailable',
@@ -226,7 +254,7 @@ async function moveRecords(from: string, to: string, workspaces: string[]) {
       }
     });
     await withStore(from, 'readwrite', async store => {
-      for (const index of moved) {
+      for (const { index } of moved) {
         const key = source.keys[index];
         const current: Item | undefined = await read(store.get(key));
         if (current?.revision === source.items[index].revision) {

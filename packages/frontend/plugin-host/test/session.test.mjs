@@ -127,6 +127,12 @@ for (const [name, code, onLine, answer] of [
   ['a slow server', 'timeout', true, timeout],
   ['a failed connection', 'transport', true, unreachable],
   ['a server error', 'transport', true, unavailable],
+  [
+    'a gateway that gave up',
+    'timeout',
+    true,
+    () => new Response(null, { status: 504 }),
+  ],
   ['a login page', 'transport', true, () => new Response('<html>')],
   ['another account', 'permission_denied', true, signedIn({ id: 'bob' })],
   ['a signed-out session', 'permission_denied', true, signedIn(null)],

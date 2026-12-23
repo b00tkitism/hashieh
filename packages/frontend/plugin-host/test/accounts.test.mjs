@@ -496,12 +496,13 @@ test('claiming older data never replaces what the account already has', async ()
   page.ctx.settings.set('theme', 'new');
   page.ctx.storage.device.set('draft', 'new');
   await (await openDrafts(page.ctx)).commit([{ key: 'one', value: 'new' }]);
+  // An empty collection in a newer format is nothing the account has.
   page.open(client.cloud('version'));
   await page.ctx.storage.local.open('drafts', { version: 3 });
   const { findSharedData, moveSharedData } = page.shared;
   const found = await findSharedData('alice', ['merge', 'version']);
-  // Two device values, one record, and two records in another format.
-  assert.equal(await moveSharedData(found), 5);
+  // Two device values and one record.
+  assert.equal(await moveSharedData(found), 3);
   page.close();
   page = await client.open(client.cloud('merge'));
   assert.equal(page.ctx.settings.get('theme'), 'new');
@@ -516,8 +517,56 @@ test('claiming older data never replaces what the account already has', async ()
       ...(await page.shared.findSharedData('alice', ['merge', 'version']))
         .records,
     ],
-    [[id, ['merge', 'version']]]
+    [[id, ['merge']]]
   );
+  page.close();
+});
+
+test('older records in another format reach the account through the plugin migration', async t => {
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, ['newer', 'older']);
+  let page = await client.open(client.cloud('newer'));
+  const open = (version, migrate) =>
+    page.ctx.storage.local.open('drafts', { version, history: 1, migrate });
+  const upgrade = (key, value, from) =>
+    typeof value === 'string' ? `${value} v${from} to v3` : value;
+  // The new release opened the account's collection before the user answered.
+  const own = await open(3, upgrade);
+  await own.commit([{ key: 'own', value: 'mine' }]);
+  // Here the account still uses an older release.
+  page.open(client.cloud('older'));
+  await open(1);
+  const { findSharedData, moveSharedData } = page.shared;
+  const found = await findSharedData('alice', ['newer', 'older']);
+  assert.equal(await moveSharedData(found), 0);
+  assert.equal(await moveSharedData(found), 0);
+  const left = await findSharedData('alice', ['newer', 'older']);
+  assert.equal(left, undefined);
+  page.close();
+
+  page = await client.open(client.cloud('newer'));
+  // Records that wait are invisible, and harmless to a plugin without migrate.
+  assert.deepEqual(await (await open(3)).keys(), ['own']);
+  const warn = t.mock.method(console, 'warn', () => {});
+  let drafts = await open(3, () => {
+    throw new Error('Unsupported');
+  });
+  assert.equal(warn.mock.callCount(), 2);
+  assert.deepEqual(await drafts.keys(), ['own']);
+  drafts = await open(3, upgrade);
+  assert.deepEqual(await drafts.keys(), ['one', 'own', 'scene']);
+  assert.equal((await drafts.get('one')).value, 'old v2 to v3');
+  assert.equal((await drafts.get('own')).value, 'mine');
+  assert.equal((await drafts.get('scene')).value.byteLength, 3);
+  // They are converted once, so a deleted one does not return.
+  await drafts.commit([{ key: 'one', delete: true }]);
+  assert.deepEqual(await (await open(3, upgrade)).keys(), ['own', 'scene']);
+
+  page.open(client.cloud('older'));
+  assert.deepEqual(await (await open(1)).keys(), []);
+  drafts = await open(2, value => value);
+  assert.equal((await drafts.get('one')).value, 'old');
+  assert.equal((await drafts.history('one'))[0].value, 'first');
   page.close();
 });
 
@@ -562,27 +611,85 @@ test('data written after the separation is never offered to another account', as
   page.close();
 });
 
+test('a plugin installed again after the separation has no older data', async () => {
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, []);
+  let page = await client.open(client.local('again'));
+  await page.host.removeCatalogPlugin(id);
+  page.close();
+  page = await client.open(client.local('again'));
+  page.ctx.storage.device.set('draft', 'written after separation');
+  page.close();
+  page = await client.open(client.cloud('again-cloud'));
+  assert.equal(await page.shared.findSharedData('alice', []), undefined);
+  page.close();
+});
+
+test('an account gets older device data without what local workspaces wrote since', async () => {
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, []);
+  let page = await client.open(client.local('since'));
+  page.ctx.storage.device.set('draft', 'device');
+  page.ctx.storage.device.set('later', 'device');
+  page.close();
+  page = await client.open(client.cloud('since-cloud'));
+  const found = await page.shared.findSharedData('alice', []);
+  assert.equal(await page.shared.moveSharedData(found), 0);
+  assert.deepEqual(page.ctx.storage.device.entries(), { draft: 'old' });
+  assert.equal(await page.shared.findSharedData('bob', []), undefined);
+  page.open(client.local('since'));
+  assert.deepEqual(page.ctx.storage.device.entries(), {
+    draft: 'device',
+    later: 'device',
+  });
+  page.close();
+});
+
+test('older device data is set aside later if storage is full at first', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, []);
+  const { setItem } = client.localStorage;
+  client.localStorage.setItem = (key, text) => {
+    if (text.length > 20) throw new DOMException('Full', 'QuotaExceededError');
+    setItem(key, text);
+  };
+  let page = await client.open(client.cloud('full'));
+  assert.equal(await page.shared.findSharedData('alice', []), undefined);
+  page.close();
+  client.localStorage.setItem = setItem;
+  page = await client.open(client.cloud('full'));
+  const found = await page.shared.findSharedData('alice', []);
+  assert.deepEqual(found.device, [id]);
+  await page.shared.moveSharedData(found);
+  assert.equal(page.ctx.storage.device.get('draft'), 'old');
+  page.close();
+});
+
 test('the user decides whose older data it is, once', async t => {
   const window = new Window();
   t.after(() => window.close());
   const client = createClient('desktop', { user: alice });
   await shareData(client, ['dialog']);
   const page = await client.open(client.cloud('dialog'));
-  const { offerSharedData } = await loadModule(
-    '../src/shared-data-review.ts',
-    {
-      window,
-      document: window.document,
-      HTMLElement: window.HTMLElement,
-      localStorage: client.localStorage,
-    },
-    {
-      '@affine/i18n': { I18n: { 'com.affine.plugins.close': () => 'Close' } },
-    }
-  );
+  // Each call is a new page load.
+  const load = () =>
+    loadModule(
+      '../src/shared-data-review.ts',
+      {
+        window,
+        document: window.document,
+        HTMLElement: window.HTMLElement,
+        localStorage: client.localStorage,
+      },
+      {
+        '@affine/i18n': { I18n: { 'com.affine.plugins.close': () => 'Close' } },
+      }
+    );
+  let review = await load();
   let reloads = 0;
-  const offer = account =>
-    offerSharedData(page.host, account, ['dialog'], () => reloads++);
+  const offer = (account, workspaces = ['dialog']) =>
+    review.offerSharedData(page.host, account, workspaces, () => reloads++);
   const dialogs = () => [...window.document.querySelectorAll('dialog')];
   const click = label =>
     [...dialogs()[0].querySelectorAll('button')]
@@ -596,10 +703,18 @@ test('the user decides whose older data it is, once', async t => {
   assert.match(dialogs()[0].textContent, new RegExp(id));
   click('Close');
   assert.equal(dialogs().length, 0);
-  // Closing decides nothing.
+  // Opening more workspaces does not ask again, but Settings still offers it.
+  await offer(alice, ['another']);
+  await offer(alice);
+  assert.equal(dialogs().length, 0);
+  page.host.reviewSharedData();
+  click('Close');
+  // Closing decides nothing, so the next start asks again.
+  review = await load();
   await offer(alice);
   click('Keep separate');
   assert.equal(dialogs().length, 0);
+  review = await load();
   await offer(alice);
   assert.equal(dialogs().length, 0);
   assert.equal(page.ctx.storage.device.get('draft'), undefined);

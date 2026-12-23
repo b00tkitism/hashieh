@@ -12,11 +12,14 @@ import { ui } from './ui';
 type Account = { id: string; label: string; email?: string };
 
 let reviewing: Lifetime | undefined;
+/** Accounts that were asked since the page loaded. */
+const asked = new Set<string>();
 
 /**
- * Ask once whether data from before accounts were separated belongs to this
- * account. Closing the dialog asks again at the next start. Settings offers
- * the same choice for as long as such data exists.
+ * Ask whether data from before accounts were separated belongs to this
+ * account. Every workspace that opens calls this, but the user is asked once.
+ * Closing the dialog asks again at the next start. Settings offers the same
+ * choice for as long as such data exists.
  */
 export async function offerSharedData(
   runtime: Host,
@@ -32,7 +35,8 @@ export async function offerSharedData(
   const review = found && (() => present(runtime, account, found, reload));
   runtime.reviewSharedData = review;
   runtime.update();
-  if (review && !hasKeptSeparate(account.id)) {
+  if (review && !asked.has(account.id) && !hasKeptSeparate(account.id)) {
+    asked.add(account.id);
     review();
   }
 }

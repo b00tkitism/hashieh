@@ -21,6 +21,18 @@ const databases = 'affine-plugin-local:';
 export const database = (account: string, id: string) =>
   databases + JSON.stringify([account, id]);
 
+export type RecordKey = [workspace: string, collection: string, key: string];
+
+/**
+ * Where a record from before accounts were separated waits if its collection
+ * has another format version by now. Arrays sort after every string, so no
+ * plugin sees these keys.
+ */
+export const claimedKey = (
+  [workspace, collection, key]: RecordKey,
+  version: number
+) => [workspace, collection, [version, key]];
+
 /** Every account and plugin with local collections on this device. */
 export async function listDatabases() {
   // Older WebKit cannot list databases.
@@ -158,6 +170,44 @@ export function localStorageAPI(
       return [...prefix, key];
     };
     const range = IDBKeyRange.bound(prefix, [...prefix, []], true, true);
+    /** Bring in the records that claimedKey() set aside, newest format first. */
+    async function adopt(store: IDBObjectStore, validate: () => void) {
+      const claimed = await read(
+        store.getAllKeys(
+          IDBKeyRange.bound([...prefix, []], [...prefix, [[]]], true, true)
+        )
+      );
+      for (const saved of claimed.reverse()) {
+        const [from, key] = (saved as [string, string, [number, string]])[2];
+        const target = [...prefix, key];
+        if (
+          from > version ||
+          (from < version && !migrate) ||
+          (await read(store.getKey(target))) !== undefined
+        ) {
+          continue;
+        }
+        let item: Item = await read(store.get(saved));
+        validate();
+        if (from < version && migrate) {
+          try {
+            item = {
+              value: detached(migrate(key, item.value, from)),
+              revision: crypto.randomUUID(),
+              history: [],
+            };
+          } catch (error) {
+            // The account's own records must stay usable. A later version of
+            // the plugin may be able to convert this one.
+            console.warn('Could not migrate older plugin data', error);
+            continue;
+          }
+          validate();
+        }
+        store.put(item, target);
+        store.delete(saved);
+      }
+    }
     async function run<T>(
       mode: IDBTransactionMode,
       fn: (store: IDBObjectStore) => Promise<T>,
@@ -229,6 +279,9 @@ export function localStorageAPI(
             }
           }
           store.put(version, prefix);
+        }
+        if (initialize) {
+          await adopt(store, validate);
         }
         const result = await fn(store);
         validate();

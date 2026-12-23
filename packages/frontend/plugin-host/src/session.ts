@@ -32,7 +32,7 @@ async function lookup(limitMs: number): Promise<Session> {
       signal: AbortSignal.timeout(limitMs),
     });
     if (!response.ok) {
-      return unreachable('unavailable');
+      return unreachable(response.status === 504 ? 'timeout' : 'unavailable');
     }
     const session = await response.json();
     if (!session || typeof session !== 'object' || Array.isArray(session)) {

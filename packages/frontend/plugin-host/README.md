@@ -182,7 +182,10 @@ differ. The page reloads when the account of the open workspace changes.
 Earlier versions kept the native data of all accounts together. It stays hidden
 in server workspaces until the user says in a dialog whose it is; Settings offers
 the same choice later. Every value is copied and read back before its original
-is deleted, and never replaces one that the account already has.
+is deleted, and never replaces one that the account already has. If a collection
+has a newer format by then, its older records wait until the plugin opens it and
+its `migrate` function converts them. Only device data from before the
+separation is offered, not what local workspaces wrote afterwards.
 
 Web and mobile web check `/api/auth/session` before reading the account's
 catalog URL. A failed first lookup is repeated once with a longer limit. If
