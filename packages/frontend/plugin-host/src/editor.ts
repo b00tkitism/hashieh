@@ -18,8 +18,10 @@ import {
 } from './action-menus';
 import type { Source } from './actions';
 import { canvasTools } from './canvas-native';
+import { caretOf, composedCaret, placeAt } from './caret';
 import { errorText } from './errors';
 import type { Host } from './host';
+import type { Page } from './input-shared';
 import { isField } from './keybindings';
 import { isLocked, rectsOf, selections, selectPlaces } from './selection';
 import {
@@ -135,6 +137,7 @@ export class EditorBridge {
     actions.presented.subscribe(() =>
       this.editors.forEach(editor => refreshToolbar(editor))
     );
+    host.input.connect(this.page());
     binding.activeChanged.subscribe(() => {
       actions.selectionChanged.emit();
       this.refresh();
@@ -258,7 +261,7 @@ export class EditorBridge {
 
   // The editor that receives this key. Menus, dialogs and input fields keep
   // their keys, also fields inside a block.
-  private receiver(event: KeyboardEvent) {
+  private receiver(event: Event) {
     const [inner] = event.composedPath();
     if (isField(inner) || (inner instanceof HTMLElement && isOwnText(inner))) {
       return;
@@ -278,6 +281,66 @@ export class EditorBridge {
       return;
     }
     return editor;
+  }
+
+  /** What `ctx.editor` needs from the editors. */
+  private page(): Page {
+    return {
+      noteOf: event => {
+        const editor = this.receiver(event);
+        return editor && this.isNote(editor) ? editor : undefined;
+      },
+      noteUnder: ({ target }) => {
+        const editor = [...this.editors].find(
+          e => target instanceof Element && target.closest('editor-host') === e
+        );
+        return editor && this.isNote(editor) ? editor : undefined;
+      },
+      current: () => this.current(),
+      hasFocus: editor => editor.contains(document.activeElement),
+      selected: editor => {
+        this.syncShortcutSelection(editor);
+        return this.selected(editor);
+      },
+      caret: (editor, composed) => {
+        const caret =
+          caretOf(editor) ?? (composed ? composedCaret(editor) : undefined);
+        const at = caret && this.target(editor, caret.id);
+        return (
+          at && {
+            ...caret,
+            // The selection of the editor can lag behind the caret.
+            at: {
+              ...at,
+              kind: 'text',
+              offset: caret.offset,
+              length: 0,
+              selected: '',
+            },
+          }
+        );
+      },
+      under: (editor, x, y) => {
+        const place = placeAt(editor, x, y);
+        const at = place && this.target(editor, place.id);
+        if (!at) {
+          return;
+        }
+        const cell = ['affine:table', 'affine:database'].includes(at.flavour);
+        const whole = { ...at, offset: -1, length: 0, selected: '' };
+        return place.offset === undefined
+          ? { ...whole, kind: cell ? 'cell' : 'block' }
+          : { ...whole, kind: 'text', offset: place.offset };
+      },
+      select: (editor, places) =>
+        selectPlaces(
+          editor,
+          places,
+          (editor, id) => this.target(editor, id),
+          (editor, selection) => this.between(editor, selection)
+        ),
+      rects: rectsOf,
+    };
   }
 
   /**

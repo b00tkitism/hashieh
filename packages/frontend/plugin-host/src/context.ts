@@ -5,6 +5,7 @@ import { dataAPI } from './data';
 import { PluginError } from './errors';
 import { platformFiles } from './files';
 import type { Host } from './host';
+import { noteOpener } from './input-shared';
 import type { Json } from './json';
 import { abortable } from './lifetime';
 import { localStorageAPI } from './local';
@@ -152,6 +153,10 @@ export function createContext(
     }),
   };
 
+  const internals =
+    manifest.tier === 'internals'
+      ? host.extensions.internals(entry)
+      : undefined;
   return {
     plugin: Object.freeze({
       id,
@@ -326,6 +331,18 @@ export function createContext(
         return host.entries.get(dependency)?.exports;
       },
     },
-    ...(manifest.tier === 'internals' ? host.extensions.internals(entry) : {}),
+    ...internals,
+    editor: {
+      ...host.input.context(
+        {
+          lifetime,
+          checkWrite: () => check('workspace.write'),
+          open: noteOpener(data.docs.get, host.binding),
+        },
+        checkInteractive
+      ),
+      // Hooks into the editor itself have the same name there.
+      ...internals?.editor,
+    },
   };
 }

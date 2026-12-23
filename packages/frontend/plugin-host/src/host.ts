@@ -11,6 +11,7 @@ import { catalogTransition, whileUsingFiles } from './catalog-lock';
 import { createContext } from './context';
 import { Decorations } from './decorations';
 import { DocMenus } from './doc-menus';
+import { EditorInput } from './editor-input';
 import { errorText, parse, PluginError, storageError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import { Grants } from './grants';
@@ -126,6 +127,7 @@ export class Host {
   readonly views = new ViewRegistry(this);
   readonly docMenus = new DocMenus(this);
   readonly shortcuts: Shortcuts;
+  readonly input: EditorInput;
   readonly grants: Grants;
   readonly unsavedWork: UnsavedWork;
   /**
@@ -169,6 +171,7 @@ export class Host {
 
   constructor(private readonly options: Options) {
     this.shortcuts = new Shortcuts(options.storage);
+    this.input = new EditorInput(this.binding, this.actions.selectionChanged);
     this.ai = new AITools(this, options);
     if (options.aiEdits && options.aiReview) {
       const proposals = new AIProposals(

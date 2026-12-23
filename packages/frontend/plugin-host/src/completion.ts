@@ -1,0 +1,640 @@
+import { I18n } from '@affine/i18n';
+import type { EditorHost } from '@blocksuite/affine/std';
+
+import { endComposition, isPlainText } from './caret';
+import { PluginError } from './errors';
+import { endingHere, lineBefore, replaceTyped } from './input-rules';
+import {
+  accepts,
+  checkFunction,
+  checkOptions,
+  type DocHandle,
+  Ordered,
+  type Owner,
+  type Page,
+  type Registered,
+  type TextRange,
+} from './input-shared';
+import { copy } from './json';
+import { abortable, assertSynchronous } from './lifetime';
+import { follow, type Layer, openLayer } from './popover';
+import type { Target } from './targets';
+import { topModal } from './toasts';
+import type { WorkspaceBinding } from './workspace';
+
+export type Item = {
+  title: string;
+  description?: string;
+  icon?: string;
+  /** What replaces the text without `apply`. The default is the title. */
+  text?: string;
+};
+export type CompletionOptions<T extends Item> = {
+  trigger: string | RegExp;
+  flavours?: string[];
+  priority?: number;
+  provide(
+    query: string,
+    context: { signal: AbortSignal; selection: Target }
+  ): readonly T[] | Promise<readonly T[]>;
+  apply?(item: T, context: { doc: DocHandle; range: TextRange }): void;
+};
+type Provider = Registered<
+  Pick<CompletionOptions<Item>, 'provide' | 'apply'> & {
+    find(line: string): { start: number; query: string } | undefined;
+    /** A search with spaces ends when it finds nothing. */
+    spaces: boolean;
+  }
+>;
+type Search = {
+  provider: Provider;
+  range: TextRange;
+  query: string;
+  /** The text from the trigger to the caret. */
+  text: string;
+  abort: AbortController;
+  /** Undefined until the plugin has answered. */
+  items?: readonly Item[];
+};
+type Row = { search: Search; item: Item };
+
+const maxItems = 100;
+const maxQuery = 100;
+/** How long the last list stays while the plugin looks for another one. */
+const patience = 200;
+// AFFiNE opens its own menus for these.
+const taken = ['/', '@', '[['];
+
+const style = `
+.affine-ext-completions {
+  position: fixed;
+  z-index: 2147483000;
+  box-sizing: border-box;
+  inset: var(--panel-top) auto var(--panel-bottom) var(--panel-left);
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(320px, var(--panel-space));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--affine-v2-layer-insideBorder-border, #8884);
+  border-radius: var(--affine-popover-radius, 8px);
+  background: var(--affine-v2-layer-background-overlayPanel, Canvas);
+  color: var(--affine-v2-text-primary, CanvasText);
+  box-shadow: var(--affine-menu-shadow, 0 8px 32px #0002);
+  font: 400 14px/1.5 var(--affine-font-family, system-ui);
+  user-select: none;
+}
+.affine-ext-completions.ext-away { visibility: hidden }
+.affine-ext-completions[aria-busy='true'] { opacity: 0.7 }
+.affine-ext-completions [role='option'] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.affine-ext-completions [aria-selected='true'] {
+  background: var(--affine-v2-layer-background-hoverOverlay, #8882);
+}
+.affine-ext-completions span { min-width: 0; overflow-wrap: anywhere }
+.affine-ext-completions small {
+  display: block;
+  color: var(--affine-v2-text-secondary, #777);
+}
+.affine-ext-completions svg { flex: none }
+.affine-ext-completions [role='status'] {
+  padding: 4px 8px;
+  color: var(--affine-v2-text-secondary, #777);
+}
+@media (pointer: coarse) {
+  .affine-ext-completions [role='option'] { min-height: 44px }
+}
+@media (forced-colors: active) {
+  .affine-ext-completions [aria-selected='true'] { outline: 2px solid Highlight }
+}
+`;
+
+function finder(trigger: string | RegExp): Provider['find'] {
+  if (trigger instanceof RegExp) {
+    const expression = endingHere(trigger);
+    return line => {
+      const match = expression.exec(line);
+      return match?.[0]
+        ? { start: match.index, query: match[1] ?? match[0] }
+        : undefined;
+    };
+  }
+  if (typeof trigger !== 'string' || !trigger.trim() || trigger.length > 20) {
+    throw new PluginError(
+      'invalid',
+      'Expected a trigger of 1 to 20 characters'
+    );
+  }
+  if (taken.some(own => trigger.startsWith(own))) {
+    throw new PluginError('conflict', `AFFiNE uses ${trigger} itself`);
+  }
+  return line => {
+    const start = line.lastIndexOf(trigger);
+    const query = line.slice(start + trigger.length);
+    return start < 0 ||
+      // 10:30 is no search for 30.
+      /[\p{L}\p{N}]$/u.test(line.slice(0, start)) ||
+      /^\s/.test(query) ||
+      query.length > maxQuery
+      ? undefined
+      : { start, query };
+  };
+}
+
+function checkItems(items: unknown): readonly Item[] {
+  if (
+    !Array.isArray(items) ||
+    !items.every(
+      item =>
+        typeof item?.title === 'string' &&
+        [item.description, item.icon, item.text].every(value =>
+          ['undefined', 'string'].includes(typeof value)
+        )
+    )
+  ) {
+    throw new PluginError('invalid', 'Expected a list of items with a title');
+  }
+  return items.slice(0, maxItems);
+}
+
+const place = ({ docId, blockId, offset }: TextRange) =>
+  [docId, blockId, offset].join();
+
+/** Suggestions beside the caret while the user types. */
+export class Completions {
+  private readonly providers = new Ordered<Provider>();
+  private note?: EditorHost;
+  private searches: Search[] = [];
+  /** Where the user has closed the list, until that text is gone. */
+  private readonly dismissed = new Set<string>();
+  private list?: List;
+  private timer?: ReturnType<typeof setTimeout>;
+  private frame = 0;
+  /** The caret moves while an item is put into the text. */
+  private accepting = false;
+
+  constructor(
+    private readonly page: () => Page | undefined,
+    binding: WorkspaceBinding
+  ) {
+    binding.closed.subscribe(() => this.close());
+  }
+
+  get any() {
+    return this.providers.all.length > 0;
+  }
+
+  add(options: CompletionOptions<Item>, owner: Owner) {
+    const { trigger, provide, apply } = options;
+    checkFunction(provide, 'provide');
+    if (apply !== undefined) {
+      checkFunction(apply, 'apply');
+    }
+    const { lifetime } = owner;
+    const provider: Provider = {
+      ...checkOptions(options),
+      owner,
+      find: finder(trigger),
+      spaces: typeof trigger === 'string',
+      provide: lifetime.timed('editor:completion', (query, context) =>
+        provide(query, context)
+      ),
+      apply:
+        apply &&
+        lifetime.timed('editor:completion.apply', (item, context) =>
+          apply(item, context)
+        ),
+    };
+    const remove = this.providers.add(provider);
+    return () => {
+      remove();
+      this.drop(search => search.provider === provider);
+    };
+  }
+
+  /** The text before the caret has changed. */
+  typed(note: EditorHost) {
+    if (!this.accepting) {
+      this.update(note, true);
+    }
+  }
+
+  /** The caret can be elsewhere now, or the text can have changed. */
+  moved() {
+    if (this.note && !this.frame) {
+      // The text field learns of the new caret after the editor does.
+      this.frame = requestAnimationFrame(() => {
+        this.frame = 0;
+        if (this.note && !this.accepting) {
+          this.update(this.note, false);
+        }
+      });
+    }
+  }
+
+  private update(note: EditorHost, typed: boolean) {
+    const page = this.page();
+    const caret = page?.caret(note, true);
+    if (!page || !caret?.at.writable || !page.hasFocus(note)) {
+      this.close();
+      return;
+    }
+    const { start, line } = lineBefore(caret.text, caret.offset);
+    const found: Search[] = [];
+    const seen = new Set<string>();
+    for (const provider of this.providers.all) {
+      const match = accepts(provider, [caret.at]) && provider.find(line);
+      if (!match) {
+        continue;
+      }
+      const range: TextRange = {
+        docId: caret.at.doc,
+        blockId: caret.id,
+        flavour: caret.at.flavour,
+        offset: start + match.start,
+        length: line.length - match.start,
+      };
+      const at = place(range);
+      seen.add(at);
+      const { query } = match;
+      const previous = this.searches.find(
+        search => search.provider === provider && place(search.range) === at
+      );
+      if (previous?.query === query) {
+        found.push(previous);
+        continue;
+      }
+      const searching = provider.spaces && /\s/.test(query);
+      if (
+        this.dismissed.has(at) ||
+        // Only typing opens a list, and only at a new word.
+        (!previous && (!typed || searching)) ||
+        (previous?.items?.length === 0 && searching) ||
+        !isPlainText(note, range.blockId, range.offset, range.length)
+      ) {
+        continue;
+      }
+      found.push({
+        provider,
+        range,
+        query,
+        text: line.slice(match.start),
+        abort: new AbortController(),
+      });
+    }
+    for (const at of this.dismissed) {
+      if (!seen.has(at)) {
+        this.dismissed.delete(at);
+      }
+    }
+    const started = found.filter(search => !this.searches.includes(search));
+    this.searches
+      .filter(search => !found.includes(search))
+      .forEach(({ abort }) => abort.abort());
+    this.searches = found;
+    this.note = note;
+    if (!found.length) {
+      this.close();
+      return;
+    }
+    started.forEach(search => this.start(search, caret.at));
+    if (started.length) {
+      this.show();
+    }
+  }
+
+  private start(search: Search, selection: Target) {
+    const { provider, query, abort } = search;
+    const { lifetime } = provider.owner;
+    const signal = AbortSignal.any([abort.signal, lifetime.signal]);
+    const answer = (items: readonly Item[]) => {
+      // An answer to an older question is not shown.
+      if (!signal.aborted && this.searches.includes(search)) {
+        search.items = items;
+        this.show();
+      }
+    };
+    (async () =>
+      abortable(
+        signal,
+        Promise.resolve(
+          provider.provide(query, { signal, selection: copy(selection) })
+        )
+      ))()
+      .then(items => answer(checkItems(items)))
+      .catch(error => {
+        if (!signal.aborted) {
+          if (error instanceof PluginError && error.code === 'invalid') {
+            lifetime.report('editor:completion', error);
+          }
+          answer([]);
+        }
+      });
+  }
+
+  private show(waited = false) {
+    clearTimeout(this.timer);
+    const { note, searches } = this;
+    const page = this.page();
+    const isWaiting = searches.some(({ items }) => !items);
+    const rows = searches.flatMap(search =>
+      (search.items ?? []).map((item): Row => ({ search, item }))
+    );
+    if (isWaiting && !waited && !rows.length) {
+      // Answers often come at once. The last list stays until then, so that it
+      // does not flicker, but nothing in it can be chosen.
+      this.list?.wait();
+      this.timer = setTimeout(() => this.show(true), patience);
+      return;
+    }
+    if (!page || !note || (!rows.length && !isWaiting)) {
+      this.list?.close();
+      this.list = undefined;
+      return;
+    }
+    const { range } = searches[0];
+    this.list ??= new List(
+      note,
+      () => {
+        const at = this.searches[0]?.range ?? range;
+        const caret = page.caret(note, true);
+        return caret
+          ? page.rects(note, {
+              ...caret.at,
+              id: at.blockId,
+              offset: at.offset,
+              length: 0,
+            })[0]
+          : undefined;
+      },
+      row => this.choose(row),
+      () => this.dismiss()
+    );
+    this.list.show(rows, isWaiting);
+  }
+
+  /** Put the chosen item into the text. False if there is none. */
+  accept() {
+    const row = this.list?.active;
+    if (row) {
+      this.choose(row);
+    }
+    return !!row;
+  }
+
+  private choose({ search, item }: Row) {
+    const { note } = this;
+    const page = this.page();
+    const { provider, range, text } = search;
+    const { owner, apply } = provider;
+    this.close();
+    if (!page || !note) {
+      return;
+    }
+    this.accepting = true;
+    // The note does not have a word yet that is being composed.
+    const hasText = () =>
+      note.store
+        .getBlock(range.blockId)
+        ?.model.text?.yText.toString()
+        .slice(range.offset, range.offset + range.length) === text;
+    const write = (doc: DocHandle) => {
+      if (apply) {
+        assertSynchronous(apply(item, { doc, range: { ...range } }), 'apply');
+      } else {
+        doc.replaceText(
+          range.blockId,
+          range.offset,
+          range.length,
+          item.text ?? item.title,
+          { inherit: 'left' }
+        );
+      }
+    };
+    endComposition(note, hasText)
+      .then(() => replaceTyped(page, note, range, text, owner, write))
+      .catch(error => owner.lifetime.report('editor:completion', error))
+      .finally(() => {
+        this.accepting = false;
+      });
+  }
+
+  private dismiss() {
+    this.searches.forEach(({ range }) => this.dismissed.add(place(range)));
+    this.close();
+  }
+
+  private drop(isGone: (search: Search) => boolean) {
+    const gone = this.searches.filter(isGone);
+    if (gone.length) {
+      gone.forEach(({ abort }) => abort.abort());
+      this.searches = this.searches.filter(search => !gone.includes(search));
+      this.show();
+    }
+  }
+
+  close() {
+    clearTimeout(this.timer);
+    this.searches.forEach(({ abort }) => abort.abort());
+    this.searches = [];
+    this.note = undefined;
+    this.list?.close();
+    this.list = undefined;
+  }
+}
+
+let lists = 0;
+
+/** A listbox that leaves the focus in the text. */
+class List {
+  private readonly dialog = document.createElement('div');
+  private readonly body = document.createElement('div');
+  private readonly id = `affine-ext-completions-${++lists}`;
+  private readonly focused = document.activeElement;
+  private readonly attributes: [string, string | null][];
+  private readonly stop: () => void;
+  private rows: Row[] = [];
+  private index = 0;
+  private ready = false;
+
+  constructor(
+    note: EditorHost,
+    position: () => DOMRect | undefined,
+    private readonly choose: (row: Row) => void,
+    dismiss: () => void
+  ) {
+    const { dialog, body, focused, id } = this;
+    dialog.className = 'affine-ext-completions';
+    const css = document.createElement('style');
+    css.textContent = style;
+    body.id = id;
+    body.setAttribute('role', 'listbox');
+    body.setAttribute('aria-label', I18n['com.affine.plugins.suggestions']());
+    dialog.append(css, body);
+    // A press must not take the focus, which also closes on-screen keyboards.
+    dialog.addEventListener('pointerdown', event => event.preventDefault());
+    dialog.addEventListener('mousedown', event => event.preventDefault());
+    this.attributes = [
+      'aria-controls',
+      'aria-activedescendant',
+      'aria-autocomplete',
+    ].map(name => [name, focused?.getAttribute(name) ?? null]);
+    focused?.setAttribute('aria-controls', id);
+    focused?.setAttribute('aria-autocomplete', 'list');
+    (topModal() ?? document.body).append(dialog);
+    const layer: Layer = {
+      dialog,
+      popover: true,
+      origin: note,
+      onKeyDown: event => this.onKeyDown(event, dismiss),
+      requestClose: dismiss,
+      asks: () => false,
+    };
+    const closeLayer = openLayer(layer);
+    const unfollow = follow({
+      layer,
+      header: css,
+      body,
+      first: position(),
+      place: position,
+      lost: dismiss,
+      keep: false,
+    });
+    this.stop = () => {
+      unfollow();
+      closeLayer();
+    };
+  }
+
+  /** The item that Enter takes. */
+  get active(): Row | undefined {
+    return this.ready ? this.rows[this.index] : undefined;
+  }
+
+  wait() {
+    this.ready = false;
+    this.dialog.setAttribute('aria-busy', 'true');
+  }
+
+  show(rows: Row[], isWaiting: boolean) {
+    // More answers keep what the user has moved to.
+    const { active } = this;
+    this.rows = rows;
+    this.index = Math.max(
+      active ? rows.findIndex(({ item }) => item === active.item) : 0,
+      0
+    );
+    this.ready = true;
+    this.dialog.removeAttribute('aria-busy');
+    const options = rows.map(({ item }, index) => {
+      const option = document.createElement('div');
+      option.id = `${this.id}-${index}`;
+      option.setAttribute('role', 'option');
+      if (item.icon) {
+        option.append(glyph(item.icon));
+      }
+      const label = document.createElement('span');
+      label.dir = 'auto';
+      label.textContent = item.title;
+      if (item.description) {
+        const description = document.createElement('small');
+        description.dir = 'auto';
+        description.textContent = item.description;
+        label.append(description);
+      }
+      option.append(label);
+      option.addEventListener('pointermove', () => this.move(index, false));
+      option.addEventListener('click', () => {
+        const row = this.ready ? this.rows[index] : undefined;
+        if (row) {
+          this.choose(row);
+        }
+      });
+      return option;
+    });
+    this.body.replaceChildren(...options);
+    this.dialog.querySelector('[role=status]')?.remove();
+    if (isWaiting) {
+      const status = document.createElement('div');
+      status.setAttribute('role', 'status');
+      status.textContent = I18n['com.affine.loading']();
+      this.dialog.append(status);
+    }
+    this.move(this.index);
+  }
+
+  private move(index: number, scroll = true) {
+    this.index = index;
+    [...this.body.children].forEach((option, i) => {
+      option.setAttribute('aria-selected', String(i === index));
+      if (i === index && scroll) {
+        option.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    const option = this.body.children[index];
+    if (option) {
+      this.focused?.setAttribute('aria-activedescendant', option.id);
+    } else {
+      this.focused?.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  private onKeyDown(event: KeyboardEvent, dismiss: () => void) {
+    const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
+    if (event.isComposing || ctrlKey || metaKey || altKey || shiftKey) {
+      return;
+    }
+    if (key === 'Escape') {
+      dismiss();
+    } else if (!this.active) {
+      return;
+    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+      const { length } = this.rows;
+      this.move((this.index + (key === 'ArrowDown' ? 1 : length - 1)) % length);
+    } else if (key === 'Enter' || key === 'Tab') {
+      this.choose(this.active);
+    } else {
+      return;
+    }
+    event.preventDefault();
+  }
+
+  close() {
+    this.stop();
+    this.dialog.remove();
+    for (const [name, value] of this.attributes) {
+      if (value === null) {
+        this.focused?.removeAttribute(name);
+      } else {
+        this.focused?.setAttribute(name, value);
+      }
+    }
+  }
+}
+
+function glyph(path: string) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const shape = document.createElementNS(svg.namespaceURI, 'path');
+  for (const [name, value] of Object.entries({
+    viewBox: '0 0 24 24',
+    width: '20',
+    height: '20',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.75',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  })) {
+    svg.setAttribute(name, value);
+  }
+  shape.setAttribute('d', path);
+  svg.append(shape);
+  return svg;
+}

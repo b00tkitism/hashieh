@@ -306,6 +306,7 @@ window.start = async ({ lazy, activating, added = [] } = {}) => {
   }
 };
 window.modulesStd = std;
+window.modulesStore = { Text };
 const style = document.createElement('style');
 style.textContent = markerStyle;
 document.head.append(style);

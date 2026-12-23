@@ -145,6 +145,9 @@ test('one internals plugin uses stable blocks, a keymap and a canvas tool togeth
     'note'
   );
   const ctx = await host.activate(id);
+  // The hooks of the stable tier are under the same name.
+  assert.equal(typeof ctx.editor.registerView, 'function');
+  assert.equal(typeof ctx.editor.onKeyDown, 'function');
   const doc = await ctx.docs.current();
   let card;
   doc.transact(() => {

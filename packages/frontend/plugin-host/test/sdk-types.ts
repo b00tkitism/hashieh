@@ -69,6 +69,7 @@ export function contract(
   context.files satisfies Strict<SDK.Files>;
   context.commands satisfies Strict<SDK.Commands>;
   context.selection satisfies Strict<SDK.SelectionAccess>;
+  context.editor satisfies Strict<SDK.Editor>;
   context.settings satisfies Strict<SDK.Settings>;
   context.workspaces satisfies Strict<SDK.Workspaces>;
   context.search satisfies Strict<SDK.Search>;

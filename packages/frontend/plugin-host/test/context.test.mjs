@@ -123,7 +123,8 @@ test('capabilities, settings defaults and notification, device isolation, safe U
   const a = await runtime.activate(id);
   const b = await runtime.activate(dependencyId);
   assert.equal(a.node, undefined);
-  assert.equal(a.editor, undefined);
+  // Only the internals tier can change the editor itself.
+  assert.equal(a.editor.registerView, undefined);
   assert.throws(() => a.net.fetch('https://example.test'), /capability/);
   assert.throws(() => a.storage.device.get('x'), /capability/);
   assert.throws(() => a.plugins.exports(dependencyId), /Undeclared/);
@@ -178,7 +179,7 @@ test('stable selection snapshots, contextual commands and markers follow the plu
   await runtime.start();
   const a = await runtime.activate(id);
   const b = await runtime.activate(dependencyId);
-  assert.equal(a.editor, undefined);
+  assert.equal(a.editor.registerView, undefined);
   assert.equal(a.env.sdkVersion, '1.0.0');
   assert.equal(a.env.platform, 'web');
   assert.equal(a.signal.aborted, false);

@@ -6094,6 +6094,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.no-matches"](): string;
     /**
+      * `Suggestions`
+      */
+    ["com.affine.plugins.suggestions"](): string;
+    /**
       * `Search…`
       */
     ["com.affine.plugins.search-options"](): string;
