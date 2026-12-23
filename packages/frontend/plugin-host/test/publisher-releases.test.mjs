@@ -68,12 +68,14 @@ function release(version, { manifest, signer, ...listed } = {}) {
 function setup() {
   const device = createDevice(root);
   let descriptor;
+  /** Further descriptors, exactly as the index has them. */
+  device.others = [];
   let byHash = new Map();
   let byPath = new Map();
   device.respond = url => {
     const { pathname, searchParams } = new URL(url);
     if (pathname.endsWith('/index.json')) {
-      return Response.json([descriptor]);
+      return Response.json([descriptor, ...device.others]);
     }
     const bytes =
       byPath.get(pathname) ?? byHash.get(searchParams.get('sha256'));
@@ -195,6 +197,25 @@ test('a descriptor lists at most five other releases', async () => {
   const six = await device.discover();
   assert.equal(six.source, undefined);
   assert.match(six.errors.join(), /more than 5 other releases/);
+});
+
+test('a damaged descriptor costs its own plugin only', async () => {
+  const bad = 'org.example.bad';
+  const revoked = ['0'.repeat(64)];
+  for (const damaged of [
+    { releases: [], revoked },
+    { releases: [], revoked, files: null },
+    { releases: [], sdkVersion: { toString: 1 } },
+  ]) {
+    const device = setup();
+    device.serve([release('1.0.0')]);
+    device.others = [{ id: bad, version: '2.0.0', ...damaged }];
+    const { source, errors } = await device.discover();
+    const label = JSON.stringify(damaged);
+    assert.equal(source?.manifest.version, '1.0.0', label);
+    assert.equal(errors.length, 1, label);
+    assert.match(errors[0], /org\.example\.bad/, label);
+  }
 });
 
 test('an unusable release is reported and the others still work', async () => {

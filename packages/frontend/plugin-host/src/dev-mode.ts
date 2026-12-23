@@ -27,8 +27,11 @@ type Storage = {
 
 export type Developer = {
   root: string;
-  /** What the user approved for each plugin, and whether it is turned off. */
-  plugins: Record<string, { access: string[]; off?: boolean }>;
+  /**
+   * What the user approved for each plugin, and whether it is turned off. One
+   * that was offered and not chosen is `left`.
+   */
+  plugins: Record<string, { access: string[]; off?: boolean; left?: boolean }>;
 };
 
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -118,6 +121,22 @@ export function decideDeveloper(
   writeDeveloper(storage, developer);
 }
 
+/** Keep these answers about the plugins that were offered together. */
+function decideAll(storage: Storage, offered: Source[], chosen: string[]) {
+  for (const source of offered) {
+    const manifest = source.manifest as Manifest;
+    if (chosen.includes(manifest.id)) {
+      decideDeveloper(storage, manifest, true);
+      continue;
+    }
+    const developer = readDeveloper(storage);
+    if (developer && !developer.plugins[manifest.id]) {
+      developer.plugins[manifest.id] = { access: [], left: true };
+      writeDeveloper(storage, developer);
+    }
+  }
+}
+
 /** Every plugin that the server lists now, as sources that are never saved. */
 export async function developerSources(
   root: string,
@@ -154,7 +173,7 @@ function adopt(
   source.development = true;
   source.decide = enabled => decideDeveloper(storage, manifest, enabled);
   source.installed = source.recorded =
-    !!decision && covers(decision.access, access);
+    !!decision && !decision.left && covers(decision.access, access);
   source.enabled = source.installed && !decision?.off;
   source.checkSession = server.checkInstall;
   source.checkImport = server.checkImport;
@@ -166,6 +185,7 @@ function adopt(
       now?.root !== root ||
       !current ||
       current.off ||
+      current.left ||
       !covers(current.access, access)
     ) {
       throw new Error('Developer mode changed. Reload to retry.');
@@ -205,7 +225,8 @@ type Discovery = {
 
 /**
  * Put the developer plugins in place of the installed ones with the same ID.
- * Without a server that answers, the installed ones stay.
+ * An installed one stays until the user has loaded the developer build, and
+ * without a server that answers.
  */
 export async function withDeveloper<T extends Discovery>(
   found: T,
@@ -233,12 +254,23 @@ export async function withDeveloper<T extends Discovery>(
       `Developer mode: nothing was loaded from ${root}. Installed versions run instead.`
     );
   }
-  const loaded = new Set(sources.map(idOf));
+  const installed = new Set(
+    [
+      ...found.sources.filter(source => source.installed),
+      ...(found.withdrawn ?? []),
+    ].map(idOf)
+  );
+  const loaded = new Set(
+    sources.map(idOf).filter(id => {
+      const decision = developer.plugins[id];
+      return (decision && !decision.left) || !installed.has(id);
+    })
+  );
   return {
     ...found,
     sources: [
       ...found.sources.filter(source => !loaded.has(idOf(source))),
-      ...sources,
+      ...sources.filter(source => loaded.has(idOf(source))),
     ],
     withdrawn: found.withdrawn?.filter(source => !loaded.has(idOf(source))),
     developer: { root, build, failed: !sources.length },
@@ -332,18 +364,13 @@ export async function connectDeveloper(
   }
   await server.checkInstall();
   writeDeveloper(storage, { root, plugins: {} });
-  for (const source of sources) {
-    const manifest = source.manifest as Manifest;
-    if (approved.includes(manifest.id)) {
-      decideDeveloper(storage, manifest, true);
-    }
-  }
+  decideAll(storage, sources, approved);
   return true;
 }
 
 /**
  * Show the banner and follow the server's builds. A build of an approved plugin
- * replaces the running one. More access is asked for first.
+ * replaces the running one. Anything else is asked for first.
  */
 export function watchDeveloper(
   host: Host,
@@ -360,25 +387,39 @@ export function watchDeveloper(
   const { signal } = controller;
   let last = build;
   let approvedSince = false;
+  // The start itself may hold back a build that needs a review.
+  let unoffered = !failed;
   let notice: ReturnType<typeof notify> | undefined;
   let warned: number | undefined;
   let timer: ReturnType<typeof setTimeout>;
 
-  const reload = () => {
+  // The page stays if the user keeps unsaved work. The next build asks again.
+  let reloading: Promise<unknown> | undefined;
+  const reload = () =>
+    (reloading ??= host.unsavedWork
+      .reload()
+      .catch(console.error)
+      .finally(() => (reloading = undefined)));
+  // Nothing more to follow once the mode is over.
+  const leave = () => {
     controller.abort();
     clearTimeout(timer);
-    host.unsavedWork.reload().catch(console.error);
+    return reload();
   };
   const show = showBanner(() => {
     writeDeveloper(storage);
-    reload();
+    leave().catch(console.error);
   });
   const connected = () => {
     const names = [...host.entries.values()]
-      .filter(({ source }) => source.development)
+      .filter(({ source }) => source.development && source.installed)
       .map(({ manifest }) => manifest.name)
       .join(', ');
-    show(I18n['com.affine.plugins.developer.banner']({ names, origin }));
+    show(
+      names
+        ? I18n['com.affine.plugins.developer.banner']({ names, origin })
+        : `${I18n['com.affine.plugins.developer.title']()}: ${origin}`
+    );
   };
   const unreachable = () =>
     show(I18n['com.affine.plugins.developer.offline']({ origin }));
@@ -397,17 +438,25 @@ export function watchDeveloper(
   }
 
   async function replace(sources: Source[]) {
+    let stuck = false;
     for (const source of sources) {
       if (signal.aborted) {
         return;
       }
-      const id = idOf(source);
-      if (host.entries.get(id)?.source.approval === source.approval) {
+      const current = host.entries.get(idOf(source))?.source;
+      if (
+        // The same build, and no new answer about it.
+        (current?.approval === source.approval &&
+          current.installed === source.installed) ||
+        // What was not approved replaces only another developer build.
+        (!source.installed && !current?.development)
+      ) {
         continue;
       }
-      if (!(await host.reloadDevelopment(source))) {
-        reload();
-      }
+      stuck = !(await host.reloadDevelopment(source)) || stuck;
+    }
+    if (stuck) {
+      await reload();
     }
   }
 
@@ -416,31 +465,26 @@ export function watchDeveloper(
     if (!approved?.length || signal.aborted) {
       return;
     }
-    for (const source of sources) {
-      const manifest = source.manifest as Manifest;
-      if (approved.includes(manifest.id)) {
-        decideDeveloper(storage, manifest, true);
-      }
-    }
+    decideAll(storage, sources, approved);
     // The next round reads the server again, which may be newer by now.
     approvedSince = true;
   }
 
-  async function apply() {
-    const sources = await listedNow();
+  /**
+   * The plugins that the user was never asked about, and the approved ones that
+   * want more. One that the user turned off or left out stays quiet.
+   */
+  function unanswered(sources: Source[]) {
     const decisions = readDeveloper(storage)?.plugins ?? {};
-    // A plugin that is new on the server, or an approved one that wants more.
-    // One that the user turned off or left out stays quiet.
-    const asking = sources.filter(source => {
-      const id = idOf(source);
-      const decision = decisions[id];
-      return (
-        !source.installed && (decision ? !decision.off : !host.entries.has(id))
-      );
+    return sources.filter(source => {
+      const decision = decisions[idOf(source)];
+      return !source.installed && !decision?.off && !decision?.left;
     });
+  }
+
+  function offer(asking: Source[]) {
     notice?.dispose();
     notice = undefined;
-    await replace(sources.filter(source => !asking.includes(source)));
     if (asking.length && !signal.aborted) {
       const names = asking
         .map(source => (source.manifest as Manifest).name)
@@ -458,13 +502,22 @@ export function watchDeveloper(
         },
       });
     }
+  }
+
+  async function apply() {
+    const sources = await listedNow();
+    const asking = unanswered(sources);
+    notice?.dispose();
+    await replace(sources.filter(source => !asking.includes(source)));
+    offer(asking);
     connected();
   }
 
   async function poll() {
     // Left, or connected elsewhere, in another window.
     if (readDeveloper(storage)?.root !== root) {
-      return reload();
+      await leave();
+      return;
     }
     const current = await readBuild(root);
     if (signal.aborted) {
@@ -475,11 +528,17 @@ export function watchDeveloper(
     }
     connected();
     if (current === last && !approvedSince) {
+      if (unoffered) {
+        offer(unanswered(await listedNow()));
+        unoffered = false;
+      }
       return;
     }
     // Nothing was loaded at this start, so only a new one can load it.
     if (failed) {
-      return reload();
+      last = current;
+      await reload();
+      return;
     }
     const approvals = approvedSince;
     approvedSince = false;
@@ -489,6 +548,7 @@ export function watchDeveloper(
       approvedSince ||= approvals;
       throw error;
     }
+    unoffered = false;
     last = current;
   }
 

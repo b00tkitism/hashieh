@@ -2349,6 +2349,9 @@ export class Host {
         entry.plugin?.configure ||
         editor(entry.manifest) ||
         editor(manifest) ||
+        // The core services are loaded only when the page starts.
+        (manifest.tier === 'internals' &&
+          !Object.keys(this.options.services ?? {}).length) ||
         entry.status === 'pending reload' ||
         this.dependents(id).length
       ) {

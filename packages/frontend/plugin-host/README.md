@@ -185,15 +185,19 @@ choose **Connect** and confirm.
 - Approval is bound to the address and to each plugin ID that was confirmed.
   A new build runs without asking while its tier, capabilities, hosts, AI
   actions and dependencies are within what was approved. Anything more, or a new
-  ID on the server, waits for **Review**.
-- A developer build replaces the installed plugin with the same ID and uses its
-  settings, secrets and local data. The normal approval, saved files and
+  ID on the server, waits for **Review**, also when the page starts. A plugin
+  that was offered and not chosen is not offered again.
+- A developer build that was loaded replaces the installed plugin with the same
+  ID and uses its settings, secrets and local data. Until then, or if it was
+  left out, the installed version keeps running. The normal approval, saved files and
   publisher key are never written, so leaving the mode brings the installed
   version back. Data that a build has already converted stays converted: a
   higher local storage version keeps the older build from opening it.
 - The host reads `revision.json` every second (every five in a hidden tab). A
   plugin without `configure`, blocks, inline attributes or running dependents is
-  swapped in place. Otherwise the page reloads once unsaved plugin work is done.
+  swapped in place. Otherwise, and for the first `internals` build of a page, the
+  page reloads once unsaved plugin work is done. If you keep that work instead,
+  the next build asks again.
 - Activation may take ten minutes, so breakpoints work, and failed starts do
   not switch a developer build off. A crash that takes the page down still does.
 - If the server does not answer at startup, the installed versions run, and the

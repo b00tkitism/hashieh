@@ -165,7 +165,7 @@ function releaseEntry(
  * The newest release that this client can run and the server did not revoke.
  * The descriptor itself if there is none, so that the usual reason shows.
  */
-async function selectRelease(
+async function chooseRelease(
   root: string,
   entry: CatalogEntry,
   client?: Client,
@@ -201,6 +201,14 @@ async function selectRelease(
     }
   }
   return entry;
+}
+
+/**
+ * The descriptor has not been checked yet. One that cannot even be compared
+ * costs its own plugin, never the whole catalog.
+ */
+function selectRelease(...args: Parameters<typeof chooseRelease>) {
+  return chooseRelease(...args).catch(() => args[1]);
 }
 
 type CatalogIndex = {

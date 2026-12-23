@@ -11,6 +11,7 @@ import { loadModule } from './load-module.mjs';
 const root = 'https://developer.test/web/plugins/';
 const devRoot = 'http://127.0.0.1:8791/token/';
 const developerKey = 'extensions:alice:developer';
+const other = 'org.example.other';
 
 const files = (version, changes = {}) => ({
   'affine-plugin.json': JSON.stringify({
@@ -54,10 +55,17 @@ async function setup({ plugin = {} } = {}) {
     getComputedStyle: window.getComputedStyle.bind(window),
     MutationObserver: window.MutationObserver,
     HTMLElement: window.HTMLElement,
+    // Read by a drag library that the host now bundles.
+    Image: window.Image,
   });
-  const dev = { build: undefined, time: 0, down: false, requests: [] };
+  const dev = { builds: {}, time: 0, down: false, requests: [] };
   dev.publish = (version, changes) => {
-    dev.build = files(version, changes);
+    dev.builds[id] = files(version, changes);
+    dev.time++;
+  };
+  /** A second plugin, as `dev --serve --with` adds one. */
+  dev.publishOther = version => {
+    dev.builds[other] = files(version, { id: other, name: 'Other' });
     dev.time++;
   };
   device.respond = url => {
@@ -70,12 +78,15 @@ async function setup({ plugin = {} } = {}) {
     }
     const { pathname } = new URL(url);
     if (pathname === '/token/index.json') {
-      return Response.json([catalogEntry(id, dev.build)]);
+      return Response.json(
+        Object.entries(dev.builds).map(entry => catalogEntry(...entry))
+      );
     }
     if (pathname === '/token/revision.json') {
       return Response.json({ time: dev.time, id });
     }
-    const file = dev.build[pathname.slice(`/token/${id}/`.length)];
+    const [, , plugin, ...path] = pathname.split('/');
+    const file = dev.builds[plugin]?.[path.join('/')];
     return file === undefined
       ? new Response(null, { status: 404 })
       : new Response(file);
@@ -165,10 +176,22 @@ async function setup({ plugin = {} } = {}) {
   };
 }
 
-/** Run the watcher of one start, and count the reloads it asks for. */
+function runs({ host }, version) {
+  const { manifest, status } = host.entries.get(id);
+  return manifest.version === version && status === 'active';
+}
+
+/**
+ * Run the watcher of one start, and count the reloads it asks for. With `keep`,
+ * the user chooses to keep unsaved work.
+ */
 function watch(context, { host, developer }) {
   let reloads = 0;
-  host.unsavedWork.reload = async () => void reloads++;
+  const answer = { keep: false };
+  host.unsavedWork.reload = async () => {
+    reloads++;
+    return !answer.keep;
+  };
   const watcher = context.developer.watchDeveloper(
     host,
     host.storage,
@@ -177,6 +200,7 @@ function watch(context, { host, developer }) {
   );
   watchers.push(watcher);
   return {
+    answer,
     reloads: () => reloads,
     banner: () =>
       context.window.document.querySelector('.ext-developer [role=status]')
@@ -390,16 +414,8 @@ test('approving more access in the notice replaces the running build', async () 
   const { reloads } = watch(context, started);
 
   context.dev.publish('2.1.0', { capabilities: ['storage'] });
-  const button = label =>
-    [...context.window.document.querySelectorAll('button')].find(node =>
-      label.test(node.textContent)
-    );
-  await until(() => button(/developer\.review$|^Review$/));
-  button(/developer\.review$|^Review$/).click();
-  await until(() => button(/developer\.load$|^Load$/));
-  button(/developer\.load$|^Load$/).click();
-  await until(() => started.host.entries.get(id).manifest.version === '2.1.0');
-  assert.equal(started.host.entries.get(id).status, 'active');
+  await loadFromNotice(context);
+  await until(() => runs(started, '2.1.0'));
   assert.equal(reloads(), 0);
 });
 
@@ -502,4 +518,165 @@ test('a build that holds on to the editor reloads the page', async () => {
   context.dev.publish('2.0.1');
   await until(() => reloads() === 1);
   assert.equal(started.host.entries.get(id).manifest.version, '2.0.0');
+});
+
+const button = (context, label) =>
+  [...context.window.document.querySelectorAll('button')].find(node =>
+    label.test(node.textContent)
+  );
+
+const offered = context =>
+  /developer\.access|more access/.test(
+    context.window.document.body.textContent
+  );
+
+async function loadFromNotice(context) {
+  const review = /developer\.review$|^Review$/;
+  const load = /developer\.load$|^Load$/;
+  await until(() => button(context, review));
+  button(context, review).click();
+  await until(() => button(context, load));
+  button(context, load).click();
+}
+
+const pause = () => new Promise(resolve => setTimeout(resolve, 40));
+
+test('an installed plugin that the user left out keeps running', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  context.dev.publishOther('1.0.0');
+  await context.install();
+  await context.connect((await context.start()).host, () => [other]);
+
+  const started = await context.start();
+  assert.equal(started.entry.manifest.version, '1.0.0');
+  assert.equal(started.entry.status, 'active');
+  assert.ok(!started.entry.source.development);
+  assert.equal(started.host.entries.get(other).source.development, true);
+  assert.equal(started.host.entries.get(other).status, 'active');
+
+  const { reloads } = watch(context, started);
+  context.dev.publish('2.0.1');
+  context.dev.publishOther('1.0.1');
+  await until(
+    () => started.host.entries.get(other).manifest.version === '1.0.1'
+  );
+  await pause();
+  assert.equal(started.host.entries.get(id).manifest.version, '1.0.0');
+  assert.equal(started.host.entries.get(id).status, 'active');
+  assert.equal(reloads(), 0);
+  assert.equal(offered(context), false);
+});
+
+test('an installed plugin that the server adds later runs until it is loaded', async () => {
+  const context = await setup();
+  context.dev.publishOther('1.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const before = watch(context, await context.start());
+  context.dev.publish('5.0.0');
+  await until(() => offered(context));
+  await pause();
+  assert.equal(before.reloads(), 0);
+  watchers.pop().dispose();
+  context.window.document.body.replaceChildren();
+
+  // The next start offers it too, and the installed version runs.
+  const started = await context.start();
+  assert.equal(started.entry.manifest.version, '1.0.0');
+  assert.equal(started.entry.status, 'active');
+  const { reloads } = watch(context, started);
+  await until(() => offered(context));
+  assert.equal(reloads(), 0);
+
+  await loadFromNotice(context);
+  await until(() => reloads() === 1);
+  const next = await context.start();
+  assert.equal(next.entry.manifest.version, '5.0.0');
+  assert.equal(next.entry.status, 'active');
+});
+
+test('a build that waits for review at the start says so', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  context.dev.publish('2.1.0', { capabilities: ['storage'] });
+
+  const started = await context.start();
+  assert.equal(started.entry.status, 'disabled');
+  const { reloads, banner } = watch(context, started);
+  await until(() => offered(context));
+  assert.doesNotMatch(banner(), /developer\.banner|Developed/);
+
+  await loadFromNotice(context);
+  await until(() => runs(started, '2.1.0'));
+  assert.equal(reloads(), 0);
+  await until(() => /developer\.banner|Developed/.test(banner()));
+});
+
+test('keeping unsaved work does not end the dev loop', async () => {
+  const context = await setup({ plugin: { configure() {} } });
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const { answer, reloads } = watch(context, await context.start());
+  answer.keep = true;
+  context.dev.publish('2.0.1');
+  await until(() => reloads() === 1);
+  await pause();
+  // Asked once for each build, not once a round.
+  assert.equal(reloads(), 1);
+  answer.keep = false;
+  context.dev.publish('2.0.2');
+  await until(() => reloads() === 2);
+});
+
+test('keeping unsaved work when the server returns asks again later', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  context.dev.down = true;
+  const { answer, reloads } = watch(context, await context.start());
+  answer.keep = true;
+  context.dev.down = false;
+  await until(() => reloads() === 1);
+  await pause();
+  assert.equal(reloads(), 1);
+  context.dev.publish('2.0.1');
+  await until(() => reloads() === 2);
+});
+
+test('keeping unsaved work on leaving asks once and leaves a way out', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const { answer, reloads } = watch(context, await context.start());
+  answer.keep = true;
+  context.window.document.querySelector('.ext-developer button').click();
+  await until(() => reloads() === 1);
+  await pause();
+  assert.equal(reloads(), 1);
+  context.window.document.querySelector('.ext-developer button').click();
+  await until(() => reloads() === 2);
+});
+
+test('a build that needs the internals tier waits for a new page', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const started = await context.start();
+  const { reloads } = watch(context, started);
+  context.log.length = 0;
+  context.dev.publish('2.1.0', {
+    tier: 'internals',
+    engines: { affine: '>=0.27.0' },
+  });
+  await loadFromNotice(context);
+  await until(() => reloads() === 1);
+  assert.equal(started.host.entries.get(id).manifest.version, '2.0.0');
+  assert.deepEqual(context.log, []);
 });
