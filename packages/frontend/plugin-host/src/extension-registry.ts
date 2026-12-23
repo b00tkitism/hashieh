@@ -18,6 +18,7 @@ import { cardToolbar } from './card-toolbar';
 import { Contributions, inlineFields } from './contributions';
 import type { coreScopes, coreServices } from './core-services';
 import { blockView, fallbackStyle, inlineView } from './custom-views';
+import { fileViewer, linkEmbed } from './embeds';
 import { errorText, PluginError } from './errors';
 import { assertSynchronous, Signal } from './lifetime';
 import type { Entry, Handler, Hook, Options } from './plugin';
@@ -107,6 +108,13 @@ export class ExtensionRegistry {
         throw new PluginError('invalid', 'Only allowed during configure');
       }
     };
+    const names = new Set<string>();
+    const declareName = (name: string) => {
+      if (names.has(name)) {
+        throw new PluginError('invalid', `Duplicate name: ${name}`);
+      }
+      names.add(name);
+    };
     return {
       registerBlock: (input: unknown) => {
         guard();
@@ -149,6 +157,18 @@ export class ExtensionRegistry {
         editor.registerView(scopes, () =>
           inlineView(shared, { spec, lifetime })
         );
+      },
+      registerEmbed: (input: unknown) => {
+        guard();
+        const extension = linkEmbed(input, entry);
+        declareName(extension.name);
+        editor.registerStore(() => extension);
+      },
+      registerFileViewer: (input: unknown) => {
+        guard();
+        const extension = fileViewer(shared, input, entry);
+        declareName(extension.name);
+        editor.registerView(scopes, () => extension);
       },
     };
   }

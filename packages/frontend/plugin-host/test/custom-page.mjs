@@ -46,7 +46,12 @@ export async function check(name, run) {
   const page = await context.newPage();
   page.setDefaultTimeout(isWebKit ? 20_000 : 8000);
   const errors = [];
-  page.on('pageerror', error => errors.push(String(error)));
+  page.on('pageerror', error => {
+    // The browser only says that it goes on in the next frame.
+    if (!String(error).includes('ResizeObserver loop')) {
+      errors.push(String(error));
+    }
+  });
   if (process.env.BA_DEBUG) {
     page.on('console', message => console.log('  >', message.text()));
   }

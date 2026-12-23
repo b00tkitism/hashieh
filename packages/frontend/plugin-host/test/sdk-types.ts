@@ -309,7 +309,24 @@ export function customBlocks(host: SDK.ConfigureHost, doc: SDK.DocHandle) {
     },
     mount: () => ({ dispose() {} }),
   });
-  const card = doc.customBlock<Card>('card');
+  host.registerEmbed({
+    name: 'design',
+    match: url => url.startsWith('https://design.example.org/'),
+    src: () => undefined,
+    allow: ['fullscreen'],
+  });
+  host.registerFileViewer({
+    name: 'table',
+    extensions: ['csv'],
+    maxBytes: 1000,
+    mount: (el, { file, name, signal }) => {
+      signal satisfies AbortSignal;
+      el.title = `${name} ${file.size}`;
+      return { dispose() {} };
+    },
+  });
+  // @ts-expect-error It needs a type or an extension.
+  host.registerFileViewer({ name: 'none', maxBytes: 1, mount: () => {} });
   host.registerInline({
     name: 'cardsDate',
     fields: ['cardsZone'],
@@ -332,6 +349,7 @@ export function customBlocks(host: SDK.ConfigureHost, doc: SDK.DocHandle) {
     },
   });
   card?.props.known satisfies boolean | undefined;
+  const card = doc.customBlock<Card>('card');
   doc.updateCustomBlock<Card>('card', { props: { known: true } });
   if (card) {
     doc.updateCustomBlock('card', { ...card, text: 'New' }, card);

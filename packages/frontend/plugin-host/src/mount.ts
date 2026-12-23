@@ -7,7 +7,7 @@ import {
 } from './lifetime';
 import type { Mount } from './plugin';
 
-type MountedView = Disposable & {
+export type MountedView = Disposable & {
   /** Takes the next props in place. Returning false asks for a new mount. */
   update?: (props: Record<string, unknown>) => unknown;
 };

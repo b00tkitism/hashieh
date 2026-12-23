@@ -40,7 +40,7 @@ const controls =
 // Two permanent host elements serve all plugins. Never keep a plugin class in
 // the browser's permanent custom-element registry.
 const definitions = new Map<string, Definition<BlockSpec>>();
-function defineViews(shared: Modules) {
+export function defineViews(shared: Modules) {
   if (!customElements.get('affine-ext-mount')) {
     customElements.define(
       'affine-ext-mount',
