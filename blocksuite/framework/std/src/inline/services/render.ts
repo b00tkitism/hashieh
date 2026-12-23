@@ -94,6 +94,17 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
     });
   };
 
+  /** Text can change by itself, which must not take the focus out of a field. */
+  private readonly _isTypingElsewhere = () => {
+    const { activeElement } = document;
+    return (
+      activeElement instanceof HTMLElement &&
+      (activeElement.isContentEditable ||
+        activeElement.matches('input, textarea')) &&
+      !activeElement.contains(this.editor.rootElement)
+    );
+  };
+
   private _rendering = false;
   get rendering() {
     return this._rendering;
@@ -180,7 +191,7 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
         }
         this._rendering = false;
         this.editor.slots.renderComplete.next();
-        this.editor.syncInlineRange();
+        if (!this._isTypingElsewhere()) this.editor.syncInlineRange();
       })
       .catch(error => {
         if (renderVersion === this._renderVersion) {

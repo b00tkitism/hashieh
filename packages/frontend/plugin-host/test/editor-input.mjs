@@ -1301,6 +1301,118 @@ await check('a slow picture does not take the caret along', async page => {
   ]);
 });
 
+await check(
+  'a line that changes later leaves the caret in a cell',
+  async page => {
+    await single(page);
+    const table = await page.evaluate(() => addTable('a'));
+    await slowPicture(page);
+    await decideLater(page, { types: ['text/plain'] });
+    const cell = page.locator('affine-table-cell rich-text').first();
+    const enter = async () => {
+      await cell.click();
+      // The editor drops the caret of the first click after one in a line.
+      await settle(page);
+      await cell.click();
+      await settle(page);
+      await page.keyboard.press('End');
+    };
+    // The user leaves the line only after the plugin has declined.
+    await line(page, 'left').click();
+    await page.keyboard.press('End');
+    await transfer(page, 'paste', withPicture);
+    await release(page);
+    await settle(page);
+    await enter();
+    await page.keyboard.type('ab');
+    assert.ok(!(await lines(page)).includes('affine:image'));
+    await page.waitForFunction(() =>
+      stores.a
+        .getModelById(blocks.a.note)
+        .children.some(({ flavour }) => flavour === 'affine:image')
+    );
+    await settle(page);
+    await page.keyboard.type('cd');
+    await settle(page);
+    assert.equal((await cellTexts(page, table))[0], 'one cellabcd');
+    assert.deepEqual(await lines(page), [
+      'first line1',
+      'affine:image',
+      '2',
+      'second line',
+      'affine:table',
+    ]);
+    // Another client changes the line that the user has just left.
+    await line(page, 'left').click();
+    await settle(page);
+    await enter();
+    await page.evaluate(() =>
+      remote('a', 0, block => block.get('prop:text').insert(0, 'PEER '))
+    );
+    await settle(page);
+    await page.keyboard.type('ef');
+    await settle(page);
+    assert.equal((await cellTexts(page, table))[0], 'one cellabcdef');
+    assert.equal((await texts(page))[0], 'PEER first line1');
+  }
+);
+
+await check(
+  'a line that changes later leaves the focus in a field',
+  async page => {
+    await single(page);
+    await slowPicture(page);
+    await decideLater(page, { types: ['text/plain'] });
+    await page.evaluate(() =>
+      document.body.insertAdjacentHTML('beforeend', '<input id="field">')
+    );
+    const field = page.locator('#field');
+    await line(page, 'left').click();
+    await page.keyboard.press('End');
+    await transfer(page, 'paste', withPicture);
+    await release(page);
+    await settle(page);
+    await field.click();
+    await page.keyboard.type('ab');
+    assert.ok(!(await lines(page)).includes('affine:image'));
+    await page.waitForFunction(() =>
+      stores.a
+        .getModelById(blocks.a.note)
+        .children.some(({ flavour }) => flavour === 'affine:image')
+    );
+    await settle(page);
+    await page.keyboard.type('cd');
+    await settle(page);
+    assert.equal(await field.inputValue(), 'abcd');
+    assert.deepEqual(await lines(page), [
+      'first line1',
+      'affine:image',
+      '2',
+      'second line',
+    ]);
+    // Another client changes the line that the user has just left.
+    await line(page, 'left').click();
+    await page.keyboard.press('End');
+    await settle(page);
+    await field.click();
+    await page.keyboard.press('End');
+    await page.evaluate(() =>
+      remote('a', 0, block => block.get('prop:text').insert(0, 'PEER '))
+    );
+    await settle(page);
+    await page.keyboard.type('ef');
+    await settle(page);
+    assert.equal(await field.inputValue(), 'abcdef');
+    assert.equal((await texts(page))[0], 'PEER first line1');
+    // Back in the line, the caret is where the user puts it.
+    await line(page, 'left').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await settle(page);
+    assert.equal((await texts(page))[0], 'PEER first line1!');
+  }
+);
+
 for (const [name, edit, expected, index = 0] of [
   [
     'becomes shorter',

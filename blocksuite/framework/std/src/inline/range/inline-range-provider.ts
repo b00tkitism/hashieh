@@ -95,11 +95,15 @@ export const getInlineRangeProvider: (
 
   element.disposables.add(
     selectionManager.slots.changed.subscribe(selections => {
-      if (!isActiveInEditor(editorHost)) return;
-
       const textSelection = selections.find(s => s.type === 'text') as
         | TextSelection
         | undefined;
+      if (!isActiveInEditor(editorHost)) {
+        // The user can be in a cell now. The line must not take the caret back.
+        if (!textSelection) inlineRange$.value = null;
+        return;
+      }
+
       const range = rangeManager.value;
       if (!range || !textSelection) {
         inlineRange$.value = null;
