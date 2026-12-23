@@ -184,14 +184,44 @@ decoded downloads, including files read from the offline cache.
 The host fetches the catalog and manifests first. It waits for approval
 before downloading a network plugin's settings schema, styles, workers,
 assets or renderer. Settings shows why a plugin cannot run on this client
-before asking for trust. Enable dependencies first. The host checks eligibility
-again before saving each approval. The confirmation
-shows the server origin, plugin ID, version, declared capabilities and
-a fingerprint of the plugin URL and sorted file hashes. An old enabled
+before asking for trust. The review of a plugin also offers the plugins it
+requires, each with its own box. The host checks eligibility again before saving
+approvals. For each plugin the review shows the plugin ID, source, version,
+permissions and a fingerprint of the plugin URL and sorted file hashes. Text by
+the publisher stays in a labelled place of its own. An old enabled
 switch alone never approves network code. Changing any listed file, including
 the manifest, requires fresh approval even if the version stays the same.
 Returning to the identical approved files on the same origin restores the
 previous decision unless you disabled or removed the plugin.
+
+### Which version runs
+
+`revisions.ts` decides this in one table, from the listed revision, the approved
+one and what the user chose. Only an approved revision with verified files on
+this device ever runs.
+
+| What the catalog lists                       | What runs until the user decides                                       |
+| -------------------------------------------- | ---------------------------------------------------------------------- |
+| The approved revision                        | That revision.                                                         |
+| Another revision                             | Nothing. The plugin and its dependents are paused.                     |
+| Another revision, after **Keep version**     | The approved one, whatever the catalog lists later.                    |
+| Another revision that this client cannot run | The approved one. Settings says why the new one cannot run.            |
+| The approved revision's file under `revoked` | Nothing. That revision is never offered again, also not as a rollback. |
+| The plugin no longer                         | Nothing. Settings lists it, so that the user can remove it.            |
+
+A paused plugin can be disabled or removed without approving or downloading the
+new version. Its cards stay in documents as inert blocks. `whileUpdateWaits` in
+`revisions.ts` holds the pause as a policy: `'run'` would keep the approved
+revision running until the user decides.
+
+**Review all updates** approves several plugins with `Host.applyChanges`: every
+file is verified first, the approvals are saved together or not at all, and the
+page reloads once. The review names dependents that a new version would stop.
+Turning a provider on again offers the dependents that were turned off with it.
+
+A notice names each new version once. Windows that stay open read `index.json`
+again when the user returns, at most once an hour, and never load plugin files
+for it. **Check for updates** does the same at once.
 
 On desktop, web, mobile web and Android, open **Settings → Plugins → Add
 plugin**. Paste an HTTPS catalog directory or its `index.json` URL and choose

@@ -497,7 +497,7 @@ export function PluginRow({
               </kbd>
             </div>
           ))}
-          {source.installed && (
+          {(source.installed || source.recorded) && (
             <button className="ext-danger" disabled={busy} onClick={remove}>
               {t['com.affine.plugins.remove']()}
             </button>

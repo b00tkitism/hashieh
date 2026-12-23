@@ -314,6 +314,27 @@ async function run(mobile) {
   await gone.getByRole('button', { name: /Remove.* Reader/ }).click();
   await gone.waitFor({ state: 'detached' });
 
+  // A plugin whose update waits can be removed without running the new code.
+  const extra = 'org.example.extra';
+  publish(extra, 'Extra', '1.0.0');
+  await open();
+  await page.getByRole('button', { name: 'Add plugin' }).click();
+  await row(extra).getByRole('button', { name: 'Install' }).click();
+  await dialog.locator('.ext-accept').click();
+  await page.waitForFunction(() => window.started?.length === 1);
+  publish(extra, 'Extra', '1.1.0');
+  await open();
+  await row(extra).getByRole('button', { name: 'Extra details' }).click();
+  requests = [];
+  page.once('dialog', question => question.accept());
+  await reloaded(() =>
+    row(extra).getByRole('button', { name: 'Remove', exact: true }).click()
+  );
+  await page.getByText('Base').first().waitFor();
+  assert.equal(await row(extra).count(), 0);
+  assert.deepEqual(await started(), []);
+  assert.equal(requests.includes(`${extra}/dist/renderer.js`), false);
+
   // Safe mode uses the same names and shows no switch without a version.
   await open('', '?safe');
   await page.getByText('Base').first().waitFor();
