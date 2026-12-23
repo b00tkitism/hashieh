@@ -198,7 +198,12 @@ export class TaskQueue {
           // settles. Never start an unbounded number of overlapping jobs.
           void this.timings
             .run(`task:${name}`, async () => fn(signal, task), 'plugin')
-            .then(resolve, reject)
+            .then(resolve, error => {
+              if (!signal.aborted) {
+                lifetime.report(`task:${name}`, error);
+              }
+              reject(error);
+            })
             .finally(() => {
               stopTimer();
               remove();

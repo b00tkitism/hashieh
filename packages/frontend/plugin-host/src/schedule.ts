@@ -190,7 +190,7 @@ export function schedules(options: Options) {
             save(before ?? { at: 0, failures: 0, waitMs: 0 });
             return;
           }
-          console.error(`[${id}] Scheduled task ${name} failed`, error);
+          lifetime.report(`schedule:${name}`, error);
           failed(error);
         }
         // A run past its time limit may ignore its signal. Never overlap it.

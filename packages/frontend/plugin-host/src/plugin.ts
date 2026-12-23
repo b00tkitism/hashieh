@@ -5,6 +5,7 @@ import type { ValidateFunction } from 'ajv';
 import type { AIAdapter } from './ai';
 import type { AIEditAdapter } from './ai-edits';
 import type { AIReview } from './ai-proposals';
+import type { Page } from './boot-guard';
 import type { createContext } from './context';
 import type { ExtensionRegistry } from './extension-registry';
 import type { PermissionRequest } from './grants';
@@ -12,6 +13,7 @@ import type { Disposable, Lifetime } from './lifetime';
 import type { Manifest, Platform } from './manifest';
 import type { SendRequest } from './net';
 import type { AuthPlatform } from './oauth';
+import type { ErrorLog } from './plugin-errors';
 import type {
   ReferencePage,
   ReferenceQuery,
@@ -102,6 +104,8 @@ export type Entry = {
   installation: string | null;
   timings: Timings;
   tasks: TaskQueue;
+  /** What its code threw in this page, for the settings and bug reports. */
+  problems: ErrorLog;
   manifest: Manifest;
   source: Source;
   lifetime: Lifetime;
@@ -113,12 +117,17 @@ export type Entry = {
     | 'configured'
     | 'active'
     | 'failed'
+    /** Approved, but a plugin that it requires does not run. */
+    | 'blocked'
     | 'disabled'
     | 'pending reload';
   pending?: Promise<unknown>;
   exports?: unknown;
   reason?: string;
+  /** Starts in a row that its own code failed. */
   failures: number;
+  /** Starts in a row that ended without a result. */
+  crashes: number;
   generation: number;
 };
 
@@ -134,6 +143,13 @@ export type StorageWatcher = (
 type Watchable = { watch?(changed: StorageWatcher): void };
 
 export type Options = {
+  /**
+   * Safe mode: list the approved plugins and let the user change them, but
+   * never load the code of any plugin.
+   */
+  managementOnly?: boolean;
+  /** How starts are watched. Defaults to the browser's page. */
+  page?: Page;
   platform: Platform;
   version: string;
   modules: Record<string, unknown>;
@@ -194,6 +210,11 @@ export type SlotRegistration = Hook<Mount> & {
 
 export function isEnabled(status: Entry['status']) {
   return status === 'configured' || status === 'active';
+}
+
+/** Nothing of it runs, and it can be enabled without a reload. */
+export function isStopped(status: Entry['status']) {
+  return status === 'disabled' || status === 'failed' || status === 'blocked';
 }
 
 export function matchesActivation(manifest: Manifest, event: string) {

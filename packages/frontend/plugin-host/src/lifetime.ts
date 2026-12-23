@@ -1,4 +1,5 @@
 import { PluginError } from './errors';
+import { type ErrorLog, logError, markStalled } from './plugin-errors';
 import type { Timings } from './timings';
 
 export type Disposable = { dispose: () => void };
@@ -17,13 +18,15 @@ export function assertSynchronous(result: unknown, operation: string) {
   }
 }
 
-export function invoke(callback: () => unknown, message: string) {
+export function invoke(
+  callback: () => unknown,
+  message: string,
+  report = (error: unknown) => logError(message, error)
+) {
   try {
-    void Promise.resolve(callback()).catch(error =>
-      console.error(message, error)
-    );
+    void Promise.resolve(callback()).catch(report);
   } catch (error) {
-    console.error(message, error);
+    report(error);
   }
 }
 
@@ -43,7 +46,8 @@ export class Lifetime {
 
   constructor(
     private readonly timings?: Timings,
-    readonly owner = 'plugin'
+    readonly owner = 'plugin',
+    private readonly errors?: ErrorLog
   ) {}
 
   get signal() {
@@ -60,13 +64,49 @@ export class Lifetime {
     }
   }
 
-  /** Record how long the plugin's callback takes under the given name. */
+  /**
+   * Log what the plugin's code threw, with its stack. Stopping it cancels its
+   * work, so what fails for that reason afterwards is not an error.
+   */
+  report(phase: string, error: unknown) {
+    if (
+      (error instanceof Error && error.name === 'AbortError') ||
+      (this.disposed &&
+        error instanceof PluginError &&
+        error.code === 'disposed')
+    ) {
+      return;
+    }
+    if (this.errors) {
+      this.errors.report(phase, error);
+    } else {
+      logError(`[${this.owner}] ${phase} failed`, error);
+    }
+  }
+
+  /**
+   * Record how long the plugin's callback takes under the given name, and what
+   * it throws. The caller still gets the error.
+   */
   timed<Args extends unknown[], Result>(
     name: string,
     fn: (...args: Args) => Result
   ): (...args: Args) => Result {
     const { timings } = this;
-    return timings ? (...args) => timings.run(name, () => fn(...args)) : fn;
+    const report = (error: unknown) => this.report(name, error);
+    return (...args) => {
+      let result: Result;
+      try {
+        result = timings ? timings.run(name, () => fn(...args)) : fn(...args);
+      } catch (error) {
+        report(error);
+        throw error;
+      }
+      if (result instanceof Promise) {
+        result.catch(report);
+      }
+      return result;
+    };
   }
 
   /** How many registrations of each kind are held now. */
@@ -91,7 +131,7 @@ export class Lifetime {
         if (index >= 0) {
           this.subscriptions.splice(index, 1);
         }
-        invoke(cleanup, 'Plugin cleanup failed');
+        invoke(cleanup, 'Plugin cleanup failed', this.failedCleanup);
       },
     };
     if (this.disposed) {
@@ -109,6 +149,9 @@ export class Lifetime {
     return subscription;
   };
 
+  private readonly failedCleanup = (error: unknown) =>
+    this.report('cleanup', error);
+
   dispose() {
     if (this.disposed) {
       return;
@@ -116,7 +159,11 @@ export class Lifetime {
     this.controller.abort();
     // Plugins can also push their own Disposable objects into subscriptions.
     for (const subscription of this.subscriptions.splice(0).reverse()) {
-      invoke(() => subscription.dispose(), 'Plugin cleanup failed');
+      invoke(
+        () => subscription.dispose(),
+        'Plugin cleanup failed',
+        this.failedCleanup
+      );
     }
   }
 }
@@ -172,6 +219,7 @@ export async function bounded<T>(
   const start = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const error = new PluginError('timeout', `Plugin timed out after ${ms}ms`);
+  markStalled(error);
   try {
     const result = await Promise.race([
       new Promise<never>((_, reject) => {

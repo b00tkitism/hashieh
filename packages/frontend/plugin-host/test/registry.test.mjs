@@ -287,7 +287,7 @@ test('late configure and async configure are rejected and failures revoke depend
   await runtime.start();
   await runtime.activate(dependencyId);
   runtime.fail(runtime.entries.get(id), 'setup failed');
-  assert.equal(runtime.entries.get(dependencyId).status, 'failed');
+  assert.equal(runtime.entries.get(dependencyId).status, 'blocked');
   assert.equal(runtime.extensions.framework.size, 0);
   assert.throws(() => retained.editor.registerView([], () => []), /disposed/);
 });

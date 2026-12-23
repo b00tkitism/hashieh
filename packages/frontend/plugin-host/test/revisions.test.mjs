@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 
 import { catalogEntry } from './catalog-fixture.mjs';
+import { createDevice } from './device-fixture.mjs';
 import {
   createHost,
   dependencyId,
@@ -106,4 +107,67 @@ test('updates require approval; rollback verifies old bytes and respects withdra
   storage.setItem(`enabled:${id}`, `removed:${old.base}`);
   assert.equal((await load()).alternate, undefined);
   await assert.rejects(pinned.alternate.apply(), /approval changed/);
+});
+
+test('an installed revision keeps running while the new manifest cannot be read', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await device.start();
+  device.approve(id, '1.0.0');
+  assert.equal(
+    (await device.start()).host.entries.get(id).status,
+    'configured'
+  );
+  device.publish(id, '1.1.0');
+  const approved = device.approved(id);
+  for (const respond of [
+    () => new Response(null, { status: 503 }),
+    () => {
+      throw new TypeError('Failed to fetch');
+    },
+    // The new index is out, but a CDN still has the old files.
+    () => new Response('{}'),
+  ]) {
+    device.respond = url =>
+      url.includes('affine-plugin.json') ? respond() : null;
+    const { host, errors } = await device.start();
+    const entry = host.entries.get(id);
+    assert.equal(entry.manifest.version, '1.0.0');
+    assert.equal(entry.status, 'configured');
+    assert.equal(entry.source.installed, true);
+    assert.equal(errors.length, 1);
+    assert.equal(device.approved(id), approved);
+  }
+  // The user can still turn that revision off.
+  const { host } = await device.start();
+  await host.enable(id, false);
+  const disabled = await device.start();
+  assert.equal(disabled.host.entries.get(id).status, 'disabled');
+  assert.equal(disabled.host.entries.get(id).source.installed, true);
+  await disabled.host.enable(id, true);
+  // The next start that can read it offers the update again.
+  device.respond = null;
+  const { source, manifest } = (await device.start()).host.entries.get(id);
+  assert.equal(manifest.version, '1.1.0');
+  assert.equal(source.updateFrom, '1.0.0');
+  assert.equal(source.enabled, false);
+});
+
+test('an unreadable revision brings back neither withdrawn nor unapproved plugins', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await device.start();
+  device.respond = url =>
+    url.includes('affine-plugin.json') && url.includes('sha256')
+      ? new Response(null, { status: 503 })
+      : null;
+  await device.forget(key => key.includes('affine-plugin.json'));
+  // Listed, but the user never approved any revision.
+  assert.equal((await device.start()).host.entries.size, 0);
+  device.respond = null;
+  device.approve(id, '1.0.0');
+  await device.start();
+  device.respond = url =>
+    url.endsWith('index.json') ? Response.json([]) : null;
+  assert.equal((await device.start()).host.entries.size, 0);
 });

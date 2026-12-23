@@ -141,6 +141,13 @@ export const settingsStyle = `
   display: grid;
   gap: 10px;
 }
+.ext-settings .ext-stack {
+  font-size: 12px;
+  max-height: 20em;
+  overflow: auto;
+  overflow-wrap: normal;
+  user-select: text;
+}
 .ext-settings .ext-grants label {
   display: block;
   padding-block: 4px;

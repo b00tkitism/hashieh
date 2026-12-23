@@ -16,9 +16,10 @@ import { prepareAIEdit } from './ai-edits';
 import { lazyAI } from './ai-lazy';
 import { presentAIReview } from './ai-review';
 import { archiveNotice } from './archive-notice';
+import { connectWindows } from './cross-window';
 import { claimDesktop } from './desktop-bridge';
 import { EditorBridge } from './editor';
-import { PluginError } from './errors';
+import { errorText, PluginError } from './errors';
 import { Host } from './host';
 import type { Platform } from './manifest';
 import { markerStyle } from './marker-style';
@@ -26,8 +27,8 @@ import { flushWriters } from './local-writer';
 import { bindNavigation } from './navigation';
 import type { SendRequest } from './net';
 import { authPlatform } from './oauth';
-import { askPermission } from './permission-question';
 import { commandPalette } from './palette';
+import { askPermission } from './permission-question';
 import { type Options } from './plugin';
 import { listen } from './search';
 import {
@@ -56,6 +57,11 @@ import {
 import type { Workspace } from './workspace';
 
 export let host: Host | undefined;
+/**
+ * Lists the plugins while they are off. Only the settings may use it: for the
+ * rest of the app, safe mode is a start without a plugin host.
+ */
+export let safeModeHost: Host | undefined;
 export let editor: EditorBridge | undefined;
 
 const snapshot = snapshotMiddleware();
@@ -81,10 +87,15 @@ const saveInApp: NativeFileSaver = async (blob, name, options) => {
 const usesInternals = (manifest: unknown) =>
   (manifest as { tier?: unknown } | null)?.tier === 'internals';
 
-const revision = () => host?.revision ?? 0;
+const listed = () => host ?? safeModeHost;
+const revision = () => listed()?.revision ?? 0;
 const editorRevision = () => host?.editorRevision ?? 0;
 export const usePluginRevision = () =>
-  useSyncExternalStore(host?.updates.subscribe ?? empty, revision, revision);
+  useSyncExternalStore(
+    listed()?.updates.subscribe ?? empty,
+    revision,
+    revision
+  );
 export const useEditorRevision = () =>
   useSyncExternalStore(
     host?.editorUpdates.subscribe ?? empty,
@@ -114,6 +125,44 @@ async function connectSecrets(runtime: Host, send?: SendSecret) {
   );
 }
 
+// Nothing here may delay or break the start that is meant to repair the app.
+async function manageInSafeMode(
+  platform: Platform,
+  storage: ReturnType<typeof accountStorage>,
+  dataStorage: ReturnType<typeof accountStorage> | undefined,
+  secrets?: SendSecret
+) {
+  const runtime = new Host({
+    managementOnly: true,
+    platform,
+    version: pkg.version,
+    modules: {},
+    storage,
+    dataStorage,
+    setEnabled: async (id, value, source) =>
+      setSourceEnabled(storage, id, value, source),
+  });
+  safeModeHost = runtime;
+  try {
+    const { sources, account, server } = await discoverSources(
+      platform,
+      storage,
+      runtime.errors,
+      { saved: true }
+    );
+    runtime.account = account;
+    runtime.server = server;
+    if (sources.length) {
+      // Removing a plugin also deletes its secrets.
+      await connectSecrets(runtime, secrets);
+    }
+    await runtime.load(sources);
+    connectWindows(runtime);
+  } finally {
+    runtime.update();
+  }
+}
+
 export async function bootPluginHost(
   platform: Platform,
   native: NativeClient = {}
@@ -134,12 +183,22 @@ export async function bootPluginHost(
   }
   try {
     const api = platform === 'desktop' ? claimDesktop() : undefined;
-    if (await isSafeMode(api)) {
-      return;
-    }
-
+    const safe = await isSafeMode(api);
     const storage = accountStorage();
     const nativeData = platform !== 'web' && platform !== 'mobile';
+    const dataStorage = nativeData ? accountStorage() : undefined;
+    if (safe) {
+      manageInSafeMode(
+        platform,
+        storage,
+        dataStorage,
+        api?.secrets ?? native.secrets
+      ).catch(error => {
+        safeModeHost?.errors.push(errorText(error));
+        console.warn('Plugin list:', error);
+      });
+      return;
+    }
     if (nativeData) {
       rememberSharedDevice();
     }
@@ -153,7 +212,7 @@ export async function bootPluginHost(
       modules,
       services: coreServices,
       storage,
-      dataStorage: nativeData ? accountStorage() : undefined,
+      dataStorage,
       auth: authPlatform(platform, {
         scheme: api?.scheme,
         callbacks: api && {
@@ -236,6 +295,7 @@ export async function bootPluginHost(
         __AFFINE_EXT__: { modules: Object.freeze(modules) },
       });
       await runtime.load(sources);
+      connectWindows(runtime);
 
       if (runtime.entries.size) {
         await bindNavigation(
@@ -311,6 +371,7 @@ export function PluginStartup() {
         framework: provider,
         reload: () => {
           active = false;
+          runtime.guard.leave();
           flushWriters()
             .catch(console.error)
             .finally(() => location.reload());

@@ -103,7 +103,7 @@ export class MountPoint {
         return true;
       }
     } catch (error) {
-      console.error(`${this.place.name} update failed`, error);
+      content.lifetime.report(`${this.place.name} update`, error);
     }
     // An update can remove its own view, for example by disabling the plugin.
     return this.current !== current;
@@ -132,6 +132,7 @@ export class MountPoint {
         view = { dispose() {} };
       }
     } catch (error) {
+      lifetime.report(place.name, error);
       if (this.content === content) {
         place.close(error);
       }

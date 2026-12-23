@@ -5974,6 +5974,60 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.failed-starts"](): string;
     /**
+      * `Turned off because AFFiNE froze, closed or reloaded twice while this plugin was starting`
+      */
+    ["com.affine.plugins.crashed-starts"](): string;
+    /**
+      * `Waits for {{name}}, which is not running`
+      */
+    ["com.affine.plugins.blocked"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Changed in another window and stopped here: {{names}}`
+      */
+    ["com.affine.plugins.changed-elsewhere"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Plugins are off`
+      */
+    ["com.affine.plugins.safe.title"](): string;
+    /**
+      * `AFFiNE started without plugins, so none of their code runs. Turn off or remove the plugin that caused trouble, then restart.`
+      */
+    ["com.affine.plugins.safe.help"](): string;
+    /**
+      * `Restart with plugins`
+      */
+    ["com.affine.plugins.safe.restart"](): string;
+    /**
+      * `Reading the installed plugins…`
+      */
+    ["com.affine.plugins.safe.loading"](): string;
+    /**
+      * `No plugins are installed on this device.`
+      */
+    ["com.affine.plugins.safe.empty"](): string;
+    /**
+      * `Errors ({{total}})`
+      */
+    ["com.affine.plugins.errors"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `The last errors since the app started. They stay on this device unless you copy them.`
+      */
+    ["com.affine.plugins.errors.help"](): string;
+    /**
+      * `Copy errors`
+      */
+    ["com.affine.plugins.errors.copy"](): string;
+    /**
+      * `Errors copied`
+      */
+    ["com.affine.plugins.errors.copied"](): string;
+    /**
       * `Choose`
       */
     ["com.affine.plugins.choose"](): string;
@@ -6069,6 +6123,10 @@ export function useAFFiNEI18N(): {
       * `Failed`
       */
     ["com.affine.plugins.status.failed"](): string;
+    /**
+      * `Waiting`
+      */
+    ["com.affine.plugins.status.blocked"](): string;
     /**
       * `Disabled`
       */

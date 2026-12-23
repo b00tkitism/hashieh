@@ -164,6 +164,23 @@ async function lists(entries: unknown[], { id, files }: CatalogEntry) {
   );
 }
 
+/** The catalog of the last start. It works without the server. */
+async function readSavedCatalog(root: string) {
+  const entries = await parseSaved(await savedIndex(indexURL(root)));
+  const list = new Map<string, CatalogEntry | undefined>();
+  for (const value of entries) {
+    const entry = readEntry(value);
+    if (entry) {
+      list.set(entry.id, list.has(entry.id) ? undefined : entry);
+    }
+  }
+  return {
+    list: [...list.values()].filter(entry => !!entry),
+    manifests: new Map() as CatalogIndex['manifests'],
+    save: async () => true,
+  };
+}
+
 async function readCatalog(root: string, errors: string[]) {
   const url = indexURL(root);
   const before = await savedIndex(url);
@@ -734,7 +751,18 @@ export async function cachedSource(root: string, id: string, approval: string) {
   return readSource(entry, root);
 }
 
-export async function discover(root: string, errors: string[]) {
+type Discovery = {
+  /** Read the saved catalog and do not ask the server for its current one. */
+  saved?: boolean;
+  /** The installed revision of a plugin whose listed one cannot be read. */
+  installed?: (id: string) => Promise<Source | undefined>;
+};
+
+export async function discover(
+  root: string,
+  errors: string[],
+  { saved, installed }: Discovery = {}
+) {
   const url = new URL(root);
   if (
     url.protocol !== 'https:' ||
@@ -745,17 +773,28 @@ export async function discover(root: string, errors: string[]) {
   ) {
     throw new Error('Invalid HTTPS catalog');
   }
-  const index = await readCatalog(root, errors);
+  const index = saved
+    ? await readSavedCatalog(root)
+    : await readCatalog(root, errors);
   const results = await Promise.allSettled(
     index.list.map(entry => readSource(entry, root, index))
   );
   await unlessCleaningFiles(index.save).catch(console.warn);
   const sources: Source[] = [];
-  for (const result of results) {
+  for (const [position, result] of results.entries()) {
     if (result.status === 'fulfilled') {
       sources.push(result.value);
-    } else {
-      errors.push(String(result.reason));
+      continue;
+    }
+    errors.push(String(result.reason));
+    // The catalog still lists the plugin, so it was not withdrawn. What the
+    // user approved keeps running until the new revision can be offered.
+    const source = await installed?.(index.list[position].id).catch(error => {
+      console.warn(error);
+      return undefined;
+    });
+    if (source) {
+      sources.push(source);
     }
   }
   return sources;

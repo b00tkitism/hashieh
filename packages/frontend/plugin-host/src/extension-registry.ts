@@ -35,7 +35,13 @@ export class ExtensionRegistry {
   constructor(
     private readonly options: Options,
     private readonly fail: (entry: Entry, reason: unknown) => void,
-    private readonly refresh: (failed?: boolean) => void
+    private readonly refresh: (failed?: boolean) => void,
+    /** Runs a plugin's hooks, noticing if they never return. */
+    private readonly watch: (
+      entry: Entry,
+      phase: string,
+      run: () => void
+    ) => void
   ) {}
 
   configure(entry: Entry) {
@@ -137,23 +143,25 @@ export class ExtensionRegistry {
         continue;
       }
       try {
-        const draft = framework.clone();
-        const start = performance.now();
-        for (const hook of this.framework) {
-          if (hook.owner !== owner) {
-            continue;
-          }
-          const result = hook.fn(draft);
+        this.watch(owner, 'framework', () => {
+          const draft = framework.clone();
+          const start = performance.now();
+          for (const hook of this.framework) {
+            if (hook.owner !== owner) {
+              continue;
+            }
+            const result = hook.fn(draft);
 
-          assertSynchronous(result, 'Framework configuration');
-          if (performance.now() - start >= (this.options.timeout ?? 10000)) {
-            throw new PluginError(
-              'timeout',
-              'Framework configuration timed out'
-            );
+            assertSynchronous(result, 'Framework configuration');
+            if (performance.now() - start >= (this.options.timeout ?? 10000)) {
+              throw new PluginError(
+                'timeout',
+                'Framework configuration timed out'
+              );
+            }
           }
-        }
-        Object.assign(framework, draft.clone());
+          Object.assign(framework, draft.clone());
+        });
       } catch (error) {
         this.fail(owner, error);
       }
@@ -181,44 +189,50 @@ export class ExtensionRegistry {
         continue;
       }
       try {
-        const draft = di.clone();
-        for (const hook of hooks) {
-          if (hook.owner !== owner || !registry.has(hook)) {
-            continue;
-          }
-          const extensions = [hook.fn(scope)].flat(Infinity) as ExtensionType[];
-          for (const ext of extensions) {
-            if (!registry.has(hook)) {
-              break;
+        this.watch(owner, `${kind}:${scope}`, () => {
+          const draft = di.clone();
+          for (const hook of hooks) {
+            if (hook.owner !== owner || !registry.has(hook)) {
+              continue;
             }
-            if (!ext || typeof ext.setup !== 'function') {
-              assertSynchronous(ext, 'BlockSuite extension');
-              throw new PluginError(
-                'invalid',
-                'Expected a synchronous BlockSuite extension'
-              );
-            }
-            const before = draft.getFactoryAll(schema);
-            const result: unknown = ext.setup(draft);
-
-            assertSynchronous(result, 'BlockSuite setup');
-            if (!this.schemaExtensions.has(ext)) {
-              const after = draft.getFactoryAll(schema);
-              if (
-                before.size !== after.size ||
-                [...before].some(([key, factory]) => after.get(key) !== factory)
-              ) {
+            const extensions = [hook.fn(scope)].flat(
+              Infinity
+            ) as ExtensionType[];
+            for (const ext of extensions) {
+              if (!registry.has(hook)) {
+                break;
+              }
+              if (!ext || typeof ext.setup !== 'function') {
+                assertSynchronous(ext, 'BlockSuite extension');
                 throw new PluginError(
                   'invalid',
-                  'Use editor.registerSchema during configure'
+                  'Expected a synchronous BlockSuite extension'
                 );
+              }
+              const before = draft.getFactoryAll(schema);
+              const result: unknown = ext.setup(draft);
+
+              assertSynchronous(result, 'BlockSuite setup');
+              if (!this.schemaExtensions.has(ext)) {
+                const after = draft.getFactoryAll(schema);
+                if (
+                  before.size !== after.size ||
+                  [...before].some(
+                    ([key, factory]) => after.get(key) !== factory
+                  )
+                ) {
+                  throw new PluginError(
+                    'invalid',
+                    'Use editor.registerSchema during configure'
+                  );
+                }
               }
             }
           }
-        }
-        if (!owner.lifetime.disposed) {
-          Object.assign(di, draft.clone());
-        }
+          if (!owner.lifetime.disposed) {
+            Object.assign(di, draft.clone());
+          }
+        });
       } catch (error) {
         this.fail(owner, error);
       }

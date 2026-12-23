@@ -5,7 +5,8 @@ import { Glyph } from './glyph';
 import { type Entry, isEnabled } from './plugin';
 import { TrustedServer } from './plugin-install';
 import { PluginRow } from './plugin-row';
-import { host, usePluginRevision } from './runtime';
+import { host, safeModeHost, usePluginRevision } from './runtime';
+import { SafeModeSettings } from './safe-mode';
 import { SettingsForm } from './settings-form';
 import { settingsStyle } from './settings-style';
 import { PluginSlot } from './slots';
@@ -66,7 +67,11 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
     [runtime, revision]
   );
   if (!runtime) {
-    return <p>{t['com.affine.plugins.off']()}</p>;
+    return safeModeHost ? (
+      <SafeModeSettings runtime={safeModeHost} />
+    ) : (
+      <p>{t['com.affine.plugins.off']()}</p>
+    );
   }
   if (pluginId) {
     const entry = runtime.entries.get(pluginId);

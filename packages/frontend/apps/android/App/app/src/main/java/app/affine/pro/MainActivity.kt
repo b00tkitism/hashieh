@@ -2,6 +2,7 @@ package app.affine.pro
 
 import android.content.res.ColorStateList
 import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -97,6 +98,15 @@ class MainActivity : BridgeActivity(), AIButtonPlugin.Callback, AFFiNEThemePlugi
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        PluginsOff.offer(this)
+    }
+
+    // Capacitor also calls this with the intent that started the activity.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (PluginsOff.isRequestedBy(intent)) {
+            bridge.webView.loadUrl(bridge.localUrl + PluginsOff.PATH)
+        }
     }
 
     override fun load() {

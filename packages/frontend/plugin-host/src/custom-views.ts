@@ -32,11 +32,8 @@ function defineViews(shared: Modules) {
             this.replaceChildren(container);
             return container;
           },
-          close: error => {
+          close: () => {
             this.textContent = this.value?.fallback ?? '';
-            if (error) {
-              console.error('Custom view failed', error);
-            }
           },
           run: ({ lifetime }, call) => lifetime.timed('view', call)(),
         });

@@ -283,7 +283,33 @@ on Linux, X11 development headers and libraries for the Shift key check.
 
 Use `?plugins=off` on the web or `--disable-plugins` on desktop to start
 without loading plugins. Desktop also checks Shift at startup where the
-window system supports it.
+window system supports it. On Android, hold the app icon and choose **Start
+without plugins**. The plugin settings then list the installed plugins from the
+saved catalog. They can be disabled, removed or rolled back, and the catalog can
+be disconnected. No plugin code is imported. **Restart with plugins** ends safe
+mode.
+
+## Recovery
+
+| What happens                                                                | What the host does                                                                                      |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| A plugin throws or times out in `configure` or `activate`                   | It fails for this session. After three failed starts in a row it stays off until the user enables it.   |
+| It fails because of the connection, a permission, a quota or a cancellation | It fails for this session without counting a failed start.                                              |
+| A dependency failed or is off                                               | Its dependents are `blocked`, name it and count nothing. They continue when it works again.             |
+| The app hangs, crashes or reloads itself during a start                     | After two unfinished starts of the same revision, the plugin stays off. Others start as usual.          |
+| The user disables, removes or updates a plugin in another window            | It stops here too, dependents first, and a notice offers to reload.                                     |
+| The catalog lists a revision whose manifest cannot be downloaded            | The approved revision keeps running from its saved files, and settings reports the problem.             |
+
+`boot-guard.ts` leaves a marker in local storage before each phase of a start
+and removes it afterwards. After an unfinished start, the plugins that were
+starting run one at a time, so only the broken one is counted again. Closing
+the app or starting several windows does not count. Browsers without the
+Navigation API do not announce a reload that code asks for. There, a reload
+during a start counts whoever asked for it.
+
+The host logs each error that plugin code throws once, with the plugin ID,
+version and phase. The plugin's row in settings keeps the last 50 of this
+session with their stacks and causes, and **Copy errors** copies them.
 
 ## Startup and teardown
 
@@ -446,6 +472,8 @@ node packages/frontend/plugin-host/test/mounts.mjs ../extensions
 node packages/frontend/plugin-host/test/mounts.mjs ../extensions --webkit
 node packages/frontend/plugin-host/test/files-browser.mjs
 node packages/frontend/plugin-host/test/files-browser.mjs --webkit
+node packages/frontend/plugin-host/test/recovery-browser.mjs
+node packages/frontend/plugin-host/test/recovery-browser.mjs --webkit
 node packages/frontend/plugin-host/test/e2e.mjs
 node packages/frontend/plugin-host/test/e2e.mjs --desktop
 node packages/frontend/plugin-host/test/mobile.mjs

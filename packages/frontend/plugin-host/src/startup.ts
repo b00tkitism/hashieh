@@ -151,6 +151,7 @@ function catalogServer(
 export type CatalogServer = ReturnType<typeof catalogServer>;
 
 const shiftWindowMs = 200;
+const resumeKey = 'affine:plugins-on';
 
 function shiftPressedAtStartup() {
   return new Promise<boolean>(resolve => {
@@ -175,10 +176,22 @@ export async function isSafeMode(api?: Desktop) {
   if (new URLSearchParams(location.search).get('plugins') === 'off') {
     return true;
   }
-  if (!api) {
+  if (!api || sessionStorage.getItem(resumeKey)) {
     return false;
   }
   return (await api.safeMode()) || shiftPressedAtStartup();
+}
+
+/** Leave safe mode. On desktop its cause lasts until the app is closed. */
+export function restartWithPlugins() {
+  const url = new URL(location.href);
+  sessionStorage.setItem(resumeKey, '1');
+  if (url.searchParams.has('plugins')) {
+    url.searchParams.delete('plugins');
+    location.replace(url);
+  } else {
+    location.reload();
+  }
 }
 
 export function accountStorage() {
@@ -324,7 +337,9 @@ async function selectRevision(
 export async function discoverSources(
   platform: Platform,
   storage: ReturnType<typeof accountStorage>,
-  errors: string[]
+  errors: string[],
+  /** Safe mode: use the catalog of the last start and load no plugin files. */
+  { saved = false } = {}
 ) {
   const web = platform === 'web' || platform === 'mobile';
   // Resolve the account before reading its selected server. Never probe a
@@ -348,7 +363,15 @@ export async function discoverSources(
   }
   let sources: Source[];
   try {
-    sources = await discover(root, errors);
+    sources = await discover(root, errors, {
+      saved,
+      async installed(id) {
+        const approval = storage
+          .getItem(`enabled:${id}`)
+          ?.replace(/^disabled:/, '');
+        return approval ? cachedSource(root, id, approval) : undefined;
+      },
+    });
   } catch (error) {
     errors.push(String(error));
     return { sources: [], account, server };

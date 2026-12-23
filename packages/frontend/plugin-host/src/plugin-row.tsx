@@ -13,6 +13,7 @@ import {
 import { type Entry, isEnabled } from './plugin';
 import { PluginGrants } from './plugin-grants';
 import type { Perform } from './plugin-install';
+import { PluginProblems } from './plugin-problems';
 import { SettingsForm } from './settings-form';
 import { PluginSlot } from './slots';
 import { notify } from './ui';
@@ -125,6 +126,8 @@ export function PluginRow({
   // One that failed or waits for a reload stays approved and keeps its IDs.
   const approved = !enabled && source.installed && source.enabled;
   const issue = enabled ? undefined : blocked;
+  // Enabling the other plugin first also starts this one again.
+  const note = status === 'blocked' ? reason : issue;
   const statusKey = status === 'pending reload' ? 'pending' : status;
   const toggleLabel = enabled ? t.Disable() : t.Enable();
   const dependencies = Object.keys(manifest.dependencies);
@@ -342,7 +345,7 @@ export function PluginRow({
       )}
       {issue ? (
         <p className="ext-note" id={issueId}>
-          {issue}
+          {note}
         </p>
       ) : (
         reason && <p role="alert">{reason}</p>
@@ -386,6 +389,7 @@ export function PluginRow({
           {optional.length > 0 && (
             <p>Optional: {optional.map(name).join(', ')}</p>
           )}
+          {source.installed && <PluginProblems entry={entry} />}
           {source.installed && <Diagnostics entry={entry} />}
           {!!dependents.length && (
             <p>

@@ -437,8 +437,15 @@ export class AITools {
           () => {
             settled = true;
           },
-          () => {
+          error => {
             settled = true;
+            // The chat only learns that the tool failed.
+            if (!signal.aborted) {
+              registration.owner.lifetime.report(
+                `ai-tool:${id.slice(id.indexOf(':') + 1)}`,
+                error
+              );
+            }
           }
         );
         return handler;
@@ -479,7 +486,11 @@ export class AITools {
         const grace = setTimeout(() => {
           try {
             if (!settled) {
-              this.host.fail(registration.owner, new AIError('tool_failed'));
+              this.host.fail(
+                registration.owner,
+                new AIError('tool_failed'),
+                'ai-tool'
+              );
             }
           } finally {
             this.running.delete(task);
