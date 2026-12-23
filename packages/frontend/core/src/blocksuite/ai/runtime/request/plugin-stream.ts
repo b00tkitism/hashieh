@@ -6,18 +6,32 @@ export type PluginAIErrorCode =
   | 'unavailable'
   | 'permission_denied'
   | 'quota'
+  | 'rate_limited'
   | 'timeout'
   | 'transport'
   | 'provider'
   | 'filtered'
+  | 'invalid_request'
   | 'limit_exceeded';
 
 export class PluginAIError extends Error {
   override readonly name = 'AIError';
 
-  constructor(readonly code: PluginAIErrorCode) {
+  constructor(
+    readonly code: PluginAIErrorCode,
+    readonly retryAfterMs?: number
+  ) {
     super('AI request could not be completed.');
   }
+}
+
+/** Reads a `Retry-After` header: seconds or a date. */
+function retryDelay(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const delay = /^\s*\d+\s*$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now();
+  return Number.isFinite(delay) ? Math.max(0, Math.round(delay)) : undefined;
 }
 
 export function pluginAIError(error: unknown): PluginAIError {
@@ -31,6 +45,18 @@ export function pluginAIError(error: unknown): PluginAIError {
   // CopilotClient puts most failures into one general chat error.
   if (record.cause instanceof UserFriendlyError) {
     return pluginAIError(record.cause);
+  }
+  // Too many requests for the moment. Unlike a used-up quota, waiting helps.
+  const { cause } = record;
+  const response =
+    cause && typeof cause === 'object' && 'status' in cause ? cause : undefined;
+  if (record.status === 429 || response?.status === 429) {
+    return new PluginAIError(
+      'rate_limited',
+      retryDelay(
+        response && 'retryAfter' in response ? response.retryAfter : undefined
+      )
+    );
   }
   if (record.name === 'AbortError' || record.type === 'REQUEST_ABORTED') {
     return new PluginAIError('cancelled');
@@ -48,11 +74,7 @@ export function pluginAIError(error: unknown): PluginAIError {
   ) {
     return new PluginAIError('permission_denied');
   }
-  if (
-    record.status === 402 ||
-    record.status === 429 ||
-    record.type === 'PaymentRequired'
-  ) {
+  if (record.status === 402 || record.type === 'PaymentRequired') {
     return new PluginAIError('quota');
   }
   if (
@@ -79,7 +101,7 @@ export function pluginAIError(error: unknown): PluginAIError {
  * Servers that report `finishReason` send `stop` only for a whole answer. An
  * older server leaves it out, and its answer has to be taken as it is.
  */
-function completionError(
+export function completionError(
   completion: object,
   length: number
 ): PluginAIError | undefined {

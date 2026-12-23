@@ -99,11 +99,17 @@ export class FetchService extends Service {
           stacktrace: error.stack,
         });
       } else {
-        if (res.headers.get('Content-Type')?.startsWith('application/json')) {
-          throw UserFriendlyError.fromAny(await res.json());
-        } else {
-          throw UserFriendlyError.fromAny(await res.text());
-        }
+        const error = UserFriendlyError.fromAny(
+          res.headers.get('Content-Type')?.startsWith('application/json')
+            ? await res.json()
+            : await res.text()
+        );
+        // The body of a proxy says neither its status nor when to try again.
+        error.cause = {
+          status: res.status,
+          retryAfter: res.headers.get('Retry-After'),
+        };
+        throw error;
       }
     }
 

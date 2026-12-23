@@ -175,7 +175,7 @@ describe('plugin completion protocol', () => {
       [401, 'permission_denied'],
       [403, 'permission_denied'],
       [402, 'quota'],
-      [429, 'quota'],
+      [429, 'rate_limited'],
       [404, 'unavailable'],
       [408, 'timeout'],
       [500, 'provider'],
