@@ -108,6 +108,7 @@ async function open(window, storage, name = 'notes', options) {
   const { Host } = await loadModule('../src/host.ts', {
     globalThis: window.target,
     navigator: window.target.navigator,
+    document: window.target.document,
   });
   const runtime = new Host({
     // A page that is gone writes nothing, but here its code goes on. Without
@@ -727,6 +728,8 @@ test('a page that the system ends in the background did not crash', async t => {
     const view = window();
     const page = new EventTarget();
     page.visibilityState = 'visible';
+    // Lit, which the host loads, asks for one as soon as it sees a document.
+    page.createTreeWalker = () => ({});
     view.target.document = page;
     const { ctx } = await open(view, storage);
     let runs = 0;
