@@ -5930,6 +5930,70 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.settings-saved"](): string;
     /**
+      * `This setting needs a value`
+      */
+    ["com.affine.plugins.setting.required"](): string;
+    /**
+      * `Enter a number`
+      */
+    ["com.affine.plugins.setting.number"](): string;
+    /**
+      * `Enter a whole number`
+      */
+    ["com.affine.plugins.setting.integer"](): string;
+    /**
+      * `Enter {{limit}} or more`
+      */
+    ["com.affine.plugins.setting.minimum"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `Enter {{limit}} or less`
+      */
+    ["com.affine.plugins.setting.maximum"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `Enter at least {{limit}} characters`
+      */
+    ["com.affine.plugins.setting.min-length"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `Enter at most {{limit}} characters`
+      */
+    ["com.affine.plugins.setting.max-length"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `This does not have the expected format`
+      */
+    ["com.affine.plugins.setting.format"](): string;
+    /**
+      * `This value is not allowed: {{reason}}`
+      */
+    ["com.affine.plugins.setting.invalid"](options: {
+        readonly reason: string;
+    }): string;
+    /**
+      * `Not set`
+      */
+    ["com.affine.plugins.setting.not-set"](): string;
+    /**
+      * `Saved. Type here to replace it.`
+      */
+    ["com.affine.plugins.setting.stored"](): string;
+    /**
+      * `Clear`
+      */
+    ["com.affine.plugins.setting.clear"](): string;
+    /**
+      * `Clear {{name}}`
+      */
+    ["com.affine.plugins.setting.clear-for"](options: {
+        readonly name: string;
+    }): string;
+    /**
       * `Workspace settings (shared)`
       */
     ["com.affine.plugins.workspace-settings"](): string;
