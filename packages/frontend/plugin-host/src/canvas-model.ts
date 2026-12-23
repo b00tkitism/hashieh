@@ -3,6 +3,7 @@ import type { Store } from '@blocksuite/affine/store';
 import { generateKeyBetween } from 'fractional-indexing';
 import * as Y from 'yjs';
 
+import type { CustomElements } from './canvas-custom';
 import type { CanvasFrames } from './canvas-frames';
 import type { Box } from './canvas-native';
 import {
@@ -229,7 +230,11 @@ export function parseBounds(value: unknown): Bounds | undefined {
 const shapes = new Set(['rect', 'ellipse', 'diamond', 'triangle']);
 
 /** Reads elements as plain values. Native models never leave the host. */
-export function canvasReader(source: CanvasSource, layout: CanvasFrames) {
+export function canvasReader(
+  source: CanvasSource,
+  layout: CanvasFrames,
+  custom: CustomElements
+) {
   const { doc: store } = source;
   const blocks = store.spaceDoc.getMap<Y.Map<unknown>>('blocks');
   const surface = source.surface as SurfaceBlockModel;
@@ -263,7 +268,9 @@ export function canvasReader(source: CanvasSource, layout: CanvasFrames) {
     return flavour === 'affine:frame'
       ? 'frame'
       : flavour === 'affine:note'
-        ? 'note'
+        ? custom.read(id)
+          ? 'custom'
+          : 'note'
         : 'unsupported';
   }
 
@@ -392,6 +399,10 @@ export function canvasReader(source: CanvasSource, layout: CanvasFrames) {
             ...place,
           }
         );
+      }
+      case 'custom': {
+        const found = custom.read(id);
+        return bounds && found && { kind, bounds, ...found, ...place };
       }
       case 'connector': {
         const start = publicEnd(get('source'));

@@ -258,15 +258,21 @@ export function customBlockAPI(
           patch[field] = value;
         }
       }
-      const mirror = store.getMirror(id);
-      if (Object.keys(patch).length) {
+      // A block has no model until the edit that inserts it has ended.
+      const isNew = !store.getBlock(id);
+      const mirror = isNew ? parent(id) : store.getMirror(id)?.id;
+      if (isNew) {
+        for (const [field, value] of Object.entries(patch)) {
+          block.set('prop:' + field, value);
+        }
+      } else if (Object.keys(patch).length) {
         store.updateBlock(id, patch);
       }
       // Another device may be writing in the same text. Keep it, and with it
       // what is typed there now.
       updateText(content, next);
       if (mirror && !spec.editableText) {
-        updateText(text(mirror.id), next);
+        updateText(text(mirror), next);
       }
     },
   };

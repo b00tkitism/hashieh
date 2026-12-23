@@ -2,6 +2,7 @@ import { generateKeyBetween } from 'fractional-indexing';
 import * as Y from 'yjs';
 
 import type { ActiveEditor } from './block-access';
+import { customElements } from './canvas-custom';
 import { canvasFrames } from './canvas-frames';
 import {
   canvasReader,
@@ -33,6 +34,7 @@ import {
   schema,
   type Vertex,
 } from './canvas-schema';
+import type { Contributions } from './contributions';
 import { parse, PluginError } from './errors';
 import { updateText } from './text-diff';
 
@@ -85,7 +87,8 @@ export function canvasElements(
   gfx: CanvasSource,
   guard: () => void,
   write: (doc: object) => void,
-  editor: () => Pick<ActiveEditor, 'Text' | 'canvas'>
+  editor: () => Pick<ActiveEditor, 'Text' | 'canvas'>,
+  contributions?: Contributions
 ) {
   if (!gfx.surface) {
     throw new PluginError('unavailable', 'Canvas surface unavailable');
@@ -94,7 +97,8 @@ export function canvasElements(
   const store = gfx.doc;
   const blocks = store.spaceDoc.getMap<Y.Map<unknown>>('blocks');
   const layout = canvasFrames(gfx, () => editor().canvas);
-  const reader = canvasReader(gfx, layout);
+  const custom = customElements(gfx, guard, () => editor().Text, contributions);
+  const reader = canvasReader(gfx, layout, custom);
   // Native indexes and block models are updated by Yjs observers after commit.
   // Consult the shared maps as well, so a deleted endpoint cannot be reattached
   // and a new image or frame can be edited by the code that inserted it.
@@ -141,7 +145,8 @@ export function canvasElements(
         !kind ||
         kind === 'connector' ||
         kind === 'brush' ||
-        model?.connectable === false
+        model?.connectable === false ||
+        custom.find(id)?.spec.canvas.connectable === false
       ) {
         throw new PluginError(
           kind ? 'invalid' : 'not_found',
@@ -916,6 +921,12 @@ export function canvasElements(
         return insertFrame(parsed);
       case 'note':
         return insertNote(parsed);
+      case 'custom': {
+        const { bounds } = parsed;
+        const id = custom.insert(store, parsed, bounds, reserveIndex(gfx));
+        layout.added(id, true);
+        return id;
+      }
       case 'group':
         return insertGroup(parsed.children, parsed.title);
       case 'unsupported':
@@ -952,11 +963,13 @@ export function canvasElements(
   function checkFixed(patch: Patch, current: CanvasElement) {
     const next = patch as Record<string, unknown>;
     const known = current as Record<string, unknown>;
-    for (const key of ['locked', 'parent', 'type']) {
+    for (const key of ['locked', 'parent', 'type', 'flavour', 'block']) {
       if (next[key] !== undefined && next[key] !== known[key]) {
         throw new PluginError(
           'invalid',
-          'Use arrange, or the children of a frame or group, to change this'
+          key === 'flavour' || key === 'block'
+            ? 'An element keeps its block'
+            : 'Use arrange, or the children of a frame or group, to change this'
         );
       }
     }
@@ -1002,6 +1015,10 @@ export function canvasElements(
       case 'mindmap':
         updateMindmap(id, patch, current as Of<'mindmap'>);
         return;
+      case 'custom':
+        custom.update(id, patch);
+        write(doc);
+        break;
     }
     const known = current as Of<'shape'>;
     const props: Record<string, unknown> = {};

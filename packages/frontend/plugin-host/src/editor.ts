@@ -18,7 +18,9 @@ import {
   toolbarButtons,
 } from './action-menus';
 import type { Source } from './actions';
+import { setupCustomElements } from './canvas-custom-view';
 import { canvasTools } from './canvas-native';
+import { canvasToolExtensions } from './canvas-toolbar';
 import { caretOf, composedCaret, placeAt } from './caret';
 import { errorText } from './errors';
 import type { Host } from './host';
@@ -618,8 +620,15 @@ export class EditorBridge {
     return { targets: at ? [at] : [], several: false };
   }
 
-  setup(container: unknown) {
+  setup(container: unknown, isEdgeless = false) {
     const di = container as Container;
+    if (isEdgeless) {
+      const native = container as Parameters<typeof setupCustomElements>[0];
+      setupCustomElements(native);
+      canvasToolExtensions(this.host.binding.tools).forEach(extension =>
+        extension.setup(native)
+      );
+    }
     this.surfaces.add(di);
     const key = {
       identifierName: 'AffineToolbarModuleIdentifier',

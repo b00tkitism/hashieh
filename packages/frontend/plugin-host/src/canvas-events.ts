@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 
+import { blockInNote } from './canvas-custom';
 import type { CanvasSource } from './canvas-model';
 import { type Cause, causeOf } from './observe';
 
@@ -111,6 +112,19 @@ export function watchElements(
       block.get('prop:displayMode') !== 'doc'
     );
   };
+  /** The element that a plugin's block, or the line with its text, makes up. */
+  const customNote = (key: string) => {
+    const store = source()?.doc;
+    const flavour = String(blocks.get(key)?.get('sys:flavour'));
+    const line =
+      flavour === 'affine:paragraph'
+        ? key
+        : flavour.startsWith('affine:')
+          ? undefined
+          : store?.getParent(key)?.id;
+    const note = line && store?.getParent(line)?.id;
+    return note && blockInNote(blocks, note) ? note : undefined;
+  };
   const present = () =>
     new Set([
       ...(elements()?.keys() ?? []),
@@ -206,6 +220,12 @@ export function watchElements(
       const key = inSurface ? element : block;
       if (key && key !== surfaceId) {
         touched.add(key);
+        if (!inSurface && !known.has(key)) {
+          const note = customNote(key);
+          if (note) {
+            touched.add(note);
+          }
+        }
         const field = path[inSurface ? 4 : 1];
         if (
           field

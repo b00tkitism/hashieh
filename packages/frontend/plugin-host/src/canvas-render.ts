@@ -13,8 +13,10 @@ import type {
   GfxPrimitiveElementModel,
 } from '@blocksuite/affine/std/gfx';
 
+import { customElementOf } from './canvas-custom-view';
 import type { Bounds, Query, RenderOptions } from './canvas-schema';
 import { escapeXML, SVGRecorder } from './canvas-svg';
+import { readProperties } from './contributions';
 import { PluginError } from './errors';
 
 type Item = {
@@ -173,13 +175,45 @@ export async function renderCanvas(scene: Scene, options: RenderOptions) {
     }
     const url = URL.createObjectURL(blob);
     try {
-      const picture = new Image();
-      picture.src = url;
-      await picture.decode();
-      return picture;
+      return await loaded(url);
     } finally {
       URL.revokeObjectURL(url);
     }
+  }
+
+  /** The drawing that a plugin gives for its own element. */
+  function drawing({ id, w, h }: Block) {
+    const model = std.store.getModelById(id);
+    const found = model && customElementOf(model);
+    const draw = found?.spec.canvas.renderStatic;
+    const block = found && std.store.getModelById(found.id);
+    if (!draw || !block) {
+      return undefined;
+    }
+    const props = block.props as Record<string, unknown>;
+    const value = {
+      flavour: found.flavour,
+      props: readProperties(found.spec, key => props[key]),
+      text: (std.store.getParent(block)?.text ?? '').toString(),
+    };
+    const svg = found.lifetime.timed('view', draw)(value, [w, h]);
+    check();
+    const page = new DOMParser().parseFromString(String(svg), 'image/svg+xml');
+    const root = page.documentElement;
+    if (root.localName !== 'svg' || page.querySelector('parsererror')) {
+      throw new PluginError('invalid', 'renderStatic has to return an SVG');
+    }
+    root.setAttribute('width', String(w));
+    root.setAttribute('height', String(h));
+    const text = new XMLSerializer().serializeToString(page);
+    // As a picture, it can neither run scripts nor load anything.
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
+  }
+  async function loaded(url: string) {
+    const picture = new Image();
+    picture.src = url;
+    await picture.decode();
+    return picture;
   }
 
   // Copy the block as it is on the page, without the zoom of the view.
@@ -286,8 +320,10 @@ export async function renderCanvas(scene: Scene, options: RenderOptions) {
       for (const item of items) {
         try {
           if (isBlock(item)) {
-            const source =
-              item.flavour === 'affine:image'
+            const own = drawing(item);
+            const source = own
+              ? await loaded(own)
+              : item.flavour === 'affine:image'
                 ? await image(item)
                 : await content(item, scale);
             check();
@@ -321,7 +357,10 @@ export async function renderCanvas(scene: Scene, options: RenderOptions) {
       try {
         if (isBlock(item)) {
           const own = outer([item.id]);
-          if (own) {
+          const svg = drawing(item);
+          if (svg) {
+            recorder.image(svg, item.x - x, item.y - y, item.w, item.h);
+          } else if (own) {
             const url = await dataURL(await raster(own, [item]));
             check();
             recorder.image(url, own[0] - x, own[1] - y, own[2], own[3]);

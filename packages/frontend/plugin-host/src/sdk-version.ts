@@ -26,6 +26,7 @@ export const features: ReadonlySet<string> = new Set([
   'canvas-tools',
   'canvas-render',
   'canvas-present',
+  'canvas-blocks',
   'modules',
   'files',
   'tasks',

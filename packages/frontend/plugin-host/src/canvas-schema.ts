@@ -171,6 +171,19 @@ const note = z
     ...place,
   })
   .strict();
+const property = z.union([z.string(), z.boolean(), z.number().finite()]);
+const custom = z
+  .object({
+    kind: z.literal('custom'),
+    flavour: id,
+    /** The plugin's block, for the methods of DocHandle. */
+    block: id.optional(),
+    props: z.record(property),
+    text: z.string(),
+    bounds,
+    ...place,
+  })
+  .strict();
 const unsupported = z
   .object({
     kind: z.literal('unsupported'),
@@ -190,6 +203,7 @@ export const schema = z.discriminatedUnion('kind', [
   brush,
   mindmap,
   note,
+  custom,
   unsupported,
 ]);
 export type CanvasElement = z.infer<typeof schema>;
@@ -211,6 +225,10 @@ export const patchSchema = z.discriminatedUnion('kind', [
   brush.partial().required(keep),
   mindmap.partial().required(keep),
   note.partial().required(keep),
+  custom
+    .extend({ props: z.record(property.optional()) })
+    .partial()
+    .required(keep),
   unsupported.partial().required(keep),
 ]);
 export type Patch = z.infer<typeof patchSchema>;
@@ -233,6 +251,7 @@ const kinds = [
   'brush',
   'mindmap',
   'note',
+  'custom',
   'unsupported',
 ] as const satisfies readonly Kind[];
 export const querySchema = z

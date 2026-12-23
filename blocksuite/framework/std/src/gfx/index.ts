@@ -43,6 +43,7 @@ export type {
 export {
   GfxViewEventManager,
   GfxViewInteractionExtension,
+  GfxViewInteractionIdentifier,
   InteractivityExtension,
   InteractivityIdentifier,
   InteractivityManager,

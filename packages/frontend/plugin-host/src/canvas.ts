@@ -16,6 +16,7 @@ import {
   renderSchema,
 } from './canvas-schema';
 import { pluginTool, type ToolSpec } from './canvas-tool';
+import type { Contributions } from './contributions';
 import { parse, PluginError } from './errors';
 import type { Json } from './json';
 import { isField } from './keybindings';
@@ -158,7 +159,8 @@ function attach(
   lifetime: Lifetime,
   scope: Lifetime,
   verify: Verify,
-  check: (capability?: string) => void
+  check: (capability?: string) => void,
+  contributions?: Contributions
 ) {
   const { gfx } = root;
   const { store } = editor;
@@ -202,6 +204,7 @@ function attach(
     check,
     watch: stop => scope.add(stop),
     lifetime,
+    contributions,
   });
   const space = clientSpace(editor, gfx);
   const view = () => {
@@ -411,7 +414,8 @@ export function canvasAPI(
   id: string,
   lifetime: Lifetime,
   verify: Verify,
-  check: (capability?: string) => void
+  check: (capability?: string) => void,
+  contributions?: Contributions
 ) {
   let cached: { handle: Handle; scope: Lifetime } | undefined;
   const changes = new Signal<Handle | undefined>();
@@ -468,7 +472,8 @@ export function canvasAPI(
       lifetime,
       scope,
       verify,
-      check
+      check,
+      contributions
     );
     editors.set(handle, root.gfx);
     cached = { scope, handle };

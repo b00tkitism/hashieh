@@ -5,6 +5,7 @@ import { canvasElements } from './canvas-elements';
 import { type ElementsChange, watchElements } from './canvas-events';
 import { type CanvasSource, storeCanvas } from './canvas-model';
 import { type Bounds } from './canvas-schema';
+import type { Contributions } from './contributions';
 import { PluginError, stored } from './errors';
 import { invoke, type Lifetime } from './lifetime';
 import { readBlob } from './platform-call';
@@ -59,6 +60,8 @@ export type ContentOptions = {
   check: (capability?: string) => void;
   watch: (stop: () => void) => { dispose(): void };
   lifetime: Lifetime;
+  /** The blocks that the plugin registered. */
+  contributions?: Contributions;
 };
 
 /**
@@ -75,9 +78,16 @@ export function canvasContent({
   check,
   watch,
   lifetime,
+  contributions,
 }: ContentOptions) {
   const store: Store = source.doc;
-  const { images, ...elements } = canvasElements(source, guard, write, editor);
+  const { images, ...elements } = canvasElements(
+    source,
+    guard,
+    write,
+    editor,
+    contributions
+  );
   return {
     ...elements,
     onDidChangeElements(fn: (event: ElementsChange) => void) {

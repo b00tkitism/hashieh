@@ -59,7 +59,8 @@ export function dataAPI(
         }
         authorize(doc, transaction);
       },
-      check
+      check,
+      contributions
     ),
     workspaces: workspacesAPI(context),
     ...organisationAPI(context),

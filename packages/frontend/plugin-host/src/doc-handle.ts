@@ -342,6 +342,7 @@ export function documentHandle(
     ),
     canvas: documentCanvas({
       id,
+      contributions,
       lifetime,
       guard: () => guard(),
       check,

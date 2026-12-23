@@ -28,6 +28,12 @@ const write = z.custom<(block: CustomBlock) => string>(
   fn => typeof fn === 'function'
 );
 const mount = z.custom<Mount>(fn => typeof fn === 'function');
+const isFunction = (fn: unknown) => typeof fn === 'function';
+const side = z.number().finite().min(1).max(100_000);
+type RenderStatic = (
+  block: CustomBlock,
+  size: readonly [number, number]
+) => string;
 const block = z
   .object({
     flavour: z.string(),
@@ -53,9 +59,21 @@ const block = z
       })
       .strict()
       .optional(),
+    canvas: z
+      .object({
+        minSize: z.tuple([side, side]).optional(),
+        resize: z.enum(['free', 'aspect', 'none']).optional(),
+        connectable: z.boolean().optional(),
+        renderStatic: z.custom<RenderStatic>(isFunction).optional(),
+      })
+      .strict()
+      .optional(),
     mount,
   })
-  .strict();
+  .strict()
+  .refine(spec => !(spec.canvas && spec.children), {
+    message: 'A block for the canvas cannot hold lines',
+  });
 const inline = z.union([
   z
     .object({ name: z.string(), mark: z.string().regex(/^[a-zA-Z][\w-]*$/) })

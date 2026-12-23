@@ -1,12 +1,15 @@
 import { I18n } from '@affine/i18n';
+import type { NoteBlockModel } from '@blocksuite/affine/model';
 import type {
   BlockComponent,
   UIEventStateContext,
 } from '@blocksuite/affine/std';
 import type { InlineSpecs } from '@blocksuite/affine/std/inline';
 import type { BaseTextAttributes, BlockModel } from '@blocksuite/affine/store';
+import type * as Y from 'yjs';
 import { z } from 'zod';
 
+import { blockInNote, forCanvas } from './canvas-custom';
 import {
   type BlockSpec,
   type Definition,
@@ -46,6 +49,9 @@ const controls =
 // Two permanent host elements serve all plugins. Never keep a plugin class in
 // the browser's permanent custom-element registry.
 const definitions = new Map<string, Definition<BlockSpec>>();
+/** The plugin that has registered a block and is running. */
+export const definitionOf = (flavour: string) => definitions.get(flavour);
+
 export function defineViews(shared: Modules) {
   if (!customElements.get('affine-ext-mount')) {
     customElements.define(
@@ -120,7 +126,7 @@ export function defineViews(shared: Modules) {
   if (customElements.get('affine-ext-block')) {
     return;
   }
-  const { BlockComponent, BlockSelection, TextSelection } =
+  const { BlockComponent, BlockSelection, SurfaceSelection, TextSelection } =
     shared['@blocksuite/affine/std'];
   const { html, render } = shared.lit;
   customElements.define(
@@ -145,9 +151,62 @@ export function defineViews(shared: Modules) {
         renderChildren: (el: HTMLElement) => this.show('children', el),
       };
 
+      /** The note, if the block makes up a whole element of the canvas. */
+      private canvasNote?: NoteBlockModel;
+      /** What the user selects on the canvas is the note. */
+      private canvasSelected = false;
+
+      private updateCanvas(definition?: Definition<BlockSpec>) {
+        const spec = definition?.spec;
+        const line = this.store.getParent(this.model);
+        const note = line && this.store.getParent(line);
+        const blocks = this.store.spaceDoc.getMap<Y.Map<unknown>>('blocks');
+        const isElement =
+          forCanvas(spec) &&
+          !!note &&
+          !!this.closest('affine-edgeless-note') &&
+          blockInNote(blocks, note.id)?.id === this.model.id;
+        this.leaveCanvas();
+        this.toggleAttribute('data-ext-canvas', isElement);
+        if (isElement) {
+          this.canvasNote = note as NoteBlockModel;
+          this.canvasNote.connectable = spec.canvas.connectable !== false;
+        }
+      }
+
+      private leaveCanvas() {
+        if (this.canvasNote) {
+          this.canvasNote.connectable = true;
+          this.canvasNote = undefined;
+        }
+      }
+
       override connectedCallback() {
         super.connectedCallback();
         const parent = this.store.getParent(this.model.id);
+        const note = parent && this.store.getParent(parent);
+        if (note && definitions.get(this.model.flavour)?.spec.canvas) {
+          this.disposables.add(
+            note.propsUpdated.subscribe(() => this.requestUpdate())
+          );
+          const list = note.yBlock.get('sys:children');
+          const update = () => this.requestUpdate();
+          list.observe(update);
+          this.disposables.add(() => list.unobserve(update));
+          const select = () => {
+            const note = this.canvasNote?.id;
+            const selected =
+              !!note &&
+              this.selection
+                .filter(SurfaceSelection)
+                .some(({ elements }) => elements.includes(note));
+            if (selected !== this.canvasSelected) {
+              this.canvasSelected = selected;
+              this.requestUpdate();
+            }
+          };
+          this.disposables.add(this.selection.slots.changed.subscribe(select));
+        }
         if (parent) {
           const update = () => this.requestUpdate();
           this.disposables.add(parent.propsUpdated.subscribe(update));
@@ -207,6 +266,7 @@ export function defineViews(shared: Modules) {
         queueMicrotask(() => {
           if (!this.isConnected) {
             this.leaveFrame();
+            this.leaveCanvas();
           }
         });
       }
@@ -306,6 +366,10 @@ export function defineViews(shared: Modules) {
       }
 
       private select(event: Event, view: Element = this) {
+        // On the canvas, the user selects the note.
+        if (this.canvasNote) {
+          return;
+        }
         const path = event.composedPath();
         const inside = path.slice(0, path.indexOf(view));
         if (
@@ -333,6 +397,7 @@ export function defineViews(shared: Modules) {
         const isFramed = !!line && !!framesOf(definition.spec);
         this.toggleAttribute('data-ext-mirror', !!mirror && !isFramed);
         this.toggleAttribute('data-ext-framed', isFramed);
+        this.updateCanvas(definition);
         if (!isFramed) {
           this.leaveFrame();
           return this.renderCard(definition, this);
@@ -350,6 +415,7 @@ export function defineViews(shared: Modules) {
           'data-ext-fallback',
           !definition.spec.editableText
         );
+        frame?.element.toggleAttribute('data-ext-canvas', !!this.canvasNote);
         if (frame) {
           const content = this.renderCard(definition, frame.element);
           render(content, frame.element, { host: this });
@@ -370,7 +436,9 @@ export function defineViews(shared: Modules) {
           return text;
         }
         const { lifetime, spec } = definition;
-        const selected = this.selected$.value;
+        const selected = this.canvasNote
+          ? this.canvasSelected
+          : this.selected$.value;
         element.role = 'group';
         // The user can read an editable text in there.
         element.ariaLabel = isFrame ? (spec.label ?? null) : text;
@@ -401,7 +469,7 @@ export function defineViews(shared: Modules) {
             .selected=${selected}
           ></affine-block-selection>
           ${
-            this.store.readonly || this.frame
+            this.store.readonly || this.frame || this.canvasNote
               ? null
               : html`<block-zero-width .block=${this}></block-zero-width>`
           }
@@ -451,7 +519,11 @@ export function defineViews(shared: Modules) {
           fallback: isFrame ? '' : text,
           canRetry: true,
           // Typing must not start over a view around the text.
-          state: { selected, ...(isFrame && { text }) },
+          state: {
+            selected,
+            ...(spec.canvas && { onCanvas: !!this.canvasNote }),
+            ...(isFrame && { text }),
+          },
           live: this.slots,
           props: {
             id,
@@ -661,6 +733,11 @@ export const fallbackStyle = `
   .affine-paragraph-rich-text-wrapper:has(+ .affine-block-children-container > [data-ext-mirror]) { display:none }
   .affine-block-children-container:has(> [data-ext-mirror]:only-child) { padding-inline-start:0 !important }
   .affine-block-children-container:has(> [data-ext-mirror]:not(:only-child)) > [data-ext-mirror] { margin-inline-start:-24px }
+  [data-testid='edgeless-note-container']:has([data-ext-canvas]) { padding:0 !important }
+  [data-testid='edgeless-note-container'] :has([data-ext-canvas]) { position:static !important; transform:none !important }
+  affine-edgeless-note:has([data-ext-canvas]) [data-testid='edgeless-note-collapse-button'] { display:none !important }
+  [data-ext-canvas] { position:absolute !important; inset:0; margin:0 !important; padding:0 !important }
+  [data-ext-canvas] > .affine-block-component, [data-ext-canvas] > .affine-block-component > affine-ext-mount { height:100% }
   .affine-ext-retry { margin-inline-start:8px }
   affine-ext-block[data-ext-framed] { display:none }
   .affine-ext-frame affine-ext-mount { display:block }
