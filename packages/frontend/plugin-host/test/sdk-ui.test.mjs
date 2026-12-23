@@ -1443,6 +1443,8 @@ test('select, checkbox, date, password, tabs and progress controls', async t => 
   ]) {
     assert.throws(bad, error => error.code === 'invalid');
   }
+  const buttons = [controls.button('Cancel'), controls.button('Save')];
+  assert.deepEqual([...controls.footer(buttons).children], buttons);
   lifetime.dispose();
   box.input.checked = false;
   change(box.input);

@@ -375,5 +375,12 @@ export function nativeControls(lifetime: Lifetime) {
       return root;
     },
     searchableList,
+    footer(children: HTMLElement[]) {
+      prepare();
+      const root = document.createElement('div');
+      root.className = 'ext-footer';
+      root.append(...children);
+      return root;
+    },
   };
 }
