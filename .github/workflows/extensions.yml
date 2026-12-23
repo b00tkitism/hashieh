@@ -104,6 +104,19 @@ jobs:
           retention-days: 7
       - run: node packages/frontend/plugin-host/test/catalog-ui.mjs
       - run: node packages/frontend/plugin-host/test/transfer.mjs
+      # Fails if 7 plugins cost more than the limits in the script.
+      - name: Measure what enabled plugins cost at start, idle and in memory
+        env:
+          AFFINE_PERF_REPORT: ${{ runner.temp }}/plugin-perf.json
+        run: node packages/frontend/plugin-host/test/perf.mjs
+      - name: Retain the plugin measurements
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: plugin-perf
+          path: ${{ runner.temp }}/plugin-perf.json
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
