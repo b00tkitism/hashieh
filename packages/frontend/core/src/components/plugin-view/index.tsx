@@ -1,7 +1,15 @@
+import { WorkspaceServerService } from '@affine/core/modules/cloud';
 import { WorkspaceDialogService } from '@affine/core/modules/dialogs';
-import { ViewIcon, ViewTitle } from '@affine/core/modules/workbench';
+import { resolveRouteLinkMeta } from '@affine/core/modules/navigation';
+import { PeekViewService } from '@affine/core/modules/peek-view';
+import {
+  ViewIcon,
+  ViewTitle,
+  WorkbenchService,
+} from '@affine/core/modules/workbench';
 import { ViewService } from '@affine/core/modules/workbench/services/view';
 import { WorkspaceService } from '@affine/core/modules/workspace';
+import { inferOpenMode } from '@affine/core/utils';
 import { useI18n } from '@affine/i18n';
 import {
   PluginView,
@@ -10,7 +18,13 @@ import {
   usePluginViewInfo,
 } from '@affine-ext/host';
 import { useLiveData, useService } from '@toeverything/infra';
-import { type ReactNode, useCallback, useMemo, useState } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 
 /** What the pages of `/plugin/:pluginId/:viewId` share on all platforms. */
 export const PluginViewPage = ({
@@ -96,6 +110,53 @@ const Content = ({
       })}
     </>
   );
+};
+
+/**
+ * Opens links to plugin views here, like links to notes. By themselves, the
+ * links in notes, properties and chats open a browser tab, or from the desktop
+ * app a browser.
+ */
+export const PluginViewLinks = () => {
+  const { workbench } = useService(WorkbenchService);
+  const { workspace } = useService(WorkspaceService);
+  const { peekView } = useService(PeekViewService);
+  const baseUrl = useLiveData(
+    useService(WorkspaceServerService).server$
+  )?.baseUrl;
+
+  useEffect(() => {
+    const open = (event: MouseEvent) => {
+      const [target] = event.composedPath();
+      const link =
+        event.button < 2 &&
+        target instanceof Element &&
+        target.closest<HTMLAnchorElement>('a[target="_blank"]');
+      const meta = link && resolveRouteLinkMeta(link.href, baseUrl);
+      if (
+        !meta ||
+        meta.workspaceId !== workspace.id ||
+        !readPluginViewPath(meta.location.pathname, meta.location.search)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const at = inferOpenMode(event);
+      workbench.open(meta.location, { at });
+      if (at !== 'new-tab') {
+        // It would cover the page.
+        peekView.close(false);
+      }
+    };
+    // Some links keep their clicks to themselves, so listen first.
+    document.addEventListener('click', open, true);
+    document.addEventListener('auxclick', open, true);
+    return () => {
+      document.removeEventListener('click', open, true);
+      document.removeEventListener('auxclick', open, true);
+    };
+  }, [baseUrl, peekView, workbench, workspace]);
+  return null;
 };
 
 /** Opens the settings where plugins are managed. */

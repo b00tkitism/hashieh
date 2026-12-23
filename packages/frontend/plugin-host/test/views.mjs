@@ -304,6 +304,33 @@ async function startFromSidebar(page) {
   await tab(page, 'alpha panel').click();
   await panel(page, 'alpha.panel').waitFor();
 }
+/** Put text with these attributes at the start of the open note. */
+const addText = (page, text, attributes) =>
+  page.evaluate(
+    ([text, attributes]) => {
+      const { docs } = window.currentWorkspace.docCollection;
+      const doc = docs.get(location.pathname.split('/')[3]).spaceDoc;
+      const paragraph = [...doc.getMap('blocks').values()].find(
+        block => block.get('sys:flavour') === 'affine:paragraph'
+      );
+      paragraph.get('prop:text').insert(0, text, attributes);
+    },
+    [text, attributes]
+  );
+/** A link to a view, as a user pastes it into a note. */
+async function addViewLink(page, word) {
+  const path = `${boardPath('alpha')}?p.word=${word}`;
+  await addText(page, 'My board', { link: workspaceUrl(page) + path });
+  return page.getByRole('link', { name: 'My board' });
+}
+const preview = page => page.getByTestId('peek-view-modal');
+/** Make a new note and show this one from there, over the page. */
+async function openPreview(page, pageId) {
+  await newNote(page);
+  await addText(page, ' ', { reference: { type: 'LinkedPage', pageId } });
+  await page.locator('affine-reference').click({ modifiers: ['Shift'] });
+  await preview(page).locator('affine-page-root').waitFor();
+}
 const menuCalls = page => page.evaluate(() => window.menuCalls ?? []);
 const entry = (page, id) => page.getByTestId(`plugin-menu-${id}`);
 
@@ -482,6 +509,74 @@ if (!mobile) {
       word: 'new',
     });
     assert.equal(await panel(page, 'alpha.board').count(), 0);
+  });
+
+  await check('a link in a note opens its page', async (page, context) => {
+    await openNote(page);
+    const note = page.url();
+    const link = await addViewLink(page, 'two');
+    await link.click();
+    const board = panel(page, 'alpha.board');
+    await board.waitFor();
+    assert(new URL(page.url()).pathname.endsWith(boardPath('alpha')));
+    assert.deepEqual((await shown(page, 'alpha.board')).params, {
+      word: 'two',
+    });
+    // It stayed in this tab, and Back leads to the note.
+    assert.equal(context.pages().length, 1);
+    await page.goBack();
+    await page.waitForURL(url => url.pathname === new URL(note).pathname);
+    for (const options of [{ button: 'middle' }, { modifiers: ['Control'] }]) {
+      const [opened] = await Promise.all([
+        context.waitForEvent('page'),
+        link.click(options),
+      ]);
+      await panel(opened, 'alpha.board').waitFor();
+      assert.equal(await board.count(), 0);
+      await opened.close();
+      assert.equal(context.pages().length, 1);
+    }
+    await openPreview(page, note.split('/').pop());
+    await preview(page).getByRole('link', { name: 'My board' }).click();
+    await expect(board).toBeVisible();
+    await expect(preview(page)).toHaveCount(0);
+  });
+
+  await check('a sidebar view opens only where it can be seen', async page => {
+    await startFromSidebar(page);
+    const first = page.url();
+    const chat = panel(page, 'beta.chat');
+    const openChat = room =>
+      open(page, 'beta', 'beta.chat', room && { params: { room } });
+    // Another pane is in use, and it has no note. Browsers have no command for
+    // a split view, but they draw one.
+    await page.evaluate(() => window.workbench.open('/all', { at: 'beside' }));
+    await expect(page.locator('affine-page-root')).toHaveCount(2);
+    await page.getByTestId('all-pages').click();
+    await expect(page.getByTestId('doc-list-item').first()).toBeVisible();
+    await expect(page.locator('affine-page-root')).toHaveCount(1);
+    await expect.poll(() => openChat('hidden')).toBe('unavailable');
+    assert.equal(await chat.count(), 0);
+    await page.evaluate(() => {
+      const { workbench } = window;
+      workbench.closeOthers(workbench.activeView$.value);
+    });
+
+    // A preview of another note covers the sidebar.
+    await openPreview(page, first.split('/').pop());
+    await expect.poll(() => openChat('hidden')).toBe('unavailable');
+    await page.keyboard.press('Escape');
+    await expect(preview(page)).toHaveCount(0);
+    await expect.poll(() => openChat()).toBe('opened');
+    await expect(chat).toBeVisible();
+    // The refused calls changed nothing.
+    assert.deepEqual((await shown(page, 'beta.chat')).params, {});
+
+    // A page takes the place of the preview.
+    await openPreview(page, first.split('/').pop());
+    assert.equal(await open(page, 'beta', 'beta.board'), 'opened');
+    await expect(preview(page)).toHaveCount(0);
+    await expect(panel(page, 'beta.board')).toBeVisible();
   });
 
   await check('a page says why it has nothing to show', async page => {
@@ -753,6 +848,20 @@ if (!mobile) {
     await page.goBack();
     await expect(page.getByTestId('settings-button')).toBeVisible();
     assert.equal(await panel(page, 'beta.board').count(), 0);
+  });
+
+  await check('a link in a note opens its page', async (page, context) => {
+    await goHome(page);
+    await page.getByRole('tab', { name: 'New Page' }).tap();
+    await openNote(page);
+    await (await addViewLink(page, 'two')).tap();
+    await panel(page, 'alpha.board').waitFor();
+    assert.deepEqual((await shown(page, 'alpha.board')).params, {
+      word: 'two',
+    });
+    assert.equal(context.pages().length, 1);
+    await page.goBack();
+    await openNote(page);
   });
 
   await check('a page of a missing plugin says so', async page => {

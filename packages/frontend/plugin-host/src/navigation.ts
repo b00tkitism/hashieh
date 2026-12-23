@@ -11,13 +11,15 @@ export async function bindNavigation(
   services: () => FrameworkProvider | undefined,
   bridge: () => EditorBridge | undefined
 ) {
-  const [{ WorkbenchService }, { EditorService }] = await Promise.all([
-    import('../../core/src/modules/workbench'),
-    import('../../core/src/modules/editor'),
-  ]);
-  const workbench = () =>
-    affineWorkspace(runtime.binding.require()).scope.get(WorkbenchService)
-      .workbench;
+  const [{ WorkbenchService }, { EditorService }, { PeekViewService }] =
+    await Promise.all([
+      import('../../core/src/modules/workbench'),
+      import('../../core/src/modules/editor'),
+      import('../../core/src/modules/peek-view'),
+    ]);
+  const scope = () => affineWorkspace(runtime.binding.require()).scope;
+  const workbench = () => scope().get(WorkbenchService).workbench;
+  const peekView = () => scope().get(PeekViewService).peekView;
   runtime.binding.view = () => {
     const editor = services()?.get(EditorService).editor;
     if (!editor || editor.doc.id !== runtime.binding.activeDocId) {
@@ -60,12 +62,20 @@ export async function bindNavigation(
       current.active(index);
     } else {
       current.open(path, { at: 'new-tab' });
+      return;
     }
+    // It would cover the page.
+    peekView().close(false);
   };
   runtime.views.showTab = tab => {
     if (BUILD_CONFIG.isMobileEdition) {
       runtime.views.requested.emit(tab);
       return;
+    }
+    // The note in use is always in the active pane, unless a preview shows it.
+    // The sidebar belongs to the pane, and the preview covers both.
+    if (peekView().show$.value?.value) {
+      throw new PluginError('unavailable', 'A preview covers the sidebar');
     }
     const current = workbench();
     current.openSidebar();

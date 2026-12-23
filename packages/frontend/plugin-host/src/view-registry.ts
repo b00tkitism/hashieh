@@ -114,7 +114,7 @@ export class ViewRegistry {
   >();
   /** Core opens an address below the workspace. */
   navigate?: (path: string, at: ViewPlace) => void;
-  /** Core shows the tab beside the note in use. */
+  /** Core shows the tab beside the note in use, or throws. */
   showTab?: (tab: string) => void;
   /** The tab that the mobile sheet should show. */
   readonly requested = new Signal<string>();
@@ -187,10 +187,10 @@ export class ViewRegistry {
       throw new PluginError('unavailable', 'Open a note first');
     }
     const tab = viewTab(pluginId, view.id);
+    this.showTab(tab);
     if (params) {
       this.setPanel(tab, { params });
     }
-    this.showTab(tab);
   }
 
   panel(tab: string) {

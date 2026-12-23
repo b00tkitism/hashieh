@@ -104,9 +104,22 @@ export const isLink = (str: string) => {
 };
 
 /**
- * @see /packages/frontend/core/src/router.tsx
+ * The pages of a workspace that are not notes. All other addresses count as
+ * notes, so each route in the desktop and mobile `workbench-router.ts` needs
+ * its first segment here.
  */
-export const routeModulePaths = ['all', 'collection', 'tag', 'trash'] as const;
+export const routeModulePaths = [
+  'all',
+  'chat',
+  'collection',
+  'home',
+  'journals',
+  'plugin',
+  'search',
+  'settings',
+  'tag',
+  'trash',
+] as const;
 export type RouteModulePath = (typeof routeModulePaths)[number];
 
 const isRouteModulePath = (

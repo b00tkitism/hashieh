@@ -3,7 +3,12 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import { resolveLinkToDoc, toURLSearchParams } from '../utils';
+import { workbenchRoutes as desktopRoutes } from '../../../desktop/workbench-router';
+import {
+  resolveLinkToDoc,
+  resolveRouteLinkMeta,
+  toURLSearchParams,
+} from '../utils';
 
 vi.mock('@emoji-mart/react', () => ({
   Emoji: () => null,
@@ -103,6 +108,26 @@ const testCases: [string, ReturnType<typeof resolveLinkToDoc>][] = [
 for (const [input, expected] of testCases) {
   defineTest(input, expected);
 }
+
+const pages = desktopRoutes
+  .map(({ path }) => path)
+  .filter(path => !path.startsWith('/:') && path !== '*');
+
+test.each([...pages, '/home', '/search'])('%s is not a note', path => {
+  const link = '/workspace/48__RTCSwASvWZxyAk3Jw' + path.replaceAll(':', '');
+  expect(resolveLinkToDoc(link)).toBeNull();
+});
+
+test('a link to a plugin view keeps its address', () => {
+  const pathname = '/plugin/org.example.words/words.board';
+  const link = `http://affine.pro/workspace/w${pathname}?p.word=two#top`;
+  expect(resolveLinkToDoc(link)).toBeNull();
+  expect(resolveRouteLinkMeta(link)).toMatchObject({
+    moduleName: 'plugin',
+    workspaceId: 'w',
+    location: { pathname, search: '?p.word=two', hash: '#top' },
+  });
+});
 
 // self-hosted
 describe('resolveLinkToDoc in self-hosted', () => {

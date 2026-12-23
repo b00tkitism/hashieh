@@ -1,6 +1,7 @@
 import { uniReactRoot } from '@affine/component';
 import { AiLoginRequiredModal } from '@affine/core/components/affine/auth/ai-login-required';
 import { useResponsiveSidebar } from '@affine/core/components/hooks/use-responsive-siedebar';
+import { PluginViewLinks } from '@affine/core/components/plugin-view';
 import { SWRConfigProvider } from '@affine/core/components/providers/swr-config-provider';
 import { WorkspaceSideEffects } from '@affine/core/components/providers/workspace-side-effects';
 import { AIIsland } from '@affine/core/desktop/components/ai-island';
@@ -29,6 +30,7 @@ export const WorkspaceLayout = function WorkspaceLayout({
       <AiLoginRequiredModal />
       <WorkspaceSideEffects />
       <PeekViewManagerModal />
+      <PluginViewLinks />
       <DocumentTitle />
 
       <WorkspaceLayoutInner>{children}</WorkspaceLayoutInner>

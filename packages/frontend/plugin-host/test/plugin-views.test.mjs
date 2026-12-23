@@ -66,6 +66,20 @@ async function setup(t, activate = () => {}) {
   };
 }
 
+test('a refused sidebar view keeps its parameters', async t => {
+  const { host, start } = await setup(t);
+  const { views } = (await start()).ui;
+  views.open('words.chat', { params: { room: 'a' } });
+  host.views.showTab = () => {
+    throw Object.assign(new Error('Covered'), { code: 'unavailable' });
+  };
+  assert.throws(() => views.open('words.chat', { params: { room: 'b' } }), {
+    code: 'unavailable',
+  });
+  const { tab } = host.views.listPanels().find(({ id }) => id === 'words.chat');
+  assert.deepEqual(host.views.panel(tab).params, { room: 'a' });
+});
+
 test('showing a view starts its plugin, without an activation event', async t => {
   const { host, problem } = await setup(t, ctx => {
     ctx.ui.views.register('words.board', mount);
