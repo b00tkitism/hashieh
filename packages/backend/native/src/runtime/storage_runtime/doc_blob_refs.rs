@@ -6,8 +6,12 @@ use super::{
   CurrentDoc, CurrentDocUpdate, RuntimeDocBlobRefsResult, RuntimeError, RuntimeResult, StorageOperation,
   StorageRuntime, load_workspace_doc_states_in, merge_current_doc, napi_error,
 };
+use crate::runtime::plugin_blob_refs;
 
-pub(super) const PARSER_VERSION: i32 = 3;
+// Raise this whenever the parser finds other references. Until a document is
+// parsed again, cleanup refuses to delete anything on the word of old results.
+// 4 adds plugin files. Upstream AFFiNE is at 3; when it moves on, stay above it.
+pub(super) const PARSER_VERSION: i32 = 4;
 
 type ExtractedRef = doc_loader::BlobRef;
 
@@ -342,8 +346,8 @@ async fn rebuild_doc_blob_refs_inner(
   let mut refs = Vec::new();
   let is_workspace_root = doc_id == workspace_id;
   for blob in current.into_iter().map(|doc| doc.blob).chain(histories) {
-    let extracted = if is_workspace_root {
-      crate::runtime::extract_workspace_avatar_keys(blob).map(|keys| {
+    let (native, plugins) = if is_workspace_root {
+      let avatar = crate::runtime::extract_workspace_avatar_keys(blob.clone()).map(|keys| {
         keys
           .into_iter()
           .map(|key| ExtractedRef {
@@ -351,13 +355,20 @@ async fn rebuild_doc_blob_refs_inner(
             block_id: "meta".to_string(),
             flavour: "workspace:avatar".to_string(),
           })
-          .collect()
-      })
+          .collect::<Vec<_>>()
+      });
+      (avatar, plugin_blob_refs::workspace_blob_refs(blob))
     } else {
-      super::extract_blob_refs(blob)
+      (
+        super::extract_blob_refs(blob.clone()),
+        plugin_blob_refs::document_blob_refs(blob),
+      )
     };
-    match extracted {
-      Ok(extracted) => refs.extend(extracted),
+    match native.and_then(|native| Ok((native, plugins?))) {
+      Ok((native, plugins)) => {
+        refs.extend(native);
+        refs.extend(plugins);
+      }
       Err(error) => {
         let code = super::blob_ref_projection_error_code(error);
         upsert_projection_state(

@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use super::{SourceIdentity, blocking, types::LoadedSource};
 use crate::runtime::{
   RuntimeError, RuntimeResult, backend_runtime::permission::PermissionTelemetry, blob_ref_projection_error_code,
-  extract_workspace_avatar_keys,
+  extract_workspace_avatar_keys, plugin_blob_refs::readable_blob_keys,
 };
 
 const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -154,11 +154,17 @@ impl BlobRefCache {
     };
     let workspace_root = identity.is_workspace_root();
     let parsed = blocking::spawn(permit, move || {
-      if workspace_root {
-        extract_workspace_avatar_keys(blob)
+      let native = if workspace_root {
+        extract_workspace_avatar_keys(blob.clone())
       } else {
-        live_blob_keys(blob, false)
-      }
+        live_blob_keys(blob.clone(), false)
+      };
+      native.map(|mut keys| {
+        keys.extend(readable_blob_keys(blob, workspace_root));
+        keys.sort();
+        keys.dedup();
+        keys
+      })
     })
     .await;
     let keys = match parsed {

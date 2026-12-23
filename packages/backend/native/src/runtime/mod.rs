@@ -9,6 +9,7 @@ pub(crate) mod error;
 mod http;
 pub(crate) mod migrations;
 pub(crate) mod object_storage;
+mod plugin_blob_refs;
 mod storage_lifecycle;
 pub(in crate::runtime) use document_state::{
   WorkspaceDocState, ensure_doc_not_deleted_in, ensure_workspace_sync_protocol_in, is_ordinary_workspace_doc,

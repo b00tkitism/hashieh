@@ -464,6 +464,78 @@ async fn workspace_root_uses_workspace_acl_and_only_exposes_current_avatar_ref()
 }
 
 #[tokio::test]
+async fn plugin_files_are_readable_only_through_the_doc_or_workspace_that_holds_them() {
+  let _guard = BLOB_ACCESS_TEST_LOCK.lock().await;
+  let Some(fixture) = setup().await else {
+    return;
+  };
+  let root = Doc::default();
+  root
+    .get_or_create_map("plugin:$blobs")
+    .unwrap()
+    .insert("org.example.cards:for-workspace".to_string(), y_octo::Any::True)
+    .unwrap();
+  let page = affine_doc_loader::build_full_doc("Cards", "One card", &fixture.doc_id).unwrap();
+  let page = Doc::try_from_binary_v1(&page).unwrap();
+  let blocks = page.get_or_create_map("blocks").unwrap();
+  let card = blocks.keys().next().unwrap().to_string();
+  for (block, key) in [(card.as_str(), "for-card"), ("deleted", "for-deleted")] {
+    page
+      .get_or_create_map(&format!("ext:$blobs:{block}"))
+      .unwrap()
+      .insert(format!("org.example.cards:{key}"), y_octo::Any::True)
+      .unwrap();
+  }
+  for (doc_id, doc) in [(&fixture.workspace_id, root), (&fixture.doc_id, page)] {
+    sqlx::query(
+      "INSERT INTO snapshots(workspace_id,guid,blob,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT (workspace_id,guid) \
+       DO UPDATE SET blob=EXCLUDED.blob,updated_at=snapshots.updated_at + interval '1 millisecond'",
+    )
+    .bind(&fixture.workspace_id)
+    .bind(doc_id)
+    .bind(doc.encode_update_v1().unwrap())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+  }
+  let keys = ["for-workspace", "for-card", "for-deleted"];
+  for key in keys {
+    sqlx::query("INSERT INTO blobs(workspace_id,key,size,mime,status) VALUES($1,$2,7,'image/png','completed')")
+      .bind(&fixture.workspace_id)
+      .bind(key)
+      .execute(&fixture.pool)
+      .await
+      .unwrap();
+  }
+  let service = service(&fixture);
+  let workspace = SourceIdentity::CurrentDoc {
+    workspace_id: fixture.workspace_id.clone(),
+    doc_id: fixture.workspace_id.clone(),
+  };
+  for (source, held) in [(workspace, "for-workspace"), (current(&fixture), "for-card")] {
+    let manifest = service
+      .manifest(Some(&fixture.member_user_id), source.clone())
+      .await
+      .unwrap();
+    assert_eq!(
+      manifest
+        .entries
+        .iter()
+        .map(|entry| entry.key.as_str())
+        .collect::<Vec<_>>(),
+      [held]
+    );
+    for denied in keys.into_iter().filter(|key| *key != held) {
+      assert!(matches!(
+        service.open_read(Some(&fixture.member_user_id), source.clone(), denied.into()).await,
+        Err(RuntimeError::InvalidInput(code)) if code == "blob_not_referenced"
+      ));
+    }
+  }
+  teardown(&fixture).await;
+}
+
+#[tokio::test]
 async fn doc_append_invalidation_fences_inflight_refresh_and_stamp_covers_redis_loss() {
   use crate::runtime::backend_runtime::{
     RedisRuntimeConfig,

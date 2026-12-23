@@ -677,6 +677,158 @@ mod tests {
       .unwrap();
   }
 
+  // A key as the clients make it: the padded URL-safe SHA-256 of the file.
+  fn file_key(name: &str) -> String {
+    format!("{name:_<43}=")
+  }
+
+  fn root_map(doc: &Doc, name: &str, entries: &[(&str, y_octo::Any)]) {
+    let mut map = doc.get_or_create_map(name).unwrap();
+    for (key, value) in entries {
+      map.insert((*key).to_string(), value.clone()).unwrap();
+    }
+  }
+
+  async fn replace_snapshot(fixture: &BlobCleanupFixture, doc_id: &str, doc: &Doc) -> AnyResult<()> {
+    sqlx::query("UPDATE snapshots SET blob=$3,updated_at=clock_timestamp() WHERE workspace_id=$1 AND guid=$2")
+      .bind(&fixture.workspace_id)
+      .bind(doc_id)
+      .bind(doc.encode_update_v1()?)
+      .execute(&fixture.pool)
+      .await?;
+    Ok(())
+  }
+
+  async fn sweep(fixture: &BlobCleanupFixture) -> AnyResult<Vec<String>> {
+    let projected = fixture
+      .runtime
+      .rebuild_workspace_doc_blob_refs(fixture.workspace_id.clone(), 100)
+      .await?;
+    assert_eq!(projected.failed_docs, 0);
+    complete_cleanup_checkpoints(&fixture.pool, &fixture.workspace_id).await?;
+    let cleaned = fixture
+      .runtime
+      .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
+      .await?;
+    assert_eq!(cleaned.failed, 0);
+    Ok(
+      sqlx::query_scalar("SELECT key FROM blobs WHERE workspace_id=$1 ORDER BY key")
+        .bind(&fixture.workspace_id)
+        .fetch_all(&fixture.pool)
+        .await?,
+    )
+  }
+
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and a migrated PostgreSQL database"]
+  async fn blob_cleanup_projection_keeps_plugin_files_until_released() -> AnyResult<()> {
+    use y_octo::Any;
+
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let fixture = blob_cleanup_fixture(false).await?;
+    let names = ["block", "named", "nested", "prop", "record", "shared", "value"];
+    let keys = names.map(file_key);
+    let [block, named, nested, prop, record, shared, value] = keys.each_ref().map(String::as_str);
+    let workspace = "short-key";
+    let orphan = "orphan-key";
+    for key in keys.iter().map(String::as_str).chain([workspace, orphan]) {
+      sqlx::query("INSERT INTO blobs (workspace_id,key,size,mime,status) VALUES ($1,$2,10,'image/png','completed')")
+        .bind(&fixture.workspace_id)
+        .bind(key)
+        .execute(&fixture.pool)
+        .await?;
+      fixture
+        .runtime
+        .put_object(
+          "blob".to_string(),
+          format!("{}/{key}", fixture.workspace_id),
+          Buffer::from(b"attachment".to_vec()),
+          None,
+        )
+        .await?;
+    }
+
+    let root = Doc::default();
+    let reference = |key: &str| format!("org.example.cards:{key}");
+    root_map(&root, "plugin:$blobs", &[(&reference(workspace), Any::True)]);
+    root_map(
+      &root,
+      "plugin:org.example.cards",
+      &[("files", Any::Array(vec![Any::String(value.to_string())]))],
+    );
+    replace_snapshot(&fixture, &fixture.workspace_id, &root).await?;
+
+    // `shared` is also the source of a native image.
+    let doc = |references: bool| {
+      let doc = Doc::default();
+      if references {
+        root_map(
+          &doc,
+          "ext:$blobs:card",
+          &[(&reference(block), Any::True), (&reference(shared), Any::True)],
+        );
+        // Undo of an insertion leaves the references of the block for Redo.
+        root_map(&doc, "ext:$blobs:deleted", &[(&reference(orphan), Any::True)]);
+        root_map(
+          &doc,
+          "ext:org.example.cards:card",
+          &[("file", Any::String(record.to_string())), (named, Any::Null)],
+        );
+      }
+      let mut entry = doc.create_map().unwrap();
+      entry.insert("file".to_string(), nested).unwrap();
+      let mut old = doc.get_or_create_map("ext:org.example.marks").unwrap();
+      old.insert("card".to_string(), entry).unwrap();
+      let mut blocks = doc.get_or_create_map("blocks").unwrap();
+      for (id, flavour, field, key) in [
+        ("card", "org.example.cards:card", "prop:preview", prop),
+        ("image", "affine:image", "prop:sourceId", shared),
+        // Ordinary blocks mention keys in text and links without using them.
+        ("text", "affine:paragraph", "prop:note", "live-blob"),
+      ] {
+        let mut item = doc.create_map().unwrap();
+        item.insert("sys:flavour".to_string(), flavour).unwrap();
+        item.insert(field.to_string(), key).unwrap();
+        blocks.insert(id.to_string(), item).unwrap();
+      }
+      doc
+    };
+    replace_snapshot(&fixture, &fixture.doc_id, &doc(true)).await?;
+
+    let mut expected = names.map(file_key).to_vec();
+    expected.push(workspace.to_string());
+    expected.sort();
+    assert_eq!(sweep(&fixture).await?, expected);
+
+    // Results of the previous server version know nothing about plugins.
+    sqlx::query("UPDATE doc_blob_ref_projections SET parser_version=3 WHERE workspace_id=$1")
+      .bind(&fixture.workspace_id)
+      .execute(&fixture.pool)
+      .await?;
+    sqlx::query("UPDATE storage_reconciliation_checkpoints SET metadata='{\"parserVersion\":3}' WHERE scope=$1")
+      .bind(&fixture.workspace_id)
+      .execute(&fixture.pool)
+      .await?;
+    sqlx::query("DELETE FROM doc_blob_refs WHERE workspace_id=$1")
+      .bind(&fixture.workspace_id)
+      .execute(&fixture.pool)
+      .await?;
+    let old = fixture
+      .runtime
+      .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
+      .await?;
+    assert_eq!(old.deleted_objects, 0, "an old projection must not authorize deletion");
+
+    replace_snapshot(&fixture, &fixture.doc_id, &doc(false)).await?;
+    replace_snapshot(&fixture, &fixture.workspace_id, &Doc::default()).await?;
+    let mut remaining = ["nested", "prop", "shared"].map(file_key).to_vec();
+    remaining.sort();
+    assert_eq!(sweep(&fixture).await?, remaining);
+
+    cleanup_blob_fixture(&fixture).await?;
+    Ok(())
+  }
+
   #[tokio::test]
   #[ignore = "requires DATABASE_URL and a migrated PostgreSQL database"]
   async fn blob_cleanup_projection_reprojects_reference_removal_before_deletion() -> AnyResult<()> {
