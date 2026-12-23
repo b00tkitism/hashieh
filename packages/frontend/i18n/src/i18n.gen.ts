@@ -1484,6 +1484,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.tool.plugin.returned"](): string;
     /**
+      * `Looked up your plugins`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.listed"](): string;
+    /**
       * `Plugin action could not complete`
       */
     ["com.affine.ai.chat-panel.tool.plugin.failed"](): string;
@@ -1685,6 +1689,22 @@ export function useAFFiNEI18N(): {
       * `Too many sources or too much content was selected. Select fewer sources and send a new message.`
       */
     ["com.affine.ai.error.selectedSourcesLimitExceeded"](): string;
+    /**
+      * `AI is turned off on this server. An administrator can turn it on in the admin panel, under AI.`
+      */
+    ["com.affine.ai.error.off"](): string;
+    /**
+      * `No AI model is available for this. Add an AI provider in the admin panel, under AI, or your own key in Settings, under Integrations.`
+      */
+    ["com.affine.ai.error.noProvider"](): string;
+    /**
+      * `Open AI settings`
+      */
+    ["com.affine.ai.error.openSettings"](): string;
+    /**
+      * `Ask the administrator of this server to turn on AI.`
+      */
+    ["com.affine.ai.error.askAdmin"](): string;
     /**
       * `Retry`
       */
