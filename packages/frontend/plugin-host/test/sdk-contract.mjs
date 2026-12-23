@@ -358,10 +358,21 @@ assert.equal(session.active, false);
 assert.equal(awareness.listenerCount('change'), 0);
 platform.dispose();
 assert(!('node' in native));
-for (const key of ['modules', 'services', 'framework', 'editor']) {
+for (const key of ['modules', 'services', 'framework']) {
   assert.equal(key in context, false, `Stable context exposes ${key}`);
   assert(key in native, `Internals context missing ${key}`);
 }
+// Both tiers have `editor`. Only internals can extend the editor itself.
+for (const key of [
+  'registerSchema',
+  'registerView',
+  'registerStore',
+  'onDidCreate',
+]) {
+  assert.equal(key in context.editor, false, `Stable editor exposes ${key}`);
+  assert(key in native.editor, `Internals editor missing ${key}`);
+}
+assert(Object.keys(context.editor).every(key => key in native.editor));
 assert.throws(() => native.framework.configure(() => {}), /during configure/);
 assert.throws(() => native.editor.registerSchema({}), /during configure/);
 console.log(`SDK ${context.env.sdkVersion} runtime methods:`, counts);
