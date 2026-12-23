@@ -759,6 +759,181 @@ test('the index of the native apps gives the same excerpts', async () => {
   assert.equal(items[0].blockContent.slice(start, start + 5), 'orion');
 });
 
+/** The library of the native apps. The total of its groups counts rows. */
+function nativeIndex(tables) {
+  const index = memoryIndex(tables);
+  const generic = ({ kind, value, clauses = [], ...rest }) => {
+    const queries = clauses.map(generic);
+    return { ...rest, type: kind, match: value, queries, query: queries[0] };
+  };
+  const every = { pagination: { limit: Infinity } };
+  const read = found => {
+    let value;
+    found.subscribe({ next: next => (value = next) });
+    return value;
+  };
+  const hit = ({ score, fields }) => ({
+    id: `${fields.docId}:${fields.blockId}`,
+    score,
+    fields: Object.entries(fields).map(([field, value]) => ({
+      field,
+      values: [value].flat(),
+    })),
+    highlights: [],
+  });
+  const search = (table, query) =>
+    read(index.search$(table, generic(query), every)).nodes;
+  const storage = new SqliteIndexerStorage({
+    id: `native-${++count}`,
+    flavour: 'local',
+    type: 'workspace',
+  });
+  const calls = [];
+  Object.defineProperty(storage.connection, 'apis', {
+    value: {
+      async indexSearch(table, query, { limit, offset }) {
+        const nodes = search(table, query);
+        const hits = nodes.slice(offset, offset + limit).map(hit);
+        return { total: nodes.length, hits };
+      },
+      async indexAggregate(table, query, field, limit, offset, hits) {
+        const { buckets } = read(
+          index.aggregate$(table, generic(query), field, {
+            ...every,
+            hits: { pagination: { limit: hits.limit } },
+          })
+        );
+        const found = buckets.slice(offset, offset + limit);
+        calls.push({ offset, found: found.length });
+        return {
+          total: search(table, query).length,
+          buckets: found.map(({ key, hits }) => ({
+            key,
+            count: hits.nodes.length,
+            score: 1,
+            hits: hits.nodes.map(hit),
+          })),
+        };
+      },
+    },
+  });
+  return {
+    calls,
+    storage,
+    state$: index.state$,
+    search$: (...args) => storage.search$(...args),
+    aggregate$: (...args) => storage.aggregate$(...args),
+  };
+}
+
+test('the index of the native apps is not read past the last note', async () => {
+  bindNativeDBApis({});
+  const block = [];
+  for (let i = 0; i < 40; i++) {
+    for (let row = 0; row < 250; row++) {
+      const blockId = `p${row}`;
+      const flavour = 'affine:paragraph';
+      block.push(
+        { docId: `n${i}`, blockId, flavour, content: 'comet' },
+        {
+          docId: `row${i}`,
+          blockId,
+          flavour,
+          parentFlavour: 'affine:database',
+          refDocId: ['t'],
+        }
+      );
+    }
+  }
+  const doc = [{ docId: 't', title: 'comet' }];
+  const index = nativeIndex({ doc, block });
+  const { signal } = new AbortController();
+  const search = (text, options) =>
+    searchNotes(index, everything, text, options, signal);
+  const expected = [...new Set(block.map(({ docId }) => docId))].sort();
+  for (const [limit, most] of [
+    [200, 3],
+    [50, 5],
+    [20, 8],
+    [1, 160],
+  ]) {
+    index.calls.length = 0;
+    assert.deepEqual(await everyPage(search, { limit }), expected);
+    const { length } = index.calls;
+    assert(length <= most, `${length} calls for pages of ${limit}`);
+    const beyond = index.calls.filter(call => call.offset && !call.found);
+    assert.deepEqual(beyond, []);
+  }
+
+  // Every user of the storage sees where the groups end.
+  const query = { type: 'match', field: 'content', match: 'comet' };
+  const groups = async (skip, limit) => {
+    const { buckets, pagination } = await index.storage.aggregate(
+      'block',
+      query,
+      'docId',
+      { pagination: { skip, limit }, hits: { pagination: { limit: 1 } } }
+    );
+    return [buckets.length, pagination.hasMore];
+  };
+  assert.deepEqual(await groups(0, 39), [39, true]);
+  assert.deepEqual(await groups(0, 40), [40, false]);
+  assert.deepEqual(await groups(39, 10), [1, false]);
+  assert.deepEqual(await groups(0, Infinity), [40, false]);
+  assert.deepEqual(await groups(0, 0xffffffff), [40, false]);
+});
+
+test('results that are left out do not cost a request each', async () => {
+  const texts = 5000;
+  const titles = 30;
+  const memory = memoryNotes(texts, titles);
+  const { signal } = new AbortController();
+  // More than a query for a server can hold, and the last ones it finds.
+  const last = Array.from({ length: 50 }, (_, i) => `n${texts - 50 + i}`);
+  const rows = Array.from({ length: titles }, (_, i) => `row${i}`);
+  const early = Array.from({ length: texts - 50 }, (_, i) => `n${i}`);
+  const all = [
+    ...early,
+    ...last,
+    ...rows,
+    ...rows.map((_, i) => `next${i - 1}`),
+  ];
+  const none = new Set();
+  for (const [name, options, withheld, visible, expected] of [
+    ['a list', { docIds: [...last, ...rows] }, none, () => true, null],
+    ['the server', {}, new Set(early), () => true, all.slice(early.length)],
+    ['this device', {}, none, id => !early.includes(id), null],
+  ]) {
+    const index = withholding(memory, withheld);
+    let requests = 0;
+    const counted = {
+      ...index,
+      aggregate$(...args) {
+        requests++;
+        return index.aggregate$(...args);
+      },
+    };
+    const access = { ...everything, visible };
+    const search = (text, more) =>
+      searchNotes(counted, access, text, { ...more, ...options }, signal);
+    const remote = { prefer: 'remote' };
+    const first = await search('comet', { ...remote, limit: 1 });
+    assert.deepEqual(
+      first.items.map(({ docId }) => docId),
+      [last[0]]
+    );
+    assert(requests <= 30, `${requests} requests for one note after ${name}`);
+    const wanted = expected ?? options.docIds ?? all.slice(early.length);
+    // The rest of a page that was read for more notes than it returned.
+    for (const limit of [1, 7]) {
+      requests = 0;
+      const found = await everyPage(search, { ...remote, limit }, first.cursor);
+      assert.deepEqual(found, wanted.filter(id => id !== last[0]).sort());
+      assert(requests < 1000, `${requests} requests, ${name}, ${limit}`);
+    }
+  }
+});
+
 /** Every reference in the documents themselves, read without the index. */
 function scan(notes) {
   const found = new Set();

@@ -112,6 +112,7 @@ const remoteFlavours = 80;
 const remoteNotes = (flavours: number) =>
   Math.min(40, Math.floor((100 - 6 - flavours) / 2));
 const localTitles = 500;
+const pageRows = 200;
 const referenceRows = 200;
 
 const match = (field: string, value: string): Clause => ({
@@ -273,7 +274,7 @@ export async function searchNotes(
   signal: AbortSignal
 ): Promise<SearchPage> {
   const index = indexer as unknown as Index;
-  const limit = limitOf(options.limit, 200, 50);
+  const limit = limitOf(options.limit, pageRows, 50);
   const start = position(
     options.cursor,
     /^(?:c|r(\d{1,6})\.)(\d{1,9})(?:\.(\d{1,3}))?$/
@@ -292,6 +293,9 @@ export async function searchNotes(
     );
   }
   const groupSize = remote ? remoteNotes(flavours?.length ?? 0) : localTitles;
+  // Results that are left out here or by the server must not cost a request
+  // each when the caller wants few, so every request reads more than the last.
+  let size = Math.min(used + limit, pageRows);
   const items: SearchHit[] = [];
   const { indexing } = await status(index, signal);
   if (!text.trim() || docIds?.size === 0 || flavours?.length === 0) {
@@ -311,8 +315,8 @@ export async function searchNotes(
   const content = match('content', text);
 
   /** How many results can be read from here. */
-  const room = (from: number, size: number) =>
-    remote ? Math.min(size, remoteDepth - from) : size;
+  const room = (from: number, count: number) =>
+    remote ? Math.min(count, remoteDepth - from) : count;
 
   /**
    * Add the notes of a query from the current position on. Returns the next
@@ -320,7 +324,6 @@ export async function searchNotes(
    */
   async function add(
     query: Clause,
-    size: number,
     hits: object,
     read: (buckets: Bucket[]) => Promise<(SearchHit | undefined)[]>
   ) {
@@ -333,10 +336,9 @@ export async function searchNotes(
         }),
         signal
       );
-      for (const [i, item] of (await read(buckets)).entries()) {
-        if (i < used) {
-          continue;
-        }
+      const found = await read(buckets.slice(used));
+      for (const [n, item] of found.entries()) {
+        const i = used + n;
         if (items.length === limit) {
           return buckets.length === count ? `${skip + i}` : `${skip}.${i}`;
         }
@@ -347,6 +349,7 @@ export async function searchNotes(
       }
       used = Math.max(0, used - buckets.length);
       skip += count;
+      size = Math.min(size * 4, pageRows);
       if (!pagination.hasMore) {
         break;
       }
@@ -377,7 +380,6 @@ export async function searchNotes(
         },
         ...scope
       ),
-      limit,
       {
         pagination: { limit: 2, skip: 0 },
         fields: ['blockId', 'flavour'],
@@ -460,24 +462,24 @@ export async function searchNotes(
     }
     for (const query of queries) {
       const rest = ids.filter(id => !listed.has(id));
-      if (!rest.length) {
-        break;
-      }
-      const { buckets } = await take(
-        index.aggregate$(
-          'block',
-          all(query, any('docId', rest), ...inFlavours),
-          'docId',
-          {
-            pagination: { limit: rest.length, skip: 0 },
-            hits: { pagination: { limit: 1 }, fields: ['docId'] },
-            prefer,
-          }
-        ),
-        signal
-      );
-      for (const { key } of buckets) {
-        listed.add(key);
+      for (let i = 0; i < rest.length; i += groupSize) {
+        const some = rest.slice(i, i + groupSize);
+        const { buckets } = await take(
+          index.aggregate$(
+            'block',
+            all(query, any('docId', some), ...inFlavours),
+            'docId',
+            {
+              pagination: { limit: some.length, skip: 0 },
+              hits: { pagination: { limit: 1 }, fields: ['docId'] },
+              prefer,
+            }
+          ),
+          signal
+        );
+        for (const { key } of buckets) {
+          listed.add(key);
+        }
       }
     }
     return listed;
@@ -489,10 +491,11 @@ export async function searchNotes(
       titles.size &&
       (await add(
         all(linksTo(titles.keys()), ...scope),
-        remote ? Math.min(limit, groupSize) : limit,
         { pagination: { limit: 1, skip: 0 }, fields: ['blockId', 'refDocId'] },
         async buckets => {
-          const listed = await alreadyListed(buckets.map(({ key }) => key));
+          const listed = await alreadyListed(
+            buckets.map(({ key }) => key).filter(wanted)
+          );
           return buckets.map(({ key, score, hits }) => {
             const row = hits.nodes[0];
             const target = list(row?.fields.refDocId).find(id =>
