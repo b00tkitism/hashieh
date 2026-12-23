@@ -1,4 +1,4 @@
-import { deleteBlankLine, type Store } from '@blocksuite/affine/store';
+import type { Store } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 import { z } from 'zod';
 
@@ -81,8 +81,17 @@ export function blockAPI(
   onDidChange: DatabaseContext['onDidChange']
 ) {
   const access = blockAccess(blocks, guard, active);
-  const { get, text, children, parent, writable, container, position, place } =
-    access;
+  const {
+    get,
+    text,
+    children,
+    parent,
+    writable,
+    container,
+    position,
+    place,
+    deleteBlank,
+  } = access;
   const custom = customBlockAPI(access, contributions);
   const references = { ...known, types: contributions?.database };
   const flavourOf = (id: string) => String(get(id).get('sys:flavour'));
@@ -236,12 +245,6 @@ export function blockAPI(
     updateBlock(id: string, patch: object) {
       const { store } = writable();
       const values = changedProps(flavourOf(id), patch, references);
-      if (!store.getBlock(id)) {
-        throw new PluginError(
-          'unavailable',
-          'Wait for the block to mount before updating it'
-        );
-      }
       if (flavourOf(id) === tableFlavour) {
         if (values.cells) {
           updateTable(get(id), rectangle(values.cells as string[][]), () =>
@@ -274,7 +277,7 @@ export function blockAPI(
         ? { ...position(at, before), blank: undefined }
         : place(at);
       // A custom block moves together with the hidden paragraph around it.
-      const moved = store.getMirror(id)?.id ?? id;
+      const moved = store.getMirrorId(id) ?? id;
       const next = children(to).at(index);
       if (next === moved || (moved !== id && next === id)) {
         return;
@@ -290,20 +293,13 @@ export function blockAPI(
         }
         seen.add(ancestor);
       }
-      const model = store.getBlock(id)?.model;
-      const destination = store.getBlock(to)?.model;
-      const sibling = next ? store.getBlock(next)?.model : null;
-      if (!model || !destination || (next && !sibling) || !parent(id)) {
-        throw new PluginError('unavailable', 'Missing block model');
+      if (!parent(id)) {
+        throw new PluginError('unavailable', 'The block has no place');
       }
-      assertFits(
-        store,
-        moved === id ? model.flavour : flavourOf(moved),
-        flavourOf(to)
-      );
-      store.moveBlocks([model], destination, sibling);
-      if (blank && blank.id !== id) {
-        deleteBlankLine(blank, id);
+      assertFits(store, flavourOf(moved), flavourOf(to));
+      store.moveBlocks([id], to, next);
+      if (blank !== undefined && blank !== id) {
+        deleteBlank(blank, id);
       }
     },
     deleteBlock,

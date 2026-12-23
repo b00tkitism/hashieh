@@ -1,4 +1,3 @@
-import { deleteBlankLine } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 import { z } from 'zod';
 
@@ -57,7 +56,7 @@ function formatsIn(content: Y.Text, start: number, length: number) {
 
 // Registered plugin blocks and inline fields. Native blocks use blocks.ts.
 export function customBlockAPI(
-  { blocks, guard, text, parent, writable, place }: BlockAccess,
+  { blocks, guard, text, parent, writable, place, deleteBlank }: BlockAccess,
   contributions = new Contributions()
 ) {
   /**
@@ -196,8 +195,8 @@ export function customBlockAPI(
         index
       );
       const id = store.addBlock(input.flavour, child, holder);
-      if (blank) {
-        deleteBlankLine(blank, id);
+      if (blank !== undefined) {
+        deleteBlank(blank, id);
       }
       return id;
     },
@@ -258,14 +257,8 @@ export function customBlockAPI(
           patch[field] = value;
         }
       }
-      // A block has no model until the edit that inserts it has ended.
-      const isNew = !store.getBlock(id);
-      const mirror = isNew ? parent(id) : store.getMirror(id)?.id;
-      if (isNew) {
-        for (const [field, value] of Object.entries(patch)) {
-          block.set('prop:' + field, value);
-        }
-      } else if (Object.keys(patch).length) {
+      const mirror = store.getMirrorId(id);
+      if (Object.keys(patch).length) {
         store.updateBlock(id, patch);
       }
       // Another device may be writing in the same text. Keep it, and with it

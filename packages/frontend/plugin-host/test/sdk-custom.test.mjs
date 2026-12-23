@@ -34,8 +34,7 @@ test('custom block rename and type conversion retain the old wire schema across 
     const contributions = new Contributions();
     contributions.addBlock(spec, { manifest });
     const store = {
-      getBlock: () => ({ model: { flavour } }),
-      getMirror: () => null,
+      getMirrorId: () => null,
       updateBlock(id, props) {
         for (const [name, value] of Object.entries(props)) {
           data.get(id).set('prop:' + name, value);
@@ -129,8 +128,7 @@ test('a field the document lacks reads as its default and is never written unask
   contributions.addBlock(block, { manifest });
   const writes = [];
   const store = {
-    getBlock: () => ({ model: { flavour } }),
-    getMirror: () => null,
+    getMirrorId: () => null,
     updateBlock: (id, patch) => writes.push(patch),
   };
   const api = blockAPI(
@@ -270,44 +268,30 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
   const host = createHost({ modules });
   const doc = new Y.Doc();
   const blocks = doc.getMap('blocks');
-  blocks.set(
-    'a',
-    new Y.Map([
-      ['sys:flavour', 'affine:paragraph'],
-      ['prop:text', new Y.Text('🌙')],
-    ])
-  );
-  const note = { id: 'note', flavour: 'affine:note', children: [{ id: 'a' }] };
-  const parents = new Map([['a', 'note']]);
-  function model(id) {
-    if (id === 'note') {
-      return note;
-    }
-    const block = blocks.get(id);
-    if (block) {
-      return {
-        id,
-        flavour: block.get('sys:flavour'),
-        text: block.get('prop:text'),
-        children: [...parents]
-          .filter(([, parent]) => parent === id)
-          .map(([id]) => ({ id })),
-      };
-    }
-  }
+  const create = (id, flavour, children = []) =>
+    blocks.set(
+      id,
+      new Y.Map([
+        ['sys:flavour', flavour],
+        ['sys:children', Y.Array.from(children)],
+      ])
+    );
+  create('note', 'affine:note', ['a']);
+  create('a', 'affine:paragraph').set('prop:text', new Y.Text('🌙'));
+  const parentOf = id =>
+    [...blocks.keys()].find(key =>
+      blocks.get(key).get('sys:children').toArray().includes(id)
+    );
   const store = {
     readonly: false,
-    getModelsByFlavour: () => [note],
-    getBlock: id => ({ model: model(id) }),
-    getParent: target => model(parents.get(target.id ?? target)),
-    // The rule of the real store, which custom-native.mjs uses.
-    getMirror(target) {
-      const id = target.id ?? target;
-      const parent = parents.get(id);
+    getModelsByFlavour: () => [{ id: 'note' }],
+    // The rule of the real store, which new-blocks.test.mjs uses.
+    getMirrorId(id) {
+      const parent = parentOf(id);
       const textOf = key => blocks.get(key)?.get('prop:text')?.toString();
       return blocks.get(id)?.get('sys:flavour') === flavour &&
         textOf(parent) === textOf(id)
-        ? model(parent)
+        ? parent
         : null;
     },
     schema: {
@@ -321,8 +305,9 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
       if (parent === 'note') {
         assert.equal(index, 1);
       }
-      parents.set(key, parent);
-      blocks.set(key, new Y.Map([['sys:flavour', type]]));
+      create(key, type);
+      const children = blocks.get(parent).get('sys:children');
+      children.insert(index ?? children.length, [key]);
       this.updateBlock(key, props);
       return key;
     },
@@ -424,7 +409,7 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
     () => handle.transact(() => handle.insertCustomBlock(card, 'gone')),
     /removed/
   );
-  assert.equal(blocks.size, 1);
+  assert.equal(blocks.size, 2);
   let key;
   handle.transact(() => {
     key = handle.insertCustomBlock(card, 'a');
@@ -434,10 +419,10 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
   assert.deepEqual(handle.textRuns('a').at(-1).attributes, attrs);
   assert.equal(history.undoStack.length, 1);
   history.undo();
-  assert.equal(blocks.size, 1);
+  assert.equal(blocks.size, 2);
   assert.equal(handle.block('a').text, '🌙');
   history.redo();
-  const parent = parents.get(key);
+  const parent = parentOf(key);
   const original = blocks.get(key).get('prop:text');
   const fallback = blocks.get(parent).get('prop:text');
   original.format(0, 3, { bold: true });

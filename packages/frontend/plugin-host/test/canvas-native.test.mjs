@@ -2207,6 +2207,64 @@ test('a diagram of new blocks has its labels in one Undo step', async t => {
   assert.equal(count, 36);
 });
 
+test('blocks in and under new notes are changed and moved in the same step', async t => {
+  const note = await setup(t);
+  const { doc, canvas, surface, store } = note;
+  const line = text => ({ flavour: 'affine:paragraph', text });
+  const ids = await oneStep(note, () =>
+    note.edit(() => {
+      const [left, right] = [0, 600].map(x =>
+        canvas.insertElement(doc, { kind: 'note', bounds: [x, 0, 300, 100] })
+      );
+      const edge = canvas.insertElement(doc, link(left, right));
+      const group = canvas.insertElement(doc, {
+        kind: 'group',
+        children: [left, right],
+      });
+      const [first] = doc.block(left).children;
+      const heading = doc.insertBlock(left, line('Heading'));
+      doc.updateBlock(heading, { type: 'h3' });
+      doc.moveBlock(heading, right);
+      const below = doc.insertBlock(left, line('Below'), first);
+      doc.moveBlock(below, heading);
+      const table = doc.insertBlock(right, {
+        flavour: 'affine:table',
+        props: { cells: [['a']] },
+      });
+      doc.updateBlock(table, { cells: [['a', 'b']] });
+      doc.moveBlock(table, right, heading);
+      canvas.updateElement(doc, left, {
+        kind: 'note',
+        bounds: [0, 300, 300, 100],
+      });
+      assert.throws(() => doc.moveBlock(left, right), { code: 'invalid' });
+      assert.throws(() => doc.updateBlock(left, {}), { code: 'invalid' });
+      return { left, right, edge, group, heading, below, table };
+    })
+  );
+  const { left, right, heading, below, table } = ids;
+  assert.deepEqual(doc.block(right).children.slice(-2), [table, heading]);
+  assert.deepEqual(doc.block(heading).children, [below]);
+  assert.equal(store.getBlock(heading).model.props.type, 'h3');
+  assert.deepEqual(doc.block(table).props.cells, [['a', 'b']]);
+  assert.deepEqual(note.children(ids.group), [left, right].sort());
+  assert.deepEqual(dangling(note), []);
+  // As if the notes had been there before.
+  const { path } = surface.getElementById(ids.edge);
+  const copy = await setup(t, Y.encodeStateAsUpdate(store.spaceDoc));
+  assert.deepEqual(copy.data(), note.data());
+  await copy.edit(() => {
+    const move = y =>
+      copy.canvas.updateElement(copy.doc, left, {
+        kind: 'note',
+        bounds: [0, y, 300, 100],
+      });
+    move(200);
+    move(300);
+  });
+  assert.deepEqual(copy.surface.getElementById(ids.edge).path, path);
+});
+
 const nodesOf = ({ id, text, children = [] }) => ({
   [text]: id,
   ...Object.assign({}, ...children.map(nodesOf)),

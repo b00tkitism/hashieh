@@ -1,5 +1,9 @@
 import type { NoteBlockModel } from '@blocksuite/affine/model';
-import type { Store, Text } from '@blocksuite/affine/store';
+import {
+  deleteReplacedBlocks,
+  type Store,
+  type Text,
+} from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 import { z } from 'zod';
 
@@ -60,7 +64,9 @@ const parents = new Set([
   'affine:database',
 ]);
 
-// The lookups and checks shared by native and custom block methods.
+// The lookups and checks shared by native and custom block methods. They read
+// the shared data: until a transaction ends, the blocks that it adds have no
+// models, and the models of the others keep their old children.
 export function blockAccess(
   blocks: Y.Map<Y.Map<unknown>>,
   guard: (write?: boolean) => void,
@@ -120,7 +126,7 @@ export function blockAccess(
     const holder = container(at);
     // A custom block stands for the hidden paragraph around it, and nothing
     // goes between the two, even if the plugin names that paragraph as parent.
-    const around = before && active()?.store.getMirror(before)?.id;
+    const around = before && active()?.store.getMirrorId(before);
     const target = around ?? before;
     const isOutside = around === holder && before !== at;
     const to = (isOutside && parent(holder)) || holder;
@@ -141,36 +147,47 @@ export function blockAccess(
   /** Where a plugin wants a block. `blank` is an empty line to replace. */
   const place = (at: string | Placement = {}) => {
     const { store } = writable();
-    const { before, after, parent, replaceEmpty } = parse(
-      placement,
-      typeof at === 'string' ? { after: at } : at
-    );
+    const {
+      before,
+      after,
+      parent: inside,
+      replaceEmpty,
+    } = parse(placement, typeof at === 'string' ? { after: at } : at);
     const beside = before ?? after;
     if (beside === undefined) {
       const notes = store.getModelsByFlavour('affine:note') as NoteBlockModel[];
+      const known = notes.find(note => note.isPageBlock?.()) ?? notes[0];
       const target =
-        parent ?? (notes.find(note => note.isPageBlock?.()) ?? notes[0])?.id;
+        inside ??
+        known?.id ??
+        [...blocks.keys()].find(
+          id => get(id).get('sys:flavour') === 'affine:note'
+        );
       if (target === undefined) {
         throw new PluginError('not_found', 'No note in this document');
       }
       return { ...position(target), blank: undefined };
     }
-    const target = store.getBlock(beside)?.model;
-    const anchor = target && (store.getMirror(target) ?? target);
-    const holder = anchor && store.getParent(anchor);
-    if (!holder) {
+    const anchor = store.getMirrorId(beside) ?? beside;
+    const holder = blocks.has(anchor) ? parent(anchor) : undefined;
+    if (holder === undefined) {
       throw new PluginError('not_found', 'Source block removed');
     }
-    const index = holder.children.findIndex(({ id }) => id === anchor.id);
+    const index = children(holder).indexOf(anchor);
+    const isLine = get(anchor).get('sys:flavour') === 'affine:paragraph';
     return {
-      parent: holder.id,
-      flavour: holder.flavour,
+      parent: holder,
+      flavour: String(get(holder).get('sys:flavour')),
       index: before === undefined ? index + 1 : index,
-      blank:
-        replaceEmpty && anchor.flavour === 'affine:paragraph'
-          ? anchor
-          : undefined,
+      blank: replaceEmpty && isLine ? anchor : undefined,
     };
+  };
+  /** Block `newId` takes the place of this line, unless that is not blank. */
+  const deleteBlank = (id: string, newId: string) => {
+    const { store } = writable();
+    if (!text(id).length && !children(id).some(child => blocks.has(child))) {
+      deleteReplacedBlocks({ store, id }, newId);
+    }
   };
   return {
     blocks,
@@ -183,6 +200,7 @@ export function blockAccess(
     container,
     position,
     place,
+    deleteBlank,
   };
 }
 

@@ -579,13 +579,7 @@ export function databaseAPI(
       if (before === row || ids.indexOf(row) === at - 1) {
         return;
       }
-      const model = store.getBlock(row)?.model;
-      const parent = store.getBlock(database)?.model;
-      const next = before && store.getBlock(before)?.model;
-      if (!model || !parent || (before !== undefined && !next)) {
-        throw new PluginError('unavailable', 'Missing block model');
-      }
-      store.moveBlocks([model], parent, next || null);
+      store.moveBlocks([row], database, before);
     },
     /** With the blocks in it. */
     deleteRow(row: string) {
