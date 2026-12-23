@@ -587,3 +587,83 @@ test('imports that never settle share the budget instead of adding up', async t 
   );
   assert.equal(strikes(0), '1');
 });
+
+test('a slow session lookup does not use up the time an import gets', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const root = 'https://plugins.example.test/';
+  // The real catalog source, whose import asks about the session first.
+  const device = createDevice(root, {}, { bootTimeout: 300 });
+  device.publish(name(0), '1.0.0');
+  device.approve(name(0), '1.0.0');
+  await device.start();
+  // The server answers, but later than the whole budget of a start.
+  device.session = () => delay(900);
+  const { host } = await device.start();
+  const entry = host.entries.get(name(0));
+  assert.equal(entry.status, 'configured', entry.reason);
+  assert.equal(host.reloadNeeded, false);
+});
+
+test('a plugin that another window stops while the start waits for it stays stopped', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const storage = memory();
+  const never = () => new Promise(() => {});
+  let runtime;
+  const disable = index => {
+    storage.setItem(`enabled:${name(index)}`, 'disabled:sha256:fixture');
+    runtime.reconcile();
+  };
+  const approved = (index, more) => {
+    storage.setItem(`enabled:${name(index)}`, 'sha256:fixture');
+    return source(
+      [],
+      name(index),
+      {},
+      {},
+      {
+        savedApproval: 'sha256:fixture',
+        ...more,
+      }
+    );
+  };
+  runtime = createHost({ storage, bootTimeout: 100, timeout: 2000 });
+  await runtime.load([
+    // Stopped while its files are read, and while its code is imported.
+    approved(0, {
+      preload() {
+        setTimeout(disable, 20, 0);
+        return never();
+      },
+    }),
+    approved(1, {
+      load() {
+        setTimeout(disable, 20, 1);
+        return never();
+      },
+    }),
+    // Stopped after the start gave up on it, while the start still goes on.
+    approved(2, { load: never }),
+    approved(3, {
+      load() {
+        disable(2);
+        return never();
+      },
+    }),
+  ]);
+  const entry = index => runtime.entries.get(name(index));
+  assert.deepEqual(
+    [0, 1, 2, 3].map(index => entry(index).status),
+    ['disabled', 'disabled', 'disabled', 'pending reload']
+  );
+  assert.deepEqual(
+    [0, 1, 2].map(index => entry(index).reason),
+    [undefined, undefined, undefined]
+  );
+  const slow = warnings.mock.calls
+    .map(({ arguments: [text] }) => String(text))
+    .filter(text => text.startsWith('Not loaded in time'));
+  assert.equal(slow.length, 1);
+  assert.match(slow[0], new RegExp(name(3)));
+  assert.doesNotMatch(slow[0], new RegExp(`${name(0)}|${name(1)}|${name(2)}`));
+});

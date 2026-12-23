@@ -635,7 +635,10 @@ export class Host {
   }
 
   private showLate() {
-    const names = [...this.late].map(({ manifest }) => manifest.name);
+    const names = [...this.late]
+      // Another window may have stopped one since.
+      .filter(({ lifetime }) => !lifetime.disposed)
+      .map(({ manifest }) => manifest.name);
     if (names.length) {
       notify(
         I18n['com.affine.plugins.slow-start']({ names: names.join(', ') }),
@@ -830,7 +833,7 @@ export class Host {
       ) {
         // The download goes on, so that the next start finds the files.
         files.catch(error => console.warn(error));
-        this.leaveForReload(entry);
+        this.leaveForReload(entry, lifetime);
         return;
       }
       await files;
@@ -854,6 +857,10 @@ export class Host {
         return;
       }
       if (phase === 'startup') {
+        // The session lookup has its own limit and all imports share it, so it
+        // does not count against the time that one import gets. The import
+        // asks again, which is where a changed account stops it.
+        await source.checkImport?.().catch(() => {});
         await this.guard.separate(id);
         lifetime.assertActive();
       }
@@ -865,7 +872,7 @@ export class Host {
         );
         const until = Math.max(deadline, performance.now() + grace);
         if (!(await settlesBy(imported, until))) {
-          this.leaveForReload(entry);
+          this.leaveForReload(entry, lifetime);
           // The import keeps its own limit, so one that never ends counts.
           imported.catch(error => {
             if (entry.lifetime === lifetime) {
@@ -926,7 +933,11 @@ export class Host {
   }
 
   /** This start goes on without the plugin, which runs after a reload. */
-  private leaveForReload(entry: Entry) {
+  private leaveForReload(entry: Entry, lifetime: Lifetime) {
+    // Another window may have stopped it while the start waited.
+    if (lifetime.disposed || entry.lifetime !== lifetime) {
+      return;
+    }
     this.late.add(entry);
     entry.status = 'pending reload';
     entry.reason = I18n['com.affine.plugins.slow-start']({
