@@ -9,7 +9,7 @@ type Link = { doc: string; block?: string; element?: string; mode?: Mode };
 // These places have the same kind of address as a note.
 const places = new Set(['chat', 'home', 'journals', 'search', 'settings']);
 
-export function linksAPI(context: DataContext) {
+export function linksAPI(context: Pick<DataContext, 'binding' | 'check'>) {
   const { binding, check } = context;
   return {
     link(ws: WorkspaceInfo, target: Link): string {

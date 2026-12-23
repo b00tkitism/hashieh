@@ -2,6 +2,7 @@ import { aiContext } from './ai';
 import { toolContext } from './ai-tool-context';
 import { pluginAssets } from './assets';
 import { dataAPI } from './data';
+import { markdownViews } from './doc-convert';
 import { PluginError } from './errors';
 import { platformFiles } from './files';
 import type { Host } from './host';
@@ -154,6 +155,8 @@ export function createContext(
     }),
   };
 
+  const openURL = (url: string) =>
+    openExternal(url, options.platform, options.openExternal);
   const internals =
     manifest.tier === 'internals'
       ? host.extensions.internals(entry)
@@ -280,8 +283,12 @@ export function createContext(
       ...platformUI(lifetime),
       openExternal: (url: string) => {
         checkInteractive();
-        openExternal(url, options.platform, options.openExternal);
+        openURL(url);
       },
+      renderMarkdown: markdownViews(
+        { binding: host.binding, lifetime, check },
+        openURL
+      ),
       unsavedWork: (label: string) => {
         check();
         if (typeof label !== 'string' || !label.trim()) {

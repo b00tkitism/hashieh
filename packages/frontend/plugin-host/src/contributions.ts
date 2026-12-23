@@ -24,6 +24,9 @@ type Properties = z.infer<typeof properties>;
 const convert = z.custom<(props: Readonly<Properties>) => Properties>(
   fn => typeof fn === 'function'
 );
+const write = z.custom<(block: CustomBlock) => string>(
+  fn => typeof fn === 'function'
+);
 const mount = z.custom<Mount>(fn => typeof fn === 'function');
 const block = z
   .object({
@@ -35,6 +38,19 @@ const block = z
     defaults: properties,
     storage: z
       .object({ defaults: properties, decode: convert, encode: convert })
+      .strict()
+      .optional(),
+    export: z
+      .object({ markdown: write.optional(), html: write.optional() })
+      .strict()
+      .optional(),
+    import: z
+      .object({
+        fence: z.string().regex(/^[A-Za-z][\w+.-]{0,63}$/),
+        parse: z.custom<(source: string) => CustomBlock | undefined>(
+          fn => typeof fn === 'function'
+        ),
+      })
       .strict()
       .optional(),
     mount,

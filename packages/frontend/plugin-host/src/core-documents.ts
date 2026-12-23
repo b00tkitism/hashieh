@@ -148,9 +148,11 @@ export function coreDocuments(source: Workspace) {
 
     /** The app's converters, which are large, and what they need to know. */
     async converter() {
-      const { exportNote, readContent } = await import('./convert');
+      const { exportNote, markdownReader, readContent } =
+        await import('./convert');
       return {
         exportNote,
+        markdownReader,
         readContent,
         source: (mayRead: (id: string) => boolean) => ({
           id: workspace.id,

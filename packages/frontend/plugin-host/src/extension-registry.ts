@@ -14,6 +14,7 @@ import type {
   Identifier,
 } from '@toeverything/infra';
 
+import { blockAdapters } from './block-adapters';
 import { cardToolbar } from './card-toolbar';
 import { Contributions, framesOf, inlineFields } from './contributions';
 import type { coreScopes, coreServices } from './core-services';
@@ -147,6 +148,7 @@ export class ExtensionRegistry {
           })
         );
         const definition = { spec, lifetime };
+        editor.registerStore(() => blockAdapters(spec, declarations, lifetime));
         editor.registerView(scopes, () => blockView(shared, definition));
         editor.registerView(['page', 'edgeless'], () =>
           cardToolbar(shared, spec.flavour)

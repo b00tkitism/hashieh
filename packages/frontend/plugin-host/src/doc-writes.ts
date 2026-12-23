@@ -9,7 +9,10 @@ const savingLimit = 30_000;
 /** How long that may go on after the user has left the workspace. */
 const leavingLimit = 5000;
 
-export function services({ binding }: DataContext, workspace: Workspace) {
+export function services(
+  { binding }: Pick<DataContext, 'binding'>,
+  workspace: Workspace
+) {
   if (!binding.documents) {
     throw new PluginError('unavailable', 'Notes are not ready');
   }

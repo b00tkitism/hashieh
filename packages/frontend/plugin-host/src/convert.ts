@@ -36,6 +36,7 @@ type Source = {
   id: string;
   titles: DocMeta[];
   readFile(key: string): Promise<Blob | null>;
+  /** On top of those of the app. */
   extensions?: ExtensionType[];
 };
 
@@ -51,7 +52,7 @@ const textOf = (value: string) => ({
 });
 
 /** The native converters, working in a workspace that is only in memory. */
-function converter({ id, titles, readFile, extensions }: Source) {
+function converter({ id, titles, readFile, extensions = [] }: Source) {
   const files = new Map<string, Blob>();
   const collection = new WorkspaceImpl({
     id,
@@ -70,16 +71,21 @@ function converter({ id, titles, readFile, extensions }: Source) {
   });
   collection.meta.initialize();
   const container = new Container();
-  const all = extensions ?? getStoreManager().config.init().value.get('store');
-  all.forEach(extension => extension.setup(container));
+  getStoreManager()
+    .config.init()
+    .value.get('store')
+    .concat(extensions)
+    .forEach(extension => extension.setup(container));
   const provider = container.provider();
   const job = (...middlewares: TransformerMiddleware[]) =>
     new Transformer({
       schema: getAFFiNEWorkspaceSchema(),
       blobCRUD: collection.blobSync,
       docCRUD: {
-        create: key => collection.createDoc(key).getStore({ id: key }),
-        get: key => collection.getDoc(key)?.getStore({ id: key }) ?? null,
+        create: key =>
+          collection.createDoc(key).getStore({ id: key, extensions }),
+        get: key =>
+          collection.getDoc(key)?.getStore({ id: key, extensions }) ?? null,
         delete: key => collection.removeDoc(key),
       },
       middlewares: [
@@ -170,7 +176,9 @@ export async function exportNote(
     document.load();
     Y.applyUpdate(document.spaceDoc, content);
     const job = newJob();
-    const snapshot = job.docToSnapshot(document.getStore({ id }).load());
+    const snapshot = job.docToSnapshot(
+      document.getStore({ id, extensions: source.extensions }).load()
+    );
     if (!snapshot) {
       throw new PluginError('unavailable', 'The note could not be read');
     }
@@ -409,4 +417,49 @@ export async function readContent(
     collection.dispose();
     throw error;
   }
+}
+
+/** Reads Markdown for a view. It downloads nothing and changes nothing. */
+export function markdownReader(source: Source) {
+  const { collection, job: newJob, provider } = converter(source);
+  // The view looks for notes itself, and keeps the text of the link.
+  const job = newJob(({ adapterConfigs }) => {
+    adapterConfigs.delete('docLinkBaseUrl');
+  });
+  const adapter = new MarkdownAdapter(job, provider);
+  const { blockMatchers } = adapter;
+  const flavour = 'affine:image';
+  const index = blockMatchers.findIndex(matcher => matcher.flavour === flavour);
+  // The native one downloads pictures.
+  blockMatchers.splice(index, index < 0 ? 0 : 1, {
+    flavour,
+    toMatch: ({ node }) => node.type === 'image',
+    fromMatch: () => false,
+    toBlockSnapshot: {
+      enter({ node }, { walkerContext }) {
+        if (node.type === 'image') {
+          const props = { url: node.url, caption: node.alt ?? '' };
+          walkerContext
+            .openNode(
+              { type: 'block', id: nanoid(), flavour, props, children: [] },
+              'children'
+            )
+            .closeNode();
+        }
+      },
+    },
+    fromBlockSnapshot: {},
+  });
+  return {
+    async read(markdown: string) {
+      const { blocks } = await adapter.toDocSnapshot({
+        file: markdown,
+        assets: job.assetsManager,
+      });
+      return blocks.children.flatMap(({ flavour, children }) =>
+        flavour === 'affine:note' ? children : []
+      );
+    },
+    dispose: () => collection.dispose(),
+  };
 }

@@ -7,12 +7,14 @@ import { insertContent } from './copy-blocks';
 import type { noteEditor } from './doc-edit';
 import type { DataContext } from './doc-handle';
 import type { lifecycleAPI } from './doc-lifecycle';
+import { linksAPI } from './doc-links';
 import { assertChangeable, authorize, services } from './doc-writes';
 import { parse, PluginError, stored } from './errors';
 import { abortable } from './lifetime';
 import { readBlob } from './platform-call';
 import { withNote } from './read-blocks';
 import { callSignal, isDenied } from './read-permission';
+import { markdownView } from './render-markdown';
 import { writesDirectly } from './transactions';
 import type { Workspace, WorkspaceInfo } from './workspace';
 
@@ -77,6 +79,56 @@ const documentOf = (workspace: Workspace, id: string) => {
   }
   return document;
 };
+
+/** Shows Markdown with the converter that also imports it. */
+export function markdownViews(
+  context: Pick<DataContext, 'binding' | 'check' | 'lifetime'>,
+  openURL: (url: string) => void
+) {
+  const { binding, check, lifetime } = context;
+  const { parseLink } = linksAPI(context);
+  return (
+    el: Element,
+    markdown: string,
+    options: Parameters<typeof markdownView>[2] = {}
+  ) => {
+    check();
+    const workspace = binding.workspace;
+    if (!workspace) {
+      throw new PluginError('unavailable', 'Open a workspace first');
+    }
+    const mayRead = (id: string) => !isDenied(binding, workspace, id);
+    return markdownView(el, markdown, options, {
+      lifetime,
+      async open() {
+        const module = await services(context, workspace).converter();
+        return module.markdownReader(module.source(mayRead));
+      },
+      title: id =>
+        mayRead(id)
+          ? workspace.docCollection.meta?.getDocMeta(id)?.title || undefined
+          : undefined,
+      resolve(url) {
+        const found = parseLink(url);
+        const [block] = found?.blocks ?? [];
+        return found?.workspace === workspace.id
+          ? { doc: found.doc, ...(block !== undefined && { block }) }
+          : undefined;
+      },
+      follow({ url, doc, block }) {
+        if (url !== undefined) {
+          openURL(url);
+        } else if (
+          doc !== undefined &&
+          binding.workspace === workspace &&
+          binding.hasDocument(doc)
+        ) {
+          binding.openDoc?.(doc, { blockId: block });
+        }
+      },
+    });
+  };
+}
 
 /** Notes as Markdown, HTML or AFFiNE's own format, and back. */
 export function convertAPI(

@@ -50,6 +50,8 @@ export const features: ReadonlySet<string> = new Set([
   'page-blocks',
   'databases',
   'convert',
+  'markdown-view',
+  'block-adapters',
   'workspace-info',
   'ai-tool-context',
   'journals',
