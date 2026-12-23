@@ -314,16 +314,23 @@ mode.
 | A plugin throws or times out in `configure` or `activate`                   | It fails for this session. After three failed starts in a row it stays off until the user enables it.   |
 | It fails because of the connection, a permission, a quota or a cancellation | It fails for this session without counting a failed start.                                              |
 | A dependency failed or is off                                               | Its dependents are `blocked`, name it and count nothing. They continue when it works again.             |
-| The app hangs, crashes or reloads itself during a start                     | After two unfinished starts of the same revision, the plugin stays off. Others start as usual.          |
+| The app hangs, crashes or reloads itself during a start or 10 seconds later | After two unfinished starts of the same revision, the plugin stays off. Others start as usual.          |
 | The user disables, removes or updates a plugin in another window            | It stops here too, dependents first, and a notice offers to reload.                                     |
 | The catalog lists a revision whose manifest cannot be downloaded            | The approved revision keeps running from its saved files, and settings reports the problem.             |
 
 `boot-guard.ts` leaves a marker in local storage before each phase of a start
-and removes it afterwards. After an unfinished start, the plugins that were
-starting run one at a time, so only the broken one is counted again. Closing
-the app or starting several windows does not count. Browsers without the
-Navigation API do not announce a reload that code asks for. There, a reload
-during a start counts whoever asked for it.
+and removes it 10 seconds after the phase, because a plugin can leave timers
+behind. Each window writes only its own record. After an unfinished start, the
+plugins that had a marker activate one at a time, 10 seconds apart, so only the
+broken one is counted again. A command still starts its plugin at once. If a
+fault comes long after `load` or `configure`, the third start also keeps those
+apart, which delays the app, and the plugin is off at the fourth. A plugin that
+could not be told from others four times stays off as well.
+
+Closing the app, putting it in the background or starting several windows does
+not count. Browsers without the Navigation API do not announce a reload that
+code asks for. There, a reload during a start counts whoever asked for it, and
+one in the 10 seconds after it switches a plugin off only after four times.
 
 The host logs each error that plugin code throws once, with the plugin ID,
 version and phase. The plugin's row in settings keeps the last 50 of this

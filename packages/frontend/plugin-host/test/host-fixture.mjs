@@ -8,8 +8,21 @@ export const memory = () => {
     getItem: key => map.get(key) ?? null,
     setItem: (key, value) => map.set(key, value),
     removeItem: key => map.delete(key),
+    keys: () => [...map.keys()],
   };
 };
+
+/** A page with nothing to wait for. In the app, plugins stay watched longer. */
+export const page = (changes = {}) => ({
+  window: crypto.randomUUID(),
+  startedAt: Date.now(),
+  seesReloads: true,
+  lateMs: 0,
+  settleMs: 0,
+  others: async () => new Set(),
+  stay: async () => () => {},
+  ...changes,
+});
 
 export const createHost = (options = {}, Type = Host) =>
   new Type({
@@ -17,6 +30,7 @@ export const createHost = (options = {}, Type = Host) =>
     platform: 'web',
     modules: {},
     storage: memory(),
+    page: page(),
     ...options,
   });
 

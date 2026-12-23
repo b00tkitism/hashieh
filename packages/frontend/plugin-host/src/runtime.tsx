@@ -157,8 +157,8 @@ async function manageInSafeMode(
       // Removing a plugin also deletes its secrets.
       await connectSecrets(runtime, secrets);
     }
-    await runtime.load(sources);
     connectWindows(runtime);
+    await runtime.load(sources);
   } finally {
     runtime.update();
   }
@@ -297,8 +297,9 @@ export async function bootPluginHost(
       Object.assign(globalThis, {
         __AFFINE_EXT__: { modules: Object.freeze(modules) },
       });
-      await runtime.load(sources);
+      // Loading can take a while. Do not miss what the user decides meanwhile.
       connectWindows(runtime);
+      await runtime.load(sources);
 
       if (runtime.entries.size) {
         await bindNavigation(
@@ -374,10 +375,12 @@ export function PluginStartup() {
         framework: provider,
         reload: () => {
           active = false;
-          runtime.guard.leave();
           flushWriters()
             .catch(console.error)
-            .finally(() => location.reload());
+            .finally(() => {
+              runtime.guard.leave();
+              location.reload();
+            });
         },
         onDataAccount(account, flavour) {
           const workspaces = (list?.workspaces$.value ?? [])

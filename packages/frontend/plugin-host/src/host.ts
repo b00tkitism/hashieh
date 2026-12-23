@@ -40,7 +40,7 @@ import { PluginSecrets } from './secrets';
 import type { CatalogServer } from './startup';
 import { type StalledJobs, TaskQueue } from './tasks';
 import { Timings } from './timings';
-import type { Notice } from './toasts';
+import type { Notice, NotifyOptions } from './toasts';
 import { addStyle, notify } from './ui';
 import { UnsavedWork } from './unsaved-work';
 import { ViewRegistry } from './view-registry';
@@ -79,7 +79,7 @@ export class Host {
   readonly auth: PluginAuth;
   readonly views = new ViewRegistry(this);
   readonly docMenus = new DocMenus(this);
-  readonly unsavedWork = new UnsavedWork();
+  readonly unsavedWork = new UnsavedWork(() => this.guard.leave());
   readonly grants: Grants;
   /**
    * The web session whose catalog, approvals and data this page uses. Native
@@ -103,9 +103,19 @@ export class Host {
   private maintenance?: AbortController;
   /** Settles when this start has finished with the saved files. */
   maintained?: Promise<void>;
-  private readonly changedRevisions = new Set<string>();
+  /**
+   * Revisions that this window approved for its next start, with the last
+   * decision about them. `savedApproval` still belongs to the one that runs,
+   * which must not convert data that is meant for the other.
+   */
+  private readonly changedRevisions = new Map<
+    string,
+    { approval: string; decision?: string | null }
+  >();
   private running = false;
   private readonly deferredEvents = new Set<string>();
+  /** Suspects of the last unfinished start, one after the other. */
+  private turns = Promise.resolve();
   /** Plugins that another window stopped here, and the message about them. */
   private readonly stoppedElsewhere = new Set<string>();
   private stopNotice?: Notice;
@@ -337,6 +347,8 @@ export class Host {
         this.errors.push(errorText(err));
       }
     }
+    // The approvals were read before the other plugins were looked up.
+    this.reconcile();
     try {
       if (!this.options.managementOnly) {
         await this.configureAll(candidates);
@@ -449,6 +461,10 @@ export class Host {
           useDefaults: true,
         }).compile(source.schema);
       }
+      if (phase === 'startup') {
+        await this.guard.separate(id);
+        lifetime.assertActive();
+      }
       const plugin = await this.guard.run(id, source.approval, step, () =>
         entry.timings.measure('load', () =>
           bounded(() => source.load(lifetime.signal), this.options.timeout)
@@ -535,6 +551,7 @@ export class Host {
     if (this.options.managementOnly) {
       return;
     }
+    this.reconcile();
     this.running = true;
     for (const event of this.deferredEvents) {
       await this.fire(event);
@@ -587,15 +604,45 @@ export class Host {
           matchesActivation(entry.manifest, event)
       )
       .map(entry => entry.manifest.id);
-    const suspects = ids.filter(id => this.guard.isSuspect(id));
-    // activate() has reported each error by the time these settle.
-    await Promise.allSettled(
-      ids.filter(id => !suspects.includes(id)).map(id => this.activate(id))
-    );
     // The last start ended while these ran. One at a time shows which it was.
+    // That takes a while, so nothing waits for them, and commands start theirs
+    // at once.
+    const suspects = new Set<string>();
+    const others: string[] = [];
+    for (const id of ids) {
+      const needed = this.withDependencies(id);
+      if (needed.some(key => this.guard.isSuspect(key))) {
+        needed.forEach(key => suspects.add(key));
+      } else {
+        others.push(id);
+      }
+    }
+    // activate() has reported each error by the time these settle.
+    const started = Promise.allSettled(others.map(id => this.activate(id)));
     for (const id of suspects) {
+      this.turns = this.turns.then(() => this.takeTurn(id));
+    }
+    await started;
+  }
+
+  private async takeTurn(id: string) {
+    const entry = this.requireEntry(id);
+    if (entry.status === 'configured') {
+      await this.guard.quiet(id);
       await this.activate(id).catch(() => {});
     }
+  }
+
+  /** Everything that starts with this plugin, in that order. */
+  private withDependencies(id: string, found = new Set<string>()) {
+    for (const key of Object.keys(
+      this.requireEntry(id).manifest.dependencies
+    )) {
+      if (!found.has(key)) {
+        this.withDependencies(key, found);
+      }
+    }
+    return [...found.add(id)];
   }
 
   async activate(id: string): Promise<unknown> {
@@ -756,7 +803,16 @@ export class Host {
   }
 
   private transition(id: string, action: 'disable' | 'remove') {
-    return this.enqueue(() => catalogTransition(() => this.toggle(id, action)));
+    const wasChanged = this.changedRevisions.has(id);
+    return this.enqueue(() =>
+      catalogTransition(async () => {
+        // The user decided about a revision that has been replaced since.
+        if (wasChanged !== this.changedRevisions.has(id)) {
+          throw new Error('Plugin changed. Reload to retry.');
+        }
+        return this.toggle(id, action);
+      })
+    );
   }
 
   private enqueue(run: () => Promise<void>) {
@@ -780,17 +836,18 @@ export class Host {
     saved?: string | null
   ) {
     const entry = this.requireEntry(id);
-    this.checkRelated(entry.manifest);
-    if (this.changedRevisions.has(id)) {
+    const stopping = action !== 'enable';
+    this.checkRelated(entry.manifest, stopping);
+    if (!stopping && this.changedRevisions.has(id)) {
       throw new Error('Plugin changed. Reload to retry.');
     }
-    if (action !== 'enable' && !entry.source.installed) {
+    if (stopping && !entry.source.installed) {
       throw new Error('Plugin is not installed');
     }
     try {
-      if (action !== 'enable') {
+      if (stopping) {
         await this.server?.checkInstall();
-        this.checkRelated(entry.manifest);
+        this.checkRelated(entry.manifest, true);
         for (const dependent of this.dependents(id)) {
           await this.disable(dependent);
         }
@@ -801,14 +858,14 @@ export class Host {
             id,
             async () => {
               await this.server?.checkInstall();
-              this.checkDecision(entry);
+              this.checkDecision(entry, true);
               const installation = crypto.randomUUID();
               this.options.storage.setItem(`installation:${id}`, installation);
               entry.installation = installation;
             },
             this.account === undefined
           );
-          this.checkDecision(entry);
+          this.checkDecision(entry, true);
           await this.secrets.clear(id, this.account);
           this.clearDeviceData(id);
           this.grants.clear(id);
@@ -818,8 +875,8 @@ export class Host {
             `enabled:${id}`,
             `removed:${entry.source.base}`
           );
+          this.remember(entry, `removed:${entry.source.base}`);
           entry.source.removed = true;
-          entry.source.savedApproval = `removed:${entry.source.base}`;
           entry.source.installed = false;
           entry.source.offlineReady = undefined;
           await this.server?.removeFiles(entry.source.base).catch(console.warn);
@@ -834,7 +891,10 @@ export class Host {
     }
   }
 
-  private checkDecision({ source, manifest, installation }: Entry) {
+  /** Stopping also works after this window approved another revision. */
+  private checkDecision(entry: Entry, stopping = false) {
+    const { source, manifest, installation } = entry;
+    const decision = stopping ? this.decision(entry) : source.savedApproval;
     this.server?.checkServer();
     if (
       installation !==
@@ -843,15 +903,14 @@ export class Host {
       throw new Error('Plugin installation changed. Reload to retry.');
     }
     if (
-      source.savedApproval !== undefined &&
-      this.options.storage.getItem(`enabled:${manifest.id}`) !==
-        source.savedApproval
+      decision !== undefined &&
+      this.options.storage.getItem(`enabled:${manifest.id}`) !== decision
     ) {
       throw new Error('Plugin approval changed. Reload to retry.');
     }
   }
 
-  private checkRelated(manifest: Manifest) {
+  private checkRelated(manifest: Manifest, stopping = false) {
     // Include disabled entries: another tab may have enabled one since this
     // settings list was rendered. Optional dependencies never block a change.
     const checked = new Set<string>();
@@ -861,7 +920,7 @@ export class Host {
         return;
       }
       checked.add(id);
-      this.checkDecision(entry);
+      this.checkDecision(entry, stopping);
       const current = id === manifest.id ? manifest : entry.manifest;
       for (const dependency of Object.keys(current.dependencies)) {
         visit(dependency);
@@ -897,16 +956,44 @@ export class Host {
   }
 
   private async disable(entry: Entry) {
-    this.checkDecision(entry);
+    this.checkDecision(entry, true);
     const { id } = entry.manifest;
-    await this.options.setEnabled?.(id, false, entry.source);
-    if (entry.source.savedApproval !== undefined) {
-      entry.source.savedApproval = `disabled:${entry.source.approval}`;
-    }
-    entry.source.enabled = false;
+    const { source } = entry;
+    const approval = this.approved(entry);
+    await this.options.setEnabled?.(id, false, { ...source, approval });
+    this.remember(entry, `disabled:${approval}`);
+    source.enabled = false;
     entry.reason = undefined;
     this.dispose(entry);
-    entry.status = entry.plugin?.configure ? 'pending reload' : 'disabled';
+    entry.status = this.stoppedStatus(entry);
+  }
+
+  /** What the next start runs. The user may not have reloaded the app yet. */
+  private approved({ manifest, source }: Entry) {
+    return this.changedRevisions.get(manifest.id)?.approval ?? source.approval;
+  }
+
+  /** What this window last knew to be saved about the plugin. */
+  private decision({ manifest, source }: Entry) {
+    const changed = this.changedRevisions.get(manifest.id);
+    return source.savedApproval === undefined || !changed
+      ? source.savedApproval
+      : changed.decision;
+  }
+
+  private remember({ manifest, source }: Entry, decision: string) {
+    const changed = this.changedRevisions.get(manifest.id);
+    if (changed) {
+      changed.decision = decision;
+    } else if (source.savedApproval !== undefined) {
+      source.savedApproval = decision;
+    }
+  }
+
+  private stoppedStatus({ manifest, plugin }: Entry): Entry['status'] {
+    return plugin?.configure || this.changedRevisions.has(manifest.id)
+      ? 'pending reload'
+      : 'disabled';
   }
 
   /** It runs, or it will once plugins are on again. */
@@ -934,31 +1021,28 @@ export class Host {
     for (const entry of this.entries.values()) {
       const { source, manifest } = entry;
       const { id } = manifest;
-      // This window saved a new revision and is about to be loaded again.
-      if (source.savedApproval === undefined || this.changedRevisions.has(id)) {
+      if (source.savedApproval === undefined) {
         continue;
       }
+      const approval = this.approved(entry);
       const saved = this.options.storage.getItem(`enabled:${id}`);
       const reinstalled =
         entry.installation !==
         this.options.storage.getItem(`installation:${id}`);
-      if (!moved && !reinstalled && saved === source.savedApproval) {
+      if (!moved && !reinstalled && saved === this.decision(entry)) {
         continue;
       }
       const wasOn = this.isOn(entry) || !isStopped(entry.status);
       const wasPending = entry.status === 'pending reload';
       const sameRevision = !moved && !reinstalled;
-      if (sameRevision && saved === `disabled:${source.approval}`) {
+      if (sameRevision && saved === `disabled:${approval}`) {
         // The same state as if the user had disabled it here.
-        source.savedApproval = saved;
+        this.remember(entry, saved);
         source.installed = true;
         source.enabled = false;
-        this.stop(
-          entry,
-          entry.plugin?.configure ? 'pending reload' : 'disabled'
-        );
-      } else if (sameRevision && saved === source.approval) {
-        source.savedApproval = saved;
+        this.stop(entry, this.stoppedStatus(entry));
+      } else if (sameRevision && saved === approval) {
+        this.remember(entry, saved);
         source.installed = source.enabled = true;
         source.removed = false;
         this.stop(entry, 'pending reload');
@@ -984,6 +1068,9 @@ export class Host {
   private stop(entry: Entry, status: Entry['status']) {
     if (!entry.lifetime.disposed) {
       for (const dependent of this.dependents(entry.manifest.id)) {
+        // Before the status changes, so that open editors ask for a reload
+        // instead of being rebuilt as after a failure.
+        this.dispose(dependent);
         this.block(dependent, entry);
       }
       this.dispose(entry);
@@ -998,21 +1085,25 @@ export class Host {
     for (const { manifest } of entries) {
       this.stoppedElsewhere.add(manifest.name);
     }
-    this.stopNotice?.dispose();
-    this.stopNotice = notify(
-      I18n['com.affine.plugins.changed-elsewhere']({
-        names: [...this.stoppedElsewhere].join(', '),
-      }),
-      {
-        kind: 'warning',
-        durationMs: null,
-        action: {
-          label: I18n['com.affine.plugins.reload'](),
-          run: () => this.unsavedWork.reload(),
-        },
+    const message = I18n['com.affine.plugins.changed-elsewhere']({
+      names: [...this.stoppedElsewhere].join(', '),
+    });
+    const options: NotifyOptions = {
+      kind: 'warning',
+      durationMs: null,
+      action: {
+        label: I18n['com.affine.plugins.reload'](),
+        run: () => this.unsavedWork.reload(),
       },
-      () => this.stoppedElsewhere.clear()
-    );
+    };
+    if (this.stopNotice) {
+      this.stopNotice.update(message, options);
+      return;
+    }
+    this.stopNotice = notify(message, options, () => {
+      this.stopNotice = undefined;
+      this.stoppedElsewhere.clear();
+    });
   }
 
   // Resolve the shared catalog once for the whole settings list. A plugin
@@ -1086,9 +1177,12 @@ export class Host {
       return next;
     };
     return this.enqueue(async () => {
-      await check().apply(check, options);
+      const { approval, apply } = check();
+      await apply(check, options);
       source.alternate = undefined;
-      this.changedRevisions.add(id);
+      const wasOff = source.savedApproval?.startsWith('disabled:');
+      const decision = (wasOff ? 'disabled:' : '') + approval;
+      this.changedRevisions.set(id, { approval, decision });
     });
   }
 
@@ -1190,7 +1284,7 @@ export class Host {
   }
 
   clearDeviceData(id: string) {
-    this.checkDecision(this.requireEntry(id));
+    this.checkDecision(this.requireEntry(id), true);
     this.preferences.clearDeviceData(id);
     this.guard.forget(id);
   }

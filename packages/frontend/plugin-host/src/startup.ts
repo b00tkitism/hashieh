@@ -227,6 +227,15 @@ export function accountStorage() {
     removeItem(key: string) {
       localStorage.removeItem(scopedKey(key));
     },
+    keys() {
+      const scope = scopedKey('');
+      return Array.from(
+        { length: localStorage.length },
+        (_, index) => localStorage.key(index) ?? ''
+      )
+        .filter(key => key.startsWith(scope))
+        .map(key => key.slice(scope.length));
+    },
     /** Report what other windows save for the current account. */
     watch(changed: StorageWatcher) {
       if (typeof window === 'undefined') {

@@ -1,6 +1,7 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 
 import { catalogEntry, savedApproval } from './catalog-fixture.mjs';
+import { page } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
 
 // One browser profile with its own storage. Each start is a new page load.
@@ -125,6 +126,7 @@ export function createDevice(root, globals = {}, options = {}) {
     const host = new Host({
       version: '0.27.5',
       platform: 'web',
+      page: page(),
       modules: {},
       storage,
       setEnabled: async (id, enabled, source) =>
@@ -138,6 +140,8 @@ export function createDevice(root, globals = {}, options = {}) {
     await host.start();
     // Cleanup and repairs continue after startup.
     await host.maintained;
+    // The user closes a page before the next one. No event says so here.
+    host.guard.leave();
     return { host, errors: host.errors };
   }
   device.select(root);

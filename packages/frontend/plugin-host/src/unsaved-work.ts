@@ -32,6 +32,9 @@ export class UnsavedWork {
   private guarded = false;
   private leaving = false;
 
+  /** `leave` hears that the page is about to be loaded again. */
+  constructor(private readonly leave?: () => void) {}
+
   /** Keep the page from closing without a question, until `release` runs. */
   hold(plugin: Plugin, label: string) {
     const hold = { plugin, label: label.trim().slice(0, maxLabel) };
@@ -81,6 +84,7 @@ export class UnsavedWork {
     setTimeout(() => {
       this.leaving = false;
     }, 1000);
+    this.leave?.();
     location.reload();
     return true;
   }

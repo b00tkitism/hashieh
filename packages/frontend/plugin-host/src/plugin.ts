@@ -161,7 +161,11 @@ export type Options = {
   modules: Record<string, unknown>;
   /** AFFiNE's service classes, for internals plugins. */
   services?: Record<string, unknown>;
-  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & Watchable;
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
+    Watchable & {
+      /** Without it, unfinished starts go unnoticed. */
+      keys?(): string[];
+    };
   /**
    * User settings and device storage, when they do not share `storage`. Native
    * clients approve plugins once per device but keep each account's data apart.

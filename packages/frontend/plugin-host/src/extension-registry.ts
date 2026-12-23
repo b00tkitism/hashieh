@@ -248,7 +248,8 @@ export class ExtensionRegistry {
     return entry.lifetime.add(() => {
       set.delete(hook);
       if (editor) {
-        this.refresh(entry.status === 'failed');
+        // Its own failure, or that of a plugin that it needs.
+        this.refresh(entry.status === 'failed' || entry.status === 'blocked');
       }
     }, 'extension');
   }

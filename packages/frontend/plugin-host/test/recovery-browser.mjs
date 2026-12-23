@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright';
@@ -39,11 +40,32 @@ const id = 'org.example.broken';
 const healthy = ['org.example.one', 'org.example.two'];
 
 /** Runs in every new page: one start of the app with three plugins. */
-function boot({ id, healthy, phase, action }) {
+function boot({ id, healthy, phase, action, plainEvents = true }) {
+  if (!plainEvents) {
+    // Like browsers that do not announce navigations.
+    delete window.navigation;
+  }
+  const loop = () => {
+    for (;;);
+  };
   const actions = {
-    loop() {
-      for (;;);
+    loop,
+    'loop afterwards': () => void setTimeout(loop),
+    'loop after a second': () => void setTimeout(loop, 1000),
+    async 'loop after waiting'() {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      loop();
     },
+    'reload after a second': () =>
+      void setTimeout(() => location.reload(), 1000),
+    async 'open itself later'() {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      location.href = location.href;
+      await new Promise(resolve => setTimeout(resolve, 60_000));
+    },
+    'replace itself after a second': () =>
+      void setTimeout(() => location.replace(location.href), 1000),
+    short: () => new Promise(resolve => setTimeout(resolve, 3)),
     reload: () => location.reload(),
     'reload afterwards': () => void setTimeout(() => location.reload()),
     async 'reload later'() {
@@ -56,6 +78,13 @@ function boot({ id, healthy, phase, action }) {
   };
   const seen = JSON.parse(sessionStorage.getItem('starts') ?? '0') + 1;
   sessionStorage.setItem('starts', String(seen));
+  setInterval(() => {
+    const entries = [...(window.host?.entries ?? [])];
+    const statuses = Object.fromEntries(
+      entries.map(([id, { status }]) => [id, status])
+    );
+    console.log(JSON.stringify({ starts: seen, statuses }));
+  }, 200);
   window.boot = (async () => {
     const { Host, connectWindows } = await import(location.origin + '/host.js');
     const storage = {
@@ -63,6 +92,10 @@ function boot({ id, healthy, phase, action }) {
       setItem: (key, value) =>
         localStorage.setItem(`extensions:local:${key}`, value),
       removeItem: key => localStorage.removeItem(`extensions:local:${key}`),
+      keys: () =>
+        Object.keys(localStorage)
+          .filter(key => key.startsWith('extensions:local:'))
+          .map(key => key.slice('extensions:local:'.length)),
     };
     const approval = 'sha256:fixture';
     const source = (id, plugin, changes = {}) => {
@@ -143,65 +176,120 @@ const off = {
   [healthy[1]]: 'active',
 };
 
-try {
-  for (const phase of ['load', 'configure', 'activate']) {
-    const context = await browser.newContext();
-    for (let launch = 1; launch <= 2; launch++) {
-      const page = await open(context, { phase, action: 'loop' });
-      await wait(1500);
-      await page.close();
+/**
+ * Follow a page until it freezes, or until every plugin has settled. The page
+ * reports by itself, because scripts from here count as input by a user.
+ */
+async function follow(page) {
+  let last;
+  let heard = Date.now();
+  page.on('console', message => {
+    if (message.text().startsWith('{"starts"')) {
+      last = JSON.parse(message.text());
+      heard = Date.now();
     }
-    const page = await open(context, { phase, action: 'loop' });
-    assert.deepEqual(await statuses(page), off, phase);
-    console.log(`an endless loop in ${phase} is off at the third launch`);
-    await context.close();
+  });
+  for (const end = Date.now() + 150_000; Date.now() < end; await wait(100)) {
+    if (Date.now() - heard > 5000) {
+      return { frozen: true };
+    }
+    if (isDeepStrictEqual(last?.statuses, off)) {
+      break;
+    }
   }
+  return last;
+}
 
-  const reloads = await browser.newContext();
-  const seesReloads = await (async () => {
-    const page = await reloads.newPage();
-    await page.goto(origin);
-    return page.evaluate(() => 'navigation' in window);
-  })();
-  await reloads.close();
-  for (const [phase, action] of [
-    ['activate', 'reload'],
-    ['activate', 'reload later'],
-    ['activate', 'reload afterwards'],
-    ['configure', 'reload afterwards'],
-    ['configure', 'reload'],
-  ]) {
-    if (!seesReloads && action === 'reload') {
-      console.log(
-        `${phase}: ${action} is not covered without navigation events`
-      );
-      continue;
-    }
-    const context = await browser.newContext();
+/** The app hangs, so the user closes it and starts it again. */
+async function hang(phase, action, limit = 3) {
+  const context = await browser.newContext();
+  let launch = 0;
+  let found;
+  do {
     const page = await open(context, { phase, action });
-    // Playwright's own scripts count as input by a user. Do not look earlier.
-    await wait(3000);
-    assert.deepEqual(await statuses(page), off, `${phase}: ${action}`);
-    assert.equal(
-      await page.evaluate(() => sessionStorage.getItem('starts')),
-      '3'
-    );
-    console.log(`${phase}: ${action} ends at the third launch`);
-    await context.close();
-  }
+    found = await follow(page);
+    await page.close();
+  } while (++launch < limit && found.frozen);
+  await context.close();
+  assert.deepEqual(found.statuses, off, `${phase}: ${action}: ${launch}`);
+  assert.equal(launch, limit, `${phase}: ${action}`);
+  console.log(`${phase}: ${action} is off at launch ${launch}`);
+}
+
+async function leave(phase, action, { limit = 3, ...config } = {}) {
+  const context = await browser.newContext();
+  const page = await open(context, { phase, action, ...config });
+  const name = `${phase}: ${action} ${JSON.stringify(config)}`;
+  const { starts, statuses } = await follow(page);
+  assert.deepEqual(statuses, off, `${name}: ${starts} starts`);
+  assert(starts <= limit, `${name}: ${starts} starts`);
+  // It has to stay that way.
+  await wait(2000);
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('starts')),
+    String(starts)
+  );
+  console.log(`${name} ends at launch ${starts}`);
+  await context.close();
+}
+
+const failures = [];
+const all = cases =>
+  Promise.all(
+    cases.map(run =>
+      run().catch(error => {
+        failures.push(error);
+        console.error(String(error.message ?? error));
+      })
+    )
+  );
+
+try {
+  await all([
+    () => hang('load', 'loop'),
+    () => hang('configure', 'loop'),
+    () => hang('activate', 'loop'),
+  ]);
+  await all([
+    () => hang('activate', 'loop afterwards'),
+    () => hang('activate', 'loop after waiting'),
+    () => hang('activate', 'loop after a second'),
+  ]);
+
+  const seesReloads = await (async () => {
+    const page = await browser.newPage();
+    await page.goto(origin);
+    const sees = await page.evaluate(() => 'navigation' in window);
+    await page.close();
+    return sees;
+  })();
+  console.log(`navigation events: ${seesReloads}`);
+  await all([
+    () => leave('activate', 'reload'),
+    () => leave('activate', 'reload later'),
+    () => leave('activate', 'reload afterwards'),
+    () => leave('activate', 'reload after a second'),
+    () => leave('activate', 'open itself later'),
+    () => leave('activate', 'replace itself after a second'),
+  ]);
+  await all([
+    () => leave('configure', 'reload afterwards'),
+    () => leave('configure', 'reload'),
+    () => leave('activate', 'reload later', { plainEvents: false }),
+    () => leave('activate', 'open itself later', { plainEvents: false }),
+    () =>
+      leave('activate', 'reload after a second', {
+        plainEvents: false,
+        limit: 5,
+      }),
+    // Such a plugin breaks the rules, and takes longer to find.
+    () => leave('configure', 'reload after a second', { limit: 5 }),
+  ]);
 
   // Impatient users close or reload the app while a plugin is starting.
   const patient = await browser.newContext();
   const started = page =>
-    page.waitForFunction(
-      id =>
-        Object.keys(
-          JSON.parse(
-            localStorage.getItem(`extensions:local:boot:${id}`) ?? '{}'
-          )
-        ).length > 0,
-      id
-    );
+    page.waitForFunction(id => !!window.host?.entries.get(id)?.pending, id);
   for (let launch = 0; launch < 4; launch++) {
     const page = await open(patient, { phase: 'activate', action: 'wait' });
     await started(page);
@@ -213,10 +301,18 @@ try {
       await second.evaluate(id => window.host.entries.get(id).crashes, id),
       0
     );
-    await page.goto('about:blank');
-    await page.close();
-    await second.goto('about:blank');
-    await second.close();
+    // As a user does, or by going elsewhere first. Playwright's WebKit never
+    // reports the end of the former.
+    for (const window of [page, second]) {
+      if (launch % 2 || engine === webkit) {
+        await window.goto('about:blank');
+        await window.close();
+      } else {
+        const closed = window.waitForEvent('close');
+        await window.close({ runBeforeUnload: true });
+        await closed;
+      }
+    }
   }
   const last = await open(patient, { phase: 'activate', action: 'none' });
   assert.equal((await statuses(last))[id], 'active');
@@ -226,6 +322,40 @@ try {
   );
   console.log('closing windows during a start is not held against a plugin');
   await patient.close();
+
+  // Each tab is its own process and sees the storage of the others late.
+  const crowd = await browser.newContext();
+  for (let round = 1; round <= 12; round++) {
+    const pages = await Promise.all(
+      Array.from({ length: [2, 4, 8][round % 3] }, () =>
+        open(crowd, { phase: 'activate', action: 'short' })
+      )
+    );
+    for (const page of pages) {
+      assert.deepEqual(await statuses(page), {
+        [healthy[0]]: 'active',
+        [id]: 'active',
+        [healthy[1]]: 'active',
+      });
+    }
+    // Once with the last markers still there, once after they are gone.
+    await wait(round % 4 ? 0 : 12_000);
+    for (const page of pages) {
+      await page.goto('about:blank');
+      await page.close();
+    }
+    const page = await crowd.newPage();
+    await page.goto(origin + 'host.js');
+    const left = await page.evaluate(() =>
+      Object.keys(localStorage).filter(key =>
+        /:(?:boot|starting|crashes):/.test(key)
+      )
+    );
+    await page.close();
+    assert.deepEqual(left, [], `round ${round}`);
+  }
+  await crowd.close();
+  console.log('tabs that start together are not held against a plugin');
 
   const tabs = await browser.newContext();
   const config = { phase: 'activate', action: 'none' };
@@ -247,6 +377,12 @@ try {
   await notice.waitFor();
   await notice.getByRole('button', { name: 'Reload' }).waitFor();
   console.log('disabling a plugin in one tab stops it in the other');
+  // A second change must not take the first name out of the message.
+  await first.evaluate(id => window.host.enable(id, false), id);
+  await second
+    .locator('.ext-toast', { hasText: `${healthy[0]}, ${id}` })
+    .waitFor();
+  assert.equal(await second.locator('.ext-toast').count(), 1);
   // Without a broadcast, the storage event alone has to be enough.
   await first.evaluate(
     id =>
@@ -259,6 +395,7 @@ try {
   );
   console.log('an update in one tab stops the old revision in the other');
   await tabs.close();
+  assert.equal(failures.length, 0, 'Some cases failed');
 } finally {
   await browser.close();
   server.close();

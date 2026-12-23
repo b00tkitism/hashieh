@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { Window } from 'happy-dom';
 
-import { fixture, id } from './host-fixture.mjs';
+import { fixture, id, page as createPage } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
 
 class AuthService {}
@@ -127,6 +127,7 @@ function createClient(platform, { user = null, session } = {}) {
     const host = new Host({
       version: '0.27.5',
       platform,
+      page: createPage(),
       modules: {},
       storage,
       dataStorage: web ? undefined : accountStorage(),
