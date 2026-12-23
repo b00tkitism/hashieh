@@ -116,7 +116,7 @@ function ownRestoredHolds({
     if (type._item || !Y.findRootTypeKey(type).startsWith(blockRefs + ':')) {
       continue;
     }
-    for (const name of [...names]) {
+    for (const name of names) {
       const item = name === null ? undefined : type._map.get(name);
       const entry = item && parse(name as string);
       if (
