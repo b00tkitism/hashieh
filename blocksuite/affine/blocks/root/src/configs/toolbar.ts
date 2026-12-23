@@ -349,7 +349,7 @@ const turnIntoLinkedDoc = {
         types: ['block', 'text'],
         mode: 'flat',
       })
-      .pipe(draftSelectedModelsCommand)
+      .pipe(draftSelectedModelsCommand, { wholeLines: true })
       .run();
     if (!ok || !draftedModels || !selectedModels?.length) return;
 

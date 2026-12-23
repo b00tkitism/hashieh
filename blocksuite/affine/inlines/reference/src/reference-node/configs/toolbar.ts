@@ -90,7 +90,9 @@ export const builtinInlineReferenceToolbarConfig = {
             );
 
             if (isWholeLine) {
-              deleteReplacedBlocks(model, blockId);
+              deleteReplacedBlocks(model, blockId, {
+                deleteChildren: false,
+              });
             } else {
               inlineEditor.insertText(selfInlineRange, target.docTitle);
             }
@@ -166,7 +168,9 @@ export const builtinInlineReferenceToolbarConfig = {
             );
 
             if (isWholeLine) {
-              deleteReplacedBlocks(model, blockId);
+              deleteReplacedBlocks(model, blockId, {
+                deleteChildren: false,
+              });
             } else {
               inlineEditor.insertText(selfInlineRange, target.docTitle);
             }

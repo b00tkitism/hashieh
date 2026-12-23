@@ -100,6 +100,41 @@ describe('plugin records and page toolbars', () => {
     }
   );
 
+  test.each(views)(
+    '%s to %s view keeps the lines below it',
+    async (toolbar, view, flavour, link) => {
+      collection.createDoc('other').getStore().load();
+      const text = link
+        ? new Text([{ insert: link, attributes: { link } }])
+        : new Text([{ insert: ' ', attributes: reference as never }]);
+      const id = doc.addBlock('affine:paragraph', { text }, note);
+      const nested = doc.addBlock('affine:paragraph', {}, id);
+      doc.captureSync();
+      const element = await vi.waitFor(() => {
+        const found = editor.std.view
+          .getBlock(id)
+          ?.querySelector(link ? 'affine-link' : 'affine-reference');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      editor.std.get(ToolbarRegistryIdentifier).message$.value = {
+        flavour: toolbar,
+        element,
+        setFloating: () => {},
+      };
+      runAction(toolbar, view);
+
+      expect(note.children.map(child => child.flavour)).toEqual([
+        flavour,
+        'affine:paragraph',
+      ]);
+      expect(note.children[1].id).toBe(nested);
+      doc.undo();
+      expect(note.children.map(child => child.id)).toEqual([id]);
+      expect(doc.getParent(nested)?.id).toBe(id);
+    }
+  );
+
   test('a link among other text keeps the records on its paragraph', async () => {
     const text = new Text([
       { insert: 'see ' },

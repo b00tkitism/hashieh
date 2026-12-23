@@ -150,12 +150,14 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
 }
 
 /**
- * A canvas text block does not accept every block that a line in it can own. If
- * the line goes, the next one takes them. An image would not show them.
+ * A note or a canvas text block does not accept every block that a line in it
+ * can own. If the line goes, the next one takes them. An image would not show
+ * them, and the hidden line of a custom block belongs to that block.
  */
 function getNextLine(model: BlockModel) {
-  const next = model.store.getNext(model);
-  return next?.text ? next : null;
+  const { store } = model;
+  const next = store.getNext(model);
+  return next?.text && !store.getMirrored(next) ? next : null;
 }
 
 function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
@@ -189,6 +191,7 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
       if (model.firstChild() || doc.getNext(model)) {
         doc.deleteBlock(model, {
           bringChildrenTo: parent,
+          bringRejectedTo: getNextLine(model) ?? parent,
         });
       }
       // no other blocks, preserve a empty line
@@ -203,6 +206,7 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
     if (text?.length === 0 && (model.firstChild() || doc.getNext(model))) {
       doc.deleteBlock(model, {
         bringChildrenTo: parent,
+        bringRejectedTo: getNextLine(model) ?? parent,
       });
       focusFirstBlockStart();
       return true;

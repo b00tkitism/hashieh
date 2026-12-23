@@ -65,6 +65,8 @@ function withParts(
 export const draftSelectedModelsCommand: Command<
   {
     selectedModels?: BlockModel[];
+    /** The lines go as a whole, also those of which only some text is selected. */
+    wholeLines?: boolean;
   },
   {
     draftedModels: Promise<DraftModel<BlockModel<object>>[]>;
@@ -107,10 +109,12 @@ export const draftSelectedModelsCommand: Command<
     // The command that asked can delete the blocks before it uses the drafts.
     const { store, selection } = ctx.std;
     const text = selection.find(TextSelection);
+    // A copy at a caret has the whole line.
+    const isWhole = ctx.wholeLines || !text || text.isCollapsed();
     const remainingDraftedModels = withParts(
       store,
       [...modelMap.values()],
-      [text?.from.blockId, text?.to?.blockId]
+      isWhole ? [] : [text.from.blockId, text.to?.blockId]
     ).map(model => draftWithMirror(store, model));
 
     resolve(remainingDraftedModels);

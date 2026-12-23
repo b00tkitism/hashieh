@@ -57,7 +57,10 @@ export function mergeToCodeModel(models: BlockModel[]) {
   if (!doc.getModelById(id)) {
     return null;
   }
-  // Hidden blocks of an absent plugin stay below the code.
-  deleteReplacedBlocks(replaced, id);
+  // Nested blocks whose text the code does not have stay below it.
+  deleteReplacedBlocks(replaced, id, {
+    deleteChildren: false,
+    keepHiddenChildren: true,
+  });
   return id;
 }

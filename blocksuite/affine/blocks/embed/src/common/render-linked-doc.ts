@@ -201,12 +201,12 @@ export async function convertSelectedBlocksToLinkedDoc(
   addDocLink(doc, doc.getBlock(firstBlock.id)!.model, linkedDoc.id);
   // Delete what the new doc has. A line below that was not selected stays, for
   // example one below a card, whose draft comes in the line around it. Nested
-  // blocks go first, so that none of them needs a new place, but a frame goes
-  // with its line: without the line it would take all lines in it along.
+  // blocks go first, so that none of them needs a new place, but one that shows
+  // a part of its line goes with that line: it would take all lines in it along.
+  const isShowingLine = ({ id, flavour }: DraftModel) =>
+    !!doc.schema.get(flavour)?.model.frames && !!doc.getMirror(id);
   const deleteDraft = ({ id, children }: DraftModel) => {
-    children
-      .filter(child => !doc.getModelById(child.id)?.isFrame)
-      .forEach(deleteDraft);
+    children.filter(child => !isShowingLine(child)).forEach(deleteDraft);
     doc.deleteBlock(id, { deleteChildren: false });
   };
   doc.transact(() => models.forEach(deleteDraft));

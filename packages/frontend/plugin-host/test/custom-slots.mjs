@@ -863,21 +863,31 @@ await check('a linked note takes a view with its lines', async page => {
     assert.deepEqual(await tree(page), whole);
   }
   // A selection that ends in the view leaves the other lines.
-  await page.evaluate(() => {
-    const [, first] = store.getModelById(holder).children;
-    std.selection.setGroup('note', [
-      std.selection.create(TextSelection, {
-        from: { blockId: above, index: 0, length: 5 },
-        to: { blockId: first.id, index: 0, length: 3 },
-      }),
-    ]);
-  });
-  await page.getByLabel('Create Linked Doc').click();
-  await page.waitForFunction(() => collection.docs.size === 3);
-  await settle(page);
-  const left = await tree(page);
-  assert(left.includes('two'), left.join());
-  assert.equal(left.at(-1), 'below');
+  for (const [name, whole] of [
+    ['box', box],
+    ['callout', callout],
+  ]) {
+    await open(page, name);
+    await caret(page, 'above');
+    await page.evaluate(() => {
+      const [, first] = store.getModelById(holder).children;
+      std.selection.setGroup('note', [
+        std.selection.create(TextSelection, {
+          from: { blockId: above, index: 0, length: 5 },
+          to: { blockId: first.id, index: 0, length: 3 },
+        }),
+      ]);
+    });
+    await page.getByLabel('Create Linked Doc').click();
+    await page.waitForFunction(() => collection.docs.size === 2);
+    await settle(page);
+    const left = ['embed-linked-doc: ', 'two', 'below'];
+    assert.deepEqual(await tree(page), left, name);
+    // The button took the focus from the editor.
+    await page.evaluate(() => store.undo());
+    await settle(page);
+    assert.deepEqual(await tree(page), whole);
+  }
 });
 
 await check('a line joins the text of a view above it', async page => {

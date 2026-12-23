@@ -157,7 +157,9 @@ export const builtinInlineLinkToolbarConfig = {
             const blockId = ctx.store.addBlock(flavour, props, parent, index);
 
             if (isWholeLine) {
-              deleteReplacedBlocks(model, blockId);
+              deleteReplacedBlocks(model, blockId, {
+                deleteChildren: false,
+              });
             } else {
               inlineEditor.formatText(selfInlineRange, { link: null });
             }
@@ -249,7 +251,9 @@ export const builtinInlineLinkToolbarConfig = {
             if (!blockId) return;
 
             if (isWholeLine) {
-              deleteReplacedBlocks(model, blockId);
+              deleteReplacedBlocks(model, blockId, {
+                deleteChildren: false,
+              });
             } else {
               inlineEditor.formatText(selfInlineRange, { link: null });
             }
