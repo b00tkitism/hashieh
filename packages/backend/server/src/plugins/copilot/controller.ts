@@ -43,6 +43,7 @@ import {
   ActionStreamHost,
   projectActionEventToChatEvent,
 } from './runtime/hosts/action-stream-host';
+import type { GenerationFinish } from './runtime/tool/native-adapter';
 import { TurnOrchestrator } from './runtime/turn-orchestrator';
 import { getSignal } from './utils';
 
@@ -78,7 +79,8 @@ export class CopilotController implements BeforeApplicationShutdown {
   private mergePingStream(
     messageId: string | undefined,
     source$: Observable<ChatEvent>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    completion: () => { finishReason?: GenerationFinish } = () => ({})
   ): Observable<ChatEvent> {
     return defer(() => {
       let failed = false;
@@ -98,7 +100,7 @@ export class CopilotController implements BeforeApplicationShutdown {
               : of<ChatEvent>({
                   type: 'complete',
                   id: messageId,
-                  data: { version: 1 },
+                  data: { version: 1, ...completion() },
                 })
           )
         ),
@@ -135,7 +137,7 @@ export class CopilotController implements BeforeApplicationShutdown {
 
   @Get('/plugins/capabilities')
   pluginCapabilities(@CurrentUser() _user: CurrentUser) {
-    return { generation: 1, routeCheck: 1 };
+    return { generation: 1, routeCheck: 1, finishReason: 1, ephemeral: 1 };
   }
 
   @Sse('/chat/:sessionId/plugin-stream')
@@ -226,9 +228,14 @@ export class CopilotController implements BeforeApplicationShutdown {
     plugin: boolean
   ): Promise<Observable<ChatEvent>> {
     try {
-      const { signal, onConnectionClosed } = getSignal(req);
+      const connection = getSignal(req);
+      // An orderly close does not abort `connection.signal`, so that a chat can
+      // finish without its reader. A plugin's answer has no other reader.
+      const closed = new AbortController();
+      const signal = plugin ? closed.signal : connection.signal;
       let endBeforePromiseResolve = false;
-      onConnectionClosed(isAborted => {
+      connection.onConnectionClosed(isAborted => {
+        closed.abort();
         if (isAborted) {
           endBeforePromiseResolve = true;
         }
@@ -239,13 +246,21 @@ export class CopilotController implements BeforeApplicationShutdown {
         sessionId,
         query,
         signal,
-        () => endBeforePromiseResolve
+        () => endBeforePromiseResolve,
+        plugin
       );
 
       metrics.ai.counter('chat_object_stream_calls').add(1);
       this.ongoingStreamCount$.next(this.ongoingStreamCount$.value + 1);
 
-      const source$ = from(prepared.stream).pipe(
+      const completion: { finishReason?: GenerationFinish } = {};
+      const { stream } = prepared;
+      const pluginChunks = async function* () {
+        const finishReason = yield* stream;
+        if (finishReason) completion.finishReason = finishReason;
+      };
+
+      const source$ = from(plugin ? pluginChunks() : stream).pipe(
         map(data => this.toMessageEvent(prepared.messageId, data)),
         catchError(e => {
           metrics.ai
@@ -264,7 +279,12 @@ export class CopilotController implements BeforeApplicationShutdown {
         })
       );
 
-      return this.mergePingStream(prepared.messageId, source$, signal);
+      return this.mergePingStream(
+        prepared.messageId,
+        source$,
+        signal,
+        () => completion
+      );
     } catch (err) {
       metrics.ai
         .counter('chat_object_stream_errors')

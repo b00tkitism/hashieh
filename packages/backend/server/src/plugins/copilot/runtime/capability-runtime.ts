@@ -57,7 +57,10 @@ import {
 } from './native-request-runtime';
 import { executeToolCall } from './tool/bridge';
 import { formatDocumentFootnotes } from './tool/footnotes';
-import { NativeProviderAdapter } from './tool/native-adapter';
+import {
+  type GenerationFinish,
+  NativeProviderAdapter,
+} from './tool/native-adapter';
 import { ToolRuntime } from './tool-runtime';
 
 type ProviderFilter = { prefer?: CopilotProviderType };
@@ -344,9 +347,9 @@ export class CapabilityRuntime {
     messages: PromptMessage[],
     options: CopilotChatOptions = {},
     _filter?: ProviderFilter
-  ): AsyncIterableIterator<StreamObject> {
+  ): AsyncGenerator<StreamObject, GenerationFinish> {
     const prepared = await this.stream('chat.default', cond, messages, options);
-    yield* new NativeProviderAdapter(() => prepared.stream, {
+    return yield* new NativeProviderAdapter(() => prepared.stream, {
       formatDocumentFootnotes: documents => this.documentFootnotes(documents),
     }).streamObject(prepared.request, options.signal, messages);
   }

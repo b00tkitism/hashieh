@@ -1650,6 +1650,29 @@ test('history prompt preload excludes system messages and precedes durable histo
   t.true(projector.project(history, true, true)[0].createdAt! < createdAt);
 });
 
+test('the ephemeral session sweep spares the last hour and repeats full batches', async t => {
+  const calls: { before: Date; limit: number }[] = [];
+  const cron = new CopilotCronJobs(
+    {
+      copilotSession: {
+        async discardEphemeral({ before }: { before: Date }, limit: number) {
+          calls.push({ before, limit });
+          return calls.length === 1 ? limit : 3;
+        },
+      },
+    } as unknown as Models,
+    {} as never,
+    {} as never,
+    {} as never
+  );
+  const start = Date.now();
+  await cron.cleanupEphemeralSessions();
+  t.is(calls.length, 2);
+  t.true(calls[0].before.getTime() >= start - 60 * 60 * 1000);
+  t.true(calls[0].before.getTime() <= Date.now() - 60 * 60 * 1000);
+  t.is(calls[1].before, calls[0].before);
+});
+
 test('title policy and cron retain background-work invariants', async t => {
   const policy = new ConversationPolicy({} as Models, {} as never);
   t.true(
@@ -2335,6 +2358,8 @@ test('plugin generation disables every tool and emits completion only after succ
   t.deepEqual(controller.pluginCapabilities({ id: 'user' } as never), {
     generation: 1,
     routeCheck: 1,
+    finishReason: 1,
+    ephemeral: 1,
   });
   const execute = async () =>
     firstValueFrom(

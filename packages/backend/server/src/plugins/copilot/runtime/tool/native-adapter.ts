@@ -35,6 +35,34 @@ export type NativeProviderAdapterOptions = {
   }) => void | Promise<void>;
 };
 
+/**
+ * Why a generation ended. Only `stop` means that the whole answer arrived:
+ * `length` was cut off by a token limit, `filtered` was refused or withheld,
+ * and `interrupted` ended in any other or an unreported way.
+ */
+export type GenerationFinish = 'stop' | 'length' | 'filtered' | 'interrupted';
+
+/** The native layer passes on the names that providers use themselves. */
+const FINISH_REASONS = new Map<string | undefined, GenerationFinish>([
+  ['stop', 'stop'],
+  ['end_turn', 'stop'],
+  ['stop_sequence', 'stop'],
+  ['eos', 'stop'],
+  ['eos_token', 'stop'],
+  ['length', 'length'],
+  ['max_tokens', 'length'],
+  ['model_length', 'length'],
+  ['model_context_window_exceeded', 'length'],
+  ['content_filter', 'filtered'],
+  ['refusal', 'filtered'],
+  ['safety', 'filtered'],
+  ['image_safety', 'filtered'],
+  ['recitation', 'filtered'],
+  ['blocklist', 'filtered'],
+  ['prohibited_content', 'filtered'],
+  ['spii', 'filtered'],
+]);
+
 type NativeStreamDispatch = ConstructorParameters<
   typeof NativeRuntimeAdapter
 >[0];
@@ -266,13 +294,15 @@ export class NativeProviderAdapter {
     request: LlmRequest,
     signal?: AbortSignal,
     messages?: PromptMessage[]
-  ): AsyncIterableIterator<StreamObject> {
+  ): AsyncGenerator<StreamObject, GenerationFinish> {
     const citationFormatter = this.#enableCitationFootnote
       ? new CitationFootnoteFormatter()
       : null;
     const fallbackAttachmentFootnotes = new Map<string, AttachmentFootnote>();
     const fallbackDocumentFootnotes = new Map<string, DocSource>();
     let hasAttachmentFootnoteReference = false;
+    let finish: GenerationFinish = 'interrupted';
+    let refused = false;
     const usageState: {
       model?: string;
       usage?: Extract<LlmToolLoopStreamEvent, { type: 'usage' }>['usage'];
@@ -306,6 +336,10 @@ export class NativeProviderAdapter {
             hasAttachmentFootnoteReference = true;
           }
           yield { type: 'text-delta', textDelta: textEvent.text };
+          break;
+        }
+        case 'refusal_delta': {
+          refused = true;
           break;
         }
         case 'reasoning_delta': {
@@ -357,6 +391,7 @@ export class NativeProviderAdapter {
             { type: 'done' }
           >;
           usageState.usage = doneEvent.usage ?? usageState.usage;
+          finish = FINISH_REASONS.get(doneEvent.finish_reason) ?? 'interrupted';
           const citations = citationFormatter?.end() ?? '';
           if (citations) {
             yield { type: 'text-delta', textDelta: `\n${citations}` };
@@ -393,5 +428,6 @@ export class NativeProviderAdapter {
           break;
       }
     }
+    return refused ? 'filtered' : finish;
   }
 }

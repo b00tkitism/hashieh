@@ -3,6 +3,7 @@ import { Transactional } from '@nestjs-cls/transactional';
 import { Prisma } from '@prisma/client';
 
 import { BaseModel } from './base';
+import { EPHEMERAL_SESSION_ACTION } from './copilot-session';
 
 type CreateAiUsageEventInput = {
   workspaceId: string;
@@ -58,6 +59,22 @@ export class CopilotUsageModel extends BaseModel {
     });
   }
 
+  /** Counts the user messages that were answered with the user's own key. */
+  async countQuotaExemptMessages(userId: string, messageIds: string[]) {
+    if (!messageIds.length) return 0;
+    const units = await this.db.aiUsageEvent.findMany({
+      where: {
+        userId,
+        billingUnitId: { in: messageIds },
+        providerSource: { in: BYOK_PROVIDER_SOURCES },
+        featureKind: { in: ['chat', 'action', 'image'] },
+      },
+      distinct: ['billingUnitId'],
+      select: { billingUnitId: true },
+    });
+    return units.length;
+  }
+
   async countQuotaExemptByokUsage(userId: string) {
     const rows = await this.db.$queryRaw<CountRow[]>(Prisma.sql`
       WITH "byok_usage" AS (
@@ -78,7 +95,7 @@ export class CopilotUsageModel extends BaseModel {
         WHERE "usage"."feature_kind" IN ('chat', 'action', 'image')
           AND "message"."role" = 'user'
           AND "session"."user_id" = ${userId}
-          AND ("session"."prompt_action" IS NULL OR "session"."prompt_action" = '')
+          AND COALESCE("session"."prompt_action", '') IN ('', ${EPHEMERAL_SESSION_ACTION})
       ),
       "action_units" AS (
         SELECT DISTINCT "usage"."billing_unit_id"

@@ -65,6 +65,13 @@ class CreateChatSessionInput {
     description: 'true by default, compliant for old version',
   })
   reuseLatestChat?: boolean;
+
+  @Field(() => Boolean, {
+    nullable: true,
+    description:
+      'Answers a single request, is never listed and is deleted afterwards',
+  })
+  ephemeral?: boolean;
 }
 
 @InputType()

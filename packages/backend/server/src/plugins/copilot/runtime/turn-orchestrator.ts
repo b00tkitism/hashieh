@@ -16,6 +16,7 @@ import { CapabilityRuntime } from './capability-runtime';
 import { ConversationHost } from './hosts/conversation-host';
 import { ImageResultHost } from './hosts/image-result-host';
 import { TurnPersistence } from './hosts/turn-persistence';
+import type { GenerationFinish } from './tool/native-adapter';
 
 @Injectable()
 export class TurnOrchestrator {
@@ -155,8 +156,12 @@ export class TurnOrchestrator {
     sessionId: string,
     query: Record<string, string | string[]>,
     signal?: AbortSignal,
-    wasAborted: () => boolean = () => false
+    wasAborted: () => boolean = () => false,
+    ephemeral = false
   ) {
+    if (ephemeral) {
+      return await this.streamEphemeral(userId, sessionId, query, signal);
+    }
     const { prepared, finalMessage, selection } =
       await this.prepareChatSelection(userId, sessionId, query, {
         responseMode: 'object',
@@ -177,6 +182,58 @@ export class TurnOrchestrator {
         wasAborted
       ),
     };
+  }
+
+  /**
+   * Answers one request in a session made for it. The answer is not saved, no
+   * title is generated and the question is deleted however the stream ends.
+   */
+  private async streamEphemeral(
+    userId: string,
+    sessionId: string,
+    query: Record<string, string | string[]>,
+    signal?: AbortSignal
+  ) {
+    await this.conversations.claimEphemeral(sessionId, userId);
+    const discard = () =>
+      this.conversations.discardEphemeral(sessionId, userId);
+    try {
+      const { prepared, finalMessage, selection } =
+        await this.prepareChatSelection(userId, sessionId, query, {
+          responseMode: 'object',
+        });
+      // Nobody reads the stream of a connection that is already gone.
+      signal?.throwIfAborted();
+      const options: Record<string, unknown> = {
+        ...selection.providerOptions,
+        signal,
+      };
+      const stream = this.runtime.streamObject(
+        selection.conditions,
+        finalMessage,
+        options
+      );
+      return {
+        messageId: prepared.messageId,
+        model: selection.model,
+        finalMessage,
+        stream: this.thenDiscard(stream, discard),
+      };
+    } catch (error) {
+      await discard();
+      throw error;
+    }
+  }
+
+  private async *thenDiscard(
+    stream: AsyncGenerator<StreamObject, GenerationFinish>,
+    discard: () => Promise<void>
+  ): AsyncGenerator<StreamObject, GenerationFinish> {
+    try {
+      return yield* stream;
+    } finally {
+      await discard();
+    }
   }
 
   private async *streamObjectResult(

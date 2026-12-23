@@ -140,6 +140,7 @@ export type ChatSessionOptions = {
   pinned: boolean;
   reuseLatestChat?: boolean;
   personal?: boolean;
+  ephemeral?: boolean;
 };
 
 export type ChatSessionForkOptions = {

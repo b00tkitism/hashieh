@@ -498,6 +498,14 @@ export class ConversationHost {
     };
   }
 
+  async claimEphemeral(sessionId: string, userId: string) {
+    await this.sessions.claimEphemeral(sessionId, userId);
+  }
+
+  async discardEphemeral(sessionId: string, userId: string) {
+    await this.sessions.discardEphemeral(sessionId, userId);
+  }
+
   buildLatestTurnPromptParams(latestTurn?: Turn): PromptParams {
     if (!latestTurn) {
       return {};

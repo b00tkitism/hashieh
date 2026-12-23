@@ -1697,6 +1697,95 @@ test('should exclude BYOK provider usage from copilot quota cost', async t => {
   t.is(await copilotSession.countUserMessages(user.id), 1);
 });
 
+test('ephemeral sessions are claimed once, swept after an hour and still metered', async t => {
+  const { copilotSession, db, models } = t.context;
+  const hour = 60 * 60 * 1000;
+  const createWithMessage = async (promptAction: string | null, age = 0) => {
+    const { sessionId } = await createTestSession(t, { promptAction });
+    const message = await copilotSession.appendMessage({
+      sessionId,
+      userId: user.id,
+      workspaceId: workspace.id,
+      message: { role: 'user', content: 'note', createdAt: new Date() },
+    });
+    await db.aiSession.update({
+      where: { id: sessionId },
+      data: { updatedAt: new Date(Date.now() - age) },
+    });
+    return { sessionId, messageId: message.id };
+  };
+  const left = async () =>
+    (await db.aiSessionMessage.findMany({ select: { sessionId: true } }))
+      .map(message => message.sessionId)
+      .toSorted();
+
+  const chat = await createWithMessage(null, 48 * hour);
+  const action = await createWithMessage('edit', 48 * hour);
+  const running = await createWithMessage('ephemeral');
+  const orphan = await createWithMessage('ephemeral', 2 * hour);
+  const ownKey = await createWithMessage('ephemeral', 2 * hour);
+  // Its message arrived after the client had already deleted the session.
+  const late = await createWithMessage('ephemeral', 2 * hour);
+  await db.aiSession.update({
+    where: { id: late.sessionId },
+    data: { deletedAt: new Date(), updatedAt: new Date(Date.now() - 2 * hour) },
+  });
+  await models.copilotUsage.create({
+    workspaceId: workspace.id,
+    userId: user.id,
+    provider: 'openai',
+    providerSource: 'byok_local',
+    featureKind: 'action',
+    billingUnitId: ownKey.messageId,
+  });
+  // The chat, three quota-backed requests and the action without a run.
+  t.is(await copilotSession.countUserMessages(user.id), 5);
+
+  const listed = (await copilotSession.list({ userId: user.id })).map(
+    session => session.id
+  );
+  t.deepEqual(listed.toSorted(), [chat.sessionId, action.sessionId].toSorted());
+
+  // Concurrent sweeps settle every session once.
+  const before = new Date(Date.now() - hour);
+  await Promise.all([
+    copilotSession.discardEphemeral({ before }),
+    copilotSession.discardEphemeral({ before }),
+  ]);
+  t.deepEqual(
+    await left(),
+    [chat.sessionId, action.sessionId, running.sessionId].toSorted()
+  );
+  const swept = await db.aiSession.findUniqueOrThrow({
+    where: { id: orphan.sessionId },
+  });
+  t.truthy(swept.deletedAt);
+  t.is(await copilotSession.countUserMessages(user.id), 5);
+  t.is(await copilotSession.discardEphemeral({ before }), 0);
+
+  // A chat in use, an action and another user's session are never claimed.
+  const other = await t.context.user.create({ email: 'other@affine.pro' });
+  const unused = await createTestSession(t);
+  t.false(await copilotSession.claimEphemeral(chat.sessionId, user.id));
+  t.false(await copilotSession.claimEphemeral(action.sessionId, user.id));
+  t.false(await copilotSession.claimEphemeral(unused.sessionId, other.id));
+  const pinned = await createTestSession(t, { pinned: true });
+  t.false(await copilotSession.claimEphemeral(pinned.sessionId, user.id));
+  t.true(await copilotSession.claimEphemeral(unused.sessionId, user.id));
+  t.is(
+    await copilotSession.discardEphemeral({
+      sessionId: chat.sessionId,
+      userId: user.id,
+    }),
+    0
+  );
+  await copilotSession.discardEphemeral({
+    sessionId: unused.sessionId,
+    userId: user.id,
+  });
+  t.false(await copilotSession.claimEphemeral(unused.sessionId, user.id));
+});
+
 test('should get sessions for title generation correctly', async t => {
   const { copilotSession, db } = t.context;
 

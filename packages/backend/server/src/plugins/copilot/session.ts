@@ -14,6 +14,7 @@ import {
 } from '../../base';
 import {
   CleanupSessionOptions,
+  EPHEMERAL_SESSION_ACTION,
   ListSessionOptions,
   Models,
   type UpdateChatSession,
@@ -303,6 +304,22 @@ export class ChatSessionService {
     // validate prompt compatibility with session type
     this.models.copilotSession.checkSessionPrompt(options, prompt);
 
+    if (options.ephemeral) {
+      if (options.pinned || prompt.action) {
+        throw new CopilotSessionInvalidInput(
+          'An ephemeral session cannot be pinned or run an action'
+        );
+      }
+      return await this.store.create({
+        ...options,
+        sessionId,
+        prompt: { ...prompt, action: EPHEMERAL_SESSION_ACTION },
+        title: null,
+        messages: [],
+        parentSessionId: null,
+      });
+    }
+
     return await this.store.create(
       {
         ...options,
@@ -419,6 +436,25 @@ export class ChatSessionService {
 
   async cleanup(options: CleanupSessionOptions) {
     return await this.store.cleanup(options);
+  }
+
+  /** Reserves an unused session for a request that must not be kept. */
+  async claimEphemeral(sessionId: string, userId: string) {
+    if (!(await this.models.copilotSession.claimEphemeral(sessionId, userId))) {
+      throw new CopilotSessionNotFound();
+    }
+  }
+
+  /** Never fails, because the cleanup job covers what is left. */
+  async discardEphemeral(sessionId: string, userId: string) {
+    try {
+      await this.models.copilotSession.discardEphemeral({ sessionId, userId });
+    } catch (error) {
+      this.logger.warn(
+        `Ephemeral session ${sessionId} is left to the cleanup job`,
+        error
+      );
+    }
   }
 
   async getMessage(

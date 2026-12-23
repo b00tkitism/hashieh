@@ -907,6 +907,8 @@ export interface CreateChatMessageInput {
 
 export interface CreateChatSessionInput {
   docId?: InputMaybe<Scalars['String']['input']>;
+  /** Answers a single request, is never listed and is deleted afterwards */
+  ephemeral?: InputMaybe<Scalars['Boolean']['input']>;
   pinned?: InputMaybe<Scalars['Boolean']['input']>;
   /** The prompt name to use for the session */
   promptName: Scalars['String']['input'];

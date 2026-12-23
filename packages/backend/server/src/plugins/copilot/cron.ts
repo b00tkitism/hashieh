@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 
-import { OneDay } from '../../base';
+import { OneDay, OneHour } from '../../base';
 import { Models } from '../../models';
 import { ChatSessionService } from './session';
 import { CopilotTranscriptionRetryService } from './transcript/retry';
@@ -46,6 +46,23 @@ export class CopilotCronJobs {
     this.logger.log(
       `Cleanup completed: ${removed} sessions deleted, ${cleaned} sessions marked as deleted`
     );
+  }
+
+  /** Covers a server that stopped before it could delete the text itself. */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async cleanupEphemeralSessions() {
+    const before = new Date(Date.now() - OneHour);
+    const limit = 100;
+    let removed = 0;
+    let batch: number;
+    do {
+      batch = await this.models.copilotSession.discardEphemeral(
+        { before },
+        limit
+      );
+      removed += batch;
+    } while (batch === limit);
+    if (removed) this.logger.log(`Removed ${removed} ephemeral sessions`);
   }
 
   @Cron('*/10 * * * *')
