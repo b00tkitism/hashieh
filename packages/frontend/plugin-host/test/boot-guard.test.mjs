@@ -702,21 +702,32 @@ test('a user who reloads the app often switches off no plugin', async () => {
 test('without news of reloads, a plugin that reloads the app late is found', async () => {
   for (const phase of ['activate', 'configure']) {
     const launch = reloads();
+    // The guard compares when the reloads come. If this machine delays one by
+    // more than half of what the guard accepts, the count begins again.
+    let delayed = false;
+    const later = reload => {
+      const at = performance.now();
+      setTimeout(() => {
+        delayed = performance.now() - at > 100 + slowly.beatMs / 2;
+        reload();
+      }, 100);
+    };
     const plugins = reload => [
       fixture(dependencyId, { ...tier, ...onStartup }),
-      fixture(
-        id,
-        { ...tier, ...onStartup },
-        { [phase]: () => void setTimeout(reload, 100) }
-      ),
+      fixture(id, { ...tier, ...onStartup }, { [phase]: () => later(reload) }),
       fixture(other, { ...tier, ...onStartup }),
     ];
     let starts = 0;
     let entries;
-    do {
+    for (let left = 20; left > 0; left--) {
       ({ entries } = await launch(plugins));
-    } while (entries.get(id).status !== 'disabled' && ++starts < 8);
-    assert(starts <= 5, `${phase}: ${starts} starts`);
+      if (entries.get(id).status === 'disabled') {
+        break;
+      }
+      starts = delayed ? 0 : starts + 1;
+      assert(starts <= 5, `${phase}: ${starts} starts`);
+    }
+    assert.equal(entries.get(id).status, 'disabled', phase);
     assert.notEqual(entries.get(dependencyId).status, 'disabled');
     assert.notEqual(entries.get(other).status, 'disabled');
   }
