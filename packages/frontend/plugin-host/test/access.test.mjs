@@ -11,6 +11,8 @@ const core = await loadModule('./access-fixture.ts', {
   BUILD_CONFIG: { debug: false },
 });
 const page = new EventTarget();
+/** Above 1, the waits of the host pass that much faster. */
+let speed = 1;
 const { bindPermissions } = await loadModule(
   '../src/access.ts',
   {
@@ -18,6 +20,7 @@ const { bindPermissions } = await loadModule(
       addEventListener: page.addEventListener.bind(page),
       removeEventListener: page.removeEventListener.bind(page),
     },
+    setTimeout: (callback, ms) => setTimeout(callback, ms / speed),
   },
   { '../../core/src/modules/permissions': core },
   // The host loads core with import(), which would bypass the mock.
@@ -56,6 +59,8 @@ async function setup(
     workspace: { Workspace_Properties_Update: true },
     /** The user is no longer in the workspace. */
     removed: false,
+    /** Notes that anyone may read, also from outside the workspace. */
+    open: new Set(),
     /** Replaces every reply, to model a slow or missing connection. */
     reply: undefined,
     calls: [],
@@ -68,7 +73,9 @@ async function setup(
     server.calls.push(name);
     // As the server does, decide when the question arrives.
     const answer = async () => {
-      if (server.removed) refuse('SPACE_ACCESS_DENIED');
+      if (server.removed && !server.open.has(name)) {
+        refuse('SPACE_ACCESS_DENIED');
+      }
       return value();
     };
     return server.reply ? server.reply(name, answer) : answer();
@@ -1050,3 +1057,194 @@ test('a refused topic is tried again although the other one is open', async t =>
   subscription.dispose();
   assert.equal(server.topics.size, 0);
 });
+
+const names = count => Array.from({ length: count }, (_, i) => `n${i}`);
+const every = (keys, value) =>
+  Object.fromEntries(keys.map(key => [key, value]));
+const askedNotes = ({ server }) =>
+  server.calls.filter(name => name in server.docs).length;
+const scanned = async ({ plugin, ws }) => {
+  const results = {};
+  for await (const { id: key, status } of plugin.docs.scan(ws)) {
+    results[key] = status;
+  }
+  return results;
+};
+const replyAfter = (server, ms) => {
+  server.reply = async (_, value) => {
+    const answer = await value();
+    await delay(ms);
+    return answer;
+  };
+};
+const hurry = t => {
+  speed = 100;
+  t.after(() => (speed = 1));
+};
+
+test('checking watched notes ends although it takes longer than the longest pause', async t => {
+  const keys = names(40);
+  const lab = await setup(t, { docs: every(keys, editor) });
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  for (const key of keys) {
+    (await plugin.docs.get(ws, key)).onDidChangeWritable(() => {});
+  }
+  await delay(20);
+  hurry(t);
+  // The longest pause is 300 ms now, and asking about all notes takes 800.
+  replyAfter(server, 20);
+  server.calls.length = 0;
+  lab.announce();
+  await delay(30);
+  lab.announce();
+  await eventually(() => assert.equal(askedNotes(lab), 80));
+  await delay(1500);
+  assert.equal(askedNotes(lab), 80, 'nothing asks without a new notice');
+});
+
+test('notices that arrive one after the other are spaced out more and more', async t => {
+  const lab = await setup(t);
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  (await plugin.docs.get(ws, 'd')).onDidChangeWritable(() => {});
+  await delay(20);
+  hurry(t);
+  server.calls.length = 0;
+  // Each one comes a little after the first pause, which is 10 ms here.
+  for (let i = 0; i < 40; i++) {
+    lab.announce();
+    await delay(14);
+  }
+  assert(asked(lab, 'd') >= 2);
+  assert(asked(lab, 'd') <= 10, `asked ${asked(lab, 'd')} times`);
+});
+
+test('uploads do not ask about refused notes', async t => {
+  const keys = names(20);
+  const lab = await setup(t, { docs: every(keys, false) });
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  for (const key of keys) {
+    assert.equal(await plugin.docs.canRead(ws, key), false);
+  }
+  server.calls.length = 0;
+  for (let i = 0; i < 3; i++) {
+    lab.announce();
+    await delay(30);
+  }
+  assert.equal(askedNotes(lab), 0);
+
+  // A new role can allow them, and then nobody has to use them first.
+  Object.assign(server.docs, every(keys, reader));
+  server.workspace = { Workspace_Properties_Update: false };
+  lab.announce();
+  await eventually(() =>
+    assert.equal(plugin.docs.title(ws, 'n19'), 'Title of n19')
+  );
+  assert.equal(askedNotes(lab), 20);
+});
+
+for (const [name, saved] of Object.entries({ owner, member })) {
+  test(`a removed ${name} cannot read notes that were only scanned`, async t => {
+    const lab = await setup(t, { saved, docs: { d: editor, unused: editor } });
+    const { plugin, server, ws } = lab;
+    await lab.ready();
+    const changes = [];
+    plugin.docs.onDidChange(ws, ({ docId }) => changes.push(docId));
+    server.calls.length = 0;
+    assert.equal(plugin.docs.title(ws, 'd'), 'Title of d');
+    assert.equal((await plugin.docs.readBlocks(ws, 'd')).length, 1);
+    assert.equal(askedNotes(lab), 0);
+
+    // Only the role gets through. That answer says enough.
+    server.removed = true;
+    server.reply = (key, value) => (key === 'role' ? value() : offline());
+    lab.announce();
+    await eventually(() => assert.equal(plugin.docs.title(ws, 'd'), undefined));
+    assert.deepEqual(changes, ['d']);
+    await assert.rejects(plugin.docs.readBlocks(ws, 'd'), {
+      code: 'permission_denied',
+    });
+    assert.deepEqual(await scanned(lab), { d: 'denied', unused: 'denied' });
+    assert.throws(() => plugin.storage.workspace.set('key', 1), {
+      code: 'read_only',
+    });
+  });
+}
+
+test('a removal hides notes with an earlier grant before they are asked about', async t => {
+  const keys = names(30);
+  const lab = await setup(t, { docs: every(keys, editor) });
+  const { plugin, server, ws } = lab;
+  await lab.ready();
+  const handle = await plugin.docs.get(ws, 'n29');
+  for (const key of keys) assert(await plugin.docs.canRead(ws, key));
+  server.open.add('n3');
+  server.removed = true;
+  const waiting = Promise.withResolvers();
+  server.reply = async (name, value) => {
+    if (name in server.docs) await waiting.promise;
+    return value();
+  };
+  lab.announce();
+  await eventually(() =>
+    assert.throws(() => handle.blocks(), { code: 'permission_denied' })
+  );
+  assert.deepEqual(await scanned(lab), every(keys, 'denied'));
+
+  // The server still lets anyone read this one.
+  waiting.resolve();
+  await eventually(async () =>
+    assert.deepEqual(await scanned(lab), {
+      ...every(keys, 'denied'),
+      n3: 'ready',
+    })
+  );
+});
+
+test('notes hidden by a removal come back after a return', async t => {
+  const lab = await setup(t, { capabilities: [] });
+  const { plugin, server, ws } = lab;
+  const changes = [];
+  plugin.docs.onDidChange(ws, ({ docId }) => changes.push(docId));
+  await delay(20);
+  assert.equal(plugin.docs.title(ws, 'd'), 'Title of d');
+  server.removed = true;
+  lab.announce();
+  await eventually(() => assert.deepEqual(changes, ['d']));
+  server.removed = false;
+  lab.announce();
+  await eventually(() => assert.deepEqual(changes, ['d', 'd']));
+  assert.equal(plugin.docs.title(ws, 'd'), 'Title of d');
+});
+
+for (const [name, revoke] of Object.entries({
+  'a notice about a watched note': async lab => {
+    lab.announceDoc('d');
+  },
+  'a write through a held handle': async lab => {
+    lab.write(lab.doc);
+  },
+})) {
+  test(`${name} does not wait behind old answers for other notes`, async t => {
+    const keys = names(30);
+    const lab = await setup(t, { docs: { d: editor, ...every(keys, editor) } });
+    const { plugin, server, ws } = lab;
+    await lab.ready();
+    lab.doc = await plugin.docs.get(ws, 'd');
+    if (name.includes('watched')) lab.doc.onDidChangeWritable(() => {});
+    for (const key of keys) assert(await plugin.docs.canRead(ws, key));
+    await delay(20);
+    replyAfter(server, 10);
+    later(t);
+    server.calls.length = 0;
+    for (const key of keys) plugin.docs.title(ws, key);
+    server.docs.d = reader;
+    await revoke(lab);
+    await eventually(() => assert.equal(lab.doc.canWrite, false));
+    // One was on its way, and one more can start before this test looks.
+    assert(askedNotes(lab) <= 4, `asked about ${askedNotes(lab)} notes`);
+    await eventually(() => assert.equal(askedNotes(lab), 31));
+  });
+}

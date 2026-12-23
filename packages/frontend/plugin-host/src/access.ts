@@ -16,6 +16,54 @@ const slowestRetry = 30_000;
 const level = (allowed: boolean | undefined): Access =>
   allowed === undefined ? 'unknown' : allowed ? 'allowed' : 'denied';
 
+/** What to ask first. The server announced something about this one note. */
+const announced = 0;
+/** Something holds on to the answer, such as a handle that can write. */
+const held = 1;
+/** Only read once, or no longer in use. There can be thousands of these. */
+const background = 2;
+
+// Notes to ask about, in order of urgency. Undefined stands for the workspace.
+class AskQueue {
+  private readonly tiers = [announced, held, background].map(
+    () => new Set<string | undefined>()
+  );
+
+  has(id: string | undefined) {
+    return this.tiers.some(tier => tier.has(id));
+  }
+
+  /** Can move an ID ahead, but never back. */
+  add(id: string | undefined, urgency: number) {
+    const current = this.tiers.findIndex(tier => tier.has(id));
+    if (current === -1 || current > urgency) {
+      this.delete(id);
+      this.tiers[urgency].add(id);
+    }
+  }
+
+  delete(id: string | undefined) {
+    this.tiers.forEach(tier => tier.delete(id));
+  }
+
+  /** Let others go first, so that one bad note cannot hold them up. */
+  postpone(id: string | undefined) {
+    const current = this.tiers.findIndex(tier => tier.has(id));
+    this.delete(id);
+    this.tiers[Math.min(current + 1, background)].add(id);
+  }
+
+  next() {
+    for (const tier of this.tiers) {
+      const first = tier.values().next();
+      if (!first.done) {
+        return { id: first.value };
+      }
+    }
+    return;
+  }
+}
+
 // The rights of the user in one open cloud workspace. The answers themselves
 // live in GuardService, shared with the app. This decides when to ask.
 class AccessTracker {
@@ -26,11 +74,13 @@ class AccessTracker {
     { since: number; answer: Promise<boolean> }
   >();
   /** To ask one after the other. A question without an answer stays here. */
-  private readonly queue = new Set<string | undefined>();
+  private readonly queue = new AskQueue();
   /** The notes that plugins have used or anyone has asked about. */
   private readonly used = new Set<string>();
   /** Answers from before the user got a different role. */
   private readonly outdated = new Set<string>();
+  /** Answers since the user was removed from the workspace. */
+  private readonly answeredOutside = new Set<string>();
   private readonly watched = new Map<string, number>();
   /** Notices from the server about watched notes. */
   private readonly notices = new Map<string, Subscription>();
@@ -40,7 +90,13 @@ class AccessTracker {
   private timer?: ReturnType<typeof setTimeout>;
   private recheckIn = firstRetry;
   private recheckTimer?: ReturnType<typeof setTimeout>;
-  private recheckAgain = false;
+  private noticedAt = 0;
+  /** A notice came that the current round does not cover. */
+  private noticed = false;
+  /** Watched notes that the current round still has to ask about. */
+  private readonly roundLeft = new Set<string>();
+  /** Questions on their way that can be from before a notice. */
+  private readonly repeat = new Set<string>();
   private round = 0;
   private rights?: string;
   private draining = false;
@@ -59,7 +115,11 @@ class AccessTracker {
     this.request(undefined);
   }
 
-  known(id: string) {
+  known(id: string): { read: Access; write: Access } {
+    if (this.isOutside() && !this.answeredOutside.has(id)) {
+      // Someone outside can still have public notes, but only the server knows.
+      return { read: 'denied', write: 'denied' };
+    }
     return {
       read: level(this.guard.known('Doc_Read', id)),
       write: this.outdated.has(id)
@@ -70,11 +130,12 @@ class AccessTracker {
 
   /** What is known, for a caller who relies on it. */
   use(id: string) {
+    this.used.add(id);
     const access = this.known(id);
     // Callers stop at a refusal, and nothing tells them that a grant ended.
     // The rights of an admin come from the role.
     if (access.read !== 'unknown' && !this.isAdmin()) {
-      this.refresh(id);
+      this.refresh(id, background);
     }
     return access;
   }
@@ -85,18 +146,21 @@ class AccessTracker {
   }
 
   /** Ask in the background, unless the answer is recent or on its way. */
-  refresh(id: string | undefined) {
+  refresh(id: string | undefined, urgency = held) {
     if (this.disposed) {
       return;
     }
     if (id !== undefined) {
       this.used.add(id);
     }
-    if (this.pending.has(id) || this.queue.has(id)) {
-      return;
-    }
-    if (Date.now() - (this.checked.get(id) ?? 0) >= freshFor) {
-      this.enqueue([id]);
+    if (this.queue.has(id)) {
+      // Its turn comes, unless the server cannot be reached.
+      this.queue.add(id, urgency);
+    } else if (
+      !this.pending.has(id) &&
+      Date.now() - (this.checked.get(id) ?? 0) >= freshFor
+    ) {
+      this.enqueue([id], urgency);
     }
   }
 
@@ -111,6 +175,7 @@ class AccessTracker {
         this.watched.set(id, count - 1);
       } else {
         this.watched.delete(id);
+        this.leaveRound(id);
         this.notices.get(id)?.unsubscribe();
         this.notices.delete(id);
       }
@@ -161,8 +226,12 @@ class AccessTracker {
     }
     this.notices.set(
       id,
-      this.guard.watchDoc(id).subscribe(() => this.enqueue([id]))
+      this.guard.watchDoc(id).subscribe(() => this.enqueue([id], announced))
     );
+  }
+
+  private isOutside() {
+    return this.guard.known('Workspace_Read') === false;
   }
 
   private isAdmin() {
@@ -194,8 +263,9 @@ class AccessTracker {
         if (id === undefined) {
           this.compareRights();
         }
-        if (round !== this.round) {
-          // The role changed meanwhile, so this can be the previous answer.
+        const repeat = id !== undefined && this.repeat.delete(id);
+        if (repeat || round !== this.round) {
+          // Something changed meanwhile, so this can be the previous answer.
           this.checked.delete(id);
           if (this.needed(id)) {
             this.request(id);
@@ -208,9 +278,10 @@ class AccessTracker {
       },
       () => {
         this.pending.delete(id);
-        // Move it to the end, so one bad note cannot hold up the others.
-        this.queue.delete(id);
-        this.queue.add(id);
+        this.queue.postpone(id);
+        if (id !== undefined) {
+          this.leaveRound(id);
+        }
         this.schedule();
         return false;
       }
@@ -224,6 +295,7 @@ class AccessTracker {
     this.queue.delete(id);
     if (id !== undefined) {
       this.outdated.delete(id);
+      this.leaveRound(id);
     }
   }
 
@@ -239,9 +311,9 @@ class AccessTracker {
     this.retryIn = Math.min(this.retryIn * 2, slowestRetry);
   }
 
-  private enqueue(ids: Iterable<string | undefined>) {
+  private enqueue(ids: Iterable<string | undefined>, urgency: number) {
     for (const id of ids) {
-      this.queue.add(id);
+      this.queue.add(id, urgency);
     }
     this.drain().catch(console.warn);
   }
@@ -254,11 +326,16 @@ class AccessTracker {
     }
     this.draining = true;
     try {
-      while (!this.disposed && this.queue.size) {
-        const [id] = this.queue;
+      for (
+        let next = this.queue.next();
+        next && !this.disposed;
+        next = this.queue.next()
+      ) {
+        const { id } = next;
         if (id !== undefined && !this.binding.hasDocument(id)) {
           this.queue.delete(id);
           this.outdated.delete(id);
+          this.leaveRound(id);
         } else if (!(await this.ask(id))) {
           return;
         }
@@ -285,12 +362,12 @@ class AccessTracker {
       this.compareRights();
     } else {
       this.used.add(id);
+      if (this.isOutside()) {
+        this.answeredOutside.add(id);
+      }
       this.updateDenied(id);
       this.listen(id);
-      if (
-        this.known(id).read === 'allowed' &&
-        this.guard.known('Workspace_Read') === false
-      ) {
+      if (this.known(id).read === 'allowed' && this.isOutside()) {
         // The user can be back in the workspace. Nothing announces that.
         this.refresh(undefined);
       }
@@ -307,37 +384,47 @@ class AccessTracker {
     for (const id of this.denied) {
       this.updateDenied(id);
     }
-    clearTimeout(this.recheckTimer);
-    this.recheckTimer = undefined;
+    this.checked.clear();
     this.recheckIn = firstRetry;
-    this.recheck();
+    this.startRound();
+    for (const id of this.denied) {
+      this.queue.add(id, background);
+    }
     // Before the server answers, so that a demoted user cannot write.
     this.changed();
   };
 
-  // Uploads by anyone in the workspace cause a stream of notices, so wait
-  // longer and longer between two rounds until it ends.
+  // The server also sends such a notice after every upload by anyone in the
+  // workspace, and never because of the rights to a single note. So only check
+  // what someone watches, and wait longer and longer until the stream ends.
   private recheck() {
-    if (this.recheckTimer !== undefined) {
-      this.recheckAgain = true;
-      return;
+    const now = Date.now();
+    if (now - this.noticedAt > slowestRetry) {
+      this.recheckIn = firstRetry;
     }
-    // Other notes are checked on their next use, or if the role is new.
-    const ids = [...this.watched.keys(), ...this.denied];
-    // A question on its way can be from before the notice.
-    this.recheckAgain = ids.some(id => this.pending.has(id));
-    this.recheckTimer = setTimeout(() => {
-      this.recheckTimer = undefined;
-      if (this.recheckAgain) {
-        this.recheckIn = Math.min(this.recheckIn * 2, slowestRetry);
-        this.recheck();
+    this.noticedAt = now;
+    if (this.roundLeft.size || this.recheckTimer !== undefined) {
+      this.noticed = true;
+    } else {
+      this.startRound();
+    }
+  }
+
+  private startRound() {
+    clearTimeout(this.recheckTimer);
+    this.recheckTimer = undefined;
+    this.noticed = false;
+    for (const id of this.watched.keys()) {
+      this.checked.delete(id);
+      if (this.pending.has(id)) {
+        this.repeat.add(id);
       } else {
-        this.recheckIn = firstRetry;
+        this.roundLeft.add(id);
+        this.queue.add(id, held);
       }
-    }, this.recheckIn);
-    this.checked.clear();
-    for (const id of ids) {
-      this.queue.add(id);
+    }
+    if (!this.roundLeft.size) {
+      this.endRound();
     }
     // One change of role can arrive in two steps.
     queueMicrotask(() => {
@@ -347,6 +434,27 @@ class AccessTracker {
       this.request(undefined);
       this.drain().catch(console.warn);
     });
+  }
+
+  private leaveRound(id: string) {
+    if (this.roundLeft.delete(id) && !this.roundLeft.size) {
+      this.endRound();
+    }
+  }
+
+  // The pause starts here, so a slow server is not asked without end.
+  private endRound() {
+    if (this.disposed) {
+      return;
+    }
+    clearTimeout(this.recheckTimer);
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = undefined;
+      if (this.noticed) {
+        this.startRound();
+      }
+    }, this.recheckIn);
+    this.recheckIn = Math.min(this.recheckIn * 2, slowestRetry);
   }
 
   // Nothing says which role a user has below admin, or that it changed. What
@@ -360,22 +468,29 @@ class AccessTracker {
       this.guard.known('Workspace_CreateDoc'),
       this.guard.known('Workspace_Properties_Update'),
     ]);
+    const outside = this.isOutside();
+    if (!outside) {
+      this.answeredOutside.clear();
+    }
     if (this.isAdmin()) {
       // Every note is allowed now, without asking.
       this.outdated.clear();
       return;
     }
     // The first answer is no change, unless the user was just removed.
-    if (
-      previous === this.rights ||
-      (previous === undefined && this.guard.known('Workspace_Read') !== false)
-    ) {
+    if (previous === this.rights || (previous === undefined && !outside)) {
       return;
     }
     for (const id of this.used) {
       this.outdated.add(id);
     }
-    this.enqueue(this.used);
+    this.enqueue(this.watched.keys(), held);
+    this.enqueue(this.used, background);
+    // Close the write gates before plugins hear which notes are gone.
+    this.changed();
+    for (const id of this.used) {
+      this.updateDenied(id);
+    }
   }
 
   // Plugins drop or restore what they show from this note.
@@ -452,7 +567,7 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
     });
     return owner.loading;
   };
-  const background = (use: (tracker: AccessTracker) => void) => {
+  const whenTracked = (use: (tracker: AccessTracker) => void) => {
     const { workspace } = binding;
     if (!workspace || fixed(workspace)) {
       return;
@@ -473,11 +588,11 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
         tracker?.use(id) ?? { read: 'unknown', write: 'unknown' }
       );
     },
-    refresh: id => background(tracker => tracker.refresh(id)),
+    refresh: id => whenTracked(tracker => tracker.refresh(id)),
     watch(id) {
       let stopped = false;
       let stop: (() => void) | undefined;
-      background(tracker => {
+      whenTracked(tracker => {
         if (!stopped) {
           stop = tracker.watch(id);
         }

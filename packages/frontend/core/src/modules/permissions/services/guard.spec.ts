@@ -210,6 +210,33 @@ test('an owner who was removed loses the role, and nothing keeps asking', async 
   expect(guard.known('Doc_Update', 'doc')).toBe(undefined);
 });
 
+test('the role answer alone says that the user is not in the workspace', async () => {
+  const { guard, server, access$, getWorkspacePermissions } = setup(member);
+  await guard.can('Workspace_Properties_Update');
+  const answered: unknown[] = [];
+  guard.answered$.subscribe(docId => answered.push(docId));
+  server.removed = true;
+  access$.next({ changed: true });
+  await vi.waitFor(() => expect(answered).toEqual([undefined]));
+  expect(guard.known('Workspace_Read')).toBe(false);
+  expect(getWorkspacePermissions).toHaveBeenCalledTimes(1);
+});
+
+test('a reply from before a removal is asked for again', async () => {
+  const { guard, server, getDocPermissions, getWorkspacePermissions } =
+    setup(member);
+  await guard.can('Workspace_Properties_Update');
+  const send = holdReply(getDocPermissions, writable);
+  const pending = guard.can('Doc_Read', 'doc');
+  server.doc = false;
+  // Nothing was announced, so this answer is the first sign.
+  getWorkspacePermissions.mockResolvedValueOnce(false as never);
+  expect(await guard.can('Workspace_Properties_Update')).toBe(false);
+  send();
+  expect(await pending).toBe(false);
+  expect(getDocPermissions).toHaveBeenCalledTimes(2);
+});
+
 /** Holds back the reply to the next question about a doc. */
 function holdReply(getDocPermissions: ReturnType<typeof vi.fn>, value: object) {
   const reply = Promise.withResolvers<object>();

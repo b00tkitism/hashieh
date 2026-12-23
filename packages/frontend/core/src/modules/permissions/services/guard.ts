@@ -89,6 +89,26 @@ export class GuardService extends Service {
       this.workspacePermissions$.next({});
       this.docPermissions$.next({});
     }
+    // The server said that the user is not in the workspace. Do not wait for
+    // the answer about the workspace to say the same.
+    const removed =
+      answer?.rights === null && this.workspacePermissions$.value !== false;
+    if (removed) {
+      this.outdatedUpTo = this.asked;
+      this.workspacePermissions$.next(false);
+    }
+    this.compareRole(isAdmin, previous, previousAnswer);
+    if (removed) {
+      this.answered$.next(undefined);
+    }
+  });
+
+  private compareRole(
+    isAdmin: boolean | null,
+    previous: boolean | null,
+    previousAnswer: { readonly rights: string | null } | undefined
+  ) {
+    const answer = this.lastAnswer;
     if (previous === null) {
       return;
     }
@@ -103,7 +123,7 @@ export class GuardService extends Service {
       // stay valid: during uploads this happens more often than they arrive.
       this.roleChecked$.next(false);
     }
-  });
+  }
 
   /**
    * The last known answer, or undefined when there is none. Never asks the
@@ -305,6 +325,10 @@ export class GuardService extends Service {
       () => this.workspacePermissions$.value,
       permissions => {
         const returned = !this.workspacePermissions$.value && permissions;
+        if (this.workspacePermissions$.value && !permissions) {
+          // Replies about docs on their way can be from before the removal.
+          this.outdatedUpTo = this.asked;
+        }
         this.workspacePermissions$.next(permissions);
         if (returned) {
           // Added again. Nothing was announced to someone outside.
