@@ -1,6 +1,7 @@
 import { isFrameBlock } from '@blocksuite/affine-block-frame';
 import { getSurfaceBlock, isNoteBlock } from '@blocksuite/affine-block-surface';
 import {
+  ConnectorElementModel,
   type FrameBlockModel,
   type NoteBlockModel,
   NoteDisplayMode,
@@ -9,13 +10,19 @@ import { replaceIdMiddleware } from '@blocksuite/affine-shared/adapters';
 import { DocModeProvider } from '@blocksuite/affine-shared/services';
 import { getBlockProps } from '@blocksuite/affine-shared/utils';
 import type { EditorHost } from '@blocksuite/std';
-import { GfxBlockElementModel, type GfxModel } from '@blocksuite/std/gfx';
+import {
+  GfxBlockElementModel,
+  type GfxModel,
+  type SerializedElement,
+} from '@blocksuite/std/gfx';
 import { type Store, Text, transferHooks } from '@blocksuite/store';
 
 import {
   blockToSnapshot,
   getElementProps,
+  mapConnectorIds,
   mapFrameIds,
+  serializeConnector,
   sortEdgelessElements,
 } from '../../../edgeless/utils/clone-utils.js';
 
@@ -92,7 +99,20 @@ export function createLinkedDocFromEdgelessElements(
           }
         }
       } else {
-        const props = getElementProps(model, ids);
+        let props: SerializedElement;
+        if (model instanceof ConnectorElementModel) {
+          const copied = sortedElements.filter(({ id }) => ids.has(id));
+          const connector = serializeConnector(model, copied);
+          // Its end is not in the new document, such as the block of an absent
+          // plugin, and nobody knows its position.
+          const lost = [connector.source, connector.target].some(
+            ({ id }) => id && !ids.has(id)
+          );
+          if (lost) return;
+          props = mapConnectorIds(connector, ids);
+        } else {
+          props = getElementProps(model, ids);
+        }
         newId = surface.addElement(props);
       }
       ids.set(model.id, newId);

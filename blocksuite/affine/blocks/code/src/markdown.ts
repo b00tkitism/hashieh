@@ -40,6 +40,12 @@ export const CodeBlockMarkdownExtension =
 
       const parent = store.getParent(model);
       if (!parent) return;
+      // A callout, for example, holds only lines. What was typed stays there.
+      if (
+        !store.schema.isValid(CodeBlockSchema.model.flavour, parent.flavour)
+      ) {
+        return;
+      }
       const index = parent.children.indexOf(model);
 
       store.captureSync();
@@ -62,7 +68,11 @@ export const CodeBlockMarkdownExtension =
         );
         text.delete(0, prefixText.length);
       }
-      deleteReplacedBlocks(model, replacement, { bringChildrenTo: parent });
+      // A nested block that the parent does not accept follows the text.
+      deleteReplacedBlocks(model, replacement, {
+        bringChildrenTo: parent,
+        bringRejectedTo: store.getModelById(replacement) ?? undefined,
+      });
 
       focusTextModel(std, codeId);
     },

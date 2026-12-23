@@ -4,7 +4,11 @@ import {
 } from '@blocksuite/affine-block-frame';
 import type { FrameBlockProps } from '@blocksuite/affine-model';
 import { encodeClipboardBlobs } from '@blocksuite/affine-shared/adapters';
-import { Bound, getBoundWithRotation } from '@blocksuite/global/gfx';
+import {
+  Bound,
+  getBoundWithRotation,
+  isUnplacedBound,
+} from '@blocksuite/global/gfx';
 import type { BlockStdScope } from '@blocksuite/std';
 import {
   generateKeyBetweenV2,
@@ -130,7 +134,7 @@ export function edgelessElementsBoundFromRawData(
       ? getBoundFromGfxBlockSnapshot(blockSnapshot)
       : getBoundFromSerializedElement(data as SerializedElement);
 
-    if (!bound) continue;
+    if (!bound || isUnplacedBound(bound)) continue;
     if (!prev) prev = bound;
     else prev = prev.unite(bound);
   }

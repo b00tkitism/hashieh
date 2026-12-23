@@ -930,8 +930,15 @@ export class Store {
    * Delete a block from the store
    * @param model - The block model or block ID to delete
    * @param options - Optional options for the deletion
-   * @param options.bringChildrenTo - Optional block model to bring children to
+   * @param options.bringChildrenTo - Optional block model to bring children to.
+   * If it does not accept one of them, nothing is deleted.
+   * @param options.bringRejectedTo - Optional block model for the children that
+   * `bringChildrenTo` does not accept. The block is then always deleted: a child
+   * that neither accepts stays as close as possible to where it was.
+   * @param options.bringRejectedAt - Their position in `bringRejectedTo`
    * @param options.deleteChildren - Optional flag to delete children
+   * @param options.keepHiddenChildren - With `deleteChildren`, keep the blocks of
+   * absent plugins, which the user can neither see nor select
    *
    * @category Block CRUD
    */
@@ -939,7 +946,10 @@ export class Store {
     model: BlockModel | string,
     options: {
       bringChildrenTo?: BlockModel;
+      bringRejectedTo?: BlockModel;
+      bringRejectedAt?: number;
       deleteChildren?: boolean;
+      keepHiddenChildren?: boolean;
     } = {
       deleteChildren: true,
     }
@@ -949,16 +959,10 @@ export class Store {
       return;
     }
 
-    const opts = (
-      options && options.bringChildrenTo
-        ? {
-            ...options,
-            bringChildrenTo: options.bringChildrenTo.id,
-          }
-        : options
-    ) as {
-      bringChildrenTo?: string;
-      deleteChildren?: boolean;
+    const opts = {
+      ...options,
+      bringChildrenTo: options?.bringChildrenTo?.id,
+      bringRejectedTo: options?.bringRejectedTo?.id,
     };
 
     this.transact(() => {

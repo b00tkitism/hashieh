@@ -71,6 +71,20 @@ export function createCanvasElement(
     const source = clipboardData.source as Connection;
     const target = clipboardData.target as Connection;
 
+    // A copied connector can end at a block that only the original document has.
+    const crud = std.get(EdgelessCRUDIdentifier);
+    const lost = [source, target].some(
+      ({ id }) =>
+        id &&
+        !context.oldToNewIdMap.has(id) &&
+        !crud.getElementById(id) &&
+        !std.store.hasBlock(id)
+    );
+    if (lost) {
+      console.error('Copy failed: cannot find an end of the copied connector');
+      return null;
+    }
+
     const oldBound = Bound.deserialize(clipboardData.xywh);
     const newBound = Bound.deserialize(newXYWH);
     const offset = Vec.sub([newBound.x, newBound.y], [oldBound.x, oldBound.y]);

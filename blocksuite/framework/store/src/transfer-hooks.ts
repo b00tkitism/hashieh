@@ -106,28 +106,22 @@ export function canKeepChildren(
  *
  * A child that `bringChildrenTo` does not accept follows the text too. A
  * callout or a table accepts only lines, but a line can own a plugin's block.
+ * The deletion is never refused: the text would then be there twice.
  */
 export function deleteJoinedBlock(
   model: BlockModel,
   targetId: string,
   options?: Parameters<Store['deleteBlock']>[1]
 ) {
-  const { store, children } = model;
-  const target = store.getModelById(targetId);
-  const home = options?.bringChildrenTo;
-  if (target && home && home.id !== targetId) {
-    children
-      .filter(
-        ({ flavour }) =>
-          !store.schema.isValid(flavour, home.flavour) &&
-          store.schema.isValid(flavour, target.flavour)
-      )
-      .forEach(child => store.moveBlocks([child], target));
+  const { store } = model;
+  if (options?.bringChildrenTo) {
+    const target = store.getModelById(targetId) ?? undefined;
+    options = { bringRejectedTo: target, ...options };
   }
   if (model.text?.length) {
     replaceBlocks(model, targetId, true, options);
   } else {
-    model.store.deleteBlock(model, options);
+    store.deleteBlock(model, options);
   }
 }
 

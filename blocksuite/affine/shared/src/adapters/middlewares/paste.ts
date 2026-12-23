@@ -399,8 +399,8 @@ class PasteTr {
     movePastedChildren();
 
     if (!this.firstSnapshotIsPlainText && this.pointState.text.length == 0) {
-      const bringChildrenTo = store.getParent(model) ?? undefined;
-      store.deleteBlock(model, { bringChildrenTo });
+      // Its parent may not accept what is still nested in the empty line.
+      store.deleteBlock(model, { deleteChildren: false });
     }
   };
 

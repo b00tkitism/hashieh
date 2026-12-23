@@ -370,6 +370,8 @@ export class ConnectorElementModel extends GfxPrimitiveElementModel<ConnectorEle
       source?: Connection;
       target?: Connection;
     } = {};
+    // The path is unknown while an end is attached to something that is absent.
+    if (!path.length) return props;
 
     if (!this.source.id) {
       props.source = {

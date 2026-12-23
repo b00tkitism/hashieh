@@ -56,14 +56,15 @@ export class DocCRUD {
     parent: string,
     index: number
   ) {
-    if (children.length === 0 || !this.root) return;
+    const { root } = this;
+    if (children.length === 0 || !root) return;
     const attached = new Set<string>();
     const visit = (id: string) => {
       if (attached.has(id)) return;
       attached.add(id);
       this._yBlocks.get(id)?.get('sys:children').forEach(visit);
     };
-    visit(this.root);
+    visit(root);
 
     const detached = children.filter(
       id => this._yBlocks.has(id) && !attached.has(id)
@@ -76,7 +77,8 @@ export class DocCRUD {
       let position = index;
       while (!this._schema.isValid(flavourOf(id), flavourOf(target))) {
         const next = this.getParent(target);
-        if (!next) {
+        // The page itself accepts it, but shows only notes and the canvas.
+        if (!next || next === root) {
           // No container accepts it. Keep it close to where it was.
           target = parent;
           position = index;
@@ -181,12 +183,21 @@ export class DocCRUD {
     id: string,
     options: {
       bringChildrenTo?: string;
+      bringRejectedTo?: string;
+      bringRejectedAt?: number;
       deleteChildren?: boolean;
+      keepHiddenChildren?: boolean;
     } = {
       deleteChildren: true,
     }
   ) {
-    const { bringChildrenTo, deleteChildren } = options;
+    const {
+      bringChildrenTo,
+      bringRejectedTo,
+      bringRejectedAt,
+      deleteChildren,
+      keepHiddenChildren,
+    } = options;
     if (bringChildrenTo && deleteChildren) {
       console.error(
         'Cannot bring children to another block and delete them at the same time'
@@ -205,6 +216,12 @@ export class DocCRUD {
     const yParent = this._yBlocks.get(parent) as YBlock;
     const yParentChildren = yParent.get('sys:children') as Y.Array<string>;
     const modelIndex = yParentChildren.toArray().indexOf(id);
+    const flavourOf = (id: string) =>
+      this._yBlocks.get(id)?.get('sys:flavour') as string;
+    const isRejected = (child: string, target: string) =>
+      this._yBlocks.has(child) &&
+      !this._schema.isValid(flavourOf(child), flavourOf(target));
+    const rejected: string[] = [];
 
     // A transaction does not roll back. Check everything that can be refused
     // before the first change, or a refusal leaves the children detached.
@@ -218,6 +235,10 @@ export class DocCRUD {
       }
       const targetFlavour = target.get('sys:flavour');
       yModelChildren.forEach(child => {
+        if (bringRejectedTo && isRejected(child, bringChildrenTo)) {
+          rejected.push(child);
+          return;
+        }
         const childModel = this._yBlocks.get(child);
         if (!childModel) return;
         this._schema.validate(
@@ -233,10 +254,13 @@ export class DocCRUD {
 
     const apply = () => {
       if (bringChildrenTo) {
+        const children = yModelChildren
+          .toArray()
+          .filter(child => !rejected.includes(child));
         const bringChildrenToModel = () => {
           if (bringChildrenTo === parent) {
             // When bring children to parent, insert children to the original position of model
-            yParentChildren.insert(modelIndex, yModelChildren.toArray());
+            yParentChildren.insert(modelIndex, children);
             return;
           }
 
@@ -246,16 +270,31 @@ export class DocCRUD {
           const yBringChildrenToChildren = yBringChildrenTo.get(
             'sys:children'
           ) as Y.Array<string>;
-          yBringChildrenToChildren.push(yModelChildren.toArray());
+          yBringChildrenToChildren.push(children);
         };
 
         bringChildrenToModel();
+
+        const other = bringRejectedTo && this._yBlocks.get(bringRejectedTo);
+        if (other) {
+          const siblings = other.get('sys:children');
+          siblings.insert(
+            Math.min(bringRejectedAt ?? siblings.length, siblings.length),
+            rejected.filter(child => !isRejected(child, bringRejectedTo))
+          );
+        }
+        this._keepDetachedChildren(rejected, parent, modelIndex);
         return;
       }
 
       if (deleteChildren) {
         // delete children recursively
+        const hidden: string[] = [];
         const deleteById = (id: string) => {
+          if (keepHiddenChildren && this._schema.isUnknown(flavourOf(id))) {
+            hidden.push(id);
+            return;
+          }
           const yBlock = this._yBlocks.get(id);
           if (!yBlock) return;
 
@@ -267,6 +306,7 @@ export class DocCRUD {
         };
 
         yModelChildren.forEach(id => deleteById(id));
+        this._keepDetachedChildren(hidden, parent, modelIndex);
         return;
       }
 

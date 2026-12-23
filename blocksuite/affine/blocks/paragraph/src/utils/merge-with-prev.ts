@@ -131,6 +131,7 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
     if (model.text?.length === 0) {
       doc.deleteBlock(model, {
         bringChildrenTo: parent,
+        bringRejectedTo: getNextLine(model) ?? parent,
       });
     }
 
@@ -144,6 +145,15 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
   }
 
   return false;
+}
+
+/**
+ * A canvas text block does not accept every block that a line in it can own. If
+ * the line goes, the next one takes them. An image would not show them.
+ */
+function getNextLine(model: BlockModel) {
+  const next = model.store.getNext(model);
+  return next?.text ? next : null;
 }
 
 function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
@@ -204,6 +214,7 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
   ) {
     doc.deleteBlock(model, {
       bringChildrenTo: parent,
+      bringRejectedTo: getNextLine(model) ?? parent,
     });
     focusFirstBlockStart();
     return true;

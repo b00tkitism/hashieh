@@ -3,6 +3,7 @@ import {
   convertToDatabase,
   initDatabaseBlock,
 } from '@blocksuite/affine/blocks/database';
+import { ungroupCommand } from '@blocksuite/affine/gfx/group';
 import { deleteTextCommand } from '@blocksuite/affine/inlines/preset';
 import { AffineSchemas } from '@blocksuite/affine/schemas';
 import { replaceSelectedTextWithBlocksCommand } from '@blocksuite/affine/shared/commands';
@@ -10,7 +11,9 @@ import { ZipTransformer } from '@blocksuite/affine/widgets/linked-doc';
 import { updateBlockType } from '@blocksuite/affine-block-note';
 import type { SurfaceBlockModel } from '@blocksuite/affine-block-surface';
 import type {
+  ConnectorElementModel,
   DatabaseBlockModel,
+  GroupElementModel,
   ListBlockModel,
   ParagraphBlockModel,
 } from '@blocksuite/affine-model';
@@ -18,7 +21,11 @@ import { replaceIdMiddleware } from '@blocksuite/affine-shared/adapters';
 import { correctNumberedListsOrderToPrev } from '@blocksuite/affine-shared/utils';
 import { Bound } from '@blocksuite/global/gfx';
 import { BlockSelection, TextSelection } from '@blocksuite/std';
-import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
+import {
+  GfxControllerIdentifier,
+  type GfxModel,
+  type GfxPrimitiveElementModel,
+} from '@blocksuite/std/gfx';
 import {
   type BlockModel,
   BlockSchemaExtension,
@@ -35,6 +42,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import * as Y from 'yjs';
 
+import { createElementsFromClipboardDataCommand } from '../../../../affine/blocks/root/src/edgeless/clipboard/command.js';
+import { createLinkedDocFromEdgelessElements } from '../../../../affine/blocks/root/src/edgeless/configs/toolbar/render-linked-doc.js';
+import { duplicate } from '../../../../affine/blocks/root/src/edgeless/utils/clipboard-utils.js';
+import { prepareCloneData } from '../../../../affine/blocks/root/src/edgeless/utils/clone-utils.js';
 import { getTestStoreManager } from '../../store.js';
 import { wait } from '../utils/common.js';
 import { addNote } from '../utils/edgeless.js';
@@ -887,6 +898,169 @@ describe('the block of an absent plugin', () => {
     }
   );
 
+  describe('a range over lines of a callout', () => {
+    let callout: string;
+    let one: string;
+    let end: string;
+    beforeEach(async () => {
+      callout = doc.addBlock('affine:callout', {}, note, 1);
+      const add = (text: string, index?: number) =>
+        doc.addBlock(
+          'affine:paragraph',
+          { text: new Text(text) },
+          callout,
+          index
+        );
+      one = add('aaa');
+      doc.moveBlocks([doc.getModelById(fallback)!], doc.getModelById(callout)!);
+      const other = add('other');
+      end = add('ccc');
+      addCards(one, other, end);
+      doc.resetHistory();
+      await wait(100);
+    });
+    const inCallout = () =>
+      doc.getModelById(callout)?.children.map(child => child.text?.toString());
+    const childrenOf = (id: string) =>
+      doc.getModelById(id)!.children.map(child => child.id);
+
+    async function replace(how: string, from: [string, number], to: string) {
+      const length = doc.getModelById(from[0])!.text!.length - from[1];
+      if (how === 'pasting') {
+        await caret(first, 0);
+        selectText([first, 0, 1]);
+        await wait(50);
+        await toClipboard('copy');
+      }
+      await caret(from[0], 0);
+      const host = editor.host!;
+      const textSelection = selectText([from[0], from[1], length], [to, 1]);
+      host.range.syncTextSelectionToRange(textSelection);
+      await wait(50);
+      doc.captureSync();
+      if (how === 'Backspace') {
+        await press('{Backspace}');
+      } else if (how === 'the command') {
+        host.std.command.exec(deleteTextCommand, { textSelection });
+      } else if (how === 'typing') {
+        await press('X');
+      } else if (how === 'composing') {
+        for (const type of ['compositionstart', 'compositionend']) {
+          host.dispatchEvent(
+            new CompositionEvent(type, {
+              data: 'X',
+              bubbles: true,
+              cancelable: true,
+            })
+          );
+        }
+        await wait(100);
+      } else if (how === 'pasting') {
+        await paste();
+      } else {
+        const answer = doc.workspace.createDoc('answer').getStore();
+        answer.load();
+        const root = answer.addBlock('affine:page', {});
+        const target = answer.addBlock('affine:note', {}, root);
+        const text = new Text('X');
+        const line = answer.addBlock('affine:paragraph', { text }, target);
+        host.std.command.exec(replaceSelectedTextWithBlocksCommand, {
+          textSelection,
+          blocks: [answer.getModelById(line)!],
+        });
+        doc.workspace.removeDoc('answer');
+      }
+      await wait(50);
+    }
+
+    const ways = [
+      ['Backspace', ''],
+      ['the command', ''],
+      ['typing', 'X'],
+      ['composing', 'X'],
+      ['pasting', 'f'],
+      ['an AI answer', 'X'],
+    ];
+
+    test.each(ways)('%s deletes the lines in between', async (how, text) => {
+      await replace(how, [one, 1], end);
+      expect(inCallout()).toEqual([`a${text}cc`]);
+      // The first line accepts the cards. They keep their order.
+      expect(childrenOf(one)).toEqual(['card-0', 'card', 'card-1', 'card-2']);
+      expect(cards()).toHaveLength(4);
+      expect(cards()).toContainEqual({ ...saved, parent: `a${text}cc` });
+      doc.undo();
+      expect(inCallout()).toEqual(['aaa', 'Front', 'other', 'ccc']);
+      expect(childrenOf(fallback)).toEqual(['card']);
+    });
+
+    test.each(ways)('%s deletes the whole callout', async (how, text) => {
+      await replace(how, [first, 2], last);
+      expect(lines()).toContain(`fi${text}ast`);
+      expect(lines().filter(line => line !== undefined)).toHaveLength(1);
+      expect(doc.hasBlock(callout)).toBe(false);
+      expect(cards()).toHaveLength(4);
+    });
+
+    test('nested lines give up their cards too', async () => {
+      const nested = doc.addBlock(
+        'affine:paragraph',
+        { text: new Text('nested') },
+        fallback,
+        0
+      );
+      doc.moveBlocks([doc.getModelById('card')!], doc.getModelById(nested)!);
+      await wait(100);
+      await replace('typing', [one, 1], end);
+      expect(inCallout()).toEqual(['aXcc']);
+      expect(childrenOf(one)).toEqual(['card-0', 'card', 'card-1', 'card-2']);
+    });
+
+    test('code accepts no card, so it goes below the callout', async () => {
+      const code = doc.addBlock(
+        'affine:code',
+        { text: new Text('code') },
+        note,
+        1
+      );
+      await wait(200);
+      const textSelection = selectText([code, 2, 2], [end, 1]);
+      editor.host!.std.command.exec(deleteTextCommand, { textSelection });
+      await wait(50);
+      expect(doc.getModelById(code)?.text?.toString()).toBe('cocc');
+      expect(doc.hasBlock(fallback)).toBe(false);
+      expect(doc.hasBlock(end)).toBe(false);
+      expect(cards()).toHaveLength(4);
+    });
+  });
+
+  test('turning the fallback line into an equation puts the card below it', async () => {
+    const nested = doc.addBlock(
+      'affine:paragraph',
+      { text: new Text('nested') },
+      fallback
+    );
+    await caret(fallback, 0);
+    editor.host!.std.command.exec(updateBlockType, {
+      flavour: 'affine:latex',
+      props: {},
+    });
+    await wait(50);
+    const [latex] = doc.getModelsByFlavour('affine:latex');
+    expect(note.children.map(child => child.id)).toEqual([
+      first,
+      latex.id,
+      'card',
+      nested,
+      last,
+    ]);
+    selectBlocks(latex.id);
+    await wait(50);
+    await press('{Backspace}');
+    expect(doc.hasBlock(latex.id)).toBe(false);
+    expect(cards()).toEqual([{ ...saved, parent: undefined }]);
+  });
+
   test('a divider typed on the fallback line does not take the card', async () => {
     const nested = doc.addBlock(
       'affine:paragraph',
@@ -1094,6 +1268,185 @@ describe('the block of an absent plugin', () => {
 
 // Raw schemas can put a block on the canvas. Its model has no position here.
 describe('a canvas block of an absent plugin', () => {
+  describe('in a group or at the end of a connector', () => {
+    let surface: SurfaceBlockModel;
+    let shapes: string[];
+    beforeEach(async () => {
+      const cleanup = await setupEditor('edgeless');
+      doc.getModelsByFlavour('affine:note').forEach(m => doc.deleteBlock(m));
+      surface = doc.getModelsByFlavour('affine:surface')[0] as typeof surface;
+      const { spaceDoc } = doc;
+      spaceDoc.transact(() => {
+        const blocks = spaceDoc.getMap<Y.Map<unknown>>('blocks');
+        blocks.set(
+          'hidden',
+          new Y.Map<unknown>([
+            ['sys:id', 'hidden'],
+            ['sys:flavour', 'org.example.cards:shape'],
+            ['sys:version', 1],
+            ['sys:children', new Y.Array()],
+            ['prop:xywh', '[3000,3300,100,100]'],
+            ['prop:index', 'a0'],
+          ])
+        );
+        const parent = blocks.get(surface.id)!;
+        (parent.get('sys:children') as Y.Array<string>).push(['hidden']);
+      }, 'remote');
+      shapes = [3000, 3700].map(x =>
+        surface.addElement({ type: 'shape', xywh: `[${x},3000,100,400]` })
+      );
+      await wait(100);
+      doc.resetHistory();
+      return cleanup;
+    });
+
+    const gfx = () => editor.std.get(GfxControllerIdentifier);
+    const element = (id: string) => gfx().getElementById(id) as GfxModel;
+    const addGroup = (...ids: string[]) =>
+      surface.addElement({
+        type: 'group',
+        children: new Y.Map(ids.map(id => [id, true])),
+      });
+    const connect = (source: object, target: object) =>
+      surface.addElement({ type: 'connector', source, target });
+    const ofType = <T extends GfxPrimitiveElementModel>(type: string) =>
+      surface.elementModels.filter(model => model.type === type) as T[];
+    const content = [3000, 3000, 800, 400];
+    const bounds = () => {
+      const { x, y, w, h } = gfx().elementsBound;
+      return [x, y, w, h];
+    };
+    const root = () => editor.std.view.getBlock(doc.root!.id)!;
+    const ungroup = (id: string) =>
+      editor.std.command.exec(ungroupCommand, {
+        group: element(id) as GroupElementModel,
+      });
+
+    test('ungrouping removes the group', async () => {
+      const group = addGroup(...shapes, 'hidden');
+      await wait(50);
+      doc.captureSync();
+      ungroup(group);
+      await wait(50);
+      expect(surface.hasElementById(group)).toBe(false);
+      expect(bounds()).toEqual(content);
+      expect(doc.getParent('hidden')?.id).toBe(surface.id);
+      doc.undo();
+      await wait(50);
+      const restored = element(group) as GroupElementModel;
+      expect([...restored.childIds].sort()).toEqual(
+        [...shapes, 'hidden'].sort()
+      );
+    });
+
+    test('ungrouping leaves the block in the group around it', async () => {
+      const group = addGroup(...shapes, 'hidden');
+      const outer = addGroup(group);
+      await wait(50);
+      ungroup(group);
+      await wait(50);
+      expect(surface.hasElementById(group)).toBe(false);
+      const { childIds } = element(outer) as GroupElementModel;
+      expect([...childIds].sort()).toEqual([...shapes, 'hidden'].sort());
+    });
+
+    test('what has no visible place does not move the canvas bounds', async () => {
+      const group = addGroup('hidden');
+      const connector = connect({ id: shapes[0] }, { id: 'hidden' });
+      const outer = addGroup(...shapes, group, connector);
+      await wait(100);
+      expect(bounds()).toEqual(content);
+      expect(element(outer).deserializedXYWH).toEqual(content);
+      const line = element(connector) as ConnectorElementModel;
+      expect(line.resize([], new DOMMatrix())).toEqual({});
+
+      // The group keeps the block for the time when the plugin is back.
+      const other = surface.addElement({
+        type: 'shape',
+        xywh: '[4000,3000,100,100]',
+      });
+      const emptied = addGroup(other, 'hidden');
+      const far = surface.addElement({
+        type: 'shape',
+        xywh: '[5000,5000,100,100]',
+      });
+      [outer, other].forEach(id => surface.deleteElement(id));
+      await wait(100);
+      expect((element(emptied) as GroupElementModel).childIds).toEqual([
+        'hidden',
+      ]);
+      expect(element(far)).not.toBeNull();
+      expect(bounds()).toEqual([5000, 5000, 100, 100]);
+    });
+
+    test('a copy of the group holds the copied elements', async () => {
+      const group = addGroup(...shapes, 'hidden');
+      await wait(50);
+      await duplicate(root(), [element(group)]);
+      await wait(50);
+      const copy = ofType<GroupElementModel>('group').find(
+        ({ id }) => id !== group
+      )!;
+      expect(
+        copy.childElements.map(child => 'type' in child && child.type)
+      ).toEqual(['shape', 'shape']);
+      expect(copy.childIds).toHaveLength(2);
+      expect(copy.deserializedXYWH).toEqual([3810, 3000, 800, 400]);
+      expect(ofType('shape')).toHaveLength(4);
+      expect((element(group) as GroupElementModel).childIds).toContain(
+        'hidden'
+      );
+    });
+
+    test('a copied connector stays attached to the block', async () => {
+      const connector = connect({ id: 'hidden' }, { id: shapes[1] });
+      await wait(50);
+      await duplicate(root(), [element(shapes[1]), element(connector)]);
+      await wait(50);
+      const copies = ofType<ConnectorElementModel>('connector').filter(
+        ({ id }) => id !== connector
+      );
+      const shape = ofType('shape').find(({ id }) => !shapes.includes(id))!;
+      expect(shape.deserializedXYWH).toEqual([3810, 3000, 100, 400]);
+      expect(copies.map(({ source, target }) => [source, target])).toEqual([
+        [{ id: 'hidden' }, { id: shape.id }],
+      ]);
+    });
+
+    test('a connector is not copied to a note without the block', async () => {
+      const lost = connect({ id: 'hidden' }, { id: shapes[1] });
+      const kept = connect({ id: shapes[0] }, { id: shapes[1] });
+      await wait(50);
+      const elements = [shapes[1], lost, kept].map(element);
+      const linked = createLinkedDocFromEdgelessElements(
+        editor.host!,
+        elements
+      );
+      const [target] = linked.getModelsByFlavour('affine:surface');
+      const connectors = (target as SurfaceBlockModel).elementModels.filter(
+        (model): model is ConnectorElementModel => model.type === 'connector'
+      );
+      expect(connectors).toHaveLength(1);
+      expect(connectors[0].source.position?.[0]).toBeGreaterThanOrEqual(3000);
+      expect(connectors[0].target.id).toBeTruthy();
+
+      // Pasting data that comes from another note.
+      const snapshot = prepareCloneData(elements, editor.std);
+      doc.deleteBlock('hidden');
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const [, { createdElementsPromise }] = editor.std.command.exec(
+        createElementsFromClipboardDataCommand,
+        { elementsRawData: snapshot, pasteCenter: [0, 0] }
+      );
+      const { canvasElements } = await createdElementsPromise!;
+      expect(canvasElements.map(({ type }) => type).sort()).toEqual([
+        'connector',
+        'shape',
+      ]);
+      vi.restoreAllMocks();
+    });
+  });
+
   test('leaves the canvas and the elements around it working', async () => {
     const cleanup = await setupEditor('page');
     const errors: unknown[] = [];
@@ -1190,7 +1543,14 @@ describe('a canvas block of an absent plugin', () => {
     }
   });
 
-  test('a text block on the canvas keeps the card of a joined line', async () => {
+  test.each([
+    ['Backspace', 'joined'],
+    ['``` ', 'replaced'],
+    ['Turn into code', 'converted'],
+    ['Backspace on an empty first line', 'emptied'],
+    ['Backspace on an empty line above an image', 'above an image'],
+    ['typing over a range', 'deleted'],
+  ])('%s in a canvas text block keeps the card', async (_, how) => {
     const cleanup = await setupEditor('edgeless');
     try {
       addNote(doc);
@@ -1237,6 +1597,69 @@ describe('a canvas block of an absent plugin', () => {
         ]);
         await wait(50);
       };
+      const tree = () =>
+        doc
+          .getModelById(text)!
+          .children.map(child => `${child.flavour}:${child.text ?? ''}`);
+      if (how === 'replaced') {
+        await at(two, 0);
+        await userEvent.keyboard('``` ');
+        await wait(100);
+        expect(tree()).toEqual([
+          'affine:paragraph:one',
+          'affine:code:',
+          'affine:paragraph:two',
+          'affine:paragraph:three',
+        ]);
+        const line = doc.getModelById(text)!.children[2];
+        expect(doc.getParent(`card-of-${two}`)?.id).toBe(line.id);
+        return;
+      }
+      if (how === 'converted') {
+        await at(two, 0);
+        std.command.exec(updateBlockType, {
+          flavour: 'affine:code',
+          props: {},
+        });
+        await wait(100);
+        expect(tree()).toContain('affine:code:two');
+        expect(doc.hasBlock(two)).toBe(false);
+        expect(doc.getParent(`card-of-${two}`)?.id).toBe(text);
+        return;
+      }
+      if (how === 'emptied' || how === 'above an image') {
+        const beside = how === 'above an image';
+        if (beside) doc.addBlock('affine:image', {}, text, 2);
+        doc.deleteBlock(one);
+        doc.updateBlock(two, { text: new Text() });
+        await wait(100);
+        await at(two, 0);
+        await userEvent.keyboard('{Backspace}');
+        await wait(100);
+        expect(doc.hasBlock(two)).toBe(false);
+        expect(tree()).toContain('affine:paragraph:three');
+        // An image does not show nested blocks, so it must not take the card.
+        expect(doc.getParent(`card-of-${two}`)?.id).toBe(beside ? text : three);
+        return;
+      }
+      if (how === 'deleted') {
+        await at(one, 0);
+        const range = std.selection.create(TextSelection, {
+          from: { blockId: one, index: 1, length: 2 },
+          to: { blockId: three, index: 0, length: 1 },
+        });
+        std.selection.setGroup('note', [range]);
+        std.range.syncTextSelectionToRange(range);
+        await wait(50);
+        await userEvent.keyboard('X');
+        await wait(100);
+        expect(tree()).toEqual(['affine:paragraph:oXhree']);
+        expect(doc.getModelById(one)!.children.map(child => child.id)).toEqual([
+          `card-of-${two}`,
+          `card-of-${three}`,
+        ]);
+        return;
+      }
       await at(two, 0);
       await userEvent.keyboard('{Backspace}');
       await wait(100);

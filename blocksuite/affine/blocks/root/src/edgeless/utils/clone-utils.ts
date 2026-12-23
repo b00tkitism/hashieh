@@ -76,9 +76,23 @@ export function serializeElement(
     return { ...snapshot };
   } else if (element instanceof ConnectorElementModel) {
     return serializeConnector(element, elements);
+  } else if (element instanceof GroupElementModel) {
+    return serializeGroup(element);
   } else {
     return element.serialize();
   }
+}
+
+/**
+ * A group can list the block of an absent plugin. Nobody can select that block,
+ * so it is not copied, and the copy of the group must not refer to it.
+ */
+function serializeGroup(group: GroupElementModel) {
+  const children = group.childElements.map(({ id }) => id);
+  if (!children.length) return;
+  const serialized = group.serialize();
+  serialized.children = Object.fromEntries(children.map(id => [id, true]));
+  return serialized;
 }
 
 export function serializeConnector(
@@ -88,6 +102,10 @@ export function serializeConnector(
   const sourceId = connector.source?.id;
   const targetId = connector.target?.id;
   const serialized = connector.serialize();
+  // Without a path, one of the ends is attached to something that is not there,
+  // such as the block of an absent plugin. Keep both ends as they are, so that
+  // the copy appears together with the original.
+  if (!connector.absolutePath.length) return serialized;
   // if the source or target element not to be cloned
   // transfer connector position to absolute path
   if (sourceId && elements.every(s => s.id !== sourceId)) {

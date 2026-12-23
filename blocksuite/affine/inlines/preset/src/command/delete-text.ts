@@ -94,6 +94,10 @@ export const deleteTextCommand: Command<{
     hidden.forEach(model => store.deleteBlock(model));
   }
 
+  // A callout does not accept every block that a line in it can own. Such
+  // blocks go to the first line, below its own and in their old order.
+  const bringRejectedTo = fromElement.model;
+  const bringRejectedAt = bringRejectedTo.children.length;
   selectedElements
     .filter(el => el.model.id !== fromElement.model.id)
     // Delete from lowest to highest. Children still left in a block were not
@@ -113,7 +117,11 @@ export const deleteTextCommand: Command<{
       if (el.model.id === toElement.model.id) {
         deleteJoinedBlock(el.model, target.id, { bringChildrenTo: target });
       } else {
-        store.deleteBlock(el.model, { bringChildrenTo: target });
+        store.deleteBlock(el.model, {
+          bringChildrenTo: target,
+          bringRejectedTo,
+          bringRejectedAt,
+        });
       }
     });
 

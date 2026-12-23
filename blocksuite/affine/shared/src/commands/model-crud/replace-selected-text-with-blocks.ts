@@ -157,7 +157,9 @@ const deleteSelectedText = (
   start.text.delete(from.index, start.text.length - from.index);
   end.text.delete(to.index, to.length);
 
-  // Delete from lowest to highest. Children that remain were not selected.
+  // Delete from lowest to highest. Children that remain were not selected. A
+  // block that a callout does not accept goes to the first line.
+  const bringRejectedAt = start.children.length;
   selected
     .slice(1, -1)
     .reverse()
@@ -167,13 +169,13 @@ const deleteSelectedText = (
         return;
       }
       const target = doc.getParent(model);
-      const accepted =
-        target &&
-        model.children.every(child =>
-          doc.schema.isValid(child.flavour, target.flavour)
-        );
       // A second note stays with the lines that are left in it.
-      if (accepted) doc.deleteBlock(model, { bringChildrenTo: target });
+      if (!target || (target.role === 'root' && model.children.length)) return;
+      doc.deleteBlock(model, {
+        bringChildrenTo: target,
+        bringRejectedTo: start,
+        bringRejectedAt,
+      });
     });
 
   return { start, end };

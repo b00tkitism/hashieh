@@ -4,6 +4,7 @@ import {
   deserializeXYWH,
   getBoundWithRotation,
   getPointsFromBoundWithRotation,
+  isUnplacedBound,
   type IVec,
   linePolygonIntersects,
   PointLocation,
@@ -441,7 +442,10 @@ export abstract class GfxGroupLikeElementModel<
         return;
       }
 
-      bound = bound ? bound.unite(child.elementBound) : child.elementBound;
+      const { elementBound } = child;
+      if (isUnplacedBound(elementBound)) return;
+
+      bound = bound ? bound.unite(elementBound) : elementBound;
     });
 
     return bound ?? new Bound(0, 0, 0, 0);

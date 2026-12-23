@@ -37,6 +37,9 @@ export class RangeBinding {
     const { store, view } = this.host.std;
     const [start, ...rest] = blocks;
     const end = rest.at(-1);
+    // A callout does not accept every block that a line in it can own. Such
+    // blocks go to the first line, below its own and in their old order.
+    const bringRejectedAt = start.model.yBlock.get('sys:children').length;
     // Delete from lowest to highest
     rest.reverse().forEach(block => {
       const { model } = block;
@@ -58,7 +61,11 @@ export class RangeBinding {
       if (parent.role === 'root' && model.yBlock.get('sys:children').length) {
         return;
       }
-      const options = { bringChildrenTo: parent };
+      const options = {
+        bringChildrenTo: parent,
+        bringRejectedTo: start.model,
+        bringRejectedAt,
+      };
       if (block === end) {
         deleteJoinedBlock(model, start.model.id, options);
       } else {

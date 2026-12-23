@@ -184,6 +184,68 @@ test('a refused deletion changes nothing', () => {
   }
 });
 
+test('a child that the parent rejects can go elsewhere, so the deletion is not refused', () => {
+  const { update: saved, ids, original, raw } = create('affine:database');
+  const setup = () => {
+    const { store } = open(saved);
+    const model = (id: string) => store.getModelById(id)!;
+    const order = (id: string) => model(id).children.map(child => child.id);
+    const nested = store.addBlock('affine:paragraph', {}, ids.fallback);
+    return { store, model, order, nested };
+  };
+  const { store, model, order, nested } = setup();
+  const own = ['b', 'c'].map(value =>
+    store.addBlock('affine:paragraph', { text: content(value) }, ids.first)
+  );
+  store.deleteBlock(ids.fallback, {
+    bringChildrenTo: model(ids.parent),
+    bringRejectedTo: model(ids.first),
+    bringRejectedAt: 1,
+  });
+  expect(order(ids.parent)).toEqual([ids.first, nested, ids.last]);
+  expect(order(ids.first)).toEqual([own[0], ids.id, own[1]]);
+  expect(raw(store.spaceDoc)).toEqual(original);
+
+  // Neither of them accepts it: it goes after the nearest table.
+  const other = setup();
+  const table = other.store.addBlock(
+    'affine:database',
+    {},
+    other.store.getParent(ids.parent)!
+  );
+  other.store.deleteBlock(ids.fallback, {
+    bringChildrenTo: other.model(ids.parent),
+    bringRejectedTo: other.model(table),
+  });
+  expect(other.order(ids.parent)).toEqual([ids.first, other.nested, ids.last]);
+  const home = other.store.getParent(ids.id)!;
+  expect(home.flavour).toBe('affine:note');
+  expect(other.order(home.id)).toEqual([ids.parent, ids.id, table]);
+  expect(error).not.toHaveBeenCalled();
+});
+
+test('deleting a block with its children can spare the hidden ones', () => {
+  const { update: saved, ids } = create();
+  for (const keepHiddenChildren of [true, false]) {
+    const { store } = open(saved);
+    const nested = store.addBlock('affine:paragraph', {}, ids.fallback);
+    store.moveBlocks(
+      [store.getModelById(ids.id)!],
+      store.getModelById(nested)!
+    );
+    store.deleteBlock(ids.fallback, {
+      deleteChildren: true,
+      keepHiddenChildren,
+    });
+    expect(store.hasBlock(nested)).toBe(false);
+    expect(
+      store.getModelById(ids.parent)!.children.map(child => child.id)
+    ).toEqual(
+      keepHiddenChildren ? [ids.first, ids.id, ids.last] : [ids.first, ids.last]
+    );
+  }
+});
+
 test('siblings and edge children skip a block that has no view', () => {
   const { update: saved, ids } = create();
   const { store } = open(saved);

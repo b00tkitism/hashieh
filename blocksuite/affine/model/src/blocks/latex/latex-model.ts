@@ -34,6 +34,8 @@ export const LatexBlockSchema = defineBlockSchema({
       'affine:paragraph',
       'affine:list',
     ],
+    // An equation does not show nested blocks, so nothing may move into one.
+    children: [],
   },
   toModel: () => {
     return new LatexBlockModel();
