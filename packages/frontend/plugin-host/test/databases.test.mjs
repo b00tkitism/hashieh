@@ -445,6 +445,112 @@ test('an open editor shows what a plugin changes, and its Undo', async t => {
   watch.unsubscribe();
 });
 
+test('the app follows columns that another device added or Redo brought back', async t => {
+  const { ctx, ws, id, db, block, document, native } = await open(t, {
+    rows: [{ title: 'One' }],
+  });
+  const source = native();
+  const store = document.getStore({ id }).load();
+  const { model } = store.getBlock(block);
+  const [{ id: row }] = db.rows();
+  // The column of titles needs no entry in the prop.
+  const names = list =>
+    list.map(({ name }) => name).filter(name => name !== 'Title');
+  /** The app, the model and the document have to agree. */
+  const agree = () => {
+    const expected = names(db.columns());
+    assert.deepEqual(names(model.props.columns), expected);
+    assert.deepEqual(names(model.props.columns$.value), expected);
+    assert.deepEqual(
+      names(
+        source.properties$.value.map(key => ({
+          name: source.propertyNameGet(key),
+        }))
+      ),
+      expected
+    );
+  };
+  const [{ color }] = db.columns().find(c => c.id === 'status').options;
+  const options = key =>
+    db
+      .columns()
+      .find(column => column.id === key)
+      .options.map(o => o.name);
+  const edit = change =>
+    ctx.docs.edit(ws, id, doc => change(doc.database(block)));
+  /** As the app does when the user adds an option. */
+  const addOption = (key, name) => {
+    const data = source.propertyDataGet(key);
+    source.propertyDataSet(key, {
+      options: [...data.options, { id: `id-${name}`, value: name, color }],
+    });
+  };
+
+  const peer = new Y.Doc();
+  const pull = () =>
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(document.spaceDoc));
+  const push = () =>
+    Y.applyUpdate(document.spaceDoc, Y.encodeStateAsUpdate(peer), 'remote');
+  const peerColumns = () =>
+    peer.getMap('blocks').get(block).get('prop:columns');
+  pull();
+  peerColumns().push([
+    new Y.Map([
+      ['id', 'peer'],
+      ['name', 'Peer'],
+      ['type', 'select'],
+      [
+        'data',
+        new Y.Map([
+          [
+            'options',
+            Y.Array.from([
+              new Y.Map([
+                ['id', 'id-X'],
+                ['value', 'X'],
+                ['color', color],
+              ]),
+            ]),
+          ],
+        ]),
+      ],
+    ]),
+  ]);
+  push();
+  agree();
+  await edit(same => {
+    same.updateColumn('peer', {
+      name: 'Renamed',
+      options: [...same.columns().find(c => c.id === 'peer').options, 'Y'],
+    });
+    same.setCell(row, 'peer', 'Y');
+  });
+  agree();
+  const written = db.cell(row, 'peer');
+  addOption('peer', 'Z');
+  assert.deepEqual(options('peer'), ['X', 'Y', 'Z']);
+  assert.equal(db.cell(row, 'peer'), written);
+  agree();
+
+  // The same when the other device changes its column in place.
+  pull();
+  const last = peerColumns().get(peerColumns().length - 1);
+  last.set('name', 'Again');
+  push();
+  agree();
+
+  store.captureSync();
+  const added = source.propertyAdd('end', { type: 'number', name: 'User' });
+  store.undo();
+  store.redo();
+  agree();
+  await edit(same => same.updateColumn(added, { name: 'Plugin' }));
+  agree();
+  source.propertyDataSet(added, { decimal: 2 });
+  assert.equal(names(db.columns()).at(-1), 'Plugin');
+  agree();
+});
+
 // The app copies all cells for each of these, which takes the longer the more
 // rows there are. Once for each written cell froze the app for many seconds.
 test('an edit of many rows does not copy the database for each cell', async t => {

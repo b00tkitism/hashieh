@@ -134,6 +134,67 @@ test('a note that the app opens during an edit stays loaded', async t => {
   release();
 });
 
+test('the app follows a database of a note that a plugin used in the background', async t => {
+  const page = await closedNotes(t, [
+    {
+      title: 'Closed',
+      blocks: [
+        {
+          flavour: 'affine:database',
+          props: {
+            title: 'Tasks',
+            columns: [{ id: 'count', name: 'Count', type: 'number' }],
+            rows: [{ title: 'One', Count: 1 }],
+          },
+        },
+      ],
+    },
+  ]);
+  const { ctx, ws, ids, workspace } = page;
+  const [id] = ids;
+  const doc = await ctx.docs.get(ws, id);
+  const document = workspace.docCollection.docs.get(id);
+  const open = t.mock.method(document, 'openTemporaryStore');
+  // Without an editor there is no canvas to draw on, but the models are made.
+  assert.throws(() =>
+    doc.transact(() =>
+      doc.canvas.insertElement(doc, {
+        kind: 'text',
+        text: 'Text',
+        position: { x: 0, y: 0 },
+      })
+    )
+  );
+  assert.equal(open.mock.callCount(), 1);
+
+  const block = doc
+    .blocks()
+    .find(({ flavour }) => flavour === 'affine:database').id;
+  const { model } = document.getStore({ id }).load().getBlock(block);
+  const source = new app.DatabaseBlockDataSource(model);
+  const seen = [];
+  t.after(
+    model.props.columns$.subscribe(columns =>
+      seen.push(columns.map(({ name }) => name).join())
+    )
+  );
+  const db = doc.database(block);
+  const [{ id: row }] = db.rows();
+  const cell = [];
+  t.after(
+    model.props.cells$.subscribe(cells => cell.push(cells[row].count.value))
+  );
+  source.cellValueChange(row, 'count', 2);
+  assert.equal(cell.at(-1), 2);
+  doc.transact(() => {
+    db.setCell(row, 'count', 3);
+    db.updateColumn('count', { name: 'Amount' });
+  });
+  assert.equal(cell.at(-1), 3);
+  assert.match(seen.at(-1), /Amount/);
+  doc.dispose();
+});
+
 test('a note works as before after it was freed', async t => {
   const page = await closedNotes(t, [{ title: 'Note', blocks: [text('one')] }]);
   const { ctx, ws, ids, events } = page;

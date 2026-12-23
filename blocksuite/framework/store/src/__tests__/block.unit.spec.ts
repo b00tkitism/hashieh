@@ -696,6 +696,124 @@ test('many changes inside of a prop update its signal once', () => {
   dispose();
 });
 
+test('a prop follows changes inside of items that were inserted from outside', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'table');
+  yBlock.set('sys:children', new Y.Array());
+  const onChange = vi.fn();
+  const block = new Block(doc.schema, yBlock, undefined, { onChange });
+  const model = block.model as TableModel;
+  model.props.rows = [{ color: 'white' }];
+  const yRows = yBlock.get('prop:rows') as Y.Array<Y.Map<string>>;
+  const undoManager = new Y.UndoManager([yBlock], {
+    trackedOrigins: new Set(['user']),
+    captureTimeout: 0,
+  });
+  const expectColors = (...colors: string[]) => {
+    const rows = colors.map(color => ({ color }));
+    expect(yRows.toJSON()).toEqual(rows);
+    expect(model.props.rows).toEqual(rows);
+    expect(model.props.rows$.value).toEqual(rows);
+  };
+  const paint = (index: number, color: string) => {
+    onChange.mockClear();
+    model.props.rows[index].color = color;
+    expect(onChange).toHaveBeenCalledTimes(1);
+  };
+
+  // Another device adds an item.
+  const other = new Y.Doc();
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(yDoc));
+  const otherRows = other.getMap('yBlock').get('prop:rows') as Y.Array<
+    Y.Map<string>
+  >;
+  otherRows.push([new Y.Map([['color', 'red']])]);
+  Y.applyUpdate(yDoc, Y.encodeStateAsUpdate(other), 'remote');
+  expectColors('white', 'red');
+  paint(1, 'blue');
+  expectColors('white', 'blue');
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(yDoc));
+  otherRows.get(1).set('color', 'green');
+  Y.applyUpdate(yDoc, Y.encodeStateAsUpdate(other), 'remote');
+  expectColors('white', 'green');
+
+  // Redo and Undo bring items back.
+  yDoc.transact(() => model.props.rows.push({ color: 'black' }), 'user');
+  undoManager.undo();
+  undoManager.redo();
+  expectColors('white', 'green', 'black');
+  paint(2, 'grey');
+  expectColors('white', 'green', 'grey');
+  yDoc.transact(() => model.props.rows.splice(0, 1), 'user');
+  expectColors('green', 'grey');
+  undoManager.undo();
+  expectColors('white', 'green', 'grey');
+  paint(0, 'pink');
+  expectColors('pink', 'green', 'grey');
+});
+
+test('the models of a block in two stores both follow changes inside of a prop', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'table');
+  yBlock.set('sys:children', new Y.Array());
+  const sides = [0, 1].map(() => {
+    const onChange = vi.fn();
+    const block = new Block(doc.schema, yBlock, undefined, { onChange });
+    const { props } = block.model as TableModel;
+    const seen = vi.fn();
+    const stop = effect(() => seen(props.cols$.value, props.rows$.value));
+    return { onChange, props, seen, stop };
+  });
+  const [first, second] = sides;
+  const expectChange = (change: () => void, inside = true) => {
+    sides.forEach(({ onChange, seen }) => {
+      onChange.mockClear();
+      seen.mockClear();
+    });
+    change();
+    sides.forEach(({ onChange, props, seen }) => {
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(seen).toHaveBeenCalled();
+      if (inside) {
+        expect(seen).toHaveBeenCalledTimes(1);
+      }
+      expect(props.cols$.value).toEqual(yBlock.toJSON()['prop:cols']);
+      expect(props.rows$.value).toEqual(yBlock.toJSON()['prop:rows']);
+    });
+  };
+
+  expectChange(() => {
+    second.props.cols.a = { color: 'white' };
+  });
+  // Also after either has replaced the prop.
+  for (const { props } of [first, second, first]) {
+    expectChange(() => {
+      props.cols = { a: { color: 'white' } };
+    }, false);
+    expectChange(() => {
+      props.rows = [{ color: 'white' }];
+    }, false);
+    for (const { props } of sides) {
+      expectChange(() => {
+        props.cols.a.color += '!';
+      });
+      expectChange(() => {
+        props.rows[0].color += '!';
+      });
+      expectChange(() => {
+        props.cols.b = { color: 'black' };
+      });
+    }
+  }
+  sides.forEach(({ stop }) => stop());
+});
+
 test('a failing effect of one prop does not keep changes from other blocks', () => {
   const doc = createTestDoc();
   const yDoc = new Y.Doc();

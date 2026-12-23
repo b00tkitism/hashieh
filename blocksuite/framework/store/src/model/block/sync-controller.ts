@@ -8,6 +8,7 @@ import {
   Boxed,
   createYProxy,
   native2Y,
+  type ProxyOptions,
   type Text,
   type UnRecord,
   y2Native,
@@ -17,6 +18,17 @@ import type { Store } from '../store/store.js';
 import { BlockModel } from './block-model.js';
 import type { YBlock } from './types.js';
 import { internalPrimitives } from './zod.js';
+
+type PropListener = NonNullable<ProxyOptions<unknown>['onChange']>;
+
+/**
+ * Who follows a shared array or map. It has only one proxy, which the models of
+ * the same block in several stores share, but each model has its own signals.
+ */
+const propListeners = new WeakMap<
+  Y.Array<unknown> | Y.Map<unknown>,
+  Map<SyncController, PropListener>
+>();
 
 /**
  * @internal
@@ -274,18 +286,29 @@ export class SyncController {
   private _getPropsProxy(name: string, value: unknown) {
     const update = () =>
       this._setSignal(this.model.props as UnRecord, name, y2Native(value));
+    const onChange: PropListener = (_, isLocal, transaction) => {
+      this.onChange?.(name, isLocal);
+      if (!transaction || value instanceof Y.Text) {
+        update();
+        return;
+      }
+      // The signal gets a copy of the whole prop. One for each change inside
+      // of it would freeze the app when many cells of a database change.
+      (transaction.origin?.outdated ?? this._outdated).add(update);
+    };
+    if (
+      !(value instanceof Y.Array || value instanceof Y.Map) ||
+      Boxed.is(value)
+    ) {
+      return createYProxy(value, { texts: this._texts, onChange });
+    }
+    const listeners = propListeners.get(value) ?? new Map();
+    propListeners.set(value, listeners);
+    listeners.set(this, onChange);
     return createYProxy(value, {
       texts: this._texts,
-      onChange: (_, isLocal, transaction) => {
-        this.onChange?.(name, isLocal);
-        if (!transaction || value instanceof Y.Text) {
-          update();
-          return;
-        }
-        // The signal gets a copy of the whole prop. One for each change inside
-        // of it would freeze the app when many cells of a database change.
-        (transaction.origin?.outdated ?? this._outdated).add(update);
-      },
+      onChange: (...change) =>
+        [...listeners.values()].forEach(listener => listener(...change)),
     });
   }
 

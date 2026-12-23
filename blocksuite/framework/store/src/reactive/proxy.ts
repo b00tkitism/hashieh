@@ -41,7 +41,7 @@ export class ReactiveYArray extends BaseReactiveYData<
           const _arr = [change.insert].flat();
 
           const proxyList = _arr.map(value =>
-            createYProxy(value, force ? this._options : undefined)
+            createYProxy(value, this._options)
           );
 
           this._updateWithSkip(() => {
