@@ -75,6 +75,7 @@ export function setupCustomElements(di: Container) {
     const base = original(provider) as GfxViewInteractionConfig;
     return {
       ...base,
+      keepsSize: model => !!customElementOf(model as unknown as Model),
       handleResize: context => {
         const custom = customElementOf(context.model as unknown as Model);
         if (!custom) {

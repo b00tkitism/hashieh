@@ -367,6 +367,73 @@ await check('only its handles give it another size', async page => {
   near(await view(), [150, 90], 'view');
 });
 
+await check('aligning moves it and leaves its size', async page => {
+  await setup(page);
+  await open(page);
+  await page.evaluate(() => {
+    const add = input => edit(doc => canvas.insertElement(doc, input));
+    const small = { bounds: [30, 0, 200, 50] };
+    window.items = {
+      free: add(uml(small)),
+      fixed: add(
+        uml({ flavour: 'org.example.cards:fixed', bounds: [0, 100, 100, 60] })
+      ),
+      note: add({ kind: 'note', text: 'Plain', bounds: [60, 200, 300, 100] }),
+      shape: add({ kind: 'shape', shape: 'rect', bounds: [90, 350, 80, 40] }),
+    };
+    items.inner = add(uml({ bounds: [20, 420, 120, 60] }));
+    items.group = add({ kind: 'group', children: [items.inner] });
+    window.read = () =>
+      Object.fromEntries(
+        Object.entries(items).map(([key, id]) => [
+          key,
+          [
+            ...canvas.element(id).bounds,
+            store.getBlock(id)?.model.props.edgeless?.scale ?? 1,
+          ],
+        ])
+      );
+  });
+  await settle(page);
+  const read = () => page.evaluate(() => read());
+  const align = async name => {
+    await page.evaluate(() => {
+      const { inner: _, ...elements } = items;
+      gfx.selection.set({ elements: Object.values(elements), editing: false });
+    });
+    await page.waitForTimeout(500);
+    const menu = page.locator(
+      'editor-toolbar editor-menu-button[aria-label=alignment-menu]'
+    );
+    await menu.getByLabel('Align objects').first().click();
+    await menu.getByLabel(name, { exact: true }).click();
+    await settle(page);
+  };
+  const sizes = value =>
+    Object.fromEntries(
+      Object.entries(value).map(([key, bounds]) => [key, bounds.slice(2)])
+    );
+  const before = await read();
+  for (const name of ['Align left', 'Auto arrange']) {
+    await align(name);
+    const after = await read();
+    assert.deepEqual(sizes(after), sizes(before), name);
+    if (name === 'Align left') {
+      for (const [key, [x]] of Object.entries(after)) {
+        assert.equal(x, 0, key);
+      }
+    }
+  }
+  await align('Resize & Align');
+  const { note, shape, ...own } = sizes(await read());
+  // Others get the same height, and a note its scale.
+  assert.deepEqual(shape, [400, 200, 1]);
+  assert.equal(note[1], 200);
+  assert(note[2] > 1);
+  const { note: _, shape: __, ...expected } = sizes(before);
+  assert.deepEqual(own, expected);
+});
+
 await check('each kind has its own handles and ends', async page => {
   await setup(page);
   await open(page);
