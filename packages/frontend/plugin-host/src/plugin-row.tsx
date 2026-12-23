@@ -79,6 +79,8 @@ export function PluginRow({
   const entries = [...runtime.entries.values()];
   const name = (id: string) => runtime.entries.get(id)?.manifest.name ?? id;
   const enabled = isEnabled(status);
+  // One that failed or waits for a reload stays approved and keeps its IDs.
+  const approved = !enabled && source.installed && source.enabled;
   const issue = enabled ? undefined : blocked;
   const statusKey = status === 'pending reload' ? 'pending' : status;
   const toggleLabel = enabled ? t.Disable() : t.Enable();
@@ -95,8 +97,8 @@ export function PluginRow({
     .dependents(manifest.id)
     .map(entry => entry.manifest.name);
 
-  function changeEnabled() {
-    if (!enabled) {
+  function changeEnabled(enable: boolean) {
+    if (enable) {
       const { name, version, id, tier, capabilities } = manifest;
       const message = [
         source.base,
@@ -114,7 +116,7 @@ export function PluginRow({
       }
     }
     if (
-      enabled &&
+      !enable &&
       dependents.length &&
       !confirm(
         t['com.affine.plugins.disable-dependents']({
@@ -125,9 +127,12 @@ export function PluginRow({
     ) {
       return;
     }
+    if (!enable && !mayStop()) {
+      return;
+    }
     perform(async () => {
-      await runtime.enable(manifest.id, !enabled);
-      if (!enabled && !source.installed) {
+      await runtime.enable(manifest.id, enable);
+      if (enable && !source.installed) {
         throw new Error(entry.reason ?? 'Installation failed');
       }
       if (
@@ -242,7 +247,7 @@ export function PluginRow({
             className={source.updateFrom ? 'ext-update' : undefined}
             disabled={busy || !!issue}
             aria-describedby={issue ? issueId : undefined}
-            onClick={changeEnabled}
+            onClick={() => changeEnabled(true)}
           >
             {source.updateFrom
               ? 'Update'
@@ -258,7 +263,7 @@ export function PluginRow({
             title={`${toggleLabel} ${manifest.name}`}
             disabled={busy || !!issue}
             aria-describedby={issue ? issueId : undefined}
-            onClick={changeEnabled}
+            onClick={() => changeEnabled(!enabled)}
           >
             <span />
           </button>
@@ -276,6 +281,15 @@ export function PluginRow({
           onClick={changeRevision}
         >
           {source.alternate.action} to {source.alternate.manifest.version}
+        </button>
+      )}
+      {approved && (
+        <button
+          className="ext-revision"
+          disabled={busy}
+          onClick={() => changeEnabled(false)}
+        >
+          {t.Disable()}
         </button>
       )}
       {issue ? (

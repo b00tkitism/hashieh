@@ -13,6 +13,7 @@ import type { Json } from './json';
 import { bounded, Lifetime, Signal } from './lifetime';
 import { dropLocal } from './local';
 import {
+  findConflict,
   type Manifest,
   manifest as manifestSchema,
   resolvePlugins,
@@ -226,11 +227,15 @@ export class Host {
         this.errors.push(String(err));
       }
     }
-    const { order, failures } = resolvePlugins(
-      candidates,
-      this.options.platform,
-      this.options.version
-    );
+    await this.configureAll(candidates);
+    this.update();
+  }
+
+  // A plugin that cannot load leaves its IDs free. Resolve the others again,
+  // so that a plugin it kept out runs instead of neither.
+  private async configureAll(candidates: Map<string, Manifest>) {
+    const { platform, version } = this.options;
+    const { order, failures } = resolvePlugins(candidates, platform, version);
     for (const [id, reason] of failures) {
       const entry = this.requireEntry(id);
       entry.status = 'disabled';
@@ -238,11 +243,28 @@ export class Host {
     }
     for (const id of order) {
       const entry = this.requireEntry(id);
-      if (!entry.lifetime.disposed) {
+      if (entry.lifetime.disposed) {
+        continue;
+      }
+      if (entry.status === 'disabled') {
+        entry.status = 'discovered';
+        entry.reason = undefined;
+      }
+      if (entry.status === 'discovered') {
         await this.configure(entry, 'startup');
       }
     }
-    this.update();
+    const loaded = order.filter(
+      id => this.requireEntry(id).status !== 'failed'
+    );
+    if (failures.size && loaded.length < order.length) {
+      // Those that run come first, which lets them keep what they claim.
+      const remaining = new Map<string, Manifest>();
+      for (const id of [...loaded, ...failures.keys()]) {
+        remaining.set(id, this.requireEntry(id).manifest);
+      }
+      await this.configureAll(remaining);
+    }
   }
 
   private requireEntry(id: string) {
@@ -691,6 +713,7 @@ export class Host {
       entry.source.savedApproval = `disabled:${entry.source.approval}`;
     }
     entry.source.enabled = false;
+    entry.reason = undefined;
     this.dispose(entry);
     entry.status = entry.plugin?.configure ? 'pending reload' : 'disabled';
   }
@@ -706,11 +729,20 @@ export class Host {
       );
     }
     const { platform, version } = this.options;
+    const running = [...this.entries.values()]
+      .filter(({ status }) => isEnabled(status))
+      .map(({ manifest }) => manifest);
     // One that failed or waits for a reload still gets its IDs at the next
-    // start, so it counts until the user disables it.
+    // start, so it counts until the user disables it. If a running plugin has
+    // them now, only that one counts.
     const claimed = [...candidates.values()].filter(({ id }) => {
-      const { source, status } = this.requireEntry(id);
-      return source.enabled && status !== 'disabled';
+      const { manifest, source, status } = this.requireEntry(id);
+      return (
+        isEnabled(status) ||
+        (source.enabled &&
+          status !== 'disabled' &&
+          !findConflict(manifest, running))
+      );
     });
     const { order, failures } = resolvePlugins(
       candidates,

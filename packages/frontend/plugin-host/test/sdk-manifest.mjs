@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import Ajv from 'ajv';
+import { createKeybindingsHandler } from 'tinykeys';
 import ts from 'typescript';
 
 import { loadModule } from './load-module.mjs';
@@ -54,7 +55,60 @@ export async function checkManifests(sdk, slotProps) {
   for (const { id, props, file } of rendered) {
     assert.deepEqual(props.sort(), slotProps.get(id).sort(), `${file}: ${id}`);
   }
-  return { manifests: cases.length, slots: names.length };
+  return {
+    manifests: cases.length,
+    slots: names.length,
+    shortcuts: await checkShortcuts(sdk),
+  };
+}
+
+// Doctor may only reject a key name that the app's own matcher ignores.
+async function checkShortcuts(sdk) {
+  const { checkShortcut, codes, keys } = await import(
+    pathToFileURL(resolve(sdk, 'packages/cli/shortcuts.mjs')).href
+  );
+  const previous = globalThis.KeyboardEvent;
+  globalThis.KeyboardEvent = class {
+    getModifierState = () => false;
+    constructor(key, code) {
+      Object.assign(this, { key, code });
+    }
+  };
+  try {
+    const fires = (binding, key, code) => {
+      let count = 0;
+      createKeybindingsHandler({ [binding]: () => count++ })(
+        new KeyboardEvent(key, code)
+      );
+      return count === 1;
+    };
+    const cases = [
+      ...[...keys].flatMap(name =>
+        [name, name.toLowerCase(), name.toUpperCase()].map(binding => [
+          binding,
+          name,
+          'Other',
+        ])
+      ),
+      ...[...codes].flatMap(name =>
+        [name, name.toLowerCase()].map(binding => [binding, 'Other', name])
+      ),
+    ];
+    for (const [binding, key, code] of cases) {
+      const { errors } = checkShortcut(binding);
+      if (fires(binding, key, code)) {
+        assert.deepEqual(errors, [], binding);
+      } else {
+        const other = [...keys].some(
+          name => name.toLowerCase() === binding.toLowerCase()
+        );
+        assert.equal(errors.length > 0, !other, binding);
+      }
+    }
+    return cases.length;
+  } finally {
+    globalThis.KeyboardEvent = previous;
+  }
 }
 
 function paths(issue) {

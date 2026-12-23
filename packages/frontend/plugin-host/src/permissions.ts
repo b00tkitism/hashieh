@@ -22,11 +22,11 @@ export function permissionDescription(
   return `${capability}: ${descriptions[capability]}`;
 }
 
+// Only what the host acts on. A server in the approval would read as a limit,
+// so `hosts` and `optionalCapabilities` belong here once the host enforces them.
 function requirements(manifest: Manifest) {
   return new Set([
     ...manifest.capabilities,
-    ...(manifest.optionalCapabilities ?? []).map(key => `${key} (optional)`),
-    ...(manifest.hosts ?? []).map(host => `Server ${host}`),
     `SDK ${manifest.sdkVersion}`,
     ...Object.entries(manifest.dependencies).map(
       ([id, range]) => `${id}@${range}`

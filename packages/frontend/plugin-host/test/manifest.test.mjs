@@ -297,6 +297,201 @@ test('a command that AFFiNE already uses does not count as a failed start', asyn
   }
 });
 
+const graphCommand = {
+  commands: [{ id: 'graph.open', title: 'Open graph' }],
+};
+
+test('a plugin that cannot load leaves its IDs to the next one that claims them', async () => {
+  for (const order of [rivals, rivals.toReversed()]) {
+    const [owner, other] = order;
+    const child = 'org.example.child';
+    const storage = memory();
+    const start = async (broken, awaitingFiles) => {
+      const runtime = createHost({ storage });
+      await runtime.load([
+        {
+          ...rival(owner, [], graphCommand),
+          awaitingFiles: () => awaitingFiles,
+          ...(broken && {
+            load: async () => {
+              throw new Error('Offline');
+            },
+          }),
+        },
+        fixture(child, { dependencies: { [other]: '^1' } }),
+        rival(other, [], graphCommand),
+      ]);
+      await runtime.start();
+      const status = id => runtime.entries.get(id).status;
+      return { runtime, status };
+    };
+    // A missing download is never counted, so this can repeat for ever.
+    for (let i = 0; i < 5; i++) {
+      const { runtime, status } = await start(true, true);
+      assert.equal(status(owner), 'failed');
+      assert.equal(status(other), 'active');
+      assert.equal(status(child), 'configured');
+      for (const id of [other, child]) {
+        assert.equal(runtime.entries.get(id).reason, undefined);
+      }
+      assert.equal(await runtime.execute('graph.open'), other);
+      // The running plugin can still be changed, and the other one names it.
+      const issues = runtime.enableIssues();
+      assert.equal(issues.has(other), false);
+      assert(issues.get(owner).includes(other));
+    }
+    const { runtime, status } = await start(false);
+    assert.equal(status(other), 'disabled');
+    assert.equal(await runtime.execute('graph.open'), owner);
+    assert.match(runtime.entries.get(child).reason, /graph\.open/);
+  }
+});
+
+test('a plugin that takes over does not displace one that is already running', async () => {
+  const ids = ['com.first.graph', 'org.second.graph', 'net.third.graph'];
+  const contributes = [['a'], ['a', 'b'], ['b']].map(names => ({
+    commands: names.map(name => ({ id: `graph.${name}`, title: name })),
+  }));
+  const runtime = createHost();
+  await runtime.load(
+    ids.map((pluginId, index) => ({
+      ...fixture(pluginId, { contributes: contributes[index] }),
+      ...(index === 0 && {
+        load: async () => {
+          throw new Error('Broken');
+        },
+      }),
+    }))
+  );
+  const [first, second, third] = ids.map(key => runtime.entries.get(key));
+  assert.equal(first.status, 'failed');
+  assert.equal(second.status, 'disabled');
+  assert.match(second.reason, /net\.third\.graph.*graph\.b/);
+  assert.equal(third.status, 'configured');
+});
+
+test('the settings let a user disable a failed plugin and then install its rival', async () => {
+  const window = new Window();
+  const globals = {
+    window,
+    document: window.document,
+    confirm: () => true,
+    location: { reload() {} },
+  };
+  const previous = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, {
+    IS_REACT_ACT_ENVIRONMENT: true,
+    window,
+    document: window.document,
+  });
+  try {
+    const { createRoot } = await import('react-dom/client');
+    const React = await import('react');
+    const [first, second] = rivals;
+    const saved = [];
+    const runtime = createHost({
+      setEnabled: async (...change) => {
+        saved.push(change.slice(0, 2));
+      },
+    });
+    await runtime.load([
+      {
+        ...rival(first, [], graphCommand),
+        load: async () => ({
+          activate() {
+            throw new Error('Broken');
+          },
+        }),
+      },
+      {
+        ...rival(second, [], graphCommand),
+        installed: false,
+        enabled: false,
+      },
+    ]);
+    await runtime.start();
+    assert.equal(runtime.entries.get(first).status, 'failed');
+    const labels = new Proxy(
+      {},
+      { get: (_, key) => () => String(key).split('.').at(-1) }
+    );
+    const { PluginRow } = await loadModule(
+      '../src/plugin-row.tsx',
+      { ...globals, React },
+      {
+        react: React,
+        '@affine/i18n': { useI18n: () => labels, I18n: labels },
+        './runtime': { host: runtime, usePluginRevision: () => 0 },
+      }
+    );
+    const { act, createElement } = React;
+    const el = window.document.createElement('div');
+    window.document.body.append(el);
+    const root = createRoot(el);
+    let operation;
+    const press = async (pluginId, label) => {
+      const issues = runtime.enableIssues();
+      await act(async () =>
+        root.render(
+          [...runtime.entries.values()].map(entry =>
+            createElement(PluginRow, {
+              key: entry.manifest.id,
+              entry,
+              blocked: issues.get(entry.manifest.id),
+              runtime,
+              busy: false,
+              open: false,
+              toggle() {},
+              perform(run) {
+                operation = run();
+              },
+            })
+          )
+        )
+      );
+      const button = [
+        ...el.querySelectorAll(`[data-plugin="${pluginId}"] button`),
+      ].find(
+        item => (item.getAttribute('aria-label') ?? item.textContent) === label
+      );
+      assert(button, `${pluginId} has no ${label} button`);
+      if (button.disabled) {
+        return false;
+      }
+      await act(async () => button.click());
+      await operation;
+      return true;
+    };
+    assert.equal(await press(second, 'install'), false);
+    assert.equal(await press(first, 'Disable'), true);
+    assert.deepEqual(saved, [[first, false]]);
+    const { status, reason } = runtime.entries.get(first);
+    assert.deepEqual(
+      { status, reason },
+      { status: 'disabled', reason: undefined }
+    );
+    assert.equal(await press(second, 'install'), true);
+    assert.equal(await runtime.execute('graph.open'), second);
+    await act(async () => root.unmount());
+  } finally {
+    Object.assign(globalThis, previous);
+    window.close();
+  }
+});
+
+test('the update prompt lists only requirements that the host acts on', async () => {
+  const { manifest } = await loadModule('../src/manifest.ts');
+  const { changes } = await loadModule('../src/permissions.ts');
+  const make = fields =>
+    manifest.parse(fixture(id, { capabilities: ['net'], ...fields }).manifest);
+  const next = make({
+    hosts: ['api.example.org'],
+    optionalCapabilities: ['ai.generate'],
+  });
+  assert.deepEqual(changes(make({}), next), []);
+  assert.deepEqual(changes(next, make({})), []);
+});
+
 test('plugins cannot share an inline attribute, but views and tools stay separate', async () => {
   const { findConflict, manifest } = await loadModule('../src/manifest.ts');
   const make = (pluginId, contributes) =>
