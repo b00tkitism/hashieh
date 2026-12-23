@@ -449,3 +449,42 @@ for (const [file, symbols] of Object.entries(seams)) {
     }
   });
 }
+
+test('the theme variables of plugins follow variables that AFFiNE still has', async () => {
+  const theme = await loadModule('../src/theme.ts');
+  const { controlStyle } = await loadModule('../src/control-style.ts');
+  const css = await readFile(
+    new URL(
+      '../../../../node_modules/@toeverything/theme/dist/style.css',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  const blocks = selector =>
+    [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, name]) => name.trim() === selector)
+      .map(([, , body]) => body)
+      .join(';');
+  const [root, light, dark] = [
+    ':root',
+    '[data-theme=light]',
+    '[data-theme=dark]',
+  ].map(blocks);
+  const sources = new Set(
+    [...controlStyle.matchAll(/var\((--affine-(?!ext-)[\w-]+)/g)].map(
+      ([, name]) => name
+    )
+  );
+  for (const [token, [source]] of Object.entries(theme.themeTokens)) {
+    assert(theme.themeStyle.includes(`${token}:`), token);
+    if (source) sources.add(source);
+  }
+  assert(sources.size > 8, 'The style sheets were not read');
+  for (const source of sources) {
+    // A colour has to change with the theme.
+    const scopes = source.startsWith('--affine-v2-') ? [light, dark] : [root];
+    for (const scope of scopes) {
+      assert(scope.includes(`${source}:`), `AFFiNE no longer has ${source}`);
+    }
+  }
+});

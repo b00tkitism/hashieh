@@ -12,6 +12,7 @@ import type { coreScopes, coreServices } from '../src/core-services';
 import type { PluginError } from '../src/errors';
 import type { ExtensionRegistry } from '../src/extension-registry';
 import type { manifest } from '../src/manifest';
+import type { ThemeToken } from '../src/theme';
 
 // TypeScript compares method parameters loosely. Function properties are
 // compared strictly, so a host cannot quietly accept less than it documents.
@@ -102,6 +103,9 @@ export function contract(
   error satisfies SDK.PluginError;
   error.code satisfies SDK.PluginError['code'];
   ({}) as SDK.PluginError['code'] satisfies PluginError['code'];
+  // The variables that the SDK names are those that the host defines.
+  ({}) as SDK.ThemeToken satisfies ThemeToken;
+  ({}) as ThemeToken satisfies SDK.ThemeToken;
 }
 
 // AFFiNE's classes have private fields and their live values can be written,

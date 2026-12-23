@@ -363,6 +363,35 @@ await check('checkboxes, selects and tabs are drawn and usable', async page => {
   assert(!(await page.getByRole('textbox', { name: 'In A' }).isVisible()));
 });
 
+await check(
+  'theme variables work in every place and follow the theme',
+  async page => {
+    await page.evaluate(() => {
+      // Also where a part of the page has a theme of its own.
+      document.body.innerHTML =
+        '<div class="mine"></div><div data-theme="dark"><div class="mine"></div></div>';
+      ui.injectStyle(
+        '.mine { color: var(--affine-ext-text); background: var(--affine-ext-surface);' +
+          ' border: 1px solid var(--affine-ext-line); border-radius: var(--affine-ext-radius) }'
+      );
+    });
+    const look = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.mine')].map(el => {
+          const css = getComputedStyle(el);
+          return [css.color, css.backgroundColor, css.borderTopColor];
+        })
+      );
+    const [outer, inner] = await look();
+    assert.notDeepEqual(outer, inner);
+    await page.evaluate(
+      () => (document.documentElement.dataset.theme = 'dark')
+    );
+    const [now] = await look();
+    assert.deepEqual(now, inner);
+  }
+);
+
 await browser.close();
 console.log(failures.length ? `${failures.length} failed` : 'All passed');
 process.exitCode = failures.length ? 1 : 0;
