@@ -253,9 +253,28 @@ export class EdgelessFrameManager extends GfxExtension {
       });
   }
 
+  // Which group lists an element, by the data of the last transaction. A new
+  // group gets its model, and a changed one its list, only after new blocks.
+  private _groupOf?: Map<string, string>;
+
+  private _getListingGroup(id: string) {
+    if (!this._groupOf) {
+      this._groupOf = new Map();
+      for (const [group, element] of this.gfx.surface?.elements.getValue() ??
+        []) {
+        const children = element.get('children');
+        if (!(children instanceof Y.Map)) continue;
+        for (const child of children.keys()) {
+          this._groupOf.set(child, group);
+        }
+      }
+    }
+    return this._groupOf.get(id);
+  }
+
   /** Whether a new block has its place already, or holds the frame itself. */
   private _isPlaced(id: string, frame: FrameBlockModel) {
-    if (this._getListingFrame(id)) return true;
+    if (this._getListingFrame(id) || this._getListingGroup(id)) return true;
 
     const visited = new Set<string>();
     let current: string | undefined = frame.id;
@@ -263,8 +282,7 @@ export class EdgelessFrameManager extends GfxExtension {
       if (current === id) return true;
       visited.add(current);
       current =
-        this._getListingFrame(current) ??
-        this.gfx.surface?.getGroup(current)?.id;
+        this._getListingFrame(current) ?? this._getListingGroup(current);
     }
     return false;
   }
@@ -281,6 +299,7 @@ export class EdgelessFrameManager extends GfxExtension {
     let placing = true;
     const onTransaction = ({ local, origin }: Y.Transaction) => {
       placing = local && !(origin instanceof Y.UndoManager);
+      this._groupOf = undefined;
     };
     doc.spaceDoc.on('beforeObserverCalls', onTransaction);
     this._disposable.add(() =>

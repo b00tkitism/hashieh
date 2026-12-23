@@ -2389,3 +2389,245 @@ test('a group moves and goes in the transaction that made it', async t => {
   });
   assert.deepEqual(note.data(), before);
 });
+
+test('new blocks that a plugin groups over a frame belong to the group', async t => {
+  const note = await setup(t);
+  const { doc, canvas, surface, gfx } = note;
+  const outer = note.draw(-100, -100, 2000, 2000);
+  // Each case has its own row: a new frame would take in what is under it.
+  let y = 0;
+  const parts = {
+    note: x =>
+      canvas.insertElement(doc, { kind: 'note', bounds: [x, y, 300, 100] }),
+    image: x => canvas.insertImage(doc, picture([x, y, 80, 80])),
+    frame: x => canvas.insertElement(doc, frame(x, y, 200, 80)),
+    shape: x => canvas.insertElement(doc, shape(x, y)),
+  };
+  const groupings = {
+    insert: children => canvas.insertElement(doc, { kind: 'group', children }),
+    arrange: ids => canvas.arrange(doc, ids, { group: true }),
+  };
+  const held = [];
+  for (const [part, make] of Object.entries(parts)) {
+    for (const [how, join] of Object.entries(groupings)) {
+      const what = `${part}, ${how}`;
+      const [a, b, group] = await oneStep(note, () =>
+        note.edit(() => {
+          const ids = [make(0), make(500)];
+          return [...ids, join(ids)];
+        })
+      ).catch(error => {
+        throw new Error(what, { cause: error });
+      });
+      held.push(group);
+      assert.deepEqual(note.children(outer), held.toSorted(), what);
+      assert.deepEqual(note.children(group), [a, b].sort(), what);
+      for (const id of [a, b]) {
+        assert.equal(canvas.element(id).parent, group, what);
+        assert.equal(gfx.getElementById(id).group.id, group, what);
+      }
+      const copy = await setup(t, Y.encodeStateAsUpdate(note.store.spaceDoc));
+      assert.equal(copy.canvas.element(a).parent, group, what);
+      await oneStep(note, () =>
+        note.edit(() =>
+          canvas.updateElement(doc, group, { kind: 'group', children: [b] })
+        )
+      );
+      assert.deepEqual(note.children(group), [b], what);
+      assert.equal(canvas.element(a).parent, outer, what);
+      held.push(a);
+      y += 150;
+    }
+  }
+  // Into a group that is there already, and into one inside a new group.
+  const [first, second, group] = await note.edit(() => {
+    const ids = [parts.shape(0), parts.shape(300)];
+    return [...ids, groupings.insert(ids)];
+  });
+  const late = await oneStep(note, () =>
+    note.edit(() => {
+      const id = parts.note(800);
+      canvas.updateElement(doc, group, {
+        kind: 'group',
+        children: [first, second, id],
+      });
+      return id;
+    })
+  );
+  assert.equal(canvas.element(late).parent, group);
+  y += 150;
+  const [deep, inner, top] = await oneStep(note, () =>
+    note.edit(() => {
+      const deep = parts.note(0);
+      const inner = groupings.insert([deep, parts.image(500)]);
+      return [deep, inner, groupings.insert([inner, parts.frame(1000)])];
+    })
+  );
+  assert.equal(canvas.element(deep).parent, inner);
+  assert.equal(canvas.element(inner).parent, top);
+  held.push(group, top);
+  assert.deepEqual(note.children(outer), held.toSorted());
+  assert.equal(surface.getElementById(top).descendantElements.length, 4);
+});
+
+test('a new frame can hold a new group with the frame under its centre', async t => {
+  const note = await setup(t);
+  const { doc, canvas } = note;
+  const under = note.draw(0, 0, 1000, 1000);
+  const [holder, group] = await oneStep(note, () =>
+    note.edit(() => {
+      const other = canvas.insertElement(doc, shape(3000, 0));
+      const children = [under, other];
+      const group = canvas.insertElement(doc, { kind: 'group', children });
+      return [
+        canvas.insertElement(doc, {
+          ...frame(100, 100, 200, 200),
+          children: [group],
+        }),
+        group,
+      ];
+    })
+  );
+  assert.deepEqual(note.children(holder), [group]);
+  assert.deepEqual(note.children(under), []);
+  assert.equal(canvas.element(holder).parent, undefined);
+});
+
+test('an element that a group and a frame both list leaves the group', async t => {
+  const note = await setup(t);
+  const { doc, canvas, gfx } = note;
+  const outer = note.draw(-100, -100, 1000, 1000);
+  const [a, b, group] = await note.edit(() => {
+    const ids = [shape(0, 0), shape(300, 0)].map(input =>
+      canvas.insertElement(doc, input)
+    );
+    return [
+      ...ids,
+      canvas.insertElement(doc, { kind: 'group', children: ids }),
+    ];
+  });
+  // Two people at once: one groups it, the other puts it into the frame.
+  const { props } = gfx.getElementById(outer);
+  note.store.transact(() => (props.childElementIds[a] = true));
+  await settled();
+  await oneStep(note, () =>
+    note.edit(() =>
+      canvas.updateElement(doc, group, { kind: 'group', children: [b] })
+    )
+  );
+  assert.deepEqual(note.children(group), [b]);
+  assert.deepEqual(note.children(outer), [a, group].sort());
+});
+
+test('a connector keeps its route to a mind map or group through Undo and Redo', async t => {
+  const holders = {
+    mindmap: {
+      make: ({ canvas, doc }) =>
+        canvas.insertElement(doc, {
+          kind: 'mindmap',
+          bounds: [0, 0, 100, 100],
+          root: { text: 'Root', children: [{ text: 'A' }, { text: 'B' }] },
+        }),
+      grow: ({ canvas, doc }, id) => {
+        const { root } = canvas.element(id);
+        const children = [...root.children, { text: 'C' }];
+        canvas.updateElement(doc, id, {
+          kind: 'mindmap',
+          root: { ...root, children },
+        });
+      },
+      shrink: ({ canvas, doc }, id) => {
+        const { root } = canvas.element(id);
+        const children = root.children.slice(1);
+        canvas.updateElement(doc, id, {
+          kind: 'mindmap',
+          root: { ...root, children },
+        });
+      },
+    },
+    group: {
+      make: ({ canvas, doc }) =>
+        canvas.insertElement(doc, {
+          kind: 'group',
+          children: [0, 200, 400].map(y =>
+            canvas.insertElement(doc, shape(0, y))
+          ),
+        }),
+      grow: ({ canvas, doc }, id) => {
+        const { children } = canvas.element(id);
+        const added = canvas.insertElement(doc, shape(0, 600));
+        canvas.updateElement(doc, id, {
+          kind: 'group',
+          children: [...children, added],
+        });
+      },
+      shrink: ({ canvas, doc }, id) => {
+        const { children } = canvas.element(id);
+        canvas.updateElement(doc, id, {
+          kind: 'group',
+          children: children.filter(
+            child => canvas.element(child).bounds[1] !== 400
+          ),
+        });
+      },
+    },
+  };
+  for (const [kind, { make, ...changes }] of Object.entries(holders)) {
+    for (const [change, apply] of Object.entries(changes)) {
+      for (const mode of ['straight', 'orthogonal', 'curve']) {
+        for (const together of [true, false]) {
+          const what = `${kind}, ${change}, ${mode}, ${together}`;
+          const note = await setup(t);
+          const { doc, canvas, surface, history } = note;
+          const holder = await note.edit(() => make(note));
+          const [box] = await note.insert(shape(-400, -600));
+          history.stopCapturing();
+          const steps = history.undoStack.length;
+          const connect = () =>
+            canvas.insertElement(doc, link(box, holder, mode));
+          let edge;
+          if (together) {
+            edge = await note.edit(() => {
+              apply(note, holder);
+              return connect();
+            });
+          } else {
+            await note.edit(() => apply(note, holder));
+            history.stopCapturing();
+            edge = await note.edit(connect);
+          }
+          const state = () => {
+            const { xywh, absolutePath } = surface.getElementById(edge);
+            const { x, y, w, h } = surface.getElementById(holder);
+            return JSON.stringify([xywh, absolutePath, x, y, w, h]);
+          };
+          const before = state();
+          while (history.undoStack.length > steps) {
+            history.undo();
+            await settled();
+          }
+          while (history.redoStack.length) {
+            history.redo();
+            await settled();
+          }
+          assert.equal(state(), before, what);
+          await note.edit(() =>
+            canvas.updateElement(doc, box, {
+              kind: 'shape',
+              bounds: [-500, -650, 100, 60],
+            })
+          );
+          const copy = await setup(
+            t,
+            Y.encodeStateAsUpdate(note.store.spaceDoc)
+          );
+          assert.equal(
+            surface.getElementById(edge).xywh,
+            copy.surface.getElementById(edge).xywh,
+            what
+          );
+        }
+      }
+    }
+  }
+});

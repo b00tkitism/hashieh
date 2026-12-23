@@ -520,7 +520,12 @@ export function canvasElements(
     if ([...leaving, ...(moving ? contents(id) : [])].some(locked)) {
       throw new PluginError('read_only', 'Group elements are locked');
     }
-    leaving.forEach(child => layout.join(child, layout.parent(id)));
+    for (const child of leaving) {
+      layout.join(child, layout.parent(id));
+      // Someone else can have put it into a frame, which then counts as its
+      // parent, while this group still lists it.
+      mapDetails(id)?.delete(child);
+    }
     children
       ?.filter(child => !current.children.includes(child))
       .forEach(child => layout.join(child, id));
