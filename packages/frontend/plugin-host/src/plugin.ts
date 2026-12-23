@@ -161,6 +161,8 @@ export type Options = {
   modules: Record<string, unknown>;
   /** AFFiNE's service classes, for internals plugins. */
   services?: Record<string, unknown>;
+  /** The scopes in which they, and a plugin's own services, are registered. */
+  scopes?: Record<string, unknown>;
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
     Watchable & {
       /** Without it, unfinished starts go unnoticed. */

@@ -224,13 +224,14 @@ function checkMembers(value, type, path) {
 
 // The class objects need the whole app. sdk-types.ts compares their members and
 // core-services.test.mjs resolves them.
-const coreServices = Object.fromEntries(
-  checker
-    .getPropertiesOfType(declaration(internals, 'CoreServices'))
-    .map(service => [service.getName(), {}])
-);
-assert(Object.keys(coreServices).length > 0);
-const runtime = createHost({ platform: 'desktop', services: coreServices });
+const [services, scopes] = ['CoreServices', 'CoreScopes'].map(table => {
+  const members = checker
+    .getPropertiesOfType(declaration(internals, table))
+    .map(member => [member.getName(), {}]);
+  assert(members.length > 0);
+  return Object.fromEntries(members);
+});
+const runtime = createHost({ platform: 'desktop', services, scopes });
 const document = new Y.Doc();
 const workspace = {
   id: 'notes',

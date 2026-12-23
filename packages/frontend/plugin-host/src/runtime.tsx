@@ -206,12 +206,14 @@ export async function bootPluginHost(
     const { openExternal } = native;
     const modules: Record<string, unknown> = {};
     const coreServices: Record<string, unknown> = {};
+    const coreScopes: Record<string, unknown> = {};
     let registry: typeof Registry | undefined;
     const runtime = new Host({
       platform,
       version: pkg.version,
       modules,
       services: coreServices,
+      scopes: coreScopes,
       storage,
       dataStorage,
       auth: authPlatform(platform, {
@@ -293,6 +295,7 @@ export async function bootPluginHost(
       if (sources.some(({ manifest }) => usesInternals(manifest))) {
         const core = await import('./core-services');
         Object.assign(coreServices, core.coreServices);
+        Object.assign(coreScopes, core.coreScopes);
       }
       Object.assign(globalThis, {
         __AFFINE_EXT__: { modules: Object.freeze(modules) },

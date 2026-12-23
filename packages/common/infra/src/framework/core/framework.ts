@@ -415,7 +415,7 @@ class FrameworkEditor {
    * ```
    */
   override = <
-    Arg1 extends Identifier<any>,
+    Arg1 extends GeneralIdentifier<any>,
     Arg2 extends Type<Trait> | ComponentFactory<Trait> | Trait,
     Arg3 extends Deps,
     Trait = IdentifierType<Arg1>,

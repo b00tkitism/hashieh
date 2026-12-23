@@ -7,10 +7,14 @@ import type {
   internalPrimitives,
   Text,
 } from '@blocksuite/affine/store';
-import type { Framework, GeneralIdentifier } from '@toeverything/infra';
+import type {
+  Framework,
+  GeneralIdentifier,
+  Identifier,
+} from '@toeverything/infra';
 
 import { Contributions, inlineFields } from './contributions';
-import type { coreServices } from './core-services';
+import type { coreScopes, coreServices } from './core-services';
 import { blockView, fallbackStyle, inlineView } from './custom-views';
 import { errorText, PluginError } from './errors';
 import { assertSynchronous, Signal } from './lifetime';
@@ -160,10 +164,33 @@ export class ExtensionRegistry {
               );
             }
           }
+          this.checkServiceScopes(draft);
           Object.assign(framework, draft.clone());
         });
       } catch (error) {
         this.fail(owner, error);
+      }
+    }
+  }
+
+  // AFFiNE's services live in a workspace. The framework accepts one in the
+  // root scope too, but the app would never use it.
+  private checkServiceScopes(draft: Framework) {
+    const services = Object.entries(this.options.services ?? {});
+    if (!services.length) {
+      return;
+    }
+    const probe = draft.clone();
+    for (const [name, service] of services) {
+      try {
+        // Fails if the root scope already has it.
+        probe.addFactory(service as GeneralIdentifier<unknown>, () => null);
+      } catch (cause) {
+        throw new PluginError(
+          'invalid',
+          `${name} belongs to a workspace. Register it in framework.scopes.WorkspaceScope`,
+          { cause }
+        );
       }
     }
   }
@@ -266,16 +293,28 @@ export class ExtensionRegistry {
       modules: this.options.modules,
       services: this.options.services as typeof coreServices,
       framework: {
+        scopes: this.options.scopes as typeof coreScopes,
         configure: (fn: (framework: unknown) => void) => {
           configureOnly();
           return this.register(entry, this.framework, fn);
         },
         get: (identifier: GeneralIdentifier<unknown>) => {
           lifetime.assertActive();
-          if (!identifier) {
+          // The framework accepts the same: an identifier or a named class.
+          const named =
+            typeof identifier === 'function' ? identifier.name : undefined;
+          if (!(identifier as Identifier<unknown>)?.identifierName && !named) {
             throw new PluginError('invalid', 'Unknown service identifier');
           }
-          const service = this.options.service?.(identifier);
+          let service: unknown;
+          try {
+            service = this.options.service?.(identifier);
+          } catch (cause) {
+            // Its constructor failed, or something that it needs is missing.
+            throw cause instanceof PluginError
+              ? cause
+              : new PluginError('unavailable', errorText(cause), { cause });
+          }
           if (service === undefined) {
             throw new PluginError(
               'unavailable',

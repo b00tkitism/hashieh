@@ -2,12 +2,12 @@
 // The host never imports them, so a changed argument or result would
 // otherwise reach plugin authors as a runtime failure in correct code.
 import type * as SDK from '@affine-ext/api';
-import type { CoreServices } from '@affine-ext/internals/services';
+import type { CoreScopes, CoreServices } from '@affine-ext/internals/services';
 import type { LiveData } from '@toeverything/infra';
 import type { z } from 'zod';
 
 import type { createContext } from '../src/context';
-import type { coreServices } from '../src/core-services';
+import type { coreScopes, coreServices } from '../src/core-services';
 import type { PluginError } from '../src/errors';
 import type { ExtensionRegistry } from '../src/extension-registry';
 import type { manifest } from '../src/manifest';
@@ -90,38 +90,134 @@ export function contract(
 }
 
 // AFFiNE's classes have private fields and their live values can be written,
-// so no other declaration is assignable to them. Compare what a plugin sees:
-// each value it can read, and each argument it can pass.
-type Visible<T> = T extends string | number | boolean | null | undefined
-  ? T
-  : T extends LiveData<infer Value>
-    ? { live: Visible<Value> }
-    : T extends (...args: infer Args) => infer Result
-      ? (...args: Args) => Visible<Result>
-      : T extends Set<infer Item>
-        ? { items: Visible<Item> }
-        : T extends Map<infer Key, infer Item>
-          ? { keys: Key; items: Visible<Item> }
-          : T extends Promise<infer Value>
-            ? { promised: Visible<Value> }
-            : T extends object
-              ? { [K in keyof T]: Visible<T[K]> }
-              : T;
+// so no other declaration is assignable to them. TypeScript also stops
+// comparing after a few levels of nested types, and accepts an optional field
+// that only one side has. So walk through what a plugin sees, and collect the
+// path of each value it reads and each argument it passes that differs.
+type Plain = string | number | boolean | null | undefined | void;
+type Drift<Host, Sdk, Path extends string = '', Depth extends 0[] = []> =
+  // A folder contains folders. Any call's result can be ignored.
+  Depth['length'] extends 7
+    ? never
+    : [void, Sdk] extends [Sdk, void]
+      ? never
+      : [Extract<Host, Plain>] extends [Extract<Sdk, Plain>]
+        ? Members<Exclude<Host, Plain>, Exclude<Sdk, Plain>, Path, Depth>
+        : Path;
+type Members<Host, Sdk, Path extends string, Depth extends 0[]> = [
+  Host,
+  Sdk,
+] extends [never, never]
+  ? never
+  : [Host] extends [never]
+    ? Path
+    : [Sdk] extends [never]
+      ? Path
+      : [Host, Sdk] extends [LiveData<infer A>, LiveData<infer B>]
+        ? Drift<A, B, Path, Depth>
+        : [Host, Sdk] extends [Promise<infer A>, Promise<infer B>]
+          ? Drift<A, B, Path, Depth>
+          : [Host, Sdk] extends [Map<infer K, infer A>, Map<infer L, infer B>]
+            ? Drift<K, L, Path, Depth> | Drift<A, B, Path, Depth>
+            : [Host, Sdk] extends [Set<infer A>, Set<infer B>]
+              ? Drift<A, B, Path, Depth>
+              : [Host, Sdk] extends [readonly (infer A)[], readonly (infer B)[]]
+                ? Drift<A, B, Path, Depth>
+                : [Host, Sdk] extends [
+                      (...args: infer P) => infer A,
+                      (...args: infer Q) => infer B,
+                    ]
+                  ?
+                      | ([Q] extends [P] ? never : Path)
+                      | Ignored<P, Q, Path>
+                      | Drift<A, B, Path, Depth>
+                  : {
+                      [K in keyof Sdk & string]: K extends keyof Host
+                        ? Drift<Host[K], Sdk[K], `${Path}.${K}`, [...Depth, 0]>
+                        : `${Path}.${K}`;
+                    }[keyof Sdk & string];
+// Arguments and options that the SDK declares and the host does not know.
+type Ignored<Host, Sdk, Path extends string> = Sdk extends
+  | readonly unknown[]
+  | []
+  ? number extends Sdk['length']
+    ? Host extends readonly (infer Item)[]
+      ? Ignored<Item, Sdk[number], Path>
+      : never
+    : Fields<Host, Sdk, Path, Exclude<keyof Sdk, keyof []>>
+  : Sdk extends Date
+    ? never
+    : Sdk extends object
+      ? Fields<Exclude<Host, Plain>, Sdk, Path, keyof Sdk>
+      : never;
+type Fields<Host, Sdk, Path extends string, Keys> = {
+  [K in keyof Sdk & Keys & string]-?: K extends keyof Host
+    ? Ignored<Host[K], Sdk[K], `${Path}(${K})`>
+    : `${Path}(${K})`;
+}[keyof Sdk & Keys & string];
 type Instances<T> = {
   [K in keyof T]: T[K] extends abstract new (...args: never) => infer Service
-    ? Visible<Service>
+    ? Service
     : never;
 };
 
-export function services(host: Instances<typeof coreServices>) {
-  host satisfies Instances<CoreServices>;
+export function services(
+  drift: Drift<Instances<typeof coreServices>, Instances<CoreServices>>
+) {
+  drift satisfies never;
   true satisfies Same<typeof coreServices, CoreServices>;
-  // @ts-expect-error A service is missing.
-  ({}) as Omit<typeof host, 'TagService'> satisfies Instances<CoreServices>;
-  // @ts-expect-error A live value has another type.
-  host.OrganizeService satisfies {
-    folderTree: { isLoading$: { live: string } };
-  };
+  true satisfies Same<typeof coreScopes, CoreScopes>;
+}
+
+// Prove that a difference is found at any depth.
+interface Folder<Create, Info> {
+  readonly tree: { root: Folder<Create, Info> };
+  children$: LiveData<Folder<Create, Info>[]>;
+  create: Create;
+  info$: LiveData<Map<string, Info>>;
+}
+type Create<Options, Result = string> = (
+  name: string,
+  options?: Options
+) => Promise<Result>;
+type Info = { name: string; icon?: string };
+type Published = Folder<Create<{ at?: number; show?: boolean }>, Info>;
+
+export function serviceDrift(
+  more: Drift<
+    Folder<
+      Create<{ at?: number | 'end'; show?: boolean; quiet?: true }>,
+      Info & { color?: string }
+    >,
+    Published
+  >
+) {
+  more satisfies never;
+  '.tree.root.create' satisfies Drift<
+    Folder<Create<{ at?: string; show?: boolean }>, Info>,
+    Published
+  >;
+  '.tree.root.create(1)(show)' satisfies Drift<
+    Folder<Create<{ at?: number }>, Info>,
+    Published
+  >;
+  '.children$.create(1)' satisfies Drift<
+    Folder<(name: string) => Promise<string>, Info>,
+    Published
+  >;
+  '.children$.children$.create' satisfies Drift<
+    Folder<Create<{ at?: number; show?: boolean }, number>, Info>,
+    Published
+  >;
+  '.children$.info$.icon' satisfies Drift<
+    Folder<Published['create'], { name: string }>,
+    Published
+  >;
+  '.children$.info$.name' satisfies Drift<
+    Folder<Published['create'], { name?: string; icon?: string }>,
+    Published
+  >;
+  '.info$' satisfies Drift<Omit<Published, 'info$'>, Published>;
 }
 
 type Manifest = z.input<typeof manifest>;

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { Window } from 'happy-dom';
 import { BehaviorSubject } from 'rxjs';
 
-import { createHost, fixture, id } from './host-fixture.mjs';
+import { createHost, dependencyId, fixture, id } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
 
 const window = new Window({ url: 'https://example.test' });
@@ -55,13 +55,80 @@ const app = await loadModule(
   }
 );
 
+class PagesOfPlugin extends app.Service {
+  constructor(docs) {
+    super();
+    this.docs = docs;
+  }
+}
+
+test('a failed lookup has a code, whatever the framework throws', async () => {
+  const framework = new app.Framework();
+  class Absent extends app.Service {}
+  class Incomplete extends app.Service {}
+  class Broken extends app.Service {
+    constructor() {
+      super();
+      throw new TypeError('no such setting');
+    }
+  }
+  class Loop extends app.Service {}
+  const Named = app.createIdentifier('Named');
+  framework
+    .service(Incomplete, [Absent])
+    .service(Broken)
+    .service(Loop, [Loop])
+    .impl(Named, { named: true });
+  const provider = framework.provider();
+  const host = createHost({ service: key => provider.getOptional(key) });
+  await host.load([
+    fixture(
+      id,
+      { tier: 'internals', engines: { affine: '~0.27.5' } },
+      { activate: ctx => ctx }
+    ),
+  ]);
+  await host.start();
+  const { get } = (await host.activate(id)).framework;
+  assert.deepEqual(get(Named), { named: true });
+  for (const key of [
+    undefined,
+    null,
+    0,
+    'DocsService',
+    {},
+    class {},
+    () => {},
+  ]) {
+    assert.throws(() => get(key), { name: 'PluginError', code: 'invalid' });
+  }
+  assert.throws(() => get(Absent), { code: 'unavailable' });
+  for (const [service, message] of [
+    [Incomplete, /Missing dependency \[Absent/],
+    [Broken, /no such setting/],
+    [Loop, /circular dependency/],
+  ]) {
+    assert.throws(
+      () => get(service),
+      error => {
+        assert.equal(error.name, 'PluginError');
+        assert.equal(error.code, 'unavailable');
+        assert.match(error.message, message);
+        assert(error.cause instanceof Error);
+        return true;
+      }
+    );
+  }
+});
+
 for (const platform of ['web', 'mobile']) {
   test(`an internals plugin resolves and overrides AFFiNE services on ${platform}`, async () => {
-    const { coreServices } = app;
+    const { coreServices, coreScopes } = app;
     let workspace;
     const host = createHost({
       platform,
       services: coreServices,
+      scopes: coreScopes,
       service: identifier => (workspace ?? root).getOptional(identifier),
     });
     let retained;
@@ -75,14 +142,33 @@ for (const platform of ['web', 'mobile']) {
         },
         {
           configure({ framework, services }) {
+            const { WorkspaceScope } = framework.scopes;
             retained = services;
             framework.configure(draft =>
               draft
-                .scope(app.WorkspaceScope)
+                .scope(WorkspaceScope)
                 .override(services.TagService, { plugin: true })
+                .service(PagesOfPlugin, [services.DocsService])
             );
           },
           activate: ctx => ctx,
+        }
+      ),
+      // The app has none of its services outside a workspace, and would keep
+      // using its own.
+      fixture(
+        dependencyId,
+        {
+          tier: 'internals',
+          engines: { affine: '~0.27.5' },
+          platforms: [platform],
+        },
+        {
+          configure({ framework, services }) {
+            framework.configure(draft =>
+              draft.override(services.JournalService, { plugin: true })
+            );
+          },
         }
       ),
     ]);
@@ -114,6 +200,12 @@ for (const platform of ['web', 'mobile']) {
       },
     });
     host.extensions.applyFramework(framework);
+    const misplaced = host.entries.get(dependencyId);
+    assert.equal(misplaced.status, 'failed');
+    assert.match(
+      misplaced.reason,
+      /JournalService belongs to a workspace.*scopes\.WorkspaceScope/
+    );
     const root = framework.provider();
     await host.start();
     const ctx = await host.activate(id);
@@ -133,9 +225,10 @@ for (const platform of ['web', 'mobile']) {
         assert(instance instanceof service, name);
       }
     }
-    assert.throws(() => ctx.framework.get(ctx.services.Missing), {
-      code: 'invalid',
-    });
+    assert.equal(
+      ctx.framework.get(PagesOfPlugin).docs,
+      ctx.framework.get(ctx.services.DocsService)
+    );
     workspace.dispose();
   });
 }

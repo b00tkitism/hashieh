@@ -7,5 +7,5 @@ export { configureLocalStorageStateStorageImpls } from '../../core/src/modules/s
 export { configureBrowserWorkbenchModule } from '../../core/src/modules/workbench';
 export { WorkspaceScope } from '../../core/src/modules/workspace';
 export { WorkspaceEngineService } from '../../core/src/modules/workspace/services/engine';
-export { coreServices } from '../src/core-services';
-export { Framework } from '@toeverything/infra';
+export { coreScopes, coreServices } from '../src/core-services';
+export { createIdentifier, Framework, Service } from '@toeverything/infra';
