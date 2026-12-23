@@ -144,6 +144,13 @@ export const PDFPageRenderer = ({
     visibility,
   });
 
+  // A new size has no image until the page is drawn again. Keep the overlay in
+  // the meantime, so that plugins can move what they show instead of losing it.
+  const [drawn, setDrawn] = useState<PDF | null>(null);
+  if (displayImg && drawn !== pdf) {
+    setDrawn(pdf);
+  }
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -187,7 +194,7 @@ export const PDFPageRenderer = ({
         err={error ? t['com.affine.pdf.page.render.error']() : null}
         scale={scale}
       />
-      {hasOverlay && displayImg && (
+      {hasOverlay && (displayImg || (drawn === pdf && !error)) && (
         <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
           <PluginSlot
             id="viewer.pdf.overlay"
