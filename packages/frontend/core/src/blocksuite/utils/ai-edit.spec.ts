@@ -713,16 +713,144 @@ describe('AI edits of a whole document', () => {
       );
       expect(content()).toEqual([
         ['A\nb', ['kid']],
-        ['c\nd', ['kid']],
+        ['c'],
+        ['d', ['kid']],
         ['e\nf'],
         ['g'],
         ['h\ni'],
       ]);
       expect(
         note.children.map(({ props }) => (props as { type: string }).type)
-      ).toEqual(['numbered', 'h1', 'h3', 'bulleted', 'todo']);
-      expect(note.children[4].id).toBe(id);
-      expect(note.children[4].props).toMatchObject({ checked: true });
+      ).toEqual(['numbered', 'h1', 'text', 'h3', 'bulleted', 'todo']);
+      expect(note.children[5].id).toBe(id);
+      expect(note.children[5].props).toMatchObject({ checked: true });
+    });
+
+    describe('unless the edit makes blocks of its lines', () => {
+      const list = (type: string, ...texts: string[]) =>
+        texts.map(text => ['list', type, text]);
+      const table = ['table', undefined, 'table'];
+      const text = (text: string) => ['paragraph', 'text', text];
+      const h2 = (text: string) => ['paragraph', 'h2', text];
+      const people = '| name | age |\n| --- | --- |\n| bob | 3 |\n| ann | 4 |';
+
+      test.each<[string, string, unknown[]]>([
+        [
+          'milk\neggs\nbread',
+          '* milk\n* eggs\n* bread',
+          list('bulleted', 'milk', 'eggs', 'bread'),
+        ],
+        [
+          'milk\neggs\nbread',
+          '- milk\n- eggs\n- bread',
+          list('bulleted', 'milk', 'eggs', 'bread'),
+        ],
+        [
+          'milk\neggs\nbread',
+          '1. milk\n2. eggs\n3. bread',
+          list('numbered', 'milk', 'eggs', 'bread'),
+        ],
+        [
+          'milk\neggs\nbread',
+          '- [ ] milk\n- [ ] eggs\n- [ ] bread',
+          list('todo', 'milk', 'eggs', 'bread'),
+        ],
+        [
+          'milk\neggs',
+          'Buy these:\n\n* milk\n* eggs',
+          [text('Buy these:'), ...list('bulleted', 'milk', 'eggs')],
+        ],
+        [
+          'Buy these:\nmilk\neggs',
+          'Buy these:\n\n* milk\n* eggs',
+          [text('Buy these:'), ...list('bulleted', 'milk', 'eggs')],
+        ],
+        [
+          'Buy these:\nmilk\neggs',
+          'Buy these:\n* milk\n* eggs',
+          [text('Buy these:'), ...list('bulleted', 'milk', 'eggs')],
+        ],
+        // The dashes were only text.
+        ['- milk\n- eggs', '* milk\n* eggs', list('bulleted', 'milk', 'eggs')],
+        ['name age\nbob 3\nann 4', people, [table]],
+        [
+          'name age\nbob 3\nann 4',
+          people.replaceAll(/^\| | \|$/gm, ''),
+          [table],
+        ],
+        // The header is new.
+        ['bob 3\nann 4', people, [table]],
+        [
+          'People here\nbob 3\nann 4',
+          `People here\n\n${people}`,
+          [text('People here'), table],
+        ],
+        [
+          'Shopping\nWe need milk',
+          '## Shopping\n\nWe need milk',
+          [h2('Shopping'), text('We need milk')],
+        ],
+        [
+          'Shopping\nWe need milk\nand eggs',
+          'Shopping\n\n## We need milk\n\nand eggs',
+          [text('Shopping'), h2('We need milk'), text('and eggs')],
+        ],
+      ])('%j becomes %j', async (from, to, expected) => {
+        const read = (models: BlockModel[]) =>
+          models.map(model => [
+            model.flavour.replace('affine:', ''),
+            (model.props as { type?: string }).type,
+            name(model),
+          ]);
+        build(line(from));
+        await edit(markdown => markdown.replace(from, to));
+        expect(read(note.children)).toEqual(expected);
+
+        // And between other blocks, nested in one.
+        note.children.forEach(child => store.deleteBlock(child));
+        build(bullet('top', bullet('x'), line(from), bullet('y')));
+        const indent = (text: string) => text.replace(/\n(?=.)/g, '\n    ');
+        await edit(markdown => markdown.replace(indent(from), indent(to)));
+        const all = read(note.children.flatMap(top => [top, ...top.children]));
+        expect(all).toEqual(
+          // Nothing but the page can hold a table.
+          expected.includes(table)
+            ? expect.arrayContaining(expected)
+            : [
+                ['list', 'bulleted', 'top'],
+                ...list('bulleted', 'x'),
+                ...expected,
+                ...list('bulleted', 'y'),
+              ]
+        );
+        expect(JSON.stringify(all)).not.toMatch(/[*#|]|\d\. /);
+      });
+
+      test('in a list item', async () => {
+        const top = build(bullet('Plan\nfirst do this\nthen do that'));
+        await edit(markdown =>
+          markdown.replace('first', '    * first').replace('then', '    * then')
+        );
+        expect(content()).toEqual([
+          ['Plan', ['first do this'], ['then do that']],
+        ]);
+        expect(note.children).toEqual([top]);
+        expect(record(top)).toBe('Plan\nfirst do this\nthen do that');
+      });
+
+      test('but not if every line of a quote gets a marker', async () => {
+        build(line('one\ntwo'));
+        build(typed('quote')('three\nfour'));
+        await edit(markdown =>
+          markdown
+            .replace('one\ntwo', '> one\n> two')
+            .replace(/^(?:> )?four/m, '> FOUR')
+        );
+        expect(content()).toEqual([['one\ntwo'], ['three\nFOUR']]);
+        expect(
+          note.children.map(({ props }) => (props as { type: string }).type)
+        ).toEqual(['quote', 'quote']);
+      });
     });
 
     test('while its first, last or middle line goes', async () => {

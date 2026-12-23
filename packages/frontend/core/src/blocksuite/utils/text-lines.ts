@@ -24,6 +24,8 @@ export type TextType = keyof typeof MARKERS | 'text' | 'code';
 const RULE = /^(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,}|=+)$/;
 const FENCE = /^(?:`{3,}[^`]*|~{3,}.*)$/;
 const CODE_END = /^`{3,}$/;
+/** The line below the header of a table. */
+const TABLE = /^(?=.*\|)\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/;
 
 /** What a line looks like. */
 function getLook(line: string): keyof typeof MARKERS | 'other' | '' {
@@ -33,6 +35,20 @@ function getLook(line: string): keyof typeof MARKERS | 'other' | '' {
     if (marker.test(text)) return type as keyof typeof MARKERS;
   }
   return '';
+}
+
+/**
+ * Whether a line does not ask for another type than before. The page reader
+ * writes "*" for a bullet, so any other marker is part of a text.
+ */
+function hasSameLook(old: string, line: string, isText: boolean) {
+  const look = getLook(line);
+  return (
+    look === getLook(old) &&
+    (!isText ||
+      look !== 'bulleted' ||
+      line.trimStart()[0] === old.trimStart()[0])
+  );
 }
 
 const MEDIA = /^(?:!?\[[^\]]*\]\(\S*\)|<(?:img|video|iframe)\b.*)$/;
@@ -60,12 +76,7 @@ export function readLines({ lines: old, type }: KnownText, lines: string[]) {
   }
   // Only another look asks for another type.
   const look = getLook(first);
-  const isSame =
-    look === getLook(old[0]) &&
-    // The page reader writes "*" for a bullet, so this one is part of a text.
-    (type !== 'text' ||
-      look !== 'bulleted' ||
-      first.trimStart()[0] === old[0].trimStart()[0]);
+  const isSame = hasSameLook(old[0], first, type === 'text');
   const next = isSame || look === 'other' ? type : look || 'text';
   const marker =
     next === 'text' ? '' : (first.trimStart().match(MARKERS[next])?.[0] ?? '');
@@ -160,28 +171,51 @@ export function findRegion(
       FENCE.test(lines[start].trim()) && CODE_END.test(lines[end - 1].trim());
     if (!isCode || end - start < 2) return;
   } else {
+    const now = getLook(lines[start]);
+    if (now === 'other' && now !== look) return;
     const looks = new Set(old.slice(1).map(getLook)).add('');
-    const known = new Set(matches.values());
+    const known = new Map([...matches].map(([offset, at]) => [at, offset]));
+    const hasTable = old.some(line => TABLE.test(line.trim()));
+    const startsTable = (at: number) =>
+      !hasTable && !getLook(lines[at]) && TABLE.test(lines[at + 1]?.trim());
+    // The edit made a table of the text.
+    for (
+      let i = start;
+      lines[i] && !getLook(lines[i]) && (known.has(i) || isFree(i));
+      i--
+    ) {
+      if (startsTable(i)) return;
+    }
+    // A line of the text that the edit made a block of its own.
+    const startsBlock = (at: number) => {
+      const offset = known.get(at);
+      if (startsTable(at)) return true;
+      if (offset === undefined || !getLook(lines[at])) return false;
+      // Every line of a quote can have a marker.
+      if (now === 'quote' && getLook(lines[at]) === 'quote') return false;
+      return !hasSameLook(old[offset], lines[at], true);
+    };
     const isText = (at: number) =>
-      looks.has(getLook(lines[at])) && isInside(lines[at]);
+      !startsBlock(at) && looks.has(getLook(lines[at])) && isInside(lines[at]);
     for (let i = start + 1; i < end; i++) {
-      if (lines[i] && !known.has(i) && !isText(i)) end = i;
+      if (lines[i] && (known.has(i) ? startsBlock(i) : !isText(i))) end = i;
     }
     const missing = old.slice(offsets[offsets.length - 1] + 1);
     end = (findNear(end - 1, 1, missing, isText).at(-1) ?? end - 1) + 1;
 
-    const now = getLook(lines[start]);
-    if (now === 'other' && now !== look) return;
     // What is directly above or below a paragraph is part of it.
     const isParagraph = now === look ? type === 'text' : !now;
     if (isParagraph || (type === 'quote' && now === 'quote')) {
       const isPart = (at: number) =>
         isFree(at) &&
         isInside(lines[at]) &&
+        !startsTable(at) &&
         ['', ...(isParagraph ? [] : ['quote'])].includes(getLook(lines[at]));
       while (isPart(end)) end++;
       while (!now && isPart(start - 1)) start--;
     }
+    // Markdown has no heading of several lines, so this is what follows it.
+    if (now === 'heading' && now !== look) end = start + 1;
     while (!lines[end - 1]) end--;
   }
 
