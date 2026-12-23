@@ -6472,6 +6472,64 @@ export function useAFFiNEI18N(): {
     }>): string;
     /**
       * `A new version of {{name}} waits for your approval.`
+    /**
+      * `It is signed with another publisher key than the version you approved, so it does not run.`
+      */
+    ["com.affine.plugins.publisher.changed"](): string;
+    /**
+      * `It is not signed, although the version you approved was, so it does not run.`
+      */
+    ["com.affine.plugins.publisher.unsigned"](): string;
+    /**
+      * `This device cannot check its publisher signature, although it checked the version you approved, so it does not run.`
+      */
+    ["com.affine.plugins.publisher.unchecked"](): string;
+    /**
+      * `Signed. AFFiNE remembers this key and stops updates that are not signed with it. The key does not tell who the publisher is.`
+      */
+    ["com.affine.plugins.publisher.first"](): string;
+    /**
+      * `Signed with the same key as the version you approved.`
+      */
+    ["com.affine.plugins.publisher.same"](): string;
+    /**
+      * `Signed, but this device cannot check signatures.`
+      */
+    ["com.affine.plugins.publisher.cannot-check"](): string;
+    /**
+      * `Not signed.`
+      */
+    ["com.affine.plugins.publisher.not-signed"](): string;
+    /**
+      * `Publisher key`
+      */
+    ["com.affine.plugins.publisher.key"](): string;
+    /**
+      * `Trust the new publisher`
+      */
+    ["com.affine.plugins.publisher.trust"](): string;
+    /**
+      * `The new release of {{name}} is not from the publisher that you approved before. Its code can read your notes and the data that {{name}} saved. Continue only if you know why this changed.`
+      */
+    ["com.affine.plugins.publisher.trust-confirm"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Author`
+      */
+    ["com.affine.plugins.publisher.author"](): string;
+    /**
+      * `Homepage`
+      */
+    ["com.affine.plugins.publisher.homepage"](): string;
+    /**
+      * `Source code`
+      */
+    ["com.affine.plugins.publisher.repository"](): string;
+    /**
+      * `License`
+      */
+    ["com.affine.plugins.publisher.license"](): string;
       */
     ["com.affine.plugins.view.approval"](options: {
         readonly name: string;

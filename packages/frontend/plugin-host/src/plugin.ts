@@ -23,6 +23,7 @@ import type {
   SearchPage,
 } from './search-query';
 import type { Shortcuts } from './shortcuts';
+import type { Publisher, PublisherProblem } from './signature';
 import type { TaskQueue } from './tasks';
 import type { Timings } from './timings';
 import type { WorkspaceInfo } from './workspace';
@@ -58,6 +59,10 @@ export type Source = {
   revoked?: boolean;
   /** SHA-256 of each file, and the approval. A server revokes any of these. */
   hashes?: ReadonlySet<string>;
+  /** Who signed this release. Undefined if it is not signed. */
+  publisher?: Publisher;
+  /** Why the remembered publisher key does not allow this release. */
+  publisherIssue?: PublisherProblem;
   /** Removed catalog entries are offered again only under Add plugin. */
   removed?: boolean;
   /** Only the approval is known. The manifest is a stand-in with its ID. */
@@ -103,6 +108,8 @@ export type Source = {
     manifest: Manifest;
     approval: string;
     hashes?: Source['hashes'];
+    publisher?: Publisher;
+    publisherIssue?: PublisherProblem;
     /** Why this client cannot run it. */
     issue?: string;
     /** The three steps of `apply`, for several plugins in one change. */

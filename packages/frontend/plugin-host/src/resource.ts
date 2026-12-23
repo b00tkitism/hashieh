@@ -301,8 +301,11 @@ export async function resource(
     limit = limits.asset,
     validate,
     signal,
+    from = url,
     ...transfer
   }: Partial<Transfer> & {
+    /** Download from here. The file is still saved under `url`. */
+    from?: string;
     cache?: boolean;
     /** False leaves it to the caller to save a file or its withdrawal. */
     save?: boolean;
@@ -331,7 +334,7 @@ export async function resource(
   try {
     // CDNs can cache static filenames across releases despite no-store.
     // Keep existing offline keys and verify the response independently.
-    const target = hash ? `${url}?sha256=${hash}` : url;
+    const target = hash ? `${from}?sha256=${hash}` : from;
     const result = await download(target, { limit, signal, ...transfer });
     if (result instanceof Blob) {
       const value = await checked(result, limit, hash);

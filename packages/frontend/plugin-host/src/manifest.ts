@@ -398,7 +398,11 @@ export function findConflict(
  * `version`, the required version of AFFiNE is not checked.
  */
 export function hostIssue(
-  { sdkVersion, engines, platforms }: Manifest,
+  {
+    sdkVersion,
+    engines,
+    platforms,
+  }: Pick<Manifest, 'sdkVersion' | 'engines' | 'platforms'>,
   platform: Platform,
   version?: string
 ): string | undefined {

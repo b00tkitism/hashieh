@@ -1,5 +1,5 @@
 import { useI18n } from '@affine/i18n';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import { changelogText } from './changelog';
 import { errorText } from './errors';
@@ -15,10 +15,17 @@ import { type Entry, isEnabled } from './plugin';
 import { PluginGrants } from './plugin-grants';
 import type { Perform } from './plugin-install';
 import { PluginProblems } from './plugin-problems';
-import { changeLabel, reviewChanges, reviewPlugins } from './review-dialog';
+import {
+  changeLabel,
+  publisherFacts,
+  publisherLabel,
+  reviewChanges,
+  reviewPlugins,
+} from './review-dialog';
 import { classifyChange } from './revisions';
 import { SettingsForm } from './settings-form';
 import { CommandShortcuts } from './shortcut-settings';
+import { keyFingerprint, publisherStatus } from './signature';
 import { PluginSlot } from './slots';
 import { notify } from './ui';
 
@@ -112,6 +119,64 @@ function Diagnostics({ entry }: { entry: Entry }) {
   );
 }
 
+/** What the publisher says about themselves, and the key that signed. */
+function PublisherDetails({
+  entry,
+  knownKey,
+}: {
+  entry: Entry;
+  knownKey?: string;
+}) {
+  const t = useI18n();
+  const { publisher } = entry.source;
+  const [print, setPrint] = useState('');
+  useEffect(() => {
+    let current = true;
+    setPrint('');
+    if (publisher) {
+      keyFingerprint(publisher.key)
+        .then(value => current && setPrint(value))
+        .catch(console.warn);
+    }
+    return () => {
+      current = false;
+    };
+  }, [publisher]);
+  const facts = publisherFacts(entry.manifest);
+  const status = publisherStatus(knownKey, publisher);
+  return (
+    <>
+      {facts.length > 0 && (
+        <div className="ext-diff">
+          <b>{t['com.affine.plugins.review.publisher']()}</b>
+          {facts.map(([label, value, url]) => (
+            <p dir="auto" key={label}>
+              {label}:{' '}
+              {url ? (
+                <a href={url} target="_blank" rel="noreferrer noopener">
+                  {value}
+                </a>
+              ) : (
+                value
+              )}
+            </p>
+          ))}
+        </div>
+      )}
+      <p>
+        {publisherLabel(status)}
+        {publisher && print && (
+          <>
+            {' '}
+            {t['com.affine.plugins.publisher.key']()}{' '}
+            <code dir="ltr">{print}</code>
+          </>
+        )}
+      </p>
+    </>
+  );
+}
+
 export function PluginRow({
   entry,
   blocked,
@@ -145,6 +210,10 @@ export function PluginRow({
   const difference = changes(source.previousManifest, manifest);
   const { alternate } = source;
   const update = alternate?.action === 'Update' ? alternate : undefined;
+  // A release that the remembered publisher key does not allow.
+  const untrusted = source.publisherIssue ?? alternate?.publisherIssue;
+  const untrustedText =
+    untrusted && t[`com.affine.plugins.publisher.${untrusted}`]();
   const published = runtime.published.get(manifest.id);
   // It is approved, but nothing runs until the user decides about an update.
   const paused = runtime.isPaused(entry);
@@ -217,6 +286,19 @@ export function PluginRow({
       if (runtime.reloadNeeded) {
         await reload();
       }
+    });
+  }
+
+  function trustPublisher() {
+    const message = t['com.affine.plugins.publisher.trust-confirm']({
+      name: manifest.name,
+    });
+    if (!confirm(message)) {
+      return;
+    }
+    perform(async () => {
+      await runtime.trustPublisher(manifest.id);
+      await reload();
     });
   }
 
@@ -382,6 +464,16 @@ export function PluginRow({
           })}
         </p>
       )}
+      {untrustedText && (
+        <div className="ext-note">
+          {untrustedText !== note && <p role="alert">{untrustedText}</p>}
+          {untrusted !== 'unchecked' && (
+            <button disabled={busy} onClick={trustPublisher}>
+              {t['com.affine.plugins.publisher.trust']()}
+            </button>
+          )}
+        </div>
+      )}
       {published && (
         <p className="ext-note">
           {t['com.affine.plugins.update.published']({
@@ -463,6 +555,10 @@ export function PluginRow({
             </div>
           )}
           <p>{source.base}</p>
+          <PublisherDetails
+            entry={entry}
+            knownKey={runtime.publisherKey(manifest.id)}
+          />
           <p>
             <b>{t['com.affine.plugins.permissions']()}</b>{' '}
             {permissionDescriptions(manifest).join(' · ') ||

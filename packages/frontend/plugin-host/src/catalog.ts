@@ -1,7 +1,16 @@
+import { compare, valid } from 'semver';
+
 import { unlessCleaningFiles, whileUsingFiles } from './catalog-lock';
 import { errorText } from './errors';
 import { fileLimit, limits } from './limits';
-import { identifier, manifest, path } from './manifest';
+import {
+  hostIssue,
+  identifier,
+  type Manifest,
+  manifest,
+  path,
+  type Platform,
+} from './manifest';
 import type { DownloadOptions, Source } from './plugin';
 import {
   checked,
@@ -15,6 +24,8 @@ import {
   store,
 } from './resource';
 import { type SavedIndex, savedIndex, updateIndex } from './saved-index';
+import { sdkVersion } from './sdk-version';
+import { checkSignature } from './signature';
 
 type CatalogEntry = {
   id: string;
@@ -27,7 +38,32 @@ type CatalogEntry = {
    * of one of its files, usually its renderer. Older clients ignore this.
    */
   revoked?: string[];
+  /** See `signature.ts`. */
+  signature?: string;
+  /**
+   * Other releases of this plugin, at most `maxReleases`, so that clients on
+   * different versions of AFFiNE can share one catalog. Each client runs the
+   * newest of all these that it can, and the descriptor itself, which older
+   * clients read alone, if it can run none. Give the descriptor `sdkVersion`,
+   * `engines` and `platforms` too; without them it counts as compatible.
+   */
+  releases?: unknown;
+  sdkVersion?: string;
+  engines?: { affine: string };
+  platforms?: Platform[];
+  /**
+   * The folder, relative to the catalog, where a static server keeps the files
+   * of this release. A server that picks files by `?sha256` needs none.
+   */
+  path?: string;
+  /** This is one of the entries of `releases`. */
+  released?: boolean;
 };
+
+/** What the host needs to choose a release. */
+export type Client = { platform: Platform; version?: string };
+
+export const maxReleases = 5;
 
 const renderer = 'dist/renderer.js';
 const metadata = 'affine-plugin.json';
@@ -70,6 +106,103 @@ function parseSaved(index: SavedIndex['value']) {
     : [];
 }
 
+function releaseIssue(
+  { sdkVersion: sdk, engines, platforms }: CatalogEntry,
+  { platform, version }: Client
+) {
+  return hostIssue(
+    {
+      sdkVersion: sdk ?? sdkVersion,
+      engines,
+      platforms: Array.isArray(platforms) ? platforms : [platform],
+    },
+    platform,
+    version
+  );
+}
+
+/** A release of this descriptor as a descriptor of its own. */
+function releaseEntry(
+  { id, enabled, revoked }: CatalogEntry,
+  release: unknown
+): CatalogEntry | undefined {
+  const {
+    version,
+    sdkVersion,
+    engines,
+    platforms,
+    files,
+    sha256,
+    signature,
+    path: folder,
+  } = (release ?? {}) as Partial<CatalogEntry>;
+  if (
+    !valid(version) ||
+    !valid(sdkVersion) ||
+    (engines !== undefined && typeof engines?.affine !== 'string') ||
+    (platforms !== undefined && !Array.isArray(platforms))
+  ) {
+    return undefined;
+  }
+  const entry = {
+    id,
+    enabled,
+    revoked,
+    version,
+    sdkVersion,
+    engines,
+    platforms,
+    files: files as CatalogEntry['files'],
+    sha256,
+    signature,
+    path: folder,
+    released: true,
+  };
+  return readEntry(entry);
+}
+
+/**
+ * The newest release that this client can run and the server did not revoke.
+ * The descriptor itself if there is none, so that the usual reason shows.
+ */
+async function selectRelease(
+  root: string,
+  entry: CatalogEntry,
+  client?: Client,
+  errors?: string[]
+): Promise<CatalogEntry> {
+  const { releases } = entry;
+  // validateIntegrity() reports a list that is too long.
+  if (!client || !Array.isArray(releases) || releases.length > maxReleases) {
+    return entry;
+  }
+  const others = releases.flatMap(release => {
+    const other = releaseEntry(entry, release);
+    if (!other) {
+      errors?.push(`Invalid release of ${entry.id}`);
+    }
+    return other ?? [];
+  });
+  const rank = ({ version }: CatalogEntry) => valid(version) ?? '0.0.0-0';
+  const compatible = [entry, ...others]
+    .filter(candidate => !releaseIssue(candidate, client))
+    .sort((a, b) => compare(rank(b), rank(a)));
+  const revoked = new Set(Array.isArray(entry.revoked) ? entry.revoked : []);
+  const base = new URL(`${entry.id}/`, root).href;
+  for (const candidate of compatible) {
+    if (
+      !revoked.size ||
+      !(
+        Object.values(candidate.files ?? {}).some(hash => revoked.has(hash)) ||
+        revoked.has(await catalogApproval(base, candidate))
+      )
+    ) {
+      return candidate;
+    }
+  }
+  return entry;
+}
+
 type CatalogIndex = {
   list: CatalogEntry[];
   listing: Listing;
@@ -102,7 +235,8 @@ function indexWriter(
   value: string,
   fetched: number,
   before: SavedIndex,
-  manifests: CatalogIndex['manifests']
+  manifests: CatalogIndex['manifests'],
+  client?: Client
 ) {
   const url = indexURL(root);
   let written: string | undefined;
@@ -112,7 +246,7 @@ function indexWriter(
     const keys = new Set(await savedKeys(root).catch(() => []));
     const incomplete = new Set<unknown>();
     for (const listed of listedEntries(entries)) {
-      const entry = readEntry(listed);
+      const entry = readEntry(await selectRelease(root, listed, client));
       const key = entry && manifestKey(root, entry);
       const read = key && manifests.get(key);
       const hash = entry?.files[metadata];
@@ -187,7 +321,7 @@ function indexWriter(
       manifests.clear();
       return true;
     }
-    return !!entry && lists(await parseSaved(saved), entry);
+    return !!entry && lists(await parseSaved(saved), root, entry, client);
   };
 }
 
@@ -202,10 +336,16 @@ async function isIntact(key: string, hash?: string) {
   }
 }
 
-async function lists(entries: unknown[], { id, files }: CatalogEntry) {
-  const listed = entries
+async function lists(
+  entries: unknown[],
+  root: string,
+  { id, files }: CatalogEntry,
+  client?: Client
+) {
+  const descriptor = entries
     .map(readEntry)
     .find(entry => entry?.id === id && entry.enabled !== false);
+  const listed = descriptor && (await selectRelease(root, descriptor, client));
   return (
     !!listed &&
     (await catalogApproval('', listed)) ===
@@ -214,7 +354,7 @@ async function lists(entries: unknown[], { id, files }: CatalogEntry) {
 }
 
 /** The catalog of the last start. It works without the server. */
-async function readSavedCatalog(root: string) {
+async function readSavedCatalog(root: string, client?: Client) {
   const index = await savedIndex(indexURL(root), limits.index);
   const entries = await parseSaved(index.value);
   const list = new Map<string, CatalogEntry | undefined>();
@@ -225,14 +365,18 @@ async function readSavedCatalog(root: string) {
     }
   }
   return {
-    list: [...list.values()].filter(entry => !!entry),
+    list: await Promise.all(
+      [...list.values()]
+        .filter(entry => !!entry)
+        .map(entry => selectRelease(root, entry, client))
+    ),
     listing: readListing(entries),
     manifests: new Map() as CatalogIndex['manifests'],
     save: async () => true,
   };
 }
 
-async function readCatalog(root: string, errors: string[]) {
+async function readCatalog(root: string, errors: string[], client?: Client) {
   const url = indexURL(root);
   const before = await savedIndex(url, limits.index);
   let fetched = 0;
@@ -280,10 +424,14 @@ async function readCatalog(root: string, errors: string[]) {
     throw new Error(`Plugin catalog HTTP ${value}`);
   }
   const entries = await parseIndex(value);
-  const list = listedEntries(entries, errors);
+  const list = await Promise.all(
+    listedEntries(entries, errors).map(entry =>
+      selectRelease(root, entry, client, errors)
+    )
+  );
   const save = saved
     ? async () => true
-    : indexWriter(root, await value.text(), fetched, before, manifests);
+    : indexWriter(root, await value.text(), fetched, before, manifests, client);
   const listing = { ...readListing(entries), fresh: !stale };
   return { list, listing, manifests, save };
 }
@@ -316,7 +464,25 @@ function listedEntries(entries: unknown[], errors: string[] = []) {
   return list;
 }
 
-function validateIntegrity({ id, files, sha256: digest }: CatalogEntry) {
+function validateIntegrity({
+  id,
+  files,
+  sha256: digest,
+  releases,
+  path: folder,
+}: CatalogEntry) {
+  if (
+    releases !== undefined &&
+    (!Array.isArray(releases) || releases.length > maxReleases)
+  ) {
+    throw new Error(`${id} lists more than ${maxReleases} other releases`);
+  }
+  if (folder !== undefined) {
+    if (typeof folder !== 'string' || !folder.endsWith('/')) {
+      throw new Error(`Invalid release folder of ${id}`);
+    }
+    path.parse(folder.slice(0, -1));
+  }
   if (
     digest !== undefined &&
     (typeof digest !== 'string' || !sha256.test(digest))
@@ -380,7 +546,13 @@ async function readRollback(
   throw new DownloadFailed(`Verified rollback file unavailable: ${file}`);
 }
 
-function assetReader(entry: CatalogEntry, base: string, cached = false) {
+function assetReader(
+  entry: CatalogEntry,
+  root: string,
+  base: string,
+  cached = false
+) {
+  const folder = entry.path && new URL(entry.path, root).href;
   return async (
     file: string,
     {
@@ -402,6 +574,7 @@ function assetReader(entry: CatalogEntry, base: string, cached = false) {
           saved: true,
         }
       : await resource(url, {
+          from: folder && new URL(file, folder).href,
           hash,
           limit,
           signal,
@@ -487,7 +660,7 @@ async function readSource(
   validateIntegrity(entry);
   const base = new URL(`${id}/`, root).href;
   const approval = await catalogApproval(base, entry);
-  const readFile = assetReader(entry, base, cached);
+  const readFile = assetReader(entry, root, base, cached);
   const { blob: metadataBlob, saved: metadataSaved } = await readFile(
     metadata,
     { startup: true }
@@ -500,10 +673,17 @@ async function readSource(
   const definition = manifest.parse(JSON.parse(await metadataBlob.text()));
   if (
     definition.id !== id ||
-    (entry.version !== undefined && entry.version !== definition.version)
+    (entry.version !== undefined && entry.version !== definition.version) ||
+    ((entry.released || entry.releases !== undefined) &&
+      !describes(entry, definition))
   ) {
     throw new Error(`Catalog and manifest disagree for ${id}`);
   }
+  const publisher = await checkSignature(
+    definition,
+    entry.files,
+    entry.signature
+  );
   const { settings } = definition.contributes;
   const checkedFirst = new Set([metadata, settings?.$ref, stylesheet]);
   // Packages also list files that the app never reads, such as licences.
@@ -520,6 +700,8 @@ async function readSource(
   let saveFailed = false;
   let readFailed = false;
   let preparedSize = manifestSize;
+  /** The renderer, once every file that the start needs has been read. */
+  let code: Promise<Blob> | undefined;
   const read: ReadAsset = async (file, options) => {
     const held = unsaved.get(file);
     if (held) {
@@ -605,6 +787,23 @@ async function readSource(
     }
   }
 
+  async function readCode(signal: AbortSignal) {
+    const size = await loadAssets(names, read, assets, signal, preparedSize);
+    signal.throwIfAborted();
+    return read(renderer, { signal, remaining: limits.package - size });
+  }
+  /** Read once. A failure is forgotten, so that the next call tries again. */
+  function fetchCode(signal: AbortSignal) {
+    if (!code) {
+      const job = readCode(signal);
+      code = job;
+      job.catch(() => {
+        code = undefined;
+      });
+    }
+    return code;
+  }
+
   const source: Source = {
     manifest: definition,
     hashes: new Set([approval, ...Object.values(entry.files)]),
@@ -612,6 +811,7 @@ async function readSource(
     installed: false,
     approval,
     base,
+    publisher,
     assets,
     awaitingFiles: () => waiting.size > 0 || confirming,
     async checkOffline(signal) {
@@ -657,19 +857,21 @@ async function readSource(
         'abort',
         () => {
           assets.clear();
+          code = undefined;
           source.schema = undefined;
           source.css = undefined;
         },
         { once: true }
       );
     },
+    async preload(signal) {
+      // Ask about the session meanwhile. load() waits for the same answer.
+      source.checkImport?.().catch(() => {});
+      await fetchCode(signal);
+    },
     async load(signal) {
-      const size = await loadAssets(names, read, assets, signal, preparedSize);
+      const script = await fetchCode(signal);
       signal.throwIfAborted();
-      const script = await read(renderer, {
-        signal,
-        remaining: limits.package - size,
-      });
       unsaved.clear();
       confirming = true;
       await (source.checkImport ?? source.checkSession)?.();
@@ -682,6 +884,19 @@ async function readSource(
     await rememberDescriptor(entry, base, approval);
   }
   return source;
+}
+
+/** What a release says about itself must be true, as hosts choose by it. */
+function describes(
+  { sdkVersion, engines, platforms }: CatalogEntry,
+  manifest: Manifest
+) {
+  return (
+    (sdkVersion === undefined || sdkVersion === manifest.sdkVersion) &&
+    (engines === undefined || engines.affine === manifest.engines?.affine) &&
+    (platforms === undefined ||
+      [...platforms].sort().join() === [...manifest.platforms].sort().join())
+  );
 }
 
 export function descriptorKey(base: string, approval: string) {
@@ -707,9 +922,8 @@ async function rememberDescriptor(
   base: string,
   approval: string
 ) {
-  const bytes = new Blob([
-    JSON.stringify({ id: entry.id, files: entry.files }),
-  ]);
+  const { id, files, signature } = entry;
+  const bytes = new Blob([JSON.stringify({ id, files, signature })]);
   return (
     bytes.size <= limits.index &&
     (await store(descriptorKey(base, approval), bytes))
@@ -765,11 +979,14 @@ export function pruneFiles(
         ...(await parseSaved(index.value)),
         ...(await parseSaved(index.latest)),
       ];
-      for (const value of entries) {
+      const releases = entries.flatMap(value => {
         const entry = readEntry(value);
-        if (!entry) {
-          continue;
-        }
+        const others = Array.isArray(entry?.releases) ? entry.releases : [];
+        return entry
+          ? [entry, ...others.flatMap(r => releaseEntry(entry, r) ?? [])]
+          : [];
+      });
+      for (const entry of releases) {
         const base = new URL(`${entry.id}/`, root).href;
         if (only && base !== only) {
           continue;
@@ -863,11 +1080,11 @@ export type ListedRevision = { approval: string; version?: string };
  * Which revisions the server lists now. This reads only the index: no manifest,
  * no code, and nothing is saved.
  */
-export async function listedRevisions(root: string) {
+export async function listedRevisions(root: string, client?: Client) {
   const entries = await readServerIndex(root);
   const revisions = new Map<string, ListedRevision>();
   for (const listed of listedEntries(entries ?? [])) {
-    const entry = readEntry(listed);
+    const entry = readEntry(await selectRelease(root, listed, client));
     if (entry) {
       const base = new URL(`${entry.id}/`, root).href;
       revisions.set(entry.id, {
@@ -883,13 +1100,21 @@ export async function listedRevisions(root: string) {
  * What the server lists for these plugins now, without saving its catalog. The
  * value is undefined if a listed revision cannot be read.
  */
-export async function listedSources(root: string, ids: Set<string>) {
+export async function listedSources(
+  root: string,
+  ids: Set<string>,
+  client?: Client
+) {
   const sources = new Map<string, Source | undefined>();
   const entries = await readServerIndex(root);
   if (!entries) {
     return sources;
   }
-  const list = listedEntries(entries).filter(({ id }) => ids.has(id));
+  const list = await Promise.all(
+    listedEntries(entries)
+      .filter(({ id }) => ids.has(id))
+      .map(entry => selectRelease(root, entry, client))
+  );
   const index = {
     list,
     listing: readListing([]),
@@ -909,6 +1134,8 @@ export async function listedSources(root: string, ids: Set<string>) {
 }
 
 type Discovery = {
+  /** Which release of each plugin to take. */
+  client?: Client;
   /** Read the saved catalog and do not ask the server for its current one. */
   saved?: boolean;
   /** The installed revision of a plugin whose listed one cannot be read. */
@@ -954,7 +1181,7 @@ function readListing(entries: unknown[]): Listing {
 export async function discover(
   root: string,
   errors: string[],
-  { saved, installed, onListing }: Discovery = {}
+  { client, saved, installed, onListing }: Discovery = {}
 ) {
   const url = new URL(root);
   if (
@@ -967,8 +1194,8 @@ export async function discover(
     throw new Error('Invalid HTTPS catalog');
   }
   const index = saved
-    ? await readSavedCatalog(root)
-    : await readCatalog(root, errors);
+    ? await readSavedCatalog(root, client)
+    : await readCatalog(root, errors, client);
   onListing?.(index.listing);
   const results = await Promise.allSettled(
     index.list.map(entry => readSource(entry, root, index))

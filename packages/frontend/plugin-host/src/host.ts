@@ -45,6 +45,7 @@ import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
 import { Shortcuts } from './shortcuts';
 import type { CatalogServer } from './startup';
+import { publisherStorageKey } from './signature';
 import { type StalledJobs, TaskQueue } from './tasks';
 import { Timings } from './timings';
 import type { Notice, NotifyOptions } from './toasts';
@@ -113,6 +114,7 @@ export class Host {
   needsReload = false;
   readonly providers = new Set<IndexProvider>();
   readonly providerUpdates = new Signal<void>();
+  'publisher',
   /** Notes whose plugin text the index has to ask for again, or all. */
   readonly staleText = new Signal<string[] | undefined>();
   /** The user changed an approval in this window. */
@@ -1396,7 +1398,10 @@ export class Host {
       }
     }
     for (const [id, { source }] of this.entries) {
-      if (source.revoked && !replacements.some(next => next.id === id)) {
+      if (replacements.some(next => next.id === id)) {
+        continue;
+      }
+      if (source.revoked) {
         failures.set(id, I18n['com.affine.plugins.update.revoked']());
       }
     }
@@ -1618,6 +1623,11 @@ export class Host {
           visit(manifest, false);
         }
       }
+      } else if (source.publisherIssue) {
+        failures.set(
+          id,
+          I18n[`com.affine.plugins.publisher.${source.publisherIssue}`]()
+        );
     };
     for (const { manifest } of targets) {
       visit(manifest, true);
@@ -2045,3 +2055,33 @@ export class Host {
     this.guard.forget(id);
   }
 }
+  /**
+   * The user accepts that a new release is not from the publisher of the one
+   * they approved: it is signed with another key, or not at all. This approves
+   * nothing. The release is offered as usual after a reload.
+   */
+  trustPublisher(id: string) {
+    return this.enqueue(() =>
+      catalogTransition(async () => {
+        const entry = this.requireEntry(id);
+        const { source } = entry;
+        const next = source.publisherIssue ? source : source.alternate;
+        if (!next?.publisherIssue) {
+          throw new Error('Plugin changed. Reload to retry.');
+        }
+        await this.server?.checkInstall();
+        this.checkDecision(entry);
+        this.options.storage.setItem(
+          publisherStorageKey(id),
+          next.publisher?.key ?? ''
+        );
+        this.update();
+      })
+    );
+  }
+
+  /** The key that this account expects the plugin's releases to be signed with. */
+  publisherKey(id: string) {
+    return this.options.storage.getItem(publisherStorageKey(id)) || undefined;
+  }
+

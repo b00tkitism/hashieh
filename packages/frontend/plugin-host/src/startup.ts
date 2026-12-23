@@ -1,6 +1,7 @@
 import type { Desktop } from '../types/preload';
 import {
   cachedSource,
+  type Client,
   descriptorKey,
   discover,
   listedRevisions,
@@ -39,6 +40,7 @@ import {
   sessionAccount,
   unreachableReasons,
 } from './session';
+import { publisherProblem, publisherStorageKey } from './signature';
 
 export const trustedServerKey = 'affine:trusted-plugin-server';
 
@@ -102,6 +104,7 @@ function savedReferences(): SavedReferences {
 
 function catalogServer(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
+  client: Client,
   account?: string
 ) {
   const value = storage.getItem(trustedServerKey) ?? '';
@@ -123,7 +126,7 @@ function catalogServer(
     /** What this catalog lists now. Reads its index and nothing else. */
     async listed() {
       const root = catalogRoot(value);
-      return root ? listedRevisions(root) : undefined;
+      return root ? listedRevisions(root, client) : undefined;
     },
     /** Delete saved revisions that no account needs. */
     pruneFiles: () =>
@@ -294,12 +297,34 @@ export function accountStorage() {
   };
 }
 
+/**
+ * The key that signed what the user approves first is the one that later
+ * releases must have. Only `forgetPublisher` removes it, or removing the plugin.
+ */
+function rememberPublisher(
+  storage: Pick<Storage, 'getItem' | 'setItem'>,
+  id: string,
+  publisher: Source['publisher'],
+  approving = false
+) {
+  const known = storage.getItem(publisherStorageKey(id));
+  // An empty value says that the user accepted an unsigned release. Only a
+  // new approval, and no revision approved before it, names a key again.
+  if (publisher?.verified && (approving ? !known : known === null)) {
+    storage.setItem(publisherStorageKey(id), publisher.key);
+  }
+}
+
 export function setSourceEnabled(
-  storage: Pick<Storage, 'setItem' | 'removeItem'>,
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
   id: string,
   enabled: boolean,
   source: Source
 ) {
+  // Turning a plugin off approves nothing, so it remembers no key.
+  if (enabled) {
+    rememberPublisher(storage, id, source.publisher, true);
+  }
   if (
     source.previousApproval &&
     // Turning off a plugin whose update waits concerns the approved version.
@@ -336,18 +361,33 @@ async function selectRevision(
   const decision = readDecision(saved);
   const { approval } = decision;
   const revoked = new Set(listing.revoked.get(id));
+  // What the user has approved tells which key to expect, also from before
+  // this device remembered keys.
+  if (approval === current.approval) {
+    rememberPublisher(storage, id, current.publisher);
+  }
   if (approval && listing.fresh) {
     rememberRevoked(storage, id, [...revoked], true);
   } else if (approval) {
     const remembered = storage.getItem(revokedKey(id))?.split(' ');
     remembered?.forEach(hash => revoked.add(hash));
   }
-  const describe = (source: Source) => {
+  const describe = (source: Source, approved: boolean) => {
     source.revoked = [...revoked].some(hash => source.hashes?.has(hash));
-    const issue = hostIssue(source.manifest as Manifest, platform, version);
+    // A key is expected only of what would replace an approved release.
+    const problem =
+      approved || !approval
+        ? undefined
+        : publisherProblem(
+            storage.getItem(publisherStorageKey(id)),
+            source.publisher
+          );
+    source.publisherIssue = problem?.kind;
+    const issue =
+      problem?.reason ??
+      hostIssue(source.manifest as Manifest, platform, version);
     return { approval: source.approval, revoked: source.revoked, issue };
   };
-  const listed = describe(current);
   const changed = !!approval && approval !== current.approval;
   const previous =
     approval && (changed ? approval : storage.getItem(`rollback:${id}`));
@@ -355,7 +395,12 @@ async function selectRevision(
     previous && previous !== current.approval
       ? await cachedSource(root, id, previous).catch(() => undefined)
       : undefined;
-  const savedRevision = cached && describe(cached);
+  // It was approved, as is every revision that rollback leads to.
+  if (cached && changed) {
+    rememberPublisher(storage, id, cached.publisher);
+  }
+  const savedRevision = cached && describe(cached, true);
+  const listed = describe(current, approval === current.approval);
   const { run, why, offer, canHold } = chooseRevision({
     decision,
     hold: changed ? storage.getItem(`hold:${id}`) : null,
@@ -421,6 +466,8 @@ async function selectRevision(
     manifest: alternate.manifest as Manifest,
     approval: alternate.approval,
     hashes: alternate.hashes,
+    publisher: alternate.publisher,
+    publisherIssue: alternate.publisherIssue,
     issue: alternate.revoked
       ? revokedIssue
       : offer === 'update'
@@ -525,7 +572,7 @@ function unreadSource(
  */
 async function findApproved(
   root: string,
-  platform: Platform,
+  client: Client,
   storage: ReturnType<typeof accountStorage>,
   known: Source[],
   errors: string[]
@@ -551,12 +598,15 @@ async function findApproved(
   if (!missing.size) {
     return [];
   }
-  const listed = await listedSources(root, new Set(missing.keys())).catch(
-    error => {
-      errors.push(`Plugin catalog unavailable: ${errorText(error)}`);
-      return undefined;
-    }
-  );
+  const { platform } = client;
+  const listed = await listedSources(
+    root,
+    new Set(missing.keys()),
+    client
+  ).catch(error => {
+    errors.push(`Plugin catalog unavailable: ${errorText(error)}`);
+    return undefined;
+  });
   return Promise.all(
     [...missing]
       .filter(([id]) => !listed || listed.has(id))
@@ -598,7 +648,8 @@ export async function discoverSources(
     storage.setAccount(account);
   }
   const settings = web ? storage : localStorage;
-  const server = catalogServer(settings, account);
+  const client = { platform, version };
+  const server = catalogServer(settings, client, account);
   const root = catalogRoot(server.value);
   if (!root) {
     return { sources: [], account, server };
@@ -607,6 +658,7 @@ export async function discoverSources(
   let listing: Listing = { ids: new Set(), revoked: new Map() };
   try {
     sources = await discover(root, errors, {
+      client,
       saved,
       onListing: value => (listing = value),
       async installed(id) {
@@ -686,7 +738,7 @@ export async function discoverSources(
   };
   sources = await Promise.all(sources.map(select));
   if (saved) {
-    const found = await findApproved(root, platform, storage, sources, errors);
+    const found = await findApproved(root, client, storage, sources, errors);
     const ids = new Set(found.map(({ manifest }) => (manifest as Manifest).id));
     sources = [
       ...sources.filter(({ manifest }) => !ids.has((manifest as Manifest).id)),

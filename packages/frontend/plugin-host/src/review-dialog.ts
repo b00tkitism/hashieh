@@ -11,6 +11,12 @@ import {
   readAccess,
 } from './permissions';
 import { type Change, classifyChange } from './revisions';
+import {
+  keyFingerprint,
+  type Publisher,
+  type PublisherStatus,
+  publisherStatus,
+} from './signature';
 import { ui } from './ui';
 
 /** One plugin as the user reviews it. */
@@ -28,6 +34,10 @@ export type ReviewItem = {
   change: Change;
   /** It stays turned off. */
   off?: boolean;
+  /** Who signed this version. */
+  publisher?: Publisher;
+  /** The key that the account remembers for this plugin. */
+  knownKey?: string;
 };
 
 export type Review = {
@@ -86,6 +96,39 @@ function reasonLabel(because: ProposedChange['because']) {
     case 'restored':
       return I18n['com.affine.plugins.review.restored']();
   }
+}
+
+export function publisherLabel(status: PublisherStatus | undefined) {
+  switch (status) {
+    case 'first':
+      return I18n['com.affine.plugins.publisher.first']();
+    case 'same':
+      return I18n['com.affine.plugins.publisher.same']();
+    case 'changed':
+      return I18n['com.affine.plugins.publisher.changed']();
+    case 'unsigned':
+      return I18n['com.affine.plugins.publisher.unsigned']();
+    case 'unchecked':
+      return I18n['com.affine.plugins.publisher.cannot-check']();
+    default:
+      return I18n['com.affine.plugins.publisher.not-signed']();
+  }
+}
+
+/** What the manifest says about its author and source, label and value. */
+export function publisherFacts({
+  author,
+  homepage,
+  repository,
+  license,
+}: Manifest): [string, string, string?][] {
+  const facts: [string, string | undefined, string?][] = [
+    [I18n['com.affine.plugins.publisher.author'](), author?.name, author?.url],
+    [I18n['com.affine.plugins.publisher.homepage'](), homepage, homepage],
+    [I18n['com.affine.plugins.publisher.repository'](), repository, repository],
+    [I18n['com.affine.plugins.publisher.license'](), license],
+  ];
+  return facts.filter((fact): fact is [string, string, string?] => !!fact[1]);
 }
 
 function list(title: string, items: string[]) {
@@ -152,11 +195,32 @@ function describe(item: ReviewItem, name: HTMLElement) {
   fact(I18n['com.affine.plugins.review.tier'](), manifest.tier);
   fact(I18n['com.affine.plugins.review.source'](), item.base);
   fact(I18n['com.affine.plugins.review.fingerprint'](), item.approval);
+  const { publisher, knownKey } = item;
+  if (publisher) {
+    fact(I18n['com.affine.plugins.publisher.key'](), '');
+    const code = facts.lastElementChild?.firstElementChild;
+    keyFingerprint(publisher.key)
+      .then(print => code && (code.textContent = print))
+      .catch(console.warn);
+  }
   box.append(facts);
+  const status = publisherStatus(knownKey, publisher);
+  // Nothing to say about a plugin that was never signed.
+  if (status) {
+    const signed = element('p', publisherLabel(status));
+    if (status === 'changed' || status === 'unsigned') {
+      signed.className = 'ext-review-warning';
+    }
+    box.append(signed);
+  }
 
   const words = [
     manifest.description,
     changelogText(manifest, previous?.version),
+    ...publisherFacts(manifest).map(
+      ([label, value, url]) =>
+        `${label}: ${url && url !== value ? `${value} (${url})` : value}`
+    ),
   ].filter(text => !!text);
   if (words.length) {
     const details = element('details', '', 'ext-review-publisher');
@@ -305,6 +369,8 @@ export function reviewItems(
         manifest: next?.manifest ?? manifest,
         approval: next?.approval ?? source.approval,
         base: source.base,
+        publisher: (next ?? source).publisher,
+        knownKey: host.publisherKey(id),
         previous,
         change: isKnown
           ? 'enable'
