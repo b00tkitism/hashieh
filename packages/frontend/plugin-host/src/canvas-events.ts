@@ -80,10 +80,11 @@ export function watchElements(
   source: () => CanvasSource | undefined,
   /** The plugin that listens. */
   id: string,
-  notify: (change: ElementsChange) => void
+  notify: (change: ElementsChange) => void,
+  /** Calls back when another editor may show the note. */
+  onDidChangeEditor?: (fn: () => void) => () => void
 ) {
   const blocks = doc.getMap<Y.Map<unknown>>('blocks');
-  const live = source();
   const findSurface = () => {
     for (const [key, block] of blocks) {
       if (block.get('sys:flavour') === 'affine:surface') {
@@ -293,21 +294,35 @@ export function watchElements(
       );
     }
   };
-  const subs = [
-    live?.surface?.elementUpdated.subscribe(({ id, props }) =>
-      dragged(id, Object.keys(props))
-    ),
-    live?.doc.slots.blockUpdated.subscribe(event => {
-      if (event.type === 'update') {
-        dragged(event.id, [event.props.key]);
-      }
-    }),
-  ];
+  let live: CanvasSource['doc'] | undefined;
+  let subs: ({ unsubscribe(): void } | undefined)[] = [];
+  // A note that is opened later gets other models than it had for the host.
+  const followModels = () => {
+    const next = source();
+    if (!next || next.doc === live) {
+      return;
+    }
+    subs.forEach(sub => sub?.unsubscribe());
+    live = next.doc;
+    subs = [
+      next.surface?.elementUpdated.subscribe(({ id, props }) =>
+        dragged(id, Object.keys(props))
+      ),
+      next.doc.slots.blockUpdated.subscribe(event => {
+        if (event.type === 'update') {
+          dragged(event.id, [event.props.key]);
+        }
+      }),
+    ];
+  };
+  followModels();
+  const off = onDidChangeEditor?.(followModels);
   return () => {
     stopped = true;
     cancel?.();
     doc.off('beforeObserverCalls', started);
     doc.off('afterTransaction', ended);
+    off?.();
     subs.forEach(sub => sub?.unsubscribe());
   };
 }

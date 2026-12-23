@@ -358,6 +358,13 @@ export function documentHandle(
       editor: () => binding.editor?.(doc) ?? binding.notes.editor(document),
       tools: () => binding.canvasTools,
       watch: stop => scoped(stop, 'event:doc.canvas'),
+      onDidChangeEditor: fn =>
+        binding.viewChanged.subscribe(() => {
+          // Do not open a store for a note that is not on screen.
+          if (binding.editor?.(doc)) {
+            fn();
+          }
+        }),
     }),
     presence: presence(id, { open: openPresence, follow: followPresence }),
     blocks() {

@@ -59,6 +59,8 @@ export type ContentOptions = {
   editor: () => Pick<ActiveEditor, 'Text' | 'canvas'>;
   check: (capability?: string) => void;
   watch: (stop: () => void) => { dispose(): void };
+  /** Calls back when another editor may show the note. */
+  onDidChangeEditor?: (fn: () => void) => () => void;
   lifetime: Lifetime;
   /** The blocks that the plugin registered. */
   contributions?: Contributions;
@@ -77,6 +79,7 @@ export function canvasContent({
   editor,
   check,
   watch,
+  onDidChangeEditor,
   lifetime,
   contributions,
 }: ContentOptions) {
@@ -95,9 +98,15 @@ export function canvasContent({
       const kind = 'event:canvas.elements';
       const notify = lifetime.timed(kind, fn);
       return watch(
-        watchElements(store.spaceDoc, current, plugin, event => {
-          invoke(() => notify(event), 'Canvas element listener failed');
-        })
+        watchElements(
+          store.spaceDoc,
+          current,
+          plugin,
+          event => {
+            invoke(() => notify(event), 'Canvas element listener failed');
+          },
+          onDidChangeEditor
+        )
       );
     },
     async storeImage(doc: object, blob: Blob) {
@@ -155,7 +164,12 @@ export function documentCanvas({
   ...options
 }: DocumentOptions): CanvasContent {
   let last:
-    | { store: Store; source: CanvasSource; content: CanvasContent }
+    | {
+        store: Store;
+        gfx?: CanvasSource;
+        source: CanvasSource;
+        content: CanvasContent;
+      }
     | undefined;
   const parts = () => {
     options.guard();
@@ -169,10 +183,11 @@ export function documentCanvas({
     }
     return { ...active, canvas };
   };
-  // The store of a note without an editor can be replaced at any time.
+  // The store of a note without an editor can be replaced at any time. Editors
+  // of one note can share a store, but each has its own index and layers.
   const resolve = () => {
     const { store, gfx } = parts();
-    if (last?.store !== store) {
+    if (last?.store !== store || last.gfx !== gfx) {
       const source = gfx ?? storeCanvas(store);
       const current = () => {
         try {
@@ -183,6 +198,7 @@ export function documentCanvas({
       };
       last = {
         store,
+        gfx,
         source,
         content: canvasContent({ ...options, source, current, editor: parts }),
       };

@@ -82,17 +82,21 @@ export function nativeNote(update) {
     );
     store.addBlock('affine:paragraph', {}, note);
   }
-  const std = new native.BlockStdScope({
-    store,
-    extensions: [
-      native.EditPropsStore,
-      native.EdgelessCRUDExtension,
-      native.EdgelessFrameManager,
-    ],
-  });
-  std.render();
-  std.mount();
-  const gfx = std.get(native.GfxControllerIdentifier);
+  // AFFiNE makes a new editor on the same store when the user changes the mode.
+  const mount = () => {
+    const std = new native.BlockStdScope({
+      store,
+      extensions: [
+        native.EditPropsStore,
+        native.EdgelessCRUDExtension,
+        native.EdgelessFrameManager,
+      ],
+    });
+    std.render();
+    std.mount();
+    return { std, gfx: std.get(native.GfxControllerIdentifier) };
+  };
+  const { std, gfx } = mount();
   const history = store.history.undoManager;
   history.clear();
   return {
@@ -100,6 +104,7 @@ export function nativeNote(update) {
     store,
     std,
     gfx,
+    mount,
     history,
     surface: gfx.surface,
     frames: std.get(native.EdgelessFrameManagerIdentifier),

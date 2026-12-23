@@ -202,6 +202,17 @@ test('an update leaves native values alone that it does not name', async t => {
   assert.equal(native.filled, true);
   await note.update(a, { kind: 'shape', style: { fill: 'transparent' } });
   assert.equal(native.filled, false);
+  // Also one that the shape has kept since the user took the fill away.
+  surface.updateElement(a, { fillColor: '#123456' });
+  await note.update(a, { kind: 'shape', style: { fill: '#123456' } });
+  assert.equal(native.filled, true);
+  surface.updateElement(a, { filled: false });
+  await note.update(a, {
+    kind: 'shape',
+    filled: false,
+    style: { fill: '#123456', strokeWidth: 9 },
+  });
+  assert.equal(native.filled, false);
   for (const style of [
     { fill: 'red;}' },
     { fill: { light: '#fff' } },
@@ -660,4 +671,70 @@ test('a document changes its canvas in Page mode and without an editor', async t
     { code: 'read_only' }
   );
   store.readonly = false;
+});
+
+test('doc.canvas uses the editor that is open now', async t => {
+  const note = await setup(t);
+  const { doc, binding, store } = note;
+  binding.canvasTools = binding.editor().canvas;
+  const base = binding.editor();
+  let gfx = note.gfx;
+  binding.editor = () => ({ ...base, gfx });
+  const add = x => note.edit(() => doc.canvas.insertElement(doc, shape(x, 0)));
+  const all = { bounds: [-1000, -1000, 5000, 2000] };
+  const shapes = [await add(0)];
+  assert.equal(doc.canvas.query(all).length, 1);
+  // The user changes the mode, or closes one of two panes.
+  note.std.unmount();
+  const next = note.mount();
+  t.after(() => next.std.unmount());
+  gfx = next.gfx;
+  for (const x of [200, 400, 600]) {
+    shapes.push(await add(x));
+  }
+  assert.deepEqual(
+    doc.canvas.query(all).map(({ id }) => id),
+    shapes.toReversed()
+  );
+  assert.deepEqual(
+    doc.canvas
+      .bounds()
+      .map(({ id }) => id)
+      .filter(id => shapes.includes(id)),
+    shapes
+  );
+  const keys = shapes.map(id => gfx.getElementById(id).index);
+  assert.deepEqual(keys, [...new Set(keys)].toSorted());
+  assert.equal(store, gfx.doc);
+});
+
+test('doc.canvas reports a drag in an editor that opens later', async t => {
+  const note = await setup(t);
+  const { doc, binding } = note;
+  binding.canvasTools = binding.editor().canvas;
+  const a = await note.insert(shape(0, 0));
+  // Until then, the host has the note in a store of its own.
+  const closed = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+  t.after(closed.dispose);
+  const { editor } = binding;
+  binding.editor = () => undefined;
+  binding.notes.editor = () => ({ store: closed.store, Text: editor().Text });
+  const events = [];
+  const listener = doc.canvas.onDidChangeElements(e => events.push(e));
+  binding.editor = editor;
+  binding.viewChanged.emit();
+  const drag = async x => {
+    const model = note.gfx.getElementById(a);
+    model.stash('xywh');
+    model.xywh = `[${x},0,100,60]`;
+    await frame();
+  };
+  await drag(300);
+  assert.deepEqual(
+    events.map(({ changed, source }) => [changed, source]),
+    [[[a], 'user']]
+  );
+  listener.dispose();
+  await drag(400);
+  assert.equal(events.length, 1);
 });
