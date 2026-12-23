@@ -111,12 +111,19 @@ async function open(t_, host) {
       await new Promise(resolve => setTimeout(resolve, 20));
     });
   await settle();
+  // The form reads again what is stored, which can take longer than settle().
+  const shows = async (key, state) => {
+    for (let i = 0; i < 100 && !state.test(control(key).placeholder); i++) {
+      await settle();
+    }
+  };
   return {
     // Not the elements themselves, which are too much to print on a failure.
     focused: () =>
       document.activeElement?.closest('[data-setting]')?.dataset.setting,
     element,
     settle,
+    shows,
     notices,
     setting,
     control,
@@ -240,6 +247,7 @@ test('a secret goes to ctx.secrets and never back into the page', async t_ => {
   await form.save();
   assert.equal(await secrets.get('token'), 'hunter2');
   assert.equal(form.control('token').value, '');
+  await form.shows('token', /Saved/);
   assert.match(form.control('token').placeholder, /Saved/);
   assert(!form.element.outerHTML.includes('hunter2'));
   assert(!storage.keys().some(key => storage.getItem(key).includes('hunter2')));
@@ -261,7 +269,7 @@ test('a secret goes to ctx.secrets and never back into the page', async t_ => {
 
   // Another tab, or the plugin itself.
   await secrets.delete('token');
-  await form.settle();
+  await form.shows('token', /Not set/);
   await form.save();
   assert.match(form.control('token').placeholder, /Not set/);
   assert.match(form.problem('token'), /needs a value/);
