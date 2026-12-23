@@ -250,7 +250,7 @@ export function localStorageAPI(
             touched =
               convert && (await data.upgrade(current, version, convert));
           } else if (rollback && (newest.get(place) ?? 0) <= version) {
-            touched = await data.downgrade(current, version);
+            touched = await data.downgrade(current, version, convert);
           }
         }
         if (!touched) {

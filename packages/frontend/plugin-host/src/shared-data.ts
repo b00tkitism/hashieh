@@ -13,7 +13,8 @@ import { StoredCollection } from './local-format';
 
 // Native clients used to keep the plugin data of every account in one place,
 // the scope that now belongs to local workspaces. Nothing recorded whose data
-// it was, so only the user can say. Until then it stays where it is.
+// it was, so only the user can say. Until then it stays where it is. What an
+// account could not take from data that it claimed is reserved for it.
 
 type Values = Record<string, Json>;
 
@@ -90,11 +91,19 @@ function isValues(value: unknown): value is Values {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function sharedDevice() {
-  return deviceIds(older).filter(
-    id => Object.keys(values(deviceKey(older, id))).length
-  );
+/** Plugins with older device data that this account may claim. */
+function sharedDevice(account: string) {
+  return deviceIds(older).filter(id => {
+    const saved = values(deviceKey(older, id));
+    return Object.keys(saved).length && isOpenTo(account, saved.claimedBy);
+  });
 }
+
+const isOpenTo = (account: string, claimedBy: unknown) =>
+  claimedBy === undefined || claimedBy === account;
+
+/** Holds the account that claimed the older records of a workspace. */
+const claimKey = (workspace: string) => [workspace];
 
 /** Find data that may belong to this account. `workspaces` are its own. */
 export async function findSharedData(
@@ -106,18 +115,28 @@ export async function findSharedData(
     if (saved.account !== 'local') {
       continue;
     }
-    const keys = await withStore(
+    const own = await withStore(
       database('local', saved.id),
       'readonly',
-      store => read(store.getAllKeys())
+      async store => {
+        const keys = (await read(store.getAllKeys())) as IDBValidKey[][];
+        const found = new Set(
+          keys.filter(key => key.length > 1).map(([workspace]) => workspace)
+        );
+        const open: string[] = [];
+        for (const id of workspaces.filter(id => found.has(id))) {
+          if (isOpenTo(account, await read(store.get(claimKey(id))))) {
+            open.push(id);
+          }
+        }
+        return open;
+      }
     );
-    const found = new Set(keys.map(key => (key as string[])[0]));
-    const own = workspaces.filter(id => found.has(id));
     if (own.length) {
       records.set(saved.id, own);
     }
   }
-  const device = sharedDevice();
+  const device = sharedDevice(account);
   return device.length || records.size
     ? { account, device, records }
     : undefined;
@@ -134,8 +153,8 @@ export function hasKeptSeparate(account: string) {
 /**
  * Give the data to the account the user confirmed. Every value is read back
  * before its original is deleted, and values the account already has are never
- * replaced. Returns how many values stayed behind because of that. They can
- * still be claimed later. A failed move can be repeated.
+ * replaced. Returns how many values stayed behind because of that. Only this
+ * account can still claim them later. A failed move can be repeated.
  */
 export async function moveSharedData({
   account,
@@ -145,7 +164,7 @@ export async function moveSharedData({
   let left = 0;
   // Removing a plugin takes the same lock, so its data cannot reappear.
   await catalogTransition(async () => {
-    const shared = new Set(sharedDevice());
+    const shared = new Set(sharedDevice(account));
     for (const id of device) {
       // Another window may have moved it to another account.
       if (shared.has(id)) {
@@ -155,9 +174,11 @@ export async function moveSharedData({
     for (const [id, workspaces] of records) {
       const from = database('local', id);
       const to = database(account, id);
-      left += await enqueue(from, () =>
-        enqueue(to, () => moveRecords(from, to, workspaces))
-      );
+      for (const workspace of workspaces) {
+        left += await enqueue(from, () =>
+          enqueue(to, () => moveWorkspace(from, to, workspace, account))
+        );
+      }
     }
   });
   return left;
@@ -166,7 +187,7 @@ export async function moveSharedData({
 function moveDevice(id: string, account: string) {
   const source = deviceKey(older, id);
   const target = deviceKey(account, id);
-  const { settings, ...data } = values(source);
+  const { settings, claimedBy: _, ...data } = values(source);
   const { settings: ownSettings, ...ownData } = values(target);
   const rest = conflicts(data, ownData);
   const merged: Values = { ...data, ...ownData };
@@ -189,7 +210,10 @@ function moveDevice(id: string, account: string) {
   }
   // This is the only copy of the values that stay behind.
   if (left) {
-    localStorage.setItem(source, JSON.stringify(rest));
+    localStorage.setItem(
+      source,
+      JSON.stringify({ ...rest, claimedBy: account })
+    );
   } else {
     localStorage.removeItem(source);
   }
@@ -205,7 +229,34 @@ function conflicts(from: Values, own: Values): Values {
   );
 }
 
-async function moveRecords(from: string, to: string, workspaces: string[]) {
+async function moveWorkspace(
+  from: string,
+  to: string,
+  workspace: string,
+  account: string
+) {
+  const key = claimKey(workspace);
+  const claimed = await withStore(from, 'readwrite', async store => {
+    // Another window may have moved it to another account.
+    if (!isOpenTo(account, await read(store.get(key)))) {
+      return false;
+    }
+    store.put(account, key);
+    return true;
+  });
+  if (!claimed) {
+    return 0;
+  }
+  const left = await moveRecords(from, to, workspace);
+  if (!left) {
+    await withStore(from, 'readwrite', async store => {
+      store.delete(key);
+    });
+  }
+  return left;
+}
+
+async function moveRecords(from: string, to: string, workspace: string) {
   let left = 0;
   const saved = await withStore(from, 'readonly', store =>
     read(store.getAllKeys())
@@ -213,9 +264,7 @@ async function moveRecords(from: string, to: string, workspaces: string[]) {
   // A collection's format version is stored under [workspace, name].
   const collections = saved.filter(
     (key): key is [string, string] =>
-      Array.isArray(key) &&
-      key.length === 2 &&
-      workspaces.includes(key[0] as string)
+      Array.isArray(key) && key.length === 2 && key[0] === workspace
   );
   for (const collection of collections) {
     const source = await withStore(from, 'readonly', async store => {
@@ -232,20 +281,18 @@ async function moveRecords(from: string, to: string, workspaces: string[]) {
         store.put(source.version, collection);
       }
       const direct = version === undefined || version === source.version;
+      const taken = await new StoredCollection(store, collection).taken();
       const copies: { index: number; target: IDBValidKey }[] = [];
       for (const [index, key] of source.keys.entries()) {
-        const own = await read(store.get(key));
-        if (!direct && own !== undefined) {
-          continue;
-        }
         // Only the plugin can convert another format. It does so when it next
         // opens the collection.
         const target = direct ? key : claimedKey(key, source.version);
-        const saved = direct ? own : await read(store.get(target));
-        if (saved === undefined) {
+        const saved = await read(store.get(target));
+        const isTaken = taken.has(key[2]);
+        if (saved === undefined && !isTaken) {
           store.put(source.items[index], target);
           copies.push({ index, target });
-        } else if (same(saved, source.items[index])) {
+        } else if ((direct || !isTaken) && same(saved, source.items[index])) {
           // An earlier move stopped before it deleted the original.
           copies.push({ index, target });
         }

@@ -17,6 +17,8 @@ type Item = {
   value?: Value;
   history: Snapshot[];
   versions?: string[];
+  /** Set on the original of a claimed record that is older than its place. */
+  format?: number;
 };
 
 export type Migrate = (key: string, value: Value, from: number) => Value;
@@ -219,13 +221,21 @@ export class StoredCollection {
     }
   }
 
-  /** Add an exported record, unless this key or place is in use. */
-  async add(key: string, item: Item, place: IDBValidKey) {
-    const taken =
-      (await read(this.store.getKey(this.key(key)))) ??
-      (await read(this.store.getKey(place)));
-    if (taken === undefined) {
-      this.store.put(item, place);
+  /** Add exported records, except where the key or the place is in use. */
+  async add(
+    items: Awaited<ReturnType<StoredCollection['export']>>,
+    place: (key: RecordKey) => IDBValidKey
+  ) {
+    const taken = await this.taken();
+    for (const { key: source, item } of items) {
+      const key = source[2];
+      const target = place([...this.prefix, key]);
+      if (
+        !taken.has(key) &&
+        (await read(this.store.getKey(target))) === undefined
+      ) {
+        this.store.put(item, target);
+      }
     }
   }
 
@@ -373,8 +383,9 @@ export class StoredCollection {
    * Return to a format that a migration left behind, for the older release
    * after a rollback. Undefined if its records are gone or never existed.
    */
-  async downgrade(from: number, to: number) {
+  async downgrade(from: number, to: number, migrate?: Migrate) {
     const parked = await this.parked();
+    const depth = await this.depth();
     if (!parked.has(to)) {
       return undefined;
     }
@@ -390,10 +401,22 @@ export class StoredCollection {
       if (item) {
         this.store.put(item, this.reserved('parked', from, key));
       }
-      if (original) {
+      this.store.delete(saved);
+      if (original?.format !== undefined) {
+        const value = await this.convertClaimed(
+          key,
+          original,
+          original.format,
+          migrate
+        );
+        if (value === undefined) {
+          this.store.delete(this.key(key));
+        } else {
+          base.set(key, this.write(key, value, undefined, depth));
+        }
+      } else if (original) {
         base.set(key, original.revision);
         this.store.put(original, this.key(key));
-        this.store.delete(saved);
       } else {
         this.store.delete(this.key(key));
       }
@@ -445,50 +468,86 @@ export class StoredCollection {
     }
   }
 
-  /** Whether there is such a record, perhaps in a format rolled back since. */
-  private async has(key: string, version: number) {
-    const places: IDBValidKey[] = [this.key(key)];
+  /**
+   * The keys with a record, perhaps in a newer format that a rollback set
+   * aside. Nothing from another place may take them.
+   */
+  async taken() {
+    const taken = new Set(await this.keys());
+    const version = await this.version();
     for (const newer of (await this.parked()).keys()) {
-      if (newer > version) {
-        places.push(this.reserved('parked', newer, key));
+      if (version !== undefined && newer > version) {
+        for (const key of await this.parkedKeys(newer)) {
+          taken.add(key);
+        }
       }
     }
-    for (const place of places) {
-      if ((await read(this.store.getKey(place))) !== undefined) {
-        return true;
-      }
-    }
-    return false;
+    return taken;
   }
 
-  /** Bring in the records that waited for this version of the collection. */
+  /** Undefined if this release cannot convert the record. */
+  private async convertClaimed(
+    key: string,
+    item: Item,
+    from: number,
+    migrate?: Migrate
+  ) {
+    const value = await this.valueOf(key, item);
+    try {
+      return migrate?.(key, value, from);
+    } catch (error) {
+      // The account's own records must stay usable. A later version of the
+      // plugin may be able to convert this one.
+      console.warn('Could not migrate older plugin data', error);
+      return undefined;
+    }
+  }
+
+  /**
+   * Bring in the records that waited for this version of the collection. As in
+   * upgrade(), an original that is converted stays for a rollback.
+   */
   async adopt(version: number, migrate?: Migrate) {
     const touched: string[] = [];
-    for (const { saved, from, key } of await this.claimed()) {
+    const claimed = await this.claimed();
+    if (!claimed.length) {
+      return touched;
+    }
+    const taken = await this.taken();
+    const depth = await this.depth();
+    const older = [...(await this.parked()).keys()].find(
+      parked => parked < version
+    );
+    for (const { saved, from, key } of claimed) {
       if (
         from > version ||
         (from < version && !migrate) ||
-        (await this.has(key, version))
+        taken.has(key)
       ) {
         continue;
       }
       const item: Item = await read(this.store.get(saved));
-      if (from < version && migrate) {
-        const value = await this.valueOf(key, item);
-        let next: Value;
-        try {
-          next = migrate(key, value, from);
-        } catch (error) {
-          // The account's own records must stay usable. A later version of
-          // the plugin may be able to convert this one.
-          console.warn('Could not migrate older plugin data', error);
+      if (from < version) {
+        const value = await this.convertClaimed(key, item, from, migrate);
+        if (value === undefined) {
           continue;
         }
-        this.write(key, next, item, await this.depth());
+        if (older !== undefined && from <= older) {
+          const original = this.reserved('parked', older, key);
+          // The account's own original comes first.
+          if ((await read(this.store.getKey(original))) === undefined) {
+            this.store.put(
+              from === older ? item : { ...item, format: from },
+              original
+            );
+          }
+        }
+        this.write(key, value, undefined, depth);
       } else {
         this.store.put(item, this.key(key));
       }
       this.store.delete(saved);
+      taken.add(key);
       touched.push(key);
     }
     return touched;

@@ -5,7 +5,6 @@ import {
   enqueue,
   listDatabases,
   read,
-  type RecordKey,
   transact,
 } from './local-database';
 import {
@@ -173,14 +172,9 @@ async function copyCollections(
       data.journals()
     );
     const merge = async (data: StoredCollection) => {
-      for (const { key, item } of items) {
-        const copy: RecordKey = [to, name, key[2]];
-        await data.add(
-          key[2],
-          item,
-          own === version ? copy : claimedKey(copy, version)
-        );
-      }
+      await data.add(items, key =>
+        own === version ? key : claimedKey(key, version)
+      );
       for (const { id, ...journal } of journals) {
         data.saveJournal(id, journal);
       }

@@ -522,7 +522,7 @@ test('claiming older data never replaces what the account already has', async ()
   page.close();
 });
 
-test('older device values that an account did not take stay available', async () => {
+test('older device values that an account did not take stay available to it alone', async () => {
   const client = createClient('desktop', { user: alice });
   await shareData(client, [], { 'data:extra': 1, 'data:same': 'same' });
   let page = await client.open(client.local('conflict-local'));
@@ -540,13 +540,12 @@ test('older device values that an account did not take stay available', async ()
   page.close();
   client.server.signIn(bob);
   page = await client.open(client.cloud('conflict'));
-  const found = await page.shared.findSharedData('bob', []);
-  assert.deepEqual(found.device, [id]);
-  assert.equal(await page.shared.moveSharedData(found), 0);
-  // Alice took the other values.
-  assert.deepEqual(page.ctx.storage.device.entries(), { draft: 'old' });
-  assert.equal(page.ctx.settings.get('theme'), 'old');
   assert.equal(await page.shared.findSharedData('bob', []), undefined);
+  // Bob's dialog was already open in another window when Alice decided.
+  const stale = { account: 'bob', device: [id], records: new Map() };
+  assert.equal(await page.shared.moveSharedData(stale), 0);
+  assert.deepEqual(page.ctx.storage.device.entries(), {});
+  assert.equal(page.ctx.settings.get('theme'), 'plain');
   page.close();
   client.server.signIn(alice);
   page = await client.open(client.cloud('conflict'));
@@ -556,6 +555,53 @@ test('older device values that an account did not take stay available', async ()
     same: 'same',
   });
   assert.equal(page.ctx.settings.get('theme'), 'alice');
+  // She can still take a value once she no longer has her own.
+  page.ctx.storage.device.delete('draft');
+  const rest = await page.shared.findSharedData('alice', []);
+  assert.deepEqual(rest.device, [id]);
+  assert.equal(await page.shared.moveSharedData(rest), 1);
+  assert.deepEqual(page.ctx.storage.device.entries(), {
+    draft: 'old',
+    extra: 1,
+    same: 'same',
+  });
+  page.close();
+});
+
+test('older records that an account did not take stay available to it alone', async () => {
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, ['reserved', 'unclaimed']);
+  client.saved.clear();
+  let page = await client.open(client.cloud('reserved'));
+  const drafts = await openDrafts(page.ctx);
+  await drafts.commit([{ key: 'one', value: 'alice' }]);
+  const { findSharedData, moveSharedData } = page.shared;
+  const both = ['reserved', 'unclaimed'];
+  const stale = await findSharedData('bob', both);
+  assert.deepEqual([...stale.records], [[id, both]]);
+  const found = await findSharedData('alice', ['reserved']);
+  assert.equal(await moveSharedData(found), 1);
+  assert.deepEqual(
+    [...(await findSharedData('bob', both)).records],
+    [[id, ['unclaimed']]]
+  );
+  // Bob's dialog was already open in another window. He gets only the rest.
+  assert.equal(await moveSharedData(stale), 0);
+  assert.equal(await findSharedData('bob', both), undefined);
+  page.close();
+  client.server.signIn(bob);
+  page = await client.open(client.cloud('reserved'));
+  assert.deepEqual(await (await openDrafts(page.ctx)).keys(), []);
+  page.open(client.cloud('unclaimed'));
+  assert.equal((await (await openDrafts(page.ctx)).get('one')).value, 'old');
+  page.close();
+  client.server.signIn(alice);
+  page = await client.open(client.cloud('reserved'));
+  await (await openDrafts(page.ctx)).commit([{ key: 'one', delete: true }]);
+  const rest = await findSharedData('alice', ['reserved']);
+  assert.equal(await moveSharedData(rest), 0);
+  assert.equal((await (await openDrafts(page.ctx)).get('one')).value, 'old');
+  assert.equal(await findSharedData('alice', ['reserved']), undefined);
   page.close();
 });
 
@@ -672,6 +718,155 @@ test('an older record that waits never replaces a newer one after a rollback', a
   page.close();
 });
 
+/** Opens a collection as another release of the plugin, on a new page. */
+function releases(client, workspace) {
+  const result = {
+    page: undefined,
+    async open(version, migrate, history) {
+      result.page?.close();
+      result.page = await client.open(client.cloud(workspace));
+      return result.page.ctx.storage.local.open('drafts', {
+        version,
+        migrate,
+        history,
+      });
+    },
+    async claim() {
+      const { findSharedData, moveSharedData } = result.page.shared;
+      const found = await findSharedData('alice', [workspace]);
+      return found && moveSharedData(found);
+    },
+  };
+  return result;
+}
+
+const convertText = (_key, value, from) =>
+  typeof value === 'string' ? `${value} from v${from}` : value;
+
+for (const current of [2, 1]) {
+  test(`claiming older data in version ${current} keeps newer records that a rollback set aside`, async () => {
+    const client = createClient('desktop', { user: alice });
+    const workspace = `parked-${current}`;
+    await shareData(client, [workspace]);
+    const release = releases(client, workspace);
+    await (await release.open(current)).commit([{ key: 'own', value: 'mine' }]);
+    await (
+      await release.open(3, (_key, value) => value)
+    ).commit([{ key: 'one', value: 'newer' }]);
+    const older = await release.open(current);
+    assert.equal(await release.claim(), 1);
+    assert.equal(await older.get('one'), undefined);
+    const again = await release.open(3, (_key, value) => value);
+    assert.equal((await again.get('one')).value, 'newer');
+    assert.deepEqual(await again.keys(), ['one', 'own', 'scene']);
+    // The older record is still there, not lost.
+    await again.commit([{ key: 'one', delete: true }]);
+    assert.equal(await release.claim(), 0);
+    const last = await release.open(3, convertText);
+    assert.equal((await last.get('one')).value, 'old from v2');
+    release.page.close();
+  });
+}
+
+test('converting a local workspace keeps newer records that a rollback set aside', async () => {
+  const client = createClient('desktop', { user: alice });
+  const release = releases(client, 'converted');
+  await (await release.open(2)).commit([{ key: 'own', value: 'mine' }]);
+  const upgrade = (_key, value) => value;
+  await (
+    await release.open(3, upgrade)
+  ).commit([{ key: 'one', value: 'newer' }]);
+  await release.open(2);
+  release.page.open(client.local('to-convert'));
+  const local = await release.page.ctx.storage.local.open('drafts', {
+    version: 2,
+  });
+  await local.commit([
+    { key: 'one', value: 'local' },
+    { key: 'two', value: 'local' },
+  ]);
+  const { copyWorkspaceData } = await loadModule('../src/local-scope.ts');
+  await copyWorkspaceData('to-convert', 'converted', 'alice');
+  const drafts = await release.open(3, upgrade);
+  assert.equal((await drafts.get('one')).value, 'newer');
+  assert.equal((await drafts.get('two')).value, 'local');
+  release.page.close();
+});
+
+test('a rollback also restores the originals of claimed records', async () => {
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, ['restored']);
+  const release = releases(client, 'restored');
+  await (
+    await release.open(2, undefined, 1)
+  ).commit([{ key: 'own', value: 'mine' }]);
+  await release.open(3, convertText);
+  assert.equal(await release.claim(), 0);
+  const newer = await release.open(3, () => 'garbage');
+  assert.equal((await newer.get('one')).value, 'garbage');
+  // As for the account's own records, values of the old format are no history.
+  assert.deepEqual(await newer.history('one'), []);
+  let older = await release.open(2);
+  assert.deepEqual(await older.keys(), ['one', 'own', 'scene']);
+  assert.equal((await older.get('one')).value, 'old');
+  assert.equal((await older.get('own')).value, 'mine');
+  assert.equal((await older.get('scene')).value.byteLength, 3);
+  // Only what the older release changes is converted again.
+  await older.commit([{ key: 'one', value: 'edited' }]);
+  const fixed = await release.open(3, convertText);
+  assert.equal((await fixed.get('one')).value, 'edited from v2');
+  assert.equal((await fixed.get('scene')).value, 'garbage');
+  older = await release.open(2);
+  assert.equal((await older.get('one')).value, 'edited');
+  assert.equal((await older.get('scene')).value.byteLength, 3);
+  release.page.close();
+});
+
+test("a rollback never puts a claimed original in place of the account's own", async () => {
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, ['own-original']);
+  const release = releases(client, 'own-original');
+  await (await release.open(2)).commit([{ key: 'one', value: 'mine' }]);
+  const newer = await release.open(3, convertText);
+  await newer.commit([{ key: 'one', delete: true }]);
+  assert.equal(await release.claim(), 0);
+  const claimed = await release.open(3, convertText);
+  assert.equal((await claimed.get('one')).value, 'old from v2');
+  assert.equal((await (await release.open(2)).get('one')).value, 'mine');
+  const again = await release.open(3, convertText);
+  assert.equal((await again.get('one')).value, 'old from v2');
+  release.page.close();
+});
+
+test('a rollback converts claimed records that are older than its release', async t => {
+  const client = createClient('desktop', { user: alice });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const fail = () => {
+    throw new Error('Unsupported');
+  };
+  for (const [name, migrate, expected] of [
+    ['oldest', convertText, 'old from v2'],
+    ['oldest-without', undefined, undefined],
+    ['oldest-failing', fail, undefined],
+  ]) {
+    await shareData(client, [name]);
+    const release = releases(client, name);
+    await (await release.open(3)).commit([{ key: 'own', value: 'mine' }]);
+    await release.open(4, (_key, value) => value);
+    assert.equal(await release.claim(), 0);
+    const newer = await release.open(4, convertText);
+    await newer.commit([{ key: 'one', value: 'newer' }]);
+    const older = await release.open(3, migrate);
+    assert.equal((await older.get('one'))?.value, expected);
+    assert.equal((await older.get('own')).value, 'mine');
+    const again = await release.open(4, convertText);
+    assert.equal((await again.get('one')).value, 'newer');
+    assert.deepEqual(await again.keys(), ['one', 'own', 'scene']);
+    release.page.close();
+  }
+  assert.equal(warn.mock.callCount(), 2);
+});
+
 test('a failed move keeps the original and can be repeated', async t => {
   const client = createClient('desktop', { user: alice });
   await shareData(client, ['failed']);
@@ -768,26 +963,64 @@ test('older device data is set aside later if storage is full at first', async t
   page.close();
 });
 
+/** Each call is a new page load. */
+const loadReview = (window, client) =>
+  loadModule(
+    '../src/shared-data-review.ts',
+    {
+      window,
+      document: window.document,
+      HTMLElement: window.HTMLElement,
+      localStorage: client.localStorage,
+    },
+    {
+      '@affine/i18n': { I18n: { 'com.affine.plugins.close': () => 'Close' } },
+    }
+  );
+
+test('what one account confirmed as its own is not offered to the next', async t => {
+  const window = new Window();
+  t.after(() => window.close());
+  const client = createClient('desktop', { user: alice });
+  await shareData(client, []);
+  let page = await client.open(client.cloud('confirmed'));
+  page.ctx.storage.device.set('draft', 'alice');
+  let review = await loadReview(window, client);
+  const dialog = () => window.document.querySelector('dialog');
+  await review.offerSharedData(page.host, alice, [], () => {});
+  assert.match(dialog().textContent, /Other accounts can no longer choose it/);
+  [...dialog().querySelectorAll('button')]
+    .find(button => button.textContent === 'Use for this account')
+    .click();
+  for (let turn = 0; turn < 200; turn++) {
+    if (/stayed separate/.test(dialog().textContent)) break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.match(dialog().textContent, /1 saved values stayed separate/);
+  dialog().remove();
+  page.close();
+  client.server.signIn(bob);
+  page = await client.open(client.cloud('confirmed'));
+  review = await loadReview(window, client);
+  await review.offerSharedData(page.host, bob, [], () => {});
+  // Printing an element would never end.
+  assert.ok(!dialog(), 'Bob was asked');
+  assert.equal(page.host.reviewSharedData, undefined);
+  page.close();
+  client.server.signIn(alice);
+  page = await client.open(client.cloud('confirmed'));
+  await review.offerSharedData(page.host, alice, [], () => {});
+  assert.equal(typeof page.host.reviewSharedData, 'function');
+  page.close();
+});
+
 test('the user decides whose older data it is, once', async t => {
   const window = new Window();
   t.after(() => window.close());
   const client = createClient('desktop', { user: alice });
   await shareData(client, ['dialog']);
   const page = await client.open(client.cloud('dialog'));
-  // Each call is a new page load.
-  const load = () =>
-    loadModule(
-      '../src/shared-data-review.ts',
-      {
-        window,
-        document: window.document,
-        HTMLElement: window.HTMLElement,
-        localStorage: client.localStorage,
-      },
-      {
-        '@affine/i18n': { I18n: { 'com.affine.plugins.close': () => 'Close' } },
-      }
-    );
+  const load = () => loadReview(window, client);
   let review = await load();
   let reloads = 0;
   const offer = (account, workspaces = ['dialog']) =>
