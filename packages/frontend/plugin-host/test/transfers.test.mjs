@@ -56,6 +56,7 @@ function setup(t) {
   });
   return {
     store,
+    binding,
     note,
     paragraphs,
     open,
@@ -164,4 +165,21 @@ test('an imported archive reports how its IDs were remapped', async t => {
     assert.deepEqual([reason, fromDoc], ['import', 'source']);
   }
   assert.equal(events[0].kind, 'created');
+});
+
+test('a join that failed is not reported as one', t => {
+  const { store, paragraphs, events, binding } = setup(t);
+  const [from, to] = paragraphs;
+  const join = () => host.convertBlockData(store.spaceDoc, from, to, true);
+  assert.throws(
+    () =>
+      binding.transact(store.spaceDoc, id, () => {
+        join();
+        throw new Error('failed');
+      }),
+    /failed/
+  );
+  assert.deepEqual(events, []);
+  binding.transact(store.spaceDoc, id, join);
+  assert.deepEqual(events[0].transfers, [{ from, to, reason: 'convert' }]);
 });

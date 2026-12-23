@@ -149,7 +149,6 @@ for (const [file, names] of Object.entries({
   'affine/blocks/root/src/effects.ts': ['affine-edgeless-root'],
   'affine/blocks/frame/src/frame-manager.ts': [
     '_isPlaced',
-    'blocksuite:rollback',
     'getFrameFromPoint',
   ],
   'affine/model/src/blocks/frame/frame-model.ts': [
@@ -162,7 +161,6 @@ for (const [file, names] of Object.entries({
     'updatePath',
   ],
   'framework/std/src/gfx/layer.ts': ['generateIndex'],
-  'framework/store/src/reactive/proxy.ts': ['blocksuite:external-edit'],
   'framework/std/src/utils/fractional-indexing.ts': ['generateKeyBetweenV2'],
 })) {
   seams['../../blocksuite/' + file] = names;

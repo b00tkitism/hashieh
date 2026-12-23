@@ -1,33 +1,26 @@
 import * as Y from 'yjs';
 
 import { PluginError } from './errors';
+import { dropTransfers, transfersOf } from './transfers';
 
 export type TransactOptions = {
   undo?: 'step' | 'merge' | 'none';
   mergeKey?: string;
 };
 type Write = { id: string; undo: 'step' | 'merge' | 'none'; key?: string };
-type Failure = { id: string; changes: Changes; depth: number };
+type Changed = Y.Transaction['changed'];
 type Chain = {
   count: number;
   /** Of the change whose listeners are running now. */
   depth: number;
   depths: WeakMap<Y.Transaction, number>;
   stopped: boolean;
-  failed: Failure[];
-};
-type Changes = {
-  insertions: ReturnType<typeof Y.createDeleteSet>;
-  deletions: ReturnType<typeof Y.createDeleteSet>;
 };
 
 // The inline editor keeps the caret with the text around it for edits that
 // carry this mark, as it does for edits from other devices. For its own edits
 // it sets the caret itself. See inline/services/render.ts in BlockSuite.
 export const externalEdit = 'blocksuite:external-edit';
-// The editor must not choose a frame again for elements that come back. See
-// frame-manager.ts in BlockSuite.
-const rollback = 'blocksuite:rollback';
 
 // Two listeners that answer each other would otherwise freeze the app. A write
 // in a listener is one level deeper than the change it answers.
@@ -38,11 +31,14 @@ const maxCount = 2000;
 
 const writes = new WeakMap<Y.Transaction, Write>();
 // The running write of `transact`, with what to do before it ends.
-type Running = { undoable: boolean; finish: ((changed: boolean) => void)[] };
+type Running = {
+  undoable: boolean;
+  finish: ((changed: boolean) => void)[];
+  failed: (() => void)[];
+};
 const writing = new WeakMap<Y.Doc, Running>();
 const histories = new WeakMap<Y.Doc, Map<Y.UndoManager, History>>();
 const chains = new WeakMap<Y.Doc, Chain>();
-const reverters = new WeakMap<Y.Doc, Y.UndoManager>();
 
 // Decides how each plugin transaction enters one editor's Undo history. The
 // transaction reaches the history only after its callback has returned, and
@@ -175,8 +171,7 @@ function writeOptions(id: string, options: TransactOptions = {}): Write {
 }
 
 // Yjs runs listeners of nested and chained transactions one after another and
-// only then returns. This is the state of one such run. It includes the reverts
-// of failed writes, because listeners can answer those too.
+// only then returns. This is the state of one such run.
 function chain(doc: Y.Doc) {
   const current = chains.get(doc);
   if (current) {
@@ -187,7 +182,6 @@ function chain(doc: Y.Doc) {
     depth: 0,
     depths: new WeakMap(),
     stopped: false,
-    failed: [],
   };
   // Also for transactions of the app, which can be part of a loop.
   const started = (transaction: Y.Transaction) => {
@@ -200,13 +194,9 @@ function chain(doc: Y.Doc) {
   doc.on('beforeTransaction', started);
   doc.on('beforeObserverCalls', observed);
   doc.once('afterAllTransactions', () => {
-    try {
-      revert(doc, run);
-    } finally {
-      doc.off('beforeTransaction', started);
-      doc.off('beforeObserverCalls', observed);
-      chains.delete(doc);
-    }
+    doc.off('beforeTransaction', started);
+    doc.off('beforeObserverCalls', observed);
+    chains.delete(doc);
   });
   chains.set(doc, run);
   return run;
@@ -214,7 +204,7 @@ function chain(doc: Y.Doc) {
 
 /**
  * Run a plugin's writes as one transaction. If the callback throws, the
- * document keeps none of them and no Undo history records them.
+ * document is as if it had never run, here and on every other device.
  */
 export function transact(
   doc: Y.Doc,
@@ -223,6 +213,14 @@ export function transact(
   options?: TransactOptions
 ) {
   const write = writeOptions(id, options);
+  // Undo and Redo run their listeners before they return. A step of its own
+  // would then lie on top of the step that Redo has to bring back, or clear it.
+  // This includes other editors, whose history has the same note.
+  for (const { undoing, redoing } of histories.get(doc)?.keys() ?? []) {
+    if (undoing || redoing) {
+      write.undo = 'none';
+    }
+  }
   // Two handles may share one Y.Doc. A nested write would inherit the
   // outer plugin's origin and disturb its undo boundary.
   if (writing.has(doc)) {
@@ -243,26 +241,29 @@ export function transact(
       writes.set(transaction, write);
       transaction.meta.set(externalEdit, true);
     }
-    const since = position(transaction);
-    const running: Running = { undoable: write.undo !== 'none', finish: [] };
+    const since = remember(transaction);
+    const running: Running = {
+      undoable: write.undo !== 'none',
+      finish: [],
+      failed: [],
+    };
     writing.set(doc, running);
     try {
       fn();
       const changed = transaction.changed.size > 0;
       running.finish.forEach(finish => finish(changed));
     } catch (error) {
-      const changes = changesSince(transaction, since);
       if (own) {
         writes.delete(transaction);
       }
-      if (own && keep(transaction, changes)) {
-        const depth = run.depths.get(transaction) ?? 0;
-        run.failed.push({ id, changes, depth });
-      } else {
-        undo(doc, transaction, changes);
-      }
+      const touched = rollBack(transaction, since);
+      running.failed.forEach(failed => failed());
+      // Models can answer with writes of their own.
+      writing.delete(doc);
+      refreshModels(transaction, touched);
       throw error;
     } finally {
+      since.stop();
       writing.delete(doc);
     }
   }, id);
@@ -271,114 +272,176 @@ export function transact(
 /**
  * The write of `transact` that is running on the document, and whether it is to
  * become an Undo step. Functions added to `finish` run before it ends, as part
- * of the same step, and learn whether anything else changed. They do not run if
- * the write fails.
+ * of the same step, and learn whether anything else changed. If the write
+ * fails, those in `failed` run instead, once the document is as it was.
  */
 export const runningWrite = (doc: Y.Doc) => writing.get(doc);
 
-function position({ doc, deleteSet }: Y.Transaction) {
+type Before = ReturnType<typeof remember>;
+
+const merge = (target: Changed, changed: Changed) =>
+  changed.forEach((keys, type) =>
+    target.set(type, new Set([...(target.get(type) ?? []), ...keys]))
+  );
+
+/** What `rollBack` needs to know. The app may have written before in it. */
+function remember(transaction: Y.Transaction) {
+  const { doc, changed, deleteSet } = transaction;
+  const before: Changed = new Map();
+  merge(before, changed);
+  // Yjs forgets what changed in an object when the object is deleted.
+  const dropped: Changed = new Map();
+  changed.delete = type => {
+    const keys = changed.get(type);
+    if (keys) {
+      merge(dropped, new Map([[type, keys]]));
+    }
+    return Map.prototype.delete.call(changed, type);
+  };
   return {
     clock: Y.getState(doc.store, doc.clientID),
     deleted: new Map(
       [...deleteSet.clients].map(([client, items]) => [client, items.length])
     ),
+    changed: before,
+    dropped,
+    transfers: transfersOf(transaction)?.length ?? 0,
+    stop: () => Reflect.deleteProperty(changed, 'delete'),
   };
 }
 
-function changesSince(
-  { doc, deleteSet }: Y.Transaction,
-  since: ReturnType<typeof position>
-): Changes {
-  const insertions = Y.createDeleteSet();
+// An opposite edit, such as Undo in Yjs makes, is not the same as no edit. It
+// sends copies of all it restores to every device, competes with what others
+// write at the same time, and takes text out of reach of the user's own Undo
+// steps. But a transaction that is still running was not seen by any listener,
+// history or device, and Yjs has not freed or merged anything. So everything
+// since `before` is taken out of the document itself: deletions are only marks,
+// and what was inserted last is unlinked first. For Yjs, nothing has happened.
+// Notes hold no subdocuments, so there are none to restore.
+//
+// Returns what the callback had changed.
+function rollBack(transaction: Y.Transaction, before: Before) {
+  const { doc, changed, deleteSet, _mergeStructs: splits } = transaction;
+  const { store, clientID } = doc;
+  const touched = before.dropped;
+  merge(touched, changed);
+  changed.clear();
+  merge(changed, before.changed);
+  dropTransfers(transaction, before.transfers);
+
+  const resize = (item: Y.Item, count: number) => {
+    const parent = item.parent as Y.AbstractType<unknown>;
+    if (item.countable && item.parentSub === null) {
+      parent._length += count * item.length;
+    }
+    // Cached positions in a list.
+    if (parent._searchMarker) {
+      parent._searchMarker.length = 0;
+    }
+    return parent;
+  };
   const deletions = Y.createDeleteSet();
-  const { clock } = since;
-  const len = Y.getState(doc.store, doc.clientID) - clock;
-  if (len) {
-    insertions.clients.set(doc.clientID, [{ clock, len }]);
-  }
   for (const [client, items] of deleteSet.clients) {
-    // Yjs merges the entries of a set in place. These belong to both.
-    const added = items
-      .slice(since.deleted.get(client) ?? 0)
-      .map(({ clock, len }) => ({ clock, len }));
-    if (added.length) {
-      deletions.clients.set(client, added);
+    const kept = before.deleted.get(client) ?? 0;
+    deletions.clients.set(client, items.splice(kept));
+    if (!kept) {
+      deleteSet.clients.delete(client);
     }
   }
-  // Yjs looks positions up in a sorted set.
-  return { insertions, deletions: Y.mergeDeleteSets([deletions]) };
-}
-
-// Yjs frees deleted content at the end of a transaction, and with it the link
-// that the user's own Undo history follows to the restored copy. Returns
-// whether whole shared objects, such as blocks, came or went.
-function keep(transaction: Y.Transaction, changes: Changes) {
-  let objects = false;
-  Y.iterateDeletedStructs(transaction, changes.insertions, struct => {
-    objects ||=
-      struct instanceof Y.Item && struct.content instanceof Y.ContentType;
-  });
-  Y.iterateDeletedStructs(transaction, changes.deletions, struct => {
-    if (
-      struct instanceof Y.Item &&
-      !Y.isDeleted(changes.insertions, struct.id)
-    ) {
-      struct.keep = true;
-      objects ||= struct.content instanceof Y.ContentType;
+  Y.iterateDeletedStructs(transaction, deletions, item => {
+    if (item instanceof Y.Item) {
+      item.deleted = false;
+      resize(item, 1);
     }
   });
-  return objects;
+
+  const structs = store.clients.get(clientID) ?? [];
+  for (
+    let item = structs.at(-1);
+    item && item.id.clock >= before.clock;
+    item = structs.at(-1)
+  ) {
+    structs.pop();
+    if (!(item instanceof Y.Item)) {
+      continue;
+    }
+    const { left, right, parentSub, content } = item;
+    const parent = resize(item, -1);
+    if (right) {
+      right.left = left;
+    }
+    if (left) {
+      left.right = right;
+    } else if (parentSub === null) {
+      parent._start = right;
+    }
+    // The last value of a key is the current one.
+    if (parentSub !== null && !right) {
+      if (left) {
+        parent._map.set(parentSub, left);
+      } else {
+        parent._map.delete(parentSub);
+      }
+    }
+    item.deleted = true;
+    if (content instanceof Y.ContentType) {
+      // Whoever kept the object must not write to a place that is gone.
+      content.type.doc = null;
+    }
+  }
+  if (!structs.length) {
+    store.clients.delete(clientID);
+  }
+  // Yjs joins the parts of split content again, and looks these up for that.
+  const parts = splits.filter(
+    ({ id }) => id.client !== clientID || id.clock < before.clock
+  );
+  splits.length = 0;
+  parts.forEach(part => splits.push(part));
+  return touched;
 }
 
-function undo(doc: Y.Doc, transaction: Y.Transaction, changes: Changes) {
-  keep(transaction, changes);
-  const roots = new Set<Y.AbstractType<unknown>>();
-  for (const set of [changes.insertions, changes.deletions]) {
-    Y.iterateDeletedStructs(transaction, set, struct => {
-      if (!(struct instanceof Y.Item)) {
-        return;
-      }
-      let type = struct.parent as Y.AbstractType<unknown>;
-      while (type._item) {
-        type = type._item.parent as Y.AbstractType<unknown>;
-      }
-      roots.add(type);
+// The models of blocks and canvas elements take over what is written through
+// them at once. Yjs has nothing to report to them after a rollback, so they are
+// told to read these values again. `force` is BlockSuite's mark for that.
+function refreshModels(transaction: Y.Transaction, touched: Changed) {
+  const source: Y.Transaction = Object.create(transaction, {
+    origin: { value: { force: true } },
+  });
+  for (const [type, keys] of touched) {
+    const item = type._item;
+    // Listeners of plugins can hang on roots. Models are inside of blocks, and
+    // the list of children is not copied before Yjs reports it.
+    if (!item || item.deleted || item.parentSub === 'sys:children') {
+      continue;
+    }
+    let event: Y.YEvent<Y.Map<unknown> | Y.Array<unknown>>;
+    const again = new Map<string, { action: 'update' | 'delete' }>();
+    let delta: object[] = [];
+    if (type instanceof Y.Map) {
+      const names = [...keys].filter(key => key !== null);
+      names.forEach(key =>
+        again.set(key, { action: type.has(key) ? 'update' : 'delete' })
+      );
+      event = new Y.YMapEvent(type, source, new Set(names));
+    } else if (type instanceof Y.Array) {
+      event = new Y.YArrayEvent(type, source);
+      // However long the copy has become.
+      delta = [{ delete: Infinity }, { insert: type.toArray() }];
+    } else {
+      continue;
+    }
+    Object.assign(event, {
+      _keys: again,
+      _delta: delta,
+      _changes: { added: new Set(), deleted: new Set(), delta, keys: again },
     });
-  }
-  let manager = reverters.get(doc);
-  if (!manager) {
-    manager = new Y.UndoManager([], { doc, captureTransaction: () => false });
-    reverters.set(doc, manager);
-  }
-  manager.scope = [...roots];
-  manager.undoStack.push({ ...changes, meta: new Map() });
-  manager.undo();
-}
-
-// The editor learns about blocks and canvas elements from added and removed
-// keys. One that came and went, or went and came back, within a transaction
-// would leave it with a dead model. So these are restored in a transaction of
-// their own, once every listener and device has seen the first one.
-function revert(doc: Y.Doc, run: Chain) {
-  const errors: unknown[] = [];
-  // The last one first. A listener that fails here adds another one.
-  for (let next = run.failed.pop(); next; next = run.failed.pop()) {
-    const { id, changes, depth } = next;
-    try {
-      doc.transact(transaction => {
-        // The plugin wrote only once, and listeners answer that write.
-        run.count--;
-        run.depths.set(transaction, depth + 1);
-        transaction.meta.set(externalEdit, true);
-        transaction.meta.set(rollback, true);
-        undo(doc, transaction, changes);
-      }, id);
-    } catch (error) {
-      // A broken listener must not keep the other failed writes in the note.
-      errors.push(error);
+    for (const observer of type._eH.l) {
+      try {
+        observer(event as never, source);
+      } catch (error) {
+        console.error('Failed to refresh a model:', error);
+      }
     }
-  }
-  if (errors.length) {
-    throw errors[0];
   }
 }

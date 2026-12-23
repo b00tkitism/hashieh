@@ -23,6 +23,11 @@ export function noteTransfer(doc: Y.Doc, transfer: Transfer) {
   });
 }
 
+/** Forget all but the first `count` notes, because the rest did not happen. */
+export function dropTransfers(transaction: Y.Transaction, count: number) {
+  transfers.get(transaction)?.splice(count);
+}
+
 export function transfersOf(transaction: Y.Transaction) {
   return transfers.get(transaction);
 }

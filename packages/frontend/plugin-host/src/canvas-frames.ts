@@ -25,6 +25,18 @@ class Draft {
   readonly regrouped = new Set<string>();
   /** The plugin write that will place connector labels before it ends. */
   write?: object;
+
+  copy(): Draft {
+    return Object.assign(new Draft(), {
+      added: new Map(this.added),
+      pinned: new Set(this.pinned),
+      parents: new Map(this.parents),
+      moved: new Set(this.moved),
+      routed: new Set(this.routed),
+      regrouped: new Set(this.regrouped),
+      write: this.write,
+    });
+  }
 }
 const drafts = new WeakMap<Y.Doc, Draft>();
 
@@ -69,6 +81,8 @@ export function canvasFrames(
     }
     const write = runningWrite(doc);
     if (write && current.write !== write) {
+      const before = current.copy();
+      write.failed.push(() => drafts.set(doc, before));
       current.write = write;
       write.finish.push(placeLabels);
     }

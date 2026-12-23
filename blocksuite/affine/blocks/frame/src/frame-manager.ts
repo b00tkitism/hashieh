@@ -27,9 +27,6 @@ import * as Y from 'yjs';
 
 const FRAME_PADDING = 40;
 
-// Set on the transaction that takes back a plugin change that failed.
-const rollback = 'blocksuite:rollback';
-
 export type NavigatorMode = 'fill' | 'fit';
 
 export class FrameOverlay extends Overlay {
@@ -278,13 +275,12 @@ export class EdgelessFrameManager extends GfxExtension {
     }
 
     const { surface: surfaceModel, doc } = this.gfx;
-    // Only new elements of this device need a frame. Undo, Redo and a plugin
-    // change that failed restore what the frames held: choosing again would
-    // alter that and clear Redo. Other devices choose for what they add.
+    // Only new elements of this device need a frame. Undo and Redo restore what
+    // the frames held: choosing again would alter that and clear Redo. Other
+    // devices choose for what they add.
     let placing = true;
-    const onTransaction = ({ local, origin, meta }: Y.Transaction) => {
-      placing =
-        local && !(origin instanceof Y.UndoManager) && !meta.has(rollback);
+    const onTransaction = ({ local, origin }: Y.Transaction) => {
+      placing = local && !(origin instanceof Y.UndoManager);
     };
     doc.spaceDoc.on('beforeObserverCalls', onTransaction);
     this._disposable.add(() =>

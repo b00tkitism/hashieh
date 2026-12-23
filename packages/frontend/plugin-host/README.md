@@ -420,9 +420,12 @@ to `configure`. See `test/fixtures/matrix.mjs` for a working example.
   Removing a document invalidates its handles and subscriptions even when
   its replacement has the same ID.
 - Use `DocHandle.transact` for writes. Mutations check the live permission
-  and workspace identity. `transactions.ts` reverts the writes of a callback
-  that throws, and decides whether they are an Undo step. Host code that
-  changes a document for a plugin must go through `binding.transact`.
+  and workspace identity. `transactions.ts` decides whether writes are an Undo
+  step. If the callback throws, it takes them out of the Yjs document again
+  before any listener, Undo history or device sees them, and has the models of
+  the editor read their values again. It works on Yjs internals, so run
+  `transactions.test.mjs` before you update Yjs. Host code that changes a
+  document for a plugin must go through `binding.transact`.
 - `observe.ts` turns Yjs transactions into plugin events. Report a change that
   no block shows, such as lost access, with `binding.invalidate`. Attach
   document and editor observers with `binding.whileObserving`, so that they cost
