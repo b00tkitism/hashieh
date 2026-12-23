@@ -1,3 +1,4 @@
+import { convertAPI } from './doc-convert';
 import { type GetNote, noteEditor } from './doc-edit';
 import { type Bound, type DataContext, documentHandle } from './doc-handle';
 import { lifecycleAPI } from './doc-lifecycle';
@@ -178,11 +179,14 @@ export function docsAPI(context: DataContext) {
       }
     };
   };
+  const { make, ...lifecycle } = lifecycleAPI(context);
+  const edit = noteEditor(context, (ws, id, options): ReturnType<GetNote> =>
+    docs.get(ws, id, options)
+  );
   const docs = {
-    ...lifecycleAPI(context),
-    edit: noteEditor(context, (ws, id, options): ReturnType<GetNote> =>
-      docs.get(ws, id, options)
-    ),
+    ...lifecycle,
+    edit,
+    ...convertAPI(context, { edit, make }),
     ...linksAPI(context),
     scan: scanner(context),
     versions: (ws: WorkspaceInfo, options?: CallOptions) =>

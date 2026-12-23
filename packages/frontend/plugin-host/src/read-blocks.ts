@@ -175,22 +175,18 @@ export function wantedFlavours({ flavours }: ReadOptions) {
 }
 
 /**
- * The content of a note, with the version of what is stored. The version is
- * empty while it could be newer than the content.
+ * Read a note, open or not, without opening it. The version is that of what is
+ * stored, and empty while it could be newer than the content.
  */
-export async function readNote(
-  context: DataContext,
+export async function withNote<T>(
+  { binding, lifetime }: DataContext,
   ws: WorkspaceInfo,
   docId: string,
-  ids: string[] | undefined,
-  input: ReadOptions = {},
+  signal: AbortSignal | undefined,
+  read: (doc: Y.Doc) => T,
   versioned = false
 ) {
-  const { binding, lifetime } = context;
-  const options = { ...input };
-  const { signal } = options;
   signal?.throwIfAborted();
-  const flavours = wantedFlavours(options);
   const bound = binding.bindDocument(ws, docId, lifetime);
   if (!bound) {
     return undefined;
@@ -204,21 +200,6 @@ export async function readNote(
     assertReadable(binding, workspace, docId);
   };
   validate();
-  const keys = ids && new Set(ids);
-  const read = (doc: Y.Doc) => {
-    const blocks = doc.getMap<Y.Map<unknown>>('blocks');
-    const result = [];
-    for (const key of keys ?? [...blocks.keys()]) {
-      const block = blocks.get(key);
-      if (
-        block instanceof Y.Map &&
-        (!flavours || flavours.has(String(block.get('sys:flavour'))))
-      ) {
-        result.push(snapshot(context, key, block, options));
-      }
-    }
-    return result;
-  };
   // Local storage reads are not interruptible, only abandoned. Avoid decoding
   // a large snapshot after the requesting panel has gone away.
   const ask = async <T>(work: Promise<T>) => {
@@ -245,7 +226,7 @@ export async function readNote(
           return undefined;
         }
         return {
-          blocks: read(temporary),
+          result: read(temporary),
           version: versionOf(record.timestamp),
         };
       } finally {
@@ -265,11 +246,43 @@ export async function readNote(
     return {
       // Changes of another window can be stored, and not be in this note yet.
       version: clock && !isUpdating(workspace, docId) ? clock : '',
-      blocks: read(document.spaceDoc),
+      result: read(document.spaceDoc),
     };
   } finally {
     release();
   }
+}
+
+/** The blocks of a note, with the version of the note. */
+export async function readNote(
+  context: DataContext,
+  ws: WorkspaceInfo,
+  docId: string,
+  ids: string[] | undefined,
+  input: ReadOptions = {},
+  versioned = false
+) {
+  const options = { ...input };
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const flavours = wantedFlavours(options);
+  const keys = ids && new Set(ids);
+  const read = (doc: Y.Doc) => {
+    const blocks = doc.getMap<Y.Map<unknown>>('blocks');
+    const result = [];
+    for (const key of keys ?? [...blocks.keys()]) {
+      const block = blocks.get(key);
+      if (
+        block instanceof Y.Map &&
+        (!flavours || flavours.has(String(block.get('sys:flavour'))))
+      ) {
+        result.push(snapshot(context, key, block, options));
+      }
+    }
+    return result;
+  };
+  const note = await withNote(context, ws, docId, signal, read, versioned);
+  return note && { blocks: note.result, version: note.version };
 }
 
 /** Without an answer the content is still good, only its version is unknown. */

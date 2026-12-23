@@ -14,6 +14,7 @@ import { WorkspacesService } from '../../core/src/modules/workspace';
 import { WorkspacePropertyService } from '../../core/src/modules/workspace-property';
 import { affineWorkspace } from './affine-workspace';
 import { addBlocks, type NewBlockTree } from './block-types';
+import { type Content, insertContent, replaceContent } from './copy-blocks';
 import { type Cause, causeOf } from './observe';
 import type { Workspace } from './workspace';
 
@@ -23,6 +24,8 @@ export type NewDocument = {
   title: string;
   mode?: DocMode;
   blocks: NewBlockTree[];
+  /** What was read from a file, instead of blocks. */
+  content?: Content;
 };
 export type DocumentLink = {
   doc: string;
@@ -143,6 +146,25 @@ export function coreDocuments(source: Workspace) {
   return {
     newId: () => docCollection.idGenerator(),
 
+    /** The app's converters, which are large, and what they need to know. */
+    async converter() {
+      const { exportNote, readContent } = await import('./convert');
+      return {
+        exportNote,
+        readContent,
+        source: (mayRead: (id: string) => boolean) => ({
+          id: workspace.id,
+          titles: docCollection.meta.docMetas.filter(({ id }) => mayRead(id)),
+          async readFile(key: string) {
+            const file = await engine.blob.get(key);
+            return file
+              ? new Blob([new Uint8Array(file.data)], { type: file.mime })
+              : null;
+          },
+        }),
+      };
+    },
+
     /** Until what this device has of the note list and the tables is there. */
     async ready(signal: AbortSignal) {
       await Promise.all(
@@ -198,18 +220,26 @@ export function coreDocuments(source: Workspace) {
         }
       }),
 
-    create(id: string, { title, mode, blocks }: NewDocument) {
+    create(id: string, { title, mode, blocks, content }: NewDocument) {
       docs().createDoc({
         id,
         title,
         primaryMode: mode,
         docProps: {
           onStoreLoad(note, { noteId, paragraphId }) {
-            if (!blocks.length) {
+            if (content?.isWhole) {
+              note.transact(() => replaceContent(content, note.spaceDoc));
+              return;
+            }
+            if (!(content ?? { blocks }).blocks.length) {
               return;
             }
             note.transact(() => {
-              addBlocks(note, Text, blocks, noteId);
+              if (content) {
+                insertContent(content, note.spaceDoc, noteId, 0);
+              } else {
+                addBlocks(note, Text, blocks, noteId);
+              }
               const empty = note.getBlock(paragraphId);
               if (empty) {
                 note.deleteBlock(empty.model);

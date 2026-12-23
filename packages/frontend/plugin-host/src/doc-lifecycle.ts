@@ -1,7 +1,9 @@
 import * as Y from 'yjs';
+import type { z } from 'zod';
 
 import { referencesOf } from './block-references';
 import { type NewBlock, newBlocks } from './block-types';
+import type { Content } from './copy-blocks';
 import type { DataContext } from './doc-handle';
 import { newMeta, titleOf, writeMeta } from './doc-metadata';
 import {
@@ -16,6 +18,7 @@ import { abortable, bounded } from './lifetime';
 import { callSignal } from './read-permission';
 import type { WorkspaceInfo } from './workspace';
 
+type NewNote = z.output<typeof newMeta> & { content?: Content };
 type NewDoc = {
   title?: string;
   blocks?: NewBlock[];
@@ -90,48 +93,49 @@ export function lifecycleAPI(context: DataContext) {
     await whenSaved(context, workspace, []);
   }
 
+  /** Like `create`, for checked input. `content` replaces the blocks. */
+  async function make(
+    ws: WorkspaceInfo,
+    { signal, blocks, title = '', mode, content, ...meta }: NewNote
+  ) {
+    assertChangeable(context, binding.require(ws));
+    const core = await readyServices(context, ws, signal);
+    const trees = newBlocks(
+      (blocks ?? []) as NewBlock[],
+      referencesOf(context, binding.require(ws)),
+      core.newId
+    );
+    await authorize(context, ws, 'Workspace_CreateDoc', undefined, signal);
+    signal?.throwIfAborted();
+    const workspace = binding.require(ws);
+    const id = core.newId();
+    // Checks the tags and properties before there is a note.
+    const write = writeMeta(core, id, meta);
+    const keep = core.hold();
+    const release = binding.attribute([id], plugin);
+    try {
+      // Nothing waits in here, so there is never half a note in memory.
+      core.create(id, { title, mode, blocks: trees, content });
+      write([]);
+    } catch (error) {
+      core.discard(id).catch(console.warn).finally(keep);
+      throw new PluginError('unavailable', errorText(error), {
+        cause: error,
+      });
+    } finally {
+      release();
+    }
+    await whenSaved(context, workspace, [id], keep);
+    if (!workspace.docCollection.docs.has(id)) {
+      throw new PluginError('unavailable', 'The note could not be created');
+    }
+    return id;
+  }
+
   return {
-    async create(ws: WorkspaceInfo, input: NewDoc = {}): Promise<string> {
-      const {
-        signal,
-        blocks,
-        title = '',
-        mode,
-        ...meta
-      } = parse(newMeta, input);
-      assertChangeable(context, binding.require(ws));
-      const core = await readyServices(context, ws, signal);
-      const content = newBlocks(
-        blocks ?? [],
-        referencesOf(context, binding.require(ws)),
-        core.newId
-      );
-      await authorize(context, ws, 'Workspace_CreateDoc', undefined, signal);
-      signal?.throwIfAborted();
-      const workspace = binding.require(ws);
-      const id = core.newId();
-      // Checks the tags and properties before there is a note.
-      const write = writeMeta(core, id, meta);
-      const keep = core.hold();
-      const release = binding.attribute([id], plugin);
-      try {
-        // Nothing waits in here, so there is never half a note in memory.
-        core.create(id, { title, mode, blocks: content });
-        write([]);
-      } catch (error) {
-        core.discard(id).catch(console.warn).finally(keep);
-        throw new PluginError('unavailable', errorText(error), {
-          cause: error,
-        });
-      } finally {
-        release();
-      }
-      await whenSaved(context, workspace, [id], keep);
-      if (!workspace.docCollection.docs.has(id)) {
-        throw new PluginError('unavailable', 'The note could not be created');
-      }
-      return id;
-    },
+    make,
+    create: async (ws: WorkspaceInfo, input: NewDoc = {}) =>
+      make(ws, parse<NewNote>(newMeta, input)),
 
     async duplicate(ws: WorkspaceInfo, id: string): Promise<string> {
       assertChangeable(context, binding.require(ws));
