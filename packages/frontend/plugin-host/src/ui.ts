@@ -428,7 +428,10 @@ export function ui(
     });
     // Android Back arrives as this event, from the app or from the browser.
     // Browsers can also send it for an Escape that no page handler saw.
-    let forced: CloseReason | undefined;
+    let reopened: (() => void) | undefined;
+    // An Escape that opened the panel is not meant to close it. The browser
+    // sends its cancel event a few milliseconds after the key.
+    let opening = true;
     dialog.addEventListener('cancel', event => {
       // A file picker inside the panel has a cancel event of its own.
       if (event.target !== dialog) {
@@ -438,24 +441,29 @@ export function ui(
         event.isTrusted && !/Android/i.test(navigator.userAgent ?? '')
           ? 'escape'
           : 'back';
+      const early = event.isTrusted && opening;
       if (event.cancelable) {
         event.preventDefault();
-        requestClose(reason);
+        if (!early) {
+          requestClose(reason);
+        }
+      } else if (early) {
+        reopened = () => {};
       } else if (guards.size) {
-        forced = reason;
+        reopened = () => requestClose(reason);
       }
     });
     dialog.addEventListener('close', event => {
       if (event.target !== dialog) {
         return;
       }
-      const reason = forced;
-      forced = undefined;
-      if (reason && !controller.signal.aborted) {
+      const next = reopened;
+      reopened = undefined;
+      if (next && !controller.signal.aborted) {
         // The browser lets a page refuse only once between two actions of
         // the user. Open the panel again to ask.
         dialog.showModal();
-        requestClose(reason);
+        next();
       } else {
         panel.dispose();
       }
@@ -517,17 +525,23 @@ export function ui(
         return panel;
       }
       content = mounted;
+      // From here on, the callback of the anchor and the fields that get the
+      // focus can close the panel or stop the plugin.
       const first = place?.() ?? undefined;
+      if (controller.signal.aborted) {
+        return panel;
+      }
       if (popover) {
         openPopover();
       } else {
-        dialog.showModal();
         ending.push(openLayer(layer));
+        dialog.showModal();
+        setTimeout(() => (opening = false), 100);
       }
-      if (focusWanted) {
+      if (focusWanted && !controller.signal.aborted) {
         panel.focus();
       }
-      if (place) {
+      if (place && !controller.signal.aborted) {
         ending.push(
           follow({
             layer,

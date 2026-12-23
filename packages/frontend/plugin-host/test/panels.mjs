@@ -1180,6 +1180,523 @@ test('Escape goes to a menu of the editor before the popover, and never to the e
   }
 });
 
+// Every way in which a key can still be down when something opens.
+const holdKey = async (page, key, repeats = 3) => {
+  await page.keyboard.down(key);
+  await page.waitForTimeout(100);
+  for (let i = 0; i < repeats; i++) {
+    await page.keyboard.down(key);
+  }
+  await page.waitForTimeout(100);
+};
+
+for (const key of ['Enter', ' ', 'Escape']) {
+  test(`${key === ' ' ? 'Space' : key} that opens a question does not answer it, even when held`, async t => {
+    const page = await open(t);
+    const prompt = page.getByRole('alertdialog', { name: 'Send?' });
+    await page.evaluate(key => {
+      window.ask = danger => {
+        window.answer = undefined;
+        void ui
+          .confirm({ title: 'Send?', danger })
+          .then(value => (window.answer = value));
+      };
+      // In the page, in a field of a panel and through the panel itself.
+      window.listen = (target, danger) =>
+        target.addEventListener(
+          'keydown',
+          event => event.key === key && ask(danger),
+          { once: true }
+        );
+      window.inside = (shortcut, danger) => {
+        const panel = ui.openPanel('Draft', el => {
+          el.innerHTML = '<textarea id="field" autofocus></textarea>';
+          return { dispose() {} };
+        });
+        if (shortcut) {
+          const once = panel.onKeyDown(event => {
+            if (event.key === key) {
+              once.dispose();
+              // Escape would close the panel as well.
+              if (key === 'Escape') event.preventDefault();
+              ask(danger);
+            }
+          });
+        } else {
+          listen(document.querySelector('#field'), danger);
+        }
+      };
+    }, key);
+    for (const danger of [false, true]) {
+      for (const start of ['page', 'field', 'panel']) {
+        if (key === 'Escape' && start === 'field') continue;
+        await page.evaluate(
+          ([start, danger]) => {
+            if (start === 'page') {
+              const note = document.querySelector('#note');
+              note.focus();
+              listen(note, danger);
+            } else {
+              inside(start === 'panel', danger);
+            }
+          },
+          [start, danger]
+        );
+        await holdKey(page, key);
+        const where = `${start}, danger ${danger}`;
+        assert.equal(await prompt.count(), 1, where);
+        await page.keyboard.up(key);
+        await page.waitForTimeout(100);
+        assert.equal(await prompt.count(), 1, where);
+        assert.equal(await page.evaluate(() => window.answer), undefined);
+        // The next press counts.
+        await page.keyboard.press(key);
+        await prompt.waitFor({ state: 'detached' });
+        assert.equal(
+          await page.evaluate(() => window.answer),
+          key !== 'Escape' && !danger
+        );
+        await page.evaluate(() => document.querySelector('dialog')?.remove());
+        await page.evaluate(() => {
+          lifetime.dispose();
+          Object.assign(window, create());
+        });
+      }
+    }
+  });
+}
+
+test('a held Enter presses nothing in a panel that opens or comes back', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    window.log = [];
+    const button = document.createElement('button');
+    button.id = 'open';
+    document.body.prepend(button);
+    window.on = run => {
+      button.onclick = run;
+      button.focus();
+    };
+    window.note = name => value => log.push([name, value]);
+  });
+  const log = () => page.evaluate(() => window.log.splice(0));
+  const closed = () => page.locator('dialog').waitFor({ state: 'detached' });
+  for (const [open, name, answer] of [
+    [
+      () => on(() => ui.confirm('Delete?').then(note('confirm'))),
+      'confirm',
+      true,
+    ],
+    [
+      () => on(() => ui.quickPick(['One', 'Two']).then(note('pick'))),
+      'pick',
+      'One',
+    ],
+    [() => on(() => ui.input('Name', 'x').then(note('input'))), 'input', 'x'],
+  ]) {
+    await page.evaluate(open);
+    await holdKey(page, 'Enter');
+    assert.deepEqual(await log(), [], name);
+    await page.keyboard.up('Enter');
+    await page.keyboard.press('Enter');
+    await closed();
+    assert.deepEqual(await log(), [[name, answer]]);
+  }
+
+  // The answer is given while the key is down, and the panel below returns.
+  await page.evaluate(() => {
+    ui.openPanel('Card', el => {
+      el.innerHTML = '<button autofocus>Delete</button>';
+      el.firstChild.onclick = () => {
+        log.push('asked');
+        void ui.confirm('Delete?').then(note('confirm'));
+      };
+      return { dispose() {} };
+    });
+  });
+  await page.keyboard.press('Enter');
+  await page.getByRole('alertdialog').waitFor();
+  await holdKey(page, 'Enter');
+  assert.deepEqual(await log(), ['asked', ['confirm', true]]);
+  await page.keyboard.up('Enter');
+  // A held key still repeats where it was pressed.
+  await page.evaluate(() => {
+    document.querySelector('dialog').close();
+    ui.openPanel('Text', el => {
+      el.innerHTML = '<textarea autofocus></textarea>';
+      return { dispose() {} };
+    });
+  });
+  await page.locator('textarea').waitFor();
+  await holdKey(page, 'Enter');
+  await page.keyboard.up('Enter');
+  assert.equal(await page.locator('textarea').inputValue(), '\n\n\n\n');
+});
+
+test('a list that Enter opened next to the text does not take the held key', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    window.keys = [];
+    const field = document.querySelector('#other');
+    field.focus();
+    field.addEventListener(
+      'keydown',
+      () =>
+        ui
+          .openPanel('List', () => ({ dispose() {} }), {
+            presentation: 'popover',
+          })
+          .onKeyDown(event => keys.push(event.key)),
+      { once: true }
+    );
+  });
+  await holdKey(page, 'Enter');
+  assert.deepEqual(await page.evaluate(() => keys), []);
+  await page.keyboard.up('Enter');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await page.evaluate(() => keys), ['Enter']);
+});
+
+test('the Escape that opens a popover does not close it', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    const field = document.querySelector('#other');
+    field.focus();
+    field.addEventListener(
+      'keydown',
+      () =>
+        ui.openPanel('Card', () => ({ dispose() {} }), {
+          presentation: 'popover',
+        }),
+      { once: true }
+    );
+  });
+  const popover = page.getByRole('dialog', { name: 'Card' });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  assert.equal(await popover.count(), 1);
+  await page.keyboard.press('Escape');
+  assert.equal(await popover.count(), 0);
+});
+
+const settled = page =>
+  page.evaluate(() =>
+    Promise.all(document.getAnimations().map(item => item.finished))
+  );
+
+for (const anchor of ['function', 'blockId']) {
+  test(`a popover in use keeps following its ${anchor} anchor when that moves under it`, async t => {
+    const page = await open(t);
+    await page.evaluate(anchor => {
+      const scroller = document.querySelector('#scroller');
+      const word = document.createElement('span');
+      word.id = 'word';
+      word.textContent = 'word';
+      word.style.marginLeft = '60px';
+      scroller.children[0].after(word);
+      scroller.scrollTop = 100;
+      Object.assign(
+        window,
+        create(() => word)
+      );
+      ui.openPanel(
+        'Card',
+        el => {
+          el.innerHTML = `<input id="inside" value="text"><div contenteditable="true" id="rich">${'<p>Line</p>'.repeat(5)}</div>`;
+          return { dispose() {} };
+        },
+        {
+          presentation: 'popover',
+          focus: true,
+          anchor:
+            anchor === 'function'
+              ? () => word.getBoundingClientRect()
+              : { blockId: 'block' },
+        }
+      );
+    }, anchor);
+    await settled(page);
+    const popover = page.locator('dialog');
+    const word = page.locator('#word');
+    const gap = async () => {
+      const [a, b] = [await word.boundingBox(), await popover.boundingBox()];
+      return Math.round(b.y - a.y - a.height);
+    };
+    const start = await gap();
+    assert(start > 0, `Starts ${start} below`);
+    for (const field of ['#inside', '#rich']) {
+      await page.locator(field).focus();
+      if (field === '#rich') {
+        await page.keyboard.press('Control+A');
+      }
+      // A step of a mouse wheel moves the word past the gap.
+      for (const top of [40, 100, 60, 0, 50, 100]) {
+        await page.evaluate(top => {
+          document.querySelector('#scroller').scrollTop = top;
+        }, top);
+        await frames(page);
+        assert.equal(await gap(), start, `${field} at ${top}`);
+      }
+    }
+  });
+}
+
+for (const presentation of ['popover', 'dialog']) {
+  test(`a ${presentation} does not run after a selection in itself`, async t => {
+    const page = await open(t);
+    await page.evaluate(() => {
+      const range = () =>
+        getSelection()?.rangeCount ? getSelection().getRangeAt(0) : undefined;
+      let last;
+      window.anchors = {
+        // The example in the types.
+        range: () => range()?.getBoundingClientRect(),
+        lastLine: () => Array.from(range()?.getClientRects() ?? []).at(-1),
+        end: () => {
+          const box = range()?.getBoundingClientRect();
+          return box && new DOMRect(box.right, box.bottom, 0, 0);
+        },
+        block: () =>
+          getSelection().anchorNode?.parentElement.getBoundingClientRect(),
+        // Read when the selection changes, not once per frame.
+        stored: () => last ?? range()?.getBoundingClientRect(),
+      };
+      document.addEventListener('selectionchange', () => {
+        last = range()?.getBoundingClientRect();
+      });
+    });
+    for (const name of ['range', 'lastLine', 'end', 'block', 'stored']) {
+      await page.locator('#note').click();
+      await page.keyboard.press('Control+A');
+      await page.evaluate(
+        ([presentation, name]) => {
+          window.panel = ui.openPanel(
+            'Long',
+            el => {
+              el.innerHTML = `<div id="text" contenteditable="true">${Array.from({ length: 60 }, (_, i) => `<p>Word${i} and more</p>`).join('')}</div>`;
+              return { dispose() {} };
+            },
+            { presentation, anchor: anchors[name] }
+          );
+        },
+        [presentation, name]
+      );
+      await settled(page);
+      await frames(page);
+      const dialog = page.locator('dialog');
+      const before = await dialog.boundingBox();
+      const same = async what => {
+        await frames(page);
+        assert.deepEqual(
+          await dialog.boundingBox(),
+          before,
+          `${name}: ${what}`
+        );
+      };
+      await page.getByText('Word1 and').dblclick({ position: { x: 10, y: 8 } });
+      await same('select');
+      for (let i = 1; i <= 5; i++) {
+        await page.mouse.wheel(0, 60);
+        await page.waitForTimeout(60);
+        await same(`wheel ${i}`);
+      }
+      assert(
+        (await page.evaluate(
+          () => document.querySelector('.ext-content').scrollTop
+        )) > 100
+      );
+      for (let i = 0; i < 25; i++) {
+        await page.keyboard.press('Shift+ArrowDown');
+      }
+      await same('extend');
+      await page.keyboard.press('Control+A');
+      await same('select all');
+      await page.keyboard.press('ArrowDown');
+      await same('caret');
+      await page.evaluate(() => panel.close());
+    }
+  });
+}
+
+test('an anchor that closes its panel is not called again', async t => {
+  const page = await open(t);
+  for (const presentation of ['popover', 'dialog']) {
+    for (const end of ['close', 'stop']) {
+      for (const result of ['undefined', 'rectangle', 'error']) {
+        // At the first call the panel is not shown yet.
+        for (const at of [1, 5]) {
+          const what = [presentation, end, result, at].join();
+          await page.evaluate(
+            ([presentation, end, result, at]) => {
+              Object.assign(window, create());
+              window.calls = 0;
+              window.disposed = 0;
+              const mine = lifetime;
+              let panel;
+              try {
+                ui.openPanel(
+                  'Card',
+                  (_, self) => {
+                    panel = self;
+                    return { dispose: () => disposed++ };
+                  },
+                  {
+                    presentation,
+                    anchor: () => {
+                      if (++calls >= at) {
+                        end === 'close' ? panel.close() : mine.dispose();
+                        if (result === 'error') throw new Error('gone');
+                        if (result === 'undefined') return undefined;
+                      }
+                      return new DOMRect(100, 100 + calls, 20, 20);
+                    },
+                  }
+                );
+              } catch (error) {
+                if (error.message !== 'gone') throw error;
+              }
+            },
+            [presentation, end, result, at]
+          );
+          await page.waitForFunction(at => calls >= at, at);
+          await page.waitForTimeout(100);
+          const state = await page.evaluate(() => [
+            calls,
+            disposed,
+            document.querySelectorAll('dialog').length,
+          ]);
+          assert.deepEqual(state, [at, 1, 0], what);
+        }
+      }
+    }
+  }
+  // Nothing of them is left that would answer for a later panel.
+  await page.evaluate(() => {
+    Object.assign(window, create());
+    window.keys = [];
+    document.querySelector('#other').focus();
+    ui.openPanel('Card', () => ({ dispose() {} }), {
+      presentation: 'popover',
+    }).onKeyDown(event => keys.push(event.key));
+  });
+  await page.keyboard.press('a');
+  assert.deepEqual(await page.evaluate(() => keys), ['a']);
+});
+
+test('a panel whose field closes it when it gets the focus leaves nothing behind', async t => {
+  const page = await open(t);
+  for (const presentation of ['popover', 'dialog']) {
+    await page.evaluate(presentation => {
+      window.calls = 0;
+      ui.openPanel(
+        'Card',
+        (el, panel) => {
+          el.innerHTML = '<input autofocus>';
+          el.firstChild.onfocus = () => panel.close();
+          return { dispose() {} };
+        },
+        {
+          presentation,
+          focus: true,
+          anchor: () => (calls++, new DOMRect(100, 100, 20, 20)),
+        }
+      );
+    }, presentation);
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('dialog').count(), 0);
+    assert.equal(await page.evaluate(() => calls), 1);
+  }
+  await page.locator('#other').focus();
+  await page.keyboard.type('abc');
+  assert.equal(await page.locator('#other').inputValue(), 'abc');
+});
+
+test('popovers opened from the same place share its keys, the newest first', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    window.keys = [];
+    document.querySelector('#note').focus();
+    const popover = (name, uses) => {
+      const { ui } = create();
+      ui.openPanel(name, () => ({ dispose() {} }), {
+        presentation: 'popover',
+      }).onKeyDown(event => {
+        keys.push(name + event.key);
+        if (uses.includes(event.key)) event.preventDefault();
+      });
+    };
+    popover('A', ['ArrowDown', 'x']);
+    // One without handlers must not matter either.
+    create().ui.openPanel('Status', () => ({ dispose() {} }), {
+      presentation: 'popover',
+    });
+    popover('C', ['x']);
+    document.querySelector('#note').addEventListener('keydown', event => {
+      keys.push('note' + event.key);
+    });
+  });
+  const keys = () => page.evaluate(() => window.keys.splice(0));
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual(await keys(), ['CArrowDown', 'AArrowDown']);
+  await page.keyboard.press('x');
+  assert.deepEqual(await keys(), ['Cx']);
+  await page.keyboard.press('y');
+  assert.deepEqual(await keys(), ['Cy', 'Ay', 'notey']);
+  assert.match(await page.locator('#note').innerText(), /^[^x]*y[^x]*$/);
+  // Escape closes one at a time.
+  for (const left of [2, 1, 0]) {
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('dialog').count(), left);
+  }
+  assert.deepEqual(
+    (await keys()).filter(key => !key.startsWith('note')),
+    ['CEscape', 'AEscape']
+  );
+});
+
+for (const over of ['the page', 'a dialog']) {
+  test(`reading a message leaves a popover over ${over} at its place`, async t => {
+    const page = await open(t);
+    await caretAnchor(page);
+    for (const anchor of ['selected', 'caret']) {
+      await page.evaluate(over => {
+        Object.assign(window, create());
+        if (over === 'a dialog') {
+          ui.openPanel('Below', el => {
+            el.append(document.querySelector('#note').cloneNode(true));
+            const [below] = [...document.querySelectorAll('#note')].slice(-1);
+            document.querySelector('#scroller #note').id = 'hidden';
+            window.restore = () =>
+              (document.querySelector('#hidden').id = 'note');
+            below.id = 'note';
+            return { dispose: () => restore() };
+          });
+        }
+      }, over);
+      await page.locator('#note').click();
+      await page.evaluate(anchor => {
+        draft('popover', anchor);
+        ui.notify('Upload failed for a file', {
+          kind: 'error',
+          durationMs: null,
+        });
+      }, anchor);
+      await settled(page);
+      const popover = page.getByRole('dialog', { name: 'Draft' });
+      const before = await popover.boundingBox();
+      const text = page.locator('.ext-toast-text');
+      await text.dblclick({ position: { x: 20, y: 12 } });
+      await page.waitForTimeout(150);
+      assert.match(
+        await page.evaluate(() => String(getSelection())),
+        /^Upload\s*$/
+      );
+      assert.deepEqual(await popover.boundingBox(), before, anchor);
+      await page.evaluate(() => lifetime.dispose());
+    }
+  });
+}
+
 test('a panel takes the focus when its mount asks for it', async t => {
   for (const presentation of ['popover', 'dialog']) {
     const page = await open(t);

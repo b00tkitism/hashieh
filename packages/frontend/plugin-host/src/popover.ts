@@ -18,6 +18,10 @@ export type Layer = {
   used?: boolean;
   /** Where the focus was when closing was refused. */
   refused?: Element | null;
+  /** Places in the panel that an anchor may have read at the last selection. */
+  places?: DOMRect[];
+  /** When it opened. A key pressed before that is not meant to close it. */
+  opened?: number;
 };
 
 const appDialog = '[role="dialog"],[role="alertdialog"]';
@@ -37,25 +41,79 @@ function isReachable({ dialog }: Layer) {
   return !modal || modal.contains(dialog);
 }
 
+// The target of an event can also be the window.
+const nodeOf = (target: EventTarget | null | undefined) =>
+  target && 'nodeType' in target ? (target as Node) : null;
+const elementOf = (target: EventTarget | null | undefined) => {
+  const node = nodeOf(target);
+  return node?.nodeType === 1 ? (node as Element) : node?.parentElement;
+};
+
 // In a dialog of the app that opened after the panel, and so is above it.
 function isAbove(target: Node, layer: Layer, kind = appDialog) {
-  const dialog = target instanceof Element ? target.closest(kind) : null;
+  const dialog = elementOf(target)?.closest(kind);
   return !!dialog && !below.get(layer)?.has(dialog);
 }
 
-const layerOf = (target: Node) =>
-  layers.findLastIndex(({ dialog }) => dialog.contains(target));
+// Messages lie above every panel and belong to none of them.
+const isMessage = (target: EventTarget | null | undefined) =>
+  !!elementOf(target)?.closest('.affine-ext-toasts');
 
-/** The popover that may answer a key pressed in the page or in a panel. */
-function answering(event: KeyboardEvent) {
-  if (event.defaultPrevented) {
-    return undefined;
+const layerOf = (target: EventTarget | null) => {
+  const node = nodeOf(target);
+  return node
+    ? layers.findLastIndex(({ dialog }) => dialog.contains(node))
+    : -1;
+};
+
+/** In the panel, or in something above it that is not the page. */
+const isPart = (target: Node, layer: Layer) =>
+  isMessage(target) ||
+  layerOf(target) >= layers.indexOf(layer) ||
+  isAbove(target, layer, appLayer);
+
+/** The popovers above the panel in use, or above the page, newest first. */
+const popoversAbove = (event: KeyboardEvent) =>
+  layers
+    .slice(layerOf(event.target) + 1)
+    .filter(layer => layer.popover && isReachable(layer))
+    .reverse();
+
+/** The popover that Escape in the page or in a panel would close. */
+const answering = (event: KeyboardEvent) =>
+  event.defaultPrevented
+    ? undefined
+    : popoversAbove(event).find(
+        ({ opened = 0 }) => !(event.timeStamp <= opened)
+      );
+
+// Enter and Space press what has the focus. One that has been down since before
+// must not do so in a panel that it opened or that came back into use: the user
+// has not seen what it would answer there. Holds where the last press began.
+const presses = new Map<string, { at?: Layer; open: Layer[] }>();
+const isPress = ({ key }: KeyboardEvent) => key === 'Enter' || key === ' ';
+
+function isLeftOver(event: KeyboardEvent) {
+  if (!isPress(event)) {
+    return false;
   }
-  // Only what is above the panel in use. The panel itself comes after that.
-  const layer = layers
-    .slice(layerOf(event.target as Node) + 1)
-    .findLast(item => item.popover);
-  return layer && isReachable(layer) ? layer : undefined;
+  const at = layers[layerOf(event.target)];
+  if (event.type === 'keydown' && !event.repeat) {
+    presses.set(event.key, { at, open: [...layers] });
+  }
+  return !!at && presses.get(event.key)?.at !== at;
+}
+function onKeyPress(event: KeyboardEvent) {
+  if (isLeftOver(event)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}
+function onKeyUp(event: KeyboardEvent) {
+  if (isLeftOver(event)) {
+    event.preventDefault();
+  }
+  presses.delete(event.key);
 }
 
 // Dialogs of the app answer Escape on the document, before anything in them
@@ -64,36 +122,55 @@ let hidden: KeyboardEvent | undefined;
 const setKey = (event: KeyboardEvent, value: string) =>
   Object.defineProperty(event, 'key', { value, configurable: true });
 
-function answer(event: KeyboardEvent, layer = answering(event)) {
-  layer?.onKeyDown(event);
-  if (layer && event.defaultPrevented) {
-    event.stopImmediatePropagation();
+// Offer a key to one popover after the other, until one of them uses it.
+function answer(event: KeyboardEvent, items: Layer[]) {
+  for (const layer of items) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    if (layers.includes(layer)) {
+      layer.onKeyDown(event);
+      if (event.defaultPrevented) {
+        event.stopImmediatePropagation();
+      }
+    }
   }
 }
 
 function onKeyDown(event: KeyboardEvent) {
   hidden = undefined;
-  const target = event.target as Node;
-  const popover = answering(event);
-  const origin =
-    popover && (target === document.body || popover.origin?.contains(target));
+  if (isLeftOver(event)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  const target = nodeOf(event.target);
+  // Typing in another part of the app has nothing to do with a popover.
+  const isOrigin = ({ origin }: Layer) =>
+    target === document.body || !!origin?.contains(target);
   if (event.key !== 'Escape') {
-    // Typing in another part of the app has nothing to do with it.
-    if (origin) {
-      answer(event, popover);
-    }
+    const known = isPress(event)
+      ? (presses.get(event.key)?.open ?? [])
+      : layers;
+    answer(
+      event,
+      popoversAbove(event).filter(
+        layer => isOrigin(layer) && known.includes(layer)
+      )
+    );
     return;
   }
   if (event.defaultPrevented) {
     return;
   }
+  const popover = answering(event);
   if (
     layerOf(target) >= 0 ||
-    origin ||
     (popover &&
-      target instanceof Element &&
-      target.closest(`editor-host,${appDialog}`) &&
-      !isAbove(target, popover))
+      (isOrigin(popover) ||
+        (target instanceof Element &&
+          target.closest(`editor-host,${appDialog}`) &&
+          !isAbove(target, popover))))
   ) {
     setKey(event, 'Unidentified');
     hidden = event;
@@ -120,8 +197,9 @@ function showKey(event: KeyboardEvent) {
 // The editor itself and the app listen on the document, where every Escape is
 // used up. So a popover answers between the two.
 function onEscape(event: KeyboardEvent) {
-  if (event === hidden) {
-    answer(event);
+  const popover = event === hidden ? answering(event) : undefined;
+  if (popover) {
+    answer(event, [popover]);
   }
 }
 
@@ -134,7 +212,7 @@ function onUnusedKeyDown(event: KeyboardEvent) {
 }
 
 function onFocusIn({ target }: FocusEvent) {
-  const index = layerOf(target as Node);
+  const index = layerOf(target);
   layers.forEach((layer, i) => {
     if (i === index) {
       layer.used = true;
@@ -150,13 +228,15 @@ function onFocusIn({ target }: FocusEvent) {
  */
 export function isInUse(layer: Layer) {
   const now = document.activeElement ?? document.body;
+  const node = document.getSelection()?.anchorNode;
   return (
     !!layer.asking ||
     !!layer.used ||
     pressing ||
     layer.refused === now ||
-    layerOf(now) >= layers.indexOf(layer) ||
-    isAbove(now, layer, appLayer) ||
+    isPart(now, layer) ||
+    // Reading a message. Its text takes the selection but not the focus.
+    (!!node && now.contains(node) && isMessage(node)) ||
     !isReachable(layer)
   );
 }
@@ -180,32 +260,65 @@ function onFocusOut(event: FocusEvent) {
   }
 }
 
-// An anchor that follows the selection finds the one in the panel itself, or in
-// a panel above it, as soon as the user presses or selects something there.
-function isOwnSelection(box: DOMRect, layer: Layer) {
-  const node = document.getSelection()?.anchorNode;
-  const index = node ? layerOf(node) : -1;
-  if (index < 0 || index < layers.indexOf(layer)) {
-    return false;
-  }
-  const panel = layers[index].dialog.getBoundingClientRect();
-  return (
-    box.left >= panel.left &&
-    box.right <= panel.right &&
-    box.top >= panel.top &&
-    box.bottom <= panel.bottom
+// An anchor that follows the selection or the focus finds the one in the panel
+// itself, or in something above it, as soon as the user works there. These are
+// the rectangles it can return then. Whether they lie in the panel says nothing:
+// the text can be scrolled out of it or be longer, and the place that the panel
+// belongs to can be under it.
+function ownPlaces(layer: Layer) {
+  const selection = document.getSelection();
+  const selected = [selection?.anchorNode, selection?.focusNode].filter(
+    node => !!node && isPart(node, layer)
   );
+  let places: DOMRect[] = [];
+  if (selection?.rangeCount && selected.length) {
+    const range = selection.getRangeAt(0);
+    const start = range.cloneRange();
+    const end = range.cloneRange();
+    start.collapse(true);
+    end.collapse(false);
+    places = [
+      ...[range, start, end].map(item => item.getBoundingClientRect()),
+      ...range.getClientRects(),
+    ];
+  }
+  for (const node of [...selected, document.activeElement]) {
+    let element = elementOf(node);
+    while (element && isPart(element, layer)) {
+      places.push(element.getBoundingClientRect());
+      element = element.parentElement;
+    }
+  }
+  return places;
+}
+
+function isOwnPlace(box: DOMRect, layer: Layer) {
+  // Its edges, or a corner or side of it, such as the end of a selection.
+  const near = (value: number, a: number, b: number) =>
+    Math.min(Math.abs(value - a), Math.abs(value - b)) <= 1;
+  return [...ownPlaces(layer), ...(layer.places ?? [])].some(
+    own =>
+      near(box.left, own.left, own.right) &&
+      near(box.right, own.left, own.right) &&
+      near(box.top, own.top, own.bottom) &&
+      near(box.bottom, own.top, own.bottom)
+  );
+}
+
+// A plugin can read the selection when it changes, and its text can scroll
+// before the next frame. The window hears of the change first.
+function onSelectionChange() {
+  for (const layer of layers) {
+    if (layer.places) {
+      layer.places = ownPlaces(layer);
+    }
+  }
 }
 
 // The popovers above the one that was pressed, or all of them.
 function outside(event: Event) {
   const path = event.composedPath();
-  if (
-    path.some(
-      node =>
-        node instanceof Element && node.classList.contains('affine-ext-toasts')
-    )
-  ) {
+  if (isMessage(path[0])) {
     return [];
   }
   const open = popovers();
@@ -271,6 +384,9 @@ function onClick() {
 
 const events = {
   keydown: onKeyDown,
+  keypress: onKeyPress,
+  keyup: onKeyUp,
+  selectionchange: onSelectionChange,
   focusin: onFocusIn,
   focusout: onFocusOut,
   pointerdown: onPointerDown,
@@ -297,6 +413,7 @@ export function openLayer(layer: Layer) {
   below.set(layer, new Set(document.querySelectorAll(appLayer)));
   // The page behind a modal panel cannot be used.
   layer.used = !layer.popover;
+  layer.opened = performance.now();
   layers.push(layer);
   dialog.addEventListener('keydown', event => {
     event.stopPropagation();
@@ -316,6 +433,7 @@ export function openLayer(layer: Layer) {
     layers.splice(index, 1);
     if (!layers.length) {
       forget();
+      presses.clear();
       listen('removeEventListener');
     }
   };
@@ -346,9 +464,14 @@ export function follow({
   keep: boolean;
 }) {
   const { dialog, popover } = layer;
+  if (keep) {
+    layer.places = [];
+  }
   let frame = 0;
   let previous = '';
   let failing = 0;
+  let followed = '';
+  let own = '';
   // The page can be between two states when the frame starts. A place that
   // stays unknown is gone.
   function read() {
@@ -369,6 +492,10 @@ export function follow({
   }
   function layout() {
     const box = read();
+    // The callback can close the panel or stop the plugin.
+    if (!layers.includes(layer)) {
+      return false;
+    }
     if (box === null) {
       return true;
     }
@@ -383,9 +510,20 @@ export function follow({
     if (!box.top && !box.left && !box.width && !box.height) {
       return true;
     }
-    if (isOwnSelection(box, layer)) {
+    // A block is where it is, whatever the user selects. A callback may also
+    // return what it read earlier, so its last answer keeps its meaning.
+    const at = [box.left, box.top, box.right, box.bottom].join();
+    if (
+      keep &&
+      frame &&
+      at !== followed &&
+      (at === own || isOwnPlace(box, layer))
+    ) {
+      own = at;
       return true;
     }
+    followed = at;
+    own = '';
     layer.refused = undefined;
     const focused = dialog.contains(document.activeElement);
     const width = window.innerWidth;
@@ -397,10 +535,7 @@ export function follow({
     const bottom = unscaled ? top + view.height : height;
     const wanted = Math.min(380, header.offsetHeight + body.scrollHeight);
     const state = [
-      box.left,
-      box.top,
-      box.right,
-      box.bottom,
+      at,
       width,
       height,
       top,
