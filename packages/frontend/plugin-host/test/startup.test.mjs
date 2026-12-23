@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { createDevice } from './device-fixture.mjs';
 import { createHost, fixture, memory } from './host-fixture.mjs';
 
 const name = index => `org.example.p${index}`;
@@ -291,4 +292,24 @@ test('a plugin that hangs in one phase delays no plugin of another', async () =>
   hang.resolve();
   await start;
   assert.deepEqual(active, [1, 2, 0, 3]);
+});
+
+test('a catalog that never answers costs one bounded wait before the saved one', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const root = 'https://plugins.example.test/';
+  const device = createDevice(root);
+  device.publish(name(0), '1.0.0');
+  device.approve(name(0), '1.0.0');
+  await device.start();
+  device.respond = (url, { signal }) =>
+    url.endsWith('index.json')
+      ? new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason))
+        )
+      : null;
+  const started = performance.now();
+  const { host, errors } = await device.start();
+  assert(performance.now() - started < 6000);
+  assert.equal(host.entries.get(name(0)).status, 'configured');
+  assert.match(errors[0], /Using the saved plugin catalog/);
 });
