@@ -513,11 +513,7 @@ export class StoredCollection {
       parked => parked < version
     );
     for (const { saved, from, key } of claimed) {
-      if (
-        from > version ||
-        (from < version && !migrate) ||
-        taken.has(key)
-      ) {
+      if (from > version || (from < version && !migrate) || taken.has(key)) {
         continue;
       }
       const item: Item = await read(this.store.get(saved));
