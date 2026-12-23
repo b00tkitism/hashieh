@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { assertSynchronous, type Disposable, invoke } from './lifetime';
+import { errorText } from './errors';
+import { MountPoint } from './mount';
 import { isEnabled, type SlotRegistration } from './plugin';
 import { host, usePluginRevision } from './runtime';
 
@@ -12,30 +13,40 @@ function SlotMount({
   props: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const point = useRef<MountPoint>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     const el = ref.current;
     if (!el) {
       return;
     }
-    let mount: Disposable | undefined;
-    try {
-      setError('');
-      const mounted = entry.fn(el, JSON.parse(props));
-      assertSynchronous(mounted, 'Slot mount');
-      mount = mounted;
-    } catch (err) {
-      el.replaceChildren();
-      setError(String(err));
-    }
-    return () => {
-      invoke(() => mount?.dispose(), 'Plugin slot cleanup failed');
-      el.replaceChildren();
-    };
+    const mounted = new MountPoint({
+      name: 'Slot mount',
+      // Slots have always accepted such mounts.
+      lenient: true,
+      open: () => {
+        const container = document.createElement('div');
+        el.replaceChildren(container);
+        return container;
+      },
+      close: reason => {
+        el.replaceChildren();
+        setError(reason ? errorText(reason) : '');
+      },
+    });
+    point.current = mounted;
+    return () => mounted.dispose();
+  }, [entry]);
+  useEffect(() => {
+    point.current?.show({
+      lifetime: entry.owner.lifetime,
+      mount: entry.fn,
+      props: JSON.parse(props),
+    });
   }, [entry, props]);
   return (
     <>
-      <div ref={ref} />
+      <div ref={ref} style={{ display: 'contents' }} />
       {error && (
         <aside role="alert">
           {entry.owner.manifest.name}: {error}

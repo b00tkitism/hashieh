@@ -8,17 +8,11 @@ import {
   type InlineSpec,
   readProperties,
 } from './contributions';
-import { assertSynchronous, type Disposable, type Lifetime } from './lifetime';
-import type { Mount } from './plugin';
+import { type MountContent, MountPoint } from './mount';
 import type { modules } from './shared';
 
 type Modules = typeof modules;
-type Content = {
-  lifetime: Lifetime;
-  mount: Mount;
-  props: Record<string, unknown>;
-  fallback: string;
-};
+type Content = MountContent & { fallback: string };
 
 // Two permanent host elements serve all plugins. Never keep a plugin class in
 // the browser's permanent custom-element registry.
@@ -29,64 +23,37 @@ function defineViews(shared: Modules) {
       'affine-ext-mount',
       class extends HTMLElement {
         private value?: Content;
-        private key?: string;
-        private cleanup?: Disposable;
-
-        set content(next: Content) {
-          const key = JSON.stringify(next.props);
-          if (
-            this.key === key &&
-            next.mount === this.value?.mount &&
-            next.lifetime === this.value.lifetime
-          ) {
-            return;
-          }
-          this.cleanup?.dispose();
-          this.value = next;
-          this.key = key;
-          this.attach();
-        }
-
-        connectedCallback() {
-          this.attach();
-        }
-
-        disconnectedCallback() {
-          this.cleanup?.dispose();
-        }
-
-        private attach() {
-          if (!this.isConnected || !this.value || this.cleanup) {
-            return;
-          }
-          const { mount, props, fallback, lifetime } = this.value;
-          this.textContent = fallback;
-          if (lifetime.disposed) {
-            return;
-          }
-          try {
-            // A Lit or React mount may retain state on its container. Never
-            // reuse a detached render root for the next snapshot.
+        private readonly point = new MountPoint({
+          name: 'Custom view',
+          open: () => {
             const container = document.createElement('span');
             container.style.display = 'contents';
             this.replaceChildren(container);
-            const instance = mount(container, structuredClone(props));
-            assertSynchronous(instance, 'Custom view');
-            if (typeof instance?.dispose !== 'function') {
-              throw new Error('Custom view must return a disposable');
+            return container;
+          },
+          close: error => {
+            this.textContent = this.value?.fallback ?? '';
+            if (error) {
+              console.error('Custom view failed', error);
             }
-            this.cleanup = lifetime.add(() => {
-              this.cleanup = undefined;
-              try {
-                instance.dispose();
-              } finally {
-                this.textContent = fallback;
-              }
-            });
-          } catch (error) {
-            this.textContent = fallback;
-            console.error('Custom view failed', error);
+          },
+        });
+
+        set content(next: Content) {
+          this.value = next;
+          if (this.isConnected) {
+            this.point.show(next);
           }
+        }
+
+        connectedCallback() {
+          if (this.value) {
+            this.point.show(this.value);
+          }
+        }
+
+        disconnectedCallback() {
+          this.point.dispose();
         }
       }
     );
@@ -146,6 +113,7 @@ function defineViews(shared: Modules) {
         };
         return html`<affine-ext-mount
           contenteditable="false"
+          data-range-sync-exclude="true"
           .content=${content}
         ></affine-ext-mount>`;
       }
@@ -235,7 +203,10 @@ export function inlineSpec(
             html`${
               index
                 ? html`<span contenteditable="false"
-                    ><affine-ext-mount .content=${content}></affine-ext-mount
+                    ><affine-ext-mount
+                      data-range-sync-exclude="true"
+                      .content=${content}
+                    ></affine-ext-mount
                     ><v-text hidden .str=${token}></v-text
                   ></span>`
                 : null

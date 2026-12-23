@@ -310,10 +310,10 @@ button.ext-launcher {
   padding-inline-start: 10px;
   color: var(--ext-muted);
 }
-.affine-ext-sheet .ext-mobile-nav > div {
+.affine-ext-sheet .ext-mobile-nav > div > div {
   min-width: 0;
 }
-.affine-ext-sheet .ext-mobile-nav > div:only-child {
+.affine-ext-sheet .ext-mobile-nav > div:only-child > div {
   grid-column: 1/-1;
 }
 .affine-ext-sheet .ext-mobile-nav button {
