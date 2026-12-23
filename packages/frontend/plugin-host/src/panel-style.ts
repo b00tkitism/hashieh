@@ -46,6 +46,39 @@ dialog.affine-ext-panel.ext-anchored {
 dialog.affine-ext-panel.ext-anchored::backdrop {
   background: transparent;
 }
+/* Not modal: above the page, but below menus in the browser's top layer. */
+dialog.affine-ext-panel.ext-popover {
+  z-index: 2147483000;
+  width: min(var(--panel-width, 320px), calc(100vw - 24px));
+}
+dialog.affine-ext-panel.ext-popover:not(.ext-anchored) {
+  margin: 0;
+  inset: auto;
+  inset-block-end: calc(24px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  inset-inline-end: 12px;
+  max-height: 60dvh;
+}
+dialog.affine-ext-panel.ext-away {
+  visibility: hidden;
+}
+dialog.affine-ext-panel.ext-fullscreen {
+  width: 100vw;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) env(safe-area-inset-right, 0px)
+    var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
+  border: 0;
+  border-radius: 0;
+  -webkit-app-region: no-drag;
+}
+.ext-fullscreen > .ext-content {
+  flex: 1;
+}
+.affine-ext-panel .ext-message {
+  margin: 0;
+  white-space: pre-wrap;
+}
 .ext-anchored .ext-heading {
   padding: 12px 12px 10px 16px;
 }
@@ -160,6 +193,13 @@ dialog.affine-ext-panel.ext-anchored::backdrop {
   color: white;
   font-weight: 500;
   min-width: 70px;
+}
+.affine-ext-panel .ext-accept:focus-visible {
+  outline-offset: 2px;
+}
+.affine-ext-panel .ext-accept.ext-danger {
+  --ext-accent: var(--affine-v2-button-error, #c64a4a);
+  color: white;
 }
 .affine-ext-panel .ext-accept:hover {
   background: var(--ext-accent);

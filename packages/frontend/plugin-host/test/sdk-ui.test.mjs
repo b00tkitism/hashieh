@@ -284,3 +284,322 @@ test('file chooser cancellation cleans up; unsupported sharing and revoked clipb
   await assert.rejects(last, { name: 'AbortError' });
   assert(!document.querySelector('input'));
 });
+
+test('a picker returns the value of the chosen item and leaves its label alone', async t => {
+  const { document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  const buttons = () => [...document.querySelectorAll('.ext-options button')];
+  const same = ui.quickPick(
+    [
+      { label: 'Ideas', value: 1, disabled: true },
+      { label: 'Ideas', value: 2 },
+      { label: 'Plan · draft', detail: 'Today', value: { id: 3 } },
+    ],
+    { title: 'Note' }
+  );
+  assert.equal(document.querySelector('dialog h3').textContent, 'Note');
+  assert.equal(buttons()[2].firstChild.textContent, 'Plan · draft');
+  assert.equal(buttons()[2].querySelector('small').textContent, 'Today');
+  buttons()[0].click();
+  assert(document.querySelector('dialog'));
+  buttons()[1].click();
+  assert.equal(await same, 2);
+
+  // Plain strings keep their short form for a detail.
+  const plain = ui.quickPick(['Ideas · Block 1', 'Ideas · Block 2']);
+  assert.equal(buttons()[1].querySelector('small').textContent, 'Block 2');
+  assert.equal(buttons()[1].getAttribute('aria-label'), 'Ideas · Block 2');
+  buttons()[1].click();
+  assert.equal(await plain, 'Ideas · Block 2');
+
+  const controller = new AbortController();
+  const aborted = ui.quickPick(['One'], { signal: controller.signal });
+  controller.abort();
+  assert.equal(await aborted, undefined);
+  assert(!document.querySelector('dialog'));
+  await assert.rejects(ui.quickPick([{ value: 1 }]), { code: 'invalid' });
+  assert(!document.querySelector('dialog'));
+});
+
+test('ten thousand choices render one page at a time and can all be found', async t => {
+  const { window, document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  const items = Array.from({ length: 10_000 }, (_, i) => ({
+    label: `Note ${i}`,
+    value: i,
+  }));
+  const picked = ui.quickPick(items);
+  const dialog = document.querySelector('dialog');
+  const search = dialog.querySelector('input');
+  const size = () => dialog.querySelectorAll('*').length;
+  const buttons = () => [...dialog.querySelectorAll('.ext-options button')];
+  assert(size() < 500, `${size()} elements`);
+  assert.match(buttons().at(-1).textContent, /100 \/ 10,000/);
+  buttons().at(-1).click();
+  assert.equal(buttons().length, 201);
+  assert.equal(document.activeElement.textContent, 'Note 100');
+  search.value = 'note 9999';
+  search.oninput();
+  assert.equal(buttons().length, 1);
+  buttons()[0].click();
+  assert.equal(await picked, 9999);
+
+  let ran;
+  const list = ui.controls.searchableList(
+    'Find',
+    items.map(item => ({
+      label: item.label,
+      onClick: () => (ran = item.value),
+    })),
+    'Nothing'
+  );
+  document.body.append(list);
+  const options = () => list.querySelectorAll('[role=option]').length;
+  assert(options() <= 100, `${options()} options`);
+  const input = list.querySelector('input');
+  const key = key =>
+    input.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key, bubbles: true })
+    );
+  assert.match(list.querySelector('[role=status]').textContent, /10,000/);
+  // Moving past the last one shown reveals the next page.
+  for (let i = 0; i < 100; i++) {
+    key('ArrowDown');
+  }
+  key('Enter');
+  assert.equal(ran, 100);
+  assert(options() <= 200);
+  input.value = 'note 9998';
+  input.oninput();
+  key('Enter');
+  assert.equal(ran, 9998);
+});
+
+test('a picker that searches drops stale answers, reports errors and stops when closed', async t => {
+  const { document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  t.mock.method(console, 'error', () => {});
+  const calls = [];
+  const picked = ui.quickPick(
+    (query, signal) => {
+      const answer = Promise.withResolvers();
+      calls.push({ query, signal, ...answer });
+      return answer.promise;
+    },
+    { placeholder: 'Search notes' }
+  );
+  const dialog = document.querySelector('dialog');
+  const search = dialog.querySelector('input');
+  const labels = () =>
+    [...dialog.querySelectorAll('.ext-options button')].map(
+      button => button.textContent
+    );
+  const type = async value => {
+    search.value = value;
+    search.oninput();
+    await new Promise(done => setTimeout(done, 200));
+  };
+  const enter = () =>
+    search.onkeydown({ key: 'Enter', preventDefault() {}, isComposing: false });
+  assert.equal(search.getAttribute('aria-label'), 'Search notes');
+  assert.equal(calls[0].query, '');
+  calls[0].resolve([{ label: 'Recent', value: 0 }]);
+  await new Promise(setImmediate);
+  assert.deepEqual(labels(), ['Recent']);
+  search.value = 'a';
+  search.oninput();
+  // The list still answers the previous query.
+  enter();
+  assert(dialog.isConnected);
+  await type('ab');
+  assert.deepEqual(
+    calls.map(call => call.query),
+    ['', 'ab']
+  );
+  await type('abc');
+  assert(calls[1].signal.aborted);
+  calls[1].resolve([{ label: 'Stale', value: 1 }]);
+  calls[2].reject(new Error('Server unavailable'));
+  await new Promise(setImmediate);
+  assert.deepEqual(labels(), []);
+  const status = dialog.querySelector('[role=status]');
+  assert.match(status.textContent, /Server unavailable/);
+  status.querySelector('button').click();
+  calls[3].resolve([{ label: 'Found', value: 3 }]);
+  await new Promise(setImmediate);
+  assert.deepEqual(labels(), ['Found']);
+  await type('abcd');
+  document.querySelector('.ext-close').click();
+  assert.equal(await picked, undefined);
+  assert(calls[4].signal.aborted);
+});
+
+test('a question resolves for every way of ending it and names its buttons', async t => {
+  const { window, document, ui, lifetime, dispose } = await uiFixture();
+  t.after(dispose);
+  const dialog = () => document.querySelector('dialog');
+  const footer = () => [...dialog().querySelectorAll('.ext-footer button')];
+  const plain = ui.confirm('Delete this?\nIt cannot be undone.');
+  assert.equal(dialog().getAttribute('role'), 'alertdialog');
+  assert.equal(dialog().getAttribute('aria-label'), 'Delete this?');
+  assert.equal(
+    document.getElementById(dialog().getAttribute('aria-describedby'))
+      .textContent,
+    'It cannot be undone.'
+  );
+  assert(footer()[1].autofocus);
+  footer()[1].click();
+  assert.equal(await plain, true);
+
+  const danger = ui.confirm({
+    title: 'Delete?',
+    confirmLabel: 'Delete',
+    cancelLabel: 'Keep',
+    danger: true,
+  });
+  assert.deepEqual(
+    footer().map(button => [button.textContent, !!button.autofocus]),
+    [
+      ['Keep', true],
+      ['Delete', false],
+    ]
+  );
+  dialog().dispatchEvent(
+    new window.KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+  );
+  assert.equal(await danger, false);
+  const back = ui.confirm('Back?');
+  dialog().dispatchEvent(new window.Event('cancel', { cancelable: true }));
+  assert.equal(await back, false);
+  const controller = new AbortController();
+  const aborted = ui.confirm({ title: 'Stop?', signal: controller.signal });
+  controller.abort();
+  assert.equal(await aborted, false);
+  await assert.rejects(ui.confirm({ title: ' ' }), { code: 'invalid' });
+  const last = ui.confirm('Last?');
+  lifetime.dispose();
+  assert.equal(await last, false);
+  assert(!dialog());
+});
+
+test('closing asks each callback once, survives a broken one and never holds up the plugin', async t => {
+  const { window, document, ui, lifetime, dispose } = await uiFixture();
+  t.after(dispose);
+  const errors = t.mock.method(console, 'error', () => {});
+  const mount = () => ({ dispose() {} });
+  const tick = () => new Promise(setImmediate);
+  const close = () =>
+    [...document.querySelectorAll('.ext-close')].at(-1).click();
+  const panel = ui.openPanel('Draft', mount);
+  const asked = [];
+  let answer = Promise.withResolvers();
+  const first = panel.onBeforeClose(reason => {
+    asked.push(reason);
+    return answer.promise;
+  });
+  // The cancel event of a file field inside must not close the panel.
+  const field = document.createElement('input');
+  document.querySelector('.ext-content').append(field);
+  field.dispatchEvent(
+    new window.Event('cancel', { bubbles: true, cancelable: true })
+  );
+  assert.deepEqual(asked, []);
+  close();
+  close();
+  assert.deepEqual(asked, ['button']);
+  answer.resolve(false);
+  await tick();
+  assert(!panel.signal.aborted);
+  answer = Promise.withResolvers();
+  // A second callback still decides after the first one agreed.
+  const second = panel.onBeforeClose(() => false);
+  close();
+  answer.resolve(true);
+  await tick();
+  assert.equal(asked.length, 2);
+  assert(!panel.signal.aborted);
+  second.dispose();
+  panel.close();
+  assert(panel.signal.aborted);
+
+  const broken = ui.openPanel('Broken', mount);
+  broken.onBeforeClose(() => {
+    throw new Error('Oops');
+  });
+  broken.onBeforeClose(async () => {
+    throw new Error('Oops');
+  });
+  close();
+  await tick();
+  assert(broken.signal.aborted);
+  assert.equal(errors.mock.callCount(), 2);
+
+  const released = ui.openPanel('Released', mount);
+  released.onBeforeClose(() => false).dispose();
+  close();
+  assert(released.signal.aborted);
+
+  const held = ui.openPanel('Held', mount);
+  const late = Promise.withResolvers();
+  held.onBeforeClose(() => late.promise);
+  close();
+  lifetime.dispose();
+  assert(held.signal.aborted);
+  late.resolve(true);
+  await tick();
+  assert(!document.querySelector('dialog'));
+  first.dispose();
+});
+
+test('a notification keeps its time, replaces its text and leaves with its plugin', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { document, ui, lifetime, dispose } = await uiFixture();
+  t.after(dispose);
+  const toasts = () =>
+    [...document.querySelectorAll('.ext-toast')].map(
+      toast => toast.querySelector('.ext-toast-text').textContent
+    );
+  const held = lifetime.subscriptions.length;
+  ui.notify('Saved');
+  ui.notify('Failed', { kind: 'error' });
+  const progress = ui.notify('Importing 1', { durationMs: null });
+  assert.deepEqual(toasts(), ['Saved', 'Failed', 'Importing 1']);
+  t.mock.timers.tick(100);
+  assert.equal(document.querySelector('[role=alert]').textContent, 'Failed');
+  assert.equal(document.querySelectorAll('[role=status] > *').length, 2);
+  t.mock.timers.tick(5950);
+  assert.deepEqual(toasts(), ['Failed', 'Importing 1']);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(toasts(), ['Importing 1']);
+  progress.update('Importing 2');
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(toasts(), ['Importing 2']);
+  let undone = 0;
+  progress.update('Imported', {
+    kind: 'success',
+    action: { label: 'Undo', run: () => undone++ },
+  });
+  t.mock.timers.tick(6000);
+  assert.deepEqual(toasts(), ['Imported']);
+  document.querySelector('.ext-toast-action').click();
+  assert.equal(undone, 1);
+  progress.update('Too late');
+  assert.deepEqual(toasts(), []);
+  assert.equal(lifetime.subscriptions.length, held);
+  t.mock.timers.tick(10_000);
+  assert(!document.querySelector('.affine-ext-toasts'));
+
+  for (const options of [
+    { kind: 'fatal' },
+    { durationMs: 0 },
+    { durationMs: NaN },
+    { action: { label: '', run() {} } },
+  ]) {
+    assert.throws(() => ui.notify('x', options), { code: 'invalid' });
+  }
+  assert.equal(lifetime.subscriptions.length, held);
+  ui.notify('Bye');
+  lifetime.dispose();
+  assert.deepEqual(toasts(), []);
+  assert.throws(() => ui.notify('x'), { code: 'disposed' });
+});

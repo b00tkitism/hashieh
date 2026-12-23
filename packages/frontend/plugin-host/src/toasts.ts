@@ -1,0 +1,393 @@
+import { I18n } from '@affine/i18n';
+
+import { PluginError } from './errors';
+import { type Disposable, invoke } from './lifetime';
+
+const icons = {
+  info: 'M12 11v5m0-8.5v.1M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+  success: 'm8 12.5 2.8 2.8L16 9.5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+  warning: 'M12 9.5v4m0 3v.1M12 3.5 2.5 20h19L12 3.5Z',
+  error: 'm9 9 6 6m0-6-6 6M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+};
+
+export type NotifyOptions = {
+  kind?: keyof typeof icons;
+  durationMs?: number | null;
+  action?: { label: string; run(): unknown };
+};
+export type Notice = Disposable & {
+  update(message: string, options?: NotifyOptions): void;
+};
+
+// The class is doubled to win over the styles of a panel that contains this.
+const css = `
+.affine-ext-toasts.affine-ext-toasts {
+  position: fixed;
+  inset: auto;
+  inset-block-end: calc(16px + var(--ext-toast-raise, 0px) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  inset-inline-end: calc(16px + env(safe-area-inset-right, 0px));
+  z-index: 2147483647;
+  box-sizing: border-box;
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  height: auto;
+  max-height: calc(100dvh - 96px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+  pointer-events: none;
+  text-align: start;
+  font: 400 14px/1.5 var(--affine-font-family, system-ui);
+  -webkit-app-region: no-drag;
+}
+.affine-ext-toasts .ext-toast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: inherit;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.affine-ext-toasts [aria-live] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.affine-ext-toasts .ext-toast {
+  --ext-kind: var(--affine-v2-icon-primary, #777);
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--affine-v2-layer-insideBorder-border, #8884);
+  border-radius: 10px;
+  background: var(--affine-v2-dialog-background-primary, Canvas);
+  color: var(--affine-v2-text-primary, CanvasText);
+  box-shadow: var(--affine-menu-shadow, 0 8px 32px #0003);
+  pointer-events: auto;
+}
+.affine-ext-toasts:dir(rtl) .ext-toast { padding-inline: 14px 10px }
+.affine-ext-toasts [data-kind=success] { --ext-kind: var(--affine-success-color, #2e9e5b) }
+.affine-ext-toasts [data-kind=warning] { --ext-kind: var(--affine-warning-color, #b77a00) }
+.affine-ext-toasts [data-kind=error] { --ext-kind: var(--affine-error-color, #d64545) }
+.affine-ext-toasts svg { flex: none; margin-block-start: 5px; color: var(--ext-kind) }
+.affine-ext-toasts .ext-toast-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 30dvh;
+  padding-block: 3px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.affine-ext-toasts.affine-ext-toasts button {
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.affine-ext-toasts.affine-ext-toasts button:hover { background: var(--affine-v2-layer-background-hoverOverlay, #8882) }
+.affine-ext-toasts.affine-ext-toasts button:focus-visible { outline: 2px solid var(--affine-v2-button-primary, #1e96eb); outline-offset: -2px }
+.affine-ext-toasts .ext-toast-action { max-width: 50% }
+@media (pointer: coarse), (max-width: 640px) {
+  .affine-ext-toasts.affine-ext-toasts { inset-inline: 12px; width: auto; max-width: none; --ext-toast-raise: 64px }
+  .affine-ext-toasts.affine-ext-toasts button { min-width: 44px; min-height: 44px }
+  .affine-ext-toasts svg, .affine-ext-toasts .ext-toast-text { margin-block-start: 9px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .affine-ext-toasts .ext-toast { animation: ext-toast .16s ease-out }
+  @keyframes ext-toast { from { opacity: 0; transform: translateY(6px) } }
+}`;
+
+const isModal = (dialog: Element | null | undefined) =>
+  !!dialog && dialog.matches(':modal');
+
+/**
+ * The dialog that currently makes the rest of the page inert. Elements
+ * outside it may be visible in the top layer but cannot be used.
+ */
+export function topModal() {
+  let owner = document.activeElement?.closest('dialog');
+  while (owner && !isModal(owner)) {
+    owner = owner.parentElement?.closest('dialog');
+  }
+  return (
+    owner ??
+    [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].findLast(
+      isModal
+    )
+  );
+}
+
+function region(role: 'status' | 'alert') {
+  const element = document.createElement('div');
+  element.setAttribute('role', role);
+  element.setAttribute('aria-live', role === 'alert' ? 'assertive' : 'polite');
+  // Read each new message, not the ones before it again.
+  element.setAttribute('aria-atomic', 'false');
+  return element;
+}
+
+// One container for every plugin and the host. It moves into the topmost
+// modal dialog, because everything outside that is inert, and leaves again
+// when the dialog closes, so a message never depends on who was open.
+function createStack() {
+  const root = document.createElement('div');
+  const list = document.createElement('div');
+  const style = document.createElement('style');
+  const regions = { status: region('status'), alert: region('alert') };
+  let announcing = 0;
+  let watching = false;
+  root.className = 'affine-ext-toasts';
+  list.className = 'ext-toast-list';
+  style.textContent = css;
+  root.append(style, regions.status, regions.alert, list);
+  // A message is not part of the panel or menu that it covers. Keep the
+  // editor's focus and selection when someone presses a button in it.
+  root.addEventListener('pointerdown', event => event.stopPropagation());
+  root.addEventListener('mousedown', event => {
+    if ((event.target as Element).closest('button')) {
+      event.preventDefault();
+    }
+  });
+
+  function place() {
+    const parent = topModal() ?? document.body;
+    if (root.parentNode === parent) {
+      return;
+    }
+    parent.append(root);
+    root.dir = getComputedStyle(document.documentElement).direction || 'ltr';
+    if (typeof root.showPopover === 'function') {
+      root.popover = 'manual';
+      root.showPopover();
+    }
+  }
+  // An on-screen keyboard covers the page without resizing it on iOS.
+  function avoidKeyboard() {
+    const view = window.visualViewport;
+    const covered =
+      view && Math.abs(view.scale - 1) < 0.01
+        ? Math.round(window.innerHeight - view.height - view.offsetTop)
+        : 0;
+    if (covered > 100) {
+      root.style.setProperty('--ext-toast-raise', `${covered}px`);
+    } else {
+      root.style.removeProperty('--ext-toast-raise');
+    }
+  }
+  const observer = new MutationObserver(place);
+  function show() {
+    place();
+    if (!watching) {
+      watching = true;
+      observer.observe(document, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['open'],
+      });
+      window.visualViewport?.addEventListener('resize', avoidKeyboard);
+      avoidKeyboard();
+    }
+  }
+  function settle() {
+    if (!list.childElementCount && !announcing) {
+      watching = false;
+      observer.disconnect();
+      window.visualViewport?.removeEventListener('resize', avoidKeyboard);
+      root.remove();
+    }
+  }
+  return {
+    list,
+    show,
+    settle,
+    // Screen readers report changes to a region they already know, so one
+    // that has just been added or moved needs a moment before its text.
+    announce(role: keyof typeof regions, message: string) {
+      announcing++;
+      const line = document.createElement('div');
+      line.textContent = message;
+      show();
+      setTimeout(() => regions[role].append(line), 100);
+      setTimeout(() => {
+        line.remove();
+        announcing--;
+        settle();
+      }, 5000);
+    },
+  };
+}
+
+let stack: ReturnType<typeof createStack> | undefined;
+
+function check({ kind, durationMs, action }: NotifyOptions) {
+  if (kind !== undefined && !Object.hasOwn(icons, kind)) {
+    throw new PluginError('invalid', `Unknown notification kind ${kind}`);
+  }
+  if (typeof durationMs === 'number' && !(durationMs > 0)) {
+    throw new PluginError('invalid', 'Notification time must be positive');
+  }
+  if (action && (!action.label?.trim() || typeof action.run !== 'function')) {
+    throw new PluginError(
+      'invalid',
+      'A notification action needs a label and a function'
+    );
+  }
+}
+
+/** Show a message above everything else. Closed runs once, however it ends. */
+export function notify(
+  message: string,
+  options: NotifyOptions = {},
+  closed?: () => void
+): Notice {
+  check(options);
+  if (typeof document === 'undefined' || !document.body) {
+    console.warn(message);
+    return { dispose() {}, update: text => console.warn(text) };
+  }
+  const { list, show, settle, announce } = (stack ??= createStack());
+  const toast = document.createElement('div');
+  toast.className = 'ext-toast';
+  let current = options;
+  let body = document.createElement('div');
+  let open = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let speaking: ReturnType<typeof setTimeout> | undefined;
+  let cameFrom: EventTarget | null = null;
+  toast.addEventListener('focusin', event => {
+    if (!toast.contains(event.relatedTarget as Node | null)) {
+      cameFrom = event.relatedTarget;
+    }
+  });
+
+  function close() {
+    if (!open) {
+      return;
+    }
+    open = false;
+    clearTimeout(timer);
+    clearTimeout(speaking);
+    const focused = toast.contains(document.activeElement);
+    toast.remove();
+    if (focused && cameFrom instanceof HTMLElement && cameFrom.isConnected) {
+      cameFrom.focus({ preventScroll: true });
+    }
+    settle();
+    closed?.();
+  }
+  function expire() {
+    // Someone is reading or about to press it, or has not seen it yet.
+    if (document.hidden || toast.matches(':hover,:focus-within')) {
+      timer = setTimeout(expire, 1000);
+    } else {
+      close();
+    }
+  }
+  function button(label: string, run: () => void) {
+    const element = document.createElement('button');
+    element.type = 'button';
+    element.textContent = label;
+    element.onclick = run;
+    return element;
+  }
+  function render(text: string) {
+    const { kind = 'info', action } = current;
+    toast.dataset.kind = kind;
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [name, value] of Object.entries({
+      width: '18',
+      height: '18',
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.8',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    })) {
+      icon.setAttribute(name, value);
+    }
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', icons[kind]);
+    icon.append(path);
+    body = document.createElement('div');
+    body.className = 'ext-toast-text';
+    body.dir = 'auto';
+    body.textContent = text;
+    const dismiss = button('×', close);
+    dismiss.setAttribute('aria-label', I18n['com.affine.plugins.close']());
+    toast.replaceChildren(icon, body);
+    if (action) {
+      const run = button(action.label, () => {
+        close();
+        invoke(() => action.run(), 'Notification action failed');
+      });
+      run.className = 'ext-toast-action';
+      toast.append(run);
+    }
+    toast.append(dismiss);
+  }
+  function restart() {
+    clearTimeout(timer);
+    const { kind, action, durationMs } = current;
+    if (durationMs !== null) {
+      // Errors and actions need time to read and to reach.
+      const time = durationMs ?? (action || kind === 'error' ? 12_000 : 6000);
+      timer = setTimeout(expire, Math.min(time, 2 ** 31 - 1));
+    }
+  }
+  const speak = (text: string) =>
+    announce(current.kind === 'error' ? 'alert' : 'status', text);
+
+  message = String(message);
+  render(message);
+  restart();
+  list.append(toast);
+  show();
+  speak(message);
+  return {
+    dispose: close,
+    update(next, changes) {
+      if (changes) {
+        check(changes);
+      }
+      if (!open) {
+        return;
+      }
+      const text = String(next);
+      if (changes) {
+        current = changes;
+        render(text);
+      } else {
+        // Progress can change many times a second. Keep the buttons, and
+        // with them the keyboard focus, in place.
+        body.textContent = text;
+      }
+      restart();
+      clearTimeout(speaking);
+      if (changes) {
+        speak(text);
+      } else {
+        speaking = setTimeout(() => speak(text), 1000);
+      }
+    },
+  };
+}

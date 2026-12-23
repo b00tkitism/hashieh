@@ -266,11 +266,13 @@ export class EditorBridge {
     const editor = this.current();
     const now = editor && this.target(editor, at.id);
     if (!now || at.doc !== now.doc || at.workspace !== now.workspace) {
-      return notify(I18n['com.affine.plugins.doc-changed']());
+      notify(I18n['com.affine.plugins.doc-changed']());
+      return;
     }
     const action = this.host.actions.list().find(c => c.id === id);
     if (!action || (action.editor?.write && !now.writable)) {
-      return notify(I18n['com.affine.plugins.action-unavailable']());
+      notify(I18n['com.affine.plugins.action-unavailable']());
+      return;
     }
     void this.host
       .execute(id, { ...at, writable: now.writable })

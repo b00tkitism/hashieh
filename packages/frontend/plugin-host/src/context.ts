@@ -182,7 +182,11 @@ export function createContext(
       },
     },
     ui: {
-      ...ui(lifetime, host.actions.anchor),
+      ...ui(
+        lifetime,
+        host.actions.anchor,
+        host.binding.activeChanged.subscribe
+      ),
       ...platformUI(lifetime),
       decorateText: host.decorations.register.bind(host.decorations, lifetime),
       registerBlockMarkers: actions.registerBlockMarkers,

@@ -8,6 +8,9 @@ type Action = {
   onClick(): unknown;
 };
 
+/** Lists stay fast with any number of items: more are added on request. */
+export const pageSize = 100;
+
 const css = `
 .ext-toolbar,.ext-menu,.ext-picker,.ext-layout {
   box-sizing:border-box; min-inline-size:0; max-inline-size:100%;
@@ -311,6 +314,7 @@ export function nativeControls(lifetime: Lifetime) {
       root.append(input, list, status);
       let options: HTMLElement[] = [];
       let active = -1;
+      let matches = actions;
       function select(index: number) {
         options[active]?.setAttribute('aria-selected', 'false');
         active = index;
@@ -327,16 +331,20 @@ export function nativeControls(lifetime: Lifetime) {
       }
       function render() {
         const query = input.value.trim().toLocaleLowerCase();
+        matches = actions.filter(action =>
+          `${action.label} ${action.detail ?? ''}`
+            .toLocaleLowerCase()
+            .includes(query)
+        );
         list.replaceChildren();
         options = [];
-        for (const action of actions) {
-          if (
-            !`${action.label} ${action.detail ?? ''}`
-              .toLocaleLowerCase()
-              .includes(query)
-          ) {
-            continue;
-          }
+        more();
+        select(options.length ? 0 : -1);
+      }
+      // Render a page at a time. Reaching its end adds the next one.
+      function more() {
+        const from = list.childElementCount;
+        for (const action of matches.slice(from, from + pageSize)) {
           const item = document.createElement('div');
           item.setAttribute('role', 'option');
           item.id = `${list.id}-${list.childElementCount}`;
@@ -355,9 +363,21 @@ export function nativeControls(lifetime: Lifetime) {
         }
         list.hidden = !list.childElementCount;
         input.setAttribute('aria-expanded', String(!list.hidden));
-        status.textContent = list.hidden ? empty : '';
-        select(options.length ? 0 : -1);
+        const shown = list.childElementCount;
+        status.textContent = list.hidden
+          ? empty
+          : shown < matches.length
+            ? `${shown.toLocaleString()} / ${matches.length.toLocaleString()}`
+            : '';
       }
+      list.onscroll = () => {
+        if (
+          list.childElementCount < matches.length &&
+          list.scrollTop + list.clientHeight * 2 > list.scrollHeight
+        ) {
+          more();
+        }
+      };
       input.oninput = render;
       input.onkeydown = event => {
         if (
@@ -384,6 +404,13 @@ export function nativeControls(lifetime: Lifetime) {
         ) {
           consume(event);
           const delta = event.key === 'ArrowDown' ? 1 : -1;
+          while (
+            delta > 0 &&
+            active === options.length - 1 &&
+            list.childElementCount < matches.length
+          ) {
+            more();
+          }
           select((active + delta + options.length) % options.length);
         }
       };

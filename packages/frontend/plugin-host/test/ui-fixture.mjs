@@ -18,7 +18,12 @@ export async function uiFixture(nativeSave) {
     await Promise.all([
       loadModule('../src/lifetime.ts'),
       loadModule('../src/ui.ts', globals, {
-        '@affine/i18n': { I18n: { 'com.affine.plugins.close': () => 'Close' } },
+        '@affine/i18n': {
+          I18n: new Proxy(
+            { 'com.affine.plugins.close': 'Close' },
+            { get: (strings, key) => () => strings[key] ?? key }
+          ),
+        },
       }),
       loadModule('../src/platform-ui.ts', globals),
     ]);
