@@ -217,8 +217,9 @@ function checkedResult({ output }: Registration, value: unknown) {
 export class AITools {
   readonly changes = new Signal<void>();
   private readonly registrations = new Map<string, Registration>();
+  /** By the lifetime of the entry, because each start registers anew. */
   private readonly declarations = new WeakMap<
-    Entry,
+    Entry['lifetime'],
     Map<string, Declaration | undefined>
   >();
   private readonly running = new Set<Task>();
@@ -279,8 +280,9 @@ export class AITools {
 
   /** Undefined if the manifest's schema is too large to use. */
   private declaration(owner: Entry, localId: string) {
-    const known = this.declarations.get(owner) ?? new Map();
-    this.declarations.set(owner, known);
+    const { lifetime } = owner;
+    const known = this.declarations.get(lifetime) ?? new Map();
+    this.declarations.set(lifetime, known);
     if (known.has(localId)) {
       return known.get(localId) as Declaration | undefined;
     }
@@ -597,7 +599,7 @@ export class AITools {
     void this.host.fire(`onAITool:${localId(id)}`).catch(console.error);
     await this.host.activate(owner.manifest.id);
     const registration = this.registrations.get(id);
-    if (registration?.descriptor.revision !== revision) {
+    if (!registration) {
       owner.problems.report(
         phaseOf(id),
         new PluginError(
@@ -605,9 +607,11 @@ export class AITools {
           'The manifest declares this tool, but activate() did not register it'
         )
       );
-      return undefined;
     }
-    return registration;
+    // Activation can also have replaced the tool that chat knows.
+    return registration?.descriptor.revision === revision
+      ? registration
+      : undefined;
   }
 
   async invoke(

@@ -111,7 +111,11 @@ export function toolContext(
     workspaceId,
     docId,
     get workspace() {
-      return read(() => binding.require());
+      return read(() => {
+        // The workspace itself has the notes, which can be written.
+        const { id } = binding.require();
+        return { id, activeDocId: binding.activeDocId };
+      });
     },
     docs: Object.freeze({
       access: (ws: Workspace, id: string, options?: Options) =>

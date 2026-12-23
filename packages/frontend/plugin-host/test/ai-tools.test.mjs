@@ -26,7 +26,15 @@ async function setup(
   { manifest, options, module, others = [] } = {}
 ) {
   const storage = memory();
-  const runtime = createHost({ storage, ...options });
+  const runtime = createHost({
+    storage,
+    setEnabled: async (key, enabled, { approval }) =>
+      storage.setItem(
+        `enabled:${key}`,
+        enabled ? approval : `disabled:${approval}`
+      ),
+    ...options,
+  });
   runtime.account = 'account';
   runtime.aiAccount = 'account';
   const rootYDoc = new Y.Doc();
@@ -233,10 +241,11 @@ test('a token refresh saves its token while a tool runs', async context => {
   assert.equal(await pinned.get('tokens'), 'new');
   assert.deepEqual(await secrets.keys(), ['tokens']);
   await assert.rejects(pinned.set('tokens', 1), { code: 'invalid' });
-  assert.deepEqual(
-    await Promise.all(denied),
-    ['permission_denied', 'permission_denied', 'permission_denied']
-  );
+  assert.deepEqual(await Promise.all(denied), [
+    'permission_denied',
+    'permission_denied',
+    'permission_denied',
+  ]);
   finish.resolve();
   assert.deepEqual(await call, { query: 'hello' });
   assert.equal(values.get('data:tokens'), 'new');
@@ -486,6 +495,7 @@ test('a tool reads notes, storage and settings through a context without writes'
     tool(async (input, call) => {
       seen = call;
       const { docs, storage, settings, workspace, docId } = call;
+      assert.deepEqual(workspace, { id: 'workspace', activeDocId: docId });
       const handle = await docs.get(workspace, docId);
       const [block] = await docs.readBlocks(workspace, docId);
       assert.equal(block.text, 'source');
@@ -902,6 +912,44 @@ test('a declared tool is listed before its plugin starts, and a call starts it',
   assert.deepEqual(state.list()[0].outputSchema, schema());
   state.runtime.grants.set(state.entry, ['ai.tools'], false);
   assert.deepEqual(state.list(), []);
+});
+
+test('chat can call a declared tool after its plugin was turned off and on', async context => {
+  let isTwice = false;
+  const state = await setup(context, ['ai.tools'], {
+    manifest: declared(),
+    module: {
+      activate(ctx) {
+        const handle = ctx.ai.registerTool({ ...tool(), id: 'test.search' });
+        if (isTwice) {
+          handle.dispose();
+          ctx.ai.registerTool({ ...tool(), id: 'test.search' });
+        }
+      },
+    },
+  });
+  const [first] = state.list();
+  assert.deepEqual(await state.invoke(first), { query: 'hello' });
+  const restart = async () => {
+    await state.runtime.enable(id, false);
+    assert.deepEqual(state.list(), []);
+    await state.runtime.enable(id, true);
+    assert.equal(state.entry.status, 'configured');
+    return state.list()[0];
+  };
+  const second = await restart();
+  assert.notEqual(second.revision, first.revision);
+  await assert.rejects(state.invoke(first), { code: 'tool_unavailable' });
+  assert.deepEqual(await state.invoke(second), { query: 'hello' });
+  assert.deepEqual(await state.invoke(second), { query: 'hello' });
+  assert.equal(state.list()[0].revision, second.revision);
+  // A second registration is a new tool, but the author did register it.
+  isTwice = true;
+  await assert.rejects(state.invoke(await restart()), {
+    code: 'tool_unavailable',
+  });
+  assert.deepEqual(await state.invoke(state.list()[0]), { query: 'hello' });
+  assert.deepEqual(state.entry.problems.records, []);
 });
 
 test('code and manifest must offer the same tools', async context => {
