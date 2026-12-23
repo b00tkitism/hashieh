@@ -283,6 +283,11 @@ test('entries reads one consistent page of records', async t => {
   assert.deepEqual(await read({ prefix: 'meta:', after: 'meta:1', limit: 1 }), [
     'meta:2',
   ]);
+  // IndexedDB itself refuses a count that does not fit in 32 bits.
+  for (const limit of [2 ** 32 - 1, 2 ** 32, Number.MAX_SAFE_INTEGER]) {
+    assert.deepEqual(await read({ limit }), [...keys].sort());
+    assert.deepEqual(await read({ prefix: 'meta:', limit }), keys.slice(1, 4));
+  }
   assert.deepEqual(await read({ prefix: 'meta:', after: 'z' }), []);
   assert.deepEqual(await read({ prefix: 'meta\uffff' }), ['meta\uffff']);
   assert.deepEqual(await read({ keys: ['z', 'missing', 'a'] }), ['z', 'a']);

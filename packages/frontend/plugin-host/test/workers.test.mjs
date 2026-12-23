@@ -121,7 +121,11 @@ test('calls are matched with their answers, progress and errors', async () => {
     error: { name: 'PluginError', code: 'not_found', message: 'No method' },
   });
   await assert.rejects(failed, code('not_found'));
-  await assert.rejects(worker.call('x', [() => {}]), code('invalid'));
+  await assert.rejects(worker.call('x', [() => {}]), error => {
+    assert.equal(error.code, 'invalid');
+    assert.match(error.message, /^Could not send: (?!\w*Error)/);
+    return true;
+  });
 });
 
 test('cancelling and time limits reject at once and tell the worker', async () => {

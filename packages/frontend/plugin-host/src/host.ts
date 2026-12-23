@@ -332,7 +332,7 @@ export class Host {
           candidates.set(manifest.id, manifest);
         }
       } catch (err) {
-        this.errors.push(String(err));
+        this.errors.push(errorText(err));
       }
     }
     try {

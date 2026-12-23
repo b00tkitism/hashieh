@@ -1,5 +1,6 @@
 import { I18n } from '@affine/i18n';
 
+import { errorText } from './errors';
 import { platformFiles } from './files';
 import { type Disposable, Lifetime, Signal } from './lifetime';
 import type { Prepared, Value } from './local-format';
@@ -206,8 +207,7 @@ export function offerUnsavedChanges(
           status.textContent = '';
           run()
             .catch(error => {
-              status.textContent =
-                error instanceof Error ? error.message : String(error);
+              status.textContent = errorText(error);
             })
             .finally(() => buttons.forEach(item => (item.disabled = false)));
         };

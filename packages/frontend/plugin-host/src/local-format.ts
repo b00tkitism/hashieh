@@ -65,13 +65,7 @@ export function detached(value: Value) {
   }
   if (value instanceof ArrayBuffer) {
     try {
-      try {
-        return value.slice(0);
-      } catch (cause) {
-        throw new PluginError('invalid', 'The ArrayBuffer was transferred', {
-          cause,
-        });
-      }
+      return value.slice(0);
     } catch (cause) {
       throw new PluginError('invalid', 'The ArrayBuffer was transferred', {
         cause,

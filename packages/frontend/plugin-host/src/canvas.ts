@@ -6,6 +6,7 @@ import { canvasElements } from './canvas-elements';
 import { PluginError, stored } from './errors';
 import type { Json } from './json';
 import { invoke, Lifetime, Signal } from './lifetime';
+import { readBlob } from './platform-call';
 import type { WorkspaceBinding } from './workspace';
 
 type Bounds = [number, number, number, number];
@@ -367,9 +368,8 @@ function attach(
       if (!blob?.type?.startsWith('image/')) {
         throw new PluginError('invalid', 'Expected an image');
       }
-      // Drawings exported in an iframe have that frame's Blob prototype.
-      // The Web API brand check accepts them and rejects lookalike objects.
-      const image = Blob.prototype.slice.call(blob, 0, blob.size, blob.type);
+      const image = new Blob([await readBlob(blob)], { type: blob.type });
+      write(doc, false);
       const key = await stored(store.blobSync.set(image));
       write(doc, false);
       return key;

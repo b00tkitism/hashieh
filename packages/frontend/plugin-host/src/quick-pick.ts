@@ -1,7 +1,7 @@
 import { I18n } from '@affine/i18n';
 
 import { pageSize } from './controls';
-import { PluginError } from './errors';
+import { errorText, PluginError } from './errors';
 import type { Disposable } from './lifetime';
 
 export type PickItem<T> = {
@@ -144,7 +144,7 @@ export function pickerList<T>(
       if (!signal.aborted) {
         console.error('Picker source failed', error);
         list.replaceChildren();
-        report(error instanceof Error ? error.message : String(error));
+        report(errorText(error));
         const retry = document.createElement('button');
         retry.type = 'button';
         retry.textContent = I18n.Retry();

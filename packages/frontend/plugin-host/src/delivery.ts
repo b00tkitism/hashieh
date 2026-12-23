@@ -60,7 +60,8 @@ export function watchDelivery(
         }
         first = start;
         queued += n;
-        state.error = reason instanceof Error ? reason.message : 'Sync failed';
+        state.error =
+          (reason instanceof Error && reason.message) || 'Sync failed';
         retry = setTimeout(() => void drain(), backoff);
         backoff = Math.min(30000, backoff * 2);
         report();

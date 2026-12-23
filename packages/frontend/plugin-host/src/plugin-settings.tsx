@@ -1,6 +1,7 @@
 import { useI18n } from '@affine/i18n';
 import { useMemo, useState } from 'react';
 
+import { errorText } from './errors';
 import { Glyph } from './glyph';
 import { type Entry, isEnabled } from './plugin';
 import { TrustedServer } from './plugin-install';
@@ -127,9 +128,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
     Promise.resolve()
       .then(operation)
       .finally(() => setBusy(false))
-      .catch(error => {
-        setIssue(error instanceof Error ? error.message : String(error));
-      });
+      .catch(error => setIssue(errorText(error)));
   }
 
   const reload = () => perform(async () => void (await unsavedWork.reload()));

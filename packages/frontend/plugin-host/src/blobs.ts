@@ -15,6 +15,7 @@ import type { DataContext } from './doc-handle';
 import { PluginError, stored } from './errors';
 import { copy } from './json';
 import { abortable } from './lifetime';
+import { readBlob } from './platform-call';
 import { callSignal, isDenied } from './read-permission';
 import { beforeEnd } from './transactions';
 import type { BlobState, Workspace, WorkspaceInfo } from './workspace';
@@ -386,7 +387,7 @@ export function workspaceBlobs(
         }
         target(ref, workspace, true);
       }
-      const bytes = await blob.arrayBuffer();
+      const bytes = await readBlob(blob);
       // The sync server checks the native BlockSuite blob ID on upload.
       const key = await sha(bytes);
       validate();

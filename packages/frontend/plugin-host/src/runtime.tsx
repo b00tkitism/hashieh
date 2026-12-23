@@ -309,7 +309,7 @@ export async function bootPluginHost(
       }
     }
   } catch (error) {
-    host?.errors.push(String(error));
+    host?.errors.push(errorText(error));
     console.warn('Plugin startup:', error);
   }
 }

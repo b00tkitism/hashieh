@@ -525,6 +525,26 @@ test('native requests check each redirect before they follow it', async t => {
   assert.equal(head.body, null);
 });
 
+test('a native request whose body cannot be read is a plugin error', async () => {
+  const { send, requests } = native();
+  const { context } = await install({}, { platform: 'desktop', net: send });
+  const cause = new TypeError('Failed to fetch');
+  const body = new ReadableStream({ pull: stream => stream.error(cause) });
+  const upload = { method: 'POST', body, duplex: 'half' };
+  await assert.rejects(context.net.fetch(service, upload), error => {
+    assert.equal(error.name, 'PluginError');
+    assert.equal(error.code, 'stale');
+    assert.equal(error.cause, cause);
+    return true;
+  });
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(context.net.fetch(service, { signal: stop.signal }), {
+    name: 'AbortError',
+  });
+  assert.deepEqual(requests, []);
+});
+
 test('native responses stream, stop with their signal and leave nothing open', async t => {
   const large = 8 * 1024 * 1024;
   const address = await serve(t, async (request, response) => {

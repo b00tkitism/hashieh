@@ -737,6 +737,32 @@ test('a picker that searches drops stale answers, reports errors and stops when 
   assert(calls[4].signal.aborted);
 });
 
+test('a picker shows a reason and a way to retry for an error without text', async t => {
+  const { document, ui, dispose } = await uiFixture();
+  t.after(dispose);
+  t.mock.method(console, 'error', () => {});
+  for (const [reason, text] of [
+    [new DOMException('', 'QuotaExceededError'), 'QuotaExceededError'],
+    [new Error(), 'Error'],
+    ['', 'Unknown error'],
+  ]) {
+    let failing = true;
+    const picked = ui.quickPick(() =>
+      failing ? Promise.reject(reason) : [{ label: 'Found', value: 1 }]
+    );
+    await new Promise(setImmediate);
+    const dialog = document.querySelector('dialog');
+    const status = dialog.querySelector('[role=status]');
+    assert.equal(status.hidden, false);
+    assert(status.textContent.startsWith(text), status.textContent);
+    failing = false;
+    status.querySelector('button').click();
+    await new Promise(setImmediate);
+    dialog.querySelector('.ext-options button').click();
+    assert.equal(await picked, 1);
+  }
+});
+
 test('a question resolves for every way of ending it and names its buttons', async t => {
   const { window, document, ui, lifetime, dispose } = await uiFixture();
   t.after(dispose);

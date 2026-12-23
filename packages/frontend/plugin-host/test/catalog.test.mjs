@@ -67,7 +67,8 @@ test('network catalogs require a complete file list before fetching a manifest',
   const errors = [];
   assert.deepEqual(await discover(root, errors), []);
   assert.equal(errors.length, 2);
-  assert(errors.every(message => /file digests/.test(message)));
+  // People read these in Settings, where a class name means nothing.
+  assert(errors.every(message => /^(?!\w*Error:).*file digests/.test(message)));
   for (const url of [
     'http://localhost/',
     'file:///plugins/',

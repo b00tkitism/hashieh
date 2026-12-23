@@ -46,9 +46,9 @@ export class PluginError extends Error {
   }
 }
 
-// Text for people. String(error) puts the class name first.
+// Text for people, never empty. String(error) puts the class name first.
 export const errorText = (error: unknown) =>
-  (error instanceof Error && error.message) || String(error);
+  (error instanceof Error && error.message) || String(error) || 'Unknown error';
 
 // Check input with a schema, keeping its message without exposing its class.
 export function parse<T>(

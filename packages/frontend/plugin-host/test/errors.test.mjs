@@ -1,6 +1,10 @@
 import 'fake-indexeddb/auto';
 
 import assert from 'node:assert/strict';
+import { openAsBlob } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { canvasFixture } from './canvas-fixture.mjs';
@@ -348,9 +352,104 @@ test('host notices show the message of a failure without its class', async () =>
     [new DOMException('', 'AbortError'), 'AbortError'],
     ['Plain text', 'Plain text'],
     [undefined, 'undefined'],
+    ['', 'Unknown error'],
   ]) {
     assert.equal(errorText(reason), text);
   }
+});
+
+test('Settings gives the reason of a failed download or setup without its class', async () => {
+  const host = createHost();
+  const source = fixture(id);
+  let failure;
+  await host.load([
+    {
+      ...source,
+      installed: false,
+      enabled: false,
+      verifyFiles: () => Promise.reject(failure),
+    },
+    source,
+  ]);
+  assert.deepEqual([...host.errors], [`Duplicate plugin ${id}`]);
+  await host.start();
+  for (const [error, reason] of [
+    [new TypeError('Failed to fetch'), 'Failed to fetch'],
+    [new Error('Plugin assets too large'), 'Plugin assets too large'],
+    [new DOMException('', 'NetworkError'), 'NetworkError'],
+  ]) {
+    failure = error;
+    await host.enable(id, true);
+    const entry = host.entries.get(id);
+    assert.equal(entry.status, 'disabled');
+    assert.equal(entry.reason, reason);
+  }
+});
+
+test('failures that arrive as text do not start with their class', async t => {
+  const { ctx, doc, workspace } = await setup(t);
+  const { docs, slots } = workspace.docCollection;
+  docs.set('broken', { loaded: false, spaceDoc: new Y.Doc() });
+  slots.docListUpdated.emit();
+  workspace.engine.doc.storage = {
+    subscribeDocUpdate: () => () => {},
+    getDoc: async () => {
+      throw new TypeError('Damaged document');
+    },
+  };
+  const results = [];
+  const scan = ctx.docs.scan(ctx.workspaces.current, { ids: ['broken'] });
+  for await (const result of scan) {
+    results.push(result);
+  }
+  assert.deepEqual(results, [
+    { id: 'broken', status: 'error', message: 'Damaged document' },
+  ]);
+
+  // An empty message would say that nothing is wrong.
+  workspace.engine.doc.waitForSynced = async () => {
+    throw new DOMException('', 'NetworkError');
+  };
+  const events = [];
+  const { dispose } = doc.watchDelivery(event => events.push(event));
+  doc.transact(() => doc.setText('text', 'changed'));
+  await new Promise(setImmediate);
+  dispose();
+  assert.equal(events.at(-1).error, 'Sync failed');
+});
+
+test('a picked file that changed on disk is stale, not a raw browser error', async t => {
+  const { ctx, doc, store, workspace } = await setup(t);
+  const canvas = await ctx.canvas.open();
+  const root = await mkdtemp(join(tmpdir(), 'picked-'));
+  t.after(() => rm(root, { recursive: true }));
+  const path = join(root, 'image.png');
+  await writeFile(path, 'picked');
+  const file = await openAsBlob(path, { type: 'image/png' });
+  let saved = 0;
+  const set = async () => {
+    saved++;
+    return 'key';
+  };
+  workspace.engine.blob = { set };
+  store.blobSync.set = set;
+  const saves = [
+    () => ctx.storage.blobs.put(file),
+    () => canvas.storeImage(doc, file),
+  ];
+  for (const save of saves) {
+    await save();
+  }
+  assert.equal(saved, 2);
+  await writeFile(path, 'changed since');
+  for (const save of saves) {
+    await assert.rejects(save(), error => {
+      failure('stale', /./)(error);
+      assert.equal(error.cause.name, 'NotReadableError');
+      return true;
+    });
+  }
+  assert.equal(saved, 2, 'nothing is stored');
 });
 
 test('values that cannot be stored or passed on are invalid arguments', async t => {
@@ -398,11 +497,11 @@ test('values that cannot be stored or passed on are invalid arguments', async t 
   );
   const buffer = new ArrayBuffer(8);
   structuredClone(buffer, { transfer: [buffer] });
-  await rejects(
-    items.commit([{ key: 'key', value: buffer }]),
-    'invalid',
-    /ArrayBuffer/
-  );
+  await assert.rejects(items.commit([{ key: 'key', value: buffer }]), error => {
+    failure('invalid', /ArrayBuffer/)(error);
+    assert.equal(error.cause?.name, 'TypeError', 'the original error');
+    return true;
+  });
   assert.deepEqual(await items.keys(), []);
   assert.equal(device.get('key'), undefined);
   assert(blocks.has('text'));

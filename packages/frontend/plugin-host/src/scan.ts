@@ -1,4 +1,4 @@
-import { PluginError } from './errors';
+import { errorText, PluginError } from './errors';
 import { abortable, type Lifetime } from './lifetime';
 import { readBlocks } from './read-blocks';
 import { callSignal, isDenied } from './read-permission';
@@ -54,7 +54,7 @@ export function scanner(binding: WorkspaceBinding, lifetime: Lifetime) {
             yield {
               id,
               status: 'error' as const,
-              message: String(result.reason),
+              message: errorText(result.reason),
             };
           } else if (result.value === undefined) {
             yield { id, status: 'missing' as const };

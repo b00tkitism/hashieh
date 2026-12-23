@@ -43,6 +43,9 @@ export {
 } from './local-database';
 export { claimedKey } from './local-format';
 
+/** IndexedDB rejects a greater number of records to read. */
+const maxCount = 2 ** 32 - 1;
+
 type Options = { version?: number; history?: number; migrate?: Migrate };
 type Query = {
   keys?: readonly string[];
@@ -491,7 +494,9 @@ export function localStorageAPI(
             );
             const found =
               keys?.map(checkKey) ??
-              (range ? await data.keys(range, limit) : []);
+              (range
+                ? await data.keys(range, limit && Math.min(limit, maxCount))
+                : []);
             const entries: { key: string; revision: string; value: Value }[] =
               [];
             for (const key of found) {

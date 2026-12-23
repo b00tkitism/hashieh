@@ -1,4 +1,4 @@
-import { PluginError, type PluginErrorCode } from './errors';
+import { errorText, PluginError, type PluginErrorCode } from './errors';
 import { abortAfter, checkTimeout } from './tasks';
 
 // packages/api/worker.js in the SDK is the other side of this protocol. A
@@ -124,7 +124,7 @@ export function workerCalls(worker: Worker) {
           worker.postMessage({ [mark]: 'call', id, method, args }, transfer);
         } catch (error) {
           reject(
-            new PluginError('invalid', `Could not send: ${String(error)}`, {
+            new PluginError('invalid', `Could not send: ${errorText(error)}`, {
               cause: error,
             })
           );

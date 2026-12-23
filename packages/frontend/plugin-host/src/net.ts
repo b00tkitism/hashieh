@@ -2,6 +2,7 @@ import type { NetRequest, NetResponse } from '../types/preload';
 import { PluginError } from './errors';
 import { abortable, type Lifetime } from './lifetime';
 import type { Platform } from './manifest';
+import { readSource } from './platform-call';
 
 export type SendRequest = (request: NetRequest) => Promise<NetResponse>;
 
@@ -168,7 +169,7 @@ async function nativeFetch(
   request: Request,
   stop: AbortSignal
 ) {
-  let body = await abortable(stop, request.blob());
+  let body = await abortable(stop, readSource(request.blob()));
   if (body.size > maxBody) {
     throw new PluginError('limit', 'A request can hold at most 100 MB');
   }
