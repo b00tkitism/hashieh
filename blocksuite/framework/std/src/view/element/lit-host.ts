@@ -99,7 +99,9 @@ export class EditorHost extends SignalWatcher(
   ): TemplateResult => {
     return html`${repeat(
       model.children.filter(filter ?? (() => true)),
-      child => child.id,
+      // A component keeps its model, so another model needs another component,
+      // even if Undo has brought the block back under the same ID.
+      child => child,
       child => this._renderModel(child)
     )}`;
   };

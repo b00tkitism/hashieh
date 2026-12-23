@@ -396,6 +396,29 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
         this._groupLikeModels.delete(model.id);
       }
     };
+    const mountable = (id: string, element: Y.Map<unknown>) => {
+      const existing = this._elementModels.get(id);
+      const model =
+        existing ??
+        this._createElementFromYMap(
+          element.get('type') as string,
+          element.get('id') as string,
+          element,
+          {
+            onChange: payload => {
+              this._emitElementUpdated(model.model, {
+                ...payload,
+                id,
+              });
+            },
+            skipFieldInit: true,
+          }
+        );
+
+      !existing && this._elementModels.set(id, model);
+      addToType(model.model.type, model.model);
+      return model;
+    };
     const onElementsMapChange = (
       event: Y.YMapEvent<Y.Map<unknown>>,
       transaction: Y.Transaction
@@ -409,6 +432,7 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
         unmount: () => void;
         model: GfxPrimitiveElementModel;
       }[] = [];
+      const replacedElements: typeof deletedElements = [];
 
       keysChanged.forEach(id => {
         const change = changes.keys.get(id);
@@ -417,29 +441,21 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
         switch (change?.action) {
           case 'add':
             if (element) {
-              const hasModel = this._elementModels.has(id);
-              const model = hasModel
-                ? this._elementModels.get(id)!
-                : this._createElementFromYMap(
-                    element.get('type') as string,
-                    element.get('id') as string,
-                    element,
-                    {
-                      onChange: payload => {
-                        this._emitElementUpdated(model.model, {
-                          ...payload,
-                          id,
-                        });
-                      },
-                      skipFieldInit: true,
-                    }
-                  );
-
-              !hasModel && this._elementModels.set(id, model);
-              addToType(model.model.type, model.model);
-              addedElements.push(model);
+              addedElements.push(mountable(id, element));
             }
             break;
+          case 'update': {
+            // Deleted and brought back by Undo before this device saw either:
+            // the same ID now has other data, to which the model is not bound.
+            const previous = this._elementModels.get(id);
+            if (element && previous && previous.model.yMap !== element) {
+              removeFromType(previous.model.type, previous.model);
+              this._elementModels.delete(id);
+              replacedElements.push(previous);
+              addedElements.push(mountable(id, element));
+            }
+            break;
+          }
           case 'delete':
             if (this._elementModels.has(id)) {
               const { model, unmount } = this._elementModels.get(id)!;
@@ -468,11 +484,10 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
         }
       });
 
-      addedElements.forEach(({ mount, model }) => {
-        mount();
-        this.elementAdded.next({ id: model.id, local: transaction.local });
-      });
-      deletedElements.forEach(({ unmount, model }) => {
+      const announceRemoved = ({
+        unmount,
+        model,
+      }: (typeof deletedElements)[number]) => {
         unmount();
         this.elementRemoved.next({
           id: model.id,
@@ -480,7 +495,14 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
           model,
           local: transaction.local,
         });
+      };
+      // Listeners know elements by ID, so the old one has to go first.
+      replacedElements.forEach(announceRemoved);
+      addedElements.forEach(({ mount, model }) => {
+        mount();
+        this.elementAdded.next({ id: model.id, local: transaction.local });
       });
+      deletedElements.forEach(announceRemoved);
     };
 
     elementsYMap.forEach((val, key) => {
@@ -540,7 +562,8 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
             this._removeGroupFromChildrenIndex(payload.id);
             this._groupLikeModels.delete(payload.id);
           }
-          {
+          // One that Undo has brought back at once is still in its group.
+          if (!this.store.doc.yBlocks.has(payload.id)) {
             const group = this.getGroup(payload.id);
             if (group) {
               // oxlint-disable-next-line unicorn/prefer-dom-node-remove

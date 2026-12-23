@@ -41,6 +41,39 @@ const commonSetup = () => {
 };
 
 describe('surface basic', () => {
+  test('an element that comes back under its ID gets a new model', () => {
+    const { surfaceModel } = commonSetup();
+    const id = surfaceModel.addElement({
+      type: 'testShape',
+      xywh: '[0,0,10,10]',
+    });
+    const before = surfaceModel.getElementById(id)!;
+    const events: string[] = [];
+    surfaceModel.elementRemoved.subscribe(({ model }) => {
+      expect(model).toBe(before);
+      events.push('removed');
+    });
+    surfaceModel.elementAdded.subscribe(payload => {
+      expect(payload).toEqual({ id, local: true });
+      events.push('added');
+    });
+    // What another device sees of a deletion and its Undo at once.
+    const elements = surfaceModel.elements.getValue()!;
+    const copy = elements.get(id)!.clone();
+    copy.set('xywh', '[50,50,10,10]');
+    surfaceModel.store.spaceDoc.transact(() => {
+      elements.delete(id);
+      elements.set(id, copy);
+    });
+    expect(events).toEqual(['removed', 'added']);
+    const after = surfaceModel.getElementById(id)!;
+    expect(after).not.toBe(before);
+    expect(after.xywh).toBe('[50,50,10,10]');
+    expect(surfaceModel.getElementsByType('testShape')).toEqual([after]);
+    surfaceModel.updateElement(id, { xywh: '[70,70,10,10]' });
+    expect(copy.get('xywh')).toBe('[70,70,10,10]');
+  });
+
   test('native element data stages without middleware, live models or document writes', () => {
     const { surfaceModel } = commonSetup();
     const changes = vi.fn();

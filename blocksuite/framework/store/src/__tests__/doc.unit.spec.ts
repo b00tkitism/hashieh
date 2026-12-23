@@ -212,6 +212,41 @@ test('always get latest value in onChange', () => {
   expect(value).toEqual({ color: 'yellow' });
 });
 
+test('a block that another person deletes and brings back gets a new model', () => {
+  const open = (update?: Uint8Array) => {
+    const collection = new TestWorkspace(createTestOptions());
+    collection.meta.initialize();
+    const doc = collection.createDoc('home');
+    doc.load();
+    const store = doc.getStore({ extensions });
+    update && Y.applyUpdate(store.spaceDoc, update);
+    return store;
+  };
+  const left = open();
+  const page = left.addBlock('affine:page');
+  const note = left.addBlock('affine:note', {}, page);
+  const line = left.addBlock('affine:paragraph', {}, note);
+  const child = left.addBlock('affine:paragraph', {}, line);
+  left.getModelById(line)!.text!.insert('Hello', 0);
+  const right = open(Y.encodeStateAsUpdate(left.spaceDoc));
+  const before = right.getModelById(line)!;
+
+  left.captureSync();
+  left.deleteBlock(note);
+  left.undo();
+  Y.applyUpdate(right.spaceDoc, Y.encodeStateAsUpdate(left.spaceDoc));
+
+  const after = right.getModelById(line)!;
+  expect(after).not.toBe(before);
+  expect(after.text!.toString()).toBe('Hello');
+  expect(right.getModelById(note)!.children).toEqual([after]);
+  expect(after.children.map(({ id }) => id)).toEqual([child]);
+  expect(after.parent!.id).toBe(note);
+  after.text!.insert('!', 5);
+  Y.applyUpdate(left.spaceDoc, Y.encodeStateAsUpdate(right.spaceDoc));
+  expect(left.getModelById(line)!.text!.toString()).toBe('Hello!');
+});
+
 test('query', () => {
   const options = createTestOptions();
   const collection = new TestWorkspace(options);

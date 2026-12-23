@@ -1348,6 +1348,13 @@ export class Store {
           this._handleYBlockDelete(id, isLocal);
           return;
         }
+        // Deleted and brought back by Undo before this device saw either: the
+        // same ID now has other data, to which the model is not bound.
+        const model = this.getBlock(id)?.model;
+        if (model && model.yBlock !== this._yBlocks.get(id)) {
+          this._handleYBlockDelete(id, isLocal);
+          this._handleYBlockAdd(id, isLocal);
+        }
       } catch (e) {
         console.error('An error occurred while handling Yjs event:');
         console.error(e);
