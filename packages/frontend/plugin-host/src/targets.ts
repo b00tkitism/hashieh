@@ -61,10 +61,12 @@ export function isWritable(
   workspace: Workspace,
   id: string
 ) {
-  if (
-    workspace.openOptions?.isSharedMode ||
-    binding.access?.known(workspace, id).write === 'denied'
-  ) {
+  if (workspace.openOptions?.isSharedMode) {
+    return false;
+  }
+  if (binding.access?.known(workspace, id).write === 'denied') {
+    // Without the command, nothing else would notice a new grant.
+    binding.access.refresh(id);
     return false;
   }
   const document = workspace.docCollection.docs.get(id);

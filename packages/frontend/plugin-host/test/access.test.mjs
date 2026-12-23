@@ -815,3 +815,16 @@ test('listening to a note ends with the workspace and is not needed by an owner'
   lab.runtime.binding.set();
   assert.equal(server.topics.size, 0);
 });
+
+test('a menu offers writing again after a read-only note became writable', async t => {
+  const { isWritable } = await loadModule('../src/targets.ts');
+  const lab = await setup(t, { docs: { d: reader }, capabilities: [] });
+  const { plugin, runtime, server, workspace, ws } = lab;
+  assert(await plugin.docs.canRead(ws, 'd'));
+  assert.equal(isWritable(runtime.binding, workspace, 'd'), false);
+  server.docs.d = editor;
+  later(t);
+  await eventually(() =>
+    assert.equal(isWritable(runtime.binding, workspace, 'd'), true)
+  );
+});
