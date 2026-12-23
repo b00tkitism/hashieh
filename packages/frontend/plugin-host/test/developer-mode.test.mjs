@@ -985,6 +985,63 @@ test('a kept refusal is not asked about again at another setting', async () => {
   assert.equal(reloads(), 1);
 });
 
+/** As Settings does it: off, then on again. */
+async function turnOffAndOn({ host }, between) {
+  await host.enable(id, false);
+  await pause();
+  between?.();
+  await host.applyChanges(
+    host.proposeChanges([{ id, update: false, enable: true }])
+  );
+}
+
+test('loading a build again after withdrawing it asks about the page again', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const started = await context.start();
+  const { answer, reloads } = watch(context, started);
+  answer.keep = true;
+  context.dev.publish('2.1.0', {
+    tier: 'internals',
+    engines: { affine: '>=0.27.0' },
+  });
+  await loadFromNotice(context);
+  await until(() => reloads() === 1);
+  // Turning it on approves only what the running build asks for.
+  clear(context);
+  await turnOffAndOn(started);
+  await until(() => offered(context));
+  assert.equal(reloads(), 1);
+  answer.keep = false;
+  await loadFromNotice(context);
+  await until(() => reloads() === 2);
+});
+
+test('turning a plugin on again asks about the page again', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  await context.connect((await context.start()).host);
+  const started = await context.start();
+  const { answer, reloads } = watch(context, started);
+  answer.keep = true;
+  // New blocks need a new page, and no new access.
+  context.dev.publish('2.1.0', {
+    contributes: { blockFlavours: [`${id}:card`] },
+  });
+  await until(() => reloads() === 1);
+  await turnOffAndOn(started, () => {
+    // Turning it off is no reason to ask.
+    assert.equal(reloads(), 1);
+    answer.keep = false;
+  });
+  await until(() => reloads() === 2);
+  await pause();
+  assert.equal(reloads(), 2);
+});
+
 const blocks = {
   contributes: { blockFlavours: [`${other}:card`] },
 };

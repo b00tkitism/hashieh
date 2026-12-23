@@ -467,9 +467,11 @@ export function watchDeveloper(
   let warned: number | undefined;
   let timer: ReturnType<typeof setTimeout>;
 
-  // The page stays if the user keeps unsaved work. Only the next build asks
-  // again, so this keeps what was asked about.
-  const asked = new Set<string>();
+  // The page stays if the user keeps unsaved work. Only the next build, or a new
+  // answer about the plugin, asks again, so this keeps what was asked about.
+  const asked = new Map<string, string>();
+  // The plugins that wait for an answer or are turned off.
+  const unsettled = new Set<string>();
   let reloading: Promise<unknown> | undefined;
   const reload = () =>
     (reloading ??= host.unsavedWork
@@ -523,7 +525,7 @@ export function watchDeveloper(
     handled: boolean
   ) {
     // What only a new page brings, at this build of the server.
-    const stuck: string[] = [];
+    const stuck = new Map<string, string>();
     const decisions = readDeveloper(storage)?.plugins;
     for (const source of sources) {
       if (signal.aborted) {
@@ -531,7 +533,7 @@ export function watchDeveloper(
       }
       const id = idOf(source);
       const current = host.entries.get(id)?.source;
-      const wanted = `${time} ${id} ${source.approval} ${source.installed}`;
+      const wanted = `${time} ${source.approval} ${source.installed}`;
       // Refused while it keeps the installed version out, which only a new page
       // brings back.
       if (
@@ -540,7 +542,7 @@ export function watchDeveloper(
         !current.installed &&
         refused(decisions?.[id], source)
       ) {
-        stuck.push(wanted);
+        stuck.set(id, wanted);
         continue;
       }
       if (
@@ -554,13 +556,13 @@ export function watchDeveloper(
         continue;
       }
       if (!(await host.reloadDevelopment(source))) {
-        stuck.push(wanted);
+        stuck.set(id, wanted);
       }
     }
-    // Once for each build: the user may keep unsaved work, and another answer
-    // about the same builds is no reason to ask again.
-    const fresh = stuck.filter(item => !asked.has(item));
-    fresh.forEach(item => asked.add(item));
+    // Once for each build: the user may keep unsaved work, and an answer about
+    // another plugin is no reason to ask again.
+    const fresh = [...stuck].filter(([id, wanted]) => asked.get(id) !== wanted);
+    fresh.forEach(([id, wanted]) => asked.set(id, wanted));
     if (fresh.length && !handled) {
       await reload();
     }
@@ -625,6 +627,16 @@ export function watchDeveloper(
   async function apply(time: number | undefined, handled: boolean) {
     const sources = await listedNow();
     const asking = unanswered(sources);
+    const decisions = readDeveloper(storage)?.plugins;
+    for (const source of sources) {
+      const id = idOf(source);
+      if (asking.includes(source) || decisions?.[id]?.off) {
+        unsettled.add(id);
+      } else if (unsettled.delete(id)) {
+        // Answered again, so the page is asked about again too.
+        asked.delete(id);
+      }
+    }
     notice?.dispose();
     await replace(
       sources.filter(source => !asking.includes(source)),
