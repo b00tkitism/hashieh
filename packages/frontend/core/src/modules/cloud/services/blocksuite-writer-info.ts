@@ -18,7 +18,9 @@ export class BlocksuiteWriterInfoService extends Service {
     const setWriterInfo = (doc: DocImpl) => {
       const account = this.workspaceServerService.server?.account$.value;
       doc.awarenessStore.awareness.setLocalStateField('user', {
+        id: account?.id,
         name: account?.label,
+        avatar: account?.avatar,
       });
       doc.storeExtensions.push(
         WriterInfoServiceExtension({

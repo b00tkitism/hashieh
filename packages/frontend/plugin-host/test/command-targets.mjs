@@ -682,6 +682,49 @@ await check('a pane reached by keyboard becomes the active one', async page => {
   assert.equal(await page.getByText('Action unavailable').count(), 0);
 });
 
+await check('people stay present while another pane is in use', async page => {
+  await page.evaluate(async () => {
+    addNote('a');
+    addNote('b', ['other note']);
+    await start();
+    await openEditor('a', 'left');
+    await openEditor('b', 'right');
+    splitView({ left: 'a', right: 'b' });
+  });
+  const active = id =>
+    page.waitForFunction(id => host.binding.activeDocId === id, id);
+  await active('a');
+  await page.evaluate(async () => {
+    const [left, right] = await Promise.all(
+      ['a', 'b'].map(id => ctx.docs.get(ctx.workspaces.current, id))
+    );
+    window.present = {
+      left: left.presence.join(blocks.a[0], () => {}),
+      right: right.presence.join(blocks.b[0], () => {}),
+    };
+  });
+  const state = () =>
+    page.evaluate(() =>
+      Object.values(present).map(({ active, signal }) =>
+        active ? 'active' : signal.reason
+      )
+    );
+  for (const [pane, id] of [
+    ['right', 'b'],
+    ['left', 'a'],
+    ['right', 'b'],
+  ]) {
+    await line(page, pane).click();
+    await active(id);
+    assert.deepEqual(await state(), ['active', 'active']);
+  }
+  await page.evaluate(() =>
+    document.querySelector('.pane[data-pane="left"]').remove()
+  );
+  await page.waitForFunction(() => present.left.signal.aborted);
+  assert.deepEqual(await state(), ['navigated', 'active']);
+});
+
 await check('the pane used last counts for a note open twice', async page => {
   await single(page);
   await page.evaluate(() => openEditor('a', 'again'));

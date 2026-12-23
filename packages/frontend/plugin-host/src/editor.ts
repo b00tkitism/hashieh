@@ -100,6 +100,13 @@ export class EditorBridge {
         ? { store: current.store, Text, canvas: canvasTools }
         : undefined;
     };
+    binding.editors = doc => {
+      const stores = [...this.editors]
+        .filter(editor => editor.store.spaceDoc === doc && this.isNote(editor))
+        .map(({ store }) => store);
+      const inUse = this.current()?.store;
+      return stores.sort((a, b) => +(b === inUse) - +(a === inUse));
+    };
     actions.canWrite = () => {
       const editor = this.current();
       return !!editor && this.writable(editor);

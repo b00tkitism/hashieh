@@ -379,7 +379,10 @@ test('presence distinguishes connectivity loss from explicit departure without s
   assert.equal(states.get(2)[id].pointer.x, 33);
   states.delete(2);
   notify();
-  assert.deepEqual(events.at(-1), { peers: [], disconnected: ['2'] });
+  const [{ since, ...lost }] = events.at(-1).disconnected;
+  assert.deepEqual(events.at(-1).peers, []);
+  assert.deepEqual(lost, { id: '2', name: 'Alice' });
+  assert(Math.abs(Date.now() - since) < 10_000);
   states.set(2, { [id]: null });
   notify();
   assert.deepEqual(events.at(-1).disconnected, []);
@@ -416,7 +419,7 @@ test('host renews idle presence, retains pointer and stops on replacement or per
     assert.equal(self[id].session, previous.session);
     assert.equal(self[id].cursor.x, 10);
   }
-  const second = doc.presence.join('b', () => {});
+  const second = doc.presence.join('a', () => {});
   assert.equal(awareness.listenerCount('change'), 1);
   assert.throws(() => first.update({}), /closed/);
   store.readonly = true;

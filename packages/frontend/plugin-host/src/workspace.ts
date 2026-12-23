@@ -1,4 +1,5 @@
 import type { EditorHost } from '@blocksuite/affine/std';
+import type { Store } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
 
 import type { blockAPI } from './blocks';
@@ -170,6 +171,8 @@ export class WorkspaceBinding {
       }
     | undefined;
   editor?: (doc: Y.Doc) => ReturnType<Parameters<typeof blockAPI>[2]>;
+  /** Every editor on screen that shows this note, the one in use first. */
+  editors?: (doc: Y.Doc) => Store[];
   openDoc?: (docId: string, target?: OpenTarget) => void;
   /** The app's services for notes, tags and properties. */
   documents?: (workspace: Workspace) => CoreDocuments;

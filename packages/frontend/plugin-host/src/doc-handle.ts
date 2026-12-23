@@ -14,9 +14,10 @@ import { PluginError } from './errors';
 import { copy, type Json } from './json';
 import { assertSynchronous, invoke, type Lifetime } from './lifetime';
 import { causeOf, type Change, deliver } from './observe';
-import { presence } from './presence';
-import { snapshot } from './read-blocks';
-import { assertReadable } from './read-permission';
+import { presence, type PresenceAccess, type PresenceEnd } from './presence';
+import type { PresenceRole } from './presence-peers';
+import { isReady, recordEntries, snapshot } from './read-blocks';
+import { assertReadable, isDenied } from './read-permission';
 import {
   hasOtherCard,
   joinedRoot,
@@ -110,45 +111,119 @@ export function documentHandle(
       throw new PluginError('read_only', 'Read-only document');
     }
   };
-  const scoped = (
-    cleanup: () => void,
-    blockId?: string,
-    activeOnly = false,
-    kind = activeOnly ? 'presence' : 'event:doc'
-  ) => {
-    const owner = activeOnly && binding.editor?.(doc)?.store;
+  const scoped = (cleanup: () => void, kind = 'event:doc') => {
     const stale = () => {
-      if (
-        !isOpen() ||
-        (blockId !== undefined && !blocks.has(blockId)) ||
-        (activeOnly &&
-          (binding.activeDocId !== docId ||
-            binding.editor?.(doc)?.store !== owner ||
-            !writable()))
-      ) {
+      if (!isOpen()) {
         token.dispose();
       }
     };
     const changes = binding.changes.subscribe(stale);
     const close = binding.closed.subscribe(() => token.dispose());
-    const active = activeOnly && binding.activeChanged.subscribe(stale);
-    const view = activeOnly && binding.viewChanged.subscribe(stale);
     const token = lifetime.add(() => {
       changes();
       close();
-      if (active) {
-        active();
-      }
-      if (view) {
-        view();
-      }
       cleanup();
     }, kind);
     stale();
     return token;
   };
+  // Collaborators belong to an editor on screen, in use or not. Each split
+  // pane has one. Without such a list, only the editor in use counts.
+  const editors = () => {
+    if (binding.editors) {
+      return binding.editors(doc);
+    }
+    const store = binding.editor?.(doc)?.store;
+    return store && binding.activeDocId === docId ? [store] : [];
+  };
+  const awarenessOf = (store: ReturnType<typeof editors>[number]) =>
+    store.awarenessStore.awareness;
+  /** Why someone with this role cannot publish, if so. */
+  const refusal = (role: PresenceRole) => {
+    if (workspace.openOptions?.isSharedMode) {
+      return 'Published pages have no presence';
+    }
+    // A viewer tells others only that they look, which the server allows to
+    // everyone who can read. The plugin needs the permission all the same.
+    const allowed =
+      role === 'viewer'
+        ? mayWrite()
+        : writable() && editors().some(store => !store.readonly);
+    return allowed ? undefined : 'Read-only document';
+  };
+  const openPresence: PresenceAccess['open'] = (blockId, role) => {
+    guard();
+    if (role === 'viewer') {
+      check('workspace.write');
+    }
+    if (!blocks.has(blockId)) {
+      throw new PluginError('not_found', 'Unknown block');
+    }
+    const [store] = editors();
+    if (!store) {
+      throw new PluginError('unavailable', 'Open the document to use presence');
+    }
+    const refused = role && refusal(role);
+    if (refused) {
+      throw new PluginError('read_only', refused);
+    }
+    return awarenessOf(store);
+  };
+  const followPresence: PresenceAccess['follow'] = (
+    blockId,
+    awareness,
+    role,
+    ended
+  ) => {
+    const problem = (): PresenceEnd | undefined => {
+      if (binding.workspace !== workspace) {
+        return 'navigated';
+      }
+      if (!isOpen() || !blocks.has(blockId)) {
+        return 'removed';
+      }
+      if (isDenied(binding, workspace, docId)) {
+        return 'permission';
+      }
+      if (!editors().some(store => awarenessOf(store) === awareness)) {
+        return 'navigated';
+      }
+      return role && refusal(role) ? 'permission' : undefined;
+    };
+    let reason: PresenceEnd = 'disposed';
+    const check = () => {
+      const found = problem();
+      if (found) {
+        end(found);
+      }
+    };
+    const stops = [
+      binding.changes.subscribe(check),
+      binding.closed.subscribe(() => end('navigated')),
+      binding.activeChanged.subscribe(check),
+      binding.viewChanged.subscribe(check),
+      binding.accessChanged.subscribe(check),
+    ];
+    const unwatch = binding.access?.watch(docId);
+    const token = lifetime.add(() => {
+      stops.forEach(stop => stop());
+      unwatch?.();
+      ended(reason);
+    }, 'presence');
+    function end(why: PresenceEnd) {
+      reason = why;
+      token.dispose();
+    }
+    check();
+    return { check, end };
+  };
   const handle = {
     id: docId,
+    /** Whether this device has the content, so that a missing block is gone. */
+    get ready() {
+      guard();
+      return isReady(workspace, docId, doc);
+    },
     get canWrite() {
       validate();
       return writable();
@@ -185,44 +260,24 @@ export function documentHandle(
         binding.viewChanged.subscribe(compare),
       ];
       const unwatch = writer ? binding.access?.watch(docId) : undefined;
-      return scoped(
-        () => {
-          active = false;
-          stops.forEach(stop => stop());
-          unwatch?.();
-        },
-        undefined,
-        false,
-        kind
-      );
+      return scoped(() => {
+        active = false;
+        stops.forEach(stop => stop());
+        unwatch?.();
+      }, kind);
     },
     ...blockAPI(blocks, guard, () => binding.editor?.(doc), contributions),
-    presence: presence(
-      id,
-      (blockId, write) => {
-        guard();
-        const editor = binding.editor?.(doc);
-        if (!editor || binding.activeDocId !== docId || !blocks.has(blockId)) {
-          throw new PluginError(
-            blocks.has(blockId) ? 'unavailable' : 'not_found',
-            'Open the document to use presence'
-          );
-        }
-        if (write && !writable()) {
-          throw new PluginError('read_only', 'Read-only document');
-        }
-        return editor.store;
-      },
-      scoped
-    ),
+    presence: presence(id, { open: openPresence, follow: followPresence }),
     blocks() {
       guard();
-      return [...blocks].map(([key, block]) => snapshot(key, block));
+      return [...blocks].map(([key, block]) =>
+        snapshot({ contributions, id }, key, block)
+      );
     },
     block(key: string) {
       guard();
       const block = blocks.get(key);
-      return block && snapshot(key, block);
+      return block && snapshot({ contributions, id }, key, block);
     },
     image(key: string) {
       guard();
@@ -237,13 +292,13 @@ export function documentHandle(
         doc,
         ownWrites(doc, id),
         lifetime.timed(kind, callback),
-        cleanup => scoped(cleanup, undefined, false, kind)
+        cleanup => scoped(cleanup, kind)
       );
     },
     async whenSynced(options: SyncedOptions = {}) {
       guard();
       await whenSynced(workspace.engine.doc, docId, options, cleanup =>
-        scoped(cleanup, undefined, false, 'event:doc.delivery')
+        scoped(cleanup, 'event:doc.delivery')
       );
     },
     watchSync(callback: (state: ReturnType<typeof publicState>) => void) {
@@ -265,7 +320,7 @@ export function documentHandle(
           );
         }
       });
-      return scoped(() => sub.unsubscribe(), undefined, false, kind);
+      return scoped(() => sub.unsubscribe(), kind);
     },
     watchRecords(
       blockId: string,
@@ -369,17 +424,12 @@ export function documentHandle(
       records.observe(changed);
       nested.observeDeep(restored);
       joined.observeDeep(joinedChanged);
-      return scoped(
-        () => {
-          blocks.unobserve(returned);
-          records.unobserve(changed);
-          nested.unobserveDeep(restored);
-          joined.unobserveDeep(joinedChanged);
-        },
-        undefined,
-        false,
-        kind
-      );
+      return scoped(() => {
+        blocks.unobserve(returned);
+        records.unobserve(changed);
+        nested.unobserveDeep(restored);
+        joined.unobserveDeep(joinedChanged);
+      }, kind);
     },
     onDidChange(callback: (event: ReturnType<typeof deliver>) => void) {
       guard();
@@ -390,7 +440,7 @@ export function documentHandle(
           return notify(deliver(event, id));
         }
       });
-      return scoped(off, undefined, false, kind);
+      return scoped(off, kind);
     },
     transact(fn: () => unknown, options?: TransactOptions) {
       guard();
@@ -438,8 +488,10 @@ export function documentHandle(
               .find(map => map.has(key))
               ?.get(key)
           ),
-        entries: () =>
-          copy(Object.fromEntries(maps().flatMap(map => [...map]))),
+        entries: () => {
+          guard();
+          return recordEntries(doc, id, blockId);
+        },
         set(key: string, value: Json) {
           guard(true);
           if (!blocks.has(blockId)) {
