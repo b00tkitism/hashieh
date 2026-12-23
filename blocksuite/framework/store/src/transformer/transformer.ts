@@ -265,10 +265,8 @@ export class Transformer {
     try {
       SliceSnapshotSchema.parse(snapshot);
 
-      this._slots.beforeImport.next({
-        type: 'slice',
-        snapshot,
-      });
+      const payload: BeforeImportPayload = { type: 'slice', snapshot };
+      this._slots.beforeImport.next(payload);
 
       const { content, workspaceId, pageId } = snapshot;
 
@@ -285,7 +283,12 @@ export class Transformer {
         this._triggerBeforeImportEvent(block, parent, index);
       }
       // The blocks have their new IDs and flavours now.
-      tmpRootSnapshot.children = this._holdRejected(content, doc, parent);
+      tmpRootSnapshot.children = this._holdRejected(
+        this._liftMisplaced(content, doc),
+        doc,
+        parent,
+        payload.merged
+      );
       const flatSnapshots: FlatSnapshot[] = [];
       this._flattenSnapshot(tmpRootSnapshot, flatSnapshots, parent, index);
 
@@ -557,12 +560,14 @@ export class Transformer {
    * A block can be selected without the line that it is nested in. If it fits
    * only in a line, such as some plugin blocks, it comes in an empty one. If it
    * fits only in another block of its plugin, the rest comes without it. So
-   * does a native block, but alone it fails: its text may still fit.
+   * does a native block, but alone it fails: its text may still fit. If a line
+   * was `merged` before it, a second try would paste that line again.
    */
   private _holdRejected(
     content: BlockSnapshot[],
     doc: Store,
-    parent?: string
+    parent?: string,
+    merged = false
   ): BlockSnapshot[] {
     const target = parent && doc.getBlock(parent)?.flavour;
     // Blocks that are in the document already are only moved.
@@ -594,9 +599,33 @@ export class Transformer {
         rejected.add(flavour);
       }
     }
-    if (!held.length && ![...rejected].every(isPluginFlavour)) return content;
+    if (!held.length && !merged && ![...rejected].every(isPluginFlavour)) {
+      return content;
+    }
     rejected.forEach(flavour => this.skipped.add(flavour));
     return held;
+  }
+
+  /**
+   * Other formats nest blocks that do not fit in each other here, such as a
+   * table in a list item of a web page. They come behind the outermost block.
+   */
+  private _liftMisplaced(content: BlockSnapshot[], { schema }: Store) {
+    const fits = (child: string, parent: string) =>
+      // Blocks without a schema are left out later.
+      [child, parent].some(name => !schema.get(name)) ||
+      schema.isValid(child, parent);
+    const lift = (block: BlockSnapshot): BlockSnapshot[] => {
+      const lifted: BlockSnapshot[] = [];
+      block.children = block.children.filter(child => {
+        const stays = fits(child.flavour, block.flavour);
+        if (!stays) lifted.push(child);
+        lifted.push(...lift(child));
+        return stays;
+      });
+      return lifted;
+    };
+    return content.flatMap(block => [block, ...lift(block)]);
   }
 
   private async _insertBlockTree(

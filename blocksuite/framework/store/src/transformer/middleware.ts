@@ -23,6 +23,8 @@ export type BeforeImportPayload =
   | {
       snapshot: SliceSnapshot;
       type: 'slice';
+      /** Set it if a part of the content is in the document already. */
+      merged?: boolean;
     }
   | {
       snapshot: DocSnapshot;

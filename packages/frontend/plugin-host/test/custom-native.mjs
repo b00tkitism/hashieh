@@ -1194,6 +1194,83 @@ if (!isWebKit) {
       assert.deepEqual(await toasts(page), more ? [leftOut] : []);
     }
   });
+
+  await check('a paste with a refused table keeps the text', async page => {
+    const web = '<table><tr><td>cell</td></tr></table>';
+    const list = `<p>below</p><ul><li>item${web}</li></ul>`;
+    for (const parent of ['callout', 'paragraph', 'note']) {
+      const isNote = parent === 'note';
+      for (const [html, range, pasted] of [
+        // The copied lines and table, the web page, or a table in its list.
+        ['', [14, 0], ['old words KEEPbelow^']],
+        ['', [3, 0], ['oldbelow^ words KEEP']],
+        ['', [0, 9], ['below^ KEEP']],
+        [`<p>below</p>${web}`, [0, 9], ['below^ KEEP']],
+        [list, [0, 9], ['below', 'list: item^ KEEP']],
+      ]) {
+        // A note takes the table. Only the one in the list needs a new place.
+        if (isNote && html !== list) continue;
+        const about = `${parent} ${html} ${range}`;
+        await openParts(page);
+        await caret(page, 'below');
+        await page.evaluate(parent => {
+          window.last = store.addBlock('affine:database', {}, note);
+          window.inner = store.addBlock(
+            'affine:paragraph',
+            { text: new YText('old words KEEP') },
+            parent === 'note'
+              ? note
+              : store.addBlock(`affine:${parent}`, {}, note)
+          );
+          selectBlock(below, last);
+        }, parent);
+        await settle(page);
+        if (!html) await press(page, `${mod}+c`);
+        await caret(page, 'old words');
+        await page.evaluate(([index, length]) => {
+          const from = { blockId: inner, index, length };
+          std.selection.setGroup('note', [
+            std.selection.create(TextSelection, { from, to: null }),
+          ]);
+        }, range);
+        await settle(page);
+        const before = await tree(page);
+        if (html) {
+          await page.evaluate(html => {
+            const clipboardData = new DataTransfer();
+            clipboardData.setData('text/html', html);
+            clipboardData.setData('text/plain', 'below\ncell');
+            document.activeElement.dispatchEvent(
+              new ClipboardEvent('paste', {
+                clipboardData,
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+          }, html);
+          await settle(page);
+        } else {
+          await press(page, `${mod}+v`);
+        }
+        assert.deepEqual(await toasts(page), isNote ? [] : [leftOut], about);
+        await page.keyboard.type('^');
+        await settle(page);
+        assert.deepEqual(
+          await tree(page),
+          [
+            ...before.slice(0, -1),
+            ...pasted.map(line => (isNote ? line : `  ${line}`)),
+            ...(isNote ? ['table: '] : []),
+          ],
+          about
+        );
+        for (let i = 0; i < 3; i++) {
+          if (`${await tree(page)}` !== `${before}`) await undo(page);
+        }
+        assert.deepEqual(await tree(page), before, about);
+      }
+    }
+  });
 }
 
 await check('a linked note takes a block without its line', async page => {

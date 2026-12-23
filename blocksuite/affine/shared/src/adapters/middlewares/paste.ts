@@ -509,7 +509,10 @@ class PasteTr {
       const pastedLength = this.snapshot.content
         .filter(
           snapshot =>
-            !this._isOpaque(snapshot) || snapshot === this.lastSnapshot
+            snapshot === this.lastSnapshot ||
+            // Blocks behind the only line add nothing to it.
+            (this.firstSnapshot !== this.lastSnapshot &&
+              !this._isOpaque(snapshot))
         )
         .map(snapshot =>
           this._textFromSnapshot(snapshot)
@@ -674,6 +677,7 @@ export const pasteMiddleware = (
         tr = new PasteTr(std, text, payload.snapshot);
         if (tr.canMerge()) {
           tr.merge();
+          payload.merged = true;
         }
       }
     });

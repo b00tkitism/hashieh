@@ -7,7 +7,12 @@ import { defineBlockSchema } from '../model/index.js';
 import { Text } from '../reactive/index.js';
 import { TestWorkspace } from '../test/test-workspace.js';
 import { deleteJoinedBlock, deleteReplacedBlocks } from '../transfer-hooks.js';
-import { type DocSnapshot, Slice, Transformer } from '../transformer/index.js';
+import {
+  type BlockSnapshot,
+  type DocSnapshot,
+  Slice,
+  Transformer,
+} from '../transformer/index.js';
 import {
   ListBlockSchemaExtension,
   ParagraphBlockSchemaExtension,
@@ -629,6 +634,75 @@ test('what fits only in a line is imported in one', async () => {
   expect(tree()).toHaveLength(7);
   expect(skipped).toHaveLength(3);
   expect(skipped[2]).toEqual(['affine:page']);
+});
+
+test('a slice does not fail halfway for a block that does not fit', async () => {
+  const table = BlockSchemaExtension(
+    defineBlockSchema({
+      flavour: 'affine:table',
+      props: () => ({}),
+      metadata: { version: 1, role: 'content', parent: ['affine:note'] },
+    })
+  );
+  const { store } = open(undefined, [...native, table]);
+  const page = store.addBlock('affine:page', {});
+  const parent = store.addBlock('affine:note', {}, page);
+  const line = store.addBlock('affine:paragraph', {}, parent);
+  type Block = [flavour: string, ...children: Block[]];
+  const block = ([flavour, ...children]: Block): BlockSnapshot => ({
+    type: 'block',
+    id: store.workspace.idGenerator(),
+    flavour,
+    props: {},
+    children: children.map(block),
+  });
+  const paste = async (target: string, content: Block[], merged = false) => {
+    let skipped: string[] | undefined;
+    const job = store.getTransformer([
+      ({ slots }) => {
+        slots.beforeImport.subscribe(event => {
+          if (event.type === 'slice') event.merged = merged;
+        });
+        slots.afterImport.subscribe(event => {
+          if (event.type === 'slice') skipped = event.skipped;
+        });
+      },
+    ]);
+    const slice = await job.snapshotToSlice(
+      {
+        type: 'slice',
+        workspaceId: 'test',
+        pageId: 'home',
+        content: content.map(block),
+      },
+      store,
+      target
+    );
+    return slice && skipped;
+  };
+  const tree = (id: string): string[] =>
+    store
+      .getModelById(id)!
+      .children.flatMap(({ id, flavour }) => [
+        flavour.split(':')[1],
+        ...tree(id).map(name => `  ${name}`),
+      ]);
+
+  // A second try would paste the merged text again.
+  expect(await paste(line, [['affine:table']], true)).toEqual(['affine:table']);
+  expect(tree(parent)).toEqual(['paragraph']);
+
+  // The note accepts what the item of a list does not.
+  const list: Block = [
+    'affine:list',
+    ['affine:list', ['affine:table']],
+    ['affine:paragraph'],
+  ];
+  expect(await paste(parent, [list, ['affine:paragraph']])).toEqual([]);
+  const lines = ['list', '  list', '  paragraph'];
+  expect(tree(parent)).toEqual(['paragraph', ...lines, 'table', 'paragraph']);
+  expect(await paste(line, [list])).toEqual(['affine:table']);
+  expect(tree(line)).toEqual(lines);
 });
 
 test('a block with flat data survives an import without its plugin', async () => {
