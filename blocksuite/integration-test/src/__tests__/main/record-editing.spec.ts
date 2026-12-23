@@ -1,4 +1,5 @@
 import { insertLatexBlockCommand } from '@blocksuite/affine/blocks/latex';
+import { NoteDisplayMode } from '@blocksuite/affine/model';
 import { replaceSelectedTextWithBlocksCommand } from '@blocksuite/affine/shared/commands';
 import type { SlashMenuActionItem } from '@blocksuite/affine/widgets/slash-menu';
 import { TextSelection } from '@blocksuite/std';
@@ -259,6 +260,34 @@ describe('plugin records while editing text', () => {
     expect(other.children.map(child => child.id)).toEqual([rest]);
   });
 
+  test('typing over text up to the only line of another note removes that note', async () => {
+    const upper = await add('Hello');
+    const other = doc.getModelById(addNote(doc))!;
+    const lower = other.children[0].id;
+    doc.updateBlock(lower, { text: new Text('World') });
+    const nested = await add('nested', {}, lower);
+    doc.captureSync();
+
+    // A nested line was not selected, so the note still has something to show.
+    await select([upper, 3, 2], [lower, 3]);
+    await press('X');
+    expect(lines()).toEqual(['HelXld']);
+    expect(other.children.map(child => child.id)).toEqual([nested]);
+    doc.undo();
+    await wait(50);
+
+    doc.deleteBlock(nested);
+    doc.captureSync();
+    await select([upper, 3, 2], [lower, 3]);
+    await press('X');
+    expect(lines()).toEqual(['HelXld']);
+    expect(doc.hasBlock(other.id)).toBe(false);
+    doc.undo();
+    expect(doc.getModelById(other.id)!.children.map(({ id }) => id)).toEqual([
+      lower,
+    ]);
+  });
+
   describe('inserting a block on a blank line', () => {
     // One command, and one item that asks for a link first.
     const inserts: Array<[string, (model: BlockModel) => Promise<void>]> = [
@@ -425,5 +454,89 @@ describe('plugin records while editing text', () => {
       expect(lines()).toEqual(['Hel111', 'code', 'ld']);
       expect(getRecord(doc, note.children[2].id)).toBe('lower');
     });
+
+    test('in a nested line keeps the lines below it in order', async () => {
+      const upper = await add('Hello');
+      await add('one', {}, upper);
+      const lower = await add('two end', {}, upper);
+      const nested = await add('nested', {}, lower);
+      const below = await add('three', {}, upper);
+      const after = await add('after');
+      setRecord(doc, below, 'below');
+      doc.captureSync();
+      replace(
+        await select([upper, 3, 2], [lower, 3]),
+        answer(['affine:paragraph', '111'], ['affine:paragraph', '222'])
+      );
+      expect(lines()).toEqual(['Hel111', '222 end', 'three', 'after']);
+      expect(lines(note.children[0])).toEqual([]);
+      expect(lines(note.children[1])).toEqual(['nested']);
+      expect(note.children[2].id).toBe(below);
+      expect(getRecord(doc, below)).toBe('below');
+      doc.undo();
+      expect(lines()).toEqual(['Hello', 'after']);
+
+      // One line joins both ends, so nothing has to move.
+      replace(
+        await select([upper, 3, 2], [lower, 3]),
+        answer(['affine:paragraph', '111'])
+      );
+      expect(note.children.map(({ id }) => id)).toEqual([upper, after]);
+      expect(lines()).toEqual(['Hel111 end', 'after']);
+      expect(note.children[0].children.map(({ id }) => id)).toEqual([
+        nested,
+        below,
+      ]);
+    });
+
+    test.each([
+      ['one line', ['111'], ['Hel111ld']],
+      ['two lines', ['111', '222'], ['Hel111', '222ld']],
+    ])(
+      'of two notes with %s keeps the canvas between them',
+      async (_, parts, expected) => {
+        const upper = await add('Hello');
+        const root = doc.root!;
+        const canvas = doc.getModelById(
+          addNote(doc, { displayMode: NoteDisplayMode.EdgelessOnly })
+        )!;
+        doc.updateBlock(canvas.children[0], { text: new Text('canvas only') });
+        const middle = doc.getModelById(addNote(doc))!;
+        const other = doc.getModelById(addNote(doc))!;
+        const lower = other.children[0].id;
+        doc.updateBlock(lower, { text: new Text('World') });
+        const surface = doc.getModelsByFlavour('affine:surface')[0];
+        const frame = doc.addBlock('affine:frame', {}, surface);
+        doc.moveBlocks([surface], root, canvas);
+        doc.captureSync();
+        await wait(50);
+
+        replace(
+          await select([upper, 3, 2], [lower, 3]),
+          answer(
+            ...parts.map((text): [string, string] => ['affine:paragraph', text])
+          )
+        );
+        expect(
+          root.children.flatMap(({ flavour, children }) =>
+            flavour === 'affine:note'
+              ? children.map(child => child.text?.toString())
+              : []
+          )
+        ).toEqual(
+          parts.length === 1
+            ? [...expected, 'canvas only']
+            : [expected[0], 'canvas only', expected[1]]
+        );
+        expect(doc.hasBlock(middle.id)).toBe(false);
+        expect(root.children.map(({ id }) => id)).toEqual(
+          expect.arrayContaining([surface.id, canvas.id])
+        );
+        expect(doc.hasBlock(frame)).toBe(true);
+        doc.undo();
+        expect(doc.hasBlock(middle.id)).toBe(true);
+        expect(lines(doc.getModelById(other.id)!)).toEqual(['World']);
+      }
+    );
   });
 });

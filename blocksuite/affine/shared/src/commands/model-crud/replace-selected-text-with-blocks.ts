@@ -1,4 +1,8 @@
-import { DatabaseBlockModel } from '@blocksuite/affine-model';
+import {
+  DatabaseBlockModel,
+  NoteBlockModel,
+  NoteDisplayMode,
+} from '@blocksuite/affine-model';
 import type { Command, TextSelection } from '@blocksuite/std';
 import {
   type BlockModel,
@@ -95,10 +99,16 @@ const splitParagraph = (
   return nextBlock.model;
 };
 
+/** A range over several notes exists only in page mode, without the canvas. */
+const isInPage = (model: BlockModel) =>
+  matchModels(model, [NoteBlockModel]) &&
+  model.props.displayMode !== NoteDisplayMode.EdgelessOnly;
+
 /**
  * The blocks from the start to the end of the selection, in document order.
- * Rows belong to their table, and hidden blocks of absent plugins to no one the
- * user can see, so both are left out.
+ * Rows belong to their table. The user cannot see hidden blocks of absent
+ * plugins, nor the canvas and its notes between two notes of the page. All of
+ * them are left out.
  */
 const getSelectedBlocks = (
   doc: Store,
@@ -108,6 +118,13 @@ const getSelectedBlocks = (
   const selected: BlockModel[] = [];
   const visit = (model: BlockModel): boolean => {
     if (model.isUnknown) return false;
+    if (
+      selected.length &&
+      doc.getParent(model)?.role === 'root' &&
+      !isInPage(model)
+    ) {
+      return false;
+    }
     if (model === start || selected.length) selected.push(model);
     if (model === end) return true;
     if (matchModels(model, [DatabaseBlockModel])) return false;
@@ -159,11 +176,25 @@ const deleteSelectedText = (
       if (accepted) doc.deleteBlock(model, { bringChildrenTo: target });
     });
 
-  // New blocks go after the first line, so the end cannot stay nested in it.
-  if (doc.getParent(end) === start) {
-    doc.moveBlocks([end], parent, start, false);
-  }
   return { start, end };
+};
+
+/**
+ * New blocks go after the first line, so the end cannot stay nested in it. The
+ * lines below the end were not selected. They follow it to stay below.
+ */
+const moveEndOutOfStart = (
+  doc: Store,
+  start: BlockModel,
+  end: BlockModel,
+  parent: BlockModel
+) => {
+  if (doc.getParent(end) !== start) return;
+  start.children
+    .slice(start.children.indexOf(end))
+    .filter(({ flavour }) => doc.schema.isValid(flavour, parent.flavour))
+    .reverse()
+    .forEach(model => doc.moveBlocks([model], parent, start, false));
 };
 
 const addBlocks = (
@@ -216,6 +247,9 @@ export const replaceSelectedTextWithBlocksCommand: Command<{
   const startIndex = parent.children.findIndex(
     x => x.id === startBlockModel.id
   );
+  if (end && (pattern.multiple || !pattern.canMergeWithStart)) {
+    moveEndOutOfStart(doc, startBlockModel, end, parent);
+  }
   // Only a selection inside one line has to split it.
   const splitRest = () =>
     splitParagraph(doc, parent, startBlockModel, startIndex, startOffset);

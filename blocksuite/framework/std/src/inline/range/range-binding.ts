@@ -54,7 +54,10 @@ export class RangeBinding {
       const parent = store.getParent(model);
       if (!parent) return;
       // The lines of another note cannot move to the page, so that note stays.
-      if (parent.role === 'root' && model.children.length) return;
+      // Inside a transaction only the document knows which ones are left.
+      if (parent.role === 'root' && model.yBlock.get('sys:children').length) {
+        return;
+      }
       const options = { bringChildrenTo: parent };
       if (block === end) {
         deleteJoinedBlock(model, start.model.id, options);
