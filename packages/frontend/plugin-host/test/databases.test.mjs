@@ -173,6 +173,61 @@ test('columns can be added, changed, converted and deleted', async t => {
   assert(!db.columns().some(({ id }) => id === 'ok'));
 });
 
+test('options keep their IDs in the other type of options', async t => {
+  const { doc, db, native } = await open(t, {
+    columns: [
+      {
+        id: 'place',
+        name: 'Place',
+        type: 'select',
+        options: ['Berlin, Germany', 'Paris, France', 'Rome'],
+      },
+    ],
+    rows: [
+      { title: 'One', Place: 'Berlin, Germany' },
+      { title: 'Two', Place: 'Rome' },
+      { title: 'Three' },
+    ],
+  });
+  const cells = () => db.rows().map(row => row.cells.place);
+  const options = () => db.columns()[1].options;
+  const convert = patch => doc.transact(() => db.updateColumn('place', patch));
+  const before = options();
+  const [berlin, paris, rome] = before.map(({ id }) => id);
+  const [one, two] = db.rows().map(({ id }) => id);
+  convert({ type: 'multi-select' });
+  assert.deepEqual(cells(), [[berlin], [rome], []]);
+  assert.deepEqual(options(), before);
+  doc.transact(() => db.setCell(two, 'place', [paris, rome]));
+  convert({ type: 'select' });
+  assert.deepEqual(cells(), [berlin, paris, null]);
+  assert.deepEqual(options(), before);
+  // The app does the same with the same data.
+  const source = native();
+  source.propertyTypeSet('place', 'multi-select');
+  assert.deepEqual(cells(), [[berlin], [paris], []]);
+  assert.deepEqual(options(), before);
+  // New options, of which some are the old ones. Those in use stay.
+  convert({
+    type: 'select',
+    options: [{ id: paris, name: 'Paris' }, 'Rome', 'Oslo'],
+  });
+  assert.deepEqual(cells(), [berlin, paris, null]);
+  assert.deepEqual(
+    options().map(({ name }) => name),
+    ['Paris', 'Rome', 'Oslo', 'Berlin, Germany']
+  );
+  assert.deepEqual(
+    [0, 1, 3].map(index => options()[index].id),
+    [paris, rome, berlin]
+  );
+  assert.equal(options()[1].color, before[2].color);
+  // An option that is gone leaves its ID in the cell, as before.
+  doc.transact(() => db.updateColumn('place', { options: ['Paris'] }));
+  convert({ type: 'multi-select' });
+  assert.deepEqual(db.cell(one, 'place'), [berlin]);
+});
+
 test('rows can be moved and deleted, with what is in them', async t => {
   const { doc, db, document, native } = await open(t, {
     rows: ['a', 'b', 'c'].map(title => ({ title, Count: 1 })),

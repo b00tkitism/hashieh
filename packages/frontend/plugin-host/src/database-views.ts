@@ -350,12 +350,10 @@ function columnMeta(owner: DatabaseOwner, spec: ColumnSpec) {
         ...text.config.rawValue,
         fromString: ({ value }: { value: string }) => {
           const found = readText(spec, value.trim());
-          return {
-            value:
-              found === undefined
-                ? undefined
-                : new Text(writeText(spec, found)),
-          };
+          // Text that means nothing leaves the cell as it is.
+          return found === undefined
+            ? undefined
+            : { value: new Text(writeText(spec, found)) };
         },
       },
     },

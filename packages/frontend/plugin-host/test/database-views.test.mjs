@@ -442,6 +442,60 @@ test('the user can change to the type of a plugin and back', async t => {
   );
 });
 
+test('text that means nothing to a plugin stays until someone clears it', async t => {
+  const page = await open(t, {
+    ...withPlugin,
+    plugin: {
+      ...plugin,
+      configure(host) {
+        host.registerDatabaseColumn({
+          type: rating,
+          name: 'Rating',
+          defaultValue: null,
+          toText: String,
+          fromText: text => (/^[0-5]$/.test(text) ? Number(text) : undefined),
+          mountCell() {},
+        });
+      },
+    },
+  });
+  const { doc, block } = page;
+  const db = doc.database(block);
+  const [one, two] = db.rows().map(({ id }) => id);
+  const stored = (row, column = 'text') =>
+    page.stored('prop:cells')[row]?.[column]?.value;
+  const convert = (column, type) =>
+    doc.transact(() => db.updateColumn(column, { type }));
+  doc.transact(() => {
+    db.setCell(one, 'text', 'very good');
+    db.setCell(two, 'text', '03');
+    db.setCell(two, 'count', 9);
+  });
+  convert('text', rating);
+  convert('count', rating);
+  assert.deepEqual([db.cell(one, 'text'), stored(one)], [null, 'very good']);
+  assert.equal(stored(two), '03');
+  assert.deepEqual([db.cell(one, 'count'), stored(one, 'count')], [2, '2']);
+  assert.equal(stored(two, 'count'), '9');
+  convert('text', 'rich-text');
+  convert('count', 'number');
+  assert.equal(db.cell(one, 'text'), 'very good');
+  assert.deepEqual([db.cell(one, 'count'), db.cell(two, 'count')], [2, 9]);
+  convert('text', rating);
+  // Neither does text that a user pastes delete a value.
+  const property = page
+    .native()
+    .viewManager.currentView$.value.propertyGetOrCreate('text');
+  property.valueSetFromString(one, '4');
+  assert.equal(db.cell(one, 'text'), 4);
+  property.valueSetFromString(one, 'excellent');
+  assert.equal(db.cell(one, 'text'), 4);
+  // The same value as before, but not the same text.
+  assert.equal(db.cell(two, 'text'), null);
+  doc.transact(() => db.setCell(two, 'text', null, null));
+  assert.equal(stored(two), '');
+});
+
 test('new databases can have them, and wrong types are refused', async t => {
   const page = await open(t, withPlugin);
   const { ctx, ws } = page;

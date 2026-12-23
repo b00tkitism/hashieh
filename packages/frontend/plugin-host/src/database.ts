@@ -311,16 +311,19 @@ export function databaseAPI(
     cells: Object.fromEntries(all.map(of => [of.id, read(id, of)])),
   });
 
-  const writeCell = (row: string, of: Column, value: Json) => {
-    if (of.type === titleId) {
-      updateText(text(row), value as string);
-      return;
-    }
+  const putCell = (row: string, columnId: string, value: Json | Y.Text) => {
     const cells = stored('cells', () => new Y.Map());
     let own = cellsOf(row);
     if (!own) {
       own = new Y.Map();
       cells.set(row, own);
+    }
+    own.set(columnId, share({ columnId, value }));
+  };
+  const writeCell = (row: string, of: Column, value: Json) => {
+    if (of.type === titleId) {
+      updateText(text(row), value as string);
+      return;
     }
     const old = storedCell(row, of.id);
     const known = kind(of.type);
@@ -330,13 +333,7 @@ export function databaseAPI(
       updateText(old, value as string);
       return;
     }
-    own.set(
-      of.id,
-      share({
-        columnId: of.id,
-        value: asText ? new Y.Text(known.toText(value, of)) : value,
-      })
-    );
+    putCell(row, of.id, asText ? new Y.Text(known.toText(value, of)) : value);
   };
   const checked = (of: Column, value: Json) => {
     const known = kind(of.type);
@@ -376,6 +373,13 @@ export function databaseAPI(
   };
   const newId = () => writable().store.workspace.idGenerator();
 
+  const optionsOf = (target: Y.Map<unknown>) => {
+    const data = plain(target.get('data'));
+    const options = isObject(data) ? data.options : undefined;
+    return (Array.isArray(options) ? options : []) as ReturnType<
+      typeof storedOptions
+    >;
+  };
   /** Give a column its options. Cells keep the IDs of those that go. */
   const setOptions = (
     target: Y.Map<unknown>,
@@ -386,13 +390,9 @@ export function databaseAPI(
       data = new Y.Map();
       target.set('data', data);
     }
-    const old = plain((data as Y.Map<unknown>).get('options'));
-    const next = storedOptions(
-      options,
-      newId,
-      Array.isArray(old) ? old : undefined
-    );
-    if (!same(next as Json, (old ?? []) as Json)) {
+    const old = optionsOf(target);
+    const next = storedOptions(options, newId, old);
+    if (!same(next, old)) {
       (data as Y.Map<unknown>).set('options', share(next));
     }
   };
@@ -408,53 +408,61 @@ export function databaseAPI(
       throw new PluginError('invalid', `Cannot convert to ${type}`);
     }
     const old = kind(from.type);
-    const texts = rowIds().map(row => {
+    // Their names can have commas, which would split them in a text.
+    const keepsOptions = hasOptions(from.type) && hasOptions(type);
+    const convertCell = (row: string) => {
       const value = read(row, from);
+      if (keepsOptions) {
+        const ids = [value ?? []].flat();
+        return type === 'select' ? ids[0] : ids.length ? ids : undefined;
+      }
+      const cell = storedCell(row, from.id);
+      if (next.asText && (!old || old.asText) && cell instanceof Y.Text) {
+        // As in the app, it stays, whether it means something there or not.
+        return cell;
+      }
       // The text of a plugin can say more than the plugin understands.
       const shown =
-        old && old.asText !== 'replace'
-          ? old.toText(value, from)
-          : plain(storedCell(row, from.id));
-      return [
-        row,
-        typeof shown === 'string' && shown ? next.fromText(shown) : undefined,
-      ] as const;
-    });
-    const used = hasOptions(type)
-      ? texts.flatMap(([, value]) => (value ?? []) as string | string[])
-      : [];
-    const named = (options ?? from.options ?? []).map(item =>
-      typeof item === 'string' ? { name: item } : item
+        !old || old.asText === 'replace'
+          ? plain(cell)
+          : old.toText(value, from);
+      if (typeof shown !== 'string' || !shown) {
+        return undefined;
+      }
+      return next.asText ? new Y.Text(shown) : next.fromText(shown);
+    };
+    const cells = rowIds().map(row => [row, convertCell(row)] as const);
+    const used = new Set(
+      cells.flatMap(([, value]) =>
+        value instanceof Y.Text ? [] : (value ?? [])
+      )
     );
-    const missing = [...new Set(used)].filter(
-      item => !named.some(option => option.name === item)
-    );
-    const data = newColumnData(
-      {
-        ...rest,
-        name,
-        type,
-        ...(hasOptions(type) && {
-          options: [
-            // Colors that AFFiNE does not offer anymore get a new one.
-            ...(options ??
-              named.map(({ name, ...option }) => ({
-                name,
-                ...('id' in option && { id: option.id }),
-              }))),
-            ...missing,
-          ],
-        }),
-      },
-      newId
-    );
+    const data = newColumnData({ ...rest, name, type }, newId);
+    if (keepsOptions) {
+      const known = optionsOf(target);
+      const kept = options ? storedOptions(options, newId, known) : known;
+      const missing = known.filter(
+        ({ id }) => used.has(id) && !kept.some(option => option.id === id)
+      );
+      data.options = [...kept, ...missing];
+    } else if (hasOptions(type)) {
+      const named = new Set(
+        options?.map(item => (typeof item === 'string' ? item : item.name))
+      );
+      const missing = ([...used] as string[]).filter(item => !named.has(item));
+      data.options = storedOptions([...(options ?? []), ...missing], newId);
+    }
     target.set('type', storedColumn({ type, data }).type);
     target.set('data', share(data));
     const column = describe(target);
-    for (const [row, value] of texts) {
+    for (const [row, value] of cells) {
+      if (value instanceof Y.Text && value.doc) {
+        continue;
+      }
       cellsOf(row)?.delete(column.id);
       if (value !== undefined && !next.readonly) {
-        writeCell(row, column, next.check(value, column));
+        const isReady = keepsOptions || value instanceof Y.Text;
+        putCell(row, column.id, isReady ? value : next.check(value, column));
       }
     }
   };
@@ -519,7 +527,12 @@ export function databaseAPI(
       if (expected !== undefined && !same(current, copy(expected))) {
         throw new PluginError('stale', 'The cell has changed');
       }
-      if (!same(current, next)) {
+      // Also a text that means nothing, which reads like an empty cell.
+      const isCleared =
+        kind(of.type)?.asText === 'replace' &&
+        !kind(of.type)?.toText(next, of) &&
+        !!plain(storedCell(row, id));
+      if (isCleared || !same(current, next)) {
         writeCell(row, of, next);
       }
     },
