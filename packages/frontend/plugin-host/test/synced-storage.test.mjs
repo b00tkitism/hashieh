@@ -356,6 +356,299 @@ for (const winner of ['older', 'newer'])
     assert.deepEqual(current.host.entries.get(id).problems.records, []);
   });
 
+const texts = (...names) => ({
+  type: 'object',
+  properties: Object.fromEntries(
+    names.map(name => [name, { type: ['string', 'number', 'boolean'] }])
+  ),
+});
+/** A member whose changes win or lose against those of others by `client`. */
+const memberOf = (client, version, settings, migrateSettings) =>
+  open({
+    doc: Object.assign(new Y.Doc(), { clientID: client }),
+    manifest: { version },
+    settings,
+    plugin: { migrateSettings },
+  });
+const change = ({ ctx }, name, value) =>
+  ctx.settings.set(name, value, 'workspace');
+const sync = (...members) => {
+  for (let round = 0; round < 2; round++) {
+    for (const { doc } of members.slice(1)) {
+      exchange(members[0].doc, doc);
+    }
+  }
+};
+const settingsOf = ({ host }) => host.settings(id, true);
+const noProblems = (...members) => {
+  for (const { host } of members) {
+    assert.deepEqual(host.entries.get(id).problems.records, []);
+  }
+};
+
+for (const client of [1, 9])
+  test(`members with two versions who take turns convert a value once (client ${client})`, async () => {
+    const names = texts('size', 'k', 'm');
+    const convert = ({ size, ...rest }) => ({ ...rest, size: size * 1000 });
+    const old = await memberOf(client, '1.0.0', names);
+    const current = await memberOf(5, '2.0.0', names, convert);
+    change(old, 'size', 3);
+    sync(old, current);
+    for (let turn = 1; turn <= 3; turn++) {
+      change(current, 'm', turn);
+      sync(old, current);
+      // The older version keeps what it can understand.
+      assert.deepEqual(
+        settingsOf(old),
+        turn === 1 ? { size: 3, m: 1 } : { size: 3, m: turn, k: turn - 1 }
+      );
+      change(old, 'k', turn);
+      sync(old, current);
+      assert.equal(settingsOf(current).size, 3000);
+      assert.equal(settingsOf(current).k, turn);
+    }
+    // Both can still change it.
+    change(old, 'size', 4);
+    sync(old, current);
+    assert.equal(settingsOf(current).size, 4000);
+    change(current, 'size', 5000);
+    sync(old, current);
+    change(old, 'k', 'last');
+    sync(old, current);
+    assert.deepEqual(settingsOf(current), { size: 5000, m: 3, k: 'last' });
+    noProblems(old, current);
+  });
+
+test('versions that take turns with renamed and combined settings follow the last change', async () => {
+  const convert = ({ family, weight, colour, ...rest }) => ({
+    ...rest,
+    // Throws if one is missing.
+    font: `${family.toLowerCase()} ${weight.toLowerCase()}`,
+    color: colour,
+  });
+  const old = await memberOf(
+    1,
+    '1.0.0',
+    texts('family', 'weight', 'colour', 'mode')
+  );
+  const current = await memberOf(
+    5,
+    '2.0.0',
+    texts('font', 'color', 'mode'),
+    convert
+  );
+  const first = { family: 'Sans', weight: 'Bold', colour: 'red', mode: 'a' };
+  old.host.save(id, first, true);
+  sync(old, current);
+  change(current, 'color', 'green');
+  sync(old, current);
+  change(old, 'weight', 'Light');
+  sync(old, current);
+  const expected = { font: 'sans light', color: 'green', mode: 'a' };
+  assert.deepEqual(settingsOf(current), expected);
+  change(old, 'colour', 'blue');
+  sync(old, current);
+  assert.deepEqual(settingsOf(current), { ...expected, color: 'blue' });
+  // Saving again does not bring back what the older version replaced.
+  change(current, 'mode', 'b');
+  sync(old, current);
+  assert.deepEqual(settingsOf(current), {
+    ...expected,
+    color: 'blue',
+    mode: 'b',
+  });
+  const { colour: _, ...rest } = settingsOf(old);
+  old.host.save(id, rest, true);
+  sync(old, current);
+  assert.deepEqual(settingsOf(current), { font: 'sans light', mode: 'b' });
+  noProblems(old, current);
+});
+
+for (const client of [2, 9])
+  for (const migrateSettings of [undefined, v => v])
+    test(`a change that a newer version has seen survives a third member (client ${client}, ${migrateSettings ? 'with' : 'without'} migrateSettings)`, async () => {
+      const names = texts('a', 'b', 'c');
+      const a = await memberOf(3, '1.0.0', names);
+      const b = await memberOf(5, '2.0.0', names, migrateSettings);
+      const c = await memberOf(client, '2.0.0', names, migrateSettings);
+      change(a, 'a', 'old');
+      sync(a, b, c);
+      change(b, 'b', 'first');
+      sync(a, b, c);
+      change(c, 'c', 'offline');
+      change(a, 'a', 'new');
+      sync(a, b);
+      change(b, 'b', 'x');
+      sync(a, b);
+      sync(b, c, a);
+      const expected = { a: 'new', b: 'x', c: 'offline' };
+      for (const member of [a, b, c]) {
+        assert.deepEqual(settingsOf(member), expected);
+      }
+      change(c, 'c', 'later');
+      sync(a, b, c);
+      for (const member of [a, b, c]) {
+        assert.deepEqual(settingsOf(member), { ...expected, c: 'later' });
+      }
+    });
+
+for (const [title, name, convert, from, to, expected] of [
+  ['off', 'hide', ({ hide }) => ({ show: !hide }), true, false, { show: true }],
+  ['on', 'hide', ({ hide }) => ({ show: !hide }), false, true, { show: false }],
+  [
+    'to the fallback',
+    'seconds',
+    ({ seconds }) => ({ ms: (seconds ?? 5) * 1000 }),
+    7,
+    5,
+    { ms: 5000 },
+  ],
+  [
+    'to one of several with the same result',
+    'theme',
+    ({ theme }) => ({ mode: { dark: 'night' }[theme] ?? 'day' }),
+    'dark',
+    'light',
+    { mode: 'day' },
+  ],
+])
+  for (const client of [1, 9])
+    test(`a renamed setting that an older version turns ${title} while apart is kept (client ${client})`, async () => {
+      const old = await memberOf(client, '1.0.0', texts(name, 'm'));
+      const current = await memberOf(
+        5,
+        '2.0.0',
+        texts(...Object.keys(expected), 'm'),
+        ({ [name]: value, ...rest }) => ({
+          ...rest,
+          ...convert({ [name]: value }),
+        })
+      );
+      change(old, name, from);
+      sync(old, current);
+      change(old, name, to);
+      change(current, 'm', 'x');
+      sync(old, current);
+      assert.deepEqual(settingsOf(current), { ...expected, m: 'x' });
+      assert.deepEqual(settingsOf(old), { [name]: to, m: 'x' });
+      noProblems(old, current);
+    });
+
+test('three versions of a plugin each keep their changes', async () => {
+  const names = texts('size', 'a', 'b', 'c');
+  const from = (values, version) => ({
+    ...values,
+    size: values.size * (version === '1.0.0' ? 1000 : 10),
+  });
+  const first = await memberOf(3, '1.0.0', names);
+  const third = await memberOf(5, '3.0.0', names, from);
+  const second = await memberOf(9, '2.0.0', names, values => ({
+    ...values,
+    size: values.size * 100,
+  }));
+  const all = [first, second, third];
+  change(first, 'size', 1);
+  sync(...all);
+  change(third, 'c', 1);
+  sync(...all);
+  assert.deepEqual(all.map(settingsOf), [
+    { size: 1, c: 1 },
+    { size: 100, c: 1 },
+    { size: 1000, c: 1 },
+  ]);
+  change(first, 'a', 1);
+  change(second, 'size', 200);
+  sync(...all);
+  assert.deepEqual(settingsOf(third), { size: 2000, a: 1, c: 1 });
+  change(third, 'c', 2);
+  change(second, 'b', 1);
+  sync(...all);
+  change(first, 'a', 2);
+  sync(...all);
+  const others = { a: 2, b: 1, c: 2 };
+  assert.deepEqual(settingsOf(third), { size: 2000, ...others });
+  assert.deepEqual(settingsOf(second), { size: 200, ...others });
+  noProblems(...all);
+});
+
+test('nothing keeps a value of a setting that has become a secret', async () => {
+  const old = await memberOf(1, '1.0.0', texts('token', 'mode'));
+  const schema = texts('token', 'mode');
+  schema.properties.token = { type: 'string', format: 'secret' };
+  const current = await memberOf(5, '2.0.0', schema, values => values);
+  change(old, 'mode', 'a');
+  change(old, 'token', 'hunter2');
+  sync(old, current);
+  change(current, 'mode', 'b');
+  const map = current.doc.getMap('plugin-settings');
+  assert.doesNotMatch(JSON.stringify(map.toJSON()), /hunter2/);
+  assert.deepEqual(settingsOf(current), { mode: 'b' });
+});
+
+test('settings stay the same however often members with two versions meet', async () => {
+  let seed = 7;
+  const random = limit => {
+    seed = (seed * 48271) % 2147483647;
+    return seed % limit;
+  };
+  const names = texts('a', 'b', 'c', 'size');
+  const convert = values => ({ ...values, size: values.size * 1000 });
+  for (let run = 0; run < 40; run++) {
+    const members = [];
+    for (const [index, version] of [
+      '1.0.0',
+      '1.0.0',
+      '2.0.0',
+      '2.0.0',
+    ].entries()) {
+      const isNew = version === '2.0.0';
+      const client = 1 + index + 10 * random(9);
+      const member = await memberOf(
+        client,
+        version,
+        names,
+        isNew ? convert : undefined
+      );
+      members.push(Object.assign(member, { isNew }));
+    }
+    members[0].host.save(id, { a: 0, b: 0, c: 0, size: 1 }, true);
+    sync(...members);
+    const expected = { a: 0, b: 0, c: 0, size: 1000 };
+    for (let round = 1; round <= 5; round++) {
+      // Each setting has one writer, and only some of them meet.
+      for (const name of Object.keys(expected)) {
+        if (random(3)) {
+          const member = members[random(4)];
+          const value = 10 * round + random(9);
+          change(member, name, value);
+          expected[name] =
+            name === 'size' && !member.isNew ? value * 1000 : value;
+        }
+        if (!random(4)) {
+          sync(members[random(2)], members[2 + random(2)]);
+        }
+      }
+      sync(...members);
+      for (const member of members.filter(({ isNew }) => isNew)) {
+        assert.deepEqual(settingsOf(member), expected, `run ${run}.${round}`);
+      }
+    }
+    const device = await open({
+      doc: fromServer(...members.map(({ doc }) => doc)),
+      manifest: { version: '2.0.0' },
+      settings: names,
+      plugin: { migrateSettings: convert },
+    });
+    assert.deepEqual(settingsOf(device), expected);
+    change(device, 'a', 'new');
+    sync(device, ...members);
+    for (const member of [device, members[2], members[3]]) {
+      assert.deepEqual(settingsOf(member), { ...expected, a: 'new' });
+    }
+    noProblems(...members);
+  }
+});
+
 test('a removed setting stays removed when another one changes elsewhere', async () => {
   const a = await open();
   const b = await open();

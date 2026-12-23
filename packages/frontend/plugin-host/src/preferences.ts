@@ -7,10 +7,10 @@ import type { AccountStorage, Entry, Options } from './plugin';
 import { describeErrors, secretNames, settingOf } from './settings-schema';
 import {
   isSettings,
-  type Layer,
   observeShared,
   readShared,
   same,
+  type Saved,
   savedVersion,
   type Settings,
   writeShared,
@@ -25,6 +25,8 @@ export type Activation = {
 
 /** Settings as a plugin sees them. */
 type Read = {
+  /** What the changes of the workspace settings began with. */
+  start: Settings;
   settings: Settings;
   /** Saved values that the current schema rejects, by property. */
   rejected: Settings;
@@ -59,7 +61,7 @@ export class PluginPreferences {
 
   private readonly migrated = new WeakMap<
     Entry,
-    Map<string, { from: string; values?: Settings }>
+    { workspace: boolean; version: string; from: string; values?: Settings }[]
   >();
 
   /** Whether the plugin has workspace.write now. */
@@ -231,19 +233,17 @@ export class PluginPreferences {
   }
 
   /** What is saved, unchanged, and which version of the plugin saved it. */
-  private saved({ manifest, plugin }: Entry, workspace: boolean): Layer[] {
-    const { id } = manifest;
+  private saved({ manifest }: Entry, workspace: boolean) {
+    const { id, version } = manifest;
     if (workspace) {
-      const { rootYDoc } = this.binding.require();
-      return readShared(rootYDoc, id, !!plugin?.migrateSettings);
+      return readShared(this.binding.require().rootYDoc, id, version);
     }
     const { settings, settingsVersion } = this.device(id).entries();
-    return [
-      {
-        version: savedVersion(settingsVersion),
-        values: isSettings(settings) ? copy(settings) : {},
-      },
-    ];
+    const saved: Saved = {
+      version: savedVersion(settingsVersion),
+      values: isSettings(settings) ? copy(settings) : {},
+    };
+    return { saved, steps: [] };
   }
 
   /**
@@ -252,70 +252,66 @@ export class PluginPreferences {
    * version, here after a rollback or on another device, may still read them.
    * Undefined if it fails, or if the plugin has nothing to convert.
    */
-  private convert(
-    entry: Entry,
-    key: string,
-    version: string,
-    values: Settings,
-    report = true
-  ): Settings | undefined {
+  private converter(entry: Entry, workspace: boolean) {
     const convert = entry.plugin?.migrateSettings;
-    if (!convert || !gt(entry.manifest.version, version)) {
-      return undefined;
-    }
-    const from = JSON.stringify(values);
-    const cache = this.migrated.get(entry) ?? new Map();
-    this.migrated.set(entry, cache);
-    let last = cache.get(key);
-    if (last?.from !== from) {
-      last = { from };
-      // Before the call, so that a broken one runs and is reported once.
-      cache.set(key, last);
-      try {
-        const result: unknown = convert(copy(values), version);
-        if (!isSettings(result) || typeof result.then === 'function') {
-          throw new PluginError(
-            'invalid',
-            'migrateSettings must return an object of settings'
-          );
-        }
-        last.values = copy(result);
-      } catch (error) {
-        if (report) {
-          entry.problems.report('migrateSettings', error);
+    const last = this.migrated.get(entry) ?? [];
+    // Only what this read uses stays, so that old values do not pile up.
+    const used = last.filter(item => item.workspace !== workspace);
+    this.migrated.set(entry, used);
+    return ({ version, values }: Saved, report = true) => {
+      if (!convert || !gt(entry.manifest.version, version)) {
+        return undefined;
+      }
+      const from = JSON.stringify(values);
+      const isSame = (item: (typeof last)[number]) =>
+        item.workspace === workspace &&
+        item.version === version &&
+        item.from === from;
+      const known = used.find(isSame) ?? last.find(isSame);
+      const result = known ?? { workspace, version, from };
+      if (!used.includes(result)) {
+        // Before the call, so that a broken one runs and is reported once.
+        used.push(result);
+      }
+      if (!known) {
+        try {
+          const converted: unknown = convert(copy(values), version);
+          if (!isSettings(converted) || typeof converted.then === 'function') {
+            throw new PluginError(
+              'invalid',
+              'migrateSettings must return an object of settings'
+            );
+          }
+          result.values = copy(converted);
+        } catch (error) {
+          if (report) {
+            entry.problems.report('migrateSettings', error);
+          }
         }
       }
-    }
-    return copy(last.values);
+      return copy(result.values);
+    };
   }
 
-  /** What members with different versions saved, the newest changes last. */
-  private migrate(entry: Entry, workspace: boolean): Settings {
-    const settings: Settings = {};
-    for (const { version, values, changed } of this.saved(entry, workspace)) {
-      const key = `${workspace}:${version}`;
-      const converted = Object.keys(values).length
-        ? this.convert(entry, key, version, values)
-        : undefined;
-      const next = converted ?? values;
-      if (!changed) {
-        Object.assign(settings, next);
-        continue;
+  /** What members with different versions saved, the last changes on top. */
+  private migrate(entry: Entry, workspace: boolean) {
+    const { saved, steps } = this.saved(entry, workspace);
+    const convert = this.converter(entry, workspace);
+    const isEmpty = !Object.keys(saved.values).length;
+    const start = (isEmpty ? undefined : convert(saved)) ?? saved.values;
+    const settings = { ...start };
+    for (const { version, before, after, names } of steps) {
+      const converted = convert({ version, values: after });
+      const next = converted ?? after;
+      const changed = new Set(names);
+      // A conversion can rename a setting or make one out of several.
+      const previous = converted && convert({ version, values: before }, false);
+      if (previous) {
+        Object.keys({ ...previous, ...next })
+          .filter(name => !same(previous[name], next[name]))
+          .forEach(name => changed.add(name));
       }
-      // A conversion can rename a setting or make one out of several. What
-      // comes out differently without the changes depends on them.
-      const names = new Set(changed);
-      const rest = Object.fromEntries(
-        Object.entries(values).filter(([name]) => !names.has(name))
-      );
-      const others =
-        converted && this.convert(entry, `${key}:rest`, version, rest, false);
-      if (others) {
-        Object.keys({ ...others, ...next })
-          .filter(name => !same(others[name], next[name]))
-          .forEach(name => names.add(name));
-      }
-      for (const name of names) {
+      for (const name of changed) {
         if (Object.hasOwn(next, name)) {
           settings[name] = next[name];
         } else {
@@ -323,19 +319,19 @@ export class PluginPreferences {
         }
       }
     }
-    return settings;
+    return { start: copy(start), settings: copy(settings) };
   }
 
   /** A saved value of the wrong type reads as its default. */
   private read(entry: Entry, workspace: boolean): Read {
-    const settings = this.migrate(entry, workspace);
+    const { start, settings } = this.migrate(entry, workspace);
     // From a version that did not call them secret. The next save drops them.
     secretNames(entry.source.schema).forEach(key => delete settings[key]);
     const original = copy(settings);
     const rejected: Settings = {};
     const { validate } = entry;
     if (!validate || validate(settings)) {
-      return { settings, rejected };
+      return { start, settings, rejected };
     }
     for (const error of validate.errors ?? []) {
       const key = settingOf(error);
@@ -348,7 +344,7 @@ export class PluginPreferences {
     }
     // Fills in the defaults of what was just removed.
     validate(settings);
-    return { settings, rejected };
+    return { start, settings, rejected };
   }
 
   settings(entry: Entry, workspace: boolean) {
@@ -368,7 +364,7 @@ export class PluginPreferences {
     if (workspace && !this.mayShare(entry)) {
       throw new PluginError('missing_capability', 'Requires workspace.write');
     }
-    const { settings: previous, rejected } = this.read(entry, workspace);
+    const { start, settings: previous, rejected } = this.read(entry, workspace);
     const next = copy(data);
     // Saving another setting must not destroy a value that only this version
     // cannot read.
@@ -379,19 +375,17 @@ export class PluginPreferences {
     }
     if (workspace) {
       // The Yjs observer publishes changes for local and remote writes.
-      writeShared(
-        this.binding.writable().rootYDoc,
-        id,
-        { version, converted: !!entry.plugin?.migrateSettings },
-        next,
+      // The defaults are part of what this version began with.
+      entry.validate?.(start);
+      writeShared(this.binding.writable().rootYDoc, id, version, {
+        start,
+        values: next,
         // Not those that only got their default.
-        new Set([
-          ...[...Object.keys(previous), ...Object.keys(data)].filter(
-            key => !same(previous[key], data[key])
-          ),
-          ...secrets,
-        ])
-      );
+        names: [...Object.keys(previous), ...Object.keys(data)].filter(
+          key => !same(previous[key], data[key])
+        ),
+        secrets,
+      });
       return;
     }
 
