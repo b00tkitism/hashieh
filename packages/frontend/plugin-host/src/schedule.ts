@@ -1,12 +1,17 @@
+import { maxCrashes } from './boot-guard';
 import { PluginError } from './errors';
 import { copy, type Json } from './json';
-import { abortable, type Lifetime } from './lifetime';
+import { abortable, type Lifetime, Signal } from './lifetime';
 import { checkTimeout, type TaskControl, type TaskQueue } from './tasks';
 import { checkName } from './timings';
 import type { WorkspaceBinding } from './workspace';
 
 const minuteMs = 60_000;
 const longestMinutes = 366 * 24 * 60;
+/** Safari on iOS ends requests this long before it says that the page goes. */
+const suddenMs = 10_000;
+/** A page that is still there by then stays. The new one can load slowly. */
+const leavingMs = minuteMs;
 
 type Every = {
   minutes: number;
@@ -20,8 +25,10 @@ type Saved = {
   failures: number;
   /** Until a retry. 0 stands for the normal interval. */
   waitMs: number;
-  /** A run has started. If it is not going on, its window was closed. */
+  /** A run has started. If it is not going on, its page is gone. */
   unfinished?: true;
+  /** Runs in a row whose page ended or froze without any notice. */
+  crashes?: number;
 };
 
 type Options = {
@@ -129,6 +136,79 @@ function pause(ms: number, signal: AbortSignal) {
   });
 }
 
+/**
+ * Whether this page is about to go. It then ends its requests with an error,
+ * while its code still runs. Chromium does so after `pagehide`, WebKit between
+ * `beforeunload` and `pagehide`, and Safari on iOS has no `beforeunload`.
+ */
+function watchPage() {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const page = globalThis.document;
+  const changed = new Signal<void>();
+  let announced = false;
+  let gone = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const set = (next: { announced: boolean; gone: boolean }) => {
+    clearTimeout(timer);
+    ({ announced, gone } = next);
+    changed.emit();
+  };
+  const stays = () => set({ announced: false, gone: false });
+  const listen = (type: string, listener: () => void) =>
+    globalThis.addEventListener?.(type, listener, { signal });
+  listen('beforeunload', () => {
+    set({ announced: true, gone });
+    // The user can decide to stay, or it was a download.
+    timer = setTimeout(stays, leavingMs);
+  });
+  listen('pagehide', () => set({ announced, gone: true }));
+  listen('pageshow', stays);
+  page?.addEventListener('visibilitychange', () => changed.emit(), { signal });
+
+  /** Wait for a change, but not longer than `ms`. */
+  const next = (ms: number, stop: AbortSignal) =>
+    new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        stop.removeEventListener('abort', done);
+        off();
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      const off = changed.subscribe(done);
+      stop.addEventListener('abort', done);
+    });
+
+  return {
+    changed,
+    /** If it ends now, that is not the fault of what it was doing. */
+    mayEnd: () => announced || gone || page?.visibilityState === 'hidden',
+    /**
+     * Call at once after an error. False if the page was going at that time.
+     * If it really goes, this never resolves, because its code stops.
+     */
+    async stayed(stop: AbortSignal) {
+      if (announced || gone) {
+        while ((announced || gone) && !stop.aborted) {
+          await next(leavingMs, stop);
+        }
+        return !announced && !gone;
+      }
+      const end = Date.now() + suddenMs;
+      // Whatever failed before the announcement did so for another reason.
+      while (!announced && Date.now() < end && !stop.aborted) {
+        await next(end - Date.now(), stop);
+      }
+      return true;
+    },
+    stop() {
+      clearTimeout(timer);
+      controller.abort();
+    },
+  };
+}
+
 function saved(value: Json | undefined): Saved | undefined {
   const { at, failures, waitMs } = (value ?? {}) as Partial<Saved>;
   return [at, failures, waitMs].every(Number.isFinite)
@@ -193,14 +273,21 @@ export function schedules(options: Options) {
     ) {
       const key = `${workspace}:${name}`;
       let own: Saved | undefined;
-      const save = (value: Saved) => {
-        own = value;
+      let stored: Saved | undefined;
+      const store = (value: Saved) => {
+        stored = value;
         try {
           set(key, copy(value));
         } catch (error) {
           console.warn(`[${id}] Could not save a schedule`, error);
         }
       };
+      const save = (value: Saved) => {
+        own = value;
+        store(value);
+      };
+      /** After an abort, the plugin's data can have been deleted. */
+      const isOurs = () => JSON.stringify(get(key)) === JSON.stringify(stored);
       const read = () => {
         const last = saved(get(key));
         // Without locks another window may have run it. If storage is full,
@@ -222,9 +309,12 @@ export function schedules(options: Options) {
       };
       while (!signal.aborted) {
         const last = read();
+        const crashes = last?.crashes ?? 0;
         // Starting again is no reason to repeat a failure sooner. A run that
-        // was cut off, for example by reloading the page, did not fail.
-        const refused = !!last?.waitMs && !last.unfinished;
+        // was cut off, for example by reloading the page, did not fail. But
+        // one that takes the page down must leave time to switch it off.
+        const refused =
+          !!last?.waitMs && (!last.unfinished || crashes >= maxCrashes);
         const remaining = now && !refused ? 0 : wait();
         const offline =
           requiresOnline &&
@@ -235,13 +325,47 @@ export function schedules(options: Options) {
           continue;
         }
         now = false;
-        const failures = read()?.failures ?? 0;
-        // If the run takes the window down with it, the next window does not
-        // repeat it at once, unless the plugin asks for a run at each start.
-        save({ at: Date.now(), failures, waitMs: first, unfinished: true });
+        const page = watchPage();
+        try {
+          const result = await attempt(page, last?.failures ?? 0, crashes);
+          if (!result || (signal.aborted && !isOurs())) {
+            return;
+          }
+          save(result);
+        } finally {
+          page.stop();
+        }
+      }
+
+      /** Run once. Without a result, what is stored stays as it is. */
+      async function attempt(
+        page: ReturnType<typeof watchPage>,
+        failures: number,
+        crashes: number
+      ): Promise<Saved | undefined> {
+        const started = Date.now();
+        // What the next window finds if this one ends during the run. It does
+        // not repeat it at once, unless the plugin asks for that.
+        const unfinished = (): Saved => ({
+          at: started,
+          failures,
+          waitMs: first,
+          unfinished: true,
+          crashes: crashes + (page.mayEnd() ? 0 : 1),
+        });
+        save(unfinished());
+        page.changed.subscribe(() => {
+          if (stored?.unfinished && isOurs()) {
+            store(unfinished());
+          }
+        });
         let work: Promise<unknown> | undefined;
         let failure: unknown;
         let interrupted = false;
+        // Only a time limit or an answer cannot come from a page that goes.
+        const isCertain = (error: unknown) =>
+          askedMs(error) !== undefined ||
+          (error instanceof PluginError && error.code === 'timeout');
         try {
           await run(
             name,
@@ -253,35 +377,29 @@ export function schedules(options: Options) {
           interrupted = signal.aborted;
           if (!interrupted) {
             lifetime.report(`schedule:${name}`, error);
+            const result = failed(failures + 1, error);
+            if (!isCertain(error)) {
+              own = result;
+              return (await page.stayed(signal)) ? result : undefined;
+            }
             // The work may go on past its time limit, until the window closes.
-            save(failed(failures + 1, error));
+            save(result);
           }
         }
         // The work may go on after its time limit or an abort. Keep the lock
         // until it stops, so that no run overlaps it or repeats what it did.
-        let result: Saved;
         try {
           await (work ?? Promise.reject(failure));
           if (failure && !interrupted) {
             throw failure;
           }
-          result = { at: Date.now(), failures: 0, waitMs: 0 };
+          return { at: Date.now(), failures: 0, waitMs: 0 };
         } catch (error) {
           // Closing the workspace says nothing about the work: it is due.
-          result =
-            interrupted && askedMs(error) === undefined
-              ? { at: 0, failures, waitMs: 0 }
-              : failed(failures + 1, error);
+          return interrupted && askedMs(error) === undefined
+            ? { at: 0, failures, waitMs: 0 }
+            : failed(failures + 1, error);
         }
-        // After an abort, the plugin's data can have been deleted. Replace only
-        // what this run saved.
-        if (
-          signal.aborted &&
-          JSON.stringify(get(key)) !== JSON.stringify(own)
-        ) {
-          return;
-        }
-        save(result);
       }
     }
 

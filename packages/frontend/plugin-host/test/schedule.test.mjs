@@ -13,7 +13,7 @@ const code = expected => error => {
   return true;
 };
 
-/** Web Locks for several windows. Closing one drops its locks. */
+/** Web Locks for several windows. A window that is gone drops its locks. */
 function browser() {
   const queues = new Map();
   const grant = name => {
@@ -73,10 +73,24 @@ function browser() {
     };
     const target = new EventTarget();
     target.navigator = { onLine: true, ...(!options.insecure && { locks }) };
-    return {
+    const tell = (...types) =>
+      types.forEach(type => target.dispatchEvent(new Event(type)));
+    const view = {
       target,
-      close: () => [...mine].forEach(drop => drop()),
+      gone: false,
+      tell,
+      /** The page ends without any notice, or was frozen until then. */
+      crash() {
+        view.gone = true;
+        [...mine].forEach(drop => drop());
+      },
+      /** Closing or reloading it. */
+      close() {
+        tell('beforeunload', 'pagehide');
+        view.crash();
+      },
     };
+    return view;
   };
 }
 
@@ -96,7 +110,13 @@ async function open(window, storage, name = 'notes', options) {
     navigator: window.target.navigator,
   });
   const runtime = new Host({
-    storage,
+    // A page that is gone writes nothing, but here its code goes on. Without
+    // keys, the guard for crashes during the start does not wait on the clock.
+    storage: {
+      getItem: key => storage.getItem(key),
+      setItem: (key, value) => window.gone || storage.setItem(key, value),
+      removeItem: key => window.gone || storage.removeItem(key),
+    },
     version: '0.27.5',
     platform: 'web',
     modules: {},
@@ -262,7 +282,7 @@ test('a window that dies during a run does not make the next one repeat it at on
   });
   await pass(61 * minute);
   assert.equal(runs, 1);
-  view.close();
+  view.crash();
   const next = await open(window(), storage);
   next.ctx.tasks.every('sync', { minutes: 60 }, () => runs++);
   await pass(3 * minute);
@@ -554,22 +574,172 @@ test('runOnStart runs again at once after the app was closed during a run', asyn
   assert.equal(times.length, 3);
 });
 
-test('a schedule that is cut off again and again does not wait ever longer', async t => {
+for (const end of ['close', 'crash']) {
+  test(`a schedule that is cut off again and again does not wait ever longer, after each ${end}`, async t => {
+    const pass = clock(t);
+    const window = browser();
+    const storage = memory();
+    let runs = 0;
+    for (let start = 0; start < 6; start++) {
+      const view = window();
+      const { ctx } = await open(view, storage);
+      ctx.tasks.every('sync', { minutes: 60 }, () => {
+        runs++;
+        return new Promise(() => {});
+      });
+      await pass(start ? 6 * minute : 61 * minute);
+      view[end]();
+    }
+    assert.equal(runs, 6);
+  });
+}
+
+// A page that goes away ends its requests with an error while its code still
+// runs. 'cut' stands for that, and a number for the wait for the new page.
+const departures = {
+  Chromium: ['beforeunload', 'pagehide', 'cut'],
+  WebKit: ['beforeunload', 'cut', 30_000, 'pagehide'],
+  'Safari on iOS': ['cut', 3000, 'pagehide'],
+};
+for (const [name, steps] of Object.entries(departures)) {
+  test(`a request that ends because the page is reloaded is no failure in ${name}`, async t => {
+    const pass = clock(t);
+    const window = browser();
+    const storage = memory();
+    const reload = async (view, cut) => {
+      for (const step of steps) {
+        if (step === 'cut') {
+          cut(new TypeError('Failed to fetch'));
+        } else if (typeof step === 'string') {
+          view.tell(step);
+        }
+        await pass(typeof step === 'number' ? step : 0);
+      }
+      view.crash();
+    };
+    for (const runOnStart of [true, false]) {
+      storage.removeItem(`plugin:${id}:device`);
+      for (let start = 0; start < 6; start++) {
+        const view = window();
+        const { ctx } = await open(view, storage);
+        const requests = [];
+        ctx.tasks.every('sync', { minutes: 60, runOnStart }, () => {
+          const { promise, reject } = Promise.withResolvers();
+          requests.push(reject);
+          return promise;
+        });
+        await pass(runOnStart ? 0 : start ? 6 * minute : 61 * minute);
+        assert.equal(requests.length, 1, `${start}, ${runOnStart}`);
+        await reload(view, requests[0]);
+      }
+    }
+  });
+}
+
+test('a failure just before a reload is still a failure', async t => {
   const pass = clock(t);
   const window = browser();
   const storage = memory();
-  let runs = 0;
-  for (let start = 0; start < 6; start++) {
+  const options = { minutes: 60, runOnStart: true };
+  const times = [];
+  const start = Date.now();
+  const run = view => {
+    if (!view.gone) {
+      times.push(Math.floor((Date.now() - start) / minute));
+    }
+    throw new Error('server down');
+  };
+  for (let i = 0; i < 3; i++) {
     const view = window();
     const { ctx } = await open(view, storage);
-    ctx.tasks.every('sync', { minutes: 60 }, () => {
+    ctx.tasks.every('sync', options, () => run(view));
+    await pass(1000);
+    view.tell('beforeunload');
+    await pass(0);
+    view.close();
+  }
+  assert.deepEqual(times, [0]);
+
+  // The user is asked about unsaved work and stays. The work goes on.
+  const view = window();
+  const { ctx } = await open(view, storage);
+  ctx.tasks.every('sync', options, () => {
+    view.tell('beforeunload');
+    run(view);
+  });
+  await pass(17 * minute);
+  assert.deepEqual(times, [0, 5, 15]);
+  view.close();
+  const last = window();
+  const next = await open(last, storage);
+  next.ctx.tasks.every('sync', options, () => run(last));
+  await pass(10 * minute);
+  assert.deepEqual(times, [0, 5, 15], 'it was saved as a failure');
+});
+
+test('a run that takes the page down is not repeated at every start', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  const starts = [];
+  const start = async (leave, work = () => new Promise(() => {})) => {
+    const view = window();
+    const { ctx } = await open(view, storage);
+    let runs = 0;
+    ctx.tasks.every('sync', { minutes: 60, runOnStart: true }, () => {
+      runs++;
+      return work();
+    });
+    await pass(0);
+    starts.push(runs);
+    await leave(view);
+  };
+  const crash = view => view.crash();
+  for (let i = 0; i < 5; i++) {
+    await start(crash);
+  }
+  // Once can be a coincidence, such as an empty battery.
+  assert.deepEqual(starts, [1, 1, 0, 0, 0]);
+  await start(async view => {
+    await pass(6 * minute);
+    view.crash();
+  });
+  await start(crash);
+  assert.deepEqual(starts.splice(0), [1, 1, 0, 0, 0, 0, 0]);
+
+  // A run that ends clears the suspicion.
+  const later = async view => {
+    await pass(6 * minute);
+    view.close();
+  };
+  await start(later, () => {});
+  for (let i = 0; i < 3; i++) {
+    await start(crash);
+  }
+  assert.deepEqual(starts, [0, 1, 1, 0]);
+});
+
+test('a page that the system ends in the background did not crash', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  for (let start = 0; start < 5; start++) {
+    const view = window();
+    const page = new EventTarget();
+    page.visibilityState = 'visible';
+    view.target.document = page;
+    const { ctx } = await open(view, storage);
+    let runs = 0;
+    ctx.tasks.every('sync', { minutes: 60, runOnStart: true }, () => {
       runs++;
       return new Promise(() => {});
     });
-    await pass(start ? 6 * minute : 61 * minute);
-    view.close();
+    await pass(0);
+    assert.equal(runs, 1, `start ${start}`);
+    page.visibilityState = 'hidden';
+    page.dispatchEvent(new Event('visibilitychange'));
+    view.crash();
   }
-  assert.equal(runs, 6);
 });
 
 test('a run past its time limit has failed, also if the app closes before it ends', async t => {

@@ -78,18 +78,34 @@ const worker = await bundle(
 );
 
 const server = createServer((request, response) => {
-  const script = request.url === '/host.js';
+  const { url } = request;
+  if (url === '/never') {
+    return;
+  }
+  if (url === '/broken') {
+    request.destroy();
+    return;
+  }
+  const script = url === '/host.js';
   response.setHeader('content-type', script ? 'text/javascript' : 'text/html');
-  response.end(script ? page : '<!doctype html><title>Host</title>');
+  const send = () =>
+    response.end(script ? page : '<!doctype html><title>Host</title>');
+  setTimeout(send, url === '/slow' ? 500 : 0);
 });
 await new Promise(ready => server.listen(0, '127.0.0.1', ready));
 const engine = args.includes('--webkit') ? webkit : chromium;
 const browser = await engine.launch();
 const context = await browser.newContext();
 
-async function open() {
+async function open(path = '/') {
   const tab = await context.newPage();
-  await tab.goto(`http://127.0.0.1:${server.address().port}/`);
+  await tab.goto(`http://127.0.0.1:${server.address().port}${path}`);
+  await prepare(tab);
+  return tab;
+}
+
+/** Also needed after a reload. */
+async function prepare(tab) {
   await tab.evaluate(
     async ([worker, starts]) => {
       const host = await import('/host.js');
@@ -144,7 +160,6 @@ async function open() {
     },
     [worker, starts]
   );
-  return tab;
 }
 
 try {
@@ -343,6 +358,84 @@ try {
   });
   assert.equal(restarted, 20);
   console.log('Schedules: runOnStart after each restart in one window');
+
+  // The browser ends the request of a page that goes away with an error.
+  const request = ([name, url]) => {
+    window.runs = 0;
+    tasks.every(name, { minutes: 60, runOnStart: true }, async signal => {
+      window.runs++;
+      await fetch(url, { signal });
+    });
+  };
+  const reloads = {
+    browser: tab => tab.reload(),
+    code: async tab => {
+      await Promise.all([
+        tab.waitForEvent('load'),
+        tab.evaluate(() => void setTimeout(() => location.reload())),
+      ]);
+    },
+  };
+  for (const path of ['/', '/slow']) {
+    for (const [kind, reload] of Object.entries(reloads)) {
+      const tab = await open(path);
+      const name = `request.${kind}.${path.slice(1)}`;
+      for (let load = 0; load < 5; load++) {
+        await tab.evaluate(request, [name, '/never']);
+        await tab.waitForFunction(() => window.runs === 1);
+        await tab.waitForTimeout(100);
+        await reload(tab);
+        await prepare(tab);
+        const saved = await tab.evaluate(
+          key => JSON.parse(localStorage.getItem(key)),
+          `notes:${name}`
+        );
+        assert.deepEqual(
+          [saved.unfinished, saved.failures, saved.crashes],
+          [true, 0, 0],
+          `${name}, load ${load}`
+        );
+      }
+      await tab.close();
+    }
+  }
+  const failing = await open();
+  for (const expected of [1, 0]) {
+    await failing.evaluate(request, ['broken', '/broken']);
+    await failing.waitForTimeout(1500);
+    assert.equal(await runs(failing), expected);
+    await failing.reload();
+    await prepare(failing);
+  }
+  console.log('Schedules: a reload during a request is no failure');
+
+  // A page that a run froze can only be closed.
+  const counted = () =>
+    third.evaluate(() => Number(localStorage.getItem('freezes')));
+  for (const expected of [1, 2, 2, 2]) {
+    const tab = await open();
+    await tab.evaluate(() => {
+      tasks.every('freeze', { minutes: 60, runOnStart: true }, () => {
+        const freezes = Number(localStorage.getItem('freezes'));
+        localStorage.setItem('freezes', freezes + 1);
+        for (;;);
+      });
+    });
+    await third.waitForTimeout(1500);
+    assert.equal(await counted(), expected);
+    await tab.close();
+    // WebKit takes some seconds to end it. Until then it holds the lock.
+    await third.evaluate(async () => {
+      const isHeld = async () =>
+        (await navigator.locks.query()).held.some(({ name }) =>
+          name.includes('"freeze"')
+        );
+      while (await isHeld()) {
+        await new Promise(done => setTimeout(done, 100));
+      }
+    });
+  }
+  console.log('Schedules: a run that freezes the page is not always repeated');
 } finally {
   await browser.close();
   server.close();
