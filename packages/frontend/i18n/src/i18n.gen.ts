@@ -6786,6 +6786,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.developer.review"](): string;
     /**
+      * `Don't ask again`
+      */
+    ["com.affine.plugins.developer.decline"](): string;
+    /**
       * `Back to plugins`
       */
     ["com.affine.plugins.view.back"](): string;
