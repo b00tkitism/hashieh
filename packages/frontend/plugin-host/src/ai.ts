@@ -50,8 +50,12 @@ export class AIError extends PluginError {
   override readonly name = 'AIError';
   declare readonly code: AIErrorCode;
 
-  constructor(code: AIErrorCode) {
-    super(code, messages[code]);
+  /** `detail` can reach the chat. It must not quote notes or private data. */
+  constructor(
+    code: AIErrorCode,
+    readonly detail?: string
+  ) {
+    super(code, detail ? `${messages[code]} ${detail}` : messages[code]);
   }
 }
 
@@ -246,7 +250,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
 
   function operation(external: AbortSignal | undefined, timeoutMs: number) {
     approved();
-    if (host.ai.isRunning(entry)) {
+    if (host.ai.isRunning()) {
       throw new AIError('permission_denied');
     }
     if (external?.aborted) {

@@ -6,6 +6,7 @@ import type { CoreScopes, CoreServices } from '@affine-ext/internals/services';
 import type { LiveData } from '@toeverything/infra';
 import type { z } from 'zod';
 
+import type { ToolContext } from '../src/ai-tool-context';
 import type { createContext } from '../src/context';
 import type { coreScopes, coreServices } from '../src/core-services';
 import type { PluginError } from '../src/errors';
@@ -33,6 +34,7 @@ export function contract(
   canvas: Canvas,
   records: Records,
   collection: Collection,
+  tool: ToolContext,
   configure: ReturnType<ExtensionRegistry['stable']>,
   error: PluginError
 ) {
@@ -50,6 +52,16 @@ export function contract(
   typed satisfies SDK.PluginContext;
   typed satisfies Strict<Omit<SDK.PluginContext, 'plugins' | 'ui'>>;
   context.ai satisfies Strict<SDK.AI>;
+  tool satisfies Strict<SDK.AIToolContext>;
+  tool.docs satisfies Strict<SDK.AIToolContext['docs']>;
+  tool.search satisfies Strict<SDK.AIToolContext['search']>;
+  tool.storage.device satisfies Strict<SDK.AIToolStorage['device']>;
+  tool.storage.workspace satisfies Strict<SDK.AIToolStorage['workspace']>;
+  tool.storage.local satisfies Strict<SDK.AIToolStorage['local']>;
+  tool.storage.blobs satisfies Strict<SDK.AIToolStorage['blobs']>;
+  tool.settings satisfies Strict<SDK.AIToolContext['settings']>;
+  tool.secrets satisfies Strict<SDK.AIToolContext['secrets']>;
+  tool.net satisfies Strict<SDK.AIToolContext['net']>;
   context.canvas satisfies Strict<SDK.CanvasAccess>;
   context.tasks satisfies Strict<SDK.Tasks>;
   context.diagnostics satisfies Strict<SDK.Diagnostics>;

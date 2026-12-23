@@ -5,8 +5,11 @@ import type { Entry, Options } from './plugin';
 
 type Capability = Manifest['capabilities'][number];
 
+/** Whether chat can make the plugin's tools contact servers. */
+export const toolNetwork = 'ai.tools.network';
+
 /** A capability, or one server that the manifest does not name. */
-export type Permission = Capability | `net:${string}`;
+export type Permission = Capability | typeof toolNetwork | `net:${string}`;
 
 export type PermissionRequest = {
   plugin: Manifest;
@@ -180,6 +183,13 @@ export class Grants {
       }
       return (allowed[name] ?? required) ? 'allowed' : 'ask';
     };
+    if (target === toolNetwork) {
+      return [capability('net'), capability('ai.tools')].includes('undeclared')
+        ? 'undeclared'
+        : allowed[target]
+          ? 'allowed'
+          : 'ask';
+    }
     if (typeof target === 'string' && !target.startsWith(prefix)) {
       return capability(target);
     }
@@ -300,16 +310,17 @@ export class Grants {
   }
 
   /**
-   * What Settings shows: optional capabilities and every server that the user
-   * decided about. A refused one stays, because it can be allowed only there
-   * if the plugin has no button for it.
+   * What Settings shows: optional capabilities, access to AI even if required,
+   * and every other question that the user answered. A refused one stays,
+   * because it can be allowed only there if the plugin has no button for it.
    */
   list(entry: Entry): { permission: Permission; allowed: boolean }[] {
-    const { optionalCapabilities = [] } = entry.manifest;
-    const servers = Object.keys(this.allowed(entry)).filter(name =>
-      name.startsWith(prefix)
+    const { capabilities, optionalCapabilities = [] } = entry.manifest;
+    const ai = capabilities.filter(name => name.startsWith('ai.'));
+    const answered = Object.keys(this.allowed(entry)).filter(
+      name => name.startsWith(prefix) || name === toolNetwork
     );
-    return [...optionalCapabilities, ...servers].map(name => ({
+    return [...ai, ...optionalCapabilities, ...answered].map(name => ({
       permission: name as Permission,
       allowed: this.has(entry, name),
     }));

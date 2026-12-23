@@ -11,8 +11,13 @@ export type AIJson =
 type BaseSchema = { description?: string };
 export type AIToolSchema = BaseSchema &
   (
-    | { oneOf: AIToolSchema[] }
-    | { type: 'string'; maxLength: number; minLength?: number; enum?: string[] }
+    | { oneOf: readonly AIToolSchema[] }
+    | {
+        type: 'string';
+        maxLength: number;
+        minLength?: number;
+        enum?: readonly string[];
+      }
     | { type: 'number' | 'integer'; minimum?: number; maximum?: number }
     | { type: 'boolean' | 'null' }
     | {
@@ -24,7 +29,7 @@ export type AIToolSchema = BaseSchema &
     | {
         type: 'object';
         properties: Record<string, AIToolSchema>;
-        required: string[];
+        required: readonly string[];
         additionalProperties: false;
       }
   );
@@ -147,166 +152,283 @@ function count(value: unknown, maximum: number): value is number {
   );
 }
 
+/** What is wrong with a value and where, such as `nodes[2].key: too long`. */
+type Problem = {
+  path: string;
+  text: string;
+  /** Another value of an enum, which tells the variants of a type apart. */
+  isChoice?: boolean;
+  isMissing?: boolean;
+};
+type Check = (value: AIJson, path: string) => Problem | undefined;
+
+const maxProblem = 300;
+
+/**
+ * Compiles the part of JSON Schema that tools may use. `explain` names the
+ * first problem without quoting the value. It can quote the names of unknown
+ * properties.
+ */
 export function compileAIToolSchema(input: unknown) {
   const schema = copyAIJson(input, 16_384, 32);
   let nodes = 0;
-  const compile = (
-    definition: unknown,
-    depth: number
-  ): ((value: AIJson) => boolean) => {
-    nodes++;
-    if (!record(definition) || nodes > 128 || depth > 8) {
-      throw new AIError('invalid_request');
-    }
-    const keys = new Set(['type', 'description']);
-    if (
-      definition.description !== undefined &&
-      (typeof definition.description !== 'string' ||
-        definition.description.length > 400)
-    ) {
-      throw new AIError('invalid_request');
-    }
-    if (Object.hasOwn(definition, 'oneOf')) {
-      if (
-        Object.keys(definition).some(
-          key => key !== 'oneOf' && key !== 'description'
-        ) ||
-        !Array.isArray(definition.oneOf) ||
-        definition.oneOf.length < 2 ||
-        definition.oneOf.length > 4
-      ) {
-        throw new AIError('invalid_request');
+  const compile = (definition: unknown, depth: number, at: string): Check => {
+    const assert = (valid: boolean, reason: string) => {
+      if (!valid) {
+        throw new AIError('invalid_schema', `${at || 'Schema'}: ${reason}`);
       }
-      const branches = definition.oneOf.map(branch =>
-        compile(branch, depth + 1)
+    };
+    const invalid = (reason: string) => {
+      assert(false, reason);
+      return () => undefined;
+    };
+    const inside = (key: string | number) => (at ? `${at}.${key}` : `${key}`);
+    nodes++;
+    if (!record(definition)) {
+      return invalid('expected an object');
+    }
+    assert(nodes <= 128, 'more than 128 nodes');
+    assert(depth <= 8, 'more than eight levels');
+    const { description } = definition;
+    assert(
+      description === undefined ||
+        (typeof description === 'string' && description.length <= 400),
+      'expected a description of up to 400 characters'
+    );
+    const only = (...allowed: string[]) => {
+      for (const key of Object.keys(definition)) {
+        assert(
+          key === 'description' || allowed.includes(key),
+          `unsupported keyword ${key}`
+        );
+      }
+    };
+    const expect =
+      (test: (value: AIJson) => boolean, text: string): Check =>
+      (value, path) =>
+        test(value) ? undefined : { path, text };
+    if (Object.hasOwn(definition, 'oneOf')) {
+      only('oneOf');
+      const { oneOf } = definition;
+      if (!Array.isArray(oneOf) || oneOf.length < 2 || oneOf.length > 4) {
+        return invalid('expected two to four alternatives in oneOf');
+      }
+      const branches = oneOf.map((branch, index) =>
+        compile(branch, depth + 1, inside(`oneOf[${index}]`))
       );
-      return value => {
-        let matches = 0;
-        for (const branch of branches) {
-          if (branch(value) && ++matches > 1) return false;
+      return (value, path) => {
+        const problems = branches.flatMap(branch => branch(value, path) ?? []);
+        const matches = branches.length - problems.length;
+        if (matches === 1) {
+          return undefined;
         }
-        return matches === 1;
+        if (matches) {
+          return { path, text: 'fits more than one alternative' };
+        }
+        // Explain the variant that was meant. It fails deepest inside.
+        const rank = ({ path, isMissing }: Problem) =>
+          path.split(/[.[]/).length + (isMissing ? 0 : 0.5);
+        const [best] = problems
+          .filter(({ isChoice }) => !isChoice)
+          .sort((a, b) => rank(b) - rank(a));
+        return !best || best.path === path
+          ? { path, text: 'fits none of the alternatives' }
+          : best;
       };
     }
-    let validate: (value: AIJson) => boolean;
     switch (definition.type) {
       case 'string': {
-        for (const key of ['maxLength', 'minLength', 'enum']) {
-          keys.add(key);
+        only('type', 'maxLength', 'minLength', 'enum');
+        const { maxLength, minLength = 0, enum: choices } = definition;
+        if (!count(maxLength, 16_384) || !count(minLength, maxLength)) {
+          return invalid(
+            'expected maxLength up to 16384, and no less than minLength'
+          );
         }
-        const { maxLength, enum: choices } = definition;
-        const minLength = definition.minLength ?? 0;
-        if (
-          !count(maxLength, 16_384) ||
-          !count(minLength, maxLength) ||
-          (choices !== undefined &&
-            (!Array.isArray(choices) ||
-              !choices.length ||
-              choices.length > 32 ||
-              choices.some(
-                value =>
-                  typeof value !== 'string' ||
-                  Array.from(value).length > maxLength ||
-                  Array.from(value).length < minLength
-              )))
-        ) {
-          throw new AIError('invalid_request');
+        const fits = (value: unknown): value is string => {
+          if (typeof value !== 'string') {
+            return false;
+          }
+          const { length } = Array.from(value);
+          return length >= minLength && length <= maxLength;
+        };
+        if (choices !== undefined) {
+          if (
+            !Array.isArray(choices) ||
+            !choices.length ||
+            choices.length > 32 ||
+            !choices.every(fits)
+          ) {
+            return invalid(
+              'expected 1 to 32 strings of a valid length in enum'
+            );
+          }
+          const names = choices.map(choice => JSON.stringify(choice));
+          const text = `expected ${names.join(' or ')}`;
+          return (value, path) =>
+            fits(value) && choices.includes(value)
+              ? undefined
+              : { path, text, isChoice: true };
         }
-        validate = value =>
-          typeof value === 'string' &&
-          Array.from(value).length >= minLength &&
-          Array.from(value).length <= maxLength &&
-          (!choices || choices.includes(value));
-        break;
+        return (value, path) => {
+          if (fits(value)) {
+            return undefined;
+          }
+          const text =
+            typeof value !== 'string'
+              ? 'expected a string'
+              : Array.from(value).length > maxLength
+                ? `too long, at most ${maxLength} characters`
+                : `too short, at least ${minLength} characters`;
+          return { path, text };
+        };
       }
       case 'number':
       case 'integer': {
-        keys.add('minimum');
-        keys.add('maximum');
-        const { minimum, maximum, type } = definition;
-        if (
-          (minimum !== undefined &&
-            (typeof minimum !== 'number' || !Number.isFinite(minimum))) ||
-          (maximum !== undefined &&
-            (typeof maximum !== 'number' || !Number.isFinite(maximum))) ||
-          (typeof minimum === 'number' &&
-            typeof maximum === 'number' &&
-            minimum > maximum)
-        ) {
-          throw new AIError('invalid_request');
-        }
-        validate = value =>
+        only('type', 'minimum', 'maximum');
+        const { minimum = -Infinity, maximum = Infinity, type } = definition;
+        const isBound = (value: unknown, open: number): value is number =>
           typeof value === 'number' &&
-          Number.isFinite(value) &&
-          (type !== 'integer' || Number.isSafeInteger(value)) &&
-          (minimum === undefined || value >= (minimum as number)) &&
-          (maximum === undefined || value <= (maximum as number));
-        break;
+          (Number.isFinite(value) || value === open);
+        if (
+          !isBound(minimum, -Infinity) ||
+          !isBound(maximum, Infinity) ||
+          minimum > maximum
+        ) {
+          return invalid('expected minimum and maximum in order');
+        }
+        return (value, path) => {
+          const text =
+            typeof value !== 'number' || !Number.isFinite(value)
+              ? 'expected a number'
+              : type === 'integer' && !Number.isSafeInteger(value)
+                ? 'expected a whole number'
+                : value < minimum
+                  ? `expected at least ${minimum}`
+                  : value > maximum
+                    ? `expected at most ${maximum}`
+                    : undefined;
+          return text === undefined ? undefined : { path, text };
+        };
       }
       case 'boolean':
-        validate = value => typeof value === 'boolean';
-        break;
+        only('type');
+        return expect(
+          value => typeof value === 'boolean',
+          'expected a boolean'
+        );
       case 'null':
-        validate = value => value === null;
-        break;
+        only('type');
+        return expect(value => value === null, 'expected null');
       case 'array': {
-        for (const key of ['items', 'maxItems', 'minItems']) {
-          keys.add(key);
-        }
-        const { maxItems } = definition;
-        const minItems = definition.minItems ?? 0;
+        only('type', 'items', 'maxItems', 'minItems');
+        const { maxItems, minItems = 0 } = definition;
         if (!count(maxItems, 100) || !count(minItems, maxItems)) {
-          throw new AIError('invalid_request');
+          return invalid(
+            'expected maxItems up to 100, and no less than minItems'
+          );
         }
-        const child = compile(definition.items, depth + 1);
-        validate = value =>
-          Array.isArray(value) &&
-          value.length >= minItems &&
-          value.length <= maxItems &&
-          value.every(child);
-        break;
+        const child = compile(definition.items, depth + 1, inside('items'));
+        return (value, path) => {
+          if (!Array.isArray(value)) {
+            return { path, text: 'expected an array' };
+          }
+          if (value.length < minItems) {
+            return { path, text: `expected at least ${minItems} items` };
+          }
+          if (value.length > maxItems) {
+            return { path, text: `expected at most ${maxItems} items` };
+          }
+          for (const [index, item] of value.entries()) {
+            const problem = child(item, `${path}[${index}]`);
+            if (problem) {
+              return problem;
+            }
+          }
+          return undefined;
+        };
       }
       case 'object': {
-        for (const key of ['properties', 'required', 'additionalProperties']) {
-          keys.add(key);
-        }
+        only('type', 'properties', 'required', 'additionalProperties');
         const { properties, required, additionalProperties } = definition;
+        if (!record(properties) || Object.keys(properties).length > 32) {
+          return invalid('expected up to 32 properties');
+        }
         if (
-          !record(properties) ||
-          Object.keys(properties).length > 32 ||
           !Array.isArray(required) ||
           new Set(required).size !== required.length ||
-          required.some(
-            key => typeof key !== 'string' || !Object.hasOwn(properties, key)
-          ) ||
-          additionalProperties !== false
+          !required.every(
+            (key): key is string =>
+              typeof key === 'string' && Object.hasOwn(properties, key)
+          )
         ) {
-          throw new AIError('invalid_request');
+          return invalid('expected required to list properties once');
         }
+        assert(
+          additionalProperties === false,
+          'expected additionalProperties: false'
+        );
         const children = new Map(
           Object.entries(properties).map(([key, child]) => {
-            if (!key || key.length > 64 || forbidden.has(key)) {
-              throw new AIError('invalid_request');
-            }
-            return [key, compile(child, depth + 1)];
+            assert(
+              !!key && key.length <= 64 && !forbidden.has(key),
+              'expected property names of 1 to 64 characters'
+            );
+            return [key, compile(child, depth + 1, inside(key))];
           })
         );
-        validate = value =>
-          record(value) &&
-          required.every(key => Object.hasOwn(value, key)) &&
-          Object.entries(value).every(
-            ([key, item]) => children.get(key)?.(item as AIJson) === true
+        return (value, path) => {
+          if (!record(value)) {
+            return { path, text: 'expected an object' };
+          }
+          const member = (key: string) => (path ? `${path}.${key}` : key);
+          let first: Problem | undefined;
+          for (const [key, child] of children) {
+            const at = member(key);
+            if (Object.hasOwn(value, key)) {
+              const problem = child(value[key] as AIJson, at);
+              if (problem?.isChoice && problem.path === at) {
+                return problem;
+              }
+              first ??= problem && { ...problem, isChoice: false };
+            } else if (required.includes(key)) {
+              first ??= { path: at, text: 'missing', isMissing: true };
+            }
+          }
+          const unknown = Object.keys(value).find(key => !children.has(key));
+          return (
+            first ??
+            (unknown === undefined
+              ? undefined
+              : { path: member(unknown), text: 'unknown property' })
           );
-        break;
+        };
       }
       default:
-        throw new AIError('invalid_request');
+        return invalid('unknown type');
     }
-    if (Object.keys(definition).some(key => !keys.has(key))) {
-      throw new AIError('invalid_request');
-    }
-    return validate;
   };
-  const validate = compile(schema, 0);
-  return { schema: schema as AIToolSchema, validate };
+  const check = compile(schema, 0, '');
+  return {
+    schema: schema as AIToolSchema,
+    validate: (value: AIJson) => !check(value, ''),
+    explain(value: AIJson) {
+      const problem = check(value, '');
+      return (
+        problem &&
+        plainText(`${problem.path || 'value'}: ${problem.text}`, maxProblem)
+      );
+    },
+  };
+}
+
+/** One line, without characters that could reorder or hide what follows. */
+export function plainText(value: string, maximum: number) {
+  const text = value
+    .replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ')
+    .trim();
+  const characters = Array.from(text);
+  return characters.length > maximum
+    ? characters.slice(0, maximum - 1).join('') + '…'
+    : text;
 }

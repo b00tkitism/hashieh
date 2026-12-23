@@ -1,6 +1,7 @@
 import { I18n } from '@affine/i18n';
 
-import { asksForServers, type Permission } from './grants';
+import { plainText } from './ai-schema';
+import { asksForServers, type Permission, toolNetwork } from './grants';
 import type { Manifest } from './manifest';
 
 // Reading needs no capability, so it belongs in every approval.
@@ -36,12 +37,28 @@ function serverDescription(manifest: Manifest) {
     .join(' ');
 }
 
+/** What the plugin offers to chat, for people. The text is the author's. */
+const toolDescriptions = ({ contributes }: Manifest) =>
+  contributes.aiTools
+    .map(({ id, description, network }) => {
+      const text = `${id}: “${plainText(description, 400)}”`;
+      return network
+        ? I18n['com.affine.plugins.permission.tool-network']({ tool: text })
+        : text;
+    })
+    .join(' ');
+
 const describe = (
   manifest: Manifest,
   capability: Manifest['capabilities'][number]
 ) =>
-  permissionDescription(capability) +
-  (capability === 'net' ? ` ${serverDescription(manifest)}` : '');
+  [
+    permissionDescription(capability),
+    capability === 'net' && serverDescription(manifest),
+    capability === 'ai.tools' && toolDescriptions(manifest),
+  ]
+    .filter(Boolean)
+    .join(' ');
 
 /** Everything the user approves by installing, and what may be asked later. */
 export function permissionDescriptions(manifest: Manifest) {
@@ -57,6 +74,9 @@ export function permissionDescriptions(manifest: Manifest) {
 
 /** The text of a question that a running plugin causes. */
 export function permissionQuestion(manifest: Manifest, permission: Permission) {
+  if (permission === toolNetwork) {
+    return I18n['com.affine.plugins.permission.ai-tools-network']();
+  }
   if (permission.startsWith('net:')) {
     return permissionDescription('net');
   }
@@ -70,6 +90,10 @@ export function requestedAccess(manifest: Manifest): string[] {
     ...(manifest.optionalCapabilities ?? []).map(key => `${key} (optional)`),
     ...(manifest.hosts ?? []).map(host =>
       host === '*' ? 'Servers that you allow' : `Server ${host}`
+    ),
+    ...manifest.contributes.aiTools.map(
+      ({ id, kind, network }) =>
+        `AI action ${id} (${kind}${network ? ', network' : ''})`
     ),
   ];
 }

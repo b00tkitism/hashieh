@@ -6130,6 +6130,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.permission.ai-tools"](): string;
     /**
+      * `Let AFFiNE chat use actions that contact servers. The AI chooses what they send, and text in a note can influence it.`
+      */
+    ["com.affine.plugins.permission.ai-tools-network"](): string;
+    /**
       * `{{tool}} (contacts servers)`
       */
     ["com.affine.plugins.permission.tool-network"](options: {

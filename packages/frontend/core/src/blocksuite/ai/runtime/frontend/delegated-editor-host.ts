@@ -4,7 +4,11 @@ import type {
   DelegatedToolName,
   DelegatedToolRequest,
 } from '@affine/realtime';
-import type { PluginAIBridge, PluginAIIdentity } from '@affine-ext/host/ai';
+import type {
+  PluginAIBridge,
+  PluginAIIdentity,
+  PluginAIScope,
+} from '@affine-ext/host/ai';
 import {
   type EditorHost,
   SurfaceSelection,
@@ -48,6 +52,47 @@ const pluginCapabilities: DelegatedToolName[] = [
   'frontend_invoke_plugin_tool',
 ];
 
+// Longer than the server waits for an answer, at one state per upsert.
+const KNOWN_STATES = 200;
+
+// Codes of the plugin host that chat may see, and whether calling the tool
+// again can help, perhaps with other arguments. Any other failure is reported
+// without its text.
+const pluginErrors: Record<string, boolean> = {
+  invalid_request: true,
+  limit_exceeded: true,
+  busy: true,
+  offline: true,
+  transport: true,
+  stale_context: true,
+  permission_denied: false,
+  tool_unavailable: false,
+  unavailable: false,
+  duplicate_request: false,
+  timeout: false,
+  cancelled: false,
+  quota: false,
+  conflict: false,
+  provider: false,
+  filtered: false,
+  tool_failed: false,
+};
+
+function pluginError(error: unknown) {
+  if (
+    !(error instanceof Error && error.name === 'AIError' && 'code' in error) ||
+    !Object.hasOwn(pluginErrors, String(error.code))
+  ) {
+    return { code: 'PLUGIN_TOOL_FAILED', retryable: false };
+  }
+  const code = String(error.code);
+  return {
+    code: code === 'stale_context' ? 'EDITOR_STATE_CHANGED' : code,
+    retryable: pluginErrors[code],
+    message: error.message.trim().slice(0, 500),
+  };
+}
+
 const reportConnectionFailure = () => {
   console.warn('Delegated editor connection unavailable.');
 };
@@ -74,6 +119,12 @@ export class DelegatedEditorHost {
   private disposed = false;
   private metadataSignature = '';
   private publishedEditorStateId?: string;
+  private documentRevision = 0;
+  /** What the server may still name in a request, the newest last. */
+  private readonly publishedStates = new Map<
+    string,
+    ReturnType<DelegatedEditorHost['snapshot']>
+  >();
   private readonly inFlight = new Map<
     string,
     {
@@ -129,7 +180,10 @@ export class DelegatedEditorHost {
       this.scheduleStateUpsert();
     };
     this.blockSubscription =
-      this.options.host.store.slots.blockUpdated.subscribe(changed);
+      this.options.host.store.slots.blockUpdated.subscribe(() => {
+        this.documentRevision++;
+        changed();
+      });
     this.metadataSignature = this.getMetadataSignature();
     this.pluginUnsubscribe = this.options.plugins?.subscribe(() => {
       this.refreshMetadataState(true);
@@ -231,9 +285,48 @@ export class DelegatedEditorHost {
       getLiveEditorMode(this.options.host),
       this.options.host.store.readonly$.value,
       this.getSelectionSignature(),
-      this.options.plugins?.accountId(),
-      this.pluginTools(),
+      this.getToolsSignature(),
     ]);
+  }
+
+  // A plugin that starts knows more about its tools, but they are the same.
+  private getToolsSignature() {
+    return JSON.stringify([
+      this.options.plugins?.accountId(),
+      this.pluginTools().map(tool => {
+        const { id, revision } = tool as { id?: unknown; revision?: unknown };
+        return [id, revision];
+      }),
+    ]);
+  }
+
+  /** The parts of the state that a plugin's tool can depend on. */
+  private snapshot() {
+    return {
+      session: this.options.plugins?.accountId(),
+      document: this.documentRevision,
+      selection: this.getSelectionSignature(),
+      tools: this.getToolsSignature(),
+    };
+  }
+
+  private isUnchanged(
+    editorStateId: string,
+    part: keyof ReturnType<DelegatedEditorHost['snapshot']>
+  ) {
+    const state = this.publishedStates.get(editorStateId);
+    return !!state && state[part] === this.snapshot()[part];
+  }
+
+  /** Whether what a tool depends on is as it was when the model called it. */
+  private isCurrent(editorStateId: string, scope: PluginAIScope) {
+    this.refreshMetadataState(true);
+    if (this.disposed || !this.isUnchanged(editorStateId, 'session')) {
+      return false;
+    }
+    return scope === 'editor'
+      ? editorStateId === this.editorStateId && this.isFocused()
+      : this.isUnchanged(editorStateId, scope);
   }
 
   private refreshMetadataState(scheduleUpsert = false) {
@@ -330,6 +423,12 @@ export class DelegatedEditorHost {
           if (this.disposed) return;
           this.refreshMetadataState();
           const editorStateId = this.editorStateId;
+          this.publishedStates.delete(editorStateId);
+          this.publishedStates.set(editorStateId, this.snapshot());
+          for (const id of this.publishedStates.keys()) {
+            if (this.publishedStates.size <= KNOWN_STATES) break;
+            this.publishedStates.delete(id);
+          }
           await this.options.realtime.request(
             'copilot.delegated.editor.upsert',
             {
@@ -378,12 +477,26 @@ export class DelegatedEditorHost {
       await this.sendError(request, 'FRONTEND_TIMEOUT');
       return;
     }
-    if (request.editorStateId !== this.editorStateId) {
+    const pluginRequest = pluginCapabilities.includes(request.tool);
+    const isInvocation = request.tool === 'frontend_invoke_plugin_tool';
+    // The plugin host knows what the called tool depends on, and checks it
+    // before and while the tool runs.
+    let scope: PluginAIScope = 'editor';
+    const isCurrent = (required: PluginAIScope = 'editor') => {
+      scope = required;
+      return this.isCurrent(request.editorStateId, required);
+    };
+    const isAnswerable = () =>
+      isInvocation
+        ? this.isCurrent(request.editorStateId, scope)
+        : pluginRequest
+          ? this.isUnchanged(request.editorStateId, 'tools')
+          : request.editorStateId === this.editorStateId;
+    if (!isInvocation && !isAnswerable()) {
       await this.sendError(request, 'EDITOR_STATE_CHANGED');
       return;
     }
-    const pluginRequest = pluginCapabilities.includes(request.tool);
-    if (pluginRequest && (!this.pluginSupport?.enabled || !this.isFocused())) {
+    if (pluginRequest && !this.pluginSupport?.enabled) {
       await this.sendError(request, 'PLUGIN_TOOL_UNAVAILABLE', false);
       return;
     }
@@ -399,16 +512,13 @@ export class DelegatedEditorHost {
     );
     this.inFlight.set(request.requestId, { identity, abort });
     try {
-      const result = await this.execute(request, abort.signal);
+      const result = await this.execute(request, abort.signal, isCurrent);
       if (abort.signal.aborted) {
         if (timedOut) await this.sendError(request, 'FRONTEND_TIMEOUT', false);
         return;
       }
       this.refreshMetadataState(true);
-      if (
-        request.editorStateId !== this.editorStateId ||
-        (pluginRequest && !this.isFocused())
-      ) {
+      if (!isAnswerable()) {
         await this.sendError(request, 'EDITOR_STATE_CHANGED');
         return;
       }
@@ -428,17 +538,16 @@ export class DelegatedEditorHost {
         }
       );
       if (response.accepted === false) abort.abort();
-    } catch {
+    } catch (error) {
       const cancelled = abort.signal.aborted;
       abort.abort();
       if (timedOut) {
         await this.sendError(request, 'FRONTEND_TIMEOUT', false);
       } else if (!cancelled) {
-        await this.sendError(
-          request,
-          pluginRequest ? 'PLUGIN_TOOL_FAILED' : 'FRONTEND_READ_FAILED',
-          !pluginRequest
-        );
+        const { code, retryable, message } = pluginRequest
+          ? pluginError(error)
+          : { code: 'FRONTEND_READ_FAILED', retryable: true };
+        await this.sendError(request, code, retryable, message);
       }
     } finally {
       clearTimeout(timeout);
@@ -460,7 +569,11 @@ export class DelegatedEditorHost {
     return document.visibilityState === 'visible' && document.hasFocus();
   }
 
-  private async execute(request: DelegatedToolRequest, signal: AbortSignal) {
+  private async execute(
+    request: DelegatedToolRequest,
+    signal: AbortSignal,
+    isCurrent: (scope?: PluginAIScope) => boolean
+  ) {
     switch (request.tool) {
       case 'frontend_get_editor_state':
         return readEditorState(this.options.host, this.editorStateId);
@@ -503,17 +616,11 @@ export class DelegatedEditorHost {
         const result = await plugins.invoke(
           {
             ...identity,
+            editorStateId: request.editorStateId,
             requestId: request.requestId,
             signal,
-            current: () => {
-              this.refreshMetadataState(true);
-              return (
-                !this.disposed &&
-                this.isFocused() &&
-                this.editorStateId === request.editorStateId &&
-                plugins.accountId() === identity.account
-              );
-            },
+            current: scope =>
+              isCurrent(scope) && plugins.accountId() === identity.account,
           },
           id,
           revision,
@@ -566,13 +673,14 @@ export class DelegatedEditorHost {
   private sendError(
     request: DelegatedToolRequest,
     code: string,
-    retryable = true
+    retryable = true,
+    message = 'The requested editor operation could not complete.'
   ) {
     return this.options.realtime.request('copilot.delegated.tool.respond', {
       ...this.identity(request),
       error: {
         code,
-        message: 'The requested editor operation could not complete.',
+        message,
         retryable,
       },
     });

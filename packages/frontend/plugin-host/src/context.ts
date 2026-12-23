@@ -1,4 +1,5 @@
-import { aiContext, AIError } from './ai';
+import { aiContext } from './ai';
+import { toolContext } from './ai-tool-context';
 import { pluginAssets } from './assets';
 import { dataAPI } from './data';
 import { PluginError } from './errors';
@@ -9,7 +10,7 @@ import { abortable } from './lifetime';
 import { localStorageAPI } from './local';
 import { pluginLog } from './log';
 import { moduleVersions } from './module-versions';
-import { networkAPI } from './net';
+import { networkAPI, type NetworkOptions } from './net';
 import { openExternal } from './oauth';
 import { platformUI } from './platform-ui';
 import type { Entry, Handler, Mount, Options } from './plugin';
@@ -39,33 +40,31 @@ export function createContext(
       );
     }
   };
-  /** Without the limits for the time that one of the plugin's AI tools runs. */
-  const checkCapability = (capability?: string) => {
-    lifetime.assertActive();
-    if (capability === 'storage') {
-      checkInstallation();
-    }
-    if (capability) {
-      host.grants.check(entry, capability);
+  // A tool's handler reads through a context of its own. Everything else that
+  // the plugin does meanwhile, such as saving a draft, goes on as usual.
+  const checkCaller = () => {
+    if (host.ai.isRunning()) {
+      throw new PluginError(
+        'permission_denied',
+        'An AI tool can only read, through the context that run() receives'
+      );
     }
   };
   const check = (capability?: string) => {
     lifetime.assertActive();
-    if (
-      host.ai.isRunning(entry) &&
-      (capability === 'storage' || capability === 'workspace.write')
-    ) {
-      throw new AIError('permission_denied');
+    if (capability) {
+      checkCaller();
+      if (capability === 'storage') {
+        checkInstallation();
+      }
+      host.grants.check(entry, capability);
     }
-    checkCapability(capability);
   };
   const checkInteractive = () => {
     check();
-    if (host.ai.isRunning(entry)) {
-      throw new AIError('permission_denied');
-    }
+    checkCaller();
   };
-  const data = dataAPI(
+  const { reads, ...data } = dataAPI(
     host.binding,
     id,
     lifetime,
@@ -84,12 +83,69 @@ export function createContext(
     id,
     lifetime,
     () => check('storage'),
-    checkInstallation,
-    {
-      check: () => checkCapability('storage'),
-      ready: () => host.ai.ended(entry),
-    }
+    checkInstallation
   );
+  const settings = preferences.context(entry, () => {
+    checkInteractive();
+    checkInstallation();
+  });
+  const storage = {
+    ...data.storage,
+    local: localStorageAPI(
+      () => host.dataAccount,
+      id,
+      host.binding,
+      check,
+      lifetime.signal,
+      checkInstallation,
+      {
+        lifetime,
+        isApproved: () =>
+          entry.source.savedApproval === undefined ||
+          entry.source.savedApproval ===
+            options.storage.getItem(`enabled:${id}`),
+        unsaved: changes =>
+          offerUnsavedChanges(
+            host.unsavedWork,
+            manifest,
+            changes,
+            options.nativeSave
+          ),
+      }
+    ),
+    device: preferences.deviceStorage(id, lifetime, check),
+  };
+  const network: NetworkOptions = {
+    lifetime,
+    platform: options.platform,
+    send: options.net,
+    check: () => check('net'),
+    allowed: url => host.grants.has(entry, url),
+    async allow(url, signal) {
+      if (!host.grants.has(entry, url)) {
+        checkInteractive();
+        await abortable(signal, host.grants.request(entry, url));
+      }
+      return host.grants.signal(entry, url);
+    },
+    isApp: (url, anyPort) => host.grants.isApp(url, anyPort),
+  };
+  const toolSources = {
+    entry,
+    binding: host.binding,
+    grants: host.grants,
+    allow: host.ai.allow.bind(host.ai),
+    docs: reads,
+    search,
+    storage,
+    settings,
+    secrets,
+    // A document can make the model name a server, so never ask about one.
+    net: networkAPI({
+      ...network,
+      allow: async url => host.grants.signal(entry, url),
+    }),
+  };
 
   return {
     plugin: Object.freeze({
@@ -111,7 +167,10 @@ export function createContext(
       >,
     }),
     signal: lifetime.signal,
-    ai: { ...aiContext(host, entry, options), ...host.ai.context(entry) },
+    ai: {
+      ...aiContext(host, entry, options),
+      ...host.ai.context(entry, call => toolContext(toolSources, call)),
+    },
     selection: actions.selection,
     ...pluginAssets(entry, check),
     ...platformFiles(lifetime, options.nativeSave),
@@ -163,32 +222,7 @@ export function createContext(
     },
     ...data,
     docs: { ...data.docs, references: search.references },
-    storage: {
-      ...data.storage,
-      local: localStorageAPI(
-        () => host.dataAccount,
-        id,
-        host.binding,
-        check,
-        lifetime.signal,
-        checkInstallation,
-        {
-          lifetime,
-          isApproved: () =>
-            entry.source.savedApproval === undefined ||
-            entry.source.savedApproval ===
-              options.storage.getItem(`enabled:${id}`),
-          unsaved: changes =>
-            offerUnsavedChanges(
-              host.unsavedWork,
-              manifest,
-              changes,
-              options.nativeSave
-            ),
-        }
-      ),
-      device: preferences.deviceStorage(id, lifetime, check),
-    },
+    storage,
     commands: {
       ...actions.commands,
       ...host.docMenus.context(manifest.contributes, lifetime),
@@ -213,26 +247,9 @@ export function createContext(
       },
       secrets.pin
     ),
-    settings: preferences.context(entry, () => {
-      checkInteractive();
-      checkInstallation();
-    }),
+    settings,
     permissions: host.grants.context(entry, checkInteractive),
-    net: networkAPI({
-      lifetime,
-      platform: options.platform,
-      send: options.net,
-      check: () => check('net'),
-      allowed: url => host.grants.has(entry, url),
-      async allow(url, signal) {
-        if (!host.grants.has(entry, url)) {
-          checkInteractive();
-          await abortable(signal, host.grants.request(entry, url));
-        }
-        return host.grants.signal(entry, url);
-      },
-      isApp: (url, anyPort) => host.grants.isApp(url, anyPort),
-    }),
+    net: networkAPI(network),
     search: {
       query: search.query,
       onDidChangeIndex: search.onDidChangeIndex,

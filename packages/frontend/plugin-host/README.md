@@ -56,9 +56,12 @@ account they began with.
 
 The unpublished SDK 1.0 contract exposes separately approved generation and
 chat-tool capabilities. The host binds requests to the account, workspace,
-document and exact installed revision. Tools expose bounded JSON schemas and
-cannot use the AI handler path for private storage, command dispatch or direct
-document writes. Plugins remain trusted renderer code, not sandboxed code.
+document and exact installed revision. Tools expose bounded JSON schemas.
+Their handlers read through a context of their own. Until a handler first awaits
+something, the host also denies it storage, writes, commands, AI and the network
+through the plugin's normal context and through the exports of other plugins.
+After that it looks like any other work of its plugin, which goes on for the user
+meanwhile. Plugins remain trusted renderer code, not sandboxed code.
 
 Proposed edits are inert until the user confirms in the host review dialog.
 Text replacements and native Edgeless shapes/connectors are fully staged and

@@ -1497,6 +1497,7 @@
   "com.affine.plugins.permission.net": "Contact servers on the internet. This can send out anything the plugin can read.",
   "com.affine.plugins.permission.ai-generate": "Send explicitly supplied text to AFFiNE AI. May use your AI quota.",
   "com.affine.plugins.permission.ai-tools": "Let AFFiNE chat use actions of this plugin. Their results go to your AI provider and can contain notes and data that the plugin keeps. Edits require separate confirmation.",
+  "com.affine.plugins.permission.ai-tools-network": "Let AFFiNE chat use actions that contact servers. The AI chooses what they send, and text in a note can influence it.",
   "com.affine.plugins.permission.tool-network": "{{tool}} (contacts servers)",
   "com.affine.plugins.permission.servers": "Servers: {{servers}}.",
   "com.affine.plugins.permission.other-servers": "It asks you before it contacts any other server.",

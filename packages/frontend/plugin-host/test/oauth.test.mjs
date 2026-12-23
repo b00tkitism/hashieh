@@ -429,24 +429,13 @@ for (const resumed of [false, true]) {
     }
     const reply = address || answer(await device.next());
     // ai-tools.test.mjs runs a real tool; this needs only its record.
-    const task = {
+    host.ai.running.add({
       owner: host.entries.get(id),
       controller: new AbortController(),
-    };
-    host.ai.running.add(task);
+    });
     device.inbox.receive(reply);
     const { params, secrets } = await received.promise;
-    const saved = secrets.set('tokens', params.code);
-    await assert.rejects(context.secrets.set('tokens', 'x'), {
-      code: 'permission_denied',
-    });
-    await quiet();
-    const { store } = host.secrets;
-    const owner = { plugin: id, account: 'alice' };
-    assert.equal(await store.get(owner, 'data:tokens'), undefined);
-    task.controller.abort();
-    host.ai.running.delete(task);
-    await saved;
+    await secrets.set('tokens', params.code);
     assert.equal(await context.secrets.get('tokens'), code);
   });
 }

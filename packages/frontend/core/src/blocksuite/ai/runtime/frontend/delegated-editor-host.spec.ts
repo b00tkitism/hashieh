@@ -181,6 +181,14 @@ async function setup({
   };
 }
 
+type State = Awaited<ReturnType<typeof setup>>;
+type AIToolScope = Parameters<
+  Parameters<PluginAIBridge['invoke']>[0]['current']
+>[0];
+
+const aiError = (code: string, message = '') =>
+  Object.assign(new Error(message), { name: 'AIError', code });
+
 describe('delegated plugin tool integration', () => {
   test('a rejected response aborts the proposal scope after tool execution', async () => {
     const state = await setup();
@@ -345,6 +353,162 @@ describe('delegated plugin tool integration', () => {
       );
     }
   );
+
+  /** The plugin host says how much of the editor a tool depends on. */
+  const binding = (scope?: AIToolScope) => async (state: State) => {
+    const pending = Promise.withResolvers<unknown>();
+    state.plugins.invoke.mockImplementation(async identity => {
+      if (!identity.current(scope)) throw aiError('stale_context');
+      const result = await pending.promise;
+      if (!identity.current(scope)) throw aiError('stale_context');
+      return result;
+    });
+    return pending;
+  };
+  const changes = {
+    document: (state: State) => state.blockUpdated.next(),
+    range: (state: State) => state.select(3),
+    focus: () => {
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      window.dispatchEvent(new Event('blur'));
+    },
+  };
+
+  test.each([
+    ['session', 'document', true],
+    ['session', 'range', true],
+    ['session', 'focus', true],
+    ['document', 'range', true],
+    ['document', 'focus', true],
+    ['document', 'document', false],
+    ['selection', 'document', true],
+    ['selection', 'range', false],
+    ['editor', 'document', false],
+    ['editor', 'range', false],
+    ['editor', 'focus', false],
+  ] as const)(
+    'a tool bound to the %s, when the %s changes, answers: %s',
+    async (scope, change, delivered) => {
+      // Before the request arrives, and while the tool runs.
+      for (const early of [true, false]) {
+        const state = await setup();
+        const pending = await binding(scope)(state);
+        const request = state.request();
+        if (early) changes[change](state);
+        state.events.next(request);
+        await vi.advanceTimersByTimeAsync(0);
+        if (!early) changes[change](state);
+        pending.resolve({ text: 'answer' });
+        await vi.advanceTimersByTimeAsync(0);
+        const [response] = state.responses();
+        // The server compares the identity with the one of its request.
+        expect(response.editorStateId).toBe(request.editorStateId);
+        if (delivered) {
+          expect(response.result).toMatchObject({
+            editor_state_id: request.editorStateId,
+            result: { text: 'answer' },
+          });
+        } else {
+          expect(response.error).toMatchObject({
+            code: 'EDITOR_STATE_CHANGED',
+            retryable: true,
+          });
+        }
+        vi.mocked(document.hasFocus).mockReturnValue(true);
+      }
+    }
+  );
+
+  test('another account discards the result of every tool', async () => {
+    const state = await setup();
+    const pending = await binding('session')(state);
+    state.events.next(state.request());
+    await vi.advanceTimersByTimeAsync(0);
+    state.plugins.accountId.mockReturnValue('different');
+    pending.resolve({ text: 'must not escape' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()[0].error).toMatchObject({
+      code: 'EDITOR_STATE_CHANGED',
+    });
+  });
+
+  test('an edit just before a request does not hide the tools', async () => {
+    const state = await setup();
+    const request = state.request('frontend_list_plugin_tools');
+    state.blockUpdated.next();
+    changes.focus();
+    state.events.next(request);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()[0].result).toEqual({
+      editor_state_id: request.editorStateId,
+      tools: [state.descriptor],
+    });
+  });
+
+  test('a plugin that starts for a call does not end the call', async () => {
+    const state = await setup();
+    const pending = await binding('editor')(state);
+    state.events.next(state.request());
+    await vi.advanceTimersByTimeAsync(0);
+    // The same tool, now with everything that its plugin knows about it.
+    state.plugins.list.mockReturnValue([
+      { ...state.descriptor, outputSchema: { type: 'null' } },
+    ]);
+    state.changes.next();
+    pending.resolve({ text: 'answer' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.responses()[0].result).toMatchObject({
+      result: { text: 'answer' },
+    });
+  });
+
+  test.each([
+    ['invalid_request', 'invalid_request', true],
+    ['limit_exceeded', 'limit_exceeded', true],
+    ['busy', 'busy', true],
+    ['offline', 'offline', true],
+    ['transport', 'transport', true],
+    ['stale_context', 'EDITOR_STATE_CHANGED', true],
+    ['permission_denied', 'permission_denied', false],
+    ['tool_unavailable', 'tool_unavailable', false],
+    ['duplicate_request', 'duplicate_request', false],
+    ['timeout', 'timeout', false],
+    ['tool_failed', 'tool_failed', false],
+  ])(
+    'chat learns that a tool failed with %s',
+    async (code, sent, retryable) => {
+      const state = await setup();
+      state.plugins.invoke.mockRejectedValue(
+        aiError(code, 'nodes[2].key: too long' + ' '.repeat(600))
+      );
+      state.events.next(state.request());
+      await vi.advanceTimersByTimeAsync(0);
+      const error = state.responses()[0].error as { message: string };
+      expect(error).toMatchObject({ code: sent, retryable });
+      expect(error.message).toContain('nodes[2].key: too long');
+      expect(error.message.length).toBeLessThanOrEqual(500);
+    }
+  );
+
+  test('an unknown code or a raw exception stays on this device', async () => {
+    const state = await setup();
+    for (const error of [
+      aiError('secret_code', 'private text'),
+      new TypeError('private text'),
+    ]) {
+      state.plugins.invoke.mockRejectedValueOnce(error);
+      state.events.next(state.request());
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(state.responses()).toHaveLength(2);
+    for (const { error } of state.responses()) {
+      expect(error).toMatchObject({
+        code: 'PLUGIN_TOOL_FAILED',
+        retryable: false,
+      });
+    }
+    expect(JSON.stringify(state.responses())).not.toMatch(/private|secret/);
+  });
 
   test('only matching cancellation aborts pending invocation and suppresses late response', async () => {
     const state = await setup();

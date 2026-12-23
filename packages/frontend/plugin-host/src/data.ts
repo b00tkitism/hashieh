@@ -35,6 +35,14 @@ export function dataAPI(
     docs,
     tags,
     properties,
+    /** Handles that can never write, and do not wait to find out. */
+    reads: docsAPI({
+      ...context,
+      writer: false,
+      mayWrite: () => false,
+      authorizations: new WeakMap(),
+      writers: new WeakMap(),
+    }),
     canvas: canvasAPI(
       binding,
       lifetime,

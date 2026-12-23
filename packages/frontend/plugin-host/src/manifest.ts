@@ -1,6 +1,7 @@
 import { satisfies, valid, validRange } from 'semver';
 import { z } from 'zod';
 
+import { compileAIToolSchema } from './ai-schema';
 import { supportedSdkVersions } from './sdk-version';
 
 export const identifier = z
@@ -105,11 +106,22 @@ const view = z
     keepMounted: z.boolean().optional(),
   })
   .strict();
+function isToolInput(value: unknown) {
+  try {
+    const { schema } = compileAIToolSchema(value);
+    return 'type' in schema && schema.type === 'object';
+  } catch {
+    return false;
+  }
+}
 const aiTool = z
   .object({
     id: z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/),
     description: z.string().trim().min(1).max(400),
     kind: z.enum(['read', 'propose-edit']),
+    editor: z.enum(['page', 'edgeless']).optional(),
+    network: z.boolean().optional(),
+    inputSchema: z.record(z.unknown()).refine(isToolInput).optional(),
   })
   .strict();
 const link = z
@@ -203,7 +215,7 @@ export const manifest = z
         commands: z.array(command).default([]),
         slots: z.array(slot).default([]),
         views: z.array(view).default([]),
-        aiTools: z.array(aiTool).default([]),
+        aiTools: z.array(aiTool).max(16).default([]),
         settings: z.object({ $ref: file }).strict().optional(),
         blockFlavours: z
           .array(z.string().regex(/^[\w.-]+:[\w-]+$/))
@@ -237,6 +249,25 @@ export const manifest = z
     ) {
       reject('hosts requires the net capability', 'hosts');
     }
+    const requested = new Set([...capabilities, ...optionalCapabilities]);
+    contributes.aiTools.forEach(({ id, kind, network }, index) => {
+      const path = ['contributes', 'aiTools', index] as const;
+      const need = (
+        name: z.infer<typeof capability>,
+        ...field: ['kind' | 'network'] | []
+      ) => {
+        if (!requested.has(name)) {
+          reject(`Tool ${id} requires ${name}`, ...path, ...field);
+        }
+      };
+      need('ai.tools');
+      if (kind === 'propose-edit') {
+        need('workspace.write', 'kind');
+      }
+      if (network) {
+        need('net', 'network');
+      }
+    });
     contributes.commands.forEach((command, index) => {
       const path = ['contributes', 'commands', index, 'editor'] as const;
       for (const key of ['editor', 'docs'] as const) {

@@ -1,20 +1,27 @@
-import { aiAuthorization, AIError, safeAIError, sessionAIError } from './ai';
+import {
+  aiAuthorization,
+  AIError,
+  type AIErrorCode,
+  safeAIError,
+  sessionAIError,
+} from './ai';
 import type { AIProposalTicket } from './ai-proposals';
 import {
   type AIJson,
   type AIToolSchema,
   compileAIToolSchema,
   copyAIJson,
+  plainText,
 } from './ai-schema';
+import type { ToolCall, ToolContext } from './ai-tool-context';
+import { PluginError, type PluginErrorCode } from './errors';
+import { toolNetwork } from './grants';
 import type { Host } from './host';
 import { Signal } from './lifetime';
+import type { Manifest } from './manifest';
 import type { Entry, Options } from './plugin';
 
-export type AIToolContext = {
-  readonly signal: AbortSignal;
-  readonly workspaceId: string;
-  readonly docId: string;
-};
+type Dependence = 'selection' | 'document';
 
 export type AITool = {
   id: string;
@@ -23,12 +30,19 @@ export type AITool = {
   editor?: 'page' | 'edgeless';
   inputSchema: AIToolSchema;
   outputSchema: AIToolSchema;
-  run(input: AIJson, context: AIToolContext): AIJson | Promise<AIJson>;
+  network?: boolean;
+  dependsOn?: Dependence;
+  run(input: AIJson, context: ToolContext): AIJson | Promise<AIJson>;
 };
 
-export type AIToolDescriptor = Omit<AITool, 'run'> & {
+export type AIToolDescriptor = Omit<
+  AITool,
+  'run' | 'dependsOn' | 'outputSchema'
+> & {
   owner: { id: string; name: string; version: string };
   revision: string;
+  /** Unknown until the plugin has started. */
+  outputSchema?: AIToolSchema;
 };
 
 export type AIToolIdentity = {
@@ -40,20 +54,49 @@ export type AIToolIdentity = {
   editorStateId: string;
 };
 
+/**
+ * What must stay as it was when the model made the request. `session` is the
+ * account, document and chat alone. `editor` is everything, also the focus.
+ */
+export type AIToolScope = 'session' | Dependence | 'editor';
+
 export type AIToolInvocation = AIToolIdentity & {
   requestId: string;
   signal: AbortSignal;
-  current(): boolean;
+  /** Without an argument, the strictest scope. */
+  current(scope?: AIToolScope): boolean;
 };
 
-type Registration = {
+type CompiledSchema = ReturnType<typeof compileAIToolSchema>;
+
+/** A tool that the manifest names, perhaps before the plugin has started. */
+type Declaration = {
   owner: Entry;
   descriptor: AIToolDescriptor;
-  approved(): void;
-  input: ReturnType<typeof compileAIToolSchema>;
-  output: ReturnType<typeof compileAIToolSchema>;
-  run: AITool['run'];
+  input: CompiledSchema;
+  /** The first registration keeps the revision that chat already knows. */
+  used?: boolean;
 };
+
+type Registration = Declaration & {
+  approved(): void;
+  output: CompiledSchema;
+  scope: AIToolScope;
+  run: AITool['run'];
+  createContext: CreateContext;
+  /** A call that is over still runs here, so there can be no other. */
+  isLate?: boolean;
+};
+
+type Item = Declaration | Registration;
+
+type Task = {
+  owner: Entry;
+  registration?: Registration;
+  controller: AbortController;
+};
+
+export type CreateContext = (call: ToolCall) => ToolContext;
 
 export const aiToolLimits = Object.freeze({
   perPlugin: 16,
@@ -63,6 +106,8 @@ export const aiToolLimits = Object.freeze({
   inputBytes: 16_384,
   outputBytes: 65_536,
   timeoutMs: 10_000,
+  graceMs: 1000,
+  messageChars: 300,
 });
 
 function descriptorCopy(value: AIToolDescriptor): AIToolDescriptor {
@@ -79,16 +124,108 @@ function freeze(value: AIJson): AIJson {
   return value;
 }
 
+/** Compares JSON whatever the order of its keys. */
+function canonical(value: unknown) {
+  return JSON.stringify(value, (_, item: unknown) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item).toSorted(([a], [b]) => (a < b ? -1 : 1))
+        )
+      : item
+  );
+}
+
+const noInput = {
+  type: 'object',
+  properties: {},
+  required: [],
+  additionalProperties: false,
+} as const;
+
+const localId = (id: string) => id.slice(id.indexOf(':') + 1);
+const phaseOf = (id: string) => `ai-tool:${localId(id)}`;
+
+const isDeclared = (
+  { manifest }: Entry,
+  capability: Manifest['capabilities'][number]
+) =>
+  [...manifest.capabilities, ...(manifest.optionalCapabilities ?? [])].includes(
+    capability
+  );
+
+/** What chat learns from a code that the SDK's own methods throw. */
+const codes: Partial<Record<PluginErrorCode, AIErrorCode>> = {
+  permission_denied: 'permission_denied',
+  missing_capability: 'permission_denied',
+  busy: 'busy',
+  timeout: 'timeout',
+  offline: 'offline',
+  limit: 'limit_exceeded',
+  stale: 'stale_context',
+  closed: 'stale_context',
+};
+
+/**
+ * What chat may know about a handler's failure. Only the text of an `invalid`
+ * PluginError from the plugin is meant for it. The host's errors are of another
+ * class, and their text can name parts of a note.
+ */
+function handlerError(error: unknown) {
+  if (
+    !(error instanceof Error && error.name === 'PluginError' && 'code' in error)
+  ) {
+    return safeAIError(error, 'tool_failed');
+  }
+  const { code } = error;
+  if (code === 'invalid' && !(error instanceof PluginError)) {
+    const { message } = error as Error;
+    const text = plainText(message, aiToolLimits.messageChars);
+    return new AIError(
+      'invalid_request',
+      text && `The plugin says: ${JSON.stringify(text)}`
+    );
+  }
+  return new AIError(
+    (Object.hasOwn(codes, String(code)) && codes[code as PluginErrorCode]) ||
+      'tool_failed'
+  );
+}
+
+function checkedResult({ output }: Registration, value: unknown) {
+  let result: AIJson;
+  try {
+    result = copyAIJson(value, aiToolLimits.outputBytes);
+  } catch (error) {
+    throw error instanceof AIError && error.code === 'limit_exceeded'
+      ? new PluginError('limit', 'The result is larger than 64 KiB', {
+          cause: error,
+        })
+      : new PluginError('invalid', 'The result is not plain JSON', {
+          cause: error,
+        });
+  }
+  const problem = output.explain(result);
+  if (problem) {
+    throw new PluginError(
+      'invalid',
+      `The result does not match outputSchema. ${problem}`
+    );
+  }
+  return result;
+}
+
 export class AITools {
   readonly changes = new Signal<void>();
   private readonly registrations = new Map<string, Registration>();
-  private readonly running = new Set<{
-    owner: Entry;
-    registration: Registration;
-    controller: AbortController;
-  }>();
+  private readonly declarations = new WeakMap<
+    Entry,
+    Map<string, Declaration | undefined>
+  >();
+  private readonly running = new Set<Task>();
   private readonly received = new Map<string, number>();
   private descriptionBytes = 0;
+  /** How many handlers are on the call stack now. */
+  private handlers = 0;
 
   prepareProposal?: (
     owner: Entry,
@@ -104,30 +241,133 @@ export class AITools {
     private readonly options: Options
   ) {}
 
-  isRunning(owner: Entry) {
-    return [...this.running].some(task => task.owner === owner);
+  /**
+   * Whether a tool's handler called the code that runs now, also through
+   * another plugin's exports. This is exact until the handler first awaits
+   * something. What it does later looks like any other work of its plugin, so
+   * this keeps mistakes away and is no sandbox.
+   */
+  isRunning() {
+    return this.handlers > 0;
   }
 
-  /** Resolves when the tools that this plugin runs now are over. */
-  ended(owner: Entry) {
-    const running = [...this.running].filter(task => task.owner === owner);
-    return Promise.all(
-      running.map(async ({ controller: { signal } }) => {
-        if (!signal.aborted) {
-          await new Promise(resolve =>
-            signal.addEventListener('abort', resolve, { once: true })
-          );
-        }
-      })
+  /** Read for a handler, with the methods that are closed to it otherwise. */
+  allow<T>(read: () => T): T {
+    const { handlers } = this;
+    this.handlers = 0;
+    try {
+      return read();
+    } finally {
+      this.handlers = handlers;
+    }
+  }
+
+  private handle<T>(run: () => T): T {
+    this.handlers++;
+    try {
+      return run();
+    } finally {
+      this.handlers--;
+    }
+  }
+
+  context(owner: Entry, createContext: CreateContext) {
+    return {
+      registerTool: (tool: AITool) => this.register(owner, tool, createContext),
+    };
+  }
+
+  /** Undefined if the manifest's schema is too large to use. */
+  private declaration(owner: Entry, localId: string) {
+    const known = this.declarations.get(owner) ?? new Map();
+    this.declarations.set(owner, known);
+    if (known.has(localId)) {
+      return known.get(localId) as Declaration | undefined;
+    }
+    const { manifest } = owner;
+    const tool = manifest.contributes.aiTools.find(({ id }) => id === localId);
+    let declaration: Declaration | undefined;
+    if (tool) {
+      const { description, kind, editor, network } = tool;
+      try {
+        const input = compileAIToolSchema(tool.inputSchema ?? noInput);
+        declaration = {
+          owner,
+          input,
+          descriptor: {
+            id: `${manifest.id}:${localId}`,
+            owner: {
+              id: manifest.id,
+              name: manifest.name,
+              version: manifest.version,
+            },
+            revision: crypto.randomUUID(),
+            description,
+            kind,
+            ...(editor && { editor }),
+            ...(network && { network }),
+            inputSchema: input.schema,
+          },
+        };
+      } catch (error) {
+        owner.problems.report(phaseOf(localId), error);
+      }
+    }
+    known.set(localId, declaration);
+    return declaration;
+  }
+
+  /** Tools of plugins that have not started. Calling one starts its plugin. */
+  private waiting() {
+    return [...this.host.entries.values()].flatMap(owner =>
+      owner.status === 'configured'
+        ? owner.manifest.contributes.aiTools.flatMap(
+            ({ id }) => this.declaration(owner, id) ?? []
+          )
+        : []
     );
   }
 
-  context(owner: Entry) {
-    return { registerTool: (tool: AITool) => this.register(owner, tool) };
+  /** The manifest shows people a tool, so the code must offer the same. */
+  private assertDeclared(owner: Entry, tool: AITool, input: CompiledSchema) {
+    if (!owner.manifest.contributes.aiTools.length) {
+      return undefined;
+    }
+    const declaration = this.declaration(owner, tool.id);
+    if (!declaration) {
+      throw new AIError(
+        'invalid_request',
+        `contributes.aiTools does not declare ${tool.id}.`
+      );
+    }
+    const { descriptor } = declaration;
+    const different = (
+      [
+        ['kind', tool.kind],
+        ['description', tool.description.trim()],
+        ['editor', tool.editor],
+        ['network', tool.network || undefined],
+        ['inputSchema', input.schema],
+      ] as const
+    ).find(([key, value]) => canonical(descriptor[key]) !== canonical(value));
+    if (different) {
+      throw new AIError(
+        'invalid_request',
+        `${different[0]} of ${tool.id} differs from contributes.aiTools.`
+      );
+    }
+    return declaration;
   }
 
-  private register(owner: Entry, tool: AITool) {
-    if (this.isRunning(owner)) {
+  private register(owner: Entry, tool: AITool, createContext: CreateContext) {
+    if (this.isRunning()) {
+      throw new AIError('permission_denied');
+    }
+    if (owner.lifetime.disposed) {
+      throw new AIError('cancelled');
+    }
+    // Without the user's permission the tool stays hidden, and the plugin runs.
+    if (!isDeclared(owner, 'ai.tools')) {
       throw new AIError('permission_denied');
     }
     const approved = aiAuthorization(
@@ -136,7 +376,6 @@ export class AITools {
       this.options,
       'ai.tools'
     );
-    approved();
     if (
       !tool ||
       typeof tool.id !== 'string' ||
@@ -147,15 +386,21 @@ export class AITools {
       !['read', 'propose-edit'].includes(tool.kind) ||
       (tool.editor !== undefined &&
         !['page', 'edgeless'].includes(tool.editor)) ||
+      (tool.network !== undefined && typeof tool.network !== 'boolean') ||
+      (tool.dependsOn !== undefined &&
+        !['selection', 'document'].includes(tool.dependsOn)) ||
       typeof tool.run !== 'function'
     ) {
       throw new AIError('invalid_request');
     }
-    if (
-      tool.kind === 'propose-edit' &&
-      !this.host.grants.has(owner, 'workspace.write')
-    ) {
+    if (tool.kind === 'propose-edit' && !isDeclared(owner, 'workspace.write')) {
       throw new AIError('permission_denied');
+    }
+    if (tool.network && !isDeclared(owner, 'net')) {
+      throw new AIError(
+        'permission_denied',
+        'A tool with network: true needs the net capability.'
+      );
     }
     const id = `${owner.manifest.id}:${tool.id}`;
     if (this.registrations.has(id)) {
@@ -170,17 +415,24 @@ export class AITools {
     ) {
       throw new AIError('limit_exceeded');
     }
-    let input: ReturnType<typeof compileAIToolSchema>;
-    let output: ReturnType<typeof compileAIToolSchema>;
-    try {
-      input = compileAIToolSchema(tool.inputSchema);
-      output = compileAIToolSchema(tool.outputSchema);
-      if (!('type' in input.schema) || input.schema.type !== 'object') {
-        throw new AIError('invalid_schema');
+    const compile = (key: 'inputSchema' | 'outputSchema') => {
+      try {
+        return compileAIToolSchema(tool[key]);
+      } catch (error) {
+        const detail = error instanceof AIError ? error.detail : undefined;
+        throw new AIError(
+          'invalid_schema',
+          detail ? `${key}: ${detail}` : `${key} is too large or not JSON.`
+        );
       }
-    } catch {
-      throw new AIError('invalid_schema');
+    };
+    const input = compile('inputSchema');
+    const output = compile('outputSchema');
+    if (!('type' in input.schema) || input.schema.type !== 'object') {
+      throw new AIError('invalid_schema', 'inputSchema must be an object.');
     }
+    const declaration = this.assertDeclared(owner, tool, input);
+    const isFirst = declaration && !declaration.used;
     const descriptor: AIToolDescriptor = {
       id,
       owner: {
@@ -188,26 +440,33 @@ export class AITools {
         name: owner.manifest.name,
         version: owner.manifest.version,
       },
-      revision: crypto.randomUUID(),
+      revision: isFirst ? declaration.descriptor.revision : crypto.randomUUID(),
       description: tool.description,
       kind: tool.kind,
       ...(tool.editor === undefined ? {} : { editor: tool.editor }),
+      ...(tool.network && { network: true }),
       inputSchema: input.schema,
       outputSchema: output.schema,
     };
-    const registration = {
+    const registration: Registration = {
       owner,
       approved,
       input,
       output,
       descriptor,
-      run: tool.run,
+      scope:
+        tool.kind === 'propose-edit' ? 'editor' : (tool.dependsOn ?? 'session'),
+      run: tool.run.bind(tool),
+      createContext,
     };
     const bytes = new TextEncoder().encode(
       JSON.stringify(descriptor)
     ).byteLength;
     if (this.descriptionBytes + bytes > aiToolLimits.outputBytes) {
       throw new AIError('limit_exceeded');
+    }
+    if (declaration) {
+      declaration.used = true;
     }
     this.descriptionBytes += bytes;
     this.registrations.set(id, registration);
@@ -256,17 +515,30 @@ export class AITools {
   list(identity: AIToolIdentity): AIToolDescriptor[] {
     this.assertIdentity(identity);
     const tools: AIToolDescriptor[] = [];
-    for (const item of this.registrations.values()) {
+    const active = [...this.registrations.values()].filter(
+      ({ owner, isLate }) => owner.status === 'active' && !isLate
+    );
+    let bytes = this.descriptionBytes;
+    for (const item of [...active, ...this.waiting()]) {
+      const { descriptor } = item;
       try {
-        item.approved();
+        this.assertApproved(item);
         if (
-          item.owner.status !== 'active' ||
           !this.applicable(item) ||
-          (item.descriptor.kind === 'propose-edit' && !this.prepareProposal)
+          (descriptor.kind === 'propose-edit' && !this.prepareProposal)
         ) {
           continue;
         }
-        tools.push(descriptorCopy(item.descriptor));
+        if (!('approved' in item)) {
+          bytes += JSON.stringify(descriptor).length;
+          if (
+            bytes > aiToolLimits.outputBytes ||
+            tools.length >= aiToolLimits.registered
+          ) {
+            continue;
+          }
+        }
+        tools.push(descriptorCopy(descriptor));
       } catch {
         continue;
       }
@@ -274,37 +546,68 @@ export class AITools {
     return tools;
   }
 
-  private applicable(registration: Registration) {
+  private assertApproved(item: Item) {
+    const approved =
+      'approved' in item
+        ? item.approved
+        : aiAuthorization(this.host, item.owner, this.options, 'ai.tools');
+    approved();
+  }
+
+  private applicable({ owner, descriptor }: Declaration) {
     const view = this.host.binding.view?.();
-    if (
-      registration.descriptor.editor &&
-      view?.mode !== registration.descriptor.editor
-    ) {
+    if (descriptor.editor && view?.mode !== descriptor.editor) {
       return false;
     }
     return (
-      registration.descriptor.kind !== 'propose-edit' ||
-      !(
-        this.host.binding.readOnly ||
-        view?.host?.store.readonly ||
-        this.host.binding.workspace?.openOptions?.isSharedMode
-      )
+      descriptor.kind !== 'propose-edit' ||
+      (this.host.grants.has(owner, 'workspace.write') &&
+        !(
+          this.host.binding.readOnly ||
+          view?.host?.store.readonly ||
+          this.host.binding.workspace?.openOptions?.isSharedMode
+        ))
     );
+  }
+
+  private find(id: string, revision: string): Item {
+    const registration = this.registrations.get(id);
+    const item =
+      registration?.owner.status === 'active'
+        ? !registration.isLate && registration
+        : this.waiting().find(({ descriptor }) => descriptor.id === id);
+    if (
+      !item ||
+      item.descriptor.revision !== revision ||
+      !this.applicable(item)
+    ) {
+      throw new AIError('tool_unavailable');
+    }
+    this.assertApproved(item);
+    return item;
   }
 
   validate(identity: AIToolIdentity, id: string, revision: string) {
     this.assertIdentity(identity);
+    return this.find(id, revision).owner;
+  }
+
+  /** Start the plugin that declares a tool. */
+  private async start(owner: Entry, id: string, revision: string) {
+    void this.host.fire(`onAITool:${localId(id)}`).catch(console.error);
+    await this.host.activate(owner.manifest.id);
     const registration = this.registrations.get(id);
-    if (
-      !registration ||
-      registration.descriptor.revision !== revision ||
-      registration.owner.status !== 'active' ||
-      !this.applicable(registration)
-    ) {
-      throw new AIError('tool_unavailable');
+    if (registration?.descriptor.revision !== revision) {
+      owner.problems.report(
+        phaseOf(id),
+        new PluginError(
+          'not_found',
+          'The manifest declares this tool, but activate() did not register it'
+        )
+      );
+      return undefined;
     }
-    registration.approved();
-    return registration.owner;
+    return registration;
   }
 
   async invoke(
@@ -315,30 +618,20 @@ export class AITools {
   ): Promise<AIJson> {
     identity = { ...identity };
     this.assertIdentity(identity);
-    const registration = this.registrations.get(id);
-    if (
-      !registration ||
-      registration.descriptor.revision !== revision ||
-      registration.owner.status !== 'active' ||
-      !this.applicable(registration)
-    ) {
-      throw new AIError('tool_unavailable');
-    }
-    registration.approved();
+    const found = this.find(id, revision);
+    const { owner, descriptor } = found;
     const args = freeze(copyAIJson(input, aiToolLimits.inputBytes));
-    if (!registration.input.validate(args)) {
-      throw new AIError('invalid_request');
+    const problem = found.input.explain(args);
+    if (problem) {
+      throw new AIError('invalid_request', problem);
     }
-    if (
-      registration.descriptor.kind === 'propose-edit' &&
-      !this.prepareProposal
-    ) {
+    if (descriptor.kind === 'propose-edit' && !this.prepareProposal) {
       throw new AIError('unavailable');
     }
     if (
       this.running.size >= aiToolLimits.running ||
-      [...this.running].filter(task => task.owner === registration.owner)
-        .length >= aiToolLimits.runningPerPlugin
+      [...this.running].filter(task => task.owner === owner).length >=
+        aiToolLimits.runningPerPlugin
     ) {
       throw new AIError('busy');
     }
@@ -362,19 +655,27 @@ export class AITools {
     }
     this.received.set(identity.requestId, Date.now() + 60_000);
     const controller = new AbortController();
-    const task = { owner: registration.owner, registration, controller };
+    const task: Task = { owner, controller };
+    if ('approved' in found) {
+      task.registration = found;
+    }
+    const scope =
+      descriptor.kind === 'propose-edit'
+        ? 'editor'
+        : (task.registration?.scope ?? 'session');
     const { signal } = controller;
     const abort = () => controller.abort(new AIError('cancelled'));
     const check = () => {
       if (signal.aborted) {
         throw signal.reason;
       }
-      registration.approved();
+      this.assertApproved(task.registration ?? found);
       this.assertIdentity(identity);
       if (
-        this.registrations.get(id) !== registration ||
-        !this.applicable(registration) ||
-        !identity.current()
+        (task.registration &&
+          this.registrations.get(id) !== task.registration) ||
+        !this.applicable(found) ||
+        !identity.current(task.registration?.scope ?? scope)
       ) {
         throw new AIError('stale_context');
       }
@@ -394,10 +695,16 @@ export class AITools {
       this.host.updates.subscribe(recheck),
       this.host.binding.activeChanged.subscribe(recheck),
     ];
-    const timer = setTimeout(
-      () => controller.abort(new AIError('timeout')),
-      aiToolLimits.timeoutMs
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    /** Start the time limit again, for the next part of the work. */
+    const limit = (reason = new AIError('timeout')) => {
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => controller.abort(reason),
+        aiToolLimits.timeoutMs
+      );
+    };
+    limit();
     const monitor = setInterval(recheck, 100);
     const wait = <T>(run: () => T | PromiseLike<T>) =>
       new Promise<T>((resolve, reject) => {
@@ -425,27 +732,47 @@ export class AITools {
     let settled = true;
     try {
       try {
-        await wait(() => registration.owner.source.checkSession?.());
+        await wait(() => owner.source.checkSession?.());
       } catch (error) {
         throw sessionAIError(error);
       }
+      task.registration ??= await wait(() =>
+        // The host has reported why it did not start.
+        this.start(owner, id, revision).catch(() => undefined)
+      );
+      const { registration } = task;
+      if (!registration) {
+        throw new AIError('tool_unavailable');
+      }
       check();
-      const result = await wait(() => {
-        settled = false;
-        handler = Promise.resolve().then(() => {
-          check();
-          return registration.owner.timings.run(
-            `ai-tool:${id.slice(id.indexOf(':') + 1)}`,
-            () =>
-              registration.run(
-                args,
-                Object.freeze({
-                  signal,
-                  workspaceId: identity.workspaceId,
-                  docId: identity.docId,
-                })
-              )
+      if (descriptor.network && !this.host.grants.has(owner, toolNetwork)) {
+        limit(
+          new AIError(
+            'busy',
+            'The user has not yet answered whether this action may use the network. Ask them to answer, then call it again.'
+          )
+        );
+        if (!(await wait(() => this.host.grants.request(owner, toolNetwork)))) {
+          throw new AIError(
+            'permission_denied',
+            'The user does not let this action use the network.'
           );
+        }
+      }
+      limit();
+      const context = registration.createContext({
+        signal,
+        workspaceId: identity.workspaceId,
+        docId: identity.docId,
+        network: !!descriptor.network,
+      });
+      const output = await wait(() => {
+        settled = false;
+        handler = owner.timings.run(phaseOf(id), async () => {
+          const result = await this.handle(() =>
+            registration.run(args, context)
+          );
+          return checkedResult(registration, result);
         });
         handler.then(
           () => {
@@ -453,23 +780,18 @@ export class AITools {
           },
           error => {
             settled = true;
-            // The chat only learns that the tool failed.
+            // The chat only learns what handlerError lets through.
             if (!signal.aborted) {
-              registration.owner.lifetime.report(
-                `ai-tool:${id.slice(id.indexOf(':') + 1)}`,
-                error
-              );
+              owner.lifetime.report(phaseOf(id), error);
             }
           }
         );
-        return handler;
+        return handler.catch(error => {
+          throw handlerError(error);
+        });
       });
       check();
-      const output = copyAIJson(result, aiToolLimits.outputBytes);
-      if (!registration.output.validate(output)) {
-        throw new AIError('tool_failed');
-      }
-      if (registration.descriptor.kind === 'read') {
+      if (descriptor.kind === 'read') {
         return output;
       }
       const propose = this.prepareProposal;
@@ -478,7 +800,7 @@ export class AITools {
       }
       prepared = await wait(() =>
         propose(
-          registration.owner,
+          owner,
           identity,
           descriptorCopy(registration.descriptor),
           args,
@@ -492,29 +814,14 @@ export class AITools {
       published = true;
       return proposal;
     } catch (error) {
-      throw safeAIError(error, 'tool_failed');
+      throw error instanceof AIError
+        ? error
+        : safeAIError(error, 'tool_failed');
     } finally {
       if (!published) prepared?.dispose();
       controller.abort(new AIError('cancelled'));
       if (handler && !settled) {
-        const grace = setTimeout(() => {
-          try {
-            if (!settled) {
-              this.host.fail(
-                registration.owner,
-                new AIError('tool_failed'),
-                'ai-tool'
-              );
-            }
-          } finally {
-            this.running.delete(task);
-          }
-        }, 1000);
-        const release = () => {
-          clearTimeout(grace);
-          this.running.delete(task);
-        };
-        void handler.then(release, release);
+        this.watchLate(task, handler);
       } else {
         this.running.delete(task);
       }
@@ -525,5 +832,40 @@ export class AITools {
         dispose();
       }
     }
+  }
+
+  /**
+   * The call is over and its result is discarded, but the handler goes on. If
+   * it does not stop soon, chat cannot use this tool until it has. The plugin
+   * and its other tools are not affected.
+   */
+  private watchLate(task: Task, handler: Promise<unknown>) {
+    const { owner, registration } = task;
+    const setLate = (isLate: boolean) => {
+      if (registration && !!registration.isLate !== isLate) {
+        registration.isLate = isLate;
+        this.changes.emit();
+      }
+    };
+    const grace = setTimeout(() => {
+      this.running.delete(task);
+      if (!registration || owner.lifetime.disposed) {
+        return;
+      }
+      owner.lifetime.report(
+        phaseOf(registration.descriptor.id),
+        new PluginError(
+          'timeout',
+          'This tool still ran a second after its signal aborted. Chat cannot use it until it ends. Pass the signal to everything it waits for'
+        )
+      );
+      setLate(true);
+    }, aiToolLimits.graceMs);
+    const release = () => {
+      clearTimeout(grace);
+      this.running.delete(task);
+      setLate(false);
+    };
+    void handler.then(release, release);
   }
 }

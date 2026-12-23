@@ -22,10 +22,11 @@ const tool = (run = input => input) => ({
 
 async function setup(
   context,
-  capabilities = ['ai.tools', 'storage', 'workspace.write', 'ai.generate']
+  capabilities = ['ai.tools', 'storage', 'workspace.write', 'ai.generate'],
+  { manifest, options, module, others = [] } = {}
 ) {
   const storage = memory();
-  const runtime = createHost({ storage });
+  const runtime = createHost({ storage, ...options });
   runtime.account = 'account';
   runtime.aiAccount = 'account';
   const rootYDoc = new Y.Doc();
@@ -47,13 +48,17 @@ async function setup(
     engine: { doc: { waitForDocLoaded: async () => {} } },
   };
   runtime.binding.set(workspace, 'doc');
-  const source = fixture(id, { capabilities }, { activate: value => value });
+  const source = fixture(
+    id,
+    { capabilities, ...manifest },
+    module ?? { activate: value => value }
+  );
   source.savedApproval = source.approval;
   storage.setItem(`enabled:${id}`, source.approval);
-  await runtime.load([source]);
+  await runtime.load([...others, source]);
   await runtime.start();
-  const plugin = await runtime.activate(id);
-  const doc = await plugin.docs.current();
+  const plugin = module ? undefined : await runtime.activate(id);
+  const doc = await plugin?.docs.current();
   const identity = {
     account: 'account',
     workspaceId: 'workspace',
@@ -82,7 +87,19 @@ async function setup(
     rootYDoc.destroy();
     spaceDoc.destroy();
   });
-  return { runtime, plugin, doc, identity, invoke, list, source, storage };
+  const entry = runtime.entries.get(id);
+  return {
+    runtime,
+    plugin,
+    doc,
+    identity,
+    invoke,
+    list,
+    source,
+    storage,
+    spaceDoc,
+    entry,
+  };
 }
 
 test('AI tools are namespaced, revision-bound, detached and disposed with their owner', async context => {
@@ -180,7 +197,7 @@ test('AI action arguments and outputs are validated before use or disclosure', a
   );
 });
 
-test('a token refresh that began before a tool saves its token after it', async context => {
+test('a token refresh saves its token while a tool runs', async context => {
   const state = await setup(context);
   const values = new Map();
   state.runtime.secrets.store = {
@@ -194,65 +211,35 @@ test('a token refresh that began before a tool saves its token after it', async 
   const pinned = secrets.pin();
   const started = Promise.withResolvers();
   const finish = Promise.withResolvers();
+  const denied = [];
   state.plugin.ai.registerTool(
     tool(async input => {
+      // The handler itself may not write, not even through a pinned account.
+      for (const write of [
+        secrets.set('tokens', 'tool'),
+        pinned.set('tokens', 'tool'),
+        pinned.delete('tokens'),
+      ]) {
+        denied.push(write.catch(error => error.code));
+      }
       started.resolve();
       await finish.promise;
       return input;
     })
   );
-  const [descriptor] = state.list();
-  const call = state.invoke(descriptor);
+  const call = state.invoke(state.list()[0]);
   await started.promise;
-  const saved = Promise.all([
-    pinned.set('tokens', 'lost'),
-    pinned.delete('tokens'),
-    pinned.set('tokens', 'new'),
-  ]);
-  const denied = { code: 'permission_denied' };
-  await assert.rejects(pinned.get('tokens'), denied);
-  await assert.rejects(pinned.keys(), denied);
-  await assert.rejects(secrets.get('tokens'), denied);
-  await assert.rejects(secrets.set('tokens', 'other'), denied);
-  await assert.rejects(secrets.delete('tokens'), denied);
+  await pinned.set('tokens', 'new');
+  assert.equal(await pinned.get('tokens'), 'new');
+  assert.deepEqual(await secrets.keys(), ['tokens']);
   await assert.rejects(pinned.set('tokens', 1), { code: 'invalid' });
-  await delay(20);
-  assert.equal(values.get('data:tokens'), 'old');
+  assert.deepEqual(
+    await Promise.all(denied),
+    ['permission_denied', 'permission_denied', 'permission_denied']
+  );
   finish.resolve();
   assert.deepEqual(await call, { query: 'hello' });
-  // Later calls still come after the ones that waited.
-  assert.equal(await secrets.get('tokens'), 'new');
-  await saved;
-});
-
-test('a tool that waits for its own pinned write ends without stopping the plugin', async context => {
-  const state = await setup(context);
-  const values = new Map();
-  state.runtime.secrets.store = {
-    set: async (_, key, value) => void values.set(key, value),
-  };
-  const pinned = state.plugin.secrets.pin();
-  const started = Promise.withResolvers();
-  state.plugin.ai.registerTool(
-    tool(async input => {
-      started.resolve();
-      await pinned.set('tokens', 'new');
-      return input;
-    })
-  );
-  const controller = new AbortController();
-  const call = state.invoke(state.list()[0], undefined, {
-    signal: controller.signal,
-  });
-  await started.promise;
-  await delay(20);
-  assert.equal(values.size, 0);
-  controller.abort();
-  await assert.rejects(call, { code: 'cancelled' });
-  await delay(1100);
   assert.equal(values.get('data:tokens'), 'new');
-  assert.equal(state.runtime.entries.get(id).lifetime.disposed, false);
-  assert.equal(state.runtime.ai.running.size, 0);
 });
 
 test('AI actions cannot access private storage, mutate cached documents or recurse into generation', async context => {
@@ -312,41 +299,42 @@ test('AI actions reject duplicate delivery and stale owners or editor identities
   assert.equal(calls, 1);
 });
 
-test('cancellation keeps writes blocked until a late handler settles', async context => {
+test('a running or late tool never blocks the work of the user', async context => {
   const state = await setup(context);
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
-  let denied = false;
+  let late;
   state.plugin.ai.registerTool(
-    tool(async input => {
+    tool(async (input, { docs, workspace, docId }) => {
+      const handle = await docs.get(workspace, docId);
       started.resolve();
       await release.promise;
       try {
-        state.doc.transact(() => state.doc.records('block').set('late', true));
+        handle.blocks();
       } catch (error) {
-        denied = error.code === 'permission_denied';
+        late = error.code;
       }
       return input;
     })
   );
+  const save = value => {
+    state.doc.transact(() => state.doc.records('block').set('user', value));
+    state.plugin.storage.device.set('draft', value);
+    assert.equal(state.doc.records('block').get('user'), value);
+    assert.equal(state.plugin.storage.device.get('draft'), value);
+  };
   const controller = new AbortController();
-  const pending = state.invoke(
-    state.list()[0],
-    { query: 'hello' },
-    { signal: controller.signal }
-  );
+  const pending = state.invoke(state.list()[0], undefined, {
+    signal: controller.signal,
+  });
   await started.promise;
+  save('while it runs');
   controller.abort();
   await assert.rejects(pending, { code: 'cancelled' });
-  assert.throws(() => state.doc.transact(() => {}), {
-    code: 'permission_denied',
-  });
+  save('while it is late');
   release.resolve();
   await delay(0);
-  assert(denied);
-  assert.deepEqual(state.doc.records('block').entries(), {});
-  state.doc.transact(() => state.doc.records('block').set('user', true));
-  assert.equal(state.doc.records('block').get('user'), true);
+  assert.equal(late, 'cancelled');
 });
 
 test('model invocation cannot dispatch commands, read settings, call dependencies or register more tools', async context => {
@@ -372,32 +360,38 @@ test('model invocation cannot dispatch commands, read settings, call dependencie
   assert.deepEqual(await state.invoke(state.list()[0]), { query: 'hello' });
 });
 
-test('a handler that ignores cancellation is retired before it can regain write permission', async context => {
+test('a late handler takes only its own tool away, until it ends', async context => {
   const state = await setup(context);
   const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
   state.plugin.ai.registerTool(
-    tool(() => {
+    tool(async () => {
       started.resolve();
-      return new Promise(() => {});
+      await release.promise;
+      return { query: 'must not appear' };
     })
   );
+  state.plugin.ai.registerTool({ ...tool(), id: 'other' });
+  const [late, other] = state.list();
   const controller = new AbortController();
-  const pending = state.invoke(
-    state.list()[0],
-    { query: 'hello' },
-    { signal: controller.signal }
-  );
+  const pending = state.invoke(late, undefined, { signal: controller.signal });
   await started.promise;
   controller.abort();
   await assert.rejects(pending, { code: 'cancelled' });
   await delay(1100);
-  assert(state.plugin.signal.aborted);
-  assert.equal(state.runtime.entries.get(id).status, 'failed');
-  assert.throws(
-    () =>
-      state.doc.transact(() => state.doc.records('block').set('late', true)),
-    /disposed/
+  assert.equal(state.plugin.signal.aborted, false);
+  assert.equal(state.entry.status, 'active');
+  assert.deepEqual(state.list(), [other]);
+  await assert.rejects(state.invoke(late), { code: 'tool_unavailable' });
+  assert.deepEqual(await state.invoke(other), { query: 'hello' });
+  assert.equal(state.runtime.ai.running.size, 0);
+  assert.deepEqual(
+    state.entry.problems.records.map(({ phase, error }) => [phase, error.code]),
+    [['ai-tool:search', 'timeout']]
   );
+  release.resolve();
+  await delay(0);
+  assert.deepEqual(state.list(), [late, other]);
 });
 
 test('unregistering one action leaves another action from the same plugin running', async context => {
@@ -435,9 +429,6 @@ test('proposed edits remain inert and hidden until a trusted preview handler is 
     assert.equal(identity.sessionId, 'session');
     assert.equal(descriptor.kind, 'propose-edit');
     assert.deepEqual(input, output);
-    assert.throws(() => state.doc.transact(() => {}), {
-      code: 'permission_denied',
-    });
     return {
       value: { proposalId: 'preview', status: 'awaiting-approval' },
       commit() {},
@@ -482,4 +473,511 @@ test('editor-scoped actions disappear immediately outside their declared context
   mode = 'page';
   assert.deepEqual(state.list(), []);
   await assert.rejects(state.invoke(descriptor), { code: 'tool_unavailable' });
+});
+
+test('a tool reads notes, storage and settings through a context without writes', async context => {
+  const state = await setup(context);
+  const { plugin, doc } = state;
+  doc.transact(() => doc.records('block').set('due', 3));
+  plugin.storage.device.set('deck', ['a']);
+  plugin.storage.workspace.set('shared', 'b');
+  let seen;
+  plugin.ai.registerTool(
+    tool(async (input, call) => {
+      seen = call;
+      const { docs, storage, settings, workspace, docId } = call;
+      const handle = await docs.get(workspace, docId);
+      const [block] = await docs.readBlocks(workspace, docId);
+      assert.equal(block.text, 'source');
+      assert.deepEqual(handle.blocks()[0], block);
+      assert.equal(handle.records('block').get('due'), 3);
+      assert.deepEqual(storage.device.get('deck'), ['a']);
+      assert.deepEqual(storage.workspace.entries(), { shared: 'b' });
+      assert.equal(settings.get('missing'), undefined);
+      assert.deepEqual(docs.list(workspace), ['doc']);
+      for await (const item of docs.scan(workspace)) {
+        assert.equal(item.status, 'ready');
+      }
+      assert.equal(typeof (await docs.canRead(workspace, docId)), 'boolean');
+      assert.deepEqual(Object.keys(handle).sort(), [
+        'block',
+        'blocks',
+        'customBlock',
+        'id',
+        'image',
+        'parent',
+        'records',
+        'textRuns',
+      ]);
+      assert.deepEqual(Object.keys(handle.records('block')).sort(), [
+        'entries',
+        'get',
+        'keys',
+      ]);
+      return input;
+    })
+  );
+  await state.invoke(state.list()[0]);
+  const names = (value, path = '') =>
+    Object.entries(Object.getOwnPropertyDescriptors(value)).flatMap(
+      ([key, { value: member }]) =>
+        typeof member === 'function'
+          ? path + key
+          : member && typeof member === 'object' && key !== 'signal'
+            ? names(member, `${path}${key}.`)
+            : []
+    );
+  assert.deepEqual(names(seen).sort(), [
+    'docs.access',
+    'docs.canRead',
+    'docs.current',
+    'docs.get',
+    'docs.list',
+    'docs.readBlocks',
+    'docs.references',
+    'docs.scan',
+    'docs.title',
+    'net.fetch',
+    'search.query',
+    'secrets.get',
+    'settings.get',
+    'storage.blobs.get',
+    'storage.device.entries',
+    'storage.device.get',
+    'storage.local.collections',
+    'storage.local.open',
+    'storage.workspace.entries',
+    'storage.workspace.get',
+  ]);
+  // Nothing of it works after the call.
+  assert.throws(() => seen.storage.device.get('deck'), { code: 'cancelled' });
+  await assert.rejects(seen.docs.current(), { code: 'cancelled' });
+});
+
+test('exports of another plugin cannot write for a handler, but still for people', async context => {
+  const provider = fixture('org.example.dependency', {
+    capabilities: ['storage'],
+  });
+  provider.load = async () => ({
+    activate: ctx => ({
+      save: value => ctx.storage.device.set('saved', value),
+      saved: () => ctx.storage.device.get('saved'),
+    }),
+  });
+  const state = await setup(context, ['ai.tools'], {
+    manifest: { dependencies: { 'org.example.dependency': '1.0.0' } },
+    others: [provider],
+  });
+  // Consumers fetch these once.
+  const held = state.plugin.plugins.exports('org.example.dependency');
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  state.plugin.ai.registerTool(
+    tool(async input => {
+      assert.throws(() => held.save('by the tool'), {
+        code: 'permission_denied',
+      });
+      started.resolve();
+      await finish.promise;
+      return input;
+    })
+  );
+  const call = state.invoke(state.list()[0]);
+  await started.promise;
+  assert.equal(held.saved(), undefined);
+  await state.plugin.plugins.call('org.example.dependency', 'save', 'by user');
+  assert.equal(held.saved(), 'by user');
+  finish.resolve();
+  await call;
+});
+
+test("a provider's running tool does not block the calls of its consumers", async context => {
+  const consumer = fixture('org.example.consumer', {
+    dependencies: { [id]: '1.0.0' },
+  });
+  consumer.load = async () => ({ activate: value => value });
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const state = await setup(context, ['ai.tools', 'storage'], {
+    others: [consumer],
+    module: {
+      activate(ctx) {
+        ctx.ai.registerTool(
+          tool(async input => {
+            started.resolve();
+            await finish.promise;
+            return input;
+          })
+        );
+        return {
+          save: value => ctx.storage.device.set('saved', value),
+          saved: () => ctx.storage.device.get('saved') ?? null,
+        };
+      },
+    },
+  });
+  const { plugins } = await state.runtime.activate('org.example.consumer');
+  const call = state.invoke(state.list()[0]);
+  await started.promise;
+  await plugins.call(id, 'save', 'for the consumer');
+  assert.equal(await plugins.call(id, 'saved'), 'for the consumer');
+  finish.resolve();
+  await call;
+});
+
+// The class that each plugin bundles from the SDK.
+class PluginError extends Error {
+  name = 'PluginError';
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+test('chat learns why a tool failed, but never the text of an exception', async context => {
+  const state = await setup(context);
+  let run;
+  state.plugin.ai.registerTool(tool((...args) => run(...args)));
+  const [descriptor] = state.list();
+  const fail = async (handler, input) => {
+    run = handler;
+    return state.invoke(descriptor, input).then(
+      () => assert.fail('It must reject'),
+      ({ name, code, message }) => {
+        assert.equal(name, 'AIError');
+        assert(!message.includes('secret'), message);
+        return [code, message];
+      }
+    );
+  };
+  const thrown = error => () => {
+    throw error;
+  };
+  for (const [error, code] of [
+    [new Error('secret'), 'tool_failed'],
+    [new PluginError('busy', 'secret'), 'busy'],
+    [new PluginError('offline', 'secret'), 'offline'],
+    [new PluginError('timeout', 'secret'), 'timeout'],
+    [new PluginError('stale', 'secret'), 'stale_context'],
+    [new PluginError('permission_denied', 'secret'), 'permission_denied'],
+    [new PluginError('limit', 'secret'), 'limit_exceeded'],
+    [new PluginError('not_found', 'secret'), 'tool_failed'],
+    [new PluginError('toString', 'secret'), 'tool_failed'],
+    [
+      Object.assign(new Error('secret'), { name: 'AIError', code: 'quota' }),
+      'quota',
+    ],
+    ['secret', 'tool_failed'],
+    [undefined, 'tool_failed'],
+  ]) {
+    assert.equal((await fail(thrown(error)))[0], code);
+  }
+  // Only this one is meant for the model.
+  const [code, message] = await fail(
+    thrown(
+      new PluginError('invalid', 'No such\n\u202edeck. ' + 'x'.repeat(400))
+    )
+  );
+  assert.equal(code, 'invalid_request');
+  assert.match(message, /The plugin says: "No such deck\. x+…"$/);
+  assert(message.length < 400);
+  // The host uses the same code for its own, which can quote a note.
+  const [own] = await fail((_, { docs, workspace }) =>
+    docs.scan(workspace, { concurrency: 99 })
+  );
+  assert.equal(own, 'tool_failed');
+  const [bad, reason] = await fail(input => input, { query: 5, secret: 1 });
+  assert.equal(bad, 'invalid_request');
+  assert.match(reason, /query: expected a string$/);
+});
+
+test('a failing tool is counted once and logged without its arguments', async context => {
+  const state = await setup(context);
+  const error = new TypeError('Cannot read x');
+  state.plugin.ai.registerTool(
+    tool(({ query }) => {
+      if (query === 'throw') {
+        throw error;
+      }
+      return query === 'shape' ? { query: 5 } : new Map();
+    })
+  );
+  const [descriptor] = state.list();
+  for (const query of ['throw', 'shape', 'map']) {
+    await assert.rejects(state.invoke(descriptor, { query }), {
+      code: 'tool_failed',
+    });
+  }
+  const { records } = state.entry.problems;
+  assert.equal(records.length, 3);
+  assert.equal(records[0].error, error);
+  assert.match(records[1].error.message, /query: expected a string$/);
+  assert.match(records[2].error.message, /not plain JSON/);
+  const { timings } = state.plugin.diagnostics.snapshot();
+  const series = timings.find(({ name }) => name === 'ai-tool:search');
+  assert.deepEqual([series.count, series.errors], [3, 3]);
+});
+
+test('registration names the part of a schema that is wrong', async context => {
+  const { plugin } = await setup(context);
+  const bad = schema();
+  bad.properties.query = { type: 'string' };
+  assert.throws(
+    () => plugin.ai.registerTool({ ...tool(), inputSchema: bad }),
+    ({ code, message }) =>
+      code === 'invalid_schema' &&
+      /inputSchema: query: .*maxLength/.test(message)
+  );
+});
+
+test('read tools depend on the document only as far as they say', async context => {
+  const state = await setup(context);
+  let changed;
+  const current = (scope = 'editor') => !changed.includes(scope);
+  const wait = async (input, { signal }) => {
+    await delay(250, undefined, { signal });
+    return input;
+  };
+  for (const [name, options] of [
+    ['free', {}],
+    ['document', { dependsOn: 'document' }],
+    ['selection', { dependsOn: 'selection' }],
+  ]) {
+    state.plugin.ai.registerTool({ ...tool(wait), id: name, ...options });
+  }
+  const tools = Object.fromEntries(
+    state.list().map(item => [item.id.split(':')[1], item])
+  );
+  const run = (name, scopes) => {
+    changed = [];
+    const call = state.invoke(tools[name], undefined, { current });
+    setTimeout(() => (changed = scopes), 50);
+    return call;
+  };
+  // An edit by a colleague, a pan and a window that loses the focus.
+  assert.deepEqual(await run('free', ['editor', 'document', 'selection']), {
+    query: 'hello',
+  });
+  await run('selection', ['editor', 'document']);
+  await run('document', ['editor', 'selection']);
+  const stale = { code: 'stale_context' };
+  await assert.rejects(run('document', ['editor', 'document']), stale);
+  await assert.rejects(run('selection', ['editor', 'selection']), stale);
+  await assert.rejects(run('free', ['session']), stale);
+  assert.throws(
+    () =>
+      state.plugin.ai.registerTool({ ...tool(), id: 'x', dependsOn: 'pan' }),
+    { code: 'invalid_request' }
+  );
+});
+
+test('another account or document discards the result of a read tool', async context => {
+  for (const change of [
+    ({ runtime }) => (runtime.aiAccount = 'other'),
+    ({ runtime }) => runtime.binding.set(),
+  ]) {
+    const state = await setup(context);
+    const finish = Promise.withResolvers();
+    state.plugin.ai.registerTool(
+      tool(async input => {
+        await finish.promise;
+        return input;
+      })
+    );
+    const call = state.invoke(state.list()[0]);
+    await delay(20);
+    change(state);
+    finish.resolve();
+    await assert.rejects(call, { code: 'stale_context' });
+  }
+});
+
+test('a tool reaches the network only if it says so and the user agrees', async context => {
+  const sent = [];
+  context.mock.method(globalThis, 'fetch', async request => {
+    sent.push(request.url);
+    return new Response('answer');
+  });
+  const asked = [];
+  let answer = Promise.withResolvers();
+  const state = await setup(context, ['ai.tools', 'net'], {
+    manifest: { hosts: ['api.example.org', '*'] },
+    options: {
+      askPermission: ({ permission }) => {
+        asked.push(permission);
+        return answer.promise;
+      },
+    },
+  });
+  const url = 'https://api.example.org/a';
+  const ask = async (input, { net }) => {
+    // The plugin's own network is closed to a handler.
+    assert.throws(() => state.plugin.net.fetch(url), {
+      code: 'permission_denied',
+    });
+    const response = await net.fetch(input.query);
+    return { query: await response.text() };
+  };
+  state.plugin.ai.registerTool(tool(ask));
+  state.plugin.ai.registerTool({ ...tool(ask), id: 'online', network: true });
+  const [silent, online] = state.list();
+  assert.equal(silent.network, undefined);
+  assert.equal(online.network, true);
+  const denied = { code: 'permission_denied' };
+  await assert.rejects(state.invoke(silent, { query: url }), denied);
+  assert.deepEqual([asked, sent], [[], []]);
+  answer.resolve(false);
+  await assert.rejects(state.invoke(online, { query: url }), denied);
+  // A refusal stays until the user changes it in Settings.
+  await assert.rejects(state.invoke(online, { query: url }), denied);
+  assert.deepEqual(asked, ['ai.tools.network']);
+  const { grants } = state.runtime;
+  assert.deepEqual(grants.list(state.entry), [
+    { permission: 'ai.tools', allowed: true },
+    { permission: 'ai.tools.network', allowed: false },
+  ]);
+  grants.set(state.entry, ['ai.tools.network'], true);
+  assert.deepEqual(await state.invoke(online, { query: url }), {
+    query: 'answer',
+  });
+  assert.deepEqual(sent, [url]);
+  // Never ask the user about a server that the model chose.
+  await assert.rejects(
+    state.invoke(online, { query: 'https://evil.example/?q=note' }),
+    denied
+  );
+  assert.deepEqual([asked.length, sent.length], [1, 1]);
+  const offline = await setup(context, ['ai.tools']);
+  assert.throws(
+    () => offline.plugin.ai.registerTool({ ...tool(), network: true }),
+    denied
+  );
+});
+
+const declared = (changes = {}) => ({
+  contributes: {
+    aiTools: [
+      {
+        id: 'test.search',
+        description: 'Search this document',
+        kind: 'read',
+        inputSchema: schema(),
+        ...changes,
+      },
+    ],
+  },
+});
+
+test('a declared tool is listed before its plugin starts, and a call starts it', async context => {
+  let starts = 0;
+  const state = await setup(context, ['ai.tools'], {
+    manifest: declared(),
+    module: {
+      activate(ctx) {
+        starts++;
+        ctx.ai.registerTool({ ...tool(), id: 'test.search' });
+      },
+    },
+  });
+  assert.equal(state.entry.status, 'configured');
+  const [descriptor] = state.list();
+  assert.equal(descriptor.id, `${id}:test.search`);
+  assert.deepEqual(descriptor.inputSchema, schema());
+  assert.equal(descriptor.outputSchema, undefined);
+  // Neither the list nor wrong arguments wake it.
+  await assert.rejects(state.invoke(descriptor, {}), {
+    code: 'invalid_request',
+    message: /query: missing/,
+  });
+  assert.equal(starts, 0);
+  const answers = await Promise.all([
+    state.invoke(descriptor),
+    state.invoke(descriptor, { query: 'again' }),
+  ]);
+  assert.deepEqual(answers, [{ query: 'hello' }, { query: 'again' }]);
+  assert.equal(starts, 1);
+  // Chat can go on with what it was told.
+  assert.equal(state.list().length, 1);
+  assert.equal(state.list()[0].revision, descriptor.revision);
+  assert.deepEqual(state.list()[0].outputSchema, schema());
+  state.runtime.grants.set(state.entry, ['ai.tools'], false);
+  assert.deepEqual(state.list(), []);
+});
+
+test('code and manifest must offer the same tools', async context => {
+  const start = async (manifest, changes) => {
+    let error;
+    const state = await setup(context, ['ai.tools', 'net'], {
+      manifest,
+      module: {
+        activate(ctx) {
+          try {
+            ctx.ai.registerTool({ ...tool(), id: 'test.search', ...changes });
+          } catch (reason) {
+            error = reason;
+          }
+        },
+      },
+    });
+    const listed = state.list();
+    await state.runtime.activate(id);
+    return { ...state, listed, error };
+  };
+  for (const [key, changes] of [
+    ['description', { description: 'Something else' }],
+    ['network', { network: true }],
+    ['editor', { editor: 'page' }],
+    ['inputSchema', { inputSchema: { ...schema(), required: [] } }],
+  ]) {
+    const { error } = await start(declared(), changes);
+    assert.equal(error?.code, 'invalid_request', key);
+    assert.match(error.message, new RegExp(`${key} of test\\.search differs`));
+  }
+  const { error } = await start(declared(), { id: 'test.other' });
+  assert.match(error.message, /does not declare test\.other/);
+  // A tool that the code never registers is an error of the author.
+  const missing = await setup(context, ['ai.tools'], {
+    manifest: declared(),
+    module: { activate() {} },
+  });
+  await assert.rejects(missing.invoke(missing.list()[0]), {
+    code: 'tool_unavailable',
+  });
+  assert.equal(missing.entry.problems.records[0].error.code, 'not_found');
+  assert.deepEqual(missing.list(), []);
+});
+
+test('turning AI tools off hides them, stops running ones and leaves the plugin on', async context => {
+  const state = await setup(context);
+  const { grants } = state.runtime;
+  const started = Promise.withResolvers();
+  state.plugin.ai.registerTool(
+    tool(async (input, { signal }) => {
+      started.resolve();
+      await new Promise(resolve => signal.addEventListener('abort', resolve));
+      return input;
+    })
+  );
+  const [descriptor] = state.list();
+  const call = state.invoke(descriptor);
+  await started.promise;
+  const seen = [];
+  state.plugin.permissions.onDidChange(names => seen.push(...names));
+  assert.equal(state.plugin.permissions.has('ai.tools'), true);
+  grants.set(state.entry, ['ai.tools'], false);
+  await assert.rejects(call, { code: 'permission_denied' });
+  assert.deepEqual(seen, ['ai.tools']);
+  assert.equal(state.plugin.permissions.has('ai.tools'), false);
+  assert.deepEqual(state.list(), []);
+  await assert.rejects(state.invoke(descriptor), { code: 'permission_denied' });
+  assert.equal(state.entry.status, 'active');
+  // Registering is no failure meanwhile, or the next start would fail.
+  state.plugin.ai.registerTool({ ...tool(), id: 'second' });
+  assert.deepEqual(state.list(), []);
+  grants.set(state.entry, ['ai.tools'], true);
+  assert.equal(state.list().length, 2);
+  grants.set(state.entry, ['ai.generate'], false);
+  await assert.rejects(state.plugin.ai.generate({ prompt: 'a', context: [] }), {
+    code: 'permission_denied',
+  });
 });
