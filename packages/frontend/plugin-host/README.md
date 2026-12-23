@@ -309,6 +309,7 @@ loading code. Keep module evaluation free of side effects: execution of
 | Store JSON on a block                             | `doc.records(blockId)` inside `doc.transact` for writes                    |
 | Provide UI                                        | `ctx.ui.slots.register`, `ctx.ui.openPanel`, `ctx.ui.registerBlockMarkers` |
 | Search or contribute text for indexing            | `ctx.search.query`, `ctx.search.registerContentProvider`                   |
+| Find links and backlinks                          | `ctx.docs.references`                                                      |
 | Access another plugin's activation result         | `ctx.plugins.exports` for a declared dependency                            |
 | Release resources                                 | `ctx.onDispose`, `ctx.signal`                                              |
 
@@ -357,12 +358,19 @@ range in `engines.affine` and use the shared modules provided to
   gives any namespaced flavour a hidden placeholder model (`UnknownBlockModel`)
   that keeps its props, stored version and position. Editing, copying, duplicating
   and archives therefore carry the block along until the plugin is back.
-- Search providers send partial results after 60 ms. For the next 10 seconds,
-  late text schedules another pass for that document. The indexer rebuilds rows
-  containing plugin text on restart so removing a provider or switching
-  to a build without plugins clears its search matches without editing the note.
-  A renderer that misses the 2.5-second response deadline is disconnected
-  and the worker queues a rebuild. Old matches can remain until it finishes.
+- `search.ts` connects content providers in each window to the indexer in the
+  worker. The version stored with each indexed note includes the declared
+  providers, their versions and flavours. A new or removed provider therefore
+  reads all notes again, while a restart or a second window reads none. The
+  text of an enabled plugin stays until that plugin has started.
+- A window answers with what it has after 60 ms. For the next 10 seconds, late
+  text schedules another pass for that note. A plugin has four calls at a time
+  and 10 seconds for each. A window that misses the 2.5-second deadline is asked
+  again once it responds, and its old matches stay until then. Notes that still
+  lack text are read again at the next start.
+- `search-query.ts` turns index results into plain text and ranges. Do not pass
+  the index's own highlights to plugins: they are note text with tags inserted
+  and nothing escaped. Links come from the index's `ref` rows.
 - `shared.ts` supplies the exact instances used by AFFiNE. Bundling another
   copy of Yjs, Lit, Signals or the DI runtime can break identity checks.
 - Capabilities guard host APIs. Renderer plugins run with the page's

@@ -1,23 +1,44 @@
 import { affineWorkspace } from './affine-workspace';
-import type { Options, SearchHit } from './plugin';
-import type { WorkspaceBinding } from './workspace';
+import type { Options } from './plugin';
+import { isDenied } from './read-permission';
+import {
+  findReferences,
+  type Notes,
+  searchNotes,
+  watchIndex,
+} from './search-query';
+import type { WorkspaceBinding, WorkspaceInfo } from './workspace';
+
+// Plugins query AFFiNE's own index, which includes notes that are closed.
+function open(binding: WorkspaceBinding, ws: WorkspaceInfo) {
+  const workspace = binding.require(ws);
+  const notes: Notes = {
+    visible: id => binding.hasDocument(id) && !isDenied(binding, workspace, id),
+    title: id => workspace.docCollection.meta?.getDocMeta(id)?.title,
+  };
+  return { notes, indexer: affineWorkspace(workspace).engine.indexer };
+}
 
 export function documentSearch(
   binding: WorkspaceBinding
 ): NonNullable<Options['search']> {
-  return async (ws, text, options) => {
-    const [{ DocsSearchService }, { firstValueFrom }] = await Promise.all([
-      import('../../core/src/modules/docs-search'),
-      import('rxjs'),
-    ]);
-    const workspace = affineWorkspace(binding.require(ws));
-    const prefer =
-      (options as { prefer?: string } | undefined)?.prefer === 'remote'
-        ? 'remote'
-        : 'local';
-    const results: SearchHit[] = await firstValueFrom(
-      workspace.scope.get(DocsSearchService).search$(text, prefer)
-    );
-    return JSON.parse(JSON.stringify(results));
+  return async (ws, ...args) => {
+    const { indexer, notes } = open(binding, ws);
+    return searchNotes(indexer, notes, ...args);
   };
+}
+
+export function documentReferences(
+  binding: WorkspaceBinding
+): NonNullable<Options['references']> {
+  return async (ws, ...args) => {
+    const { indexer, notes } = open(binding, ws);
+    return findReferences(indexer, notes, ...args);
+  };
+}
+
+export function indexProgress(
+  binding: WorkspaceBinding
+): NonNullable<Options['watchIndex']> {
+  return (ws, changed) => watchIndex(open(binding, ws).indexer, changed);
 }

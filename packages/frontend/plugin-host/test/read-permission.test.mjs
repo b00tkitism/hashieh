@@ -137,7 +137,7 @@ const until = (_, signal) =>
   );
 
 async function writer(context) {
-  const state = { search: async () => [] };
+  const state = { search: async () => ({ items: [] }) };
   const runtime = createHost({ search: (...args) => state.search(...args) });
   const document = new Yjs.Doc();
   const workspace = {

@@ -5,7 +5,6 @@ import { PluginError } from './errors';
 import { platformFiles } from './files';
 import type { Host } from './host';
 import type { Json } from './json';
-import { abortable } from './lifetime';
 import { localStorageAPI } from './local';
 import { pluginLog } from './log';
 import { networkAPI } from './net';
@@ -13,12 +12,10 @@ import { openExternal } from './oauth';
 import { platformUI } from './platform-ui';
 import type { Entry, Handler, Mount, Options } from './plugin';
 import type { PluginPreferences } from './preferences';
-import { callSignal, isDenied } from './read-permission';
 import { features, type SdkVersion } from './sdk-version';
-import type { Request as ContentRequest } from './search';
+import { searchAPI } from './search-api';
 import { services } from './services';
 import { ui } from './ui';
-import type { WorkspaceInfo } from './workspace';
 
 export function createContext(
   host: Host,
@@ -73,6 +70,7 @@ export function createContext(
     host.extensions.contributions.get(entry)
   );
   const actions = host.actions.context(manifest, host.binding, lifetime, check);
+  const search = searchAPI(host, entry, options, check);
 
   return {
     plugin: { id, version: manifest.version },
@@ -102,11 +100,13 @@ export function createContext(
         return {
           ...entry.tasks.stats(),
           subscriptions: lifetime.subscriptions.length,
+          searchProviders: { ...search.problems },
           timings: entry.timings.snapshot(),
         };
       },
     },
     ...data,
+    docs: { ...data.docs, references: search.references },
     storage: {
       ...data.storage,
       local: localStorageAPI(
@@ -147,50 +147,9 @@ export function createContext(
     }),
     net: networkAPI(lifetime, check),
     search: {
-      query: async (
-        ws: WorkspaceInfo,
-        text: string,
-        queryOptions?: { prefer?: 'local' | 'remote'; signal?: AbortSignal }
-      ) => {
-        check();
-        const workspace = host.binding.require(ws);
-        if (!options.search) {
-          throw new PluginError('unavailable', 'Search unavailable');
-        }
-        const validate = () => {
-          check();
-          if (host.binding.workspace !== workspace) {
-            throw new PluginError('closed', 'Closed workspace');
-          }
-        };
-        queryOptions?.signal?.throwIfAborted();
-        const results = await abortable(
-          callSignal(host.binding, lifetime, queryOptions?.signal),
-          options.search(ws, text, queryOptions)
-        ).catch(error => {
-          validate();
-          throw error;
-        });
-        validate();
-        return results.filter(
-          hit =>
-            host.binding.hasDocument(hit.docId) &&
-            !isDenied(host.binding, workspace, hit.docId)
-        );
-      },
-      registerContentProvider: (
-        fn: (request: ContentRequest) => string | Promise<string>
-      ) => {
-        check();
-        const provider = { owner: entry, fn: fn as Handler };
-        host.providers.add(provider);
-        const subscription = lifetime.add(() => {
-          host.providers.delete(provider);
-          host.providerUpdates.emit();
-        });
-        host.providerUpdates.emit();
-        return subscription;
-      },
+      query: search.query,
+      onDidChangeIndex: search.onDidChangeIndex,
+      registerContentProvider: search.registerContentProvider,
     },
     ui: {
       ...ui(

@@ -55,7 +55,7 @@ test('workspace switches discard pending blob and search results, even for the s
   const results = context.search.query(original, 'private');
   const attachment = context.storage.blobs.get('attachment');
   runtime.binding.set(workspace('notes'));
-  search.resolve([{ docId: 'original' }]);
+  search.resolve({ items: [{ docId: 'original' }] });
   blob.resolve({ data: new Uint8Array([42]), mime: 'text/plain' });
   await Promise.all([
     assert.rejects(results, /Closed workspace/),

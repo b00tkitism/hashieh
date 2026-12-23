@@ -6,10 +6,14 @@ export async function assertIndexed(page, context, query, id, expected = true) {
   let match;
   const results = expect.poll(
     async () => {
-      const hits = await page.evaluate(
+      const { items: hits } = await page.evaluate(
         async ({ context, query }) => {
           const ctx = window[context];
-          return ctx.search.query(ctx.workspaces.current, query);
+          const { items } = await ctx.search.query(
+            ctx.workspaces.current,
+            query
+          );
+          return { items };
         },
         { context, query }
       );

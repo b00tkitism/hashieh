@@ -1,0 +1,586 @@
+import 'fake-indexeddb/auto';
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import graphemer from 'graphemer';
+
+import { loadModule, Y } from './load-module.mjs';
+
+const {
+  findReferences,
+  IndexedDBDocStorage,
+  IndexedDBIndexerStorage,
+  IndexedDBIndexerSyncStorage,
+  bindNativeDBApis,
+  IndexerSyncImpl,
+  searchNotes,
+  SqliteIndexerStorage,
+  watchIndex,
+} = await loadModule(
+  './search-index.ts',
+  {
+    BUILD_CONFIG: { enablePlugins: false },
+    // The indexer's connection timeout would keep the process alive.
+    setTimeout(run, ms, ...args) {
+      const timer = setTimeout(run, ms, ...args);
+      if (ms > 5000) timer.unref();
+      return timer;
+    },
+  },
+  // Bundlers and Node disagree about this module's default export.
+  { yjs: Y, graphemer: graphemer.default },
+  { target: 'node22', logLevel: 'error' }
+);
+
+const link = (pageId, params) => [
+  ' ',
+  { reference: { type: 'LinkedPage', pageId, ...(params && { params }) } },
+];
+
+function yText(...parts) {
+  const text = new Y.Text();
+  text.applyDelta(
+    parts.map(part =>
+      typeof part === 'string'
+        ? { insert: part }
+        : { insert: part[0], attributes: part[1] }
+    )
+  );
+  return text;
+}
+
+function note(title, blocks = {}) {
+  const doc = new Y.Doc();
+  const map = doc.getMap('blocks');
+  const add = (id, flavour, props, children = []) => {
+    const block = new Y.Map();
+    block.set('sys:id', id);
+    block.set('sys:flavour', flavour);
+    block.set('sys:children', Y.Array.from(children));
+    for (const [key, value] of Object.entries(props)) {
+      block.set(`prop:${key}`, value);
+    }
+    map.set(id, block);
+  };
+  const inside = new Set(Object.values(blocks).flatMap(item => item[2] ?? []));
+  add('page', 'affine:page', { title: yText(title) }, ['note']);
+  add(
+    'note',
+    'affine:note',
+    {},
+    Object.keys(blocks).filter(id => !inside.has(id))
+  );
+  for (const [id, [flavour, props, children]] of Object.entries(blocks)) {
+    add(id, `affine:${flavour}`, props, children);
+  }
+  return { title, doc };
+}
+const paragraph = (...parts) => ['paragraph', { text: yText(...parts) }];
+
+let count = 0;
+async function library(t, notes, remote) {
+  t.mock.method(console, 'log', () => {});
+  const options = {
+    id: `search-${++count}`,
+    flavour: 'local',
+    type: 'workspace',
+  };
+  const docs = new IndexedDBDocStorage(options);
+  const local = new IndexedDBIndexerStorage(options);
+  const clocks = new IndexedDBIndexerSyncStorage(options);
+  const storages = [docs, local, clocks];
+  for (const { connection } of storages) {
+    connection.connect();
+    await connection.waitForConnected();
+  }
+  const root = new Y.Doc();
+  root.getMap('meta').set(
+    'pages',
+    Object.entries(notes).map(([id, { title }]) => ({ id, title }))
+  );
+  const push = (docId, doc) =>
+    docs.pushDocUpdate({ docId, bin: Y.encodeStateAsUpdate(doc) });
+  await push(options.id, root);
+  for (const [id, { doc }] of Object.entries(notes)) {
+    await push(id, doc);
+  }
+  const index = new IndexerSyncImpl(
+    docs,
+    { local, remotes: remote ? { cloud: remote(local) } : {} },
+    clocks
+  );
+  t.after(async () => {
+    await index.stop();
+    for (const { connection } of storages) connection.disconnect();
+  });
+  const hidden = new Set();
+  const access = {
+    visible: id => id in notes && !hidden.has(id),
+    title: id => notes[id]?.title,
+  };
+  const { signal } = new AbortController();
+  return {
+    index,
+    hidden,
+    search: (text, query = {}) =>
+      searchNotes(index, access, text, query, query.signal ?? signal),
+    references: (query = {}) =>
+      findReferences(index, access, query, query.signal ?? signal),
+    async ready() {
+      index.start();
+      await index.waitForCompleted();
+    },
+  };
+}
+
+const marked = item =>
+  (item.highlights ?? []).map(({ field, start, end }) =>
+    item[field === 'title' ? 'title' : 'blockContent'].slice(start, end)
+  );
+
+const attack = '<img src=x onerror=alert(1)>';
+
+test('results are the exact text of a note, with matches as ranges', async t => {
+  const { search, ready } = await library(t, {
+    title: note(`Orion <b>${attack}</b> &amp;`, {
+      p: paragraph('Orion in the text'),
+    }),
+    block: note('Other', { p: paragraph(`${attack} <b> orion </b> &lt;`) }),
+    target: note(`Nebula ${attack} <b>`, {}),
+    row: note('Table', {
+      db: ['database', { title: yText('Data') }, ['r']],
+      r: paragraph(link('target')),
+    }),
+  });
+  await ready();
+  const { items, indexing, cursor } = await search('orion');
+  assert.equal(indexing, false);
+  assert.equal(cursor, undefined);
+  const byId = Object.fromEntries(items.map(item => [item.docId, item]));
+  assert.equal(byId.title.title, `Orion <b>${attack}</b> &amp;`);
+  assert.equal(byId.title.blockId, 'p');
+  assert.equal(byId.title.blockContent, 'Orion in the text');
+  assert.deepEqual(marked(byId.title), ['Orion', 'Orion']);
+  assert.equal(byId.block.title, 'Other');
+  assert.equal(byId.block.blockId, 'p');
+  assert.equal(byId.block.blockContent, `${attack} <b> orion </b> &lt;`);
+  assert.deepEqual(marked(byId.block), ['orion']);
+
+  const linked = (await search('nebula')).items.find(
+    ({ docId }) => docId === 'row'
+  );
+  assert.equal(linked.title, 'Table');
+  assert.equal(linked.blockId, 'r');
+  assert.equal(linked.blockContent, `Nebula ${attack} <b>`);
+  assert.deepEqual(marked(linked), ['Nebula']);
+});
+
+test('a long title is complete, and its ranges are where the match is', async t => {
+  const title = `${'Some words before it '.repeat(5)}quasar ${'and after '.repeat(9)}`;
+  const { search, ready } = await library(t, {
+    long: note(title, { p: paragraph(`${'x '.repeat(60)}quasar`) }),
+  });
+  await ready();
+  const [item] = (await search('quasar')).items;
+  assert.equal(item.title, title);
+  assert.deepEqual(marked(item), ['quasar', 'quasar']);
+  assert(item.blockContent.startsWith('...'));
+});
+
+test('pages reach every note once, also with filters and hidden notes', async t => {
+  const notes = Object.fromEntries(
+    Array.from({ length: 120 }, (_, i) => [
+      `n${i}`,
+      note(`Note ${i}`, { p: paragraph(`comet ${i}`) }),
+    ])
+  );
+  // Rows that link to a matching note come last, unless they match themselves.
+  notes.comet = note('Comet');
+  for (let i = 0; i < 30; i++) {
+    notes[`r${i}`] = note(`Rows ${i}`, {
+      db: ['database', { title: yText(i === 7 ? 'comet' : 'Data') }, ['r']],
+      r: paragraph(link('comet')),
+    });
+  }
+  const { search, hidden, ready } = await library(t, notes);
+  await ready();
+  hidden.add('n5');
+  hidden.add('r3');
+  const expected = Object.keys(notes)
+    .filter(id => !hidden.has(id))
+    .sort();
+  async function every(query) {
+    const pages = [];
+    let cursor;
+    do {
+      const page = await search('comet', { ...query, cursor });
+      pages.push(page.items.map(({ docId }) => docId));
+      ({ cursor } = page);
+    } while (cursor);
+    return pages;
+  }
+  const pages = await every({ limit: 25 });
+  assert.deepEqual(pages.flat().sort(), expected);
+  assert(pages.slice(0, -1).every(page => page.length === 25));
+  assert.equal((await search('comet')).items.length, 50);
+  assert.deepEqual((await every({ docIds: ['n3', 'r2', 'n5'] })).flat(), [
+    'n3',
+    'r2',
+  ]);
+  assert.deepEqual((await every({ flavours: ['affine:page'] })).flat(), [
+    'comet',
+  ]);
+  assert.deepEqual((await every({ flavours: ['affine:database'] })).flat(), [
+    'r7',
+  ]);
+  assert.deepEqual((await search('comet', { docIds: [] })).items, []);
+  assert.deepEqual((await search('  ')).items, []);
+  for (const query of [{ limit: 0 }, { limit: 201 }, { cursor: 'x' }]) {
+    await assert.rejects(search('comet', query), { code: 'invalid' });
+  }
+});
+
+test('a query says that notes are still being indexed, and can be cancelled', async t => {
+  const { index, search, references, ready } = await library(t, {
+    a: note('Pulsar'),
+  });
+  assert.deepEqual(await search('pulsar'), { items: [], indexing: true });
+  assert.deepEqual(await references(), { items: [], complete: false });
+  const states = [];
+  const stop = watchIndex(index, state => states.push(state.indexing));
+  await ready();
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  stop();
+  assert.equal(states.at(-1), false);
+  assert.equal((await search('pulsar')).items.length, 1);
+
+  const cancelled = AbortSignal.abort(new Error('typed on'));
+  await assert.rejects(search('pulsar', { signal: cancelled }), /typed on/);
+  let unsubscribed = 0;
+  const controller = new AbortController();
+  t.mock.method(index, 'aggregate$', () => ({
+    subscribe: () => ({ unsubscribe: () => unsubscribed++ }),
+  }));
+  const waiting = search('pulsar', { signal: controller.signal });
+  setTimeout(() => controller.abort(new Error('typed on')), 20);
+  await assert.rejects(waiting, /typed on/);
+  assert.equal(unsubscribed, 1);
+});
+
+// What the server sends: whole texts, no bucket scores, no empty highlights.
+function server(t, rows) {
+  const queries = [];
+  const count = query =>
+    1 +
+    [query.query, ...(query.queries ?? [])]
+      .filter(Boolean)
+      .map(count)
+      .reduce((a, b) => a + b, 0);
+  return () => {
+    const respond = (query, options, value) => {
+      queries.push(count(query));
+      assert(count(query) <= 100, 'search query is too complex');
+      const { limit, skip = 0 } = options.pagination;
+      assert(limit + skip <= 10_000);
+      return Promise.resolve(value(skip, limit));
+    };
+    t.after(() => assert(queries.length > 0));
+    return {
+      connection: { waitForConnected: async () => {} },
+      search$: (_table, query, options) =>
+        respond(query, options, () => ({
+          nodes: [],
+          pagination: { hasMore: false },
+        })),
+      aggregate$: (_table, query, _field, options) =>
+        respond(query, options, (skip, limit) => {
+          const { before, end } = options.hits.highlights[0];
+          const all = rows(text =>
+            text.replace(/orion/gi, word => before + word + end)
+          );
+          return {
+            buckets: all.slice(skip, skip + limit),
+            pagination: { hasMore: all.length > skip + limit },
+          };
+        }),
+    };
+  };
+}
+
+test('results from a server have the same form', async t => {
+  const notes = Object.fromEntries(
+    Array.from({ length: 70 }, (_, i) => [`n${i}`, note(`Note ${i}`)])
+  );
+  notes.title = note(`Orion ${attack}`);
+  const text = `${attack} orion <b> ${'words '.repeat(30)}`;
+  const remote = server(t, mark => [
+    {
+      key: 'title',
+      count: 1,
+      hits: {
+        nodes: [
+          {
+            fields: { blockId: ['page'], flavour: ['affine:page'] },
+            highlights: { content: [mark(`Orion ${attack}`)] },
+          },
+        ],
+      },
+    },
+    ...Array.from({ length: 70 }, (_, i) => ({
+      key: `n${i}`,
+      count: 1,
+      hits: {
+        nodes: [
+          {
+            fields: { blockId: ['p'], flavour: ['affine:paragraph'] },
+            highlights: i ? { content: [mark(text)] } : undefined,
+          },
+        ],
+      },
+    })),
+  ]);
+  const { search, ready } = await library(t, notes, remote);
+  await ready();
+  const { items, cursor } = await search('orion', { prefer: 'remote' });
+  assert.equal(items.length, 50);
+  assert.deepEqual(items[0], {
+    docId: 'title',
+    title: `Orion ${attack}`,
+    score: 0,
+    highlights: [{ field: 'title', start: 0, end: 5 }],
+  });
+  assert.deepEqual(items[1], {
+    docId: 'n0',
+    title: 'Note 0',
+    score: 0,
+    blockId: 'p',
+  });
+  assert.equal(items[2].blockContent, text);
+  assert.deepEqual(marked(items[2]), ['orion']);
+  const rest = await search('orion', { prefer: 'remote', cursor });
+  assert.equal(rest.items.length, 21);
+  // Longer lists than a server accepts are applied here.
+  const docIds = Array.from({ length: 60 }, (_, i) => `n${i + 5}`);
+  const chosen = await search('orion', {
+    prefer: 'remote',
+    docIds,
+    limit: 200,
+  });
+  assert.deepEqual(
+    chosen.items.map(({ docId }) => docId),
+    docIds
+  );
+});
+
+test('the index of the native apps gives the same excerpts', async () => {
+  const text = `${attack} <b>orion</b>`;
+  const start = text.indexOf('orion');
+  bindNativeDBApis({});
+  const native = new SqliteIndexerStorage({
+    id: 'native',
+    flavour: 'local',
+    type: 'workspace',
+  });
+  const hit = {
+    id: 'a:p',
+    score: 2,
+    fields: [
+      { field: 'blockId', values: ['p'] },
+      { field: 'flavour', values: ['affine:paragraph'] },
+      { field: 'content', values: ['skipped', text] },
+    ],
+    highlights: [
+      {
+        field: 'content',
+        values: [{ valueIndex: 1, spans: [{ start, end: start + 5 }] }],
+      },
+    ],
+  };
+  Object.defineProperty(native.connection, 'apis', {
+    value: {
+      indexSearch: async () => ({ total: 0, hits: [] }),
+      indexAggregate: async () => ({
+        total: 1,
+        buckets: [{ key: 'a', count: 1, score: 2, hits: [hit] }],
+      }),
+    },
+  });
+  const { signal } = new AbortController();
+  const index = {
+    state$: {
+      subscribe(observer) {
+        observer.next({ completed: true, indexing: 0, total: 2 });
+        return { unsubscribe() {} };
+      },
+    },
+    search$: (...args) => native.search$(...args),
+    aggregate$: (...args) => native.aggregate$(...args),
+  };
+  const access = { visible: () => true, title: () => 'A' };
+  const { items } = await searchNotes(index, access, 'orion', {}, signal);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].blockContent, text);
+  assert.deepEqual(marked(items[0]), ['orion']);
+  assert.equal(items[0].blockContent.slice(start, start + 5), 'orion');
+});
+
+/** Every reference in the documents themselves, read without the index. */
+function scan(notes) {
+  const found = new Set();
+  const add = (docId, blockId, kind, pageId, params) => {
+    if (typeof pageId !== 'string' || !(pageId in notes)) return;
+    for (const target of params?.blockIds?.length
+      ? params.blockIds
+      : [undefined]) {
+      found.add([docId, blockId, pageId, target, kind].join('|'));
+    }
+  };
+  for (const [docId, { doc }] of Object.entries(notes)) {
+    for (const [blockId, block] of doc.getMap('blocks')) {
+      const kind = {
+        'affine:database': 'cell',
+        'affine:table': 'cell',
+        'affine:embed-linked-doc': 'card',
+        'affine:embed-synced-doc': 'embed',
+      }[block.get('sys:flavour')];
+      add(
+        docId,
+        blockId,
+        kind,
+        block.get('prop:pageId'),
+        block.get('prop:params')
+      );
+      const visit = value => {
+        if (value instanceof Y.Text) {
+          for (const { attributes } of value.toDelta()) {
+            const { pageId, params } = attributes?.reference ?? {};
+            add(docId, blockId, kind ?? 'link', pageId, params);
+          }
+        } else if (value instanceof Y.Map) {
+          value.forEach(visit);
+        }
+      };
+      block.forEach((value, key) => key !== 'prop:title' && visit(value));
+    }
+  }
+  return [...found].sort();
+}
+
+test('references equal a scan of every note, in pages and by direction', async t => {
+  const cells = new Y.Map([
+    [
+      'r1',
+      new Y.Map([
+        ['text', new Y.Map([['value', yText('see', link('b'), link('c'))]])],
+        ['number', new Y.Map([['value', 4]])],
+      ]),
+    ],
+    ['r2', new Y.Map([['text', new Y.Map([['value', yText(link('b'))]])]])],
+  ]);
+  const notes = {
+    a: note('A', {
+      twice: paragraph(link('b'), 'and', link('b'), link('c')),
+      block: paragraph(link('b', { mode: 'page', blockIds: ['x', 'y'] })),
+      self: paragraph(link('a')),
+      card: ['embed-linked-doc', { pageId: 'b' }],
+      synced: [
+        'embed-synced-doc',
+        { pageId: 'c', params: { blockIds: ['x'] } },
+      ],
+      db: ['database', { title: yText('Data'), cells }, ['r1', 'r2']],
+      r1: paragraph(link('c')),
+      r2: paragraph('no link'),
+      table: ['table', { 'cells.r:c.text': yText(link('b')) }],
+      // None of these leads to a note.
+      gone: paragraph(link('deleted')),
+      empty: paragraph(link('')),
+      number: ['embed-linked-doc', { pageId: 7 }],
+      address: paragraph(['b', { link: 'https://x.test/workspace/w/b' }]),
+    }),
+    b: note('B', { back: paragraph(link('a')) }),
+    c: note('C'),
+  };
+  for (let i = 0; i < 40; i++) {
+    notes[`n${i}`] = note(`N${i}`, {
+      p: paragraph(link('b'), link(`n${(i + 1) % 40}`)),
+    });
+  }
+  const { references, hidden, ready } = await library(t, notes);
+  await ready();
+  const expected = scan(notes);
+  assert(expected.length > 80);
+  const text = ({ docId, blockId, targetDocId, targetBlockId, kind }) =>
+    [docId, blockId, targetDocId, targetBlockId, kind].join('|');
+  async function every(query = {}) {
+    const items = [];
+    let cursor;
+    do {
+      const page = await references({ ...query, cursor });
+      assert.equal(page.complete, true);
+      items.push(...page.items.map(text));
+      ({ cursor } = page);
+    } while (cursor);
+    return items.sort();
+  }
+  assert.deepEqual(await every(), expected);
+  assert.deepEqual(await every({ limit: 1 }), expected);
+  assert.deepEqual(await every({ limit: 7 }), expected);
+  const part = (at, value) =>
+    expected.filter(item => item.split('|')[at] === value);
+  assert.deepEqual(await every({ from: 'a' }), part(0, 'a'));
+  assert.deepEqual(await every({ to: 'b' }), part(2, 'b'));
+  assert.deepEqual(await every({ to: 'b', blockId: 'x' }), [
+    'a|block|b|x|link',
+  ]);
+  assert.deepEqual(await every({ from: 'a', to: 'a' }), ['a|self|a||link']);
+  await assert.rejects(references({ blockId: 'x' }), { code: 'invalid' });
+  await assert.rejects(references({ cursor: '1' }), { code: 'invalid' });
+
+  hidden.add('b');
+  assert.deepEqual(
+    await every(),
+    expected.filter(item => !/^b\||\|b\|/.test(item))
+  );
+  hidden.clear();
+});
+
+test('damaged rows of the index are skipped', async () => {
+  const node = {
+    docId: 'a',
+    blockId: 'p',
+    flavour: 'affine:paragraph',
+    ref: [
+      '{broken',
+      'null',
+      '7',
+      '{"docId":""}',
+      '{"docId":"b","blockIds":[3]}',
+    ],
+  };
+  const source = value => ({
+    subscribe(observer) {
+      observer.next(value);
+      return { unsubscribe() {} };
+    },
+  });
+  const index = {
+    state$: source({
+      completed: false,
+      indexing: 0,
+      total: 3,
+      errorMessage: 'one note is damaged',
+    }),
+    search$: () =>
+      source({
+        nodes: [{ fields: { ...node, ref: '' } }, { fields: node }],
+        pagination: { hasMore: false },
+      }),
+  };
+  const access = { visible: () => true, title: () => undefined };
+  const { signal } = new AbortController();
+  assert.deepEqual(await findReferences(index, access, {}, signal), {
+    items: [{ docId: 'a', blockId: 'p', targetDocId: 'b', kind: 'link' }],
+    complete: false,
+  });
+});

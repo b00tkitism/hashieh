@@ -1595,6 +1595,8 @@ test('only replies received after enrichment need another crawl', async () => {
           applied.push([...replies]);
           return { complete: replies.length === 3, enriched: true };
         },
+        settled: () => undefined,
+        customFlavours: () => new Set(),
         forget: vi.fn(),
         close: vi.fn(),
       };
@@ -1688,6 +1690,8 @@ test.each([true, false])(
           blocks[0].insert('content', 'pluginonly');
           return { complete: true, enriched: true };
         },
+        settled: () => undefined,
+        customFlavours: () => new Set(),
         forget: vi.fn(),
         close: vi.fn(),
       });

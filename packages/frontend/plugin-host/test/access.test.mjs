@@ -244,7 +244,7 @@ test('a note the user may not read is hidden from every way of reading it', asyn
   const hits = [{ docId: 'd' }, { docId: 'open' }];
   const lab = await setup(t, {
     docs: { d: editor, open: editor },
-    search: async () => hits,
+    search: async () => ({ items: hits, indexing: false }),
     active: 'd',
   });
   const { plugin, server, ws } = lab;
@@ -266,7 +266,10 @@ test('a note the user may not read is hidden from every way of reading it', asyn
   assert.equal(await plugin.docs.current(), undefined);
   assert.equal(plugin.docs.title(ws, 'd'), undefined);
   assert.equal(plugin.docs.title(ws, 'open'), 'Title of open');
-  assert.deepEqual(await plugin.search.query(ws, 'text'), [{ docId: 'open' }]);
+  assert.deepEqual(await plugin.search.query(ws, 'text'), {
+    items: [{ docId: 'open' }],
+    indexing: false,
+  });
   const results = [];
   for await (const { id: key, status } of plugin.docs.scan(ws)) {
     results.push([key, status]);

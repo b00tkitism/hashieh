@@ -23,7 +23,6 @@ import {
   type DownloadOptions,
   type Entry,
   type Handler,
-  type Hook,
   isEnabled,
   matchesActivation,
   type Options,
@@ -31,6 +30,7 @@ import {
   type Source,
 } from './plugin';
 import { PluginPreferences } from './preferences';
+import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
 import type { CatalogServer } from './startup';
 import { TaskQueue, Timings } from './tasks';
@@ -50,8 +50,10 @@ export class Host {
   editorRevision = 0;
   mountedEditors = 0;
   needsReload = false;
-  readonly providers = new Set<Hook<Handler>>();
+  readonly providers = new Set<IndexProvider>();
   readonly providerUpdates = new Signal<void>();
+  /** Notes whose plugin text the index has to ask for again, or all. */
+  readonly staleText = new Signal<string[] | undefined>();
   readonly slots = new Map<string, SlotRegistration>();
   readonly extensions: ExtensionRegistry;
   readonly ai: AITools;
@@ -120,6 +122,11 @@ export class Host {
     this.revision++;
     this.updates.emit();
   };
+
+  /** Local storage for what this device knows about its plugins. */
+  get storage() {
+    return this.options.storage;
+  }
 
   /** The account that owns settings, device storage and local collections. */
   get dataAccount() {

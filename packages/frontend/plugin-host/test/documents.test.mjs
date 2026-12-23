@@ -290,11 +290,11 @@ test('trash hides retained notes from plugin lists, reads, search and navigation
   meta.trash = true;
   refresh();
   refresh();
-  pending.resolve([{ docId: 'live' }, { docId: 'd' }]);
+  pending.resolve({ items: [{ docId: 'live' }, { docId: 'd' }] });
   assert.deepEqual(ctx.docs.list(ws), ['live']);
   assert.equal(ctx.docs.title(ws, 'd'), undefined);
   assert.equal(await ctx.docs.current(), undefined);
-  assert.deepEqual(await search, [{ docId: 'live' }]);
+  assert.deepEqual((await search).items, [{ docId: 'live' }]);
   assert.throws(() => ctx.docs.open(ws, 'd'), /no longer available/);
   assert.deepEqual(opened, []);
   await assert.rejects(ctx.docs.get(ws, 'd'), /Unknown document/);

@@ -10,6 +10,12 @@ import type { ExtensionRegistry } from './extension-registry';
 import type { Disposable, Lifetime } from './lifetime';
 import type { Manifest, Platform } from './manifest';
 import type { AuthPlatform } from './oauth';
+import type {
+  ReferencePage,
+  ReferenceQuery,
+  SearchOptions,
+  SearchPage,
+} from './search-query';
 import type { TaskQueue, Timings } from './tasks';
 import type { WorkspaceInfo } from './workspace';
 
@@ -114,14 +120,6 @@ export type Entry = {
 
 export type Hook<T> = { owner: Entry; fn: T };
 
-export type SearchHit = {
-  docId: string;
-  title: string;
-  score: number;
-  blockId?: string;
-  blockContent?: string;
-};
-
 export type Options = {
   platform: Platform;
   version: string;
@@ -153,8 +151,18 @@ export type Options = {
   search?: (
     ws: WorkspaceInfo,
     text: string,
-    options?: unknown
-  ) => Promise<SearchHit[]>;
+    options: SearchOptions,
+    signal: AbortSignal
+  ) => Promise<SearchPage>;
+  references?: (
+    ws: WorkspaceInfo,
+    query: ReferenceQuery,
+    signal: AbortSignal
+  ) => Promise<ReferencePage>;
+  watchIndex?: (
+    ws: WorkspaceInfo,
+    changed: (state: { indexing: boolean }) => void
+  ) => () => void;
   setEnabled?: (id: string, enabled: boolean, source: Source) => Promise<void>;
 };
 

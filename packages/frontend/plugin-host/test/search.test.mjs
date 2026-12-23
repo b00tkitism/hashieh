@@ -6,9 +6,12 @@ import { BroadcastChannel } from 'node:worker_threads';
 
 import { loadModule } from './load-module.mjs';
 
-const provider = (fn, id = 'org.example.search') => ({
+const provider = (fn, extra) => ({
   fn,
-  owner: { manifest: { id } },
+  id: 'text',
+  version: 1,
+  owner: { manifest: { id: 'org.example.search' } },
+  ...extra,
 });
 
 async function setup(t, Channel = BroadcastChannel) {
@@ -17,33 +20,45 @@ async function setup(t, Channel = BroadcastChannel) {
     indexedDB: {},
   });
   const jobs = new EventEmitter();
-  const index = createPluginIndex('workspace', id =>
-    jobs.emit('scheduled', id)
-  );
-  t.after(() => index.close());
-  const renderer = (providers, workspace = 'workspace') => {
-    const stop = listen(() => workspace, providers);
+  const log = [];
+  const connect = () => {
+    const index = createPluginIndex('workspace', (id, stale) => {
+      log.push(stale ? ['stale', id] : id);
+      jobs.emit('scheduled', id);
+    });
+    t.after(() => index.close());
+    return index;
+  };
+  const index = connect();
+  const renderer = (providers, workspace = 'workspace', options) => {
+    const stop = listen(() => workspace, providers, options);
     t.after(stop);
     return stop;
   };
   const scheduled = () =>
     once(jobs, 'scheduled', { signal: AbortSignal.timeout(6000) });
-  async function page(id, timestamp = 1) {
+  const versions = new Map();
+  async function page(id, timestamp = 1, target = index) {
     const content = [];
-    const { complete, enriched } = await index.enrich(
+    const { complete, enriched, version } = await target.enrich(
       id,
       [
         {
-          get: key => (key === 'blockId' ? ['a'] : ['photo']),
+          get: key =>
+            ({ blockId: ['a'], blob: ['photo'], flavour: 'affine:image' })[key],
           insert: (field, text) => content.push([field, text]),
         },
       ],
       timestamp
     );
     assert.equal(enriched, content.length > 0);
+    versions.set(id, version);
     return { complete, content };
   }
-  return { index, renderer, scheduled, page };
+  /** Whether the stored rows of this note can stay. */
+  const isCurrent = (id, target = index) =>
+    target.isCurrent(id, versions.get(id));
+  return { index, connect, log, isCurrent, renderer, scheduled, page };
 }
 
 test('a cached page withdraws its providers until restored and detaches on cleanup', async () => {
@@ -78,8 +93,8 @@ test('a cached page withdraws its providers until restored and detaches on clean
 });
 
 test('provider changes invalidate unchanged documents, including on removal', async t => {
-  const { index, renderer, scheduled, page } = await setup(t);
-  assert.equal(index.isCurrent('old'), true);
+  const { isCurrent, renderer, scheduled, page } = await setup(t);
+  assert.equal(isCurrent('old'), true);
   const providers = [];
   const stop = renderer(() => providers);
   renderer(() => [provider(() => 'unrelated')], 'other');
@@ -88,22 +103,22 @@ test('provider changes invalidate unchanged documents, including on removal', as
   );
   stop.announce();
   await scheduled();
-  assert.equal(index.isCurrent('old'), false);
+  assert.equal(isCurrent('old'), false);
   const ids = ['old', ...Array.from({ length: 100 }, (_, i) => String(i))];
-  const results = await Promise.all(ids.map(page));
+  const results = await Promise.all(ids.map(id => page(id)));
   for (const [i, result] of results.entries()) {
     assert.deepEqual(result, {
       complete: true,
       content: [['content', `${ids[i]}:a:photo`]],
     });
   }
-  assert.equal(index.isCurrent('old'), true);
+  assert.equal(isCurrent('old'), true);
   providers.length = 0;
   stop.announce();
   await scheduled();
-  assert.equal(index.isCurrent('old'), false);
+  assert.equal(isCurrent('old'), false);
   assert.deepEqual(await page('old'), { complete: true, content: [] });
-  assert.equal(index.isCurrent('old'), true);
+  assert.equal(isCurrent('old'), true);
 });
 
 test(
@@ -149,15 +164,19 @@ test(
 
 test('all renderers contribute within the deadline, once per provider and block', async t => {
   const { renderer, scheduled, page } = await setup(t);
+  // Each window adds a provider. One that adds none changes nothing.
   renderer(() => [provider(() => '')]);
   await scheduled();
-  renderer(() => [provider(async () => delay(30, 'answer'))]);
+  const delayed = provider(async () => delay(30, 'answer'), { id: 'delayed' });
+  renderer(() => [delayed]);
   await scheduled();
   renderer(() => [
-    provider(() => 'answer'),
-    provider(() => Promise.reject(new Error('failed'))),
-    provider(() => new Promise(() => {})),
-    provider(() => 'other', 'org.example.other'),
+    provider(() => 'answer', { id: 'delayed' }),
+    provider(() => Promise.reject(new Error('failed')), { id: 'failing' }),
+    provider(() => new Promise(() => {}), { id: 'hung' }),
+    provider(() => 'other', {
+      owner: { manifest: { id: 'org.example.other' } },
+    }),
   ]);
   await scheduled();
   const { content } = await page('doc');
@@ -171,13 +190,17 @@ test('slow callbacks finish without blocking the first pass or running twice', a
   const { renderer, scheduled, index, page } = await setup(t);
   const late = Promise.withResolvers();
   let calls = 0;
-  renderer(() => [
+  const providers = [
     provider(() => 'fast'),
-    provider(() => {
-      calls++;
-      return late.promise;
-    }),
-  ]);
+    provider(
+      () => {
+        calls++;
+        return late.promise;
+      },
+      { id: 'slow' }
+    ),
+  ];
+  renderer(() => providers);
   await scheduled();
   assert.deepEqual(await page('doc'), {
     complete: false,
@@ -202,7 +225,11 @@ test('a hung callback cannot hide late text or make it survive a document change
   const { renderer, scheduled, index, page } = await setup(t);
   const late = Promise.withResolvers();
   let text = late.promise;
-  renderer(() => [provider(() => text), provider(() => new Promise(() => {}))]);
+  const providers = [
+    provider(() => text),
+    provider(() => new Promise(() => {}), { id: 'hung' }),
+  ];
+  renderer(() => providers);
   await scheduled();
   assert.deepEqual(await page('doc'), { complete: false, content: [] });
   const next = scheduled();
@@ -240,9 +267,15 @@ async function controlledIndex(t) {
     close() {}
   }
   const state = await setup(t, Channel);
+  const providers = [{ key: 'one', plugin: 'one', version: 1, live: 1 }];
   const send = data =>
     channel.onmessage({
-      data: { workspace: 'workspace', renderer: 'r', ...data },
+      data: {
+        workspace: 'workspace',
+        renderer: 'r',
+        ...(data.revision && { providers }),
+        ...data,
+      },
     });
   send({ revision: 1 });
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -287,28 +320,40 @@ test('a provider change discards pending text from the previous registration', a
   });
 });
 
-test('evicting a silent renderer invalidates previous matches and pending replies', async t => {
-  const { index, page, send, requests, scheduled } = await controlledIndex(t);
-  for (const docId of ['old', 'pending']) {
-    const result = page(docId);
-    send({
-      docId,
-      key: requests.at(-1).key,
-      results: [{ blockId: 'a', provider: 'one', text: 'old match' }],
-      complete: docId === 'old',
-    });
-    assert.deepEqual((await result).content, [['content', 'old match']]);
-  }
-  assert.equal(index.isCurrent('old'), true);
-  const invalidation = scheduled();
+test('a window that stops answering keeps its previous matches and is asked again later', async t => {
+  const { index, isCurrent, page, send, requests, log } =
+    await controlledIndex(t);
+  const old = page('old');
+  send({
+    docId: 'old',
+    key: requests.at(-1).key,
+    results: [{ blockId: 'a', provider: 'one', text: 'old match' }],
+    complete: true,
+  });
+  assert.deepEqual((await old).content, [['content', 'old match']]);
+  log.length = 0;
   const stalled = page('stalled');
   t.mock.timers.tick(2500);
-  await stalled;
-  assert.equal(index.isCurrent('old'), false);
-  assert.deepEqual(await invalidation, [undefined]);
-  assert.deepEqual((await page('pending')).content, []);
-  t.mock.timers.tick(1000);
-  assert.deepEqual(await page('old'), { complete: true, content: [] });
+  assert.deepEqual(await stalled, { complete: false, content: [] });
+  // Nobody waits for it a second time.
+  assert.deepEqual(await page('other'), { complete: false, content: [] });
+  assert.equal(requests.length, 2);
+  assert.equal(isCurrent('old'), true);
+  assert.equal(index.isCurrent('stalled'), false);
+  assert.deepEqual(log, []);
+  send({ revision: 1 });
+  assert.deepEqual(log, ['stalled', 'other']);
+  const retried = page('stalled');
+  send({
+    docId: 'stalled',
+    key: requests.at(-1).key,
+    results: [{ blockId: 'a', provider: 'one', text: 'late match' }],
+    complete: true,
+  });
+  assert.deepEqual(await retried, {
+    complete: true,
+    content: [['content', 'late match']],
+  });
 });
 
 test('a responsive renderer still contributes when another renderer times out', async t => {
@@ -335,11 +380,10 @@ test('an unresponsive renderer leaves enrichment pending until it answers a reco
     }
   }
   const { renderer, scheduled, index, page } = await setup(t, Channel);
-  renderer(() => [provider(() => 'recovered')]);
+  const recovering = provider(() => 'recovered');
+  renderer(() => [recovering]);
   await scheduled();
-  const invalidation = scheduled();
   assert.deepEqual(await page('doc'), { complete: false, content: [] });
-  assert.deepEqual(await invalidation, [undefined]);
   assert.equal(index.isCurrent('doc'), false);
   assert.deepEqual(await page('other'), { complete: false, content: [] });
   assert.equal(index.isCurrent('other'), false);
@@ -350,4 +394,252 @@ test('an unresponsive renderer leaves enrichment pending until it answers a reco
     content: [['content', 'recovered']],
   });
   assert.equal(index.isCurrent('doc'), true);
+});
+
+test('an unchanged note stays current when windows with the same providers come and go', async t => {
+  const { index, connect, isCurrent, renderer, scheduled, page, log } =
+    await setup(t);
+  const window = () => {
+    const item = provider(() => 'text');
+    return renderer(() => [item]);
+  };
+  const first = window();
+  await scheduled();
+  await page('doc');
+  log.length = 0;
+  const second = window();
+  await delay(50);
+  second();
+  first();
+  await delay(50);
+  window();
+  await delay(50);
+  assert.deepEqual(log, []);
+  assert.equal(isCurrent('doc'), true);
+
+  // The next worker trusts the stored version before any window reports, and
+  // still does once one has.
+  index.close();
+  const next = connect();
+  assert.equal(isCurrent('doc', next), true);
+  await scheduled();
+  assert.equal(isCurrent('doc', next), true);
+});
+
+test('a plugin that is still starting keeps its text, and one that is gone does not', async t => {
+  const { isCurrent, renderer, scheduled, page, log } = await setup(t);
+  const values = new Map();
+  const storage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  };
+  const item = provider(() => 'text');
+  const before = renderer(() => [item], 'workspace', { storage });
+  await scheduled();
+  await page('doc');
+  before();
+  log.length = 0;
+
+  let starting = true;
+  const providers = [];
+  const window = renderer(() => providers, 'workspace', {
+    storage,
+    starting: id => starting && id === 'org.example.search',
+  });
+  await delay(50);
+  assert.deepEqual(log, []);
+  assert.equal(isCurrent('doc'), true);
+  // An edit cannot wait for the plugin, but it is not forgotten either.
+  assert.deepEqual(await page('edited', 2), { complete: false, content: [] });
+  assert.equal(isCurrent('edited'), false);
+  providers.push(provider(() => 'text'));
+  window.announce();
+  assert.deepEqual(await scheduled(), ['edited']);
+  assert.deepEqual((await page('edited', 2)).content, [['content', 'text']]);
+
+  providers.length = 0;
+  starting = false;
+  window.announce();
+  await scheduled();
+  assert.equal(isCurrent('doc'), false);
+});
+
+test('a new provider version asks again, while windows with the old one are left out', async t => {
+  const { isCurrent, renderer, scheduled, page, log } = await setup(t);
+  const old = provider(() => 'old', { version: 9 });
+  const stop = renderer(() => [old]);
+  await scheduled();
+  await page('doc');
+  const updated = provider(() => 'new', { version: 10 });
+  renderer(() => [updated]);
+  await scheduled();
+  assert.equal(isCurrent('doc'), false);
+  assert.deepEqual(await page('doc'), {
+    complete: true,
+    content: [['content', 'new']],
+  });
+  log.length = 0;
+  stop();
+  await delay(50);
+  assert.deepEqual(log, []);
+  assert.equal(isCurrent('doc'), true);
+});
+
+test('only blocks of the declared flavours are sent, and other notes cost nothing', async t => {
+  const { index, renderer, scheduled } = await setup(t);
+  const seen = [];
+  const cards = provider(
+    ({ signal, ...request }) => {
+      assert(signal instanceof AbortSignal);
+      seen.push(request);
+      return 'card text';
+    },
+    { flavours: ['org.example:card'] }
+  );
+  renderer(() => [cards]);
+  await scheduled();
+  assert.deepEqual([...index.customFlavours()], ['org.example:card']);
+  const block = (blockId, flavour) => ({
+    get: key => ({ blockId, flavour })[key],
+    insert() {},
+  });
+  const words = block('p', 'affine:paragraph');
+  const { complete, version } = await index.enrich('plain', [words], 1);
+  assert.equal(complete, true);
+  assert.equal(index.isCurrent('plain', version), true);
+  assert.deepEqual(seen, []);
+  await index.enrich('cards', [words, block('c', 'org.example:card')], 1);
+  assert.deepEqual(seen, [
+    {
+      workspace: 'workspace',
+      docId: 'cards',
+      blockId: 'c',
+      flavour: 'org.example:card',
+    },
+  ]);
+});
+
+test('invalidating notes withdraws their text, even before an indexer exists', async t => {
+  const { index, connect, isCurrent, renderer, scheduled, page, log } =
+    await setup(t);
+  let text = 'one';
+  const item = provider(() => text);
+  const window = renderer(() => [item]);
+  await scheduled();
+  await page('a');
+  await page('b');
+  log.length = 0;
+  text = 'two';
+  window.invalidate(['a']);
+  await scheduled();
+  assert.deepEqual(log, [['stale', 'a']]);
+  assert.equal(isCurrent('a'), false);
+  assert.equal(isCurrent('b'), true);
+  assert.deepEqual((await page('a')).content, [['content', 'two']]);
+  assert.equal(isCurrent('a'), true);
+
+  index.close();
+  window.invalidate(['b']);
+  await delay(50);
+  log.length = 0;
+  const next = connect();
+  while (!log.some(entry => entry?.[0] === 'stale')) await scheduled();
+  assert.deepEqual(log.at(-1), ['stale', 'b']);
+  assert.equal(isCurrent('b', next), false);
+  // It was confirmed, so another indexer does not hear of it again.
+  await delay(50);
+  next.close();
+  log.length = 0;
+  connect();
+  await scheduled();
+  await delay(50);
+  assert.deepEqual(log, [undefined]);
+});
+
+test('a superseded request aborts its signal and frees its place', async t => {
+  const { index, renderer, scheduled, page } = await setup(t);
+  const signals = [];
+  const stuck = provider(({ signal }) => {
+    signals.push(signal);
+    return new Promise(() => {});
+  });
+  renderer(() => [stuck]);
+  await scheduled();
+  await page('doc');
+  assert.equal(signals[0].aborted, false);
+  await page('doc', 2);
+  assert.equal(signals.length, 2);
+  assert.deepEqual(
+    signals.map(signal => signal.aborted),
+    [true, false]
+  );
+  index.forget('doc');
+  await delay(50);
+  assert.equal(signals[1].aborted, true);
+});
+
+test('one plugin gets four calls at a time and others are not held up', async t => {
+  const { index, renderer, scheduled } = await setup(t);
+  let running = 0;
+  let most = 0;
+  const slow = provider(async () => {
+    most = Math.max(most, ++running);
+    await delay(5);
+    running--;
+    return 'slow';
+  });
+  const other = provider(() => 'other', {
+    owner: { manifest: { id: 'org.example.other' } },
+  });
+  renderer(() => [slow, other]);
+  await scheduled();
+  const texts = [];
+  const blocks = Array.from({ length: 30 }, (_, i) => ({
+    get: key => ({ blockId: `b${i}`, flavour: 'affine:image' })[key],
+    insert: (_, text) => texts.push(text),
+  }));
+  const { complete } = await index.enrich('doc', blocks, 1);
+  assert.equal(most, 4);
+  assert.equal(texts.filter(text => text === 'other').length, 30);
+  assert.equal(complete, texts.length === 60);
+});
+
+test('failures and cut text are reported, and a failed note is asked for at the next start', async t => {
+  const { index, isCurrent, renderer, scheduled, page } = await setup(t);
+  const problems = [];
+  const report = (problem, detail) => problems.push([problem, detail]);
+  const failure = new Error('no text');
+  const failing = provider(() => Promise.reject(failure), { report });
+  const long = provider(() => 'x'.repeat(100_001), { id: 'long', report });
+  renderer(() => [failing, long]);
+  await scheduled();
+  const { complete, content } = await page('doc');
+  assert.equal(complete, false);
+  assert.equal(content[0][1].length, 100_000);
+  assert.deepEqual(problems.map(([problem]) => problem).sort(), [
+    'failed',
+    'truncated',
+  ]);
+  assert(problems.some(([, detail]) => detail === failure));
+  // Not again and again in this session.
+  assert.equal(isCurrent('doc'), true);
+  index.forget('doc');
+  assert.equal(isCurrent('doc'), false);
+});
+
+test('a slow provider without text needs no second read, only the final version', async t => {
+  const { index, isCurrent, renderer, scheduled, page } = await setup(t);
+  const late = Promise.withResolvers();
+  const slow = provider(() => late.promise);
+  renderer(() => [slow]);
+  await scheduled();
+  assert.equal((await page('doc')).complete, false);
+  const next = scheduled();
+  late.resolve('');
+  assert.deepEqual(await next, ['doc']);
+  assert.equal(isCurrent('doc'), true);
+  const version = index.settled('doc', 1);
+  assert(version > 0);
+  index.forget('doc');
+  assert.equal(index.isCurrent('doc', version), true);
 });

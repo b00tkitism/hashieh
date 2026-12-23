@@ -41,8 +41,8 @@ import { crawlingDocData } from './crawler';
 
 export type IndexerPreferOptions = 'local' | 'remote';
 
-// Only built-in content is reusable across worker lifetimes. A negative
-// version also forces builds without plugin support to rebuild enriched rows.
+// Rows that no later worker may reuse. The plugin index gives reusable rows a
+// version that builds without plugin support do not know, so they rebuild them.
 const TRANSIENT_INDEX_VERSION = -1;
 
 export interface IndexerSyncState {
@@ -320,19 +320,29 @@ export class IndexerSyncImpl implements IndexerSync {
 
     let readingDocId: string | undefined;
     const plugins = BUILD_CONFIG.enablePlugins
-      ? createPluginIndex(this.rootDocId, docId => {
-          if (docId !== undefined) {
-            // The running crawl will consume replies for this document
-            // until it calls enrich. Later replies need a new pass.
-            if (docId !== readingDocId) {
-              this.status.scheduleJob(docId);
+      ? createPluginIndex(
+          this.rootDocId,
+          (docId, stale) => {
+            if (stale) {
+              this.forgetClocks(docId).catch(error => {
+                console.error('Plugin text was not refreshed', error);
+              });
+              return;
             }
-            return;
-          }
-          for (const id of this.status.docsInWorkspace.keys()) {
-            this.status.scheduleJob(id);
-          }
-        })
+            if (docId !== undefined) {
+              // The running crawl will consume replies for this document
+              // until it calls enrich. Later replies need a new pass.
+              if (docId !== readingDocId) {
+                this.status.scheduleJob(docId);
+              }
+              return;
+            }
+            for (const id of this.status.docsInWorkspace.keys()) {
+              this.status.scheduleJob(id);
+            }
+          },
+          indexVersion
+        )
       : undefined;
     try {
       this.status.docsInIndexer = await this.getAllDocsFromIndexer();
@@ -475,14 +485,30 @@ export class IndexerSyncImpl implements IndexerSync {
             const docIndexedClock =
               this.pendingIndexedClocks.get(docId) ??
               (await this.indexerSync.getDocIndexedClock(docId));
+            const indexedVersion =
+              docIndexedClock?.timestamp.getTime() ===
+              docClock.timestamp.getTime()
+                ? docIndexedClock?.indexerVersion
+                : undefined;
             if (
-              docIndexedClock &&
-              docIndexedClock.timestamp.getTime() ===
-                docClock.timestamp.getTime() &&
-              docIndexedClock.indexerVersion === indexVersion &&
-              (!plugins || plugins.isCurrent(docId))
+              indexedVersion !== undefined &&
+              (plugins
+                ? plugins.isCurrent(docId, indexedVersion)
+                : indexedVersion === indexVersion)
             ) {
               // doc is already indexed, just skip
+              const settled = plugins?.settled(
+                docId,
+                docClock.timestamp.getTime()
+              );
+              if (settled !== undefined && settled !== indexedVersion) {
+                this.pendingIndexedClocks.set(docId, {
+                  docId,
+                  timestamp: docClock.timestamp,
+                  indexerVersion: settled,
+                });
+                await this.refreshIfNeed();
+              }
               this.status.docErrors.delete(docId);
               continue;
             }
@@ -492,11 +518,35 @@ export class IndexerSyncImpl implements IndexerSync {
             let blocks: IndexerDocument<'block'>[];
             let preview: string | undefined;
             let bodyTitle: string | undefined;
+            let customBlocks: IndexerDocument<'block'>[] = [];
+            const customFlavours = plugins?.customFlavours() ?? new Set();
             const nativeResult = await this.tryNativeCrawlDocData(docId);
             if (nativeResult) {
               blocks = nativeResult.block;
               preview = nativeResult.summary;
               bodyTitle = nativeResult.title;
+              const doc = customFlavours.size
+                ? await this.readDoc(docId)
+                : undefined;
+              if (doc) {
+                const docYDoc = new YDoc({ guid: docId });
+                try {
+                  applyUpdate(docYDoc, doc.bin);
+                  customBlocks = customBlockRows(
+                    docYDoc,
+                    docId,
+                    customFlavours
+                  );
+                } catch (error) {
+                  console.warn(
+                    '[indexer] custom blocks not read',
+                    docId,
+                    error
+                  );
+                } finally {
+                  docYDoc.destroy();
+                }
+              }
             } else {
               const doc = await this.readDoc(docId);
               if (!doc) {
@@ -512,6 +562,7 @@ export class IndexerSyncImpl implements IndexerSync {
                   docId,
                 });
                 blocks = result?.blocks ?? [];
+                customBlocks = customBlockRows(docYDoc, docId, customFlavours);
                 preview = result?.preview ?? '';
                 bodyTitle = result?.title ?? '';
                 docClock = doc;
@@ -526,13 +577,21 @@ export class IndexerSyncImpl implements IndexerSync {
             readingDocId = undefined;
             const result = await plugins?.enrich(
               docId,
-              blocks,
+              [...blocks, ...customBlocks],
               docClock.timestamp.getTime()
             );
+            // Without text from a plugin there is nothing to find in them.
+            blocks.push(
+              ...customBlocks.filter(row => row.get('content') !== undefined)
+            );
+            const nextVersion =
+              result?.version ??
+              (result?.enriched ? TRANSIENT_INDEX_VERSION : indexVersion);
             if (
               result?.enriched &&
               !this.indexerSync.commitsIndexAtomically &&
-              docIndexedClock?.indexerVersion === indexVersion
+              docIndexedClock &&
+              docIndexedClock.indexerVersion !== nextVersion
             ) {
               // IndexedDB flushes rows before clocks. A crash between those
               // writes must not leave new plugin text under a reusable clock.
@@ -569,9 +628,7 @@ export class IndexerSyncImpl implements IndexerSync {
             this.pendingIndexedClocks.set(docId, {
               docId,
               timestamp: docClock.timestamp,
-              indexerVersion: result?.enriched
-                ? TRANSIENT_INDEX_VERSION
-                : indexVersion,
+              indexerVersion: nextVersion,
             });
             // #endregion
           }
@@ -588,6 +645,19 @@ export class IndexerSyncImpl implements IndexerSync {
       plugins?.close();
       unsubscribe();
       await this.refreshIfNeed(true);
+    }
+  }
+
+  /** Read these notes again even though they did not change. */
+  private async forgetClocks(docId?: string) {
+    const ids =
+      docId === undefined ? [...this.status.docsInWorkspace.keys()] : [docId];
+    for (const id of ids) {
+      this.pendingIndexedClocks.delete(id);
+      await this.indexerSync.clearDocIndexedClock(id);
+      if (this.status.docsInWorkspace.has(id)) {
+        this.status.scheduleJob(id);
+      }
     }
   }
 
@@ -1020,6 +1090,40 @@ class IndexerSyncStatus {
     this.paused = null;
     this.statusUpdatedSubject$.next(true);
   }
+}
+
+// The crawlers skip flavours that AFFiNE does not know.
+function customBlockRows(doc: YDoc, docId: string, flavours: Set<unknown>) {
+  const rows: IndexerDocument<'block'>[] = [];
+  if (!flavours.size) return rows;
+  const blocks = doc.getMap('blocks');
+  const parents = new Map<unknown, YMap<unknown>>();
+  for (const block of blocks.values()) {
+    const children = block instanceof YMap && block.get('sys:children');
+    if (children instanceof YArray) {
+      for (const id of children) parents.set(id, block);
+    }
+  }
+  const field = (block: YMap<unknown> | undefined, key: string) => {
+    const value = block?.get(key);
+    return typeof value === 'string' ? value : undefined;
+  };
+  for (const [blockId, block] of blocks) {
+    if (!(block instanceof YMap)) continue;
+    const flavour = field(block, 'sys:flavour');
+    if (!flavour || !flavours.has(flavour)) continue;
+    const parent = parents.get(blockId);
+    rows.push(
+      IndexerDocument.from<'block'>(`${docId}:${blockId}`, {
+        docId,
+        blockId,
+        flavour,
+        parentFlavour: field(parent, 'sys:flavour'),
+        parentBlockId: field(parent, 'sys:id'),
+      })
+    );
+  }
+  return rows;
 }
 
 function projectRootMetadata(rootDoc: YDoc, includeTrashed = false) {

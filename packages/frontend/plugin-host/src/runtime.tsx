@@ -26,7 +26,12 @@ import { authPlatform } from './oauth';
 import { commandPalette } from './palette';
 import { type Options } from './plugin';
 import { listen } from './search';
-import { documentSearch } from './search-adapter';
+import {
+  documentReferences,
+  documentSearch,
+  indexProgress,
+} from './search-adapter';
+import { connectIndex } from './search-api';
 import { nativeSecrets } from './secrets';
 import { rememberSharedDevice } from './shared-data';
 import { offerSharedData } from './shared-data-review';
@@ -162,6 +167,8 @@ export async function bootPluginHost(
         () => editor
       ),
       search: (...args) => documentSearch(runtime.binding)(...args),
+      references: (...args) => documentReferences(runtime.binding)(...args),
+      watchIndex: (...args) => indexProgress(runtime.binding)(...args),
     } satisfies Options);
     host = runtime;
     setPluginAIHost(runtime);
@@ -239,18 +246,7 @@ export function PluginStartup() {
           }));
       })
       .catch(console.warn);
-    const stop = listen(
-      () => runtime.binding.current?.id,
-      () => [...runtime.providers]
-    );
-    const announce = () => {
-      if ('announce' in stop && typeof stop.announce === 'function') {
-        stop.announce();
-      }
-    };
-    const offProviders = runtime.providerUpdates.subscribe(announce);
-    const offWorkspace = runtime.binding.opened.subscribe(announce);
-    const offClose = runtime.binding.closed.subscribe(announce);
+    const disconnectIndex = connectIndex(runtime);
     const start = async () => {
       const cloud = await import('../../core/src/modules/cloud');
       if (!active) {
@@ -287,10 +283,7 @@ export function PluginStartup() {
       accounts?.dispose();
       rootServices = undefined;
       runtime.binding.listWorkspaces = undefined;
-      offProviders();
-      offWorkspace();
-      offClose();
-      stop();
+      disconnectIndex();
     };
   }, [provider]);
   return host?.entries.size ? <style>{markerStyle}</style> : null;
@@ -298,8 +291,17 @@ export function PluginStartup() {
 
 export function usePluginWorkspace(workspace: unknown) {
   useEffect(() => {
-    if (!workspace || !host?.entries.size) {
+    if (!workspace || !host) {
       return;
+    }
+    if (!host.entries.size) {
+      // Tell the index that text from plugins removed since has to go.
+      const { id } = workspace as Workspace;
+      return listen(
+        () => id,
+        () => [],
+        { storage: host.storage }
+      );
     }
     const { binding } = host;
     // A child document can mount first. Keep its selection and permissions.
