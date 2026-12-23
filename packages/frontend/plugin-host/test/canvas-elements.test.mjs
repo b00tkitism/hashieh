@@ -614,6 +614,133 @@ test('element changes name each element, its source and what follows it', async 
   assert.deepEqual(await seen(), []);
 });
 
+test('a deletion, its Undo and later changes that arrive together are reported', async t => {
+  const later = {
+    nothing: () => {},
+    move: ({ canvas, doc }, id) => {
+      const { kind, bounds } = canvas.element(id);
+      const [x, y, w, h] = bounds;
+      canvas.updateElement(doc, id, { kind, bounds: [x + 40, y + 50, w, h] });
+    },
+    text: ({ canvas, doc }, id) => {
+      const { kind } = canvas.element(id);
+      if (kind === 'shape' || kind === 'frame') {
+        const field = kind === 'shape' ? 'text' : 'title';
+        canvas.updateElement(doc, id, { kind, [field]: 'Later' });
+      }
+    },
+  };
+  for (const [what, change] of Object.entries(later)) {
+    for (const way of ['delete and undo', 'undo and redo']) {
+      const left = await setup(t);
+      const { canvas, doc, history } = left;
+      const [page] = canvas.elements('note');
+      history.stopCapturing();
+      const ids = {};
+      doc.transact(() => {
+        const add = input => canvas.insertElement(doc, input);
+        ids.free = add(shape(0, 0));
+        ids.grouped = add(shape(300, 0));
+        ids.other = add(shape(300, 200));
+        ids.group = add({
+          kind: 'group',
+          children: [ids.grouped, ids.other],
+        });
+        ids.edge = add({
+          kind: 'connector',
+          source: { id: ids.free },
+          target: { id: ids.grouped },
+        });
+        ids.note = add({ kind: 'note', bounds: [0, 500, 300, 100] });
+        ids.held = add(shape(1020, 20));
+        ids.frame = add({
+          kind: 'frame',
+          bounds: [1000, 0, 400, 400],
+          children: [ids.held],
+        });
+        ids.untouched = add(shape(3000, 0));
+      });
+      await settled();
+      const right = await setup(t, Y.encodeStateAsUpdate(left.store.spaceDoc));
+      await settled();
+      await frame();
+      right.binding.canvasTools = right.binding.editor().canvas;
+      const heard = { view: [], document: [] };
+      right.canvas.onDidChangeElements(event => heard.view.push(event));
+      right.doc.canvas.onDidChangeElements(event => heard.document.push(event));
+      const read = () =>
+        new Map(
+          right.canvas
+            .elements()
+            .map(id => [id, JSON.stringify(right.canvas.element(id))])
+        );
+      const before = read();
+      const targets = [ids.free, ids.grouped, ids.note, ids.held, ids.frame];
+      if (way === 'delete and undo') {
+        history.stopCapturing();
+        doc.transact(() =>
+          canvas.removeElements(doc, [...targets, ids.edge], {
+            contents: 'remove',
+          })
+        );
+        history.undo();
+      } else {
+        history.undo();
+        assert.deepEqual(canvas.elements(), [page]);
+        history.redo();
+      }
+      await settled();
+      doc.transact(() => targets.forEach(id => change(left, id)));
+      await settled();
+      sync(left, right);
+      await settled();
+      await frame();
+      const after = read();
+      const name = `${what}, ${way}`;
+      assert.deepEqual(right.data(), left.data(), name);
+      assert.deepEqual([...after.keys()].sort(), [...before.keys()].sort());
+      const everything = Object.values(ids);
+      const expected =
+        way === 'undo and redo'
+          ? everything
+          : everything.filter(id => id !== ids.other && id !== ids.untouched);
+      for (const events of Object.values(heard)) {
+        const [event, ...more] = events;
+        assert.deepEqual(more, [], name);
+        const { added, changed, removed, source, self } = event ?? {};
+        assert.deepEqual(
+          { added, changed: changed?.toSorted(), removed, source, self },
+          {
+            added: [],
+            changed: expected.toSorted(),
+            removed: [],
+            source: 'remote',
+            self: false,
+          },
+          name
+        );
+        for (const [id, value] of after) {
+          assert(value === before.get(id) || changed.includes(id), name);
+        }
+      }
+      // What arrived is known: the next change is reported once, as usual.
+      heard.view.length = 0;
+      doc.transact(() => later.move(left, ids.note));
+      sync(left, right);
+      await frame();
+      assert.deepEqual(
+        heard.view.map(({ added, changed, removed }) => [
+          added,
+          changed,
+          removed,
+        ]),
+        [[[], [ids.note], []]],
+        name
+      );
+    }
+  }
+});
+
 test('a document changes its canvas in Page mode and without an editor', async t => {
   const note = await setup(t);
   const { doc, canvas, binding, ctx, store } = note;

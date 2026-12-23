@@ -126,11 +126,17 @@ export function watchElements(
     const note = line && store?.getParent(line)?.id;
     return note && blockInNote(blocks, note) ? note : undefined;
   };
+  /** The data of each element. One that was deleted and restored has new data. */
   const present = () =>
-    new Set([
-      ...(elements()?.keys() ?? []),
-      ...childrenOf(surfaceId).filter(key => blocks.has(key)),
-      ...childrenOf(pageId()).filter(isNote),
+    new Map([
+      ...(elements() ?? []),
+      ...[
+        ...childrenOf(surfaceId),
+        ...childrenOf(pageId()).filter(isNote),
+      ].flatMap(key => {
+        const block = blocks.get(key);
+        return block ? [[key, block] as const] : [];
+      }),
     ]);
   let known = present();
   let queue: Batch[] = [];
@@ -244,13 +250,14 @@ export function watchElements(
     if (relisted) {
       surfaceId ??= findSurface();
       const next = present();
-      for (const key of next) {
-        if (!known.has(key)) {
-          changes.set(key, 'added');
+      for (const [key, data] of next) {
+        if (known.get(key) !== data) {
+          // A deletion and its Undo can arrive in one transaction.
+          changes.set(key, known.has(key) ? 'changed' : 'added');
           moved.add(key);
         }
       }
-      for (const key of known) {
+      for (const key of known.keys()) {
         if (!next.has(key)) {
           changes.set(key, 'removed');
         }
