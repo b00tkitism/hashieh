@@ -31,6 +31,29 @@ const page = await bundle(
    export { Doc } from 'yjs';`,
   src
 );
+const api = join(sdk, 'packages/api');
+/** A worker that does something before it serves calls. */
+const starting = first =>
+  bundle(
+    `import { serveWorker } from './worker.js';
+     ${first}
+     serveWorker({ size: ([data]) => data.byteLength });`,
+    api
+  );
+const load = bytes =>
+  `await WebAssembly.instantiate(new Uint8Array([${bytes}]));`;
+const starts = {
+  slow: await starting('await new Promise(done => setTimeout(done, 200));'),
+  wasm: await starting(load([0, 97, 115, 109, 1, 0, 0, 0])),
+  rejected: await starting(load([1, 2, 3])),
+  rejectedLater: await starting(
+    `await new Promise((_, fail) => setTimeout(fail, 100, new Error('no')));`
+  ),
+  unrelated: await starting(
+    `setTimeout(() => { throw new Error('unrelated'); });
+     await new Promise(done => setTimeout(done, 200));`
+  ),
+};
 const worker = await bundle(
   `import { serveWorker } from './worker.js';
    addEventListener('message', ({ data }) => {
@@ -51,7 +74,7 @@ const worker = await bundle(
      },
      crash() { setTimeout(() => { throw new Error('boom'); }); return new Promise(() => {}); },
    });`,
-  join(sdk, 'packages/api')
+  api
 );
 
 const server = createServer((request, response) => {
@@ -67,51 +90,60 @@ const context = await browser.newContext();
 async function open() {
   const tab = await context.newPage();
   await tab.goto(`http://127.0.0.1:${server.address().port}/`);
-  await tab.evaluate(async worker => {
-    const host = await import('/host.js');
-    const manifest = { id: 'org.example.test' };
-    const timings = new host.Timings();
-    const lifetime = new host.Lifetime(timings, manifest.id);
-    const type = 'text/javascript';
-    const assets = new Map([
-      ['dist/worker.js', new Blob([worker], { type })],
-      ['assets/broken.js', new Blob(['syntax error here'], { type })],
-    ]);
-    const { createWorker } = host.pluginAssets(
-      { manifest, lifetime, source: { assets } },
-      () => lifetime.assertActive()
-    );
-    const binding = new host.WorkspaceBinding();
-    binding.set({
-      id: 'notes',
-      rootYDoc: new host.Doc(),
-      docCollection: {
-        docs: new Map(),
-        slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
-      },
-    });
-    const { run, runScheduled } = new host.TaskQueue(timings, {
-      total: 0,
-    }).context(lifetime);
-    const tasks = host.schedules({
-      id: manifest.id,
-      account: () => 'user',
-      binding,
-      lifetime,
-      run: runScheduled,
-      storage: {
-        get: key => JSON.parse(localStorage.getItem(key)) ?? undefined,
-        set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
-      },
-    });
-    const outcome = promise =>
-      promise.then(
-        value => ({ value }),
-        ({ name, code, message }) => ({ name, code, message })
+  await tab.evaluate(
+    async ([worker, starts]) => {
+      const host = await import('/host.js');
+      const manifest = { id: 'org.example.test' };
+      const timings = new host.Timings();
+      const lifetime = new host.Lifetime(timings, manifest.id);
+      const type = 'text/javascript';
+      const assets = new Map([
+        ['dist/worker.js', new Blob([worker], { type })],
+        ['assets/broken.js', new Blob(['syntax error here'], { type })],
+        ...Object.entries(starts).map(([name, code]) => [
+          `dist/workers/${name}.js`,
+          new Blob([code], { type }),
+        ]),
+      ]);
+      const { createWorker } = host.pluginAssets(
+        { manifest, lifetime, source: { assets } },
+        () => lifetime.assertActive()
       );
-    Object.assign(window, { createWorker, lifetime, run, tasks, outcome });
-    window.runs = 0;
-  }, worker);
+      const binding = new host.WorkspaceBinding();
+      binding.set({
+        id: 'notes',
+        rootYDoc: new host.Doc(),
+        docCollection: {
+          docs: new Map(),
+          slots: {
+            docListUpdated: { subscribe: () => ({ unsubscribe() {} }) },
+          },
+        },
+      });
+      const { run, runScheduled } = new host.TaskQueue(timings, {
+        total: 0,
+      }).context(lifetime);
+      const tasks = host.schedules({
+        id: manifest.id,
+        account: () => 'user',
+        binding,
+        lifetime,
+        run: runScheduled,
+        storage: () => ({
+          get: key => JSON.parse(localStorage.getItem(key)) ?? undefined,
+          set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
+        }),
+      });
+      const outcome = promise =>
+        promise.then(
+          value => ({ value }),
+          ({ name, code, message }) => ({ name, code, message })
+        );
+      Object.assign(window, { createWorker, lifetime, run, tasks, outcome });
+      window.runs = 0;
+    },
+    [worker, starts]
+  );
   return tab;
 }
 
@@ -176,6 +208,31 @@ try {
     left: undefined,
   });
   console.log('Workers: calls, progress, cancelling and crashes');
+
+  const started = await first.evaluate(async names => {
+    const results = {};
+    for (const name of names) {
+      const worker = createWorker(`dist/workers/${name}.js`);
+      const size = bytes =>
+        outcome(
+          worker.call('size', [new ArrayBuffer(bytes)], { timeoutMs: 5000 })
+        );
+      const first = await size(4);
+      await new Promise(done => setTimeout(done, 300));
+      const second = await size(8);
+      results[name] = [first, second].map(({ value, code }) => value ?? code);
+      worker.terminate();
+    }
+    return results;
+  }, Object.keys(starts));
+  assert.deepEqual(started, {
+    slow: [4, 8],
+    wasm: [4, 8],
+    rejected: ['unavailable', 'unavailable'],
+    rejectedLater: ['unavailable', 'unavailable'],
+    unrelated: ['unavailable', 8],
+  });
+  console.log('Workers: calls wait for a slow start and report a failed one');
 
   const longest = await first.evaluate(async () => {
     let last = performance.now();

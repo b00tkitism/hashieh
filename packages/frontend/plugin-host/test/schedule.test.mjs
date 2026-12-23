@@ -90,7 +90,7 @@ const workspace = name => ({
   engine: {},
 });
 
-async function open(window, storage, name = 'notes') {
+async function open(window, storage, name = 'notes', options) {
   const { Host } = await loadModule('../src/host.ts', {
     globalThis: window.target,
     navigator: window.target.navigator,
@@ -100,12 +100,16 @@ async function open(window, storage, name = 'notes') {
     version: '0.27.5',
     platform: 'web',
     modules: {},
+    ...options,
   });
-  runtime.account = 'user';
+  if (!options?.dataStorage) {
+    runtime.account = 'user';
+  }
   if (name) {
     runtime.binding.set(workspace(name));
   }
-  await runtime.load([fixture(id, {}, { activate: ctx => ctx })]);
+  const platforms = ['web', 'desktop'];
+  await runtime.load([fixture(id, { platforms }, { activate: ctx => ctx })]);
   await runtime.start();
   return { runtime, ctx: await runtime.activate(id) };
 }
@@ -516,6 +520,132 @@ test('runOnStart does not repeat a failure before it is due', async t => {
   assert.equal(runs, 2, 'as asked');
   await reopen();
   assert.equal(runs, 3, 'after a success it runs at each start');
+});
+
+test('runOnStart runs again at once after the app was closed during a run', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  const options = { minutes: 60, runOnStart: true };
+  for (let start = 1; start <= 6; start++) {
+    const view = window();
+    const { ctx } = await open(view, storage);
+    let runs = 0;
+    ctx.tasks.every('sync', options, () => {
+      runs++;
+      return new Promise(() => {});
+    });
+    await pass(0);
+    assert.equal(runs, 1, `start ${start}`);
+    view.close();
+  }
+  const { ctx, runtime } = await open(window(), storage);
+  const times = [];
+  const first = Date.now();
+  ctx.tasks.every('sync', options, () => {
+    times.push(Math.floor((Date.now() - first) / minute));
+    throw new Error('server down');
+  });
+  await pass(16 * minute);
+  assert.deepEqual(times, [0, 5, 15], 'only failures make it wait longer');
+  runtime.binding.set();
+  runtime.binding.set(workspace('notes'));
+  await pass(minute);
+  assert.equal(times.length, 3);
+});
+
+test('a schedule that is cut off again and again does not wait ever longer', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  let runs = 0;
+  for (let start = 0; start < 6; start++) {
+    const view = window();
+    const { ctx } = await open(view, storage);
+    ctx.tasks.every('sync', { minutes: 60 }, () => {
+      runs++;
+      return new Promise(() => {});
+    });
+    await pass(start ? 6 * minute : 61 * minute);
+    view.close();
+  }
+  assert.equal(runs, 6);
+});
+
+test('a run past its time limit has failed, also if the app closes before it ends', async t => {
+  const pass = clock(t);
+  const window = browser();
+  const storage = memory();
+  const options = { minutes: 60, runOnStart: true, timeoutMs: 30_000 };
+  const view = window();
+  const { ctx } = await open(view, storage);
+  const slow = slowRuns();
+  ctx.tasks.every('sync', options, slow.run);
+  await pass(minute);
+  view.close();
+  const next = await open(window(), storage);
+  let runs = 0;
+  next.ctx.tasks.every('sync', options, () => runs++);
+  await pass(3 * minute);
+  assert.equal(runs, 0);
+  await pass(3 * minute);
+  assert.equal(runs, 1);
+});
+
+test('a run that ends after a switch to another account is recorded for its own', async t => {
+  const pass = clock(t);
+  const map = new Map();
+  const localStorage = {
+    get length() {
+      return map.size;
+    },
+    key: index => [...map.keys()][index] ?? null,
+    getItem: key => map.get(key) ?? null,
+    setItem: (key, value) => map.set(key, value),
+    removeItem: key => map.delete(key),
+  };
+  const { accountStorage } = await loadModule('../src/startup.ts', {
+    localStorage,
+  });
+  const { ctx, runtime } = await open(browser()(), accountStorage(), null, {
+    platform: 'desktop',
+    dataStorage: accountStorage(),
+  });
+  // Native apps keep the data of each account apart, as accounts.ts does.
+  const show = (name, account) => {
+    runtime.setDataAccount(account);
+    runtime.binding.set(workspace(name));
+  };
+  const slow = slowRuns();
+  const seen = [];
+  ctx.tasks.every('sync', { minutes: 1440 }, signal => {
+    seen.push(ctx.workspaces.current.id);
+    return slow.run(signal);
+  });
+  const key = account => `extensions:${account}:plugin:${id}:device`;
+  show('cloud', 'alice');
+  await pass(1441 * minute);
+  assert.deepEqual(seen, ['cloud']);
+  show('offline', 'local');
+  await pass(minute);
+  slow.gates[0].resolve();
+  await flush();
+  const { 'schedule:cloud:sync': state } = JSON.parse(map.get(key('alice')));
+  assert.deepEqual([state.failures, state.waitMs], [0, 0]);
+  assert.doesNotMatch(map.get(key('local')), /cloud/);
+  show('cloud', 'alice');
+  await pass(1430 * minute);
+  assert.deepEqual(seen, ['cloud'], 'the work was done');
+  await pass(11 * minute);
+  assert.deepEqual(seen, ['cloud', 'cloud']);
+
+  // Work that stops because of the switch is due when the account is back.
+  show('offline', 'local');
+  slow.gates[1].reject(new DOMException('Stopped', 'AbortError'));
+  await flush();
+  show('cloud', 'alice');
+  await pass(0);
+  assert.deepEqual(seen, ['cloud', 'cloud', 'cloud']);
 });
 
 test('a schedule can wait for a connection, and each workspace has its own', async t => {

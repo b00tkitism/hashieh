@@ -32,6 +32,11 @@ class FakeWorker extends EventTarget {
   postMessage(message, transfer = []) {
     this.received.push(structuredClone(message, { transfer }));
   }
+  /** The worker has called serveWorker. */
+  ready() {
+    this.reply({ affineExt: 'ready' });
+    return this;
+  }
   reply(data) {
     this.dispatchEvent(new MessageEvent('message', { data }));
   }
@@ -88,7 +93,7 @@ test('a plugin cannot start more workers than the limit', async () => {
 
 test('calls are matched with their answers, progress and errors', async () => {
   const { create } = await setup();
-  const worker = create();
+  const worker = create().ready();
   const own = [];
   worker.onmessage = null;
   worker.addEventListener('message', ({ data }) => own.push(data));
@@ -103,7 +108,6 @@ test('calls are matched with their answers, progress and errors', async () => {
   assert.deepEqual([first.affineExt, first.method], ['call', 'one']);
   assert.deepEqual([second.method, second.args], ['two', []]);
   assert.equal(buffer.byteLength, 0);
-  worker.reply({ affineExt: 'ready' });
   worker.reply({ affineExt: 'result', id: second.id, value: 'b' });
   worker.reply({ affineExt: 'progress', id: first.id, value: 0.5 });
   worker.reply({ affineExt: 'result', id: first.id, value: 'a' });
@@ -128,9 +132,81 @@ test('calls are matched with their answers, progress and errors', async () => {
   });
 });
 
-test('cancelling and time limits reject at once and tell the worker', async () => {
+test('calls wait until the worker listens, with the arguments they had', async () => {
   const { create } = await setup();
   const worker = create();
+  const buffer = new Uint8Array([1, 2, 3]).buffer;
+  const list = ['a'];
+  const first = worker.call('first', [list, buffer], { transfer: [buffer] });
+  const second = worker.call('second');
+  const stop = new AbortController();
+  const cancelled = worker.call('third', [], { signal: stop.signal });
+  const late = worker.call('fourth', [], { timeoutMs: 10 });
+  await assert.rejects(worker.call('fifth', [() => {}]), code('invalid'));
+  assert.equal(buffer.byteLength, 0, 'transferred at once');
+  list.push('b');
+  stop.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  await assert.rejects(late, code('timeout'));
+  assert.deepEqual(worker.received, [], 'the browser would drop them');
+  // It belongs to the plugin, not to a call.
+  worker.dispatchEvent(new Event('messageerror'));
+  worker.ready();
+  const third = worker.call('sixth');
+  assert.deepEqual(
+    worker.received.map(({ method }) => method),
+    ['first', 'second', 'sixth']
+  );
+  const [{ args }] = worker.received;
+  assert.deepEqual(args[0], ['a']);
+  assert.deepEqual([...new Uint8Array(args[1])], [1, 2, 3]);
+  for (const { id, method } of worker.received) {
+    worker.reply({ affineExt: 'result', id, value: method });
+  }
+  assert.deepEqual(await Promise.all([first, second, third]), [
+    'first',
+    'second',
+    'sixth',
+  ]);
+});
+
+test('a worker that fails while it starts rejects calls until it is ready', async () => {
+  const { create } = await setup();
+  const error = { name: 'TypeError', message: 'no engine' };
+  for (const fail of [
+    worker => worker.crash('Uncaught TypeError: no engine'),
+    worker => worker.reply({ affineExt: 'failed', error }),
+  ]) {
+    const worker = create();
+    const waiting = worker.call('a');
+    fail(worker);
+    for (const call of [waiting, worker.call('b')]) {
+      await assert.rejects(call, error => {
+        assert.match(error.message, /^Worker failed: .*no engine/);
+        return code('unavailable')(error);
+      });
+    }
+    worker.ready();
+    const call = worker.call('c');
+    assert.deepEqual(
+      worker.received.map(({ method }) => method),
+      ['c']
+    );
+    worker.reply({
+      affineExt: 'result',
+      id: worker.received[0].id,
+      value: 1,
+    });
+    assert.equal(await call, 1);
+    worker.terminate();
+    worker.ready();
+    await assert.rejects(worker.call('d'), code('closed'));
+  }
+});
+
+test('cancelling and time limits reject at once and tell the worker', async () => {
+  const { create } = await setup();
+  const worker = create().ready();
   const stop = new AbortController();
   const cancelled = worker.call('long', [], { signal: stop.signal });
   stop.abort();
@@ -154,8 +230,7 @@ test('cancelling and time limits reject at once and tell the worker', async () =
 
 test('a crash, a missing script and a stopped plugin reject waiting calls', async () => {
   const { runtime, create } = await setup();
-  const worker = create();
-  worker.reply({ affineExt: 'ready' });
+  const worker = create().ready();
   const crashed = [worker.call('a'), worker.call('b')];
   worker.crash('boom');
   for (const call of crashed) {

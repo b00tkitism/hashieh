@@ -3,7 +3,7 @@ import type { YMapEvent } from 'yjs';
 import { PluginError, storageError } from './errors';
 import { copy, type Json } from './json';
 import { type Lifetime, Signal } from './lifetime';
-import type { Entry, Options } from './plugin';
+import type { AccountStorage, Entry, Options } from './plugin';
 import type { WorkspaceBinding } from './workspace';
 
 type Settings = Record<string, Json>;
@@ -53,7 +53,7 @@ export class PluginPreferences {
     });
   }
 
-  private get data() {
+  private get data(): AccountStorage & Pick<Options['storage'], 'watch'> {
     return this.dataStorage ?? this.storage;
   }
 
@@ -146,12 +146,12 @@ export class PluginPreferences {
     }
   }
 
-  private device(id: string) {
+  private device(id: string, account?: string) {
     const storageKey = this.key(id) + 'device';
-    const read = () => parse(this.data.getItem(storageKey));
+    const read = () => parse(this.data.getItem(storageKey, account));
     const write = (values: Settings) => {
       try {
-        this.data.setItem(storageKey, JSON.stringify(values));
+        this.data.setItem(storageKey, JSON.stringify(values), account);
       } catch (error) {
         throw storageError(error);
       }
@@ -265,8 +265,8 @@ export class PluginPreferences {
   }
 
   /** When scheduled tasks last ran. Removed with the plugin's device data. */
-  scheduleStorage(id: string) {
-    const { get, set } = this.device(id);
+  scheduleStorage(id: string, account: string) {
+    const { get, set } = this.device(id, account);
     return {
       get: (key: string) => get('schedule:' + key),
       set: (key: string, value: Json) => set('schedule:' + key, value),

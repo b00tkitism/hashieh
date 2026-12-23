@@ -142,6 +142,12 @@ export type StorageWatcher = (
 /** Report what other windows save, if the storage can tell. */
 type Watchable = { watch?(changed: StorageWatcher): void };
 
+/** Uses the current account unless another one is given. */
+export type AccountStorage = {
+  getItem(key: string, account?: string): string | null;
+  setItem(key: string, value: string, account?: string): void;
+};
+
 export type Options = {
   /**
    * Safe mode: list the approved plugins and let the user change them, but
@@ -160,7 +166,7 @@ export type Options = {
    * User settings and device storage, when they do not share `storage`. Native
    * clients approve plugins once per device but keep each account's data apart.
    */
-  dataStorage?: Pick<Storage, 'getItem' | 'setItem'> &
+  dataStorage?: AccountStorage &
     Watchable & {
       setAccount(id: string): void;
       /** Remove this key for every account on the device. */

@@ -208,19 +208,19 @@ export function restartWithPlugins() {
 export function accountStorage() {
   let account = 'local';
 
-  function scopedKey(key: string) {
-    return `extensions:${account}:${key}`;
+  function scopedKey(key: string, owner = account) {
+    return `extensions:${owner}:${key}`;
   }
 
   return {
     setAccount(id: string) {
       account = id;
     },
-    getItem(key: string) {
-      return localStorage.getItem(scopedKey(key));
+    getItem(key: string, owner?: string) {
+      return localStorage.getItem(scopedKey(key, owner));
     },
-    setItem(key: string, value: string) {
-      localStorage.setItem(scopedKey(key), value);
+    setItem(key: string, value: string, owner?: string) {
+      localStorage.setItem(scopedKey(key, owner), value);
     },
     removeItem(key: string) {
       localStorage.removeItem(scopedKey(key));

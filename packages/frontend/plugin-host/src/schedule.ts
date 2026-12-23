@@ -15,7 +15,14 @@ type Every = {
   timeoutMs?: number;
 };
 /** `at` is the end of the last run, or when the schedule was first seen. */
-type Saved = { at: number; failures: number; waitMs: number };
+type Saved = {
+  at: number;
+  failures: number;
+  /** Until a retry. 0 stands for the normal interval. */
+  waitMs: number;
+  /** A run has started. If it is not going on, its window was closed. */
+  unfinished?: true;
+};
 
 type Options = {
   id: string;
@@ -23,7 +30,7 @@ type Options = {
   binding: WorkspaceBinding;
   lifetime: Lifetime;
   /** Shared by every window of this account on this device. */
-  storage: {
+  storage: (account: string) => {
     get: (key: string) => Json | undefined;
     set: (key: string, value: Json) => void;
   };
@@ -132,8 +139,12 @@ function saved(value: Json | undefined): Saved | undefined {
 export function schedules(options: Options) {
   const { id, account, binding, lifetime, storage, run } = options;
   const active = new Set<string>();
-  const lockName = (kind: string, workspace: string | null, name: string) =>
-    'affine:plugin:' + JSON.stringify([kind, account(), id, workspace, name]);
+  const lockName = (
+    kind: string,
+    account: string,
+    workspace: string | null,
+    name: string
+  ) => 'affine:plugin:' + JSON.stringify([kind, account, id, workspace, name]);
 
   function every(
     name: string,
@@ -162,9 +173,10 @@ export function schedules(options: Options) {
       return typeof ms === 'number' && Number.isFinite(ms) ? ms : undefined;
     }
 
+    const first = Math.min(intervalMs, 5 * minuteMs);
+
     /** Retry soon after one failure, then ever more slowly. */
-    function failed(failures: number, error?: unknown): Saved {
-      const first = Math.min(intervalMs, 5 * minuteMs);
+    function failed(failures: number, error: unknown): Saved {
       const longest = Math.max(intervalMs, 60 * minuteMs);
       const waitMs = Math.max(
         Math.min(first * 2 ** (failures - 1), longest),
@@ -173,19 +185,24 @@ export function schedules(options: Options) {
       return { at: Date.now(), failures, waitMs };
     }
 
-    async function lead(workspace: string, signal: AbortSignal, now: boolean) {
+    async function lead(
+      workspace: string,
+      { get, set }: ReturnType<Options['storage']>,
+      signal: AbortSignal,
+      now: boolean
+    ) {
       const key = `${workspace}:${name}`;
       let own: Saved | undefined;
       const save = (value: Saved) => {
         own = value;
         try {
-          storage.set(key, copy(value));
+          set(key, copy(value));
         } catch (error) {
           console.warn(`[${id}] Could not save a schedule`, error);
         }
       };
       const read = () => {
-        const last = saved(storage.get(key));
+        const last = saved(get(key));
         // Without locks another window may have run it. If storage is full,
         // only this window knows about its own runs.
         const newer = own && last && last.at > own.at && last.at <= Date.now();
@@ -201,11 +218,14 @@ export function schedules(options: Options) {
           save(last);
         }
         // An update can change the interval, so it is not saved.
-        return last.at + (last.failures ? last.waitMs : intervalMs) - time;
+        return last.at + (last.waitMs || intervalMs) - time;
       };
       while (!signal.aborted) {
-        // Starting again is no reason to repeat a failure sooner.
-        const remaining = now && !read()?.failures ? 0 : wait();
+        const last = read();
+        // Starting again is no reason to repeat a failure sooner. A run that
+        // was cut off, for example by reloading the page, did not fail.
+        const refused = !!last?.waitMs && !last.unfinished;
+        const remaining = now && !refused ? 0 : wait();
         const offline =
           requiresOnline &&
           typeof navigator !== 'undefined' &&
@@ -215,12 +235,10 @@ export function schedules(options: Options) {
           continue;
         }
         now = false;
-        const before = { failures: 0, waitMs: 0, ...read() };
-        const failures = before.failures + 1;
-        // Until it succeeds, a run counts as failed. If it takes the window
-        // down with it, the next window does not repeat it at once.
-        const mark = failed(failures);
-        save(mark);
+        const failures = read()?.failures ?? 0;
+        // If the run takes the window down with it, the next window does not
+        // repeat it at once, unless the plugin asks for a run at each start.
+        save({ at: Date.now(), failures, waitMs: first, unfinished: true });
         let work: Promise<unknown> | undefined;
         let failure: unknown;
         let interrupted = false;
@@ -235,6 +253,8 @@ export function schedules(options: Options) {
           interrupted = signal.aborted;
           if (!interrupted) {
             lifetime.report(`schedule:${name}`, error);
+            // The work may go on past its time limit, until the window closes.
+            save(failed(failures + 1, error));
           }
         }
         // The work may go on after its time limit or an abort. Keep the lock
@@ -250,16 +270,16 @@ export function schedules(options: Options) {
           // Closing the workspace says nothing about the work: it is due.
           result =
             interrupted && askedMs(error) === undefined
-              ? { ...before, at: 0 }
-              : failed(failures, error);
+              ? { at: 0, failures, waitMs: 0 }
+              : failed(failures + 1, error);
         }
-        if (signal.aborted) {
-          // Meanwhile another account can have signed in, or the plugin's data
-          // can have been deleted. Replace only what this run saved.
-          const last = saved(storage.get(key));
-          if (last?.at !== mark.at || last.failures !== mark.failures) {
-            return;
-          }
+        // After an abort, the plugin's data can have been deleted. Replace only
+        // what this run saved.
+        if (
+          signal.aborted &&
+          JSON.stringify(get(key)) !== JSON.stringify(own)
+        ) {
+          return;
         }
         save(result);
       }
@@ -272,8 +292,14 @@ export function schedules(options: Options) {
         return;
       }
       const signal = AbortSignal.any([binding.session, controller.signal]);
-      takeOver(lockName('schedule', workspace, name), signal, fromOther =>
-        lead(workspace, signal, !!runOnStart && !fromOther)
+      // The next workspace can belong to another account. A run that is still
+      // going on then keeps its lock and its state with this one.
+      const owner = account();
+      takeOver(
+        lockName('schedule', owner, workspace, name),
+        signal,
+        fromOther =>
+          lead(workspace, storage(owner), signal, !!runOnStart && !fromOther)
       ).catch(error => {
         if (!signal.aborted) {
           console.error(`[${id}] Schedule ${name} stopped`, error);
@@ -314,8 +340,10 @@ export function schedules(options: Options) {
     signal.throwIfAborted();
     return abortable(
       signal,
-      withLock(lockName('exclusive', workspace, name), signal, async () =>
-        fn(signal)
+      withLock(
+        lockName('exclusive', account(), workspace, name),
+        signal,
+        async () => fn(signal)
       )
     );
   }
