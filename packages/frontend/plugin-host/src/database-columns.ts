@@ -133,6 +133,9 @@ const date = plain<number | null>(
 
 const nameOf = ({ options = [] }: Column, id: Json) =>
   options.find(option => option.id === id)?.name ?? '';
+/** Cells keep the IDs of deleted options, which nobody sees or can write. */
+const hasOption = ({ options = [] }: Column, id: unknown): id is string =>
+  options.some(option => option.id === id);
 function optionId({ name, options = [] }: Column, value: Json) {
   const found =
     options.find(option => option.id === value) ??
@@ -201,7 +204,7 @@ export const columnKinds: ReadonlyMap<string, ColumnKind> = new Map([
     {
       check: (value, column) =>
         value === null ? null : optionId(column, value),
-      read: stored => (typeof stored === 'string' ? stored : null),
+      read: (stored, column) => (hasOption(column, stored) ? stored : null),
       toText: (value, column) => nameOf(column, value),
       fromText: value => names(value)[0],
     },
@@ -216,9 +219,9 @@ export const columnKinds: ReadonlyMap<string, ColumnKind> = new Map([
           )
         ),
       ],
-      read: stored =>
+      read: (stored, column) =>
         Array.isArray(stored)
-          ? stored.filter(item => typeof item === 'string')
+          ? stored.filter(item => hasOption(column, item))
           : [],
       toText: (value, column) =>
         (value as string[]).map(id => nameOf(column, id)).join(','),

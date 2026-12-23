@@ -413,8 +413,12 @@ export function databaseAPI(
     const convertCell = (row: string) => {
       const value = read(row, from);
       if (keepsOptions) {
-        const ids = [value ?? []].flat();
-        return type === 'select' ? ids[0] : ids.length ? ids : undefined;
+        // One that exists comes first. An ID that is left over stays, as in
+        // the app.
+        const id = [value, plain(storedCell(row, from.id))]
+          .flat()
+          .find(item => typeof item === 'string');
+        return id === undefined || type === 'select' ? id : [id];
       }
       const cell = storedCell(row, from.id);
       if (next.asText && (!old || old.asText) && cell instanceof Y.Text) {
@@ -527,11 +531,12 @@ export function databaseAPI(
       if (expected !== undefined && !same(current, copy(expected))) {
         throw new PluginError('stale', 'The cell has changed');
       }
-      // Also a text that means nothing, which reads like an empty cell.
+      // Also a text or an option that means nothing, which reads like nothing.
+      const isEmpty = hasOptions(of.type)
+        ? ![next ?? []].flat().length
+        : !kind(of.type)?.toText(next, of);
       const isCleared =
-        kind(of.type)?.asText === 'replace' &&
-        !kind(of.type)?.toText(next, of) &&
-        !!plain(storedCell(row, id));
+        isEmpty && [plain(storedCell(row, id))].flat().some(Boolean);
       if (isCleared || !same(current, next)) {
         writeCell(row, of, next);
       }

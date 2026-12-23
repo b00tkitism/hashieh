@@ -225,7 +225,80 @@ test('options keep their IDs in the other type of options', async t => {
   // An option that is gone leaves its ID in the cell, as before.
   doc.transact(() => db.updateColumn('place', { options: ['Paris'] }));
   convert({ type: 'multi-select' });
-  assert.deepEqual(db.cell(one, 'place'), [berlin]);
+  assert.deepEqual(native().cellValueGet(one, 'place'), [berlin]);
+  assert.deepEqual(db.cell(one, 'place'), []);
+});
+
+/** Cells that hold an option which the user deleted in the menu of the app. */
+async function openDeletedOption(t) {
+  const options = ['Old', 'Live', 'More'];
+  const page = await open(t, {
+    columns: [
+      { id: 'tags', name: 'Tags', type: 'multi-select', options },
+      { id: 'one', name: 'One', type: 'select', options },
+    ],
+    rows: [
+      { title: 'Both', Tags: ['Old', 'Live'], One: 'Old' },
+      { title: 'Edit', Tags: ['Old', 'Live'], One: 'Old' },
+      { title: 'Only old', Tags: ['Old'], One: 'Live' },
+    ],
+  });
+  const { db, native } = page;
+  const ids = options.map(name => optionOf(db, 'tags', name));
+  for (const id of ['tags', 'one']) {
+    const { options: all, ...data } = native().propertyDataGet(id);
+    const left = all.filter(({ value }) => value !== 'Old');
+    native().propertyDataSet(id, { ...data, options: left });
+  }
+  const stored = (row, column) => native().cellValueGet(row, column);
+  const rows = db.rows().map(({ id }) => id);
+  assert.deepEqual(stored(rows[0], 'tags'), ids.slice(0, 2));
+  return { ...page, rows, ids, stored };
+}
+
+test('a cell with a deleted option can be read, written and copied', async t => {
+  const { doc, db, rows, ids, stored } = await openDeletedOption(t);
+  const [both, edit, onlyOld] = rows;
+  const [old, live, more] = ids;
+  const { cells } = db.row(both);
+  let copied;
+  doc.transact(() => {
+    // The value that is there changes nothing.
+    db.setCell(both, 'tags', db.cell(both, 'tags'));
+    db.setCell(edit, 'tags', [...db.cell(edit, 'tags'), more], [live]);
+    db.setCell(edit, 'one', null);
+    copied = db.insertRow(cells);
+  });
+  // Plugins see what the user sees.
+  assert.deepEqual(cells, { title: 'Both', tags: [live], one: null });
+  assert.deepEqual(db.cell(onlyOld, 'tags'), []);
+  assert.deepEqual(db.row(copied).cells, cells);
+  assert.deepEqual(stored(both, 'tags'), [old, live]);
+  assert.deepEqual(stored(edit, 'tags'), [live, more]);
+  assert.equal(stored(edit, 'one'), null);
+});
+
+test('a converted cell keeps the options that still exist', async t => {
+  const { doc, db, rows, ids, stored } = await openDeletedOption(t);
+  const [both, , onlyOld] = rows;
+  const [old, live] = ids;
+  const convert = (id, type) =>
+    doc.transact(() => db.updateColumn(id, { type }));
+  convert('tags', 'select');
+  assert.equal(stored(both, 'tags'), live);
+  // There is nothing else to keep. The app leaves the ID there too.
+  assert.equal(stored(onlyOld, 'tags'), old);
+  convert('tags', 'multi-select');
+  assert.deepEqual(stored(both, 'tags'), [live]);
+  assert.deepEqual(stored(onlyOld, 'tags'), [old]);
+});
+
+test('a deleted option leaves nothing in a text', async t => {
+  const { doc, db, rows } = await openDeletedOption(t);
+  const [both, , onlyOld] = rows;
+  doc.transact(() => db.updateColumn('tags', { type: 'rich-text' }));
+  assert.equal(db.cell(both, 'tags'), 'Live');
+  assert.equal(db.cell(onlyOld, 'tags'), '');
 });
 
 test('rows can be moved and deleted, with what is in them', async t => {
