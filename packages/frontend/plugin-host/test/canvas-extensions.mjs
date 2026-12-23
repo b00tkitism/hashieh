@@ -789,6 +789,58 @@ await check(
   }
 );
 
+await check(
+  'a presentation that ends at once leaves full screen as well',
+  async page => {
+    await open(page);
+    await frames(page);
+    const isFull = () => page.evaluate(() => !!document.fullscreenElement);
+    const begin = () =>
+      page.evaluate(async () => void (window.show = await canvas.present()));
+    const ended = async how => {
+      // Full screen comes a moment after the browser was asked for it.
+      await page.waitForTimeout(1000);
+      assert.equal(await isFull(), false, how);
+      assert.notEqual(
+        await page.evaluate(() => gfx.tool.currentToolName$.value),
+        'frameNavigator',
+        how
+      );
+    };
+    await begin();
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.evaluate(() => show.dispose());
+    await ended('dispose later');
+    await page.evaluate(async () => (await canvas.present()).dispose());
+    await ended('dispose');
+    await page.evaluate(async () => {
+      const stop = new AbortController();
+      const shown = canvas.present({ signal: stop.signal }).catch(() => {});
+      await Promise.resolve();
+      stop.abort();
+      await shown;
+    });
+    await ended('abort');
+    await page.evaluate(() => {
+      const { setTool } = gfx.tool;
+      const { toolType } = gfx.tool.currentToolOption$.peek();
+      return canvas.present().then(() => setTool.call(gfx.tool, toolType));
+    });
+    await ended('another tool');
+    // The next one starts while the browser still leaves full screen.
+    await begin();
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.evaluate(async () => {
+      show.dispose();
+      window.show = await canvas.present();
+    });
+    await page.waitForTimeout(1000);
+    assert.notEqual(await page.evaluate(() => show.current), undefined);
+    await page.evaluate(() => show.dispose());
+    await ended('second');
+  }
+);
+
 await check('a move of the view can be animated', async page => {
   await open(page);
   const move = () =>

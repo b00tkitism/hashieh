@@ -183,7 +183,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     }
 
     if (document.fullscreenElement) {
-      document.exitFullscreen().catch(console.error);
+      leaveFullScreen();
     }
 
     // Reset the flag when fully exiting presentation mode
@@ -270,15 +270,31 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
    */
   private _toggleFullScreen() {
     if (document.fullscreenElement) {
-      document.exitFullscreen().catch(console.error);
+      leaveFullScreen();
       this._fullScreenMode = false;
     } else {
       const { viewportElement } = this.edgeless.std.get(
         ViewportElementProvider
       );
-      launchIntoFullscreen(viewportElement);
+      launchIntoFullscreen(viewportElement, () => {
+        // The presentation can have ended before the browser was ready.
+        if (!this._isPresenting && document.fullscreenElement) {
+          leaveFullScreen();
+        }
+      });
       this._fullScreenMode = true;
     }
+  }
+
+  /** Whether frames are shown, also while the hand tool moves the view. */
+  private get _isPresenting() {
+    const option = this.gfx.tool.currentToolOption$.peek();
+    return (
+      this.isConnected &&
+      (option?.toolType === PresentTool ||
+        (option?.toolType === PanTool &&
+          !!(option.options as ToolOptions<PanTool> | undefined)?.panning))
+    );
   }
 
   override connectedCallback(): void {
@@ -297,7 +313,17 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
 
           const isAlreadyFullscreen = !!document.fullscreenElement;
 
-          if (!isAlreadyFullscreen) {
+          if (leaving) {
+            // The last presentation ends only now. Do not end this one with it.
+            this._fullScreenMode = false;
+            leaving
+              .then(() => {
+                if (this._isPresenting && !document.fullscreenElement) {
+                  this._toggleFullScreen();
+                }
+              })
+              .catch(console.error);
+          } else if (!isAlreadyFullscreen) {
             this._toggleFullScreen();
           } else {
             this._fullScreenMode = true;
@@ -541,9 +567,41 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
   accessor settingMenuShow = false;
 }
 
-function launchIntoFullscreen(element: Element) {
+/**
+ * Set while the browser leaves full screen, which takes a moment. Each
+ * presentation has its own toolbar, so this is not a part of one.
+ */
+let leaving: Promise<void> | undefined;
+
+function leaveFullScreen() {
+  const controller = new AbortController();
+  // The browser can settle the call before it tells that the state changed.
+  const left = new Promise<void>((resolve, reject) => {
+    document.addEventListener(
+      'fullscreenchange',
+      () => {
+        if (!document.fullscreenElement) {
+          // First let the toolbars hear of it.
+          setTimeout(resolve);
+        }
+      },
+      { signal: controller.signal }
+    );
+    document.exitFullscreen().catch(reject);
+  })
+    .catch(console.error)
+    .then(() => {
+      controller.abort();
+      if (leaving === left) {
+        leaving = undefined;
+      }
+    });
+  leaving = left;
+}
+
+function launchIntoFullscreen(element: Element, onEntered: () => void) {
   if (element.requestFullscreen) {
-    element.requestFullscreen().catch(console.error);
+    element.requestFullscreen().then(onEntered).catch(console.error);
   } else if (
     'mozRequestFullScreen' in element &&
     element.mozRequestFullScreen instanceof Function
