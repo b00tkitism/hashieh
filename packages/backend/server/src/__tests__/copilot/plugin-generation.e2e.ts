@@ -10,6 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import type { ExecutionContext, TestFn } from 'ava';
 import ava from 'ava';
 
+import { AuthGuard } from '../../core/auth';
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { Models } from '../../models';
 import { ChatSessionService } from '../../plugins/copilot/session';
@@ -21,6 +22,7 @@ import {
   sse2array,
 } from '../utils/copilot';
 
+type Payer = 'affine_cloud' | 'server' | 'local';
 type ProviderEvent = { type: string; [key: string]: unknown };
 
 const chatPrompt = 'Chat With AFFiNE AI';
@@ -32,11 +34,13 @@ const answer = (finish_reason?: string): ProviderEvent[] => [
 
 /** Replaces the native provider boundary, so that every model call is seen. */
 const provider = {
-  calls: [] as { slot: string; request: string }[],
+  calls: [] as { slot: string; request: string; hosted: boolean }[],
   events: answer('stop'),
   hang: false,
   aborted: 0,
-  source: 'affine_cloud' as 'affine_cloud' | 'server' | 'local',
+  source: 'affine_cloud' as Payer,
+  /** Who pays for the next route checks. After that it is `source` again. */
+  sources: [] as Payer[],
 };
 
 const test = ava.serial as TestFn<{
@@ -50,12 +54,20 @@ test.before(async t => {
   const prototype = serverNativeModule.BackendRuntime.prototype;
   const { executeCopilotStream, assertCopilotRoute } = prototype;
   prototype.assertCopilotRoute = async () => ({
-    source: provider.source,
+    source: provider.sources.shift() ?? provider.source,
     provider: 'openai',
   });
   prototype.executeCopilotStream = async (input, _steps, callback) => {
-    const { slot, request } = input as { slot: string; request: unknown };
-    provider.calls.push({ slot, request: JSON.stringify(request) });
+    const { slot, request, access } = input as {
+      slot: string;
+      request: unknown;
+      access: { routeAllowed: boolean };
+    };
+    provider.calls.push({
+      slot,
+      request: JSON.stringify(request),
+      hosted: access.routeAllowed,
+    });
     const end = () => callback(null, '__AFFINE_COPILOT_STREAM_END__');
     const events = slot === 'chat.default' ? provider.events : answer('stop');
     for (const event of events) callback(null, JSON.stringify(event));
@@ -88,6 +100,7 @@ test.beforeEach(async t => {
     hang: false,
     aborted: 0,
     source: 'affine_cloud',
+    sources: [],
   });
 });
 
@@ -129,18 +142,20 @@ async function generate(app: TestingApp, sessionId: string) {
     .map(({ event, data }) => ({ event, data: JSON.parse(data) }));
 }
 
+/** Sends a request that the caller can cut off. */
+function open(app: TestingApp, path: string) {
+  const { Cookie } = (
+    app.GET(path) as unknown as { header: { Cookie: string[] } }
+  ).header;
+  return get(app.url() + path, { headers: { cookie: Cookie.join('; ') } });
+}
+
 /** Starts a generation that hangs after its first text. */
 async function connect(app: TestingApp, sessionId: string) {
   provider.events = answer('stop').slice(0, 1);
   provider.hang = true;
   const messageId = await createCopilotMessage(app, sessionId, secret);
-  const path = endpoint(sessionId, messageId);
-  const { Cookie } = (
-    app.GET(path) as unknown as { header: { Cookie: string[] } }
-  ).header;
-  const request = get(app.url() + path, {
-    headers: { cookie: Cookie.join('; ') },
-  });
+  const request = open(app, endpoint(sessionId, messageId));
   const [response] = (await once(request, 'response')) as [IncomingMessage];
   for await (const chunk of response.iterator({ destroyOnReturn: false })) {
     if (String(chunk).includes('draft')) break;
@@ -347,4 +362,141 @@ test('a session created for a plugin is never listed, titled or reused', async t
   t.not(reused, sessionId);
   const result = await generate(app, sessionId);
   t.is(result.at(-1)?.data.finishReason, 'stop');
+});
+
+test('a session made for one request serves nothing else', async t => {
+  const { app, db, models } = t.context;
+  const { user, session } = await prepare(t);
+  const sessionId = await session({ ephemeral: true });
+  for (const path of ['stream-object', 'stream', 'images', 'actions']) {
+    const messageId = await createCopilotMessage(app, sessionId, secret);
+    const url =
+      path === 'actions'
+        ? `/api/copilot/actions/${sessionId}/stream`
+        : `/api/copilot/chat/${sessionId}/${path}`;
+    const { text } = await app.GET(`${url}?messageId=${messageId}`);
+    const events = sse2array(text)
+      .map(({ event }) => event)
+      .filter(Boolean);
+    t.deepEqual(events, ['error'], path);
+  }
+  t.is(provider.calls.length, 0);
+  t.is(await db.aiSessionMessage.count({ where: { sessionId } }), 0);
+  t.is(await models.copilotSession.countUserMessages(user.id), 0);
+
+  // The refused requests do not use it up.
+  const result = await generate(app, sessionId);
+  t.is(result.at(-1)?.data.finishReason, 'stop');
+  t.is(await models.copilotSession.countUserMessages(user.id), 1);
+});
+
+test('every hosted request counts, whatever shares its session', async t => {
+  const { app, models } = t.context;
+  const { user, workspace, session } = await prepare(t);
+  for (const ephemeral of [undefined, true]) {
+    for (const sources of [
+      [],
+      ['local'],
+      ['affine_cloud', 'server'],
+    ] satisfies Payer[][]) {
+      provider.calls = [];
+      provider.sources = [...sources];
+      const before = await models.copilotSession.countUserMessages(user.id);
+      const sessionId = await session({ ephemeral });
+      const messages = [];
+      for (let i = 0; i < 6; i++) {
+        messages.push(await createCopilotMessage(app, sessionId, secret));
+      }
+      const results = await Promise.all(
+        messages.map(async messageId => {
+          const { text } = await app.GET(endpoint(sessionId, messageId));
+          return text.includes('event: complete');
+        })
+      );
+      await app.get(ChatSessionService).cleanup({
+        userId: user.id,
+        workspaceId: workspace.id,
+        docId: undefined,
+        sessionIds: [sessionId],
+      });
+      // One request claims the session, and the others get no answer.
+      t.is(results.filter(Boolean).length, 1);
+      t.is(provider.calls.length, 1);
+      const cost =
+        (await models.copilotSession.countUserMessages(user.id)) - before;
+      const hosted = sources[0] !== 'local';
+      t.is(cost, hosted ? 1 : 0);
+      // A key that is revoked in between does not turn into a hosted route.
+      t.is(provider.calls[0].hosted, hosted);
+    }
+  }
+});
+
+test('a connection that closes before the handler starts is not answered', async t => {
+  const { app, db, models } = t.context;
+  const { user, session } = await prepare(t);
+  const sessionId = await session();
+  const messageId = await createCopilotMessage(app, sessionId, secret);
+  provider.hang = true;
+
+  // The authentication outlasts the connection, as it can on a loaded server.
+  const { canActivate } = AuthGuard.prototype;
+  let guarded = false;
+  t.teardown(() => {
+    AuthGuard.prototype.canActivate = canActivate;
+  });
+  AuthGuard.prototype.canActivate = async function (context) {
+    const allowed = await canActivate.call(this, context);
+    const { socket } = context.switchToHttp().getRequest();
+    request.destroy();
+    if (!socket.closed) await once(socket, 'close');
+    guarded = true;
+    return allowed;
+  };
+  const request = open(app, endpoint(sessionId, messageId));
+  request.on('error', () => {});
+  t.true(await eventually(async () => guarded));
+  t.true(
+    await eventually(
+      async () =>
+        !!(await db.aiSession.findUnique({ where: { id: sessionId } }))
+          ?.deletedAt
+    )
+  );
+  t.is(provider.calls.length, 0);
+  t.is(await db.aiSessionMessage.count({ where: { sessionId } }), 0);
+  t.is(await models.copilotSession.countUserMessages(user.id), 0);
+});
+
+test('a request that is stopped before it is sent does not count', async t => {
+  const { app, db, models } = t.context;
+  const { user, workspace, session } = await prepare(t);
+  const sessions = app.get(ChatSessionService);
+  const { acceptSubmission } = sessions;
+  t.teardown(() => {
+    sessions.acceptSubmission = acceptSubmission;
+  });
+  for (const source of ['local', 'server', 'affine_cloud'] as const) {
+    provider.source = source;
+    const sessionId = await session();
+    // The app deletes the session as soon as its message is stored.
+    let stored = 0;
+    sessions.acceptSubmission = async (...input) => {
+      const turn = await acceptSubmission.apply(sessions, input);
+      stored = await db.aiSessionMessage.count({ where: { sessionId } });
+      await sessions.cleanup({
+        userId: user.id,
+        workspaceId: workspace.id,
+        docId: undefined,
+        sessionIds: [sessionId],
+      });
+      return turn;
+    };
+    const result = await generate(app, sessionId);
+    t.is(stored, 1);
+    t.deepEqual(result, [{ event: 'error', data: { status: 404 } }], source);
+    t.is(provider.calls.length, 0);
+    t.is(await db.aiSessionMessage.count({ where: { sessionId } }), 0);
+    t.is(await models.copilotSession.countUserMessages(user.id), 0, source);
+  }
 });

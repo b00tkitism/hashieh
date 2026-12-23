@@ -3,7 +3,6 @@ import { Transactional } from '@nestjs-cls/transactional';
 import { Prisma } from '@prisma/client';
 
 import { BaseModel } from './base';
-import { EPHEMERAL_SESSION_ACTION } from './copilot-session';
 
 type CreateAiUsageEventInput = {
   workspaceId: string;
@@ -59,20 +58,6 @@ export class CopilotUsageModel extends BaseModel {
     });
   }
 
-  /** Whether the requests of a session were sent with the user's own key. */
-  async usedOwnKey(userId: string, sessionId: string) {
-    const usage = await this.db.aiUsageEvent.findFirst({
-      where: {
-        userId,
-        sessionId,
-        providerSource: { in: BYOK_PROVIDER_SOURCES },
-        featureKind: { in: ['chat', 'action', 'image'] },
-      },
-      select: { id: true },
-    });
-    return !!usage;
-  }
-
   async countQuotaExemptByokUsage(userId: string) {
     const rows = await this.db.$queryRaw<CountRow[]>(Prisma.sql`
       WITH "byok_usage" AS (
@@ -93,7 +78,7 @@ export class CopilotUsageModel extends BaseModel {
         WHERE "usage"."feature_kind" IN ('chat', 'action', 'image')
           AND "message"."role" = 'user'
           AND "session"."user_id" = ${userId}
-          AND COALESCE("session"."prompt_action", '') IN ('', ${EPHEMERAL_SESSION_ACTION})
+          AND ("session"."prompt_action" IS NULL OR "session"."prompt_action" = '')
       ),
       "action_units" AS (
         SELECT DISTINCT "usage"."billing_unit_id"

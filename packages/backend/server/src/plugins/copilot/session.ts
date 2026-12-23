@@ -40,6 +40,7 @@ type AppendTurnInput = {
   personal?: boolean;
   turn: Turn;
   compatSubmissionId?: string;
+  uncharged?: boolean;
   focus?: ChatSessionState['focus'];
   artifacts?: Array<{
     artifactId: string;
@@ -441,6 +442,15 @@ export class ChatSessionService {
   /** Reserves an unused session for a request that must not be kept. */
   async claimEphemeral(sessionId: string, userId: string) {
     if (!(await this.models.copilotSession.claimEphemeral(sessionId, userId))) {
+      throw new CopilotSessionNotFound();
+    }
+  }
+
+  /** Call it right before sending. A deleted session is not sent. */
+  async chargeEphemeral(sessionId: string, userId: string) {
+    if (
+      !(await this.models.copilotSession.chargeEphemeral(sessionId, userId))
+    ) {
       throw new CopilotSessionNotFound();
     }
   }

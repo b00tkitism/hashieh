@@ -227,6 +227,7 @@ export class ConversationStore {
     personal?: boolean;
     turn: Turn;
     compatSubmissionId?: string;
+    uncharged?: boolean;
     focus?: SessionFocus;
     artifacts?: Array<{
       artifactId: string;
@@ -242,6 +243,7 @@ export class ConversationStore {
       personal: input.personal,
       focus: input.focus,
       artifacts: input.artifacts,
+      uncharged: input.uncharged,
       message: (() => {
         const { id: _id, ...message } = chatMessageFromTurn(input.turn);
         return { ...message, compatSubmissionId: input.compatSubmissionId };

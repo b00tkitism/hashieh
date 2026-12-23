@@ -213,15 +213,14 @@ export class CapabilityRuntime {
     }
   }
 
-  /** Call it before `streamObject` for a request that may be cancelled. */
-  async reserveOwnKeyUsage(cond: ModelConditions, options: CopilotChatOptions) {
+  /**
+   * Whether `streamObject` would use the user's own key now. It rejects if there
+   * is no route, for example because the quota is used up.
+   */
+  async usesOwnKey(cond: ModelConditions, options: CopilotChatOptions) {
     const route = await this.assertRoute('chat.default', cond, options);
     // A native build from before this check does not say who pays.
-    if (!route) return;
-    await this.events.reserveOwnKeyUsage(
-      route,
-      this.eventContext(options as RuntimeOptions)
-    );
+    return !!route && route.source !== 'affine_cloud';
   }
 
   private async execute(

@@ -38,12 +38,14 @@ export class TurnOrchestrator {
     query: Record<string, string | string[]>,
     selection: {
       responseMode: 'text' | 'object' | 'image';
-    }
+    },
+    ephemeral = false
   ) {
     const prepared = await this.conversations.prepareTurn(
       userId,
       sessionId,
-      query
+      query,
+      ephemeral
     );
     const {
       profileId,
@@ -198,17 +200,30 @@ export class TurnOrchestrator {
     const discard = () =>
       this.conversations.discardEphemeral(sessionId, userId);
     try {
-      const { prepared, finalMessage, selection } =
-        await this.prepareChatSelection(userId, sessionId, query, {
-          responseMode: 'object',
-        });
-      const options: Record<string, unknown> = {
-        ...selection.providerOptions,
-        signal,
-      };
-      await this.runtime.reserveOwnKeyUsage(selection.conditions, options);
       // Nobody reads the stream of a connection that is already gone.
       signal?.throwIfAborted();
+      const { prepared, finalMessage, selection } =
+        await this.prepareChatSelection(
+          userId,
+          sessionId,
+          query,
+          { responseMode: 'object' },
+          true
+        );
+      const options: Record<string, unknown> = {
+        ...selection.providerOptions,
+        // Looked up again, because the time since then has no limit.
+        quotaBackedRoutesAllowed: undefined,
+        signal,
+      };
+      const ownKey = await this.runtime.usesOwnKey(
+        selection.conditions,
+        options
+      );
+      signal?.throwIfAborted();
+      if (!ownKey) await this.conversations.chargeEphemeral(sessionId, userId);
+      // A key that is gone by now must not become a hosted request for free.
+      options.quotaBackedRoutesAllowed = !ownKey;
       const stream = this.runtime.streamObject(
         selection.conditions,
         finalMessage,

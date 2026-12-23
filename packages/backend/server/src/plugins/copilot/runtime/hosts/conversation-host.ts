@@ -7,6 +7,7 @@ import {
   Mutex,
 } from '../../../../base';
 import { BackendRuntimeProvider } from '../../../../core/backend-runtime';
+import { EPHEMERAL_SESSION_ACTIONS } from '../../../../models';
 import { CopilotAccessService, type CopilotScopeMode } from '../../access';
 import { CompatSubmissionStore } from '../../compat/submission-store';
 import { ConversationPolicy } from '../../conversation/policy';
@@ -57,12 +58,21 @@ export class ConversationHost {
   private async assertSessionAccess(
     userId: string,
     sessionId: string,
-    knownSession?: ChatSession
+    knownSession?: ChatSession,
+    ephemeral = false
   ): Promise<{ session: ChatSession; mode: CopilotScopeMode }> {
-    const scope =
-      knownSession?.config ??
-      (await this.sessions.getOwnedScope(sessionId, userId));
+    const owned = knownSession
+      ? undefined
+      : await this.sessions.getOwnedScope(sessionId, userId);
+    const scope = knownSession?.config ?? owned;
     if (!scope) throw new CopilotSessionNotFound();
+    // A session made for one request is not a chat, nor the other way round.
+    if (
+      owned &&
+      EPHEMERAL_SESSION_ACTIONS.includes(owned.promptAction ?? '') !== ephemeral
+    ) {
+      throw new CopilotSessionNotFound();
+    }
     const { workspaceId } = scope;
     const mode = await this.access.sessionResource(
       { userId, workspaceId, action: 'Workspace.Copilot' },
@@ -331,7 +341,8 @@ export class ConversationHost {
     sessionId: string,
     messageId?: string,
     retry = false,
-    mode: CopilotScopeMode = 'canonical'
+    mode: CopilotScopeMode = 'canonical',
+    uncharged = false
   ): Promise<AppendedSessionMessage> {
     const quotaBackedRoutesAllowed = () => this.policy.hasQuota(userId);
 
@@ -442,6 +453,7 @@ export class ConversationHost {
         workspaceId: session.config.workspaceId,
         personal: mode === 'personal',
         compatSubmissionId: messageId,
+        uncharged,
         focus: prepared.focus,
         artifacts: prepared.artifacts,
         turn: {
@@ -473,17 +485,24 @@ export class ConversationHost {
   async prepareTurn(
     userId: string,
     sessionId: string,
-    query: Record<string, string | string[]>
+    query: Record<string, string | string[]>,
+    ephemeral = false
   ): Promise<PreparedConversationTurn> {
     const { messageId, retry, params } = ChatQuerySchema.parse(query);
-    const { session, mode } = await this.assertSessionAccess(userId, sessionId);
+    const { session, mode } = await this.assertSessionAccess(
+      userId,
+      sessionId,
+      undefined,
+      ephemeral
+    );
     const appended = await this.appendSessionMessage(
       userId,
       session,
       sessionId,
       messageId,
       retry,
-      mode
+      mode,
+      ephemeral
     );
     const currentUserMessage = appended.turn;
     const terminal = await this.assertSessionAccess(userId, sessionId, session);
@@ -500,6 +519,10 @@ export class ConversationHost {
 
   async claimEphemeral(sessionId: string, userId: string) {
     await this.sessions.claimEphemeral(sessionId, userId);
+  }
+
+  async chargeEphemeral(sessionId: string, userId: string) {
+    await this.sessions.chargeEphemeral(sessionId, userId);
   }
 
   async discardEphemeral(sessionId: string, userId: string) {

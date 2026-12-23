@@ -1700,14 +1700,36 @@ test('should exclude BYOK provider usage from copilot quota cost', async t => {
 test('ephemeral sessions are claimed once, swept after an hour and still metered', async t => {
   const { copilotSession, db, models } = t.context;
   const hour = 60 * 60 * 1000;
-  const createWithMessage = async (promptAction: string | null, age = 0) => {
+  const createWithMessage = async (
+    promptAction: string | null,
+    age = 0,
+    ownKey = false
+  ) => {
     const { sessionId } = await createTestSession(t, { promptAction });
+    const uncharged = promptAction === 'ephemeral';
+    if (uncharged) {
+      // Of several requests for one session, one gets it.
+      const claims = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          copilotSession.claimEphemeral(sessionId, user.id)
+        )
+      );
+      t.is(claims.filter(Boolean).length, 1);
+    }
     const message = await copilotSession.appendMessage({
       sessionId,
       userId: user.id,
       workspaceId: workspace.id,
       message: { role: 'user', content: 'note', createdAt: new Date() },
+      uncharged,
     });
+    if (uncharged && !ownKey) {
+      const charges = await Promise.all([
+        copilotSession.chargeEphemeral(sessionId, user.id),
+        copilotSession.chargeEphemeral(sessionId, user.id),
+      ]);
+      t.is(charges.filter(Boolean).length, 1);
+    }
     await db.aiSession.update({
       where: { id: sessionId },
       data: { updatedAt: new Date(Date.now() - age) },
@@ -1723,7 +1745,7 @@ test('ephemeral sessions are claimed once, swept after an hour and still metered
   const action = await createWithMessage('edit', 48 * hour);
   const running = await createWithMessage('ephemeral');
   const orphan = await createWithMessage('ephemeral', 2 * hour);
-  const ownKey = await createWithMessage('ephemeral', 2 * hour);
+  const ownKey = await createWithMessage('ephemeral', 2 * hour, true);
   // Its message arrived after the client had already deleted the session.
   const late = await createWithMessage('ephemeral', 2 * hour);
   await db.aiSession.update({
@@ -1763,6 +1785,12 @@ test('ephemeral sessions are claimed once, swept after an hour and still metered
   t.truthy(swept.deletedAt);
   t.is(await copilotSession.countUserMessages(user.id), 5);
   t.is(await copilotSession.discardEphemeral({ before }), 0);
+
+  // A deleted session, a chat and an unclaimed session are never charged.
+  const waiting = await createTestSession(t, { promptAction: 'ephemeral' });
+  for (const { sessionId } of [ownKey, chat, waiting]) {
+    t.false(await copilotSession.chargeEphemeral(sessionId, user.id));
+  }
 
   // A chat in use, an action and another user's session are never claimed.
   const other = await t.context.user.create({ email: 'other@affine.pro' });

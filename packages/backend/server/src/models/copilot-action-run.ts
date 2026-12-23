@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { Prisma as PrismaClient } from '@prisma/client';
 
 import { BaseModel } from './base';
-import { EPHEMERAL_SESSION_ACTION } from './copilot-session';
+import { EPHEMERAL_SESSION_ACTIONS } from './copilot-session';
 
 export type AiActionRunStatus =
   | 'created'
@@ -108,7 +108,7 @@ export class CopilotActionRunModel extends BaseModel {
           not: null,
         },
         NOT: {
-          promptAction: { in: ['', EPHEMERAL_SESSION_ACTION] },
+          promptAction: { in: ['', ...EPHEMERAL_SESSION_ACTIONS] },
         },
         actionRuns: {
           none: {},

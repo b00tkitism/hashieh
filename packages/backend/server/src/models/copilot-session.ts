@@ -26,6 +26,12 @@ import { BaseModel } from './base';
  * every session with an action, also on servers that do not know this one.
  */
 export const EPHEMERAL_SESSION_ACTION = 'ephemeral';
+/** The same session from the moment that its one request has claimed it. */
+const CLAIMED_SESSION_ACTION = 'ephemeral-claimed';
+export const EPHEMERAL_SESSION_ACTIONS = [
+  EPHEMERAL_SESSION_ACTION,
+  CLAIMED_SESSION_ACTION,
+];
 
 export enum SessionType {
   Workspace = 'workspace', // docId is null and pinned is false
@@ -581,7 +587,7 @@ export class CopilotSessionModel extends BaseModel {
   async getOwnedScope(sessionId: string, userId: string) {
     return await this.getExists(
       sessionId,
-      { workspaceId: true, docId: true },
+      { workspaceId: true, docId: true, promptAction: true },
       { userId }
     );
   }
@@ -621,7 +627,7 @@ export class CopilotSessionModel extends BaseModel {
         {
           OR: [
             { promptAction: null },
-            { promptAction: { not: EPHEMERAL_SESSION_ACTION } },
+            { promptAction: { notIn: EPHEMERAL_SESSION_ACTIONS } },
           ],
         },
       ],
@@ -816,14 +822,9 @@ export class CopilotSessionModel extends BaseModel {
         docId: options.docId,
         deletedAt: null,
       },
-      select: { id: true, promptAction: true },
+      select: { id: true },
     });
 
-    for (const { id, promptAction } of sessions) {
-      if (promptAction === EPHEMERAL_SESSION_ACTION) {
-        await this.settleEphemeral(id, options.userId);
-      }
-    }
     const sessionIds = sessions.map(({ id }) => id);
     // cleanup all messages
     await this.db.aiSessionMessage.deleteMany({
@@ -838,12 +839,20 @@ export class CopilotSessionModel extends BaseModel {
     return sessionIds;
   }
 
+  /** Makes calls for one session wait for each other's transactions. */
+  private async lockSession(sessionId: string) {
+    await this.db
+      .$queryRaw`SELECT 1 FROM "ai_sessions_metadata" WHERE "id" = ${sessionId} FOR UPDATE`;
+  }
+
   /**
    * Reserves a session for one request whose text must not be kept. Only an
-   * unused session qualifies, so that no real chat is ever deleted.
+   * unused session qualifies, so that no real chat is ever deleted, and only
+   * the first of several requests gets it.
    */
   @Transactional()
   async claimEphemeral(sessionId: string, userId: string): Promise<boolean> {
+    await this.lockSession(sessionId);
     const { count } = await this.db.aiSession.updateMany({
       where: {
         id: sessionId,
@@ -858,7 +867,28 @@ export class CopilotSessionModel extends BaseModel {
           { promptAction: { in: ['', EPHEMERAL_SESSION_ACTION] } },
         ],
       },
-      data: { promptAction: EPHEMERAL_SESSION_ACTION },
+      data: { promptAction: CLAIMED_SESSION_ACTION },
+    });
+    return count > 0;
+  }
+
+  /**
+   * Counts the request of a claimed session against the quota, at most once.
+   * Its message does not count by itself: only a request that is about to be
+   * sent, and not with the user's own key, may cost anything.
+   */
+  @Transactional()
+  async chargeEphemeral(sessionId: string, userId: string): Promise<boolean> {
+    await this.lockSession(sessionId);
+    const { count } = await this.db.aiSession.updateMany({
+      where: {
+        id: sessionId,
+        userId,
+        deletedAt: null,
+        messageCost: 0,
+        promptAction: CLAIMED_SESSION_ACTION,
+      },
+      data: { messageCost: 1 },
     });
     return count > 0;
   }
@@ -881,31 +911,21 @@ export class CopilotSessionModel extends BaseModel {
               OR: [{ deletedAt: null }, { messages: { some: {} } }],
             }
           : { id: target.sessionId, userId: target.userId }),
-        promptAction: EPHEMERAL_SESSION_ACTION,
+        promptAction: { in: EPHEMERAL_SESSION_ACTIONS },
       },
-      select: { id: true, userId: true },
+      select: { id: true },
       orderBy: { updatedAt: 'asc' },
       take: limit,
     });
-    for (const { id, userId } of sessions) {
-      await this.settleEphemeral(id, userId);
-    }
-    return sessions.length;
-  }
-
-  /** Has the same result if the client, the stream and the job all call it. */
-  private async settleEphemeral(id: string, userId: string) {
-    await this.db.aiSessionMessage.deleteMany({ where: { sessionId: id } });
-    // The quota looks up requests with the user's own key by their message.
-    const ownKey = await this.models.copilotUsage.usedOwnKey(userId, id);
-    await this.db.aiSession.update({
-      where: { id },
-      data: {
-        title: null,
-        deletedAt: new Date(),
-        ...(ownKey ? { messageCost: 0 } : {}),
-      },
+    const ids = sessions.map(({ id }) => id);
+    await this.db.aiSessionMessage.deleteMany({
+      where: { sessionId: { in: ids } },
     });
+    await this.db.aiSession.updateMany({
+      where: { id: { in: ids } },
+      data: { title: null, deletedAt: new Date() },
+    });
+    return sessions.length;
   }
 
   @Transactional()
@@ -1034,6 +1054,8 @@ export class CopilotSessionModel extends BaseModel {
     workspaceId: string;
     personal?: boolean;
     message: ChatMessage;
+    /** For a session that `chargeEphemeral` counts instead. */
+    uncharged?: boolean;
     focus?: SessionFocus;
     artifacts?: Array<{
       artifactId: string;
@@ -1117,7 +1139,7 @@ export class CopilotSessionModel extends BaseModel {
       },
       data: {
         messageCost:
-          message.role === AiSessionMessageRole.user
+          message.role === AiSessionMessageRole.user && !state.uncharged
             ? { increment: 1 }
             : undefined,
         focus: state.focus,
@@ -1250,7 +1272,7 @@ export class CopilotSessionModel extends BaseModel {
     const regularMessageCost = sessions
       .filter(
         ({ promptAction }) =>
-          !promptAction || promptAction === EPHEMERAL_SESSION_ACTION
+          !promptAction || EPHEMERAL_SESSION_ACTIONS.includes(promptAction)
       )
       .map(({ messageCost }) => messageCost)
       .reduce((prev, cost) => prev + cost, 0);

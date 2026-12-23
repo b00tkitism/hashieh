@@ -82,18 +82,6 @@ export class CopilotRuntimeEventConsumer {
     }
   }
 
-  /**
-   * Notes that a request is paid for with the user's own key before it is sent.
-   * One that is cancelled or fails may never report usage, and would then count
-   * against the quota.
-   */
-  async reserveOwnKeyUsage(
-    route: Pick<CopilotRuntimeRouteIdentity, 'source' | 'provider'>,
-    context: CopilotRuntimeEventContext
-  ) {
-    await this.createOwnKeyUsage(route, {}, context);
-  }
-
   private async recordUsage(
     event: Extract<CopilotRuntimeEvent, { type: 'usage' }>,
     context: CopilotRuntimeEventContext
@@ -106,17 +94,7 @@ export class CopilotRuntimeEventConsumer {
       source: event.route.source,
       feature: context.featureKind,
     });
-    await this.createOwnKeyUsage(event.route, event.usage, context);
-  }
-
-  private async createOwnKeyUsage(
-    route: Pick<CopilotRuntimeRouteIdentity, 'source' | 'provider'> & {
-      model?: string;
-    },
-    usage: Extract<CopilotRuntimeEvent, { type: 'usage' }>['usage'],
-    context: CopilotRuntimeEventContext
-  ) {
-    if (!context.workspaceId || route.source === 'affine_cloud') return;
+    const { route, usage } = event;
     await this.models.copilotUsage.create({
       workspaceId: context.workspaceId,
       userId: context.userId,

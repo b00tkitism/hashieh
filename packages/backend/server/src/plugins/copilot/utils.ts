@@ -24,8 +24,9 @@ type SignalReturnType = {
 export function getSignal(req: Request): SignalReturnType {
   const controller = new AbortController();
 
-  let hasEnded = false;
-  let callback: ((isAborted: boolean) => void) | undefined = undefined;
+  let hasEnded = req.socket.readableEnded;
+  let callback: RequestClosedCallback | undefined = undefined;
+  let closed: { aborted: boolean } | undefined;
 
   const onSocketEnd = () => {
     hasEnded = true;
@@ -41,15 +42,25 @@ export function getSignal(req: Request): SignalReturnType {
       controller.abort();
     }
 
+    closed = { aborted };
     callback?.(aborted);
   };
 
-  req.socket.on('end', onSocketEnd);
-  req.socket.on('close', onSocketClose);
+  if (req.socket.destroyed) {
+    // It closed while the request was still being authenticated, for example.
+    // Its events are over or about to be, so they cannot be waited for.
+    onSocketClose(!!req.socket.errored);
+  } else {
+    req.socket.on('end', onSocketEnd);
+    req.socket.on('close', onSocketClose);
+  }
 
   return {
     signal: controller.signal,
-    onConnectionClosed: cb => (callback = cb),
+    onConnectionClosed: cb => {
+      callback = cb;
+      if (closed) cb(closed.aborted);
+    },
   };
 }
 
