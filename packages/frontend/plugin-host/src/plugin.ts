@@ -177,6 +177,8 @@ export type Entry = {
   pending?: Promise<unknown>;
   exports?: unknown;
   reason?: string;
+  /** Its files cannot be read now, so it is not running. `reason` says why. */
+  unread?: boolean;
   /** Starts in a row that its own code failed. */
   failures: number;
   /** Starts in a row that ended without a result. */
@@ -214,6 +216,8 @@ export type Options = {
    * opens without the plugins that are not ready. Defaults to 8 seconds.
    */
   bootTimeout?: number;
+  /** Waits before each new try to read files that could not be read. */
+  retryDelays?: number[];
   platform: Platform;
   version: string;
   modules: Record<string, unknown>;

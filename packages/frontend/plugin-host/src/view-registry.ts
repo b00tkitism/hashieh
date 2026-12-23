@@ -289,6 +289,9 @@ export class ViewRegistry {
       icon: view?.icon ?? entry?.manifest.icon,
       registration,
       problem: registration ? undefined : problem(entry, view),
+      retry: entry?.unread
+        ? () => this.host.activate(pluginId).catch(() => {})
+        : undefined,
     };
   }
 }
@@ -307,7 +310,7 @@ function problem(
   if (!source.installed) {
     return source.updateFrom ? 'approval' : 'missing';
   }
-  if (status === 'failed' || status === 'blocked') {
+  if (status === 'failed' || status === 'blocked' || entry.unread) {
     return 'failed';
   }
   if (status === 'disabled') {

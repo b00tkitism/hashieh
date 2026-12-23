@@ -63,6 +63,10 @@ const maxStrikes = 3;
 const bootTimeoutMs = 8_000;
 /** Files still get this long after a slow catalog has used up the above. */
 const lastWaitMs = 1_000;
+/** So does each import, so that one that hangs does not cost the others. */
+const lastImportMs = 500;
+/** When to try again after files could not be read. */
+const retryDelaysMs = [5_000, 30_000, 120_000, 600_000];
 
 /** Whether `job` settles before the deadline. A settled one always counts. */
 async function settlesBy(job: Promise<unknown>, deadline: number) {
@@ -193,6 +197,11 @@ export class Host {
   private readonly late = new Set<Entry>();
   /** Why a plugin's code could not be read on demand. */
   private readonly unread = new WeakSet<object>();
+  /** Errors that a message has shown already. */
+  private readonly told = new WeakSet<object>();
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retries = 0;
+  private awaitingNetwork = false;
   /** The settings files and the code of each plugin, read once per lifetime. */
   private readonly prepared = new WeakMap<Lifetime, Promise<void>>();
   private readonly fetched = new WeakMap<Lifetime, Promise<void>>();
@@ -328,6 +337,7 @@ export class Host {
     entry.exports = undefined;
     entry.pending = undefined;
     entry.validate = undefined;
+    entry.unread = false;
   }
 
   /**
@@ -607,7 +617,8 @@ export class Host {
         entry.reason = undefined;
       }
       if (entry.status === 'discovered') {
-        await this.configure(entry, 'startup', deadline);
+        // The boot guard's waits are on purpose.
+        await this.configure(entry, 'startup', deadline + pauses);
       }
     }
     await this.guard.finish();
@@ -819,11 +830,7 @@ export class Host {
       ) {
         // The download goes on, so that the next start finds the files.
         files.catch(error => console.warn(error));
-        this.late.add(entry);
-        entry.status = 'pending reload';
-        entry.reason = I18n['com.affine.plugins.slow-start']({
-          names: manifest.name,
-        });
+        this.leaveForReload(entry);
         return;
       }
       await files;
@@ -850,7 +857,25 @@ export class Host {
         await this.guard.separate(id);
         lifetime.assertActive();
       }
-      const plugin = await this.importPlugin(entry, 'load');
+      const imported = this.importPlugin(entry, 'load');
+      if (deadline !== undefined) {
+        const grace = Math.min(
+          this.options.bootTimeout ?? bootTimeoutMs,
+          lastImportMs
+        );
+        const until = Math.max(deadline, performance.now() + grace);
+        if (!(await settlesBy(imported, until))) {
+          this.leaveForReload(entry);
+          // The import keeps its own limit, so one that never ends counts.
+          imported.catch(error => {
+            if (entry.lifetime === lifetime) {
+              this.fail(entry, error, step);
+            }
+          });
+          return;
+        }
+      }
+      const plugin = await imported;
       if (!plugin) {
         return;
       }
@@ -900,6 +925,15 @@ export class Host {
     }
   }
 
+  /** This start goes on without the plugin, which runs after a reload. */
+  private leaveForReload(entry: Entry) {
+    this.late.add(entry);
+    entry.status = 'pending reload';
+    entry.reason = I18n['com.affine.plugins.slow-start']({
+      names: entry.manifest.name,
+    });
+  }
+
   private registerCommands(entry: Entry) {
     for (const command of entry.manifest.contributes.commands) {
       entry.lifetime.add(this.connect(entry, command), 'host:command');
@@ -921,7 +955,10 @@ export class Host {
       try {
         await this.execute(id, ...args);
       } catch (error) {
-        notify(`${manifest.name}: ${errorText(error)}`);
+        // Not twice, if the plugin has just said it.
+        if (!this.told.delete(error as object)) {
+          notify(`${manifest.name}: ${errorText(error)}`);
+        }
       }
     };
     // First, because it refuses an ID that a command of the app has.
@@ -1129,6 +1166,11 @@ export class Host {
         entry.exports = result;
         entry.status = 'active';
         entry.failures = 0;
+        if (entry.unread) {
+          entry.unread = false;
+          entry.reason = undefined;
+          this.retries = 0;
+        }
         this.preferences.record(entry, 0);
         // Nothing can be written on a published page, so a plugin that has to
         // convert its data hears of the update again.
@@ -1146,10 +1188,8 @@ export class Host {
             this.unread.has(err as object) ||
             (!entry.plugin && this.isUnread(entry, err))
           ) {
-            if (typeof err === 'object' && err) {
-              this.unread.add(err);
-            }
             entry.pending = undefined;
+            this.showUnread(entry, err);
           } else {
             this.fail(entry, err, 'activate');
           }
@@ -1161,6 +1201,65 @@ export class Host {
 
   private isUnread({ source }: Entry, error: unknown) {
     return !!source.awaitingFiles?.() || isTransient(error);
+  }
+
+  /**
+   * Say why a plugin does not run while its files cannot be read. It stays
+   * ready to start.
+   */
+  private showUnread(entry: Entry, error: unknown) {
+    // Otherwise a provider has thrown it, which has said so itself.
+    const own = !this.unread.has(error as object);
+    if (own && typeof error === 'object' && error) {
+      this.unread.add(error);
+    }
+    entry.reason = errorText(error);
+    // Only once: an open view tries again whenever something changes.
+    if (!entry.unread) {
+      entry.unread = true;
+      this.retries = 0;
+      if (own) {
+        entry.problems.report('load', error);
+        notify(`${entry.manifest.name}: ${entry.reason}`, { kind: 'warning' });
+        if (typeof error === 'object' && error) {
+          this.told.add(error);
+        }
+      }
+      this.update();
+    }
+    this.retryLater();
+  }
+
+  // An event such as onStartup does not come twice, so the host tries again.
+  private retryLater() {
+    if (!this.awaitingNetwork) {
+      this.awaitingNetwork = true;
+      globalThis.addEventListener?.('online', () => {
+        this.retries = 0;
+        this.retryUnread();
+      });
+    }
+    const ms = (this.options.retryDelays ?? retryDelaysMs)[this.retries];
+    if (this.retryTimer !== undefined || ms === undefined) {
+      return;
+    }
+    this.retryTimer = setTimeout(() => {
+      this.retries++;
+      this.retryUnread();
+    }, ms);
+    // A test run in Node may end meanwhile.
+    (this.retryTimer as { unref?: () => void }).unref?.();
+  }
+
+  private retryUnread() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    for (const [id, entry] of this.entries) {
+      if (entry.unread && entry.status === 'configured') {
+        // activate() shows the reason and plans the next try.
+        this.activate(id).catch(() => {});
+      }
+    }
   }
 
   context(entry: Entry) {

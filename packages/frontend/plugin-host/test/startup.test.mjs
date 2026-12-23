@@ -347,3 +347,243 @@ test('a dependent is not failed when the code of its provider cannot be read', a
   await runtime.activate(name(1));
   assert.deepEqual(statuses(), ['active', 'active']);
 });
+
+test('code that was left for later and cannot be read is shown and tried again', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const root = 'https://plugins.example.test/';
+  const id = 'org.example.silent';
+  for (const activation of [['onStartup'], ['onWorkspace'], []]) {
+    const label = activation[0] ?? 'a view';
+    warnings.mock.resetCalls();
+    const device = createDevice(
+      root,
+      {},
+      { retryDelays: Array.from({ length: 500 }, () => 20) }
+    );
+    device.release(id, '1.0.0', {
+      activation,
+      contributes: { views: [{ id: 'silent.main', title: 'Main' }] },
+    });
+    const installing = await device.start();
+    await installing.host.enable(id, true);
+    await device.start();
+    await device.forget(key => key.includes('renderer.js'));
+    device.respond = url =>
+      url.includes('renderer.js') ? new Response(null, { status: 503 }) : null;
+    const { host } = await device.start();
+    await host.fire(`onView:${id}/silent.main`);
+    const entry = host.entries.get(id);
+    const view = () => host.views.find(id, 'silent.main');
+    // Ready to start, but it says why it does not run.
+    assert.equal(entry.status, 'configured', label);
+    assert.equal(entry.failures, 0, label);
+    assert.match(entry.reason ?? '', /HTTP 503/, label);
+    assert.equal(view().problem, 'failed', label);
+    assert.match(view().reason, /HTTP 503/, label);
+    assert.equal(typeof view().retry, 'function', label);
+    assert.deepEqual(
+      entry.problems.records.map(record => record.phase),
+      ['load'],
+      label
+    );
+    await delay(100);
+    await host.fire(`onView:${id}/silent.main`);
+    assert.equal(
+      warnings.mock.calls.filter(({ arguments: [text] }) =>
+        String(text).startsWith(`${id}: `)
+      ).length,
+      1,
+      `${label}: said once, however often it is tried`
+    );
+    // No event comes again, but the host does.
+    device.respond = null;
+    for (let tries = 0; tries < 100 && entry.status !== 'active'; tries++) {
+      await delay(20);
+    }
+    assert.equal(entry.status, 'active', label);
+    assert.equal(entry.reason, undefined, label);
+    assert.notEqual(view().problem, 'failed', label);
+  }
+});
+
+test('a connection that comes back or the user starts what could not be read', async t => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const listeners = [];
+  const before = globalThis.addEventListener;
+  globalThis.addEventListener = (type, listener) => {
+    if (type === 'online') {
+      listeners.push(listener);
+    }
+  };
+  t.after(() => {
+    globalThis.addEventListener = before;
+  });
+  const storage = memory();
+  let offline = false;
+  let waiting = false;
+  const gate = async () => {
+    waiting = offline;
+    if (offline) {
+      throw new Error('Failed to fetch');
+    }
+  };
+  const view = index => ({
+    contributes: { views: [{ id: `p${index}.main`, title: 'Main' }] },
+  });
+  const sources = () =>
+    [0, 1].map(index =>
+      source(
+        [],
+        name(index),
+        view(index),
+        {},
+        {
+          gate,
+          awaitingFiles: () => waiting,
+        }
+      )
+    );
+  await start(storage, sources());
+  offline = true;
+  const runtime = await start(storage, sources(), { retryDelays: [] });
+  const entry = index => runtime.entries.get(name(index));
+  await runtime.fire(`onView:${name(0)}/p0.main`);
+  await runtime.fire(`onView:${name(1)}/p1.main`);
+  offline = false;
+  await runtime.views.find(name(0), 'p0.main').retry();
+  assert.equal(entry(0).status, 'active');
+  assert.equal(entry(1).status, 'configured');
+  listeners.forEach(listener => listener());
+  await delay(20);
+  assert.equal(entry(1).status, 'active');
+  assert.equal(entry(1).reason, undefined);
+});
+
+test('a dependent says why it waits for a provider that cannot be read', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const storage = memory();
+  const runs = new Map();
+  let offline = false;
+  let waiting = false;
+  const sources = () => [
+    source([], name(0), command(0), commandPlugin([], name(0), 0), {
+      awaitingFiles: () => waiting,
+      async gate() {
+        waiting = offline;
+        if (offline) {
+          throw new Error('Failed to fetch');
+        }
+      },
+    }),
+    source(
+      [],
+      name(1),
+      { activation: ['onStartup'], dependencies: { [name(0)]: '^1' } },
+      { activate() {} }
+    ),
+    source([], name(2), command(2), commandPlugin([], name(2), 2), {
+      awaitingFiles: () => waiting,
+      async gate() {
+        waiting = offline;
+        if (offline) {
+          throw new Error('Failed to fetch');
+        }
+      },
+    }),
+  ];
+  const options = {
+    retryDelays: Array.from({ length: 500 }, () => 20),
+    palette: ({ id }, run) => {
+      runs.set(id, run);
+      return () => {};
+    },
+  };
+  await start(storage, sources(), options);
+  offline = true;
+  const runtime = await start(storage, sources(), options);
+  const entry = index => runtime.entries.get(name(index));
+  const said = index =>
+    warnings.mock.calls.filter(({ arguments: [text] }) =>
+      String(text).startsWith(`${name(index)}: `)
+    ).length;
+  assert.match(entry(1).reason ?? '', /Failed to fetch/);
+  assert.equal(said(0), 1, 'the plugin whose files are missing is named');
+  // Each run of a command answers, the first one not twice.
+  await runs.get('p2.run')();
+  assert.equal(said(2), 1);
+  await runs.get('p2.run')();
+  assert.equal(said(2), 2);
+  offline = false;
+  await delay(100);
+  assert.deepEqual(
+    [0, 1, 2].map(index => entry(index).status),
+    ['active', 'active', 'active']
+  );
+});
+
+test('imports that never settle share the budget instead of adding up', async t => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const hang = () => new Promise(() => {});
+  let late;
+  let configured = 0;
+  const runtime = createHost({ bootTimeout: 100, timeout: 2000 });
+  const storage = runtime.options.storage;
+  const started = performance.now();
+  await runtime.load([
+    source([], name(0), {}, {}, { load: hang }),
+    source([], name(1), {}, {}, { load: hang }),
+    source([], name(2), {}, {}, { load: hang }),
+    source([], name(3), { activation: ['onStartup'] }, { activate() {} }),
+    source([], name(4), { dependencies: { [name(0)]: '^1' } }),
+    source(
+      [],
+      name(5),
+      command(5),
+      {},
+      { load: () => (late = delay(300, {})) }
+    ),
+    source(
+      [],
+      name(6),
+      {},
+      {},
+      {
+        load: () => delay(300, { configure: () => configured++ }),
+      }
+    ),
+  ]);
+  assert(performance.now() - started < 1900, 'one budget, not one limit each');
+  await runtime.start();
+  const entry = index => runtime.entries.get(name(index));
+  assert.deepEqual(
+    [0, 1, 2, 3, 4, 5, 6].map(index => entry(index).status),
+    [
+      'pending reload',
+      'pending reload',
+      'pending reload',
+      'active',
+      'pending reload',
+      'pending reload',
+      'pending reload',
+    ]
+  );
+  assert.equal(entry(0).failures, 0);
+  const strikes = index => storage.getItem(`plugin:${name(index)}:failures`);
+  await late;
+  await delay(20);
+  // What arrives late is not set up any more, but the next start knows it.
+  assert.equal(configured, 0);
+  assert.equal(strikes(5), null);
+  assert.equal(storage.getItem(`lazy:${name(5)}`), 'sha256:fixture');
+  // One that never arrives has used its own time, so it still counts.
+  await delay(2200);
+  assert.deepEqual(
+    [0, 1, 2, 4].map(index => entry(index).status),
+    ['failed', 'failed', 'failed', 'blocked']
+  );
+  assert.equal(strikes(0), '1');
+});

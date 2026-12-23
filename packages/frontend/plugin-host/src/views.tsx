@@ -292,14 +292,17 @@ export function PluginView({
       </Notice>
     );
   }
+  const retry = problem === 'failed' ? found?.retry : undefined;
   return (
     <Notice
       action={
-        problem === 'loading' || !onSettings
-          ? undefined
-          : t['com.affine.plugins.view.settings']()
+        retry
+          ? t['Retry']()
+          : problem === 'loading' || !onSettings
+            ? undefined
+            : t['com.affine.plugins.view.settings']()
       }
-      onAction={onSettings}
+      onAction={retry ? () => void retry() : onSettings}
     >
       {host
         ? t[`com.affine.plugins.view.${problem}`]({ name })
