@@ -17,7 +17,7 @@ import { configureBrowserWorkspaceFlavours } from '@affine/core/modules/workspac
 import { getWorkerUrl } from '@affine/env/worker';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
-import { PluginStartup } from '@affine-ext/host';
+import { configurePluginHostModule, PluginStartup } from '@affine-ext/host';
 import { Framework, FrameworkRoot, getCurrentStore } from '@toeverything/infra';
 import { OpClient } from '@toeverything/infra/op';
 import { Suspense } from 'react';
@@ -136,6 +136,7 @@ framework.impl(VirtualKeyboardProvider, {
     };
   },
 });
+configurePluginHostModule(framework);
 const frameworkProvider = framework.provider();
 
 // setup application lifecycle events, and emit application start event

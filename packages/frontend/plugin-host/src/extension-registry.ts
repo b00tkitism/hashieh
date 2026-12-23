@@ -23,6 +23,10 @@ import type { modules } from './shared';
 import { addStyle } from './ui';
 type Build = (scope: string) => unknown;
 
+/** What a framework holds, by scope path, then name, then variant. */
+const registrations = (framework: Framework) =>
+  framework['components'] as Map<string, Map<string, Map<string, unknown>>>;
+
 // The framework and editor build their registries at different times. Both
 // commit a plugin's changes only after every hook from that plugin succeeds.
 export class ExtensionRegistry {
@@ -164,7 +168,7 @@ export class ExtensionRegistry {
               );
             }
           }
-          this.checkServiceScopes(draft);
+          this.checkScopes(framework, draft);
           Object.assign(framework, draft.clone());
         });
       } catch (error) {
@@ -173,24 +177,55 @@ export class ExtensionRegistry {
     }
   }
 
-  // AFFiNE's services live in a workspace. The framework accepts one in the
-  // root scope too, but the app would never use it.
-  private checkServiceScopes(draft: Framework) {
+  // The app opens each scope in one place, and has each of its services in one
+  // scope. The framework accepts them anywhere, but the app would not use them.
+  private checkScopes(app: Framework, draft: Framework) {
     const services = Object.entries(this.options.services ?? {});
-    if (!services.length) {
+    const scopes = Object.entries(this.options.scopes ?? {});
+    if (!services.length && !scopes.length) {
       return;
     }
-    const probe = draft.clone();
-    for (const [name, service] of services) {
-      try {
-        // Fails if the root scope already has it.
-        probe.addFactory(service as GeneralIdentifier<unknown>, () => null);
-      } catch (cause) {
-        throw new PluginError(
-          'invalid',
-          `${name} belongs to a workspace. Register it in framework.scopes.WorkspaceScope`,
-          { cause }
-        );
+    const used = registrations(app);
+    const added = registrations(draft);
+    // Only the framework can tell the name that it gives a class.
+    const nameOf = (key: unknown) => {
+      const probe = new (draft.constructor as typeof Framework)();
+      probe.addFactory(key as GeneralIdentifier<unknown>, () => null);
+      return [...registrations(probe).values()][0]?.keys().next()
+        .value as string;
+    };
+    for (const [label, service] of services) {
+      const name = nameOf(service);
+      for (const [place, names] of added) {
+        if (names.get(name)?.size && !used.get(place)?.get(name)?.size) {
+          throw new PluginError(
+            'invalid',
+            `${label} belongs to a workspace. Register it in framework.scopes.WorkspaceScope`
+          );
+        }
+      }
+    }
+    const labels = new Map(scopes.map(([label, key]) => [nameOf(key), label]));
+    for (const [name, label] of labels) {
+      const home = [...used.keys()].find(
+        place => place.split('/').at(-1) === name
+      );
+      for (const place of added.keys()) {
+        const path = place.split('/');
+        const index = path.indexOf(name);
+        if (
+          home !== undefined &&
+          index !== -1 &&
+          !used.has(path.slice(0, index + 1).join('/'))
+        ) {
+          const chain = home
+            .split('/')
+            .map(part => `.scope(${labels.get(part) ?? part})`);
+          throw new PluginError(
+            'invalid',
+            `The app never opens ${label} there. Use draft${chain.join('')}`
+          );
+        }
       }
     }
   }

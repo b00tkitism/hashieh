@@ -41,7 +41,11 @@ import {
 } from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
-import { PluginStartup, receivePluginCallback } from '@affine-ext/host';
+import {
+  configurePluginHostModule,
+  PluginStartup,
+  receivePluginCallback,
+} from '@affine-ext/host';
 import { Container } from '@blocksuite/affine/global/di';
 import {
   docLinkBaseURLMiddleware,
@@ -103,7 +107,6 @@ framework.impl(NbstoreProvider, {
     };
   },
 });
-const frameworkProvider = framework.provider();
 
 registerNativePreviewHandlers({
   renderMermaidSvg: request => Preview.renderMermaidSvg(request),
@@ -241,6 +244,8 @@ framework.scope(ServerScope).override(AuthProvider, resolver => {
     },
   };
 });
+configurePluginHostModule(framework);
+const frameworkProvider = framework.provider();
 
 // ------ some apis for native ------
 (window as any).getCurrentServerBaseUrl = () => {

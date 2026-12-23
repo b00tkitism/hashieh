@@ -1,5 +1,4 @@
 import { configureQuotaModule } from '@affine/core/modules/quota';
-import { configurePluginHostModule } from '@affine-ext/host';
 import { type Framework } from '@toeverything/infra';
 
 import {
@@ -137,5 +136,4 @@ export function configureCommonModules(framework: Framework) {
   configureDocSummaryModule(framework);
   configurePaywallModule(framework);
   configureIconPickerModule(framework);
-  configurePluginHostModule(framework);
 }

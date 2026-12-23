@@ -8,4 +8,9 @@ export { configureBrowserWorkbenchModule } from '../../core/src/modules/workbenc
 export { WorkspaceScope } from '../../core/src/modules/workspace';
 export { WorkspaceEngineService } from '../../core/src/modules/workspace/services/engine';
 export { coreScopes, coreServices } from '../src/core-services';
-export { createIdentifier, Framework, Service } from '@toeverything/infra';
+export {
+  createIdentifier,
+  Framework,
+  Scope,
+  Service,
+} from '@toeverything/infra';

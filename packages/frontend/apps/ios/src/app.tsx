@@ -58,7 +58,11 @@ import {
 } from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
-import { PluginStartup, receivePluginCallback } from '@affine-ext/host';
+import {
+  configurePluginHostModule,
+  PluginStartup,
+  receivePluginCallback,
+} from '@affine-ext/host';
 import { Container } from '@blocksuite/affine/global/di';
 import {
   docLinkBaseURLMiddleware,
@@ -299,6 +303,7 @@ framework.impl(NativePaywallProvider, {
   },
 });
 
+configurePluginHostModule(framework);
 const frameworkProvider = framework.provider();
 let cancelActiveRequestSignIn: (() => void) | null = null;
 let activeNativeSignInPromise: Promise<string | null> | null = null;

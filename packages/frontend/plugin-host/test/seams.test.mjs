@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import ts from 'typescript';
@@ -37,7 +37,6 @@ test('browser sync workers follow the deployed revision even when the app versio
 const seams = {
   'core/src/blocksuite/manager/view.ts': ['PluginViewBridge'],
   'core/src/blocksuite/manager/store.ts': ['PluginStoreBridge'],
-  'core/src/modules/index.ts': ['configurePluginHostModule'],
   'core/src/commands/registry/command.ts': ['commandInvoked'],
   'core/src/modules/workspace/global-schema.ts': ['pluginSchemas'],
   'core/src/modules/doc/services/docs.ts': ['snapshots'],
@@ -274,7 +273,37 @@ for (const app of ['web', 'android', 'ios', 'mobile', 'electron-renderer']) {
   const dir = `apps/${app}/src/${app === 'electron-renderer' ? 'app/' : ''}`;
   seams[dir + 'index.tsx'] = ['bootPluginHost'];
   seams[dir + 'app.tsx'] = ['PluginStartup'];
+  // Where the client has registered all of its services.
+  const graph =
+    dir + (app === 'electron-renderer' ? 'effects/index.ts' : 'app.tsx');
+  seams[graph] = [...(seams[graph] ?? []), 'configurePluginHostModule'];
 }
+test("every client that has the app's services applies plugins to them", async () => {
+  const apps = new URL('../../apps/', import.meta.url);
+  const clients = [];
+  for (const app of await readdir(apps)) {
+    const src = new URL(`${app}/src/`, apps);
+    for (const file of await readdir(src, { recursive: true }).catch(
+      () => []
+    )) {
+      if (
+        /\.tsx?$/.test(file) &&
+        (await readFile(new URL(file, src), 'utf8')).includes(
+          'configureCommonModules(framework)'
+        )
+      ) {
+        clients.push(`${app}/${file}`);
+      }
+    }
+  }
+  assert.deepEqual(clients.sort(), [
+    'android/app.tsx',
+    'electron-renderer/app/effects/modules.ts',
+    'ios/app.tsx',
+    'mobile/app.tsx',
+    'web/app.tsx',
+  ]);
+});
 for (const app of ['android', 'ios']) {
   seams[`apps/${app}/src/app.tsx`].push('receivePluginCallback');
 }
@@ -377,7 +406,15 @@ for (const [file, symbols] of Object.entries(seams)) {
       );
     }
     if (symbols.includes('configurePluginHostModule')) {
-      assert.match(text, /configurePluginHostModule\(framework\);\s*}/);
+      // A service that the client adds later would collide with a plugin's and
+      // stop the app. The provider collects event handlers when it is created.
+      const [before, after, ...more] = text.split(
+        /configurePluginHostModule\(framework\);\s*(?:\/\/.*\s*)?const frameworkProvider = framework\.provider\(\);/
+      );
+      assert(after, 'Apply plugins directly before the provider is created');
+      assert.deepEqual(more, []);
+      assert.doesNotMatch(before, /frameworkProvider\.get\(/);
+      assert.doesNotMatch(after, /\(framework\)|\bframework\s*\.\s*\w+\(/);
     }
     if (symbols.includes('registerPluginProtocol')) {
       assert.match(

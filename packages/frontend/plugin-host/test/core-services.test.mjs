@@ -121,6 +121,165 @@ test('a failed lookup has a code, whatever the framework throws', async () => {
   }
 });
 
+// The app's graph, as the clients build it before they apply the plugins.
+function configureApp(platform) {
+  const framework = new app.Framework();
+  app.configureCommonModules(framework);
+  app.configureBrowserWorkbenchModule(framework);
+  app.configureLocalStorageStateStorageImpls(framework);
+  if (platform === 'mobile') {
+    app.configureMobileModules(framework);
+  }
+  // Settings, storage and sync need a server or a worker. Nothing here reads
+  // a note.
+  framework.override(app.EditorSettingProvider, {
+    watchAll: () => new BehaviorSubject({}),
+  });
+  framework.scope(app.WorkspaceScope).override(app.WorkspaceEngineService, {
+    engine: {
+      doc: {
+        connectDoc() {},
+        addPriority: () => () => {},
+        docState$: () => new BehaviorSubject({ ready: true }),
+      },
+      indexer: { docTitles$: new BehaviorSubject({}) },
+      blob: {
+        registerSource: async () => {},
+        unregisterSource: async () => {},
+      },
+      canGracefulStop: true,
+    },
+  });
+  return framework;
+}
+const openWorkspace = root =>
+  root.createScope(app.WorkspaceScope, {
+    openOptions: { metadata: { id: 'notes', flavour: 'local' } },
+    engineWorkerInitOptions: { local: {}, remotes: {} },
+  });
+
+/** Applies one plugin per hook to the app's graph. */
+async function applyPlugins(hooks, platform = 'web') {
+  const host = createHost({
+    platform,
+    services: app.coreServices,
+    scopes: app.coreScopes,
+  });
+  const ids = hooks.map((_, index) => `org.example.plugin${index}`);
+  await host.load(
+    hooks.map((hook, index) =>
+      fixture(
+        ids[index],
+        {
+          tier: 'internals',
+          engines: { affine: '~0.27.5' },
+          platforms: [platform],
+        },
+        {
+          configure: ({ framework, services }) =>
+            framework.configure(draft =>
+              hook(draft, { ...framework.scopes, ...services })
+            ),
+        }
+      )
+    )
+  );
+  const framework = configureApp(platform);
+  host.extensions.applyFramework(framework);
+  return { framework, entries: ids.map(key => host.entries.get(key)) };
+}
+
+for (const platform of ['web', 'mobile']) {
+  test(`a plugin can replace each AFFiNE service on ${platform}`, async () => {
+    const names = Object.keys(app.coreServices);
+    const { framework, entries } = await applyPlugins(
+      names.map(name => (draft, core) => {
+        draft.scope(core.WorkspaceScope).override(core[name], { name });
+      }),
+      platform
+    );
+    const workspace = openWorkspace(framework.provider());
+    for (const [index, name] of names.entries()) {
+      assert.equal(entries[index].status, 'configured', entries[index].reason);
+      assert.deepEqual(workspace.get(app.coreServices[name]), { name });
+    }
+    workspace.dispose();
+  });
+}
+
+test('a service or scope in a place that the app does not use fails the plugin', async () => {
+  class Mine extends app.Service {}
+  class OwnScope extends app.Scope {}
+  const service = /TagService belongs to a workspace.*scopes\.WorkspaceScope/;
+  const page = /DocScope.*draft\.scope\(WorkspaceScope\)\.scope\(DocScope\)/;
+  const cases = [
+    [(d, c) => d.override(c.TagService, {}), service],
+    [(d, c) => d.service(c.TagService), service],
+    [(d, c) => d.scope(c.DocScope).override(c.TagService, {}), service],
+    [
+      (d, c) =>
+        d.scope(c.WorkspaceScope).scope(c.DocScope).override(c.TagService, {}),
+      service,
+    ],
+    [(d, c) => d.scope(OwnScope).override(c.TagService, {}), service],
+    [(d, c) => d.scope(c.DocScope).service(Mine), page],
+    [(d, c) => d.scope(OwnScope).scope(c.DocScope).service(Mine), page],
+    [
+      (d, c) => d.scope(c.DocScope).scope(c.WorkspaceScope).service(Mine),
+      /draft\.scope\(WorkspaceScope\)/,
+    ],
+    // The app has this one already.
+    [
+      (d, c) => d.scope(c.WorkspaceScope).service(c.WorkbenchService),
+      /WorkbenchService.* already exists/,
+    ],
+  ];
+  const { framework, entries } = await applyPlugins(
+    cases.map(([hook]) => hook)
+  );
+  for (const [index, [hook, reason]] of cases.entries()) {
+    assert.equal(entries[index].status, 'failed', String(hook));
+    assert.match(entries[index].reason, reason, String(hook));
+  }
+  // The app starts without them.
+  const workspace = openWorkspace(framework.provider());
+  const { TagService } = app.coreServices;
+  assert(workspace.get(TagService) instanceof TagService);
+  workspace.dispose();
+  // A plugin may open a scope of its own.
+  const own = await applyPlugins([
+    d => d.scope(OwnScope).service(Mine),
+    (d, c) => d.scope(c.WorkspaceScope).scope(OwnScope).service(Mine),
+    (d, c) => d.scope(c.WorkspaceScope).scope(c.DocScope).service(Mine),
+  ]);
+  for (const { status, reason } of own.entries) {
+    assert.equal(status, 'configured', reason);
+  }
+});
+
+test('a service in a scope starts when something first asks for it', async () => {
+  const log = [];
+  class Mine extends app.Service {
+    constructor() {
+      super();
+      log.push('start');
+    }
+    dispose() {
+      super.dispose();
+      log.push('end');
+    }
+  }
+  const { framework } = await applyPlugins([
+    (draft, core) => draft.scope(core.WorkspaceScope).service(Mine),
+  ]);
+  const workspace = openWorkspace(framework.provider());
+  assert.deepEqual(log, []);
+  assert.equal(workspace.get(Mine), workspace.get(Mine));
+  assert.deepEqual(log, ['start']);
+  workspace.dispose();
+  assert.deepEqual(log, ['start', 'end']);
+});
+
 for (const platform of ['web', 'mobile']) {
   test(`an internals plugin resolves and overrides AFFiNE services on ${platform}`, async () => {
     const { coreServices, coreScopes } = app;
@@ -172,33 +331,7 @@ for (const platform of ['web', 'mobile']) {
         }
       ),
     ]);
-    const framework = new app.Framework();
-    app.configureCommonModules(framework);
-    app.configureBrowserWorkbenchModule(framework);
-    app.configureLocalStorageStateStorageImpls(framework);
-    if (platform === 'mobile') {
-      app.configureMobileModules(framework);
-    }
-    // Settings, storage and sync need a server or a worker. Nothing here reads
-    // a note.
-    framework.override(app.EditorSettingProvider, {
-      watchAll: () => new BehaviorSubject({}),
-    });
-    framework.scope(app.WorkspaceScope).override(app.WorkspaceEngineService, {
-      engine: {
-        doc: {
-          connectDoc() {},
-          addPriority: () => () => {},
-          docState$: () => new BehaviorSubject({ ready: true }),
-        },
-        indexer: { docTitles$: new BehaviorSubject({}) },
-        blob: {
-          registerSource: async () => {},
-          unregisterSource: async () => {},
-        },
-        canGracefulStop: true,
-      },
-    });
+    const framework = configureApp(platform);
     host.extensions.applyFramework(framework);
     const misplaced = host.entries.get(dependencyId);
     assert.equal(misplaced.status, 'failed');
@@ -213,10 +346,7 @@ for (const platform of ['web', 'mobile']) {
     for (const service of Object.values(ctx.services)) {
       assert.throws(() => ctx.framework.get(service), { code: 'unavailable' });
     }
-    workspace = root.createScope(app.WorkspaceScope, {
-      openOptions: { metadata: { id: 'notes', flavour: 'local' } },
-      engineWorkerInitOptions: { local: {}, remotes: {} },
-    });
+    workspace = openWorkspace(root);
     for (const [name, service] of Object.entries(ctx.services)) {
       const instance = ctx.framework.get(service);
       if (name === 'TagService') {
