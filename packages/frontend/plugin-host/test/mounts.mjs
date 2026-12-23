@@ -322,7 +322,7 @@ const noteState = page =>
   page.evaluate(() => ({
     order: store.getModelById(blocks.first).parent.children.map(b => b.id),
     texts: Object.values(blocks).map(
-      id => store.getModelById(id)?.text.toString() ?? null
+      id => store.getModelById(id)?.props.text.toString() ?? null
     ),
   }));
 const selected = (page, count) =>
@@ -1014,6 +1014,50 @@ await check(
 );
 
 await check(
+  'Undo leaves the keys of a canvas to whatever has them now',
+  async page => {
+    await openCanvas(page);
+    await page.evaluate(() => {
+      gfx.getElementById(note).lock();
+      store.resetHistory();
+    });
+    const input = page.locator('.react-card input');
+    const press = async key => {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(50);
+      return page.evaluate(() => [
+        gfx.tool.currentToolName$.peek(),
+        gfx.selection.editing,
+      ]);
+    };
+    const edit = async () => {
+      await page.evaluate(() => choose(shape));
+      await input.evaluate(el => el.focus());
+      await page.keyboard.type('x');
+      await page.keyboard.press('Escape');
+    };
+    await edit();
+    for (const key of ['Control+z', 'Control+Shift+z', 'Control+z']) {
+      assert.deepEqual(await press(key), ['default', false], key);
+      assert.deepEqual(await press('h'), ['pan', false], key);
+      assert.deepEqual(await press('v'), ['default', false], key);
+    }
+    // A field in the open note still has them, until it loses the focus.
+    await page.evaluate(() => store.resetHistory());
+    await edit();
+    await page.evaluate(() => {
+      store.withoutTransact(() => gfx.getElementById(note).unlock());
+    });
+    await input.evaluate(el => el.focus());
+    assert.deepEqual(await press('End'), ['default', true]);
+    await page.evaluate(() => store.undo());
+    assert.deepEqual(await press('h'), ['default', true]);
+    await input.evaluate(el => el.blur());
+    assert.deepEqual(await press('h'), ['pan', false]);
+  }
+);
+
+await check(
   'text selected in a card by a script spares a selected note on a canvas',
   async page => {
     await openCanvas(page);
@@ -1092,6 +1136,145 @@ await check('deleting stays in an empty editable element', async page => {
   assert.equal(await field.textContent(), 'new');
   assert.deepEqual(await noteState(page), before);
 });
+
+// Ways to select from the last line of an editable element up to its end, and
+// what is then left of that line.
+const toFieldEnd = {
+  'a triple click': [line => line.click({ clickCount: 3 }), ''],
+  'Shift and an arrow key': [
+    async (line, page) => {
+      await line.click();
+      await page.keyboard.press('End');
+      await page.keyboard.press('ArrowLeft');
+      for (let i = 0; i < 4; i++) {
+        await page.keyboard.press('Shift+ArrowRight');
+      }
+    },
+    'last lin',
+  ],
+  'a script': [
+    line =>
+      line.evaluate(el => {
+        // The end is a place in an element around the card, not in a text.
+        let view = el.closest('.react-card');
+        while (!view.localName.startsWith('affine-ext-')) {
+          view = view.parentElement;
+        }
+        const around = view.parentNode;
+        const after = [...around.childNodes].indexOf(view) + 1;
+        document
+          .getSelection()
+          .setBaseAndExtent(el.lastChild ?? el, 0, around, after);
+      }),
+    '',
+  ],
+  'dragging into the note': [
+    async (line, page) => {
+      const from = await line.boundingBox();
+      const to = await page
+        .locator('v-line', { hasText: 'gamma delta' })
+        .boundingBox();
+      await page.mouse.move(from.x + 1, from.y + from.height / 2);
+      await page.mouse.down();
+      for (const y of [from.y + from.height + 4, to.y + to.height / 2]) {
+        await page.mouse.move(to.x + 200, y, { steps: 4 });
+      }
+      await page.mouse.up();
+    },
+    '',
+  ],
+};
+const fieldKeys = {
+  Backspace: '',
+  Delete: '',
+  'Control+x': '',
+  z: 'z',
+  // Without a key press, as from a menu.
+  'delete command': '',
+};
+for (const [how, [select, rest]] of Object.entries(toFieldEnd)) {
+  for (const mode of ['page', 'edgeless']) {
+    await check(
+      `keys act on what ${how} selects in a card's editable element (${mode})`,
+      async page => {
+        await (mode === 'page'
+          ? page.evaluate(code => openEditor(code), blocks)
+          : openCanvas(page));
+        await page.locator('.react-card input').waitFor();
+        if (mode === 'edgeless') {
+          const line = page.locator('v-line', { hasText: 'alpha beta' });
+          await line.dblclick({ force: true });
+          await page.waitForFunction(() => gfx.selection.editing);
+        }
+        const before = await noteState(page);
+        for (const html of [
+          '<p class="editable" contenteditable="true">last line</p>',
+          '<div class="editable" contenteditable="true"><p>one two</p><p>last line</p></div>',
+        ]) {
+          const first = html.includes('one two') ? 'one two' : '';
+          for (const [key, typed] of Object.entries(fieldKeys)) {
+            await page.evaluate(() =>
+              document.querySelector('.editable')?.parentElement.remove()
+            );
+            await addToCard(page, html);
+            const field = page.locator('.editable');
+            await select(field.getByText('last line'), page);
+            await page.waitForTimeout(100);
+            if (key === 'delete command') {
+              await page.evaluate(() => document.execCommand('delete'));
+            } else {
+              await page.keyboard.press(key);
+            }
+            await page.waitForTimeout(50);
+            const name = `${key}, ${html}`;
+            assert.equal(
+              (await field.textContent()).trim(),
+              first + rest + typed,
+              name
+            );
+            await page.keyboard.type('new');
+            await page.waitForTimeout(50);
+            assert.equal(
+              await field.textContent(),
+              first + rest + typed + 'new',
+              name
+            );
+            assert.deepEqual(await noteState(page), before, name);
+          }
+        }
+      }
+    );
+  }
+}
+
+await check(
+  'dragging from the note into an editable element in a card selects no text there',
+  async page => {
+    await page.evaluate(code => openEditor(code), blocks);
+    await page.locator('.react-card input').waitFor();
+    await addToCard(
+      page,
+      '<p class="editable" contenteditable="true">one two</p>'
+    );
+    const field = page.locator('.editable');
+    const line = page.locator('v-line', { hasText: 'ma delta' });
+    const from = await line.boundingBox();
+    const to = await field.boundingBox();
+    await page.mouse.move(from.x + 30, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 25, to.y + to.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    await page.keyboard.type('z');
+    await page.waitForTimeout(100);
+    assert.equal(await field.innerHTML(), 'one two');
+    // The key can replace what is selected in the note, but in its text and not
+    // only on the page.
+    const last = (await noteState(page)).texts.at(-1);
+    assert.match(last, /^(gam|z)ma delta$/);
+    assert.equal((await line.textContent()).replace(/\u200c/g, ''), last);
+  }
+);
 
 // Each way to select all, whatever the layout calls the key.
 const selectAll = {

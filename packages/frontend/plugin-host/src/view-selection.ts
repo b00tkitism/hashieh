@@ -1,7 +1,6 @@
 import { type EditorHost, SurfaceSelection } from '@blocksuite/affine/std';
 import {
   GfxBlockElementModel,
-  type GfxController,
   GfxControllerIdentifier,
 } from '@blocksuite/affine/std/gfx';
 
@@ -77,32 +76,41 @@ function isOpen(host: EditorHost, view: Element) {
   );
 }
 
-// The canvas where nothing is open, though its keys belong to a view.
-let held: { host: EditorHost; gfx: GfxController } | undefined;
+const isMarked = (selection: EditorSelection) =>
+  objectsOf(selection).some(isPlaceholder);
 
-/** The editor whose canvas gives its keys to a view, although nothing is open. */
+// The editor whose canvas gives its keys to a view, although nothing is open.
+let held: EditorHost | undefined;
+
 function holding() {
-  if (
-    held &&
-    !(
-      held.host.isConnected &&
-      objectsOf(held.host.selection).some(isPlaceholder)
-    )
-  ) {
+  if (held && !isMarked(held.selection)) {
     held = undefined;
   }
-  return held?.host;
+  return held;
+}
+
+function unmark(selection: EditorSelection) {
+  selection.setGroup(
+    'gfx',
+    selection
+      .getGroup('gfx')
+      .filter(item => !item.is(SurfaceSelection) || !isPlaceholder(item))
+  );
 }
 
 /** Give the keys back to that canvas. */
 function release() {
-  if (holding()) {
-    held?.gfx.selection.set({ elements: [], editing: false });
+  const host = holding();
+  if (host) {
+    unmark(host.selection);
     held = undefined;
   }
 }
 
 function openAround(host: EditorHost, view: Element) {
+  if (holding() !== host) {
+    release();
+  }
   const canvas = canvasAround(host, view);
   if (!canvas || isOpen(host, view)) {
     return;
@@ -111,7 +119,7 @@ function openAround(host: EditorHost, view: Element) {
   if (block && !block.isLocked()) {
     gfx.selection.set({ elements: [block.id], editing: true });
   } else if (gfx.surface) {
-    held = { host, gfx };
+    held = host;
     const { id } = gfx.surface;
     gfx.selection.set([host.selection.create(SurfaceSelection, id, [], true)]);
   }
@@ -164,6 +172,33 @@ function focusedElement() {
   return element instanceof HTMLElement ? element : undefined;
 }
 
+/** The view that has the focus, or else the one with selected text. */
+function viewInUse(viewTag: string) {
+  return (
+    document.activeElement?.closest(viewTag) ??
+    (document.getSelection()?.isCollapsed
+      ? undefined
+      : nativeSelection()?.closest(viewTag))
+  );
+}
+
+/**
+ * Undo brings back the selection from the time of the change, and with it the
+ * mark of a view that had the keys then. It holds only if a view has them now.
+ */
+function checkMark(selection: EditorSelection, viewTag: string) {
+  if (!isMarked(selection) || holding()?.selection === selection) {
+    return;
+  }
+  const view = viewInUse(viewTag);
+  const host = view?.closest<EditorHost>('editor-host');
+  if (view && host?.selection === selection && canvasAround(host, view)) {
+    held = host;
+  } else {
+    unmark(selection);
+  }
+}
+
 const watched = new WeakSet<EditorSelection>();
 
 /**
@@ -199,6 +234,8 @@ export function watchEditor(viewElement: HTMLElement) {
     if (sameBlocks && sameObjects) {
       return;
     }
+    // Later, as the canvas may still have to hear of this change.
+    queueMicrotask(() => checkMark(selection, viewTag));
     const inView = (element: Element | null) => {
       const view = element?.closest(viewTag);
       const host = view && editorAround(element, view);
@@ -241,6 +278,54 @@ function selectAllIn(view: HTMLElement, target: EventTarget | undefined) {
   }
 }
 
+function fieldAt(node: Node | null, viewTag: string) {
+  const element = node instanceof Element ? node : node?.parentElement;
+  const view = element?.closest<HTMLElement>(viewTag);
+  const field =
+    element &&
+    view &&
+    editorAround(element, view) &&
+    editableAround(element, view);
+  return field ? { field, view } : undefined;
+}
+
+/**
+ * WebKit lets a selection cross the edge between the note and an editable
+ * element in a view, as it does with a triple click on the element's last line.
+ * What is typed then replaces a part of both. Chromium ends the selection at
+ * that element, or at the view if it comes from the note.
+ */
+function keepSelectionApart(viewTag: string) {
+  const selection = document.getSelection();
+  const {
+    anchorNode,
+    anchorOffset = 0,
+    focusNode,
+    focusOffset = 0,
+  } = selection ?? {};
+  if (!selection || !anchorNode || !focusNode) {
+    return;
+  }
+  const end = (element: Element, node: Node, offset: number) => {
+    const inside = document.createRange();
+    inside.selectNodeContents(element);
+    const isAfter = inside.comparePoint(node, offset) > 0;
+    selection.setBaseAndExtent(
+      anchorNode,
+      anchorOffset,
+      element,
+      isAfter ? element.childNodes.length : 0
+    );
+  };
+  const from = fieldAt(anchorNode, viewTag);
+  const to = fieldAt(focusNode, viewTag);
+  if (from && !from.field.contains(focusNode)) {
+    end(from.field, focusNode, focusOffset);
+  } else if (!from && to && !to.view.contains(anchorNode)) {
+    end(to.view, anchorNode, anchorOffset);
+  }
+}
+
 /**
  * In an empty editable element, WebKit deletes the edge between the view and
  * the text after it, and leaves the caret there.
@@ -278,6 +363,7 @@ export function separateInput(view: HTMLElement) {
         document.getSelection()?.removeAllRanges();
       }
     }
+    keepSelectionApart(view.localName);
     openAround(host, view);
   };
   for (const name of inputEvents) {
@@ -327,7 +413,12 @@ export function separateInput(view: HTMLElement) {
  * caret in it.
  */
 export function separateSelection(viewTag: string) {
+  let pressed = false;
   document.addEventListener('selectionchange', () => {
+    // The browser is still changing what the pointer selects.
+    if (!pressed) {
+      keepSelectionApart(viewTag);
+    }
     const element = nativeSelection();
     if (document.getSelection()?.isCollapsed && element?.closest(buttons)) {
       return;
@@ -344,14 +435,20 @@ export function separateSelection(viewTag: string) {
 
   // Select all, from a key of any keyboard layout or from a menu. The event goes
   // to what the browser is about to select.
-  let pressed = false;
   document.addEventListener(
     'pointerdown',
     ({ button }) => (pressed = button === 0),
     true
   );
   for (const name of ['pointerup', 'pointercancel']) {
-    document.addEventListener(name, () => (pressed = false), true);
+    document.addEventListener(
+      name,
+      () => {
+        pressed = false;
+        keepSelectionApart(viewTag);
+      },
+      true
+    );
   }
   document.addEventListener(
     'selectstart',
@@ -380,11 +477,7 @@ export function separateSelection(viewTag: string) {
   const inView = (element: Element | null) => !!element?.closest(viewTag);
   const check = (next: Element | null = null) => {
     const host = holding();
-    if (!host || inView(next) || inView(document.activeElement)) {
-      return;
-    }
-    const selected = nativeSelection();
-    if (inView(selected) && !document.getSelection()?.isCollapsed) {
+    if (!host || inView(next) || viewInUse(viewTag)) {
       return;
     }
     const inNote = (element: Element | null) =>
@@ -396,6 +489,7 @@ export function separateSelection(viewTag: string) {
       return;
     }
     release();
+    const selected = nativeSelection();
     // An arrow key can move the caret out of the view, into the text of a note
     // that is not open.
     if (inNote(selected) && !inView(selected)) {
