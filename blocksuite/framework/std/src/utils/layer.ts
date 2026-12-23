@@ -172,16 +172,11 @@ export function compare(
     }
     // The contents of a group count as equal to whatever counts as equal to the
     // group, so sorting could put them before the group.
-    const [aIsGroup, bIsGroup] = [aGroup, bGroup].map(
-      isGfxGroupCompatibleModel
-    );
-    if (aIsGroup && bIsGroup) {
-      return compareIndex(aGroup.id, bGroup.id);
+    if (isGfxGroupCompatibleModel(aGroup)) {
+      return isGfxGroupCompatibleModel(bGroup)
+        ? compareIndex(aGroup.id, bGroup.id)
+        : SortOrder.BEFORE;
     }
-    return aIsGroup
-      ? SortOrder.BEFORE
-      : bIsGroup
-        ? SortOrder.AFTER
-        : SortOrder.SAME;
+    return isGfxGroupCompatibleModel(bGroup) ? SortOrder.AFTER : SortOrder.SAME;
   }
 }
