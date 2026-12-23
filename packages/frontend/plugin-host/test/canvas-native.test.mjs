@@ -36,7 +36,7 @@ const picture = bounds => ({ sourceId: 'png', caption: '', size: 1, bounds });
 
 async function setup(t, update) {
   const note = await nativeCanvas(t, update);
-  const { doc, canvas, frames, history, surface, crud } = note;
+  const { doc, canvas, frames, history, surface, crud, gfx } = note;
   // One plugin transaction, then everything the editor does in response.
   const edit = async fn => {
     let result;
@@ -66,13 +66,22 @@ async function setup(t, update) {
       history.stopCapturing();
       return id;
     },
-    group: async ids => {
+    // Grouping takes elements out of their frame. The group then joins it, but
+    // not if its centre is over a frame it holds: name the frame in that case.
+    group: async (ids, outer) => {
+      for (const model of ids.map(id => gfx.getElementById(id))) {
+        model.group?.removeChildren([model]);
+      }
       const id = surface.addElement({
         type: 'group',
         title: new Y.Text('Group'),
         children: Object.fromEntries(ids.map(key => [key, true])),
       });
       await settled();
+      if (outer) {
+        const [holder, model] = [outer, id].map(key => gfx.getElementById(key));
+        frames.addElementsToFrame(holder, [model]);
+      }
       history.stopCapturing();
       return id;
     },
@@ -1116,4 +1125,279 @@ test('a peer without plugins sees the same canvas after every change', async t =
   await settled();
   same();
   assert.equal(peer.history.undoStack.length, 0);
+});
+
+test('removed connectors and the groups they empty take each other along', async t => {
+  const note = await setup(t);
+  const { doc, canvas, gfx } = note;
+  for (const onlyConnector of [false, true]) {
+    const [x, z, w, v] = await note.insert(
+      shape(0, 0),
+      shape(300, 0),
+      shape(0, 300),
+      shape(300, 300)
+    );
+    const edge = await note.join(x, z);
+    const inner = await note.group(onlyConnector ? [edge] : [x, edge]);
+    const group = await note.group([inner]);
+    // Each arrow is the only element of a group that the next one ends at.
+    const tie = await note.join(w, group);
+    const last = await note.group([tie]);
+    const end = await note.join(v, last);
+    const before = note.data();
+    assert.throws(() => doc.transact(() => canvas.removeElement(doc, x)), {
+      code: 'conflict',
+      message: /Disconnect/,
+    });
+    gfx.getElementById(end).lock();
+    assert.throws(
+      () =>
+        doc.transact(() =>
+          canvas.removeElement(doc, x, { connectors: 'remove' })
+        ),
+      { code: 'read_only' }
+    );
+    gfx.getElementById(end).unlock();
+    assert.deepEqual(note.data(), before);
+    await oneStep(note, () =>
+      note.edit(() => canvas.removeElement(doc, x, { connectors: 'remove' }))
+    );
+    for (const id of [x, edge, inner, group, tie, last, end]) {
+      assert.equal(gfx.getElementById(id), null);
+    }
+    assert.deepEqual(dangling(note), []);
+    assert.deepEqual(canvas.elements('shape'), [z, w, v]);
+    await note.edit(() => canvas.removeElements(doc, [z, w, v]));
+  }
+  // Removing the arrow itself empties its group too.
+  const [a, b] = await note.insert(shape(0, 0), shape(300, 0));
+  const edge = await note.join(a, b);
+  const tie = await note.join(b, await note.group([edge]));
+  assert.throws(() => doc.transact(() => canvas.removeElement(doc, edge)), {
+    message: /Disconnect/,
+  });
+  await oneStep(note, () =>
+    note.edit(() => canvas.removeElement(doc, edge, { connectors: 'remove' }))
+  );
+  assert.equal(gfx.getElementById(tie), null);
+});
+
+test('grouped images, frames and shapes are removed in one Undo step', async t => {
+  const note = await setup(t);
+  const { doc, canvas, gfx, store } = note;
+  // Undo brings the element back over a frame, which must not list it too.
+  const outer = note.draw(-100, -100, 900, 900);
+  const peer = nativeNote(Y.encodeStateAsUpdate(store.spaceDoc));
+  t.after(peer.dispose);
+  store.spaceDoc.on('update', update =>
+    Y.applyUpdate(peer.store.spaceDoc, update)
+  );
+  for (const kind of ['image', 'frame', 'shape']) {
+    for (const alone of [false, true]) {
+      const [target, other] = await note.edit(() => [
+        kind === 'image'
+          ? canvas.insertImage(doc, picture([0, 0, 50, 50]))
+          : canvas.insertElement(
+              doc,
+              kind === 'frame' ? frame(0, 0, 50, 50) : shape(0, 0)
+            ),
+        canvas.insertElement(doc, shape(300, 0)),
+      ]);
+      const group = await note.group(alone ? [target] : [target, other], outer);
+      assert(note.children(outer).includes(group));
+      const before = note.data();
+      await oneStep(note, () =>
+        note.edit(() =>
+          kind === 'image'
+            ? canvas.removeImage(doc, target)
+            : canvas.removeElement(doc, target)
+        )
+      );
+      assert.equal(gfx.getElementById(target), null);
+      assert.deepEqual(
+        gfx.getElementById(group)?.childIds,
+        alone ? undefined : [other]
+      );
+      assert.deepEqual(peer.data(), note.data());
+      note.history.undo();
+      await settled();
+      assert.deepEqual(note.data(), before);
+      assert.deepEqual(peer.data(), before);
+      assert.equal(peer.gfx.getElementById(target).group.id, group);
+      note.history.redo();
+      await settled();
+      assert.deepEqual(peer.data(), note.data());
+    }
+  }
+});
+
+test('an insertion that is taken back at once leaves its frame and Undo alone', async t => {
+  const note = await setup(t);
+  const { doc, canvas, history, surface } = note;
+  const outer = note.draw(0, 0, 800, 600);
+  await note.insert(shape(1000, 0));
+  history.undo();
+  await settled();
+  const before = note.data();
+  const steps = [history.undoStack.length, history.redoStack.length];
+  const inputs = [
+    () => canvas.insertElement(doc, shape(10, 10)),
+    () => canvas.insertElement(doc, frame(10, 10, 100, 100)),
+    () => canvas.insertImage(doc, picture([10, 10, 50, 50])),
+  ];
+  for (const insert of inputs) {
+    assert.throws(
+      () =>
+        doc.transact(() => {
+          insert();
+          throw new Error('stop');
+        }),
+      /stop/
+    );
+    await settled();
+    assert.deepEqual(note.data(), before);
+    assert.deepEqual(
+      [history.undoStack.length, history.redoStack.length],
+      steps
+    );
+  }
+  for (const insert of inputs) {
+    let id;
+    doc.transact(() => {
+      id = insert();
+    });
+    doc.transact(() => canvas.removeElement(doc, id));
+    await settled();
+    assert.deepEqual(note.data(), before);
+    assert.equal(history.undoStack.length, steps[0] + 2);
+    history.undo();
+    history.undo();
+    await settled();
+    assert.deepEqual(note.data(), before);
+    doc.transact(insert);
+    history.undo();
+    await settled();
+    assert.deepEqual(note.data(), before);
+    assert.equal(history.undoStack.length, steps[0]);
+    assert.equal(history.redoStack.length, 1);
+  }
+  // The same holds for what the user draws, which the editor places itself.
+  const draw = () =>
+    surface.addElement({ type: 'shape', xywh: '[10,10,50,50]' });
+  draw();
+  history.undo();
+  await settled();
+  assert.deepEqual(note.data(), before);
+  assert.equal(history.redoStack.length, 1);
+  const drawn = draw();
+  await settled();
+  assert.deepEqual(note.children(outer), [drawn]);
+});
+
+test('a callback that throws leaves no trace in the frames the editor holds', async t => {
+  const note = await setup(t);
+  const { doc, canvas, gfx, frames, history } = note;
+  const f = note.draw(0, 0, 800, 600);
+  const [a, b] = await note.insert(shape(10, 10), shape(2000, 0));
+  history.stopCapturing();
+  const model = gfx.getElementById(f);
+  const before = note.data();
+  for (const change of [
+    () => canvas.insertElement(doc, shape(20, 20)),
+    () => canvas.updateElement(doc, f, { kind: 'frame', children: [b] }),
+    () => canvas.removeElement(doc, a),
+    () => {
+      canvas.updateElement(doc, f, { kind: 'frame', children: [] });
+      canvas.insertImage(doc, picture([10, 10, 50, 50]));
+    },
+  ]) {
+    assert.throws(
+      () =>
+        doc.transact(() => {
+          change();
+          throw new Error('stop');
+        }),
+      /stop/
+    );
+    await settled();
+    assert.deepEqual(note.data(), before);
+    assert.deepEqual(model.childIds, [a]);
+    assert.equal(gfx.getElementById(a).group, model);
+    assert.equal(gfx.getElementById(b).group, null);
+  }
+  // Adding to a frame rewrites its whole list from the model.
+  frames.addElementsToFrame(model, [gfx.getElementById(b)]);
+  assert.deepEqual(note.children(f), [a, b].sort());
+  const listed = Object.keys(note.data()[f]['prop:childElementIds']);
+  assert.deepEqual(listed.sort(), [a, b].sort());
+});
+
+test('an element that comes back does not move into a frame', async t => {
+  const note = await setup(t);
+  const { doc, canvas, history } = note;
+  const f = note.draw(0, 0, 800, 600);
+  const ids = await note.insert(shape(10, 10), frame(300, 10, 100, 100));
+  ids.push(
+    await note.edit(() => canvas.insertImage(doc, picture([10, 300, 50, 50])))
+  );
+  await note.edit(() =>
+    canvas.updateElement(doc, f, { kind: 'frame', children: [] })
+  );
+  const peer = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+  t.after(peer.dispose);
+  note.store.spaceDoc.on('update', update =>
+    Y.applyUpdate(peer.store.spaceDoc, update)
+  );
+  for (const id of ids) {
+    await oneStep(note, () =>
+      note.edit(() => canvas.removeElements(doc, [id]))
+    );
+    history.undo();
+    await settled();
+    assert.throws(
+      () =>
+        doc.transact(() => {
+          canvas.removeElements(doc, [id]);
+          throw new Error('stop');
+        }),
+      /stop/
+    );
+    await settled();
+    assert.equal(history.redoStack.length, 1);
+    assert.deepEqual(note.children(f), []);
+    // Nor does another device that only watches.
+    assert.deepEqual(peer.data(), note.data());
+    assert.equal(peer.history.undoStack.length, 0);
+  }
+});
+
+test('contents of a grouped frame go to the frame around the group', async t => {
+  for (const alone of [false, true]) {
+    const note = await setup(t);
+    const { doc, canvas, gfx } = note;
+    const outer = note.draw(0, 0, 900, 900);
+    const [f] = await note.insert(frame(100, 100, 300, 300));
+    const [s, u, other] = await note.insert(
+      shape(110, 110),
+      shape(110, 200),
+      shape(600, 600)
+    );
+    assert.deepEqual(note.children(f), [s, u].sort());
+    const inner = await note.group(alone ? [f] : [f, other]);
+    const group = await note.group([inner], outer);
+    const chain = id => gfx.surface.getGroups(id).map(item => item.id);
+    assert.deepEqual(chain(s), [f, inner, group, outer]);
+    await oneStep(note, () =>
+      note.edit(() =>
+        canvas.updateElement(doc, f, { kind: 'frame', children: [u] })
+      )
+    );
+    assert.deepEqual(chain(s), [outer]);
+    assert.deepEqual(chain(u), [f, inner, group, outer]);
+    await oneStep(note, () =>
+      note.edit(() => canvas.removeElement(doc, f, { contents: 'keep' }))
+    );
+    assert.deepEqual(chain(u), [outer]);
+    assert.equal(!!gfx.getElementById(group), !alone);
+  }
 });

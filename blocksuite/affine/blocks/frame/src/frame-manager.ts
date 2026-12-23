@@ -27,6 +27,9 @@ import * as Y from 'yjs';
 
 const FRAME_PADDING = 40;
 
+// Set on the transaction that takes back a plugin change that failed.
+const rollback = 'blocksuite:rollback';
+
 export type NavigatorMode = 'fill' | 'fit';
 
 export class FrameOverlay extends Overlay {
@@ -275,11 +278,23 @@ export class EdgelessFrameManager extends GfxExtension {
     }
 
     const { surface: surfaceModel, doc } = this.gfx;
+    // Only new elements of this device need a frame. Undo, Redo and a plugin
+    // change that failed restore what the frames held: choosing again would
+    // alter that and clear Redo. Other devices choose for what they add.
+    let placing = true;
+    const onTransaction = ({ local, origin, meta }: Y.Transaction) => {
+      placing =
+        local && !(origin instanceof Y.UndoManager) && !meta.has(rollback);
+    };
+    doc.spaceDoc.on('beforeObserverCalls', onTransaction);
+    this._disposable.add(() =>
+      doc.spaceDoc.off('beforeObserverCalls', onTransaction)
+    );
 
     this._disposable.add(
       surfaceModel.elementAdded.subscribe(({ id, local }) => {
         const element = surfaceModel.getElementById(id);
-        if (element && local) {
+        if (element && local && placing) {
           // The entire frame detection logic must be in microtask for timing reasons:
           //
           // 1. For connectors: When elementAdded fires, connectors have invalid bounds [0,0,0,0]
@@ -297,6 +312,10 @@ export class EdgelessFrameManager extends GfxExtension {
           // - getFrameFromPoint() works correctly with valid element centers
           // - All element initialization is complete before frame detection
           queueMicrotask(() => {
+            // Undo or another change can have removed the element since. Adding
+            // it now would leave a dead ID in the frame and clear Redo.
+            if (surfaceModel.getElementById(id) !== element) return;
+
             const frame = this.getFrameFromPoint(element.elementBound.center);
 
             // if the container created with a frame, skip it.
@@ -321,6 +340,7 @@ export class EdgelessFrameManager extends GfxExtension {
       doc.slots.blockUpdated.subscribe(payload => {
         if (
           payload.type === 'add' &&
+          placing &&
           payload.model instanceof GfxBlockElementModel &&
           renderableInEdgeless(doc, surfaceModel, payload.model)
         ) {

@@ -17,6 +17,9 @@ type Changes = {
 // carry this mark, as it does for edits from other devices. For its own edits
 // it sets the caret itself. See inline/services/render.ts in BlockSuite.
 export const externalEdit = 'blocksuite:external-edit';
+// The editor must not choose a frame again for elements that come back. See
+// frame-manager.ts in BlockSuite.
+const rollback = 'blocksuite:rollback';
 
 // Two listeners that answer each other would otherwise freeze the app.
 const maxChainedWrites = 1000;
@@ -330,6 +333,7 @@ function revert(doc: Y.Doc, failed: Failure[]) {
   for (const { id, changes } of failed.reverse()) {
     doc.transact(transaction => {
       transaction.meta.set(externalEdit, true);
+      transaction.meta.set(rollback, true);
       undo(doc, transaction, changes);
     }, id);
   }

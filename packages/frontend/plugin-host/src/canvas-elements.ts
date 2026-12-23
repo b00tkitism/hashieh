@@ -437,9 +437,11 @@ export function canvasElements(
       }
     };
     requested.forEach(id => visit(id, true));
-    // The editor deletes a group that has lost its last element, but only
-    // after this transaction.
+    // Removing a connector can empty a group, and other connectors can end at
+    // that group. This loop also visits what it adds.
     for (const id of doomed) {
+      // The editor deletes a group that has lost its last element, but only
+      // after this transaction.
       const holder = layout.parent(id);
       if (
         holder &&
@@ -448,8 +450,6 @@ export function canvasElements(
       ) {
         doomed.add(holder);
       }
-    }
-    for (const id of doomed) {
       for (const edge of layout.connectors(id)) {
         if (doomed.has(edge)) {
           continue;

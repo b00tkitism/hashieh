@@ -134,8 +134,8 @@ export function canvasFrames(
     }
     return false;
   }
-  // A frame about to be deleted keeps its list, so that Undo brings back the
-  // frame and its contents together.
+  // A frame or group about to be deleted keeps its list, so that Undo brings it
+  // back together with its contents.
   function move(
     id: string,
     target: string | null,
@@ -147,19 +147,34 @@ export function canvasFrames(
         assign(frame, id, false);
       }
     }
+    // The editor takes a deleted block off the list of its group only after the
+    // transaction, which would be a second Undo step.
+    const holder = parent(id);
+    const group = holder && !removed?.has(holder) && primitive(holder);
+    if (group && group.get('type') === 'group') {
+      (group.get('children') as Y.Map<boolean>).delete(id);
+    }
     if (target && !members(target)?.has(id)) {
       assign(target, id, true);
     }
     parents.set(id, target);
     pinned.delete(id);
   }
-  /** The closest frame around a container that is not being removed. */
+  /**
+   * The closest frame around a container that is not being removed. There can be
+   * groups in between.
+   */
   function around(id: string, removed?: ReadonlySet<string>) {
+    const seen = new Set([id]);
     let current = parent(id);
-    while (current && removed?.has(current)) {
+    while (current && !seen.has(current)) {
+      if (isFrame(current) && !removed?.has(current)) {
+        return current;
+      }
+      seen.add(current);
       current = parent(current);
     }
-    return current && isFrame(current) ? current : null;
+    return null;
   }
 
   function parseBox(value: unknown): Box {
