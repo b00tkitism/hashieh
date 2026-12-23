@@ -17,14 +17,16 @@ import {
   type DocIndexedClock,
   type IndexerDocument,
   type IndexerSchema,
+  type IndexerStorage,
   IndexerSyncStorageBase,
 } from '../storage';
 import { DummyIndexerStorage } from '../storage/dummy/indexer';
 import { IndexerSyncImpl } from '../sync/indexer';
 
 // Rows and clocks survive a restart of the worker, as they do on a device.
-class Rows extends DummyIndexerStorage {
-  override readonly isReadonly: boolean = false;
+const Storage: new () => IndexerStorage = DummyIndexerStorage;
+class Rows extends Storage {
+  override readonly isReadonly = false;
   readonly docs = new Map<string, IndexerDocument<any>>();
   readonly blocks = new Map<string, IndexerDocument<any>[]>();
 

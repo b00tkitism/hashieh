@@ -333,11 +333,12 @@ export class IndexerSyncImpl implements IndexerSync {
               if (docId !== readingDocId) {
                 this.status.scheduleJob(docId);
               }
-              return;
+              return undefined;
             }
             for (const id of this.status.docsInWorkspace.keys()) {
               this.status.scheduleJob(id);
             }
+            return undefined;
           },
           indexVersion
         )
@@ -1106,7 +1107,8 @@ function customBlockRows(doc: YDoc, docId: string, flavours: Set<unknown>) {
   const blocks = doc.getMap('blocks');
   const parents = new Map<unknown, YMap<unknown>>();
   for (const block of blocks.values()) {
-    const children = block instanceof YMap && block.get('sys:children');
+    if (!(block instanceof YMap)) continue;
+    const children = block.get('sys:children');
     if (children instanceof YArray) {
       for (const id of children) parents.set(id, block);
     }
