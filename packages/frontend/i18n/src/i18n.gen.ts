@@ -6770,6 +6770,12 @@ export function useAFFiNEI18N(): {
         readonly origin: string;
     }): string;
     /**
+      * `Could not reach {{origin}}. Is affine-plugin dev --serve running? If the browser asked about your local network, allow it.`
+      */
+    ["com.affine.plugins.developer.unreachable"](options: {
+        readonly origin: string;
+    }): string;
+    /**
       * `{{names}} now asks for more access. The previous build runs until you review it.`
       */
     ["com.affine.plugins.developer.access"](options: {
