@@ -4,6 +4,7 @@ import { PluginError, storageError } from './errors';
 import { copy, type Json } from './json';
 import { assertSynchronous, type Lifetime, Signal } from './lifetime';
 import type { AccountStorage, Entry, Options } from './plugin';
+import { describeErrors, secretNames, settingOf } from './settings-schema';
 import {
   isSettings,
   type Layer,
@@ -302,21 +303,17 @@ export class PluginPreferences {
   /** A saved value of the wrong type reads as its default. */
   private read(entry: Entry, workspace: boolean): Read {
     const settings = this.migrate(entry, workspace);
+    // From a version that did not call them secret. The next save drops them.
+    secretNames(entry.source.schema).forEach(key => delete settings[key]);
     const original = copy(settings);
     const rejected: Settings = {};
     const { validate } = entry;
     if (!validate || validate(settings)) {
       return { settings, rejected };
     }
-    for (const { instancePath, keyword, params } of validate.errors ?? []) {
-      const [, path] = instancePath.split('/');
-      const key: unknown =
-        path === undefined
-          ? keyword === 'additionalProperties'
-            ? params.additionalProperty
-            : undefined
-          : path.replace(/~1/g, '/').replace(/~0/g, '~');
-      if (typeof key === 'string' && Object.hasOwn(settings, key)) {
+    for (const error of validate.errors ?? []) {
+      const key = settingOf(error);
+      if (key !== undefined && Object.hasOwn(settings, key)) {
         delete settings[key];
         if (Object.hasOwn(original, key)) {
           rejected[key] = original[key];
@@ -336,7 +333,11 @@ export class PluginPreferences {
     const { id, version } = entry.manifest;
     const data = copy(values);
     if (entry.validate && !entry.validate(data)) {
-      throw new PluginError('invalid', JSON.stringify(entry.validate.errors));
+      throw new PluginError('invalid', describeErrors(entry.validate.errors));
+    }
+    const secrets = secretNames(entry.source.schema);
+    if (secrets.some(key => Object.hasOwn(data, key))) {
+      throw new PluginError('invalid', 'Secret settings belong in ctx.secrets');
     }
     if (workspace && !this.mayShare(entry)) {
       throw new PluginError('missing_capability', 'Requires workspace.write');
@@ -358,11 +359,12 @@ export class PluginPreferences {
         { version, converted: !!entry.plugin?.migrateSettings },
         next,
         // Not those that only got their default.
-        new Set(
-          [...Object.keys(previous), ...Object.keys(data)].filter(
+        new Set([
+          ...[...Object.keys(previous), ...Object.keys(data)].filter(
             key => !same(previous[key], data[key])
-          )
-        )
+          ),
+          ...secrets,
+        ])
       );
       return;
     }
@@ -374,8 +376,17 @@ export class PluginPreferences {
 
   context(entry: Entry, checkInstallation: () => void) {
     const { lifetime, manifest, source } = entry;
+    const checkKey = (key: string) => {
+      if (secretNames(source.schema).includes(key)) {
+        throw new PluginError(
+          'invalid',
+          `The setting ${key} is a secret. Use ctx.secrets`
+        );
+      }
+    };
     const read = (key: string, workspace: boolean) => {
       checkInstallation();
+      checkKey(key);
       const values = this.settings(entry, workspace);
       return Object.hasOwn(values, key) ? values[key] : undefined;
     };
@@ -390,6 +401,7 @@ export class PluginPreferences {
         ) {
           throw new PluginError('invalid', `Undeclared setting ${key}`);
         }
+        checkKey(key);
         const workspace = scope === 'workspace';
         this.save(
           entry,
@@ -407,6 +419,7 @@ export class PluginPreferences {
         scope = 'user'
       ) => {
         lifetime.assertActive();
+        checkKey(key);
         const workspace = scope === 'workspace';
         const notify = lifetime.timed('event:settings', callback);
         // A converted setting can depend on saved values with other names.

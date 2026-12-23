@@ -369,10 +369,11 @@ test('two windows of one account see each other change settings and device stora
       },
     };
     areas.set(window, localStorage);
-    const module = await loadModule('../src/startup.ts', {
-      localStorage,
-      window,
-    });
+    const module = await loadModule(
+      '../src/startup.ts',
+      { localStorage, window },
+      { '@affine/i18n': {} }
+    );
     members.push(await open({ storage: module.accountStorage() }));
   }
   const [a, b] = members;

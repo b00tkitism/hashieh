@@ -1,5 +1,4 @@
 import { I18n } from '@affine/i18n';
-import Ajv from 'ajv';
 import { satisfies } from 'semver';
 
 import { Actions } from './actions';
@@ -15,7 +14,7 @@ import { EditorInput } from './editor-input';
 import { errorText, parse, PluginError, storageError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import { Grants } from './grants';
-import type { Json } from './json';
+import { copy, type Json } from './json';
 import { bounded, Lifetime, Signal } from './lifetime';
 import { dropLocal } from './local';
 import {
@@ -44,6 +43,7 @@ import { PluginPreferences } from './preferences';
 import { rememberRevoked, rememberWithdrawn, revokedIssue } from './revisions';
 import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
+import { compileSettings } from './settings-schema';
 import { Shortcuts } from './shortcuts';
 import type { CatalogServer } from './startup';
 import { publisherStorageKey } from './signature';
@@ -819,14 +819,10 @@ export class Host {
         if (!source.schema) {
           throw new Error('Missing settings schema');
         }
-        if (source.schema.type !== 'object') {
-          throw new Error('Settings schema must describe an object');
-        }
-        entry.validate = new Ajv({
-          strict: false,
-          allErrors: true,
-          useDefaults: true,
-        }).compile(source.schema);
+        entry.validate = compileSettings(
+          source.schema,
+          manifest.capabilities.includes('storage')
+        );
       }
       if (deferred) {
         this.registerCommands(entry);
@@ -2278,10 +2274,28 @@ export class Host {
     return this.preferences.settings(this.requireEntry(id), workspace);
   }
 
+  /** Why these settings cannot be saved, for the form. */
+  settingErrors(id: string, values: Record<string, Json>) {
+    const { validate } = this.requireEntry(id);
+    return !validate || validate(copy(values)) ? [] : (validate.errors ?? []);
+  }
+
   save(id: string, values: Record<string, Json>, workspace = false) {
     const entry = this.requireEntry(id);
     this.checkDecision(entry);
     this.preferences.save(entry, values, workspace);
+  }
+
+  /** The secrets of a plugin for the settings form, as `ctx.secrets` has them. */
+  settingSecrets(id: string, lifetime = new Lifetime()) {
+    const entry = this.requireEntry(id);
+    const checkInstallation = () => this.checkDecision(entry);
+    // Also for a plugin that failed, perhaps because its key is missing.
+    const check = () => {
+      checkInstallation();
+      this.grants.check(entry, 'storage');
+    };
+    return this.secrets.context(id, lifetime, check, checkInstallation);
   }
 
   clearDeviceData(id: string) {

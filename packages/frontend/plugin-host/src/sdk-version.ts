@@ -53,4 +53,5 @@ export const features: ReadonlySet<string> = new Set([
   'user-storage',
   'storage-transactions',
   'shared-text',
+  'settings-formats',
 ]);

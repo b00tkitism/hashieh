@@ -105,6 +105,30 @@ export const settingsStyle = `
   border-color: var(--accent);
   box-shadow: 0 0 0 2px #1e96eb22;
 }
+.ext-settings-form .ext-setting {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  justify-items: start;
+}
+.ext-settings-form .ext-setting p {
+  margin: 0;
+  color: var(--affine-v2-input-border-error, #c64a4a);
+}
+.ext-settings-form [aria-invalid='true'] {
+  border-color: var(--affine-v2-input-border-error, #c64a4a);
+}
+.ext-settings-form .ext-value {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+}
+.ext-settings-form .ext-value input[type='color'] {
+  width: 48px;
+  height: 32px;
+  padding: 2px;
+}
 .ext-settings-form input[type='checkbox'] {
   appearance: auto;
   accent-color: var(--accent);
