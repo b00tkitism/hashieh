@@ -40,7 +40,23 @@ export class SyncController {
   /** What the signals got from the document, which so has it already. */
   private readonly _synced = new Map<string, unknown>();
 
+  /** Signals of props with changes that Yjs is still reporting. */
+  private readonly _outdated = new Set<() => void>();
+
   private readonly _observeYBlockChanges = () => {
+    // Runs when all changes inside of this block have been reported.
+    this.yBlock.observeDeep(() => {
+      const updates = [...this._outdated];
+      this._outdated.clear();
+      updates.forEach(update => {
+        try {
+          update();
+        } catch (error) {
+          // Other blocks still have to hear of this transaction.
+          console.error('An error occurred while updating a prop:', error);
+        }
+      });
+    });
     this.yBlock.observe(event => {
       if (this.model.isUnknown && !this.model.isFrame) {
         // Without a schema, only the document says which props exist.
@@ -256,11 +272,19 @@ export class SyncController {
   }
 
   private _getPropsProxy(name: string, value: unknown) {
+    const update = () =>
+      this._setSignal(this.model.props as UnRecord, name, y2Native(value));
     return createYProxy(value, {
       texts: this._texts,
-      onChange: (_, isLocal) => {
+      onChange: (_, isLocal, transaction) => {
         this.onChange?.(name, isLocal);
-        this._setSignal(this.model.props as UnRecord, name, y2Native(value));
+        if (!transaction || value instanceof Y.Text) {
+          update();
+          return;
+        }
+        // The signal gets a copy of the whole prop. One for each change inside
+        // of it would freeze the app when many cells of a database change.
+        (transaction.origin?.outdated ?? this._outdated).add(update);
       },
     });
   }

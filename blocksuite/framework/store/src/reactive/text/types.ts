@@ -12,7 +12,11 @@ export type DeltaOperation = {
   retain?: number;
 } & OptionalAttributes;
 
-export type OnTextChange = (data: Y.Text, isLocal: boolean) => void;
+export type OnTextChange = (
+  data: Y.Text,
+  isLocal: boolean,
+  transaction?: Y.Transaction
+) => void;
 
 export type DeltaInsert<
   TextAttributes extends BaseTextAttributes = BaseTextAttributes,

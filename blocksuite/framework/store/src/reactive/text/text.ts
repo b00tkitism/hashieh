@@ -89,7 +89,7 @@ export class Text<
           : event.transaction.origin === this._yText.doc.clientID;
       this._length$.value = this._yText.length;
       this._deltas$.value = this._yText.toDelta();
-      this._onChange?.(this._yText, isLocal);
+      this._onChange?.(this._yText, isLocal, event.transaction);
     });
   }
 

@@ -461,11 +461,20 @@ function isNative(type: Shared) {
 // The models of blocks and canvas elements take over what is written through
 // them at once. Yjs has nothing to report to them after a rollback, so they are
 // told to read these values again. `force` is BlockSuite's mark for that. They
-// take over and announce only what differs from what they have.
+// take over and announce only what differs from what they have. In `outdated`
+// they leave what is slow and needs doing once, after all of these values.
 function refreshModels(transaction: Y.Transaction, touched: Changed) {
+  const outdated = new Set<() => void>();
   const source: Y.Transaction = Object.create(transaction, {
-    origin: { value: { force: true } },
+    origin: { value: { force: true, outdated } },
   });
+  const attempt = (refresh: () => void) => {
+    try {
+      refresh();
+    } catch (error) {
+      console.error('Failed to refresh a model:', error);
+    }
+  };
   for (const [type, keys] of touched) {
     const item = type._item;
     // Listeners of plugins can hang on roots. Models are inside of blocks, and
@@ -495,11 +504,8 @@ function refreshModels(transaction: Y.Transaction, touched: Changed) {
       _changes: { added: new Set(), deleted: new Set(), delta, keys: again },
     });
     for (const observer of type._eH.l) {
-      try {
-        observer(event as never, source);
-      } catch (error) {
-        console.error('Failed to refresh a model:', error);
-      }
+      attempt(() => observer(event as never, source));
     }
   }
+  outdated.forEach(attempt);
 }

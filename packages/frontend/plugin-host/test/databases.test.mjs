@@ -444,3 +444,79 @@ test('an open editor shows what a plugin changes, and its Undo', async t => {
   assert.deepEqual(shown(), before);
   watch.unsubscribe();
 });
+
+// The app copies all cells for each of these, which takes the longer the more
+// rows there are. Once for each written cell froze the app for many seconds.
+test('an edit of many rows does not copy the database for each cell', async t => {
+  const { ctx, ws, id, db, doc, block, document, native } = await open(t);
+  const count = 60;
+  doc.transact(() => {
+    for (let index = 0; index < count; index++) {
+      db.insertRow({ title: `Row ${index}`, count: index, tags: ['a', 'b'] });
+    }
+  });
+  const source = native();
+  const { model } = document.getStore({ id }).load().getBlock(block);
+  let copies = 0;
+  t.after(model.props.cells$.subscribe(() => copies++));
+  const edit = async (name, change) => {
+    copies = 0;
+    const done = await ctx.docs.edit(ws, id, doc =>
+      change(doc.database(block))
+    );
+    assert(copies > 0 && copies <= 3, `${name}: ${copies} copies`);
+    return done;
+  };
+  const undo = async (name, done) => {
+    copies = 0;
+    await done.undo();
+    assert(copies > 0 && copies <= 3, `Undo of ${name}: ${copies} copies`);
+  };
+  /** The signal, the model and the document have to agree. */
+  const values = column => {
+    const rows = db.rows();
+    const read = rows.map(row => row.cells[column]);
+    assert.deepEqual(
+      rows.map(row => source.cellValueGet(row.id, column) ?? null),
+      read
+    );
+    assert.deepEqual(
+      rows.map(row => model.props.cells[row.id][column]?.value ?? null),
+      read
+    );
+    return read;
+  };
+  const numbers = values('count');
+  const tags = values('tags');
+
+  const written = await edit('setCell', same =>
+    same.rows().forEach(row => same.setCell(row.id, 'count', 7))
+  );
+  assert.deepEqual(
+    values('count'),
+    numbers.map(() => 7)
+  );
+  await undo('setCell', written);
+  assert.deepEqual(values('count'), numbers);
+
+  const converted = await edit('updateColumn', same =>
+    same.updateColumn('tags', { type: 'select' })
+  );
+  assert.deepEqual(
+    values('tags'),
+    tags.map(() => optionOf(db, 'tags', 'a'))
+  );
+  await undo('updateColumn', converted);
+  assert.deepEqual(values('tags'), tags);
+
+  // A write that fails is taken back in the models too.
+  copies = 0;
+  assert.throws(() =>
+    doc.transact(() => {
+      db.rows().forEach(row => db.setCell(row.id, 'count', 8));
+      throw new Error('stop');
+    })
+  );
+  assert(copies <= 3, `A failed edit: ${copies} copies`);
+  assert.deepEqual(values('count'), numbers);
+});

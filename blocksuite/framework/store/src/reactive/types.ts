@@ -1,4 +1,9 @@
-import type { Array as YArray, Map as YMap, Text as YText } from 'yjs';
+import type {
+  Array as YArray,
+  Map as YMap,
+  Text as YText,
+  Transaction,
+} from 'yjs';
 
 import type { Text } from './text/index.js';
 
@@ -17,7 +22,11 @@ export type TransformOptions = {
 };
 
 export type ProxyOptions<T> = {
-  onChange?: (data: T, isLocal: boolean) => void;
+  /**
+   * `transaction` is there when Yjs reports a change. It has made all of its
+   * changes by then, and reports the others right after this one.
+   */
+  onChange?: (data: T, isLocal: boolean, transaction?: Transaction) => void;
   /**
    * What the model has made of each shared text so far. A `Text` listens to its
    * shared text for good, so another one for the same text would add up.

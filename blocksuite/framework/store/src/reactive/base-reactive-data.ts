@@ -48,7 +48,7 @@ export abstract class BaseReactiveYData<
         ? true
         : event.transaction.origin === this._ySource.doc.clientID;
 
-    this._options?.onChange?.(this._proxy, isLocal);
+    this._options?.onChange?.(this._proxy, isLocal, event.transaction);
   };
 
   protected abstract readonly _options?: ProxyOptions<T>;
