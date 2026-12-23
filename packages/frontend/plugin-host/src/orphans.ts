@@ -1,6 +1,7 @@
 import type * as Y from 'yjs';
 
 import { recordBlock, removeBlockData } from './records';
+import { parseTextRoot } from './shared-text';
 
 // Long enough for the person who deleted a block to undo that, and for a
 // device that was briefly offline to send what it still has.
@@ -29,6 +30,10 @@ export function removeOrphans(doc: Y.Doc) {
     }
   };
   for (const name of doc.share.keys()) {
+    const text = parseTextRoot(name);
+    if (text) {
+      check(text.block, () => doc.getText(name).length > 0);
+    }
     if (!name.startsWith('ext:')) {
       continue;
     }

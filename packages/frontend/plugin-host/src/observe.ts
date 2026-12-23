@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 import { onlyRenewed } from './blob-refs';
 import { identifier } from './manifest';
 import { recordBlock, removeBlockData } from './records';
+import { parseTextRoot } from './shared-text';
 import { type Transfer, transfersOf } from './transfers';
 
 export type ChangeSource =
@@ -136,13 +137,14 @@ export function observe(
         continue;
       }
       const name = nameOf(root);
-      if (!name.startsWith('ext:')) {
+      const text = parseTextRoot(name);
+      if (!text && !name.startsWith('ext:')) {
         continue;
       }
       if (onlyRenewed(name, root, transaction)) {
         continue;
       }
-      const block = recordBlock(name);
+      const block = text ? text.block : recordBlock(name);
       const ids = block !== undefined ? [block] : key !== null ? [key] : keys;
       for (const id of ids) {
         if (id === null) {

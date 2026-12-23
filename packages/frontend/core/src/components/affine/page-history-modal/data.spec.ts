@@ -327,3 +327,24 @@ test('a root that only the current page holds is left alone unless it holds plug
   historical.destroy();
   live.destroy();
 });
+
+test('restoring a version restores the shared text of plugins', () => {
+  const name = 'ext-text:org.example.cards:body:block';
+  const historical = new YDoc();
+  historical.getMap('blocks').set('block', 'old');
+  historical.getText(name).insert(0, 'old text');
+  const live = new YDoc();
+  const snapshot = encodeStateAsUpdate(historical);
+  applyUpdate(live, snapshot);
+  live.getText(name).insert(8, ' and more');
+  live.getText('ext-text:org.example.cards:later:block').insert(0, 'new');
+  revertUpdate(live, snapshot, key =>
+    key.startsWith('ext-text:') ? 'Text' : 'Map'
+  );
+  expect(live.getText(name).toString()).toBe('old text');
+  expect(
+    live.getText('ext-text:org.example.cards:later:block').toString()
+  ).toBe('');
+  historical.destroy();
+  live.destroy();
+});

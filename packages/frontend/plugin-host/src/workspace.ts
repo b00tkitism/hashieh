@@ -5,6 +5,7 @@ import type * as Y from 'yjs';
 import type { blockAPI } from './blocks';
 import type { CoreDocuments } from './core-documents';
 import type { CoreOrganisation } from './core-organisation';
+import type { UserData } from './core-user-data';
 import { rememberWrites } from './delivery';
 import { PluginError } from './errors';
 import { Lifetime, Signal } from './lifetime';
@@ -17,6 +18,7 @@ import {
 } from './observe';
 import { OrphanCleanup, removeOrphans } from './orphans';
 import { followHistory } from './records';
+import { isTextRoot } from './shared-text';
 import {
   attachHistory,
   followWrites,
@@ -187,6 +189,8 @@ export class WorkspaceBinding {
   documents?: (workspace: Workspace) => CoreDocuments;
   /** The app's services for journals, folders, people and comments. */
   organisation?: (workspace: Workspace) => CoreOrganisation;
+  /** What the app syncs for this account only. */
+  userData?: (workspace: Workspace) => UserData;
   activeChanged = new Signal<WorkspaceInfo | undefined>();
   listWorkspaces?: () => KnownWorkspace[];
   /** A workspace was added, removed or renamed. */
@@ -657,7 +661,9 @@ export class WorkspaceBinding {
     const off = observe(doc, id, this.report, schedule);
     if (
       document.loaded &&
-      [...doc.share.keys()].some(key => key.startsWith('ext:'))
+      [...doc.share.keys()].some(
+        key => key.startsWith('ext:') || isTextRoot(key)
+      )
     ) {
       schedule();
     }

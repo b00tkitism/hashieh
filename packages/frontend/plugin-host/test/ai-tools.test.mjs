@@ -556,6 +556,8 @@ test('a tool reads notes, storage and settings through a context without writes'
     'storage.device.get',
     'storage.local.collections',
     'storage.local.open',
+    'storage.user.entries',
+    'storage.user.get',
     'storage.workspace.entries',
     'storage.workspace.get',
   ]);

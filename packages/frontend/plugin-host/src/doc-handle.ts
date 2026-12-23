@@ -25,6 +25,13 @@ import {
   recordsForWriting,
   removedSuffix,
 } from './records';
+import {
+  editText,
+  type TextChange,
+  textChanges,
+  type TextReplacement,
+  textRoot,
+} from './shared-text';
 import { updateText } from './text-diff';
 import type { TransactOptions } from './transactions';
 import type { DocState, WorkspaceBinding } from './workspace';
@@ -471,6 +478,64 @@ export function documentHandle(
         throw new PluginError('invalid', 'Block has no text');
       }
       updateText(content, text);
+    },
+    sharedText(blockId: string, key: string) {
+      guard();
+      const name = textRoot(id, blockId, key);
+      const text = () => doc.getText(name);
+      const write = () => {
+        guard(true);
+        if (!blocks.has(blockId)) {
+          throw new PluginError('not_found', 'Unknown block');
+        }
+        return text();
+      };
+      return {
+        get value() {
+          guard();
+          // Reading a root that does not exist would create it.
+          return doc.share.has(name) ? text().toString() : '';
+        },
+        edit(edits: TextReplacement[]) {
+          editText(write(), edits);
+        },
+        set(value: string) {
+          if (typeof value !== 'string') {
+            throw new PluginError('invalid', 'Expected text');
+          }
+          updateText(write(), value);
+        },
+        onDidChange(
+          callback: (event: {
+            value: string;
+            changes: TextChange[];
+            local: boolean;
+            source: Change['source'];
+            self: boolean;
+          }) => void
+        ) {
+          guard();
+          const kind = 'event:doc.text';
+          const notify = lifetime.timed(kind, callback);
+          const target = text();
+          const changed = (event: Y.YTextEvent) => {
+            const changes = textChanges(event);
+            if (!changes.length || !isOpen() || lifetime.disposed) {
+              return;
+            }
+            const { source, origin } = causeOf(event.transaction);
+            const { local } = event.transaction;
+            const self = source === 'plugin' && origin === id;
+            const value = target.toString();
+            invoke(
+              () => notify({ value, changes, local, source, self }),
+              'Text listener failed'
+            );
+          };
+          target.observe(changed);
+          return scoped(() => target.unobserve(changed), kind);
+        },
+      };
     },
     records(blockId: string) {
       guard();

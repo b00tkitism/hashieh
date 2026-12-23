@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 
 import { PluginError } from './errors';
+import { isTextRoot } from './shared-text';
 import { dropTransfers, transfersOf } from './transfers';
 
 export type TransactOptions = {
@@ -72,8 +73,9 @@ class History {
       return;
     }
     for (const key of doc.share.keys()) {
-      if (key.startsWith('ext:') && !registered.has(key)) {
-        manager.addToScope(doc.getMap(key));
+      const isText = isTextRoot(key);
+      if ((isText || key.startsWith('ext:')) && !registered.has(key)) {
+        manager.addToScope(isText ? doc.getText(key) : doc.getMap(key));
         registered.add(key);
       }
     }

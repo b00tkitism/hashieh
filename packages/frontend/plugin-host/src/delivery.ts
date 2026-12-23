@@ -4,6 +4,7 @@ import { errorText, PluginError } from './errors';
 import { abortable, type Disposable, invoke } from './lifetime';
 import { locate } from './observe';
 import { recordNamespace } from './records';
+import { parseTextRoot } from './shared-text';
 import type { DocState, Workspace } from './workspace';
 
 export type Delivery = {
@@ -129,7 +130,11 @@ export function ownWrites(doc: Y.Doc, id: string) {
   const isRecord = (root: object) => {
     if (!known.has(root)) {
       doc.share.forEach((value, key) =>
-        known.set(value, recordNamespace(key) === namespace)
+        known.set(
+          value,
+          recordNamespace(key) === namespace ||
+            parseTextRoot(key)?.plugin === id
+        )
       );
     }
     return !!known.get(root);

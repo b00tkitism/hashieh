@@ -253,7 +253,8 @@ export const historyListGroupByDay = (histories: DocHistory[]) => {
 };
 
 // Extension records live in named root maps beside the blocks.
-const isRecordRoot = (key: string) => key.startsWith('ext:');
+const isTextRoot = (key: string) => key.startsWith('ext-text:');
+const isRecordRoot = (key: string) => key.startsWith('ext:') || isTextRoot(key);
 
 export function revertUpdate(
   doc: YDoc,
@@ -328,7 +329,7 @@ export const useRestorePage = (docCollection: Workspace, pageId: string) => {
           if (key !== 'blocks' && !isRecordRoot(key)) {
             throw new Error(`Unknown document root: ${key}`);
           }
-          return 'Map';
+          return isTextRoot(key) ? 'Text' : 'Map';
         });
 
         const compensation = encodeStateAsUpdate(prepared, beforeState);

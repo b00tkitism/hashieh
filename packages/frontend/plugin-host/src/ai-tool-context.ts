@@ -180,6 +180,10 @@ export function toolContext(
         get: (key: string) => read(() => storage.workspace.get(key)),
         entries: () => read(() => storage.workspace.entries()),
       }),
+      user: Object.freeze({
+        get: (key: string) => read(() => storage.user.get(key)),
+        entries: () => read(() => storage.user.entries()),
+      }),
       local: Object.freeze({
         collections: () => later(() => storage.local.collections()),
         open: (name: string, options?: Parameters<Local['open']>[1]) =>

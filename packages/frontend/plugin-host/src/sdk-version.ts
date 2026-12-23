@@ -50,4 +50,7 @@ export const features: ReadonlySet<string> = new Set([
   'comments',
   'ai-chat',
   'semantic-search',
+  'user-storage',
+  'storage-transactions',
+  'shared-text',
 ]);

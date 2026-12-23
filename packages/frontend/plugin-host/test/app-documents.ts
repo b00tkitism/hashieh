@@ -20,6 +20,7 @@ export { WorkspaceService } from '../../core/src/modules/workspace/services/work
 export { WorkspacesService } from '../../core/src/modules/workspace/services/workspaces';
 export { documentServices } from '../src/core-documents';
 export { organisationServices } from '../src/core-organisation';
+export { coreUserData, userDataServices } from '../src/core-user-data';
 export { connectWorkspaces } from '../src/known-workspaces';
 export { bindNavigation } from '../src/navigation';
 export * from './core-services';

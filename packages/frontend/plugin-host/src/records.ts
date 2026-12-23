@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 
 import { blockRefs, copyBlockRefs } from './blob-refs';
+import { copyTexts, parseTextRoot, removeTexts, textsOf } from './shared-text';
 import { scopeData } from './transactions';
 
 // A named root already has the same identity on every peer. Creating a
@@ -31,6 +32,7 @@ export function removeBlockData(
       doc.getMap(key).clear();
     }
   }
+  removeTexts(doc, id);
 }
 
 const joinedSuffix = '$joined';
@@ -286,6 +288,10 @@ export function replaceBlockData(
     if (key.startsWith('ext:') && (recordBlock(key) ?? from) === from) {
       namespaces.add(recordNamespace(key));
     }
+    const text = parseTextRoot(key);
+    if (text?.block === from) {
+      namespaces.add(`ext:${text.plugin}`);
+    }
   }
   for (const namespace of namespaces) {
     const maps = recordMaps(doc, namespace, from);
@@ -295,7 +301,16 @@ export function replaceBlockData(
       copyBlockRefs(doc, from, to);
       continue;
     }
-    if (!maps.length || recordMaps(doc, namespace, to).length) {
+    // Records and texts of a plugin belong together.
+    const plugin = namespace.slice(4);
+    if (
+      recordMaps(doc, namespace, to).length ||
+      textsOf(doc, to, plugin).length
+    ) {
+      continue;
+    }
+    copyTexts(doc, plugin, from, to);
+    if (!maps.length) {
       continue;
     }
     if (joined) {

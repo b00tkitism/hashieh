@@ -16,6 +16,7 @@ import {
   patience,
 } from './read-permission';
 import { recordMaps } from './records';
+import { textEntries } from './shared-text';
 import type { Workspace, WorkspaceInfo } from './workspace';
 
 export type TextRun = { insert: Json; attributes?: Record<string, Json> };
@@ -27,6 +28,7 @@ type Block = {
   textRuns?: TextRun[];
   props: Record<string, Json>;
   records?: Record<string, Json>;
+  texts?: Record<string, string>;
   custom?: CustomBlock;
 };
 export type ReadOptions = {
@@ -148,7 +150,10 @@ export function snapshot(
         .map(([key, value]) => [key.slice(5), value])
     ),
     ...(records &&
-      block.doc && { records: recordEntries(block.doc, plugin, id) }),
+      block.doc && {
+        records: recordEntries(block.doc, plugin, id),
+        texts: textEntries(block.doc, id, plugin),
+      }),
     ...(custom && { custom }),
   });
 }

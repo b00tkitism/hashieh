@@ -183,3 +183,38 @@ test('a join that failed is not reported as one', t => {
   binding.transact(store.spaceDoc, id, join);
   assert.deepEqual(events[0].transfers, [{ from, to, reason: 'convert' }]);
 });
+
+test('shared text comes along with copies, pastes and archives', async t => {
+  const { store, paragraphs, open, job } = setup(t);
+  const [first] = paragraphs;
+  const text = (from, key) =>
+    from.spaceDoc.getText(`ext-text:${id}:body:${key}`).toString();
+  store.spaceDoc.getText(`ext-text:${id}:body:${first}`).insert(0, 'draft');
+  const copy = host.addBlockCopy(store.getBlock(first).model, {});
+  assert.equal(text(store, copy), 'draft');
+
+  const target = open('target');
+  const page = target.addBlock('affine:page');
+  const note = target.addBlock('affine:note', {}, page);
+  const slice = job([...transferHooks.snapshots]).sliceToSnapshot(
+    host.Slice.fromModels(store, [store.getBlock(first).model])
+  );
+  await job([host.snapshotMiddleware(target.spaceDoc)]).snapshotToSlice(
+    structuredClone(slice),
+    target,
+    note
+  );
+  assert.equal(
+    text(target, target.getBlock(note).model.children[0].id),
+    'draft'
+  );
+
+  const archive = JSON.parse(
+    JSON.stringify(job([...transferHooks.snapshots]).docToSnapshot(store))
+  );
+  const imported = open(
+    (await job([...transferHooks.snapshots]).snapshotToDoc(archive)).id
+  );
+  const [block] = imported.root.children[0].children;
+  assert.equal(text(imported, block.id), 'draft');
+});

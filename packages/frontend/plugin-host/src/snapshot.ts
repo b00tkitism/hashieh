@@ -8,6 +8,7 @@ import { blockRefs, readBlockRefs, readRefs, retainBlob } from './blob-refs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
 import { recordMaps, recordNamespace, replaceBlockData } from './records';
+import { parseTextRoot, textsOf, writeText } from './shared-text';
 import { scopeData } from './transactions';
 import { noteTransfer, type Transfer } from './transfers';
 export { recordMaps, removeBlockData, replaceBlockData } from './records';
@@ -16,6 +17,8 @@ export { restoreWorkspaceData, saveWorkspaceData } from './workspace-archive';
 type Extra = { pluginData?: Record<string, Record<string, Json>> };
 // Hosts that do not know this name skip it, as it is no plugin's.
 const refsKey = blockRefs + ':records';
+// Follows the plugin's ID.
+const textsSuffix = ':texts';
 
 function snapshotRefs(snapshot: object) {
   const refs = (snapshot as Extra).pluginData?.[refsKey];
@@ -36,6 +39,19 @@ export function restoreBlockData(doc: Y.Doc, id: string, snapshot: object) {
     retainBlob(doc, id, plugin, key, info);
   }
   for (const [key, values] of Object.entries(data)) {
+    const plugin = key.slice(4, -textsSuffix.length);
+    if (
+      key === `ext:${plugin}${textsSuffix}` &&
+      identifier.safeParse(plugin).success
+    ) {
+      const texts = values && typeof values === 'object' ? values : {};
+      for (const [name, value] of Object.entries(texts)) {
+        if (name && typeof value === 'string') {
+          writeText(doc, plugin, id, name, value);
+        }
+      }
+      continue;
+    }
     const namespace = key.replace(/:records$/, '');
     if (
       !key.startsWith('ext:') ||
@@ -121,10 +137,11 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
       }
       namespaces.clear();
       for (const key of current.share.keys()) {
-        if (!key.startsWith('ext:')) {
+        const text = parseTextRoot(key);
+        if (!text && !key.startsWith('ext:')) {
           continue;
         }
-        const namespace = recordNamespace(key);
+        const namespace = text ? `ext:${text.plugin}` : recordNamespace(key);
         if (
           !namespaces.has(namespace) &&
           identifier.safeParse(namespace.slice(4)).success
@@ -157,6 +174,12 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
         for (const map of recordMaps(doc, key, e.model.id)) {
           extra[map === nested ? key : key + ':records'] = copy(
             Object.fromEntries(map as Y.Map<Json>)
+          );
+        }
+        const texts = textsOf(doc, e.model.id, key.slice(4));
+        if (texts.length) {
+          extra[key + textsSuffix] = Object.fromEntries(
+            texts.map(({ key, value }) => [key, value])
           );
         }
       }
