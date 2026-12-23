@@ -313,7 +313,7 @@ mode.
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | A plugin throws or times out in `configure` or `activate`                   | It fails for this session. After three failed starts in a row it stays off until the user enables it.   |
 | It fails because of the connection, a permission, a quota or a cancellation | It fails for this session without counting a failed start.                                              |
-| A dependency failed or is off                                               | Its dependents are `blocked`, name it and count nothing. They continue when it works again.             |
+| A dependency failed or is off                                               | Dependents are `blocked`, name it and count nothing. Once it works, they start or say why not.          |
 | The app hangs, crashes or reloads itself during a start or 10 seconds later | After two unfinished starts of the same revision, the plugin stays off. Others start as usual.          |
 | The user disables, removes or updates a plugin in another window            | It stops here too, dependents first, and a notice offers to reload.                                     |
 | The catalog lists a revision whose manifest cannot be downloaded            | The approved revision keeps running from its saved files, and settings reports the problem.             |

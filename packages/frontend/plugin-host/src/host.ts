@@ -94,7 +94,7 @@ export class Host {
   server?: CatalogServer;
 
   private readonly stalledJobs: StalledJobs = { total: 0 };
-  /** Plugins that the last start kept out, and the reason they show for it. */
+  /** Approved plugins that were kept out, and the reason they show for it. */
   private readonly keptOut = new Map<Entry, string>();
   private readonly commands = new Map<string, Entry>();
   private readonly handlers = new Map<string, Handler>();
@@ -269,10 +269,44 @@ export class Host {
   /** It works, but it cannot run without a plugin that does not. */
   private block(entry: Entry, provider: Entry) {
     entry.status = 'blocked';
-    entry.reason = I18n['com.affine.plugins.blocked']({
-      name: `${provider.manifest.name} (${provider.manifest.id})`,
-    });
+    this.showProvider(entry, provider);
     this.dispose(entry);
+  }
+
+  private showProvider(entry: Entry, { manifest }: Entry) {
+    entry.reason = I18n['com.affine.plugins.blocked']({
+      name: `${manifest.name} (${manifest.id})`,
+    });
+  }
+
+  /** The plugin that has to run again before a blocked one can. */
+  private awaitedProvider({ manifest }: Entry, seen = new Set<string>()) {
+    let found: Entry | undefined;
+    for (const id of Object.keys(manifest.dependencies)) {
+      const provider = this.entries.get(id);
+      if (!provider || this.isOn(provider) || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const { status, source } = provider;
+      // It is approved, but a conflict or something similar keeps it off.
+      const isKeptOut =
+        status === 'disabled' &&
+        source.enabled &&
+        !this.isSwitchedOff(provider);
+      if (status !== 'blocked' && !isKeptOut) {
+        return provider;
+      }
+      found ??= this.awaitedProvider(provider, seen);
+    }
+    return found;
+  }
+
+  /** It has nothing to wait for, but it cannot run for another reason. */
+  private keepOut(entry: Entry, reason: string) {
+    entry.status = 'disabled';
+    entry.reason = reason;
+    this.keptOut.set(entry, reason);
   }
 
   /** The approved plugin whose failure keeps this one from running. */
@@ -370,9 +404,7 @@ export class Host {
       if (provider) {
         this.block(entry, provider);
       } else {
-        entry.status = 'disabled';
-        entry.reason = reason;
-        this.keptOut.set(entry, reason);
+        this.keepOut(entry, reason);
       }
     }
     for (const id of order) {
@@ -400,7 +432,14 @@ export class Host {
   }
 
   // Another plugin changed, which can settle the reason or replace it.
-  private updateKeptOut() {
+  private updateReasons() {
+    for (const entry of this.entries.values()) {
+      const provider =
+        entry.status === 'blocked' && this.awaitedProvider(entry);
+      if (provider) {
+        this.showProvider(entry, provider);
+      }
+    }
     for (const [entry, reason] of this.keptOut) {
       if (entry.reason !== reason) {
         // It has started since then, or shows something newer.
@@ -886,7 +925,7 @@ export class Host {
       }
     } finally {
       // Dependents may already have changed state before a later save failed.
-      this.updateKeptOut();
+      this.updateReasons();
       this.update();
     }
   }
@@ -1060,7 +1099,7 @@ export class Host {
       this.showStopped(stopped);
     }
     if (changed) {
-      this.updateKeptOut();
+      this.updateReasons();
       this.update();
     }
   }
@@ -1223,19 +1262,16 @@ export class Host {
     entry.crashes = 0;
     const started = [entry];
     await this.restart(entry);
-    if (this.options.managementOnly) {
-      return;
-    }
     // Its approved dependents waited for it. A disabled one stays off.
     for (
-      let next = isEnabled(entry.status) && this.nextUnblocked();
+      let next = this.isOn(entry) && this.nextUnblocked();
       next;
       next = this.nextUnblocked()
     ) {
       started.push(next);
       await this.restart(next);
     }
-    if (this.running) {
+    if (this.running && !this.options.managementOnly) {
       await this.start();
       if (
         started.some(({ manifest }) =>
@@ -1258,19 +1294,41 @@ export class Host {
   }
 
   private nextUnblocked() {
-    const issues = this.enableIssues();
-    for (const entry of this.entries.values()) {
-      if (entry.status !== 'blocked' || issues.has(entry.manifest.id)) {
-        continue;
+    while (true) {
+      const issues = this.enableIssues();
+      const refused: Entry[] = [];
+      for (const entry of this.entries.values()) {
+        if (entry.status !== 'blocked') {
+          continue;
+        }
+        if (issues.has(entry.manifest.id)) {
+          if (!this.awaitedProvider(entry)) {
+            refused.push(entry);
+          }
+          continue;
+        }
+        try {
+          this.checkDecision(entry);
+          return entry;
+        } catch {
+          // Another window decided about it. reconcile() deals with that.
+        }
       }
-      try {
-        this.checkDecision(entry);
-        return entry;
-      } catch {
-        // Another window decided about it. reconcile() deals with that.
+      // Keep out one at a time, because that can free the IDs of another. Start
+      // with the last, so that the first rival wins as it does at startup, and
+      // leave those that still need a blocked plugin for later.
+      const last =
+        refused.findLast(({ manifest }) =>
+          Object.keys(manifest.dependencies).every(
+            id => this.entries.get(id)?.status !== 'blocked'
+          )
+        ) ?? refused.at(-1);
+      const reason = last && issues.get(last.manifest.id);
+      if (!reason) {
+        return;
       }
+      this.keepOut(last, reason);
     }
-    return;
   }
 
   settings(id: string, workspace = false) {

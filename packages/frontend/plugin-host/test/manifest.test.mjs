@@ -561,6 +561,156 @@ test('why a plugin was kept out follows every later change', async () => {
   assert.equal(reason(child), undefined);
 });
 
+/**
+ * The base does not load, so the second plugin takes over the command of the
+ * first. The base works again when the user enables it.
+ */
+async function startWithoutBase(others, options) {
+  const base = 'org.base';
+  let offline = true;
+  const runtime = createHost(options);
+  await runtime.load([
+    {
+      ...fixture(base, { name: 'Base' }),
+      load: async () => {
+        if (offline) {
+          throw new Error('Offline');
+        }
+        return {};
+      },
+    },
+    ...others,
+  ]);
+  await runtime.start();
+  offline = false;
+  assert.equal(runtime.entries.get(base).status, 'failed');
+  return { runtime, base, entry: key => runtime.entries.get(key) };
+}
+
+const needs = (source, ...ids) => {
+  source.manifest.dependencies = Object.fromEntries(
+    ids.map(key => [key, '^1'])
+  );
+  return source;
+};
+
+test('a plugin whose dependency works again names the rival that took over', async t => {
+  const [first, second] = rivals;
+  const { runtime, base, entry } = await startWithoutBase([
+    needs(rival(first, [], graphCommand), 'org.base'),
+    needs(fixture('org.example.child'), first),
+    rival(second, [], graphCommand),
+  ]);
+  const { row, press } = await showRows(t, runtime);
+  assert.equal(entry(first).status, 'blocked');
+  assert.equal(entry(second).status, 'active');
+
+  assert.equal(await press(base, 'Enable'), true);
+  assert.equal(entry(base).status, 'configured');
+  const waiting = '.ext-note, [role="alert"]';
+  assert.match(
+    (await row(first)).querySelector(waiting).textContent,
+    /^Disable Second .*graph\.open/
+  );
+  // It waited for the first one, which does not start in this session.
+  assert.match(
+    (await row('org.example.child')).querySelector(waiting).textContent,
+    /Disable Second .*graph\.open/
+  );
+
+  assert.equal(await press(second, 'Disable'), true);
+  assert.equal((await row(first)).querySelector(waiting), null);
+  assert.equal(await press(first, 'Enable'), true);
+  assert.equal(await runtime.execute('graph.open'), first);
+  assert.equal(await press('org.example.child', 'Enable'), true);
+  assert.equal(entry('org.example.child').status, 'configured');
+});
+
+test('a plugin that waits for several others names one that does not run', async () => {
+  const other = 'org.other';
+  const child = 'org.example.child';
+  const nested = 'org.example.nested';
+  let broken = true;
+  const { runtime, base, entry } = await startWithoutBase([
+    {
+      ...fixture(other),
+      load: async () => {
+        if (broken) {
+          throw new Error('Offline');
+        }
+        return {};
+      },
+    },
+    needs(fixture(child), 'org.base', other),
+    needs(fixture(nested), child),
+  ]);
+  await runtime.enable(base, true);
+  for (const key of [child, nested]) {
+    assert.equal(entry(key).status, 'blocked');
+    assert.match(entry(key).reason, /org\.other/);
+  }
+  broken = false;
+  await runtime.enable(other, true);
+  for (const key of [child, nested]) {
+    assert.equal(entry(key).status, 'configured');
+    assert.equal(entry(key).reason, undefined);
+  }
+});
+
+test('a plugin that also lacks an unknown dependency says so once the known one runs', async () => {
+  const child = 'org.example.child';
+  const { runtime, base, entry } = await startWithoutBase([
+    needs(fixture(child), 'org.base', 'org.missing'),
+  ]);
+  assert.match(entry(child).reason, /org\.base/);
+  await runtime.enable(base, true);
+  assert.match(entry(child).reason, /org\.missing/);
+});
+
+test('one of two rivals that waited for the same dependency starts with it', async () => {
+  const [first, second] = rivals;
+  const child = 'org.example.child';
+  const { runtime, base, entry } = await startWithoutBase([
+    needs(rival(first, [], graphCommand), 'org.base'),
+    needs(rival(second, [], graphCommand), 'org.base'),
+    needs(fixture(child), first),
+  ]);
+  for (const key of [first, second, child]) {
+    assert.match(entry(key).reason, /org\.base/);
+  }
+  await runtime.enable(base, true);
+  assert.equal(await runtime.execute('graph.open'), first);
+  assert.equal(entry(child).status, 'configured');
+  assert.match(entry(second).reason, /^Disable First/);
+});
+
+test('without plugins, a dependent stops waiting once its dependency is on', async () => {
+  const storage = memory();
+  const runtime = createHost({
+    storage,
+    managementOnly: true,
+    setEnabled: async (key, enabled, { approval }) =>
+      storage.setItem(
+        `enabled:${key}`,
+        enabled ? approval : `disabled:${approval}`
+      ),
+  });
+  const sources = [fixture(dependencyId), needs(fixture(id), dependencyId)].map(
+    source => ({ ...source, savedApproval: source.approval })
+  );
+  for (const { manifest, approval } of sources) {
+    storage.setItem(`enabled:${manifest.id}`, approval);
+  }
+  await runtime.load(sources);
+  storage.setItem(`enabled:${dependencyId}`, `disabled:${sources[0].approval}`);
+  runtime.reconcile();
+  const entry = runtime.entries.get(id);
+  assert.equal(entry.status, 'blocked');
+  await runtime.enable(dependencyId, true);
+  assert.equal(entry.reason, undefined);
+  assert.equal(runtime.isOn(entry), true);
+});
+
 test('settling a conflict keeps the message about a failed download', async () => {
   const [first, second] = rivals;
   const runtime = createHost();
