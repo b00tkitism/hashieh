@@ -406,7 +406,7 @@ const importConfigs: Record<ImportType, ImportConfig> = {
           docCollection,
           getAFFiNEWorkspaceSchema(),
           await snapshotFile(file),
-          (flavours, docs) => {
+          (flavours, docs, workspaceData) => {
             if (flavours.length) {
               warnings.push({
                 code: 'skipped_block',
@@ -417,6 +417,13 @@ const importConfigs: Record<ImportType, ImportConfig> = {
               warnings.push({
                 code: 'skipped_doc',
                 message: `Skipped ${docs} document snapshot(s) that could not be imported`,
+              });
+            }
+            if (workspaceData) {
+              warnings.push({
+                code: 'skipped_workspace_data',
+                message:
+                  'Skipped the plugin data for the whole workspace because it could not be read',
               });
             }
           },
@@ -768,7 +775,12 @@ export const ImportDialog = ({
           importAffineFile: handleImportAffineFile,
           importService,
           confirmWorkspaceData: () =>
-            askWorkspaceData(openConfirmModal, 'import', t),
+            askWorkspaceData(
+              openConfirmModal,
+              'import',
+              t,
+              abortController.signal
+            ),
           context: {
             signal: abortController.signal,
             onProgress: progress => {

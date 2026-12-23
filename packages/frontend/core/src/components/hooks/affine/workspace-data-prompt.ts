@@ -3,15 +3,18 @@ import type { useI18n } from '@affine/i18n';
 
 /**
  * Ask whether a ZIP should carry the data that plugins keep for the whole
- * workspace. Closing the dialog in any way means no.
+ * workspace. Closing the dialog in any way means no. So does aborting `signal`:
+ * another confirm dialog can replace this one, which then never answers.
  */
 export function askWorkspaceData(
   openConfirmModal: ReturnType<typeof useConfirmModal>['openConfirmModal'],
   action: 'export' | 'import',
-  t: ReturnType<typeof useI18n>
+  t: ReturnType<typeof useI18n>,
+  signal?: AbortSignal
 ) {
   const exporting = action === 'export';
   return new Promise<boolean>(resolve => {
+    signal?.addEventListener('abort', () => resolve(false), { once: true });
     openConfirmModal({
       title: exporting
         ? t['com.affine.plugins.workspace-data.export-title']()

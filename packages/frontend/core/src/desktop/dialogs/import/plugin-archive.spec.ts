@@ -3,6 +3,7 @@
 import 'fake-indexeddb/auto';
 
 import { getStoreManager } from '@affine/core/blocksuite/manager/store';
+import { askWorkspaceData } from '@affine/core/components/hooks/affine/workspace-data-prompt';
 import {
   restoreWorkspaceData,
   saveWorkspaceData,
@@ -16,7 +17,11 @@ import {
   transferHooks,
 } from '@blocksuite/affine/store';
 import { TestWorkspace } from '@blocksuite/affine/store/test';
-import { ZipTransformer } from '@blocksuite/affine/widgets/linked-doc';
+import {
+  createAssetsArchive,
+  Unzip,
+  ZipTransformer,
+} from '@blocksuite/affine/widgets/linked-doc';
 import { sha } from '@blocksuite/global/utils';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
@@ -181,6 +186,166 @@ test('an archive cannot replace a file with other content', async () => {
   const target = importTarget();
   await ZipTransformer.importDocs(target, schema(), forged);
   expect(await target.blobSync.get(drawing.key)).toBeFalsy();
+});
+
+// A copy of an archive with some of its files replaced or added.
+async function altered(
+  archive: Blob,
+  change: (path: string) => string | undefined,
+  added: Record<string, string> = {}
+) {
+  const unzip = new Unzip();
+  await unzip.load(archive);
+  const zip = await createAssetsArchive(new Map(), []);
+  for (const { path, content } of unzip) {
+    await zip.file(path, change(path) ?? content);
+  }
+  for (const [path, content] of Object.entries(added)) {
+    await zip.file(path, content);
+  }
+  return zip.generate();
+}
+
+test('pages have their files before the user answers the question', async () => {
+  const { collection, doc, drawing, deck } = await source();
+  const archive = await save(collection, doc, { workspaceData: true });
+  const target = importTarget();
+  const asked = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<boolean>();
+  const importing = ZipTransformer.importDocs(
+    target,
+    schema(),
+    archive,
+    undefined,
+    () => {
+      asked.resolve();
+      return answer.promise;
+    }
+  );
+  await asked.promise;
+  expect(target.docs.size).toBe(1);
+  const file = await target.blobSync.get(drawing.key);
+  expect(await file?.text()).toBe('drawing');
+  expect(file?.type).toBe(drawing.info.mime);
+  answer.resolve(true);
+  await importing;
+  expect(await target.blobSync.get(deck.key)).toBeTruthy();
+});
+
+test('unusable workspace data does not fail the import', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { collection, doc, drawing, deck } = await source();
+  const archive = await save(collection, doc, { workspaceData: true });
+  for (const [data, questions] of [
+    ['{"version":2,"plugins":{}}', 1],
+    ['{"version":1,"plu', 0],
+  ] as const) {
+    const damaged = await altered(archive, path =>
+      path === 'workspace/plugins.json' ? data : undefined
+    );
+    const target = importTarget();
+    const skipped = vi.fn();
+    const confirm = vi.fn(() => true);
+    const [imported] = await ZipTransformer.importDocs(
+      target,
+      schema(),
+      damaged,
+      skipped,
+      confirm
+    );
+    expect(Object.keys(held(imported!))).toHaveLength(2);
+    expect(await target.blobSync.get(drawing.key)).toBeTruthy();
+    expect(await target.blobSync.get(deck.key)).toBeFalsy();
+    expect(skipped).toHaveBeenCalledExactlyOnceWith([], 0, true);
+    expect(confirm).toHaveBeenCalledTimes(questions);
+  }
+});
+
+test('an archive with a damaged page leaves nothing behind', async () => {
+  const { collection, doc } = await source();
+  const archive = await altered(await save(collection, doc), () => undefined, {
+    'Broken.snapshot.json': '{"type":"page","meta":',
+  });
+  const target = importTarget();
+  await expect(
+    ZipTransformer.importDocs(target, schema(), archive)
+  ).rejects.toThrow(SyntaxError);
+  expect(target.docs.size).toBe(0);
+});
+
+test('a file keeps its type when no reference knows it', async () => {
+  const { collection, doc, card, drawing } = await source();
+  doc.spaceDoc.getMap(`ext:$blobs:${card}`).set(`${plugin}:${drawing.key}`, {});
+  const archive = await save(collection, doc);
+  const target = importTarget();
+  await ZipTransformer.importDocs(target, schema(), archive);
+  expect((await target.blobSync.get(drawing.key))?.type).toBe(
+    'application/x-drawing'
+  );
+
+  // Damaged types are no reason to lose the page or the file.
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  for (const types of ['{', 'null', '[1]', `{"${drawing.key}":1}`]) {
+    const other = importTarget();
+    await ZipTransformer.importDocs(
+      other,
+      schema(),
+      await altered(archive, path =>
+        path === 'asset-types.json' ? types : undefined
+      )
+    );
+    expect(await (await other.blobSync.get(drawing.key))?.text()).toBe(
+      'drawing'
+    );
+  }
+});
+
+test('workspace values follow new IDs next to any character', () => {
+  const page = 'fCCtLIhWwj';
+  const block = 't_eGDmpdX-';
+  const long = `${page}-longer`;
+  const ids = new Map([
+    [page, 'Zh_jrLZFBR'],
+    [block, 'Srl0z4wFvT'],
+    [long, 'LONG_ID_00'],
+    ['short', 'never'],
+  ]);
+  const { doc } = workspace('target');
+  const keys = ['-', '_', ':', '/', '', ' '].map(
+    mark => `k${mark}${page}${mark}${block}${mark}${block}`
+  );
+  const values = Object.fromEntries(keys.map(key => [key, [key]]));
+  restoreWorkspaceData(
+    doc,
+    {
+      version: 1,
+      plugins: {
+        [plugin]: { ...values, [long]: `${long} ${page}`, short: 'short' },
+      },
+    },
+    ids
+  );
+  const renamed = keys.map(key =>
+    key.replaceAll(page, 'Zh_jrLZFBR').replaceAll(block, 'Srl0z4wFvT')
+  );
+  expect(doc.getMap(`plugin:${plugin}`).toJSON()).toEqual({
+    ...Object.fromEntries(renamed.map(key => [key, [key]])),
+    LONG_ID_00: 'LONG_ID_00 Zh_jrLZFBR',
+    short: 'short',
+  });
+});
+
+test('cancelling the import answers a question that nobody can see', async () => {
+  const controller = new AbortController();
+  // Another dialog took the place of this one, so no callback ever runs.
+  const asked = askWorkspaceData(
+    () => {},
+    'import',
+    new Proxy({}, { get: () => () => '' }) as never,
+    controller.signal
+  );
+  controller.abort();
+  expect(await asked).toBe(false);
 });
 
 test('damaged workspace data is refused or cleaned', () => {

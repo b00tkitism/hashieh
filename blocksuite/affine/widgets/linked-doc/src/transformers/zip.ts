@@ -17,6 +17,27 @@ import {
 
 import { download, Unzip, Zip } from './utils.js';
 
+// The MIME types that the file names in `assets/` cannot express, by asset ID.
+// Importers without support for this file skip it.
+const assetTypes = 'asset-types.json';
+
+async function readAssetTypes(blob: Blob | undefined) {
+  const types = new Map<string, string>();
+  if (blob) {
+    try {
+      const saved: unknown = JSON.parse(await blob.text());
+      for (const [id, type] of Object.entries(saved ?? {})) {
+        if (typeof type === 'string') {
+          types.set(id, type);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to read the asset types of an archive', error);
+    }
+  }
+  return types;
+}
+
 /** Whether there is data outside documents that an archive could include. */
 function hasWorkspaceData(collection: Workspace) {
   return [...transferHooks.archiveData.values()].some(
@@ -84,6 +105,7 @@ async function exportDocs(
     }
   }
 
+  const types: [string, string][] = [];
   const assets = zip.folder('assets');
   const assetsMap = job.assets;
 
@@ -92,9 +114,12 @@ async function exportDocs(
     Array.from(new Set(pathBlobIdMap.values())).map(async blobId => {
       try {
         await job.assetsManager.readFromBlob(blobId);
-        const ext = getAssetName(assetsMap, blobId).split('.').at(-1);
+        const ext = getAssetName(assetsMap, blobId).split('.').at(-1) ?? '';
         const blob = assetsMap.get(blobId);
         if (blob) {
+          if (blob.type !== (extMimeMap.get(ext) ?? '')) {
+            types.push([blobId, blob.type]);
+          }
           await assets.file(`${blobId}.${ext}`, blob);
           return { success: true, blobId };
         }
@@ -111,23 +136,32 @@ async function exportDocs(
     console.warn(`Failed to process ${failures.length} blobs:`, failures);
   }
 
+  if (types.length) {
+    await zip.file(assetTypes, JSON.stringify(Object.fromEntries(types)));
+  }
+
   const downloadBlob = await zip.generate();
   // Use the collection id as the zip file name
   return download(downloadBlob, `${collection.id}.bs.zip`);
 }
 
 /**
- * @param onSkipped Receives the block types that could not be imported and the
- * number of documents that failed, when there are any. Nothing else reports them.
- * @param confirmWorkspaceData Asked after the documents are imported, and only
- * if the archive carries data for the whole workspace. That data is skipped
- * unless this returns true.
+ * @param onSkipped Receives the block types that could not be imported, the
+ * number of documents that failed, and whether data for the whole workspace was
+ * unreadable, when there are any. Nothing else reports them.
+ * @param confirmWorkspaceData Asked after the documents and their files are
+ * imported, and only if the archive carries data for the whole workspace. That
+ * data is skipped unless this returns true.
  */
 async function importDocs(
   collection: Workspace,
   schema: Schema,
   imported: Blob,
-  onSkipped?: (flavours: string[], docs: number) => void,
+  onSkipped?: (
+    flavours: string[],
+    docs: number,
+    workspaceData: boolean
+  ) => void,
   confirmWorkspaceData?: () => boolean | Promise<boolean>
 ) {
   const unzip = new Unzip();
@@ -136,6 +170,7 @@ async function importDocs(
   const assetBlobs: [string, Blob][] = [];
   const snapshotsBlobs: Blob[] = [];
   const workspaceData: [string, Blob][] = [];
+  let typesBlob: Blob | undefined;
 
   for (const { path, content: blob } of unzip) {
     if (path.includes('MACOSX') || path.includes('DS_Store')) {
@@ -148,6 +183,11 @@ async function importDocs(
     }
 
     if (path === 'info.json') {
+      continue;
+    }
+
+    if (path === assetTypes) {
+      typesBlob = blob;
       continue;
     }
 
@@ -210,19 +250,22 @@ async function importDocs(
     ],
   });
   const assetsMap = job.assets;
+  const types = await readAssetTypes(typesBlob);
 
   assetBlobs.forEach(([name, blob]) => {
     const nameWithExt = name.replace('assets/', '');
     const assetsId = nameWithExt.replace(/\.[^/.]+$/, '');
     const ext = nameWithExt.split('.').at(-1) ?? '';
-    const mime = extMimeMap.get(ext) ?? '';
+    const mime = types.get(assetsId) ?? extMimeMap.get(ext) ?? '';
     const file = new File([blob], nameWithExt, {
       type: mime,
     });
     assetsMap.set(assetsId, file);
   });
 
-  const docs = await Promise.all(
+  // Read every document before creating any. A damaged one then leaves nothing
+  // behind that a second attempt would duplicate.
+  const snapshots = await Promise.all(
     snapshotsBlobs.map(async blob => {
       const json = await blob.text();
       const snapshot = JSON.parse(json) as DocSnapshot;
@@ -252,37 +295,62 @@ async function importDocs(
 
       await Promise.all(tasks);
 
-      return job.snapshotToDoc(snapshot);
+      return snapshot;
     })
   );
+  const docs = await Promise.all(
+    snapshots.map(snapshot => job.snapshotToDoc(snapshot))
+  );
 
-  // Image and attachment blocks store their own files. These are the files
-  // that only metadata refers to.
-  const files = new Set(job.assetsManager.getPathBlobIdMap().values());
-  if (workspaceData.length && (await confirmWorkspaceData?.())) {
-    for (const [name, blob] of workspaceData) {
-      const { restore } = transferHooks.archiveData.get(name)!;
-      const data = JSON.parse(await blob.text());
-      for (const { id, type } of restore(collection.doc, data, ids)) {
-        files.add(id);
-        const file = assetsMap.get(id);
-        if (file && type && file.type !== type) {
-          assetsMap.set(id, new Blob([file], { type }));
-        }
+  const writeFiles = async (files: ReadonlySet<string>) => {
+    for (const id of files) {
+      const file = assetsMap.get(id);
+      // Never replace a file of this workspace with other content.
+      if (file && (await sha(await file.arrayBuffer())) === id) {
+        await job.assetsManager.writeToBlob(id);
       }
     }
-  }
-  for (const id of files) {
-    const file = assetsMap.get(id);
-    // Never replace a file of this workspace with other content.
-    if (file && (await sha(await file.arrayBuffer())) === id) {
-      await job.assetsManager.writeToBlob(id);
+  };
+  // Image and attachment blocks store their own files. These are the files
+  // that only metadata refers to. The pages exist now and need them, whatever
+  // becomes of the workspace data: its question can stay open for hours.
+  await writeFiles(new Set(job.assetsManager.getPathBlobIdMap().values()));
+
+  const unreadable = new Set<string>();
+  const skipData = (name: string, error: unknown) => {
+    console.error(`Failed to import workspace data: ${name}`, error);
+    unreadable.add(name);
+  };
+  const readable: [string, unknown][] = [];
+  for (const [name, blob] of workspaceData) {
+    try {
+      readable.push([name, JSON.parse(await blob.text())]);
+    } catch (error) {
+      skipData(name, error);
     }
+  }
+  if (readable.length && (await confirmWorkspaceData?.())) {
+    const files = new Set<string>();
+    for (const [name, data] of readable) {
+      try {
+        const { restore } = transferHooks.archiveData.get(name)!;
+        for (const { id, type } of restore(collection.doc, data, ids)) {
+          files.add(id);
+          const file = assetsMap.get(id);
+          if (file && type && file.type !== type) {
+            assetsMap.set(id, new Blob([file], { type }));
+          }
+        }
+      } catch (error) {
+        skipData(name, error);
+      }
+    }
+    await writeFiles(files);
   }
 
   const failed = docs.filter(doc => !doc).length;
-  if (job.skipped.size || failed) {
-    onSkipped?.([...job.skipped], failed);
+  if (job.skipped.size || failed || unreadable.size) {
+    onSkipped?.([...job.skipped], failed, unreadable.size > 0);
   }
   return docs;
 }
