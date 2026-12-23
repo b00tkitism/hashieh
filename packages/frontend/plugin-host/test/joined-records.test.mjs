@@ -127,3 +127,23 @@ test('the card of an offline device replaces a joined card as a whole', async t 
   set('upper', { question: 'Last' });
   assert.deepEqual(records.entries(), { question: 'Last' });
 });
+
+test('a leftover of a removed card neither hides nor deletes a joined card', async t => {
+  const { doc, events, records, set, join, fork } = await open(t);
+  const card = { question: 'Q', answer: 'A' };
+  set('upper', { question: 'old', answer: 'old', due: 1 });
+  set('lower', card);
+  const peer = fork();
+  peer.set('due', 2);
+  doc.transact(() => records.keys().forEach(key => records.delete(key)));
+  join();
+  peer.merge();
+  assert.deepEqual(records.entries(), card);
+
+  events.length = 0;
+  set('upper', { answer: 'New' });
+  assert.deepEqual(records.entries(), { ...card, answer: 'New' });
+  assert(events.length > 0);
+  doc.transact(() => records.keys().forEach(key => records.delete(key)));
+  assert.deepEqual(records.entries(), {});
+});

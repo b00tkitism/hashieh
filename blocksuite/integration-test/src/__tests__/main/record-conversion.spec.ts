@@ -1,3 +1,4 @@
+import { removeBlockData, replaceBlockData } from '@affine-ext/host/snapshot';
 import { EmbedLinkedDocBlockComponent } from '@blocksuite/affine/blocks/embed-doc';
 import { listToParagraphCommand } from '@blocksuite/affine/blocks/list';
 import { updateBlockType } from '@blocksuite/affine/blocks/note';
@@ -276,6 +277,45 @@ describe('plugin records when a block changes type', () => {
       Y.applyUpdate(doc.spaceDoc, update);
       for (const device of [doc.spaceDoc, peer]) {
         expect(getRecords(device, upper)).toEqual({ question: 'upper Q' });
+      }
+      peer.destroy();
+    }
+  );
+
+  test.each(joins)(
+    'Undo of %s leaves records that another person joined afterwards',
+    async (_, join) => {
+      const marks = 'ext:org.example.marks';
+      const [upper, lower, last] = await add('', 'one', 'two');
+      setRecord(doc, lower, 'Q');
+      const { spaceDoc } = doc;
+      const peer = new Y.Doc();
+      const sync = () => {
+        const update = Y.encodeStateAsUpdate(peer);
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(spaceDoc));
+        Y.applyUpdate(spaceDoc, update);
+      };
+      sync();
+      peer.getMap(`${marks}:${last}`).set('color', 'red');
+      sync();
+      doc.captureSync();
+      join(upper, lower);
+      expect(getRecord(doc, upper)).toBe('Q');
+      sync();
+      // The other person joins the next line. Its text does not matter here.
+      peer.transact(() => {
+        replaceBlockData(peer, last, upper, true);
+        removeBlockData(peer, last);
+      });
+      sync();
+
+      doc.undo();
+      sync();
+      expect(note.children.map(child => child.id)).toContain(lower);
+      for (const device of [spaceDoc, peer]) {
+        expect(getRecords(device, upper)).toEqual({});
+        expect(getRecords(device, lower)).toEqual({ question: 'Q' });
+        expect(getRecords(device, upper, marks)).toEqual({ color: 'red' });
       }
       peer.destroy();
     }

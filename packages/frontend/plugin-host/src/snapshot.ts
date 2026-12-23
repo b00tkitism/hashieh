@@ -4,7 +4,7 @@ import * as Y from 'yjs';
 import { blockRefs, readBlockRefs, readRefs, retainBlob } from './blob-refs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
-import { joinedNamespaces, recordBlock, recordMaps } from './records';
+import { recordMaps, recordNamespace } from './records';
 export { recordMaps, removeBlockData, replaceBlockData } from './records';
 export { restoreWorkspaceData, saveWorkspaceData } from './workspace-archive';
 
@@ -69,11 +69,7 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
         if (!key.startsWith('ext:')) {
           continue;
         }
-        const block = recordBlock(key);
-        const namespace =
-          block === undefined
-            ? key
-            : key.slice(0, key.length - block.length - 1);
+        const namespace = recordNamespace(key);
         if (
           !namespaces.has(namespace) &&
           identifier.safeParse(namespace.slice(4)).success
@@ -102,31 +98,11 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
       const extra: NonNullable<Extra['pluginData']> = {};
       index(doc);
       for (const key of namespaces) {
-        const name = key + ':' + e.model.id;
-        if (doc.share.has(name)) {
-          const records = doc.getMap<Json>(name);
-          if (records.size) {
-            extra[key + ':records'] = copy(Object.fromEntries(records));
-          }
-        }
-        const values = doc.share.has(key) && doc.getMap(key).get(e.model.id);
-        if (values instanceof Y.Map) {
-          extra[key] = copy(Object.fromEntries(values));
-        }
-      }
-      for (const key of joinedNamespaces(doc, e.model.id)) {
-        // A block's own records, saved above, hide those of a joined line.
-        if (
-          !extra[key + ':records'] &&
-          !Object.keys(extra[key] ?? {}).length &&
-          identifier.safeParse(key.slice(4)).success
-        ) {
-          const records = recordMaps(doc, key, e.model.id).flatMap(map => [
-            ...(map as Y.Map<Json>),
-          ]);
-          if (records.length) {
-            extra[key + ':records'] = copy(Object.fromEntries(records));
-          }
+        const nested = doc.share.has(key) && doc.getMap(key).get(e.model.id);
+        for (const map of recordMaps(doc, key, e.model.id)) {
+          extra[map === nested ? key : key + ':records'] = copy(
+            Object.fromEntries(map as Y.Map<Json>)
+          );
         }
       }
       const refs = readBlockRefs(doc, e.model.id);

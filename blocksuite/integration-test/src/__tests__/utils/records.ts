@@ -55,9 +55,13 @@ export function setRecords(
 }
 
 /** The records as a plugin sees them. */
-export function getRecords(doc: Doc, id: string): Record<string, unknown> {
+export function getRecords(
+  doc: Doc,
+  id: string,
+  namespace = cards
+): Record<string, unknown> {
   return Object.fromEntries(
-    recordMaps(doc, cards, id).flatMap(map => [...map])
+    recordMaps(doc, namespace, id).flatMap(map => [...map])
   );
 }
 

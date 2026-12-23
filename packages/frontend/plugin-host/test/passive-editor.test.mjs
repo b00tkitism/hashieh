@@ -157,3 +157,32 @@ test('a copy of joined text carries its records', t => {
   annotate(blank, 'Own');
   assert.deepEqual(copied(), { [`${cards}:records`]: { question: 'Own' } });
 });
+
+test('an emptied card in the older format does not stop a join', t => {
+  const { ids, block, annotate, records, spaceDoc } = open(t, 'one', 'two');
+  const [upper, lower] = ids;
+  spaceDoc.getMap(cards).set(upper, new Y.Map([['question', 'old']]));
+  spaceDoc.getMap(cards).get(upper).clear();
+  annotate(lower, 'Q');
+  native.deleteJoinedBlock(block(lower), upper);
+  assert.deepEqual(records(upper), { question: 'Q' });
+});
+
+test('a copy of joined text leaves out what remains of a removed card', t => {
+  const { store, ids, block, annotate, spaceDoc } = open(t, 'one', 'two');
+  const [upper, lower] = ids;
+  const old = spaceDoc.getMap(`${cards}:${upper}`);
+  old.set('question', 'old');
+  old.set('due', 1);
+  annotate(lower, 'Q');
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(spaceDoc));
+  peer.getMap(`${cards}:${upper}`).set('due', 2);
+  old.clear();
+  native.deleteJoinedBlock(block(lower), upper);
+  Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(peer));
+  const { pluginData } = store
+    .getTransformer([native.snapshotMiddleware(spaceDoc)])
+    .blockToSnapshot(block(upper));
+  assert.deepEqual(pluginData, { [`${cards}:records`]: { question: 'Q' } });
+});

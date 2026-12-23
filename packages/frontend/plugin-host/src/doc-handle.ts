@@ -15,7 +15,12 @@ import {
 import { presence } from './presence';
 import { snapshot } from './read-blocks';
 import { assertReadable } from './read-permission';
-import { joinedRoot, recordMaps, recordsForWriting } from './records';
+import {
+  hasOtherCard,
+  joinedRoot,
+  recordMaps,
+  recordsForWriting,
+} from './records';
 import type { Change, DocState, WorkspaceBinding } from './workspace';
 
 export type DataContext = {
@@ -254,7 +259,7 @@ export function documentHandle(
       const namespace = `ext:${id}`;
       const records = doc.getMap<Json>(`${namespace}:${blockId}`);
       const nested = doc.getMap<Y.Map<Json>>(namespace);
-      const joined = doc.getMap<Y.Map<Y.Map<Json>>>(joinedRoot);
+      const joined = doc.getMap<Y.Map<Json>>(joinedRoot(namespace, blockId));
       const kind = 'event:doc.records';
       const notify = lifetime.timed(kind, callback);
       const emit = (keys: string[], local: boolean, reset: boolean) => {
@@ -266,8 +271,8 @@ export function documentHandle(
         }
       };
       const changed = (event: Y.YMapEvent<Json>) => {
-        // These records hide all others, see `joinedRoot`.
-        const reset = !!joined.get(blockId)?.has(namespace);
+        // This can decide which of several cards the plugin sees.
+        const reset = hasOtherCard(doc, namespace, blockId, records);
         const { local } = event.transaction;
         emit(reset ? [] : [...event.keysChanged], local, reset);
       };
@@ -277,16 +282,10 @@ export function documentHandle(
       ) => {
         const keys = new Set<string>();
         let reset = false;
-        for (const { path, changes } of events) {
-          const [block = blockId, plugin = namespace] = path;
-          if (block !== blockId || plugin !== namespace) {
-            continue;
-          }
-          if (path.length === 2) {
-            changes.keys.forEach((_, key) => keys.add(key));
-          } else {
-            reset ||= changes.keys.has(path.length ? namespace : blockId);
-          }
+        for (const { path, changes, target } of events) {
+          reset ||=
+            !path.length || hasOtherCard(doc, namespace, blockId, target);
+          changes.keys.forEach((_, key) => keys.add(key));
         }
         if (reset || keys.size) {
           emit(reset ? [] : [...keys], transaction.local, reset);

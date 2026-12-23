@@ -5,6 +5,7 @@ import { loadModule, Y } from './load-module.mjs';
 
 const { recordMaps, removeBlockData, replaceBlockData, restoreBlockData } =
   await loadModule('../src/snapshot.ts');
+const { recordsForWriting } = await loadModule('../src/records.ts');
 const { WorkspaceBinding } = await loadModule('../src/workspace.ts');
 const cards = 'ext:org.example.cards';
 const marks = 'ext:org.example.marks';
@@ -128,6 +129,205 @@ test('two devices that join lines to one block at once keep one whole card', () 
       ? { question: 'one', answer: 'one' }
       : { question: 'two' }
   );
+});
+
+// Undo as the editor sets it up: it covers the changes of this device only.
+function device(t, source) {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(source));
+  const history = new Y.UndoManager(doc.getMap('blocks'), {
+    trackedOrigins: new Set(['user']),
+    captureTimeout: 0,
+  });
+  t.after(new WorkspaceBinding().attach(doc, history));
+  return {
+    doc,
+    history,
+    join(from) {
+      doc.transact(() => {
+        replaceBlockData(doc, from, 'upper', true);
+        removeBlockData(doc, from);
+        doc.getMap('blocks').delete(from);
+      }, 'user');
+    },
+  };
+}
+
+function page() {
+  const doc = new Y.Doc();
+  for (const id of ['upper', 'one', 'two']) {
+    doc.getMap('blocks').set(id, new Y.Map());
+  }
+  return doc;
+}
+
+test('Undo of a line join leaves the card of another plugin that joined later', t => {
+  const doc = page();
+  doc.getMap(`${cards}:one`).set('question', 'Q');
+  doc.getMap(`${marks}:two`).set('color', 'red');
+  const a = device(t, doc);
+  const b = device(t, doc);
+  a.join('one');
+  sync(a.doc, b.doc);
+  b.join('two');
+  sync(a.doc, b.doc);
+  const both = [{ question: 'Q' }, { color: 'red' }];
+  const upper = ({ doc }) => [
+    seen(doc, cards, 'upper'),
+    seen(doc, marks, 'upper'),
+  ];
+  assert.deepEqual([upper(a), upper(b)], [both, both]);
+
+  a.history.undo();
+  sync(a.doc, b.doc);
+  for (const side of [a, b]) {
+    assert.deepEqual(upper(side), [{}, { color: 'red' }]);
+    assert.deepEqual(seen(side.doc, cards, 'one'), { question: 'Q' });
+  }
+  a.history.redo();
+  sync(a.doc, b.doc);
+  assert.deepEqual([upper(a), upper(b)], [both, both]);
+  b.history.undo();
+  sync(a.doc, b.doc);
+  assert.deepEqual(upper(a), [{ question: 'Q' }, {}]);
+  assert.deepEqual(seen(a.doc, marks, 'two'), { color: 'red' });
+});
+
+test('Undo of a line join leaves the card of the same plugin that joined at once', t => {
+  const doc = page();
+  for (const id of ['one', 'two']) {
+    doc.getMap(`${cards}:${id}`).set('question', id);
+  }
+  // Either card can be the one that shows first.
+  for (const [first, second] of [
+    ['one', 'two'],
+    ['two', 'one'],
+  ]) {
+    const a = device(t, doc);
+    const b = device(t, doc);
+    a.join(first);
+    b.join(second);
+    sync(a.doc, b.doc);
+    a.history.undo();
+    sync(a.doc, b.doc);
+    for (const side of [a, b]) {
+      assert.deepEqual(seen(side.doc, cards, 'upper'), { question: second });
+      assert.deepEqual(seen(side.doc, cards, first), { question: first });
+    }
+  }
+});
+
+test('what an offline device changed in a removed card never hides a joined one', () => {
+  const old = { question: 'old', answer: 'old', due: 1 };
+  const card = { question: 'Q', answer: 'A' };
+  const shapes = {
+    named: doc =>
+      Object.entries(old).forEach(([key, value]) =>
+        doc.getMap(`${cards}:upper`).set(key, value)
+      ),
+    // From an older archive. New changes go to the named root.
+    nested: doc =>
+      doc.getMap(cards).set('upper', new Y.Map(Object.entries(old))),
+  };
+  for (const [shape, fill] of Object.entries(shapes)) {
+    for (const key of ['due', 'note']) {
+      const doc = page();
+      fill(doc);
+      Object.entries(card).forEach(([name, value]) =>
+        doc.getMap(`${cards}:one`).set(name, value)
+      );
+      const peer = new Y.Doc();
+      sync(doc, peer);
+      recordMaps(doc, cards, 'upper').forEach(map => map.clear());
+      replaceBlockData(doc, 'one', 'upper', true);
+      removeBlockData(doc, 'one');
+      recordsForWriting(peer, cards, 'upper').set(key, 2);
+      sync(doc, peer);
+      for (const side of [doc, peer]) {
+        assert.deepEqual(seen(side, cards, 'upper'), card, `${shape} ${key}`);
+        // Copies and moves take the whole card too.
+        replaceBlockData(side, 'upper', 'copy');
+        assert.deepEqual(seen(side, cards, 'copy'), card);
+      }
+
+      // The next write keeps the card. The leftover does not come back.
+      recordsForWriting(doc, cards, 'upper').set('answer', 'New');
+      sync(doc, peer);
+      assert.deepEqual(seen(peer, cards, 'upper'), { ...card, answer: 'New' });
+      recordsForWriting(peer, cards, 'upper').clear();
+      assert.deepEqual(seen(peer, cards, 'upper'), {});
+    }
+  }
+});
+
+test('a joined card without an optional record still wins over a leftover', () => {
+  const doc = page();
+  const upper = doc.getMap(`${cards}:upper`);
+  const lower = doc.getMap(`${cards}:one`);
+  for (const key of ['question', 'answer', 'due']) {
+    upper.set(key, 'old');
+    lower.set(key, 'new');
+  }
+  const peer = new Y.Doc();
+  sync(doc, peer);
+  peer.getMap(`${cards}:upper`).set('due', 'later');
+  upper.clear();
+  replaceBlockData(doc, 'one', 'upper', true);
+  recordsForWriting(doc, cards, 'upper').delete('due');
+  sync(doc, peer);
+  const card = { question: 'new', answer: 'new' };
+  assert.deepEqual(seen(doc, cards, 'upper'), card);
+  assert.deepEqual(seen(peer, cards, 'upper'), card);
+});
+
+test('a card that another device wrote anew hides a joined one as before', () => {
+  const doc = page();
+  const upper = doc.getMap(`${cards}:upper`);
+  upper.set('question', 'old');
+  upper.set('answer', 'old');
+  doc.getMap(`${cards}:one`).set('question', 'Q');
+  upper.clear();
+  const peer = new Y.Doc();
+  sync(doc, peer);
+  replaceBlockData(doc, 'one', 'upper', true);
+  peer.getMap(`${cards}:upper`).set('question', 'peer');
+  peer.getMap(`${cards}:upper`).set('answer', 'peer');
+  sync(doc, peer);
+  const card = { question: 'peer', answer: 'peer' };
+  assert.deepEqual(seen(doc, cards, 'upper'), card);
+  assert.deepEqual(seen(peer, cards, 'upper'), card);
+});
+
+test('a card can join a block whose older card was emptied', () => {
+  for (const joined of [true, false]) {
+    const doc = page();
+    doc.getMap(cards).set('upper', new Y.Map([['question', 'old']]));
+    doc.getMap(cards).get('upper').clear();
+    doc.getMap(cards).set('one', new Y.Map([['question', 'nested']]));
+    doc.getMap(`${cards}:one`).set('answer', 'named');
+    replaceBlockData(doc, 'one', 'upper', joined);
+    removeBlockData(doc, 'one');
+    assert.deepEqual(seen(doc, cards, 'upper'), {
+      question: 'nested',
+      answer: 'named',
+    });
+  }
+});
+
+test('a new card on a joined line does not belong to the Undo of that join', t => {
+  const doc = page();
+  doc.getMap(`${cards}:one`).set('question', 'Q');
+  const a = device(t, doc);
+  const b = device(t, doc);
+  a.join('one');
+  sync(a.doc, b.doc);
+  recordsForWriting(b.doc, cards, 'upper').clear();
+  recordsForWriting(b.doc, cards, 'upper').set('question', 'new');
+  sync(a.doc, b.doc);
+  a.history.undo();
+  sync(a.doc, b.doc);
+  assert.deepEqual(seen(a.doc, cards, 'upper'), { question: 'new' });
+  assert.deepEqual(seen(b.doc, cards, 'one'), { question: 'Q' });
 });
 
 test('a type change is one Undo step and converges with an offline peer', () => {
