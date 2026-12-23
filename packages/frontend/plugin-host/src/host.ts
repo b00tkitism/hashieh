@@ -94,6 +94,8 @@ export class Host {
   server?: CatalogServer;
 
   private readonly stalledJobs: StalledJobs = { total: 0 };
+  /** Plugins that the last start kept out, and the reason they show for it. */
+  private readonly keptOut = new Map<Entry, string>();
   private readonly commands = new Map<string, Entry>();
   private readonly handlers = new Map<string, Handler>();
   private readonly preferences: PluginPreferences;
@@ -358,6 +360,7 @@ export class Host {
       } else {
         entry.status = 'disabled';
         entry.reason = reason;
+        this.keptOut.set(entry, reason);
       }
     }
     for (const id of order) {
@@ -381,6 +384,28 @@ export class Host {
         remaining.set(id, this.requireEntry(id).manifest);
       }
       await this.configureAll(remaining);
+    }
+  }
+
+  // Another plugin changed, which can settle the reason or replace it.
+  private updateKeptOut() {
+    for (const [entry, reason] of this.keptOut) {
+      if (entry.reason !== reason) {
+        // It has started since then, or shows something newer.
+        this.keptOut.delete(entry);
+      }
+    }
+    if (!this.keptOut.size) {
+      return;
+    }
+    const issues = this.enableIssues();
+    for (const entry of this.keptOut.keys()) {
+      entry.reason = issues.get(entry.manifest.id);
+      if (entry.reason === undefined) {
+        this.keptOut.delete(entry);
+      } else {
+        this.keptOut.set(entry, entry.reason);
+      }
     }
   }
 
@@ -804,6 +829,7 @@ export class Host {
       }
     } finally {
       // Dependents may already have changed state before a later save failed.
+      this.updateKeptOut();
       this.update();
     }
   }
@@ -950,6 +976,7 @@ export class Host {
       this.showStopped(stopped);
     }
     if (changed) {
+      this.updateKeptOut();
       this.update();
     }
   }

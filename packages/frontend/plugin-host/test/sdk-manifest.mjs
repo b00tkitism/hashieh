@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import Ajv from 'ajv';
-import { createKeybindingsHandler } from 'tinykeys';
 import ts from 'typescript';
 
 import { loadModule } from './load-module.mjs';
@@ -62,53 +61,101 @@ export async function checkManifests(sdk, slotProps) {
   };
 }
 
-// Doctor may only reject a key name that the app's own matcher ignores.
+// Doctor rejects a shortcut exactly if neither AFFiNE's matcher nor the one of
+// the host can run it on any system, and warns if only some of them can.
 async function checkShortcuts(sdk) {
   const { checkShortcut, codes, keys } = await import(
     pathToFileURL(resolve(sdk, 'packages/cli/shortcuts.mjs')).href
   );
-  const previous = globalThis.KeyboardEvent;
-  globalThis.KeyboardEvent = class {
-    getModifierState = () => false;
-    constructor(key, code) {
+  class KeyboardEvent {
+    constructor(key, code, held) {
       Object.assign(this, { key, code });
+      this.getModifierState = name => held.includes(name);
     }
-  };
-  try {
-    const fires = (binding, key, code) => {
-      let count = 0;
-      createKeybindingsHandler({ [binding]: () => count++ })(
-        new KeyboardEvent(key, code)
-      );
-      return count === 1;
-    };
-    const cases = [
-      ...[...keys].flatMap(name =>
-        [name, name.toLowerCase(), name.toUpperCase()].map(binding => [
-          binding,
-          name,
-          'Other',
-        ])
-      ),
-      ...[...codes].flatMap(name =>
-        [name, name.toLowerCase()].map(binding => [binding, 'Other', name])
-      ),
-    ];
-    for (const [binding, key, code] of cases) {
-      const { errors } = checkShortcut(binding);
-      if (fires(binding, key, code)) {
-        assert.deepEqual(errors, [], binding);
-      } else {
-        const other = [...keys].some(
-          name => name.toLowerCase() === binding.toLowerCase()
-        );
-        assert.equal(errors.length > 0, !other, binding);
-      }
-    }
-    return cases.length;
-  } finally {
-    globalThis.KeyboardEvent = previous;
+    composedPath = () => [];
   }
+  const systems = [];
+  for (const [platform, $mod] of [
+    ['Linux x86_64', 'Control'],
+    ['MacIntel', 'Meta'],
+  ]) {
+    const globals = { KeyboardEvent, navigator: { platform } };
+    const { createKeybindingsHandler } = await loadModule(
+      import.meta.resolve('tinykeys'),
+      globals
+    );
+    const window = new EventTarget();
+    let listener;
+    window.addEventListener = (_, run) => (listener = run);
+    const { bindKeys } = await loadModule('../src/keybindings.ts', {
+      ...globals,
+      window,
+    });
+    systems.push({
+      $mod,
+      fires(binding, event) {
+        let app = 0;
+        let plugin = 0;
+        createKeybindingsHandler({ [binding]: () => app++ })(event);
+        bindKeys(binding, () => plugin++, false);
+        listener(event);
+        assert.equal(plugin, app, `${platform}: ${binding}`);
+        return app === 1;
+      },
+    });
+  }
+
+  // A modifier is already held when the browser reports its own press.
+  const modifiers = ['Shift', 'Control', 'Alt', 'Meta'];
+  const presses = [
+    ...[...keys].map(key => ({ name: key, key, code: 'Other' })),
+    ...[...codes].map(code => ({
+      name: code,
+      key: modifiers.find(name => code.startsWith(name)) ?? 'Other',
+      code,
+    })),
+    // The same key on many keyboards for Windows and Linux.
+    { name: 'AltRight', key: 'AltGraph', code: 'AltRight' },
+  ];
+  const names = [...keys, ...codes];
+  const modifierNames = names.filter(name =>
+    /^(?:Shift|Control|Alt|Meta)(?:Left|Right)?$/.test(name)
+  );
+  const cases = [
+    ...names.map(name => ({ held: [], name })),
+    ...['$mod', ...modifiers].flatMap(held =>
+      modifierNames.map(name => ({ held: [held], name }))
+    ),
+  ].flatMap(({ held, name }) =>
+    [...new Set([name, name.toLowerCase(), name.toUpperCase()])].map(key => ({
+      held,
+      key,
+      binding: [...held, key].join('+'),
+    }))
+  );
+  for (const { held, key, binding } of cases) {
+    const works = systems.map(system =>
+      presses.some(
+        press =>
+          press.name.toLowerCase() === key.toLowerCase() &&
+          // Apple keyboards have no AltGr.
+          !(press.key === 'AltGraph' && system.$mod === 'Meta') &&
+          system.fires(
+            binding,
+            new KeyboardEvent(press.key, press.code, [
+              press.key,
+              ...held.map(name => (name === '$mod' ? system.$mod : name)),
+            ])
+          )
+      )
+    );
+    const { errors, warnings } = checkShortcut(binding);
+    assert.equal(errors.length > 0, !works.some(Boolean), binding);
+    if (!errors.length) {
+      assert.equal(warnings.length > 0, !works.every(Boolean), binding);
+    }
+  }
+  return cases.length;
 }
 
 function paths(issue) {

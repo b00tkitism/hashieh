@@ -370,7 +370,8 @@ test('a plugin that takes over does not displace one that is already running', a
   assert.equal(third.status, 'configured');
 });
 
-test('the settings let a user disable a failed plugin and then install its rival', async () => {
+/** Renders the plugin rows of the settings and presses their buttons. */
+async function showRows(t, runtime) {
   const window = new Window();
   const globals = {
     window,
@@ -384,99 +385,202 @@ test('the settings let a user disable a failed plugin and then install its rival
     window,
     document: window.document,
   });
-  try {
-    const { createRoot } = await import('react-dom/client');
-    const React = await import('react');
-    const [first, second] = rivals;
-    const saved = [];
-    const runtime = createHost({
-      setEnabled: async (...change) => {
-        saved.push(change.slice(0, 2));
-      },
-    });
-    await runtime.load([
-      {
-        ...rival(first, [], graphCommand),
-        load: async () => ({
-          activate() {
-            throw new Error('Broken');
-          },
-        }),
-      },
-      {
-        ...rival(second, [], graphCommand),
-        installed: false,
-        enabled: false,
-      },
-    ]);
-    await runtime.start();
-    assert.equal(runtime.entries.get(first).status, 'failed');
-    const labels = new Proxy(
-      {},
-      { get: (_, key) => () => String(key).split('.').at(-1) }
-    );
-    const { PluginRow } = await loadModule(
-      '../src/plugin-row.tsx',
-      { ...globals, React },
-      {
-        react: React,
-        '@affine/i18n': { useI18n: () => labels, I18n: labels },
-        './runtime': { host: runtime, usePluginRevision: () => 0 },
-      }
-    );
-    const { act, createElement } = React;
-    const el = window.document.createElement('div');
-    window.document.body.append(el);
-    const root = createRoot(el);
-    let operation;
-    const press = async (pluginId, label) => {
-      const issues = runtime.enableIssues();
-      await act(async () =>
-        root.render(
-          [...runtime.entries.values()].map(entry =>
-            createElement(PluginRow, {
-              key: entry.manifest.id,
-              entry,
-              blocked: issues.get(entry.manifest.id),
-              runtime,
-              busy: false,
-              open: false,
-              toggle() {},
-              perform(run) {
-                operation = run();
-              },
-            })
-          )
+  let root;
+  t.after(async () => {
+    try {
+      await React.act(async () => root?.unmount());
+    } finally {
+      Object.assign(globalThis, previous);
+      window.close();
+    }
+  });
+  const { createRoot } = await import('react-dom/client');
+  const React = await import('react');
+  const labels = new Proxy(
+    {},
+    { get: (_, key) => () => String(key).split('.').at(-1) }
+  );
+  const { PluginRow } = await loadModule(
+    '../src/plugin-row.tsx',
+    { ...globals, React },
+    {
+      react: React,
+      '@affine/i18n': { useI18n: () => labels, I18n: labels },
+      './runtime': { host: runtime, usePluginRevision: () => 0 },
+    }
+  );
+  const { act, createElement } = React;
+  const el = window.document.createElement('div');
+  window.document.body.append(el);
+  root = createRoot(el);
+  let operation;
+  const row = async pluginId => {
+    const issues = runtime.enableIssues();
+    await act(async () =>
+      root.render(
+        [...runtime.entries.values()].map(entry =>
+          createElement(PluginRow, {
+            key: entry.manifest.id,
+            entry,
+            blocked: issues.get(entry.manifest.id),
+            runtime,
+            busy: false,
+            open: false,
+            toggle() {},
+            perform(run) {
+              operation = run();
+            },
+          })
         )
-      );
-      const button = [
-        ...el.querySelectorAll(`[data-plugin="${pluginId}"] button`),
-      ].find(
-        item => (item.getAttribute('aria-label') ?? item.textContent) === label
-      );
-      assert(button, `${pluginId} has no ${label} button`);
-      if (button.disabled) {
-        return false;
-      }
-      await act(async () => button.click());
-      await operation;
-      return true;
-    };
-    assert.equal(await press(second, 'install'), false);
-    assert.equal(await press(first, 'Disable'), true);
-    assert.deepEqual(saved, [[first, false]]);
-    const { status, reason } = runtime.entries.get(first);
-    assert.deepEqual(
-      { status, reason },
-      { status: 'disabled', reason: undefined }
+      )
     );
-    assert.equal(await press(second, 'install'), true);
-    assert.equal(await runtime.execute('graph.open'), second);
-    await act(async () => root.unmount());
-  } finally {
-    Object.assign(globalThis, previous);
-    window.close();
+    return el.querySelector(`[data-plugin="${pluginId}"]`);
+  };
+  const press = async (pluginId, label) => {
+    const button = [...(await row(pluginId)).querySelectorAll('button')].find(
+      item => (item.getAttribute('aria-label') ?? item.textContent) === label
+    );
+    assert(button, `${pluginId} has no ${label} button`);
+    if (button.disabled) {
+      return false;
+    }
+    await act(async () => button.click());
+    await operation;
+    return true;
+  };
+  return { row, press };
+}
+
+test('the settings let a user disable a failed plugin and then install its rival', async t => {
+  const [first, second] = rivals;
+  const saved = [];
+  const runtime = createHost({
+    setEnabled: async (...change) => {
+      saved.push(change.slice(0, 2));
+    },
+  });
+  await runtime.load([
+    {
+      ...rival(first, [], graphCommand),
+      load: async () => ({
+        activate() {
+          throw new Error('Broken');
+        },
+      }),
+    },
+    {
+      ...rival(second, [], graphCommand),
+      installed: false,
+      enabled: false,
+    },
+  ]);
+  await runtime.start();
+  assert.equal(runtime.entries.get(first).status, 'failed');
+  const { press } = await showRows(t, runtime);
+  assert.equal(await press(second, 'install'), false);
+  assert.equal(await press(first, 'Disable'), true);
+  assert.deepEqual(saved, [[first, false]]);
+  const { status, reason } = runtime.entries.get(first);
+  assert.deepEqual(
+    { status, reason },
+    { status: 'disabled', reason: undefined }
+  );
+  assert.equal(await press(second, 'install'), true);
+  assert.equal(await runtime.execute('graph.open'), second);
+});
+
+test('settling a conflict in the settings removes the request to settle it', async t => {
+  const [first, second] = rivals;
+  const runtime = createHost();
+  await runtime.load(rivals.map(pluginId => rival(pluginId, [], graphCommand)));
+  await runtime.start();
+  const { row, press } = await showRows(t, runtime);
+  assert.match((await row(second)).textContent, /Disable First/);
+  assert.equal(await press(first, 'Disable'), true);
+  const settled = await row(second);
+  assert.doesNotMatch(settled.textContent, /Disable First/);
+  assert.equal(settled.querySelector('[role="alert"]'), null);
+  assert.equal(await press(second, 'Enable'), true);
+  assert.equal(await runtime.execute('graph.open'), second);
+});
+
+test('why a plugin was kept out follows every later change', async () => {
+  const [first, second] = rivals;
+  const child = 'org.example.child';
+  const start = async () => {
+    const storage = memory();
+    const runtime = createHost({
+      storage,
+      setEnabled: async (key, enabled, { approval }) =>
+        storage.setItem(
+          `enabled:${key}`,
+          enabled ? approval : `disabled:${approval}`
+        ),
+    });
+    const sources = [
+      rival(first, [], graphCommand),
+      rival(second, [], graphCommand),
+      fixture(child, { dependencies: { [second]: '^1' } }),
+    ];
+    for (const source of sources) {
+      source.savedApproval = source.approval;
+      storage.setItem(`enabled:${source.manifest.id}`, source.approval);
+    }
+    await runtime.load(sources);
+    await runtime.start();
+    const reason = key => runtime.entries.get(key).reason;
+    assert.match(reason(second), /Disable First/);
+    assert.match(reason(child), /Disable First/);
+    return { runtime, reason };
+  };
+  const settle = {
+    disabled: runtime => runtime.enable(first, false),
+    removed: runtime => runtime.removeCatalogPlugin(first),
+    'disabled in another window': runtime => {
+      const { approval } = runtime.entries.get(first).source;
+      runtime.storage.setItem(`enabled:${first}`, `disabled:${approval}`);
+      runtime.reconcile();
+    },
+  };
+  for (const [name, change] of Object.entries(settle)) {
+    const { runtime, reason } = await start();
+    await change(runtime);
+    assert.equal(reason(second), undefined, name);
+    // It needs the second one, and nothing else any more.
+    assert.match(reason(child), /^Enable Second/, name);
   }
+
+  const { runtime, reason } = await start();
+  // Unrelated changes keep the explanation, and a choice of the user has none.
+  await runtime.enable(child, false);
+  assert.equal(reason(child), undefined);
+  assert.match(reason(second), /Disable First/);
+  await runtime.enable(first, false);
+  await runtime.enable(second, true);
+  assert.equal(reason(second), undefined);
+  assert.equal(reason(child), undefined);
+});
+
+test('settling a conflict keeps the message about a failed download', async () => {
+  const [first, second] = rivals;
+  const runtime = createHost();
+  await runtime.load([
+    rival(first, [], graphCommand),
+    {
+      ...rival(second, [], graphCommand),
+      verifyFiles: async () => {
+        throw new Error('Integrity mismatch');
+      },
+    },
+    fixture(id),
+  ]);
+  await runtime.start();
+  await runtime.enable(first, false);
+  await runtime.enable(second, true);
+  const { reason } = runtime.entries.get(second);
+  assert.match(reason, /Integrity mismatch/);
+  await runtime.enable(id, false);
+  assert.equal(runtime.entries.get(second).reason, reason);
 });
 
 test('the update prompt names servers and optional capabilities', async () => {
