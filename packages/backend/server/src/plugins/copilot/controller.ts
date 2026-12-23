@@ -238,6 +238,8 @@ export class CopilotController implements BeforeApplicationShutdown {
       // An orderly close does not abort `connection.signal`, so that a chat can
       // finish without its reader. A plugin's answer has no other reader.
       const closed = new AbortController();
+      // It can also have closed before, while the request was authenticated.
+      if (req.socket.destroyed) closed.abort();
       const signal = plugin ? closed.signal : connection.signal;
       let endBeforePromiseResolve = false;
       connection.onConnectionClosed(isAborted => {

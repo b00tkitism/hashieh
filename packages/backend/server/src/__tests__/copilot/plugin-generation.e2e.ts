@@ -163,6 +163,42 @@ async function connect(app: TestingApp, sessionId: string) {
   return request;
 }
 
+const closings = [
+  ['an orderly close', 'destroy'],
+  ['a reset', 'resetAndDestroy'],
+] as const;
+
+/**
+ * Sends a request whose connection is gone when its handler starts, because
+ * the authentication outlasts it, as it can on a loaded server.
+ */
+async function closeBeforeHandler(
+  t: ExecutionContext<{ app: TestingApp }>,
+  path: string,
+  stop: (typeof closings)[number][1]
+) {
+  const { canActivate } = AuthGuard.prototype;
+  const restore = () => {
+    AuthGuard.prototype.canActivate = canActivate;
+  };
+  t.teardown(restore);
+  let guarded = false;
+  AuthGuard.prototype.canActivate = async function (context) {
+    const allowed = await canActivate.call(this, context);
+    const { socket } = context.switchToHttp().getRequest();
+    // `once` from node:events would reject at the error of a reset.
+    const closed = new Promise(resolve => socket.once('close', resolve));
+    request.socket?.[stop]();
+    if (!socket.closed) await closed;
+    guarded = true;
+    return allowed;
+  };
+  const request = open(t.context.app, path);
+  request.on('error', () => {});
+  t.true(await eventually(async () => guarded));
+  restore();
+}
+
 async function eventually(check: () => Promise<boolean>) {
   for (let attempt = 0; attempt < 100; attempt++) {
     if (await check()) return true;
@@ -432,41 +468,61 @@ test('every hosted request counts, whatever shares its session', async t => {
   }
 });
 
-test('a connection that closes before the handler starts is not answered', async t => {
-  const { app, db, models } = t.context;
-  const { user, session } = await prepare(t);
-  const sessionId = await session();
-  const messageId = await createCopilotMessage(app, sessionId, secret);
-  provider.hang = true;
+for (const [name, stop] of closings) {
+  test(`a plugin request that ends in ${name} before the handler starts is not answered`, async t => {
+    const { app, db, models } = t.context;
+    const { user, session } = await prepare(t);
+    const sessionId = await session();
+    const messageId = await createCopilotMessage(app, sessionId, secret);
+    provider.hang = true;
 
-  // The authentication outlasts the connection, as it can on a loaded server.
-  const { canActivate } = AuthGuard.prototype;
-  let guarded = false;
-  t.teardown(() => {
-    AuthGuard.prototype.canActivate = canActivate;
+    await closeBeforeHandler(t, endpoint(sessionId, messageId), stop);
+    t.true(
+      await eventually(
+        async () =>
+          !!(await db.aiSession.findUnique({ where: { id: sessionId } }))
+            ?.deletedAt
+      )
+    );
+    t.is(provider.calls.length, 0);
+    t.is(await db.aiSessionMessage.count({ where: { sessionId } }), 0);
+    t.is(await models.copilotSession.countUserMessages(user.id), 0);
   });
-  AuthGuard.prototype.canActivate = async function (context) {
-    const allowed = await canActivate.call(this, context);
-    const { socket } = context.switchToHttp().getRequest();
-    request.destroy();
-    if (!socket.closed) await once(socket, 'close');
-    guarded = true;
-    return allowed;
-  };
-  const request = open(app, endpoint(sessionId, messageId));
-  request.on('error', () => {});
-  t.true(await eventually(async () => guarded));
-  t.true(
-    await eventually(
-      async () =>
-        !!(await db.aiSession.findUnique({ where: { id: sessionId } }))
-          ?.deletedAt
-    )
-  );
-  t.is(provider.calls.length, 0);
-  t.is(await db.aiSessionMessage.count({ where: { sessionId } }), 0);
-  t.is(await models.copilotSession.countUserMessages(user.id), 0);
-});
+
+  test(`a chat is still answered after ${name} before the handler starts`, async t => {
+    const { app, db, models } = t.context;
+    const { user, session } = await prepare(t);
+    for (const [index, path] of ['stream', 'stream-object'].entries()) {
+      const sessionId = await session();
+      const messageId = await createCopilotMessage(app, sessionId, 'question');
+      await closeBeforeHandler(
+        t,
+        `/api/copilot/chat/${sessionId}/${path}?messageId=${messageId}`,
+        stop
+      );
+      const messages = () =>
+        db.aiSessionMessage.findMany({
+          where: { sessionId },
+          orderBy: { createdAt: 'asc' },
+          select: { role: true, content: true },
+        });
+      await eventually(async () => (await messages()).length === 2);
+      t.deepEqual(
+        await messages(),
+        [
+          { role: 'user', content: 'question' },
+          { role: 'assistant', content: 'draft' },
+        ],
+        path
+      );
+      t.is(
+        await models.copilotSession.countUserMessages(user.id),
+        index + 1,
+        path
+      );
+    }
+  });
+}
 
 test('a request that is stopped before it is sent does not count', async t => {
   const { app, db, models } = t.context;
