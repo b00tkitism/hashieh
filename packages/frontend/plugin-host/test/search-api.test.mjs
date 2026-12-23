@@ -128,6 +128,10 @@ test('index changes reach a plugin until it stops listening or the workspace clo
   assert.equal(watching.size, 1);
   runtime.binding.set();
   assert.equal(watching.size, 0);
+  assert.equal(
+    ctx.diagnostics.snapshot().resources['event:search.index'],
+    undefined
+  );
 });
 
 test('content providers are checked, named and counted', async t => {
