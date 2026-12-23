@@ -93,7 +93,11 @@ export type AICreatedMessage = {
 export type AIWithdrawOutcome = 'withdrawn' | 'accepted' | 'unsupported';
 
 export function resolveError(err: any) {
-  return codeToError(toUserFriendlyError(err));
+  const original = toUserFriendlyError(err);
+  const error = codeToError(original);
+  // Chat has one error for most failures. Plugins are told them apart.
+  error.cause = original;
+  return error;
 }
 
 export function handleError(src: any) {

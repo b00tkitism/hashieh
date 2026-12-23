@@ -1,3 +1,5 @@
+import { UserFriendlyError } from '@affine/error';
+
 export type PluginAIErrorCode =
   | 'cancelled'
   | 'offline'
@@ -26,12 +28,18 @@ export function pluginAIError(error: unknown): PluginAIError {
     return new PluginAIError('provider');
   }
   const record = error as Record<string, unknown>;
+  // CopilotClient puts most failures into one general chat error.
+  if (record.cause instanceof UserFriendlyError) {
+    return pluginAIError(record.cause);
+  }
   if (record.name === 'AbortError' || record.type === 'REQUEST_ABORTED') {
     return new PluginAIError('cancelled');
   }
   // FetchService gives a failed connection the status of a gateway timeout.
   if (record.type === 'NETWORK_ERROR') {
-    return new PluginAIError('transport');
+    return new PluginAIError(
+      record.code === 'GATEWAY_TIMEOUT' ? 'timeout' : 'transport'
+    );
   }
   if (
     record.status === 401 ||

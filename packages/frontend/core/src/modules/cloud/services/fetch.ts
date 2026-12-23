@@ -91,7 +91,8 @@ export class FetchService extends Service {
         logger.debug('network error', error);
         throw new UserFriendlyError({
           status: 504,
-          code: 'NETWORK_ERROR',
+          // The type also stands for a connection that failed.
+          code: 'GATEWAY_TIMEOUT',
           type: 'NETWORK_ERROR',
           name: 'NETWORK_ERROR',
           message: 'Gateway Timeout',
