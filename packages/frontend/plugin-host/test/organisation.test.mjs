@@ -390,6 +390,8 @@ function fakeServer(me = { id: 'u1', label: 'Ada', avatar: '/ada.png' }) {
   };
   const gql = async ({ query, variables }) => {
     calls.push(query.id);
+    // What happens while the server works on the request.
+    server.meanwhile?.(query.id);
     return answer(() => operations[query.id](structuredClone(variables)));
   };
   server.gql = gql;
@@ -721,4 +723,273 @@ test('comments reject what cannot be done', async t => {
   await settle();
   host.binding.set();
   await assert.rejects(pending, code('closed'));
+});
+
+/** The models of an open editor on the note. */
+function editor(space, id) {
+  const store = space.workspace.docCollection.docs.get(id).getStore();
+  store.load();
+  const [root] = store.getModelsByFlavour('affine:note');
+  const add = flavour => store.addBlock(flavour, {}, root);
+  const marks = block => ({ ...store.getModelById(block).props.comments });
+  /** As the app marks a block for a comment of the user. */
+  const userMarks = (block, comment) => {
+    const model = store.getModelById(block);
+    store.updateBlock(model, {
+      comments: { [comment]: true, ...model.props.comments },
+    });
+  };
+  return { store, add, marks, userMarks };
+}
+
+const anchorsById = async ({ ctx, ws }, id) =>
+  Object.fromEntries(
+    (await ctx.comments.list(ws, id)).map(item => [item.id, item.anchors])
+  );
+
+for (const flavour of ['affine:image', 'affine:table']) {
+  test(`an open editor sees the marks of a ${flavour} block`, async t => {
+    const server = fakeServer();
+    const space = await cloud(t, server);
+    const { ctx, ws } = space;
+    const { id } = await note(space);
+    const { add, marks, userMarks } = editor(space, id);
+    const block = add(flavour);
+
+    const first = await ctx.comments.create(ws, id, {
+      text: 'One',
+      blockId: block,
+    });
+    assert.deepEqual(first.anchors, [{ blockId: block }]);
+    assert.deepEqual(marks(block), { [first.id]: true });
+    const second = await ctx.comments.create(ws, id, {
+      text: 'Two',
+      blockId: block,
+    });
+    assert.deepEqual(marks(block), { [first.id]: true, [second.id]: true });
+
+    await ctx.comments.resolve(ws, id, first.id);
+    assert.deepEqual(marks(block), { [first.id]: false, [second.id]: true });
+    await ctx.comments.remove(ws, id, first.id);
+    assert.deepEqual(marks(block), { [second.id]: true });
+
+    // The next comment of the user keeps what the plugin did.
+    server.comments.push({
+      ...server.comments[0],
+      id: 'user1',
+    });
+    userMarks(block, 'user1');
+    assert.deepEqual(marks(block), { user1: true, [second.id]: true });
+    assert.deepEqual(await anchorsById(space, id), {
+      [second.id]: [{ blockId: block }],
+      user1: [{ blockId: block }],
+    });
+    await ctx.comments.remove(ws, id, 'user1');
+    assert.deepEqual(marks(block), { [second.id]: true });
+  });
+}
+
+test('marks on canvas elements are resolved and removed', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws, workspace } = space;
+  const { id } = await note(space);
+  const made = await ctx.comments.create(ws, id, { text: 'On a shape' });
+  const { store } = editor(space, id);
+  const [page] = store.getModelsByFlavour('affine:page');
+  const canvas = store.addBlock('affine:surface', {}, page.id);
+  const elements = workspace.docCollection.docs
+    .get(id)
+    .spaceDoc.getMap('blocks')
+    .get(canvas)
+    .get('prop:elements')
+    .get('value');
+  // The app stores the marks as a plain object.
+  const element = new elements.constructor([
+    ['type', 'shape'],
+    ['id', 'el'],
+    ['index', 'a0'],
+    ['xywh', '[0,0,100,100]'],
+    ['comments', { [made.id]: true, other: true }],
+  ]);
+  elements.set('el', element);
+
+  assert.deepEqual((await anchorsById(space, id))[made.id], [
+    { blockId: canvas, elementId: 'el' },
+  ]);
+  await ctx.comments.resolve(ws, id, made.id);
+  assert.deepEqual(element.get('comments'), { [made.id]: false, other: true });
+  await ctx.comments.remove(ws, id, made.id);
+  assert.deepEqual(element.get('comments'), { other: true });
+});
+
+test('changing the words keeps the attachments', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws } = space;
+  const { id, block } = await note(space);
+  const made = await ctx.comments.create(ws, id, {
+    text: 'With a picture',
+    blockId: block,
+  });
+  const reply = await ctx.comments.reply(ws, id, made.id, 'And a file');
+  const attachments = [{ id: 'f', url: '/f.png' }];
+  const [stored] = server.comments;
+  Object.assign(stored.content, { attachments, mode: 'edgeless' });
+  Object.assign(stored.replies[0].content, { attachments });
+
+  await ctx.comments.update(ws, id, made.id, 'New words');
+  await ctx.comments.update(ws, id, reply.id, 'Other words');
+  assert.deepEqual(stored.content.attachments, attachments);
+  assert.equal(stored.content.mode, 'edgeless');
+  assert.equal(stored.content.preview, 'Hello brave world');
+  assert.deepEqual(stored.replies[0].content.attachments, attachments);
+  const [now] = await ctx.comments.list(ws, id);
+  assert.deepEqual(
+    [now.text, now.replies[0].text],
+    ['New words', 'Other words']
+  );
+});
+
+test('a new comment marks its words if the text changes meanwhile', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws, workspace } = space;
+  const { id, block } = await note(space);
+  const text = workspace.docCollection.docs
+    .get(id)
+    .spaceDoc.getMap('blocks')
+    .get(block)
+    .get('prop:text');
+  const whileCreating = change => {
+    server.meanwhile = name => {
+      if (name === 'createCommentMutation') {
+        server.meanwhile = undefined;
+        change();
+      }
+    };
+  };
+  const range = { text: 'Which?', blockId: block, start: 6, length: 5 };
+  const marked = comment =>
+    textDelta(workspace, id, block)
+      .filter(({ attributes }) => attributes?.[`comment-${comment.id}`])
+      .map(({ insert }) => insert)
+      .join('');
+
+  // Before, inside and right after the range.
+  whileCreating(() => {
+    text.insert(11, '!');
+    text.insert(8, '--');
+    text.insert(0, 'Oh! ');
+  });
+  const moved = await ctx.comments.create(ws, id, range);
+  assert.equal(moved.quote, 'brave');
+  assert.equal(marked(moved), 'br--ave');
+  assert.deepEqual(moved.anchors, [{ blockId: block, start: 10, length: 7 }]);
+
+  // The words are gone: it marks nothing else.
+  whileCreating(() => text.delete(0, text.length - 3));
+  const gone = await ctx.comments.create(ws, id, {
+    ...range,
+    start: 0,
+    length: 3,
+  });
+  assert.deepEqual(gone.anchors, []);
+  assert.equal(marked(gone), '');
+});
+
+test('a note that is not downloaded does not look unmarked', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws, workspace } = space;
+  workspace.docCollection.meta.addDocMeta({
+    id: 'remote',
+    title: 'Remote',
+    tags: [],
+    createDate: 1,
+  });
+  // Nothing to look for without comments, and none to mark.
+  assert.deepEqual(await ctx.comments.list(ws, 'remote'), []);
+  await ctx.comments.create(ws, 'remote', { text: 'About it all' });
+  const [stored] = server.comments;
+
+  const errors = [];
+  const seen = [];
+  ctx.comments.watch(
+    ws,
+    'remote',
+    list => seen.push(list),
+    error => errors.push(error.code)
+  );
+  for (const call of [
+    () => ctx.comments.list(ws, 'remote'),
+    () => ctx.comments.create(ws, 'remote', { text: 'x', blockId: 'line' }),
+    () => ctx.comments.resolve(ws, 'remote', stored.id),
+    () => ctx.comments.remove(ws, 'remote', stored.id),
+  ]) {
+    await assert.rejects(call(), code('not_downloaded'));
+  }
+  assert.equal(server.comments.length, 1);
+  assert.equal(stored.resolved, false);
+  await until(() => errors.length > 0, 'the error of the watch');
+  assert.deepEqual([...new Set(errors)], ['not_downloaded']);
+  assert.deepEqual(seen, []);
+
+  // The content arrives.
+  const blocks = workspace.docCollection.docs
+    .get('remote')
+    .spaceDoc.getMap('blocks');
+  blocks.set(
+    'line',
+    new blocks.constructor([['sys:flavour', 'affine:paragraph']])
+  );
+  await until(() => seen.length === 1, 'the comments');
+  assert.deepEqual(seen[0][0].anchors, []);
+});
+
+test('one day with two journals gives the one the app opens', async t => {
+  const { ctx, ws, scope, workspace } = await open(t);
+  const date = '2026-07-08';
+  const first = await ctx.journals.ensure(ws, date);
+  const second = await ctx.docs.create(ws, { title: date });
+  await ctx.docs.updateMeta(ws, second, { journal: date });
+  // Made earlier, but later in the note list, as after a merge of two devices.
+  workspace.docCollection.meta.setDocMeta(second, { createDate: 0 });
+  const opened = scope.get(app.JournalService).journalsByDate$(date).value;
+  assert.deepEqual(
+    opened.map(doc => doc.id),
+    [first, second]
+  );
+  assert.deepEqual(ctx.journals.get(ws, date), [first, second]);
+  assert.equal(await ctx.journals.ensure(ws, date), first);
+});
+
+test('a collection that two devices changed is the copy the app uses', async t => {
+  const first = await open(t);
+  const { ctx, ws } = first;
+  const picked = await ctx.docs.create(ws, { title: 'Picked' });
+  const id = await ctx.collections.create(ws, { name: 'New' });
+  const second = await open(t, { from: first });
+  sync(first, second);
+  await ctx.collections.rename(ws, id, 'One');
+  await second.ctx.collections.rename(second.ws, id, 'Two');
+  sync(first, second);
+  await settle();
+  const stored = () =>
+    first.workspace.rootYDoc.getMap('setting').get('collections').toArray();
+  assert.equal(stored().length, 2);
+  const used = stored()[0].name;
+  assert.deepEqual(
+    (await ctx.collections.list(ws)).map(row => row.name),
+    [used]
+  );
+
+  await ctx.collections.rename(ws, id, 'Final');
+  await ctx.collections.addDoc(ws, id, picked);
+  assert.deepEqual(await ctx.collections.list(ws), [
+    { id, name: 'Final', docIds: [picked], filtered: false },
+  ]);
+  await ctx.collections.remove(ws, id);
+  assert.deepEqual(await ctx.collections.list(ws), []);
+  assert.deepEqual(stored(), []);
 });

@@ -5,9 +5,11 @@ import { DocCommentStore } from '../../core/src/modules/comment/entities/doc-com
 import { SnapshotHelper } from '../../core/src/modules/comment/services/snapshot-helper';
 import type { DocCommentContent } from '../../core/src/modules/comment/types';
 import { WorkspaceDBService } from '../../core/src/modules/db';
+import { DocsService } from '../../core/src/modules/doc';
 import { JournalService } from '../../core/src/modules/journal/services/journal';
 import { FolderStore } from '../../core/src/modules/organize/stores/folder';
 import { WorkspaceMembersStore } from '../../core/src/modules/permissions/stores/members';
+import { getAFFiNEWorkspaceSchema } from '../../core/src/modules/workspace/global-schema';
 import { affineWorkspace } from './affine-workspace';
 import type { Workspace } from './workspace';
 
@@ -92,19 +94,24 @@ export function coreOrganisation(source: Workspace) {
     },
 
     journals: {
-      /** Notes of trashed or deleted journals are still in here. */
-      all: () =>
-        database()
+      /**
+       * In the order of the note list, so that the first one of a date is the
+       * one that the app opens. Trashed and deleted journals are still in here.
+       */
+      all() {
+        const order = new Map(
+          scope
+            .get(DocsService)
+            .list.docs$.value.map((doc, index) => [doc.id, index])
+        );
+        const at = (id: string) => order.get(id) ?? order.size;
+        return database()
           .db.docProperties.find()
           .flatMap(({ id, journal }) =>
-            journal && day.test(journal)
-              ? {
-                  id,
-                  date: journal,
-                  createdAt: docCollection.meta.getDocMeta(id)?.createDate ?? 0,
-                }
-              : []
-          ),
+            journal && day.test(journal) ? { id, date: journal } : []
+          )
+          .sort((a, b) => at(a.id) - at(b.id));
+      },
       /** A new journal note, made as the app makes it, with its template. */
       create(id: string, date: string) {
         journals().ensureJournalByDate(date, id);
@@ -146,7 +153,14 @@ export function coreOrganisation(source: Workspace) {
         collections().createCollection({ name, allowList }),
       update: (id: string, changes: { name?: string; allowList?: string[] }) =>
         collections().updateCollectionInfo(id, changes),
-      remove: (id: string) => collections().deleteCollection(id),
+      /** Every copy, because the app deletes only the first one. */
+      remove(id: string) {
+        rootYDoc.transact(() => {
+          do {
+            collections().deleteCollection(id);
+          } while (storedCollections().some(stored => stored.id === id));
+        });
+      },
       /** The members as the app shows them, and every later change. */
       watchDocs(
         id: string,
@@ -202,6 +216,11 @@ export function coreOrganisation(source: Workspace) {
     },
 
     comments: {
+      /** Whether this kind of block stores each prop path as its own key. */
+      flat(flavour: string) {
+        const schema = getAFFiNEWorkspaceSchema().get(flavour);
+        return schema && !!schema.model.isFlatData;
+      },
       list: (docId: string, after?: string) =>
         commentStore(docId).listComments({ after }),
       subscribe(

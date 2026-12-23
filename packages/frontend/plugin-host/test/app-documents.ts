@@ -11,6 +11,7 @@ export { CollectionStore } from '../../core/src/modules/collection/stores/collec
 export { WorkspaceDBService } from '../../core/src/modules/db/services/db';
 export { DocsService } from '../../core/src/modules/doc';
 export { FavoriteService } from '../../core/src/modules/favorite/services/favorite';
+export { JournalService } from '../../core/src/modules/journal/services/journal';
 export { TemplateDocService } from '../../core/src/modules/template-doc';
 export { WorkbenchService } from '../../core/src/modules/workbench';
 export { workspaceMetadataKey } from '../../core/src/modules/workspace/metadata';

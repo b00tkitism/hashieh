@@ -35,11 +35,15 @@ function checkName(name: unknown) {
 export function collectionsAPI(context: DataContext) {
   const { binding, lifetime, check } = context;
 
-  // Two devices that changed one collection at once can leave two entries.
+  // Two devices that changed one collection at once can leave two entries. The
+  // app, find() and every change use the first one.
   function list(core: CoreOrganisation, workspace: Workspace): Collection[] {
-    const unique = new Map(
-      core.collections.list().map(row => [row.id, row] as const)
-    );
+    const unique = new Map<string, Collection>();
+    for (const row of core.collections.list()) {
+      if (!unique.has(row.id)) {
+        unique.set(row.id, row);
+      }
+    }
     return [...unique.values()].map(row => ({
       ...row,
       docIds: row.docIds.filter(id => visible(context, workspace, id)),

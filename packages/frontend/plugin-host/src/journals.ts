@@ -25,15 +25,11 @@ type Range = { from?: string; to?: string };
 export function journalsAPI(context: DataContext) {
   const { binding, check, id: plugin } = context;
 
-  /** Visible journals, the first one that was made for a date first. */
+  /** Visible journals, for one date the one that the app opens first. */
   const entries = (
     core: ReturnType<typeof organisation>,
     workspace: Workspace
-  ) =>
-    core.journals
-      .all()
-      .filter(({ id }) => visible(context, workspace, id))
-      .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  ) => core.journals.all().filter(({ id }) => visible(context, workspace, id));
   const open = (ws: WorkspaceInfo) => {
     check();
     const workspace = binding.require(ws);
@@ -87,9 +83,7 @@ export function journalsAPI(context: DataContext) {
       const { core, workspace } = await readyOrganisation(context, ws, signal);
       const existing = () => {
         const all = core.journals.all().filter(entry => entry.date === date);
-        const found = all
-          .filter(({ id }) => visible(context, workspace, id))
-          .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+        const found = all.filter(({ id }) => visible(context, workspace, id));
         // Not a second one beside a journal that this account may not see.
         if (!found.length && all.some(({ id }) => binding.hasDocument(id))) {
           throw new PluginError(

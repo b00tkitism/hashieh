@@ -15,6 +15,7 @@ import {
   waitFor,
 } from './organisation-shared';
 import { person, type User } from './people';
+import { waitForContent } from './read-blocks';
 import { assertReadable, callSignal } from './read-permission';
 import type { WorkspaceInfo } from './workspace';
 
@@ -56,6 +57,9 @@ const mostText = 10_000;
 // One page has 100. More would keep a plugin waiting for a very long time.
 const mostPages = 100;
 
+// The app's mark for a change that the models of open editors must take over.
+const force = { force: true };
+
 const written = new WeakMap<CoreOrganisation, Signal<string>>();
 /** Notes whose comments a plugin of this page has changed. */
 function writtenBy(core: CoreOrganisation) {
@@ -80,6 +84,54 @@ const elementsOf = (block: Block) => {
   const value = boxed instanceof Y.Map ? boxed.get('value') : undefined;
   return value instanceof Y.Map ? [...(value as Y.Map<Block>)] : [];
 };
+
+// A block with flat data, such as a table, has one key for each mark.
+const flatKey = 'prop:comments.';
+const blockMarks = (block: Block) => [
+  ...keysOf(block.get('prop:comments')),
+  ...[...block.keys()].flatMap(key =>
+    key.startsWith(flatKey) ? key.slice(flatKey.length) : []
+  ),
+];
+
+/** Keep, grey out or remove the mark of a whole block. */
+function markBlock(block: Block, id: string, value: boolean | null) {
+  const comments = block.get('prop:comments');
+  if (comments instanceof Y.Map && comments.has(id)) {
+    if (value === null) {
+      comments.delete(id);
+    } else {
+      comments.set(id, value);
+    }
+  }
+  if (block.has(flatKey + id)) {
+    if (value === null) {
+      block.delete(flatKey + id);
+    } else {
+      block.set(flatKey + id, value);
+    }
+  }
+}
+
+/** The app stores these as a plain object, which only a new one changes. */
+function markElement(element: Block, id: string, value: boolean | null) {
+  const comments = element.get('comments');
+  if (comments instanceof Y.Map) {
+    if (value === null) {
+      comments.delete(id);
+    } else {
+      comments.set(id, value);
+    }
+    return;
+  }
+  const next = { ...(comments as Record<string, boolean> | undefined) };
+  if (value === null) {
+    delete next[id];
+  } else {
+    next[id] = value;
+  }
+  element.set('comments', next);
+}
 
 type Op = { insert: string; attributes?: Record<string, unknown> };
 
@@ -121,7 +173,7 @@ function anchorsOf(doc: Y.Doc) {
         index += length;
       }
     }
-    keysOf(block.get('prop:comments')).forEach(id => add(id, { blockId }));
+    blockMarks(block).forEach(id => add(id, { blockId }));
     for (const [elementId, element] of elementsOf(block)) {
       keysOf(element.get('comments')).forEach(id =>
         add(id, { blockId, elementId })
@@ -144,16 +196,13 @@ function mark(doc: Y.Doc, id: string, value: boolean | null) {
       text.format(start, length, { [prefix + id]: value });
       continue;
     }
-    const owner = elementId
-      ? elementsOf(block).find(([key]) => key === elementId)?.[1]
-      : block;
-    const comments = owner?.get(elementId ? 'comments' : 'prop:comments');
-    if (comments instanceof Y.Map) {
-      if (value === null) {
-        comments.delete(id);
-      } else {
-        comments.set(id, value);
-      }
+    if (!elementId) {
+      markBlock(block, id, value);
+      continue;
+    }
+    const element = elementsOf(block).find(([key]) => key === elementId)?.[1];
+    if (element) {
+      markElement(element, id, value);
     }
   }
 }
@@ -259,7 +308,10 @@ export function commentsAPI(context: DataContext) {
       signal
     );
 
-  /** The note's own content, which holds the marks. */
+  /**
+   * The note's own content, which holds the marks. A note that only the list
+   * knows looks empty, as if everything that was marked had been deleted.
+   */
   async function content(
     ws: WorkspaceInfo,
     docId: string,
@@ -273,7 +325,21 @@ export function commentsAPI(context: DataContext) {
       bound.document.load();
     }
     await waitFor(context, inner => bound.waitForLoad(inner), signal);
-    return bound.document.spaceDoc;
+    const { workspace, document } = bound;
+    const { spaceDoc } = document;
+    const here = await waitFor(
+      context,
+      inner => waitForContent(inner, workspace, docId, spaceDoc),
+      signal
+    );
+    if (!here) {
+      throw new PluginError(
+        'not_downloaded',
+        'This note is not on this device yet'
+      );
+    }
+    bound.validate();
+    return spaceDoc;
   }
 
   async function fetch(
@@ -297,10 +363,22 @@ export function commentsAPI(context: DataContext) {
   async function read(ws: WorkspaceInfo, docId: string, signal?: AbortSignal) {
     const opened = open(ws, docId, 'comments.read');
     const comments = await fetch(opened, docId, signal);
-    const anchors = anchorsOf(await content(ws, docId, signal));
+    const anchors = await anchorsFor(ws, docId, comments, signal);
     // The right to read can end while the server answers.
     open(ws, docId, 'comments.read');
     return comments.map(comment => commentValue(comment, anchors));
+  }
+
+  /** A note without comments has no marks to look for. */
+  async function anchorsFor(
+    ws: WorkspaceInfo,
+    docId: string,
+    comments: DocComment[],
+    signal?: AbortSignal
+  ) {
+    return comments.length
+      ? anchorsOf(await content(ws, docId, signal))
+      : new Map<string, CommentAnchor[]>();
   }
 
   /** The comment or reply of this note, so that no other can be changed. */
@@ -339,7 +417,7 @@ export function commentsAPI(context: DataContext) {
   function edit(docId: string, doc: Y.Doc, change: () => void) {
     const release = binding.attribute([docId], plugin);
     try {
-      doc.transact(change, 'affine-plugin-comment');
+      doc.transact(change, force);
     } finally {
       release();
     }
@@ -363,9 +441,17 @@ export function commentsAPI(context: DataContext) {
     }
   }
 
-  function selection(doc: Y.Doc, { blockId, start, length }: NewComment) {
+  /**
+   * What a new comment marks. The ends of a range stay with their words if
+   * the text changes while the server answers.
+   */
+  function selection(
+    core: CoreOrganisation,
+    doc: Y.Doc,
+    { blockId, start, length }: NewComment
+  ) {
     const block = blockId ? blocksOf(doc).get(blockId) : undefined;
-    if (!block) {
+    if (!blockId || !block) {
       throw new PluginError('not_found', `Unknown block ${blockId}`);
     }
     const text = block.get('prop:text');
@@ -373,7 +459,12 @@ export function commentsAPI(context: DataContext) {
       if (start !== undefined || length !== undefined) {
         throw new PluginError('invalid', 'This block has no text to mark');
       }
-      return { block };
+      const flat = core.comments.flat(String(block.get('sys:flavour')));
+      // The wrong kind of mark would keep the app from opening the block.
+      if (flat === undefined) {
+        throw new PluginError('invalid', 'This block cannot be marked');
+      }
+      return { blockId, flat };
     }
     const from = start ?? 0;
     const size = length ?? text.length - from;
@@ -387,12 +478,52 @@ export function commentsAPI(context: DataContext) {
       throw new PluginError('invalid', 'The range is not in the text');
     }
     return {
-      block,
-      text,
-      from,
-      size,
+      blockId,
+      range: {
+        text,
+        start: Y.createRelativePositionFromTypeIndex(text, from),
+        end: Y.createRelativePositionFromTypeIndex(text, from + size, -1),
+      },
       quote: text.toString().slice(from, from + size),
     };
+  }
+
+  /** Nothing is marked if the block or the words are gone by now. */
+  function markNew(
+    doc: Y.Doc,
+    { blockId, flat, range }: ReturnType<typeof selection>,
+    id: string
+  ) {
+    const block = blocksOf(doc).get(blockId);
+    if (!block) {
+      return;
+    }
+    if (range) {
+      const from = Y.createAbsolutePositionFromRelativePosition(
+        range.start,
+        doc
+      );
+      const to = Y.createAbsolutePositionFromRelativePosition(range.end, doc);
+      if (
+        block.get('prop:text') === range.text &&
+        from?.type === range.text &&
+        to?.type === range.text &&
+        to.index > from.index
+      ) {
+        range.text.format(from.index, to.index - from.index, {
+          [prefix + id]: true,
+        });
+      }
+      return;
+    }
+    const comments = block.get('prop:comments');
+    if (flat) {
+      block.set(flatKey + id, true);
+    } else if (comments instanceof Y.Map) {
+      comments.set(id, true);
+    } else {
+      block.set('prop:comments', new Y.Map([[id, true]]));
+    }
   }
 
   return {
@@ -426,7 +557,7 @@ export function commentsAPI(context: DataContext) {
         }
       };
       const emit = async (list: DocComment[]) => {
-        const anchors = anchorsOf(await content(ws, docId));
+        const anchors = await anchorsFor(ws, docId, list);
         // The right to read can end while the server answers.
         open(ws, docId, 'comments.read');
         const values = list.map(comment => commentValue(comment, anchors));
@@ -509,10 +640,12 @@ export function commentsAPI(context: DataContext) {
       ) {
         throw new PluginError('invalid', 'A range needs a blockId');
       }
-      const doc = await content(ws, docId, signal);
-      let quote: string | undefined;
+      let target:
+        | { doc: Y.Doc; marked: ReturnType<typeof selection> }
+        | undefined;
       if (anchored) {
-        quote = selection(doc, request).quote;
+        const doc = await content(ws, docId, signal);
+        target = { doc, marked: selection(core, doc, request) };
         const allowed = await abortable(
           callSignal(binding, lifetime, signal),
           mayEdit(ws, docId)
@@ -533,32 +666,26 @@ export function commentsAPI(context: DataContext) {
       // Once sent, the mark follows even if the caller stops waiting.
       const { workspace } = open(ws, docId, 'comments.write');
       const made = await ask(async () => {
-        const body = await core.comments.content(request.text, quote);
+        const body = await core.comments.content(
+          request.text,
+          target?.marked.quote
+        );
         lifetime.assertActive();
         signal?.throwIfAborted();
         const created = await core.comments.create(docId, body);
-        if (anchored && binding.hasDocument(docId)) {
+        if (target && binding.hasDocument(docId)) {
+          const { doc, marked } = target;
           try {
-            // The text may have changed while the server answered.
-            const { block, text, from, size } = selection(doc, request);
-            edit(docId, doc, () => {
-              if (text) {
-                text.format(from, size, { [prefix + created.id]: true });
-                return;
-              }
-              const comments = block.get('prop:comments');
-              if (comments instanceof Y.Map) {
-                comments.set(created.id, true);
-              } else {
-                block.set('prop:comments', new Y.Map([[created.id, true]]));
-              }
-            });
+            edit(docId, doc, () => markNew(doc, marked, created.id));
           } catch (error) {
             // The comment exists. It just marks nothing.
             lifetime.report('comments.marks', error);
           }
         }
-        return commentValue(created, anchorsOf(doc));
+        return commentValue(
+          created,
+          target ? anchorsOf(target.doc) : new Map()
+        );
       }, signal);
       writtenBy(core).emit(docId);
       if (made.anchors.length) {
@@ -603,6 +730,8 @@ export function commentsAPI(context: DataContext) {
       if (reply) {
         throw new PluginError('invalid', 'Only a comment can be resolved');
       }
+      // Without the note, its marks would stay as they are.
+      await content(ws, docId, signal);
       await ask(
         () => opened.core.comments.resolve(docId, commentId, resolved),
         signal
@@ -610,7 +739,7 @@ export function commentsAPI(context: DataContext) {
       writtenBy(opened.core).emit(docId);
       await follow(ws, docId, commentId, !resolved);
     },
-    /** Change the words of a comment or a reply. */
+    /** Change the words of a comment or a reply. Its attachments stay. */
     async update(
       ws: WorkspaceInfo,
       docId: string,
@@ -621,11 +750,11 @@ export function commentsAPI(context: DataContext) {
       const opened = open(ws, docId, 'comments.write');
       checkText(text);
       const { comment, reply } = await find(opened, docId, id, signal);
+      const old = (reply ?? comment).content;
       await ask(async () => {
-        const body = await opened.core.comments.content(
-          text,
-          reply ? undefined : comment.content?.preview
-        );
+        const { snapshot } = await opened.core.comments.content(text);
+        // Attachments, the quote and the rest are not the plugin's to drop.
+        const body = { ...old, snapshot };
         lifetime.assertActive();
         signal?.throwIfAborted();
         await (reply
@@ -643,6 +772,9 @@ export function commentsAPI(context: DataContext) {
     ) {
       const opened = open(ws, docId, 'comments.write');
       const { reply } = await find(opened, docId, id, signal);
+      if (!reply) {
+        await content(ws, docId, signal);
+      }
       await ask(
         async () =>
           reply
