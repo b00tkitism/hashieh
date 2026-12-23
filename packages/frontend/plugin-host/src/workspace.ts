@@ -31,6 +31,11 @@ export type DocState = {
   syncing: boolean;
   syncRetrying: boolean;
   syncErrorMessage: string | null;
+  syncErrorName?: string | null;
+  /** The server has no such document anymore, or access to it ended. */
+  syncRemoved?: boolean;
+  /** This device could not load or save the document, and tries again. */
+  localError?: { name: string; message: string } | null;
 };
 export type BlobState = {
   confirmed?: boolean;
@@ -76,7 +81,12 @@ export type Workspace = {
       /** This page is creating the note. The list has it before the server. */
       isCreatingDoc?(id: string): boolean;
       waitForDocLoaded(id: string, signal?: AbortSignal): Promise<void>;
-      waitForSynced?(id: string, signal?: AbortSignal): Promise<void>;
+      waitForSynced?(
+        id: string,
+        signal?: AbortSignal,
+        options?: { delivered?: boolean }
+      ): Promise<void>;
+      waitForUpdated?(id: string, signal?: AbortSignal): Promise<void>;
       storage: {
         getDoc(id: string): Promise<{ bin: Uint8Array } | null>;
         subscribeDocUpdate(

@@ -64,7 +64,7 @@ export function deliver(change: Change, id: string) {
 
 // A changed type can be nested in a block. The key below the root names the
 // block, and a root has no item of its own.
-function locate(type: Y.AbstractType<unknown>) {
+export function locate(type: Y.AbstractType<unknown>) {
   let root = type;
   let key: string | null = null;
   while (root._item) {

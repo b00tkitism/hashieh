@@ -67,7 +67,7 @@ export function contract(
   context.env satisfies Strict<SDK.PluginContext['env']>;
   storage.local satisfies Strict<SDK.LocalStorage>;
   storage.device satisfies Strict<SDK.ObservableStorage>;
-  storage.workspace satisfies Strict<SDK.ObservableStorage>;
+  storage.workspace satisfies Strict<SDK.WorkspaceStorage>;
   storage.blobs satisfies Strict<SDK.Blobs>;
   docs satisfies Strict<SDK.Docs>;
   services satisfies Strict<SDK.PluginServices>;

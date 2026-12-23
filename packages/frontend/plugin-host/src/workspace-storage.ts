@@ -1,9 +1,15 @@
 import type * as Y from 'yjs';
 
 import { workspaceBlobs } from './blobs';
+import {
+  type Delivery,
+  type SyncedOptions,
+  watchDelivery,
+  whenSynced,
+} from './delivery';
 import type { DataContext } from './doc-handle';
 import { copy, type Json } from './json';
-import { Signal } from './lifetime';
+import { invoke } from './lifetime';
 
 export function workspaceStorage(
   context: DataContext,
@@ -20,39 +26,78 @@ export function workspaceStorage(
     ).rootYDoc.getMap<Json>('plugin:' + id);
   };
 
+  // Listeners stay when another workspace opens.
+  const follow = (attach: (target: Y.Map<Json>) => () => void) => {
+    let detach: (() => void) | undefined;
+    const stop = () => {
+      detach?.();
+      detach = undefined;
+    };
+    const start = () => {
+      stop();
+      if (binding.current) {
+        detach = attach(map());
+      }
+    };
+    start();
+    const open = binding.opened.subscribe(start);
+    const close = binding.closed.subscribe(stop);
+    return () => {
+      open();
+      close();
+      stop();
+    };
+  };
+
   return {
     workspace: {
       entries: () => copy(Object.fromEntries(map())),
-      onDidChange(fn: (keys: string[]) => void) {
+      onDidChange(fn: (keys: string[], change: { local: boolean }) => void) {
         check('storage');
-        const changes = new Signal<string[]>();
-        const off = changes.subscribe(
-          lifetime.timed('event:storage.workspace', fn)
-        );
-        let detach: (() => void) | undefined;
-        const watch = () => {
-          detach?.();
-          if (!binding.current) {
-            return;
-          }
-          const target = map();
-          const changed = (event: Y.YMapEvent<Json>) =>
-            changes.emit([...event.keysChanged]);
+        const kind = 'event:storage.workspace';
+        const notify = lifetime.timed(kind, fn);
+        const stop = follow(target => {
+          const changed = ({ keysChanged, transaction }: Y.YMapEvent<Json>) =>
+            invoke(
+              () => notify([...keysChanged], { local: transaction.local }),
+              'Plugin event failed'
+            );
           target.observe(changed);
-          detach = () => target.unobserve(changed);
-        };
-        watch();
-        const open = binding.opened.subscribe(watch);
-        const close = binding.closed.subscribe(() => {
-          detach?.();
-          detach = undefined;
+          return () => target.unobserve(changed);
         });
-        return lifetime.add(() => {
-          off();
-          open();
-          close();
-          detach?.();
-        }, 'event:storage.workspace');
+        return lifetime.add(stop, kind);
+      },
+      watchDelivery(fn: (state: Delivery) => void) {
+        check('storage');
+        const kind = 'event:storage.workspace.delivery';
+        const notify = lifetime.timed(kind, fn);
+        const stop = follow(target => {
+          const { id: docId, engine, rootYDoc } = binding.require();
+          const watch = watchDelivery(
+            engine.doc,
+            docId,
+            rootYDoc,
+            ({ local, changed }) =>
+              local &&
+              [...changed.keys()].some(type => Object.is(type, target)),
+            notify,
+            cleanup => ({ dispose: cleanup })
+          );
+          return watch.dispose;
+        });
+        return lifetime.add(stop, kind);
+      },
+      async whenSynced(options: SyncedOptions = {}) {
+        check('storage');
+        const { id: docId, engine } = binding.require();
+        await whenSynced(engine.doc, docId, options, cleanup => {
+          const close = binding.closed.subscribe(() => token.dispose());
+          const token = lifetime.add(() => {
+            close();
+            cleanup();
+          }, 'event:storage.workspace.delivery');
+          return token;
+        });
       },
       get: (key: string) => copy(map().get(key)),
       set(key: string, value: Json) {

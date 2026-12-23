@@ -477,7 +477,8 @@ test('failed delivery retains counts through retry and disposal stops all callba
   const edit = value => doc.transact(() => doc.setText('a', value));
   edit('first');
   await new Promise(setImmediate);
-  assert.equal(events.at(-1).error, 'offline');
+  assert.equal(events.at(-1).error.message, 'offline');
+  assert.equal(events.at(-1).status, 'failed');
   edit('second');
   assert.equal(events.at(-1).pending, 2);
   t.mock.timers.tick(1000);

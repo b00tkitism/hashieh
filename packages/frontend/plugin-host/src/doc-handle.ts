@@ -3,7 +3,13 @@ import * as Y from 'yjs';
 import { blockAPI } from './blocks';
 import { imageSnapshot } from './canvas';
 import type { Contributions } from './contributions';
-import { type Delivery, watchDelivery } from './delivery';
+import {
+  type Delivery,
+  ownWrites,
+  type SyncedOptions,
+  watchDelivery,
+  whenSynced,
+} from './delivery';
 import { PluginError } from './errors';
 import { copy, type Json } from './json';
 import { assertSynchronous, invoke, type Lifetime } from './lifetime';
@@ -39,6 +45,18 @@ export type DataContext = {
 };
 
 type Bound = NonNullable<ReturnType<WorkspaceBinding['bindDocument']>>;
+
+const publicState = (state: DocState) => ({
+  ready: state.ready,
+  loaded: state.loaded,
+  updating: state.updating,
+  synced: state.synced,
+  syncing: state.syncing,
+  syncRetrying: state.syncRetrying,
+  syncErrorMessage: state.syncErrorMessage,
+  localErrorMessage: state.localError?.message ?? null,
+  removed: !!state.syncRemoved,
+});
 
 // One loaded document. The caller has already waited for its content.
 export function documentHandle(
@@ -212,22 +230,23 @@ export function documentHandle(
     },
     watchDelivery(callback: (state: Delivery) => void) {
       guard();
-      const engine = workspace.engine.doc;
-      if (!engine.waitForSynced) {
-        throw new PluginError(
-          'unavailable',
-          'Document sync barrier unavailable'
-        );
-      }
+      const kind = 'event:doc.delivery';
       return watchDelivery(
+        workspace.engine.doc,
+        docId,
         doc,
-        id,
-        engine.waitForSynced.bind(engine, docId),
-        lifetime.timed('event:doc.delivery', callback),
-        cleanup => scoped(cleanup, undefined, false, 'event:doc.delivery')
+        ownWrites(doc, id),
+        lifetime.timed(kind, callback),
+        cleanup => scoped(cleanup, undefined, false, kind)
       );
     },
-    watchSync(callback: (state: DocState) => void) {
+    async whenSynced(options: SyncedOptions = {}) {
+      guard();
+      await whenSynced(workspace.engine.doc, docId, options, cleanup =>
+        scoped(cleanup, undefined, false, 'event:doc.delivery')
+      );
+    },
+    watchSync(callback: (state: ReturnType<typeof publicState>) => void) {
       guard();
       const states = workspace.engine.doc.docState$?.(docId);
       if (!states) {
@@ -240,7 +259,10 @@ export function documentHandle(
       const notify = lifetime.timed(kind, callback);
       const sub = states.subscribe(state => {
         if (!lifetime.disposed && isOpen()) {
-          invoke(() => notify(copy(state)), 'Document sync listener failed');
+          invoke(
+            () => notify(publicState(state)),
+            'Document sync listener failed'
+          );
         }
       });
       return scoped(() => sub.unsubscribe(), undefined, false, kind);
