@@ -16,11 +16,15 @@ import type { Host } from './host';
 import { isField } from './keybindings';
 import {
   blockRevision,
+  isSameSelection,
   isTargetValid,
   isWritable,
   type Target,
 } from './targets';
 import { notify } from './ui';
+
+/** How long a pane may take to become the active one after its first key. */
+const activationTimeout = 1000;
 
 const fallbackIcon = 'M5 5h14v14H5zM8 12h8m-4-4v8';
 const icon = (path = fallbackIcon) =>
@@ -176,6 +180,14 @@ export class EditorBridge {
     return targets;
   }
 
+  // What is selected on a canvas, with the shapes and connectors.
+  private selectedElements() {
+    const selections = this.current()?.std.selection.value ?? [];
+    return selections.flatMap(item =>
+      item instanceof SurfaceSelection && !item.editing ? item.elements : []
+    );
+  }
+
   private intermediateBlocks(editor: EditorHost, selection: TextSelection) {
     const { range } = editor.std;
     const selected = range.textSelectionToRange(selection);
@@ -283,19 +295,23 @@ export class EditorBridge {
   }
 
   /**
-   * Whether a shortcut may run now. An editor shortcut needs the caret or a
-   * selected block. None may act on the active note while the user works in
-   * another one.
+   * Run a command by its shortcut, unless the key belongs to something else.
+   * An editor shortcut needs the caret or a selected block. None may act on
+   * the active note while the user works in another one.
    */
-  acceptsKey(event: KeyboardEvent, scope: 'editor' | 'app') {
+  async press(
+    event: KeyboardEvent,
+    id: string,
+    scope: 'editor' | 'app',
+    execute: Execute
+  ) {
     const editor = this.receiver(event);
     if (!editor || !this.isInWorkspace(editor)) {
-      return scope === 'app';
-    }
-    if (editor !== this.current()) {
-      event.preventDefault();
-      notify(I18n['com.affine.plugins.action-unavailable']());
-      return false;
+      if (scope === 'app') {
+        event.preventDefault();
+        await this.launch(id, 'shortcut', execute);
+      }
+      return;
     }
     const { range } = editor.std;
     const caret = range.value?.startContainer;
@@ -303,10 +319,37 @@ export class EditorBridge {
       range.binding?.isComposing ||
       (caret && range.getClosestInlineEditor(caret)?.isComposing)
     ) {
-      return false;
+      return;
     }
+    event.preventDefault();
     this.syncShortcutSelection(editor);
-    return true;
+    const targets = this.selected(editor);
+    // This can be the first key in a pane. AFFiNE makes that pane the active
+    // one, but only after the key has been handled.
+    if (
+      editor !== this.current() &&
+      !(this.isNote(editor) && (await this.becomesCurrent(editor)))
+    ) {
+      notify(I18n['com.affine.plugins.action-unavailable']());
+      return;
+    }
+    await this.run(id, targets, 'shortcut', execute);
+  }
+
+  private becomesCurrent(editor: EditorHost) {
+    return new Promise<boolean>(resolve => {
+      const finish = (found: boolean) => {
+        clearTimeout(timer);
+        subscription();
+        resolve(found);
+      };
+      const timer = setTimeout(() => finish(false), activationTimeout);
+      const subscription = this.host.binding.activeChanged.subscribe(() => {
+        if (editor === this.current()) {
+          finish(true);
+        }
+      });
+    });
   }
 
   // A shortcut can arrive between a click and BlockSuite's throttled
@@ -395,7 +438,8 @@ export class EditorBridge {
 
   /**
    * Run a command on targets that were read earlier, such as when a menu
-   * opened. Nothing runs if the note, a block or its text changed since.
+   * opened. Nothing runs if the note, a block or its text changed since, or if
+   * the handler would find another selection than the one it was started on.
    */
   async run(
     id: string,
@@ -407,6 +451,15 @@ export class EditorBridge {
     const { actions, binding } = this.host;
     // Without a target, the command acts on the active note.
     const { workspace: startedIn, activeDocId: startedOn } = binding;
+    const elements = this.selectedElements();
+    // The handler gets a single block. Anything else, it reads by itself.
+    const readsSelection =
+      targets.length !== 1 ||
+      (elements.length > 1 && elements.includes(targets[0].id));
+    const isReselected = () =>
+      readsSelection &&
+      (this.selectedElements().join() !== elements.join() ||
+        (targets.length !== 1 && !isSameSelection(actions.read(), targets)));
     const check = () => {
       const { workspace } = binding;
       const now = targets.map(at => ({
@@ -417,7 +470,8 @@ export class EditorBridge {
       if (
         workspace !== startedIn ||
         binding.activeDocId !== startedOn ||
-        now.some(at => at.doc !== startedOn || !isTargetValid(binding, at))
+        now.some(at => at.doc !== startedOn || !isTargetValid(binding, at)) ||
+        isReselected()
       ) {
         notify(I18n['com.affine.plugins.doc-changed']());
         return;

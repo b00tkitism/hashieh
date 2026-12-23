@@ -22,6 +22,7 @@ import { ActiveViews } from '../../src/active-views';
 import { EditorBridge } from '../../src/editor';
 import { PluginViewBridge } from '../../src/editor-lifecycle';
 import { Host } from '../../src/host';
+import { bindKeys } from '../../src/keybindings';
 import { markerStyle } from '../../src/marker-style';
 import { MobilePluginSheet } from '../../src/mobile-sheet';
 import { commandPalette } from '../../src/palette';
@@ -41,6 +42,7 @@ const commands = [
   ],
   ['menu', 'Alt+Shift+M', { surfaces: ['slash'] }],
   ['app', '$mod+Shift+KeyJ', undefined],
+  ['single', 'F8', { surfaces: ['slash'], write: true }],
   ['anywhere', '$mod+Shift+KeyU', { surfaces: ['slash'], write: true }, 'app'],
 ].map(([name, keybinding, editor, keybindingScope]) => ({
   id: `targets.${name}`,
@@ -52,6 +54,7 @@ const commands = [
 
 window.calls = [];
 window.registry = registry.AffineCommandRegistry;
+window.bindKeys = bindKeys;
 const saved = new Map();
 const host = new Host({
   version: '0.27.5',

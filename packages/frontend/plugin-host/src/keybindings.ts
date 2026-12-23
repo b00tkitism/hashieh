@@ -42,6 +42,44 @@ export function systemKeybinding(keybinding: string) {
     .join(' ');
 }
 
+/** How settings show a shortcut, with the keys that work on this device. */
+export function shortcutLabel(keybinding: string) {
+  const names: Record<string, string> = isApple()
+    ? { $mod: '⌘', Meta: '⌘', Alt: '⌥' }
+    : { $mod: 'Ctrl', Control: 'Ctrl' };
+  return split(systemKeybinding(keybinding))
+    .map(({ held, key }) =>
+      [
+        ...held.map(name => names[name] ?? name),
+        key.replace(/^(?:Key|Digit)(?=.$)/, ''),
+      ].join('+')
+    )
+    .join(' ');
+}
+
+// Whether the keyboard types another alphabet than Latin, as far as its last
+// letters tell. Such layouts have ASCII punctuation on some letter keys.
+let otherAlphabet = false;
+
+function learnAlphabet(event: KeyboardEvent) {
+  const { key } = event;
+  // Latin layouts have letters like "π" and "µ" too, mostly with Option or
+  // AltGr.
+  if (
+    !/^(?!\p{Script=Common})\p{L}$/u.test(key) ||
+    event.getModifierState('AltGraph') ||
+    (isApple() && event.altKey)
+  ) {
+    return;
+  }
+  if (!/^\p{Script=Latin}$/u.test(key)) {
+    otherAlphabet = true;
+  } else if (!modifiers.some(name => event.getModifierState(name))) {
+    // With a modifier, layouts for other alphabets can type Latin letters.
+    otherAlphabet = false;
+  }
+}
+
 function isHeld(event: KeyboardEvent, name: string) {
   // AltGr counts as other modifiers, depending on the system.
   const altGraph =
@@ -65,15 +103,23 @@ function isKey(event: KeyboardEvent, key: string) {
   // A Latin layout has the letter on another key, so this one is not meant.
   if (
     !/^[a-z]$/i.test(key) ||
-    (!option && /^(?:[ -~]|\p{Script=Latin})$/u.test(pressed))
+    (!option &&
+      (/^[\p{Script=Latin}\d ]$/u.test(pressed) ||
+        (pressed === 'Dead' && !otherAlphabet)))
   ) {
     return false;
   }
   // Browsers derive keyCode from the layout without Option, and from the
   // position if the layout has another alphabet.
-  return keyCode
-    ? String.fromCharCode(keyCode) === key.toUpperCase()
-    : code === `Key${key.toUpperCase()}`;
+  const letter = key.toUpperCase();
+  const named = String.fromCharCode(keyCode);
+  if (/^[A-Z]$/.test(named)) {
+    return named === letter;
+  }
+  // It can also name punctuation, which is at letters on Dvorak and AZERTY as
+  // well as on Greek and Hebrew layouts.
+  const maybeLatin = keyCode || (!option && /^[!-~]$/.test(pressed));
+  return code === `Key${letter}` && (otherAlphabet || !maybeLatin);
 }
 
 function matches(event: KeyboardEvent, { held, key }: Press) {
@@ -132,6 +178,7 @@ export function bindKeys(
     if (!(event instanceof KeyboardEvent) || isComposing(event)) {
       return;
     }
+    learnAlphabet(event);
     clearTimeout(timer);
     const press = presses[next];
     if (matches(event, press) && !typesText(event, press)) {

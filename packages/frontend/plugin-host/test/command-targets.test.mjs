@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { Window } from 'happy-dom';
+
 import { createHost, fixture, id } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
 
@@ -270,4 +272,89 @@ test('a target is valid until its block, note or access changes', async () => {
   assert(!valid(other));
   binding.set({ ...workspace, id: 'next' }, 'a');
   assert(!valid(writable));
+});
+
+test('settings show the keys that work on this device', async t => {
+  const { default: React, act, createElement } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const window = new Window();
+  const previous = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  t.after(() => {
+    Object.assign(globalThis, previous);
+    window.close();
+  });
+  const labels = new Proxy({}, { get: (_, key) => () => key });
+  const shortcuts = [
+    'Alt+Shift+KeyC',
+    '$mod+Shift+G',
+    'Alt+Digit1',
+    '$mod+KeyK $mod+KeyS',
+    'F8',
+  ];
+  const host = createHost();
+  await host.load([
+    fixture(id, {
+      contributes: {
+        commands: [
+          ...shortcuts.map((keybinding, i) => ({
+            id: `test.c${i}`,
+            title: `c${i}`,
+            keybinding,
+          })),
+          command('slash', { aliases: ['cut'] }),
+        ],
+      },
+    }),
+  ]);
+  const shown = async platform => {
+    const { PluginRow } = await loadModule(
+      '../src/plugin-row.tsx',
+      { React, window, document: window.document, navigator: { platform } },
+      {
+        react: React,
+        '@affine/i18n': { I18n: labels, useI18n: () => labels },
+        './runtime': { host, usePluginRevision: () => 0 },
+      }
+    );
+    const element = window.document.createElement('div');
+    const root = createRoot(element);
+    await act(async () =>
+      root.render(
+        createElement(PluginRow, {
+          entry: host.entries.get(id),
+          runtime: host,
+          busy: false,
+          open: true,
+          toggle() {},
+          perform() {},
+        })
+      )
+    );
+    const keys = [...element.querySelectorAll('.ext-command kbd')];
+    const texts = keys.map(({ textContent }) => textContent);
+    await act(async () => root.unmount());
+    return texts;
+  };
+  assert.deepEqual(await shown('Linux x86_64'), [
+    'Alt+Shift+C',
+    'Ctrl+Shift+G',
+    'Alt+1',
+    'Ctrl+K Ctrl+S',
+    'F8',
+    '/cut',
+  ]);
+  // Option alone types text there, so the host adds Command.
+  assert.deepEqual(await shown('MacIntel'), [
+    '⌘+⌥+Shift+C',
+    '⌘+Shift+G',
+    '⌘+⌥+1',
+    '⌘+K ⌘+S',
+    'F8',
+    '/cut',
+  ]);
 });

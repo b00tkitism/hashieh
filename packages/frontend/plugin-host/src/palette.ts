@@ -1,7 +1,6 @@
 import { createElement } from 'react';
 
 import type * as Registry from '../../core/src/commands/registry';
-import type { Source } from './actions';
 import type { EditorBridge } from './editor';
 import { PluginError } from './errors';
 import { Glyph } from './glyph';
@@ -26,10 +25,6 @@ export function commandPalette(
       }
       const limited = editor?.write || editor?.flavours || editor?.selection;
       const scope = command.keybindingScope ?? (limited ? 'editor' : 'app');
-      const launch = (source: Source) => {
-        const target = editor && bridge();
-        return target ? target.launch(id, source, run) : run();
-      };
       const binding = keybinding && systemKeybinding(keybinding);
       const unregister = registry()?.registerAffineCommand({
         id,
@@ -38,14 +33,19 @@ export function commandPalette(
         // Shown in the palette. The keys are bound below, by other rules.
         keyBinding: binding ? { binding, skipRegister: true } : undefined,
         preconditionStrategy: () => !editor || bridge()?.offers(id) !== false,
-        run: () => launch('palette'),
+        run: () => {
+          const target = editor && bridge();
+          return target ? target.launch(id, 'palette', run) : run();
+        },
       });
       const pressed = (event: KeyboardEvent) => {
-        // Even a wider shortcut must not reach the note behind.
-        if (!editor || bridge()?.acceptsKey(event, scope) !== false) {
+        const target = editor && bridge();
+        if (!target) {
           event.preventDefault();
-          launch('shortcut').catch(console.error);
         }
+        (target ? target.press(event, id, scope, run) : run()).catch(
+          console.error
+        );
       };
       const unbind =
         unregister && binding

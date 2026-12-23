@@ -79,6 +79,22 @@ export function isWritable(
   );
 }
 
+const identity = [
+  'workspace',
+  'doc',
+  'id',
+  'offset',
+  'length',
+  'selected',
+  'flavour',
+  'revision',
+] as const;
+
+/** Whether both are the same places with the same content. */
+export const isSameSelection = (a: Target[], b: Target[]) =>
+  a.length === b.length &&
+  a.every((at, i) => identity.every(key => at[key] === b[i]?.[key]));
+
 /** Whether the target still means what it meant when it was read. */
 export function isTargetValid(binding: WorkspaceBinding, at: Target) {
   const { workspace } = binding;

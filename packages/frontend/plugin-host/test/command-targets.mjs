@@ -353,6 +353,22 @@ await check('no shortcut runs while an input method composes', async page => {
 
 await check('letters work on other layouts', async page => {
   await single(page);
+  // Chrome on Linux reports this for these layouts. Punctuation is on letter
+  // keys there, and keyCode names the letter.
+  const shift = { altKey: true, shiftKey: true };
+  for (const [name, init] of [
+    ['bracket', { key: ']', code: 'KeyD', keyCode: 68, ...shift }], // Arabic
+    ['quote', { key: "'", code: 'KeyW', keyCode: 87, altKey: true }], // Hebrew
+  ]) {
+    await page.evaluate(name => {
+      window.heard = [];
+      const key = { bracket: 'Alt+Shift+D', quote: 'Alt+W' }[name];
+      window.unbind = bindKeys(key, () => heard.push(name), true);
+    }, name);
+    await pressRaw(page, init);
+    assert.deepEqual(await page.evaluate(() => heard), [name]);
+    await page.evaluate(() => unbind());
+  }
   const alt = { altKey: true, shiftKey: true };
   const ctrl = { ctrlKey: true, shiftKey: true };
   for (const [name, init] of [
@@ -372,6 +388,40 @@ await check('letters work on other layouts', async page => {
       `${init.key} was not handled`
     );
     await last(page, name);
+  }
+});
+
+await check('punctuation is a letter only on non-Latin layouts', async page => {
+  await page.evaluate(() => {
+    window.heard = [];
+    for (const key of ['Alt+Q', 'Alt+W', 'Alt+Y', 'Alt+KeyQ']) {
+      bindKeys(key, () => heard.push(key), true);
+    }
+  });
+  const heard = async init => {
+    await pressRaw(page, { altKey: true, ...init });
+    return page.evaluate(() => heard.splice(0).join());
+  };
+  const greek = { key: ';', code: 'KeyQ', keyCode: 186 };
+  // Programmer Dvorak reports the same as Greek.
+  assert.equal(await heard(greek), 'Alt+KeyQ');
+  await pressRaw(page, { key: 'α', code: 'KeyA', keyCode: 65 });
+  assert.equal(await heard(greek), 'Alt+Q,Alt+KeyQ');
+  // Hebrew has Latin capitals with Shift.
+  await pressRaw(page, { key: 'A', code: 'KeyA', keyCode: 65, shiftKey: true });
+  assert.equal(await heard(greek), 'Alt+Q,Alt+KeyQ');
+  await pressRaw(page, { key: 'a', code: 'KeyA', keyCode: 65 });
+  assert.equal(await heard(greek), 'Alt+KeyQ');
+  // On AZERTY.
+  await pressRaw(page, { key: 'µ', code: 'Backslash', shiftKey: true });
+  assert.equal(await heard(greek), 'Alt+KeyQ');
+  // Dvorak and BÉPO, as reported by Chrome on Linux.
+  for (const init of [
+    { key: ',', code: 'KeyW', keyCode: 188 },
+    { key: 'é', code: 'KeyW', keyCode: 87 },
+    { key: 'Dead', code: 'KeyY', keyCode: 89 },
+  ]) {
+    assert.equal(await heard(init), '', init.key);
   }
 });
 
@@ -456,7 +506,8 @@ await check(
       await last(page, 'menu');
     }
     await page.evaluate(() => (window.calls.length = 0));
-    // "," is at KeyM on AZERTY.
+    // "," is at KeyM on AZERTY. Option types Greek letters there, too.
+    await pressRaw(page, { key: 'π', code: 'KeyP', altKey: true });
     const comma = { key: '∞', code: 'KeyM', keyCode: 188 };
     assert.equal(await press(comma), true);
     await settle(page);
@@ -511,13 +562,16 @@ await check(
           .join()
       );
     await select(page, 'left', 0, 3, 0);
-    assert.equal(await offered(), 'write,more,mark,hidden,menu,app,anywhere');
+    assert.equal(
+      await offered(),
+      'write,more,mark,hidden,menu,app,single,anywhere'
+    );
     await page.evaluate(() => {
       window.token = ctx.commands.present('targets.hidden', (at, source) =>
         source === 'palette' ? false : undefined
       );
     });
-    assert.equal(await offered(), 'write,more,mark,menu,app,anywhere');
+    assert.equal(await offered(), 'write,more,mark,menu,app,single,anywhere');
     await select(page, 'left', 0, 0, 5);
     // The palette has the focus when the user picks a command.
     await page.evaluate(() => {
@@ -600,20 +654,30 @@ await check('a pane reached by keyboard becomes the active one', async page => {
   await line(page, 'left').click();
   assert.equal(await active(), 'a');
   // The caret, moved there without a click.
-  await page.evaluate(() => {
-    const pane = document.querySelector('[data-pane="right"]');
-    const line = pane.querySelector('affine-paragraph v-line');
-    line.closest('[contenteditable="true"]').focus();
-    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()?.data !== 'other note');
-    getSelection().collapse(walker.currentNode, 2);
-  });
+  const caretInRight = () =>
+    page.evaluate(() => {
+      const pane = document.querySelector('[data-pane="right"]');
+      const line = pane.querySelector('affine-paragraph v-line');
+      line.closest('[contenteditable="true"]').focus();
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()?.data !== 'other note');
+      getSelection().collapse(walker.currentNode, 2);
+    });
+  await caretInRight();
   await page.keyboard.press(`${mod}+Shift+G`);
   const at = await last(page, 'write');
   assert.deepEqual(
     [at.doc, at.id],
     ['b', await page.evaluate(() => blocks.b[0])]
   );
+  // A shortcut without modifiers can be the first key in the pane.
+  await line(page, 'left').click();
+  assert.equal(await active(), 'a');
+  await caretInRight();
+  await page.keyboard.press('F8');
+  assert.deepEqual((await last(page, 'single')).doc, 'b');
+  assert.equal(await active(), 'b');
+  assert.equal((await calls(page)).length, 3);
   assert.equal(await page.getByText('Document changed').count(), 0);
   assert.equal(await page.getByText('Action unavailable').count(), 0);
 });
@@ -737,6 +801,162 @@ await check(
     assert.equal(await last(page, 'write'), null);
   }
 );
+
+/** A lazy plugin that starts when the page calls finish(). */
+const starting = (page, mode = 'page') =>
+  page.evaluate(async mode => {
+    addNote('a', ['one', 'two', 'three', 'four']);
+    activate('a');
+    const { promise, resolve } = Promise.withResolvers();
+    window.finish = resolve;
+    await start({ lazy: true, activating: promise });
+    window.editor = await openEditor('a', 'left', mode);
+    window.selectBlocks = (...indexes) => {
+      const { selection } = bridge.current().std;
+      selection.setGroup(
+        'note',
+        indexes.map(i =>
+          selection.create(modulesStd.BlockSelection, { blockId: blocks.a[i] })
+        )
+      );
+    };
+    // What a plugin does without an argument.
+    window.onCall = () => {
+      window.used = ctx.selection
+        .getAll()
+        .map(({ id }) => blocks.a.indexOf(id));
+    };
+  }, mode);
+
+await check(
+  'another selection while the plugin starts stops the command',
+  async page => {
+    await starting(page);
+    await line(page, 'left').click();
+    const run = (from, to) =>
+      page.evaluate(
+        async ([from, to]) => {
+          selectBlocks(...from);
+          window.used = undefined;
+          const running = registry.get('targets.write').run();
+          selectBlocks(...to);
+          finish();
+          await running;
+          // Only the first command starts the plugin.
+          return window.used;
+        },
+        [from, to]
+      );
+    assert.equal(await run([0, 1], [2, 3]), undefined);
+    await notice(page, 'Document changed');
+    assert.deepEqual(await calls(page), []);
+    // Each of these waits too, although the plugin has started.
+    assert.equal(await run([0, 1], [0, 1, 2]), undefined);
+    assert.equal(await run([0, 1], [0]), undefined);
+    assert.equal(await run([], [2]), undefined);
+    assert.deepEqual(await calls(page), []);
+    assert.deepEqual(await run([0, 1], [0, 1]), [0, 1]);
+    assert.equal(await last(page, 'write'), null);
+    // The handler gets a single block, whatever is selected later.
+    assert.deepEqual(await run([1], [2]), [2]);
+    assert.equal(
+      (await last(page, 'write')).id,
+      await page.evaluate(() => blocks.a[1])
+    );
+  }
+);
+
+await check(
+  'text across blocks reaches a plugin that starts for it',
+  async page => {
+    await starting(page);
+    await line(page, 'left', 1).click();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.waitForFunction(() => host.actions.read().length === 2);
+    await page.keyboard.press(`${mod}+Shift+G`);
+    await settle(page);
+    await page.evaluate(() => finish());
+    assert.equal(await last(page, 'write'), null);
+    assert.deepEqual(await page.evaluate(() => used), [1, 2]);
+  }
+);
+
+await check(
+  'other shapes while the plugin starts stop the command',
+  async page => {
+    await starting(page, 'edgeless');
+    const run = (from, to) =>
+      page.evaluate(
+        async ([from, to]) => {
+          const surface = stores.a.getModelsByFlavour('affine:surface')[0];
+          const { gfx } = editor.querySelector('affine-edgeless-root');
+          window.shapes ??= [
+            ...[0, 100].map(x =>
+              surface.addElement({ type: 'shape', xywh: `[${x},0,50,50]` })
+            ),
+            stores.a.addBlock(
+              'affine:image',
+              { sourceId: 'missing', xywh: '[200,0,50,50]' },
+              surface
+            ),
+          ];
+          const select = indexes =>
+            gfx.selection.set({
+              elements: indexes.map(i => shapes[i]),
+              editing: false,
+            });
+          select(from);
+          const before = calls.length;
+          const running = registry.get('targets.write').run();
+          select(to);
+          finish();
+          await running;
+          return calls.length - before;
+        },
+        [from, to]
+      );
+    // Shapes are no blocks, so the command has no targets at all.
+    assert.equal(await run([0], [1]), 0);
+    await notice(page, 'Document changed');
+    assert.equal(await run([0, 1], [0]), 0);
+    assert.equal(await run([0, 1], [0, 1]), 1);
+    // The handler gets the image, but not that a shape is selected with it.
+    assert.equal(await run([0, 2], [2]), 0);
+    assert.equal(await run([0, 2], [0, 2]), 1);
+    assert.equal(await run([2], [1]), 1);
+    assert.equal(
+      (await last(page, 'write')).id,
+      await page.evaluate(() => shapes[2])
+    );
+  }
+);
+
+await check('mobile commands act on the blocks selected before', async page => {
+  await single(page);
+  await page.evaluate(() => showSheet());
+  await line(page, 'left').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.waitForFunction(() => ctx.selection.getAll().length === 2);
+  await page.evaluate(() => {
+    window.onCall = () => {
+      window.used = ctx.selection
+        .getAll()
+        .map(({ id }) => blocks.a.indexOf(id));
+    };
+  });
+  await page.getByRole('button', { name: 'Plugins', exact: true }).click();
+  await page.getByText('Plugin commands', { exact: true }).click();
+  await page
+    .locator('.ext-content details')
+    .getByRole('button', { name: 'Run write' })
+    .click();
+  assert.equal(await last(page, 'write'), null);
+  assert.deepEqual(await page.evaluate(() => used), [0, 1]);
+});
 
 await check('isValid follows the block and not the selection', async page => {
   await single(page);

@@ -4,6 +4,7 @@ import { useId, useState } from 'react';
 import { changelogText } from './changelog';
 import { Glyph } from './glyph';
 import type { Host } from './host';
+import { shortcutLabel } from './keybindings';
 import {
   changes,
   permissionDescriptions,
@@ -401,11 +402,10 @@ export function PluginRow({
               <span>{command.editor?.title ?? command.title}</span>
               <kbd>
                 {command.keybinding
-                  ?.replace('$mod', 'Ctrl/⌘')
-                  .replace(/Key([A-Z])/, '$1') ??
-                  (command.editor?.surfaces.includes('slash')
+                  ? shortcutLabel(command.keybinding)
+                  : command.editor?.surfaces.includes('slash')
                     ? `/${command.editor.aliases?.[0] ?? command.id.split('.').at(-1)}`
-                    : '')}
+                    : ''}
               </kbd>
             </div>
           ))}

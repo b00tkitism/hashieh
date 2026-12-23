@@ -2,7 +2,7 @@ import { PluginError } from './errors';
 import { copy } from './json';
 import { type Lifetime, Signal } from './lifetime';
 import type { Manifest } from './manifest';
-import { isTargetValid, type Target } from './targets';
+import { isSameSelection, isTargetValid, type Target } from './targets';
 import type { WorkspaceBinding } from './workspace';
 
 type Command = Manifest['contributes']['commands'][number];
@@ -194,22 +194,8 @@ export class Actions {
           check();
           const targets = this.read();
           return (
-            targets.length === expected.length &&
-            targets.every((at, i) => {
-              const old = expected[i];
-              return (
-                old &&
-                at.workspace === old.workspace &&
-                at.doc === old.doc &&
-                at.id === old.id &&
-                at.offset === old.offset &&
-                at.length === old.length &&
-                at.selected === old.selected &&
-                at.revision === old.revision &&
-                at.flavour === old.flavour &&
-                at.writable === old.writable
-              );
-            })
+            isSameSelection(targets, expected) &&
+            targets.every((at, i) => at.writable === expected[i].writable)
           );
         },
       },
