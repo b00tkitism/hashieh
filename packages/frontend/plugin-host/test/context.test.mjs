@@ -154,7 +154,7 @@ test('capabilities, settings defaults and notification, device isolation, safe U
 test('stable selection snapshots, contextual commands and markers follow the plugin lifetime', async () => {
   const runtime = createHost();
   const command = {
-    id: 'notes.highlight',
+    id: 'test.highlight',
     title: 'Mark selection',
     editor: {
       surfaces: ['toolbar', 'mobile'],

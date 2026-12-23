@@ -1,21 +1,32 @@
 import type { Manifest } from './manifest';
 
+// Reading needs no capability, so it belongs in every approval.
+export const readAccess =
+  'Every plugin can read the notes stored on this device, including notes that are not open.';
+
+const descriptions: Record<Manifest['capabilities'][number], string> = {
+  'workspace.write':
+    'Change or delete the contents of your notes and other data that syncs with your workspaces.',
+  storage:
+    'Keep data on this device and in your workspaces, and read files attached to your notes.',
+  net: 'Contact servers on the internet. This can send out anything the plugin can read.',
+  'ai.generate':
+    'Send explicitly supplied text to AFFiNE AI. May use your AI quota.',
+  'ai.tools':
+    'Expose plugin actions and their results to AFFiNE chat. Edits require separate confirmation.',
+};
+
 export function permissionDescription(
   capability: Manifest['capabilities'][number]
 ) {
-  switch (capability) {
-    case 'ai.generate':
-      return 'ai.generate: Send explicitly supplied text to AFFiNE AI. May use your AI quota.';
-    case 'ai.tools':
-      return 'ai.tools: Expose plugin actions and their results to AFFiNE chat. Edits require separate confirmation.';
-    default:
-      return capability;
-  }
+  return `${capability}: ${descriptions[capability]}`;
 }
 
 function requirements(manifest: Manifest) {
   return new Set([
     ...manifest.capabilities,
+    ...(manifest.optionalCapabilities ?? []).map(key => `${key} (optional)`),
+    ...(manifest.hosts ?? []).map(host => `Server ${host}`),
     `SDK ${manifest.sdkVersion}`,
     ...Object.entries(manifest.dependencies).map(
       ([id, range]) => `${id}@${range}`

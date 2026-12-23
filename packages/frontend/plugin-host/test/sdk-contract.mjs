@@ -9,6 +9,7 @@ import ts from 'typescript';
 import { canvasFixture } from './canvas-fixture.mjs';
 import { createHost, fixture, id } from './host-fixture.mjs';
 import { Y } from './load-module.mjs';
+import { checkManifests } from './sdk-manifest.mjs';
 import { uiFixture } from './ui-fixture.mjs';
 
 // The SDK lives outside AFFiNE. Check its actual declaration files against
@@ -153,6 +154,21 @@ function declaration(file, name) {
       : symbol
   );
 }
+
+const slotProps = declaration(stable, 'SlotProps');
+const checked = await checkManifests(
+  sdk,
+  new Map(
+    checker
+      .getPropertiesOfType(slotProps)
+      .map(slot => [
+        slot.getName(),
+        checker
+          .getPropertiesOfType(checker.getTypeOfSymbol(slot))
+          .map(prop => prop.getName()),
+      ])
+  )
+);
 
 function checkMembers(value, type, path) {
   let count = 0;
@@ -309,3 +325,4 @@ for (const key of ['modules', 'framework', 'editor']) {
 assert.throws(() => native.framework.configure(() => {}), /during configure/);
 assert.throws(() => native.editor.registerSchema({}), /during configure/);
 console.log(`SDK ${context.env.sdkVersion} runtime methods:`, counts);
+console.log('Same in the host, CLI and SDK:', checked);

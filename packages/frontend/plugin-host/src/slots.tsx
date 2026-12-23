@@ -64,10 +64,7 @@ export function PluginSlot({
   return (
     <>
       {[...host.slots].map(([key, entry]) =>
-        (!owner || entry.owner.manifest.id === owner) &&
-        entry.owner.manifest.contributes.slots.some(
-          slot => slot.id === key && slot.slot === id
-        ) ? (
+        entry.slot === id && (!owner || entry.owner.manifest.id === owner) ? (
           <SlotMount key={key} entry={entry} props={JSON.stringify(props)} />
         ) : null
       )}

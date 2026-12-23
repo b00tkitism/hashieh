@@ -273,6 +273,17 @@ Settings use a JSON schema referenced by `contributes.settings.$ref`.
 Available slot names are `app.sidebar`, `doc.sidebar`, `settings` and
 `viewer.pdf.overlay`. A slot mount receives an element and props. Slot and
 panel mounts must synchronously return an object with a `dispose()` method.
+To add a slot, render `<PluginSlot>`, then extend `slotNames` in
+`src/manifest.ts` and the SDK's `SlotProps`, CLI list and JSON Schema.
+`test/sdk-contract.mjs` fails until they agree. It also runs the SDK's manifest
+table through the host, the CLI and the JSON Schema.
+
+Command, slot, view and AI tool IDs start with the plugin ID or its last
+segment and a dot. Command IDs and inline attributes are shared by all plugins.
+If two enabled plugins claim the same one, `resolvePlugins` keeps the first in
+catalog order, disables the other with a reason naming both, and does not count
+a failed start. Unknown fields and slot names reject the whole manifest, so
+publish rebuilt plugins before a client that adds a rule.
 
 Use `tier: "internals"` only for features such as adding a BlockSuite
 schema or overriding a framework service. Declare the supported app

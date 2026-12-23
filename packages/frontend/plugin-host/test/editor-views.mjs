@@ -113,7 +113,7 @@ export async function checkEditorViews(page) {
     window.previousHost = window.currentEditor.host;
   });
   await assert.rejects(
-    page.evaluate(() => probe.commands.execute('matrix.failView')),
+    page.evaluate(() => probe.commands.execute('failed-view.open')),
     /Failure after registering a view/
   );
   await page.waitForFunction(

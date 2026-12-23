@@ -282,7 +282,10 @@ export class Host {
       entry.status = 'configured';
     } catch (error) {
       if (entry.lifetime === lifetime) {
-        this.fail(entry, error);
+        // Someone else owns the ID, which says nothing about this plugin's code.
+        const conflict =
+          error instanceof PluginError && error.code === 'conflict';
+        this.fail(entry, error, conflict ? false : undefined);
       }
     }
   }
@@ -290,8 +293,13 @@ export class Host {
   private registerCommands(entry: Entry) {
     const { manifest, lifetime } = entry;
     for (const command of manifest.contributes.commands) {
-      if (this.commands.has(command.id)) {
-        throw new Error(`Duplicate command ${command.id}`);
+      const owner = this.commands.get(command.id);
+      if (owner) {
+        // resolvePlugins() reports this before the plugin loads.
+        throw new PluginError(
+          'conflict',
+          `Command ${command.id} belongs to ${owner.manifest.id}`
+        );
       }
       this.commands.set(command.id, entry);
       this.actions.register(command, lifetime);
@@ -658,7 +666,18 @@ export class Host {
       );
     }
     const { platform, version } = this.options;
-    const { order, failures } = resolvePlugins(candidates, platform, version);
+    // One that failed or waits for a reload still gets its IDs at the next
+    // start, so it counts until the user disables it.
+    const claimed = [...candidates.values()].filter(({ id }) => {
+      const { source, status } = this.requireEntry(id);
+      return source.enabled && status !== 'disabled';
+    });
+    const { order, failures } = resolvePlugins(
+      candidates,
+      platform,
+      version,
+      claimed
+    );
     for (const id of order) {
       const { dependencies } =
         replacement?.id === id ? replacement : this.requireEntry(id).manifest;

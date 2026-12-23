@@ -176,16 +176,22 @@ export function createContext(
           const declaration = manifest.contributes.slots.find(
             slot => slot.id === key || slot.slot === key
           );
-          if (!declaration || host.slots.has(declaration.id)) {
+          // Slot IDs only have to be unique within one plugin.
+          const registration = `${id}/${declaration?.id}`;
+          if (!declaration || host.slots.has(registration)) {
             throw new PluginError(
               'invalid',
               `Undeclared or duplicate slot ${key}`
             );
           }
-          host.slots.set(declaration.id, { owner: entry, fn });
+          host.slots.set(registration, {
+            owner: entry,
+            slot: declaration.slot,
+            fn,
+          });
           host.update();
           return lifetime.add(() => {
-            host.slots.delete(declaration.id);
+            host.slots.delete(registration);
             host.update();
           });
         },

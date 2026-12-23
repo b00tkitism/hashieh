@@ -1,9 +1,10 @@
 import { useI18n } from '@affine/i18n';
 import { useId, useState } from 'react';
 
+import { changelogText } from './changelog';
 import { Glyph } from './glyph';
 import type { Host } from './host';
-import { changes, permissionDescription } from './permissions';
+import { changes, permissionDescription, readAccess } from './permissions';
 import { type Entry, isEnabled } from './plugin';
 import type { Perform } from './plugin-install';
 import { SettingsForm } from './settings-form';
@@ -84,6 +85,7 @@ export function PluginRow({
   const dependencies = Object.keys(manifest.dependencies);
   const optional = Object.keys(manifest.optionalDependencies ?? {});
   const difference = changes(source.previousManifest, manifest);
+  const changelog = changelogText(manifest, source.updateFrom);
   const addedPermissions = manifest.capabilities.filter(
     permission =>
       source.previousManifest &&
@@ -99,9 +101,11 @@ export function PluginRow({
       const message = [
         source.base,
         t['com.affine.plugins.trust-install']({ name, version, id }),
-        [tier, ...capabilities.map(permissionDescription)].join(' · '),
+        [tier, readAccess, ...capabilities.map(permissionDescription)].join(
+          ' · '
+        ),
         ...difference,
-        ...(manifest.changelog ? [manifest.changelog] : []),
+        ...(changelog ? [changelog] : []),
         t['com.affine.plugins.trust'](),
         source.approval,
       ].join('\n');
@@ -140,16 +144,18 @@ export function PluginRow({
     if (!next) {
       return;
     }
-    const { name, version, id, tier, capabilities, changelog } = next.manifest;
+    const { name, version, id, tier, capabilities } = next.manifest;
     if (
       !confirm(
         [
           `${next.action} · ${manifest.version} → ${version}`,
           source.base,
           t['com.affine.plugins.trust-install']({ name, version, id }),
-          [tier, ...capabilities.map(permissionDescription)].join(' · '),
+          [tier, readAccess, ...capabilities.map(permissionDescription)].join(
+            ' · '
+          ),
           ...changes(manifest, next.manifest),
-          changelog,
+          changelogText(next.manifest, manifest.version),
           t['com.affine.plugins.trust'](),
           'Only the plugin code changes. Older versions may not read newer data.',
           next.approval,
@@ -210,7 +216,7 @@ export function PluginRow({
               </small>
             </strong>
             <small>
-              {(source.updateFrom && manifest.changelog) ||
+              {(source.updateFrom && changelog) ||
                 (manifest.description ??
                   manifest.contributes.commands[0]?.title ??
                   manifest.id)}
@@ -290,9 +296,7 @@ export function PluginRow({
           <p>
             SDK {manifest.sdkVersion} · {manifest.platforms.join(', ')}
           </p>
-          {manifest.changelog && !source.updateFrom && (
-            <p>{manifest.changelog}</p>
-          )}
+          {changelog && !source.updateFrom && <p>{changelog}</p>}
           {difference.length > 0 && (
             <div className="ext-diff">
               <b>Changes to requirements</b>
@@ -309,6 +313,7 @@ export function PluginRow({
             {manifest.capabilities.map(permissionDescription).join(' · ') ||
               t['com.affine.plugins.none-requested']()}
           </p>
+          <p>{readAccess}</p>
           {!!dependencies.length && (
             <p>
               <b>{t['com.affine.plugins.requires']()}</b>{' '}

@@ -22,120 +22,266 @@ const range = z
 export const path = z
   .string()
   .regex(/^(?:[a-zA-Z0-9_-][\w.-]*\/)*[a-zA-Z0-9_-][\w.-]*$/);
-const command = z.object({
-  id: token,
-  title: name,
-  keybinding: name.optional(),
-  icon: icon.optional(),
-  editor: z
-    .object({
-      surfaces: z
-        .array(z.enum(['slash', 'toolbar', 'more', 'mobile']))
-        .nonempty(),
-      title: name.optional(),
-      aliases: z.array(name).optional(),
-      flavours: z.array(name).nonempty().optional(),
-      selection: z.enum(['text', 'caret', 'block']).optional(),
-      write: z.boolean().optional(),
-    })
-    .optional(),
-});
-const slot = z.object({ id: token, title: name, slot: token });
+const file = z
+  .string()
+  .transform(value => value.replace(/^\.\//, ''))
+  .pipe(path);
+const unique = (values: readonly unknown[]) =>
+  new Set(values).size === values.length;
+
+// Every place where core or the host renders a <PluginSlot>. The SDK
+// documents the props of each one in SlotProps; test/sdk-manifest.mjs compares
+// all three.
+export const slotNames = [
+  'app.sidebar',
+  'doc.sidebar',
+  'settings',
+  'viewer.pdf.overlay',
+] as const;
+export const capability = z.enum([
+  'storage',
+  'workspace.write',
+  'net',
+  'ai.generate',
+  'ai.tools',
+]);
+
+// Keep these rules equal to packages/cli/manifest.mjs in the SDK. Unknown
+// fields are errors at every level, so a misspelled one cannot be ignored.
+// Some fields are accepted before the feature that reads them ships; the
+// SDK's doctor names those.
+const command = z
+  .object({
+    id: token,
+    title: name,
+    keybinding: name.optional(),
+    icon: icon.optional(),
+    menus: z
+      .array(z.enum(['doc.header', 'doc.menu', 'docs.context', 'app.export']))
+      .min(1)
+      .refine(unique)
+      .optional(),
+    editor: z
+      .object({
+        surfaces: z
+          .array(z.enum(['slash', 'toolbar', 'more', 'mobile']))
+          .min(1),
+        title: name.optional(),
+        aliases: z.array(name).optional(),
+        flavours: z.array(name).min(1).optional(),
+        selection: z.enum(['text', 'caret', 'block']).optional(),
+        write: z.boolean().optional(),
+        multiple: z.boolean().optional(),
+        group: name.optional(),
+        order: z.number().finite().optional(),
+        description: z.string().min(1).max(400).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+const slot = z
+  .object({ id: token, title: name, slot: z.enum(slotNames) })
+  .strict();
+const view = z
+  .object({
+    id: token,
+    title: name,
+    icon: icon.optional(),
+    location: z.enum(['main', 'sidebar']).optional(),
+    keepMounted: z.boolean().optional(),
+  })
+  .strict();
+const aiTool = z
+  .object({
+    id: z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/),
+    description: z.string().trim().min(1).max(400),
+    kind: z.enum(['read', 'propose-edit']),
+  })
+  .strict();
+const link = z
+  .string()
+  .max(2048)
+  .regex(/^https:\/\//)
+  .url();
+const changelog = z.union([
+  z.string().max(2000),
+  z
+    .array(
+      z
+        .object({
+          version: z.string().refine(value => !!valid(value)),
+          date: z
+            .string()
+            .regex(/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/)
+            .optional(),
+          notes: z.string().min(1).max(2000),
+          breaking: z.boolean().optional(),
+        })
+        .strict()
+    )
+    .min(1)
+    .max(100)
+    .refine(items => unique(items.map(item => item.version)))
+    .refine(
+      items => items.reduce((sum, { notes }) => sum + notes.length, 0) <= 20_000
+    ),
+]);
+// A host name, *.name for its subdomains, or * for servers the user enters.
+const host = z
+  .string()
+  .max(260)
+  .regex(
+    /^(?:\*|(?:\*\.(?=[^.]+\.))?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[1-9]\d{0,4})?)$/
+  )
+  .refine(value => !(Number(value.split(':')[1]) > 65535));
+
 export const manifest = z
   .object({
+    $schema: z.string().optional(),
     id: identifier,
     name,
     description: z.string().max(400).optional(),
-    changelog: z.string().max(2000).optional(),
+    changelog: changelog.optional(),
     icon: icon.optional(),
+    author: z.object({ name, url: link.optional() }).strict().optional(),
+    homepage: link.optional(),
+    repository: link.optional(),
+    license: z.string().min(1).max(100).optional(),
+    // A raw 32-byte Ed25519 public key in base64.
+    publisherKey: z
+      .string()
+      .regex(/^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/)
+      .optional(),
     version: z.string().refine(value => !!valid(value)),
     sdkVersion: z.string().refine(value => valid(value) === value),
-    engines: z.object({ affine: range }).optional(),
+    engines: z.object({ affine: range }).strict().optional(),
     tier: z.enum(['stable', 'internals']),
     main: z.literal('dist/renderer.js'),
     activation: z
       .array(
         z
           .string()
-          .regex(/^on(Startup|Workspace|Doc|(?:Command|Block|Slot):[\w.:-]+)$/)
+          .regex(
+            /^on(Startup|Workspace|Doc|(?:Command|Block|Slot|View|AITool):[\w.:-]+)$/
+          )
       )
       .default([]),
     dependencies: z.record(identifier, range).default({}),
     optionalDependencies: z.record(identifier, range).optional(),
-    capabilities: z
-      .array(
-        z.enum(['storage', 'workspace.write', 'net', 'ai.generate', 'ai.tools'])
-      )
-      .default([]),
+    capabilities: z.array(capability).default([]),
+    optionalCapabilities: z.array(capability).refine(unique).optional(),
+    hosts: z.array(host).max(64).refine(unique).optional(),
     platforms: z
       .array(z.enum(['desktop', 'web', 'mobile', 'ios', 'android']))
       .min(1),
+    locales: z
+      .record(
+        z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/),
+        file.refine(value => value.endsWith('.json'))
+      )
+      .optional(),
+    lazyAssets: z
+      .array(file.refine(value => value.startsWith('assets/')))
+      .refine(unique)
+      .optional(),
     contributes: z
       .object({
         commands: z.array(command).default([]),
         slots: z.array(slot).default([]),
-        settings: z
-          .object({
-            $ref: z
-              .string()
-              .transform(s => s.replace(/^\.\//, ''))
-              .pipe(path),
-          })
-          .optional(),
+        views: z.array(view).default([]),
+        aiTools: z.array(aiTool).default([]),
+        settings: z.object({ $ref: file }).strict().optional(),
         blockFlavours: z
           .array(z.string().regex(/^[\w.-]+:[\w-]+$/))
           .default([]),
         inlineAttributes: z.array(token).default([]),
       })
+      .strict()
       .default({}),
   })
   .strict()
   .superRefine((definition, ctx) => {
-    const reject = (message: string) =>
-      ctx.addIssue({ code: 'custom', message });
+    const reject = (message: string, ...path: (string | number)[]) =>
+      ctx.addIssue({ code: 'custom', message, path });
+    const { capabilities, optionalCapabilities = [], contributes } = definition;
     if (definition.tier === 'internals' && !definition.engines) {
-      reject('Internals require engines.affine');
+      reject('Internals require engines.affine', 'engines');
     }
     for (const id of Object.keys(definition.optionalDependencies ?? {})) {
       if (id === definition.id || Object.hasOwn(definition.dependencies, id)) {
-        reject(`Invalid optional dependency ${id}`);
+        reject(`Invalid optional dependency ${id}`, 'optionalDependencies', id);
       }
     }
-    for (const command of definition.contributes.commands) {
-      if (
-        command.editor?.write &&
-        !definition.capabilities.includes('workspace.write')
-      ) {
-        reject(`Editor command ${command.id} requires workspace.write`);
+    optionalCapabilities.forEach((value, index) => {
+      if (capabilities.includes(value)) {
+        reject(`${value} is already required`, 'optionalCapabilities', index);
+      }
+    });
+    if (
+      definition.hosts &&
+      ![...capabilities, ...optionalCapabilities].includes('net')
+    ) {
+      reject('hosts requires the net capability', 'hosts');
+    }
+    contributes.commands.forEach((command, index) => {
+      const path = ['contributes', 'commands', index, 'editor'] as const;
+      if (command.editor?.write && !capabilities.includes('workspace.write')) {
+        reject(
+          `Editor command ${command.id} requires workspace.write`,
+          ...path,
+          'write'
+        );
       }
       const surfaces: string[] = command.editor?.surfaces ?? [];
       if (
-        new Set(surfaces).size !== surfaces.length ||
+        !unique(surfaces) ||
         (surfaces.includes('more') && surfaces.includes('toolbar'))
       ) {
-        reject(`Duplicate editor placement for ${command.id}`);
+        reject(
+          `Duplicate editor placement for ${command.id}`,
+          ...path,
+          'surfaces'
+        );
       }
-    }
-    for (const key of ['commands', 'slots'] as const) {
-      const list = definition.contributes[key];
-      if (new Set(list.map(c => c.id)).size !== list.length) {
-        reject(`Duplicate ${key}`);
-      }
-    }
-    const { blockFlavours, inlineAttributes } = definition.contributes;
-    if (
-      new Set(blockFlavours).size !== blockFlavours.length ||
-      new Set(inlineAttributes).size !== inlineAttributes.length
-    ) {
-      reject('Duplicate editor contribution');
-    }
-    for (const flavour of blockFlavours) {
-      if (!flavour.startsWith(definition.id + ':')) {
-        reject(`Invalid block flavour ${flavour}`);
-      }
-    }
+    });
     const prefix = definition.id.slice(definition.id.lastIndexOf('.') + 1);
-    for (const field of inlineAttributes) {
+    const owned = (value: string) =>
+      [definition.id, prefix].some(
+        start =>
+          value.startsWith(start + '.') && value.length > start.length + 1
+      );
+    for (const key of ['commands', 'slots', 'views', 'aiTools'] as const) {
+      const seen = new Set<string>();
+      contributes[key].forEach(({ id }, index) => {
+        const path = ['contributes', key, index, 'id'] as const;
+        if (!owned(id)) {
+          reject(
+            `${id} must start with "${prefix}." or "${definition.id}."`,
+            ...path
+          );
+        }
+        if (seen.has(id)) {
+          reject(`Duplicate ID ${id}`, ...path);
+        }
+        seen.add(id);
+      });
+    }
+    const { blockFlavours, inlineAttributes } = contributes;
+    if (!unique(blockFlavours) || !unique(inlineAttributes)) {
+      reject('Duplicate editor contribution', 'contributes');
+    }
+    blockFlavours.forEach((flavour, index) => {
+      if (!flavour.startsWith(definition.id + ':')) {
+        reject(
+          `Invalid block flavour ${flavour}`,
+          'contributes',
+          'blockFlavours',
+          index
+        );
+      }
+    });
+    inlineAttributes.forEach((field, index) => {
       if (
         definition.tier !== 'stable' ||
         !(
@@ -144,19 +290,55 @@ export const manifest = z
             /^[A-Z]\w*$/.test(field.slice(prefix.length)))
         )
       ) {
-        reject(`Invalid inline attribute ${field}`);
+        reject(
+          `Invalid inline attribute ${field}`,
+          'contributes',
+          'inlineAttributes',
+          index
+        );
       }
-    }
+    });
   });
 
 export type Manifest = z.infer<typeof manifest>;
 
 export type Platform = Manifest['platforms'][number];
 
+/**
+ * All plugins share one namespace for command IDs and inline attributes, and
+ * the last segment of a plugin ID can repeat. Slots, views and AI tools are
+ * kept per plugin, and a block flavour contains the full plugin ID.
+ */
+export function findConflict(
+  definition: Manifest,
+  others: Iterable<Manifest>
+): string | undefined {
+  const { commands, inlineAttributes } = definition.contributes;
+  for (const other of others) {
+    if (other.id === definition.id) {
+      continue;
+    }
+    const taken = new Set(other.contributes.commands.map(({ id }) => id));
+    const command = commands.find(({ id }) => taken.has(id));
+    const attribute = inlineAttributes.find(key =>
+      other.contributes.inlineAttributes.includes(key)
+    );
+    const claim =
+      (command && `command ${command.id}`) ??
+      (attribute && `inline attribute ${attribute}`);
+    if (claim) {
+      return `Disable ${other.name} (${other.id}) first: both plugins define the ${claim}`;
+    }
+  }
+  return undefined;
+}
+
 export function resolvePlugins(
   plugins: Map<string, Manifest>,
   platform: Platform,
-  version: string
+  version: string,
+  /** Plugins that keep what they claim. Defaults to those accepted so far. */
+  enabled?: Manifest[]
 ) {
   const failures = new Map<string, string>();
   const order: string[] = [];
@@ -209,6 +391,13 @@ export function resolvePlugins(
               `Requires ${dep}@${range}: ${failures.get(dep) ?? 'unavailable'}`
           );
         }
+      }
+      const conflict = findConflict(
+        definition,
+        enabled ?? order.flatMap(key => plugins.get(key) ?? [])
+      );
+      if (conflict) {
+        return fail(conflict);
       }
       done.add(id);
       order.push(id);

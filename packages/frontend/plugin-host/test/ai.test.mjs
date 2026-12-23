@@ -121,7 +121,7 @@ test('AI consent is separate from network, workspace-write and tool permissions'
 
 test('AI install/update permission descriptions expose data transfer, quota and action consent', async () => {
   const { manifest } = await loadModule('../src/manifest.ts');
-  const { changes, permissionDescription } = await loadModule(
+  const { changes, permissionDescription, readAccess } = await loadModule(
     '../src/permissions.ts'
   );
   const before = manifest.parse(fixture(id).manifest);
@@ -135,7 +135,12 @@ test('AI install/update permission descriptions expose data transfer, quota and 
     permissionDescription('ai.tools'),
     /actions.*results.*confirmation/
   );
-  assert.equal(permissionDescription('net'), 'net');
+  const { capability } = await loadModule('../src/manifest.ts');
+  for (const key of capability.options) {
+    // The name alone says nothing to the person approving it.
+    assert.match(permissionDescription(key), /^[\w.]+: [A-Z].{20,}\.$/);
+  }
+  assert.match(readAccess, /read the notes stored on this device/);
 });
 
 test('AI is unavailable without an adapter, account or workspace and non-AI APIs remain usable', async context => {

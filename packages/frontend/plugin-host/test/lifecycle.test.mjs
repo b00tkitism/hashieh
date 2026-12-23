@@ -108,9 +108,11 @@ test('activation events before first render are deferred and onSlot honours the 
     fixture(
       dependencyId,
       {
-        activation: ['onSlot:example.panel'],
+        activation: ['onSlot:dependency.panel'],
         contributes: {
-          slots: [{ slot: 'doc.sidebar', id: 'example.panel', title: 'Panel' }],
+          slots: [
+            { slot: 'doc.sidebar', id: 'dependency.panel', title: 'Panel' },
+          ],
         },
       },
       { activate: () => seen.push('slot') }
@@ -132,7 +134,7 @@ test('commands activate their owner and observers only after startup', async () 
   await runtime.load([
     fixture(
       id,
-      { activation: ['onCommand:example.run'] },
+      { activation: ['onCommand:dependency.run'] },
       {
         activate: () => seen.push('observer'),
       }
@@ -140,28 +142,28 @@ test('commands activate their owner and observers only after startup', async () 
     fixture(
       dependencyId,
       {
-        activation: ['onCommand:example.run'],
+        activation: ['onCommand:dependency.run'],
         contributes: {
-          commands: [{ id: 'example.run', title: 'Run' }],
+          commands: [{ id: 'dependency.run', title: 'Run' }],
         },
       },
       {
         activate(ctx) {
           seen.push('owner');
-          ctx.commands.register('example.run', () => 42);
+          ctx.commands.register('dependency.run', () => 42);
         },
       }
     ),
   ]);
   // Commands are registered at load time, before session reconciliation.
-  await assert.rejects(runtime.execute('example.run'), /not started/);
+  await assert.rejects(runtime.execute('dependency.run'), /not started/);
   await assert.rejects(runtime.activate(dependencyId), /not started/);
   assert.equal(runtime.entries.get(dependencyId).status, 'configured');
   assert.equal(runtime.entries.get(dependencyId).failures, 0);
   await runtime.start();
   assert.deepEqual(seen, []);
-  assert.equal(await runtime.execute('example.run'), 42);
-  assert.equal(await runtime.execute('example.run'), 42);
+  assert.equal(await runtime.execute('dependency.run'), 42);
+  assert.equal(await runtime.execute('dependency.run'), 42);
   assert.deepEqual(seen.sort(), ['observer', 'owner']);
 });
 
@@ -270,14 +272,14 @@ test('concurrent first commands share activation; dependencies activate first an
       id,
       {
         dependencies: { [dependencyId]: '^1' },
-        contributes: { commands: [{ id: 'run', title: 'Run' }] },
+        contributes: { commands: [{ id: 'test.run', title: 'Run' }] },
       },
       {
         activate(ctx) {
           events.push('main');
           ctx.onDispose(() => events.push('first'));
           ctx.onDispose(() => events.push('last'));
-          ctx.commands.register('run', x =>
+          ctx.commands.register('test.run', x =>
             ctx.plugins.exports(dependencyId).double(x)
           );
         },
@@ -298,12 +300,15 @@ test('concurrent first commands share activation; dependencies activate first an
   await runtime.start();
   assert.deepEqual(events, []);
   assert.deepEqual(
-    await Promise.all([runtime.execute('run', 4), runtime.execute('run', 7)]),
+    await Promise.all([
+      runtime.execute('test.run', 4),
+      runtime.execute('test.run', 7),
+    ]),
     [8, 14]
   );
   await runtime.enable(dependencyId, false);
   assert.deepEqual(events, ['dep', 'main', 'last', 'first', 'end']);
-  await assert.rejects(runtime.execute('run'), /Unknown/);
+  await assert.rejects(runtime.execute('test.run'), /Unknown/);
 });
 
 test('timeouts revoke late registration and three failed starts require manual recovery', async () => {

@@ -138,7 +138,10 @@ export type Options = {
   setEnabled?: (id: string, enabled: boolean, source: Source) => Promise<void>;
 };
 
-export type SlotRegistration = Hook<Mount>;
+export type SlotRegistration = Hook<Mount> & {
+  /** Where it mounts, from the owner's manifest. */
+  slot: string;
+};
 
 export function isEnabled(status: Entry['status']) {
   return status === 'configured' || status === 'active';

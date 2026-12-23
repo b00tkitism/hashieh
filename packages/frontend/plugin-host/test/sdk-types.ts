@@ -2,10 +2,12 @@
 // The host never imports them, so a changed argument or result would
 // otherwise reach plugin authors as a runtime failure in correct code.
 import type * as SDK from '@affine-ext/api';
+import type { z } from 'zod';
 
 import type { createContext } from '../src/context';
 import type { PluginError } from '../src/errors';
 import type { ExtensionRegistry } from '../src/extension-registry';
+import type { manifest } from '../src/manifest';
 
 // TypeScript compares method parameters loosely. Function properties are
 // compared strictly, so a host cannot quietly accept less than it documents.
@@ -79,6 +81,53 @@ export function contract(
   error satisfies SDK.PluginError;
   error.code satisfies SDK.PluginError['code'];
   ({}) as SDK.PluginError['code'] satisfies PluginError['code'];
+}
+
+type Manifest = z.input<typeof manifest>;
+type Contributes = NonNullable<Manifest['contributes']>;
+type Command = NonNullable<Contributes['commands']>[number];
+type PublicContributes = NonNullable<SDK.Manifest['contributes']>;
+type Same<A, B> = [keyof A, keyof B] extends [keyof B, keyof A] ? true : never;
+
+export function manifests(value: SDK.Manifest) {
+  // The SDK type is only the narrower one, so also compare field names.
+  value satisfies Manifest;
+  true satisfies Same<Manifest, SDK.Manifest>;
+  true satisfies Same<Contributes, PublicContributes>;
+  true satisfies Same<Command, SDK.Command>;
+  true satisfies Same<
+    NonNullable<Command['editor']>,
+    NonNullable<SDK.Command['editor']>
+  >;
+}
+
+export function slots(
+  slots: SDK.Slots,
+  component: SDK.Mount<{ page: number }>
+) {
+  const end = { dispose() {} };
+  slots.register('doc.sidebar', (el, { docId, workspaceId }) => {
+    el.title = docId + workspaceId;
+    return end;
+  });
+  slots.register('viewer.pdf.overlay', component);
+  slots.register('words.panel', () => end);
+  slots.register('words.panel', (_, page: { blobId: string }) => {
+    page.blobId satisfies string;
+    return end;
+  });
+  slots.register<'doc.sidebar'>('words.panel', (_, { docId }) => {
+    docId satisfies string;
+    return end;
+  });
+  slots.register<{ docId: string }>('doc.sidebar', () => end);
+  // @ts-expect-error The slot has no such prop.
+  slots.register('doc.sidebar', (el, { docID }) => {
+    el.title = docID;
+    return end;
+  });
+  // @ts-expect-error The slot passes other props than the mount needs.
+  slots.register('doc.sidebar', component);
 }
 
 // Prove that drift fails. An unused expectation is itself an error.

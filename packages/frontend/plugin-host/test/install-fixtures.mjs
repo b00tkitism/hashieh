@@ -145,9 +145,9 @@ export async function installFixtures(dir, apps) {
       engines: manifest.engines,
       platforms: manifest.platforms,
       main: manifest.main,
-      activation: ['onCommand:matrix.failView'],
+      activation: ['onCommand:failed-view.open'],
       contributes: {
-        commands: [{ id: 'matrix.failView', title: 'Fail view' }],
+        commands: [{ id: 'failed-view.open', title: 'Fail view' }],
       },
     })
   );
