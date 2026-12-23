@@ -322,7 +322,10 @@ test('fifty listeners add no serialization, and none can change what another get
   live.getMap('blocks').get('a').set('prop:type', 'h1');
   const calls = stringify.mock.callCount();
   stringify.mock.restore();
-  assert.deepEqual(seen, Array.from({ length: 50 }, () => 1));
+  assert.deepEqual(
+    seen,
+    Array.from({ length: 50 }, () => 1)
+  );
   assert.ok(calls <= 1, String(calls));
 });
 
