@@ -11,6 +11,7 @@ export type AIErrorCode =
   | 'timeout'
   | 'transport'
   | 'provider'
+  | 'filtered'
   | 'invalid_request'
   | 'limit_exceeded'
   | 'stale_context'
@@ -31,8 +32,9 @@ const messages: Record<AIErrorCode, string> = {
   timeout: 'AI request timed out.',
   transport: 'AI connection interrupted. Retry the request.',
   provider: 'AI provider could not complete the request.',
+  filtered: 'The AI provider declined to answer this request.',
   invalid_request: 'Invalid AI request.',
-  limit_exceeded: 'AI request exceeded its size limit.',
+  limit_exceeded: 'The AI request or answer exceeded a size limit.',
   stale_context: 'AI context changed. Retry from the current document.',
   busy: 'Too many AI requests are running.',
   tool_unavailable: 'This AI action is no longer available.',
@@ -54,7 +56,8 @@ export class AIError extends PluginError {
 }
 
 export type AIAvailability =
-  | { available: true }
+  /** `unknown` means that the server cannot tell a cut-off answer from a whole one. */
+  | { available: true; finishReason?: 'unknown' }
   | { available: false; reason: AIErrorCode };
 
 export type AIRequest = {
@@ -355,6 +358,9 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
           Object.hasOwn(messages, result.reason) ? result.reason : 'provider'
         );
       }
+      return result.finishReason === 'unknown'
+        ? { available: true as const, finishReason: result.finishReason }
+        : { available: true as const };
     };
     return { adapter, scope, signal, wait, ready, cancel, assert };
   }
@@ -375,7 +381,11 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
         while (true) {
           const event = await task.wait(() => providerIterator.next());
           if (event.done) throw new AIError('transport');
-          if (event.value?.type === 'complete') return;
+          if (event.value?.type === 'complete') {
+            // An empty answer must not replace somebody's text.
+            if (!length) throw new AIError('provider');
+            return;
+          }
           if (
             event.value?.type !== 'text' ||
             typeof event.value.text !== 'string'
@@ -419,8 +429,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       let task: ReturnType<typeof operation> | undefined;
       try {
         task = operation(undefined, 5000);
-        await task.ready();
-        return { available: true };
+        return await task.ready();
       } catch (error) {
         return { available: false, reason: safeAIError(error).code };
       } finally {

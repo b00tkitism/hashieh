@@ -131,6 +131,45 @@ describe('plugin completion protocol', () => {
     await expect(pending).rejects.toMatchObject({ code: 'provider' });
   });
 
+  test('only a whole answer completes, and older servers cannot tell', async () => {
+    for (const [finishReason, code] of [
+      ['stop', undefined],
+      [undefined, undefined],
+      ['length', 'limit_exceeded'],
+      ['filtered', 'filtered'],
+      ['interrupted', 'provider'],
+      ['a later reason', 'provider'],
+      [null, 'provider'],
+    ] as const) {
+      const source = new Source();
+      const iterator = source.stream();
+      const first = iterator.next();
+      source.send('message', { type: 'text-delta', textDelta: 'half' });
+      expect((await first).value).toBe('half');
+      const last = iterator.next();
+      source.send('complete', { version: 1, finishReason });
+      if (code) await expect(last).rejects.toMatchObject({ code });
+      else expect(await last).toEqual({ value: undefined, done: true });
+      expect(source.listeners).toBe(0);
+    }
+  });
+
+  test('an answer without text never completes', async () => {
+    for (const [finishReason, code] of [
+      ['stop', 'provider'],
+      [undefined, 'provider'],
+      ['filtered', 'filtered'],
+    ] as const) {
+      const source = new Source();
+      const pending = source.stream().next();
+      source.send('message', { type: 'reasoning', textDelta: 'thinking' });
+      source.send('message', { type: 'text-delta', textDelta: '' });
+      source.send('complete', { version: 1, finishReason });
+      await expect(pending).rejects.toMatchObject({ code });
+      expect(source.listeners).toBe(0);
+    }
+  });
+
   test('error events expose classified codes without provider content', async () => {
     for (const [status, code] of [
       [401, 'permission_denied'],

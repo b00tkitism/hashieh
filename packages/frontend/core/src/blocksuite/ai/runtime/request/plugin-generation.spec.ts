@@ -106,6 +106,24 @@ describe('isolated plugin generation', () => {
     subscription.unsubscribe();
   });
 
+  test('marks the session for a server that can delete it, even if this client disappears', async () => {
+    for (const ephemeral of [true, false, undefined]) {
+      const fixture = client();
+      const service = new AIRequestService(fixture.typed);
+      for await (const _ of service.generatePluginText({
+        workspaceId: 'workspace',
+        content: 'explicit input',
+        signal: new AbortController().signal,
+        maxOutputChars: 100,
+        ephemeral,
+      }));
+      const [options] = fixture.value.createSession.mock
+        .calls[0] as unknown as [object];
+      // An older server rejects the whole request for an unknown option.
+      expect('ephemeral' in options).toBe(ephemeral === true);
+    }
+  });
+
   test('abort before session completion sends no message and removes only the isolated session', async () => {
     const fixture = client();
     const controller = new AbortController();

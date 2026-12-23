@@ -126,14 +126,23 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
     ) {
       throw new AIError('stale_context');
     }
-    return { ...context, routeTargetId };
+    return {
+      ...context,
+      routeTargetId,
+      reportsFinish:
+        'finishReason' in capabilities && capabilities.finishReason === 1,
+      ephemeral: 'ephemeral' in capabilities && capabilities.ephemeral === 1,
+    };
   }
 
   return {
     async availability(scope, signal) {
       try {
-        resolved.set(signal, await resolve(scope, signal));
-        return { available: true };
+        const context = await resolve(scope, signal);
+        resolved.set(signal, context);
+        return context.reportsFinish
+          ? { available: true }
+          : { available: true, finishReason: 'unknown' };
       } catch (error) {
         const code =
           error instanceof AIError ? error.code : pluginAIError(error).code;
@@ -184,6 +193,7 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
           signal: combined,
           maxOutputChars: input.maxOutputChars,
           routeTargetId: context.routeTargetId,
+          ephemeral: context.ephemeral,
         })) {
           check();
           combined.throwIfAborted();

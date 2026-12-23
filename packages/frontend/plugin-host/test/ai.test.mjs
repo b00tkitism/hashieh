@@ -240,6 +240,45 @@ test('AI rejects malformed output, output overflow and sanitizes provider except
   await assert.rejects(plugin.ai.generate(request()), failure('provider'));
 });
 
+test('AI rejects a completed answer without text and keeps the refusal code', async context => {
+  let events = [{ type: 'complete' }];
+  let refusal;
+  const { plugin } = await setup(context, {
+    adapter: {
+      async *stream() {
+        yield* events;
+        if (refusal) throw refusal;
+      },
+    },
+  });
+  await assert.rejects(plugin.ai.generate(request()), failure('provider'));
+  events = [{ type: 'text', text: '' }, { type: 'complete' }];
+  await assert.rejects(plugin.ai.generate(request()), failure('provider'));
+  events = [{ type: 'text', text: 'Half' }];
+  refusal = Object.assign(new Error('secret'), {
+    name: 'AIError',
+    code: 'filtered',
+  });
+  await assert.rejects(plugin.ai.generate(request()), failure('filtered'));
+});
+
+test('AI tells a plugin when the server cannot verify completion', async context => {
+  const { plugin } = await setup(context, {
+    adapter: {
+      availability: async () => ({
+        available: true,
+        finishReason: 'unknown',
+        internal: 'secret',
+      }),
+    },
+  });
+  assert.deepEqual(await plugin.ai.availability(), {
+    available: true,
+    finishReason: 'unknown',
+  });
+  assert.equal(await plugin.ai.generate(request()), 'Question answer');
+});
+
 test('AI propagates unavailable reasons without starting generation', async context => {
   for (const reason of [
     'offline',

@@ -37,7 +37,7 @@ async function setup() {
   const requests = [];
   const state = {
     workspaceId: 'workspace',
-    capabilities: { generation: 1 },
+    capabilities: { generation: 1, finishReason: 1, ephemeral: 1 },
     ready: true,
     routes: [{ id: 'chosen', available: true }],
     preferred: 'chosen',
@@ -200,6 +200,24 @@ test('the AI adapter negotiates support before sending explicit context through 
   assert.equal(fixture.enabled.listeners.size, 0);
   assert.equal(fixture.changes.size, 0);
   assert.equal(fixture.boundServer.listeners.size, 0);
+});
+
+test('an older server still generates, but its completion is reported as unverified', async () => {
+  const fixture = await setup();
+  const signal = new AbortController().signal;
+  fixture.state.capabilities = { generation: 1 };
+  assert.deepEqual(await fixture.adapter.availability(fixture.scope, signal), {
+    available: true,
+    finishReason: 'unknown',
+  });
+  const iterator = fixture.adapter.stream(fixture.input, fixture.scope, signal);
+  assert.equal((await iterator.next()).value.text, 'draft');
+  assert.equal(fixture.calls[0].ephemeral, false);
+  await iterator.return();
+  const current = await setup();
+  await current.adapter.availability(current.scope, signal);
+  await current.adapter.stream(current.input, current.scope, signal).next();
+  assert.equal(current.calls[0].ephemeral, true);
 });
 
 test('workspace server binding is required except for a local workspace using its default server', async () => {

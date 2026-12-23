@@ -7,6 +7,7 @@ export type PluginAIErrorCode =
   | 'timeout'
   | 'transport'
   | 'provider'
+  | 'filtered'
   | 'limit_exceeded';
 
 export class PluginAIError extends Error {
@@ -62,6 +63,30 @@ export function pluginAIError(error: unknown): PluginAIError {
   return new PluginAIError('provider');
 }
 
+/**
+ * Servers that report `finishReason` send `stop` only for a whole answer. An
+ * older server leaves it out, and its answer has to be taken as it is.
+ */
+function completionError(
+  completion: object,
+  length: number
+): PluginAIError | undefined {
+  const reason =
+    'finishReason' in completion ? completion.finishReason : undefined;
+  switch (reason) {
+    case 'stop':
+    case undefined:
+      return length ? undefined : new PluginAIError('provider');
+    case 'length':
+      return new PluginAIError('limit_exceeded');
+    case 'filtered':
+      return new PluginAIError('filtered');
+    default:
+      return new PluginAIError('provider');
+  }
+}
+
+/** Yields the text of one answer and rejects unless all of it has arrived. */
 export async function* pluginTextStream(
   source: EventSource,
   signal: AbortSignal,
@@ -138,6 +163,11 @@ export async function* pluginTextStream(
         value.version !== 1
       ) {
         fail(new PluginAIError('provider'));
+        return;
+      }
+      const incomplete = completionError(value, length);
+      if (incomplete) {
+        fail(incomplete);
         return;
       }
       completed = true;

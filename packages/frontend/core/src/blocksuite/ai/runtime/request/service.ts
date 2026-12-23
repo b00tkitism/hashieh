@@ -249,9 +249,17 @@ export class AIRequestService {
     signal: AbortSignal;
     maxOutputChars: number;
     routeTargetId?: string;
+    /** Only for servers that announce it. Others refuse the unknown option. */
+    ephemeral?: boolean;
   }) {
-    const { workspaceId, content, signal, maxOutputChars, routeTargetId } =
-      options;
+    const {
+      workspaceId,
+      content,
+      signal,
+      maxOutputChars,
+      routeTargetId,
+      ephemeral,
+    } = options;
     let sessionId: string | undefined;
     try {
       signal.throwIfAborted();
@@ -261,6 +269,7 @@ export class AIRequestService {
           promptName: 'Chat With AFFiNE AI',
           pinned: false,
           reuseLatestChat: false,
+          ...(ephemeral ? { ephemeral } : {}),
         },
         { signal }
       );
