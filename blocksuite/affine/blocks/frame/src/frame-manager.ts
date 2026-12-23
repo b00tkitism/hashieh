@@ -538,7 +538,15 @@ export class EdgelessFrameManager extends GfxExtension {
 
   removeAllChildrenFromFrame(frame: FrameBlockModel) {
     this.gfx.doc.transact(() => {
-      frame.props.childElementIds = {};
+      const { childElementIds } = frame.props;
+      if (!childElementIds) {
+        frame.props.childElementIds = {};
+        return;
+      }
+      // Keep the map itself. See FrameBlockModel.addChildren.
+      Object.keys(childElementIds).forEach(id => {
+        delete childElementIds[id];
+      });
     });
   }
 

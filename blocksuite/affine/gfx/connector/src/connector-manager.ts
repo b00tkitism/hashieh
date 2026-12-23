@@ -10,7 +10,7 @@ import {
 } from '@blocksuite/affine-model';
 import { ThemeProvider } from '@blocksuite/affine-shared/services';
 import { BlockSuiteError } from '@blocksuite/global/exceptions';
-import type { IBound, IVec, IVec3 } from '@blocksuite/global/gfx';
+import type { IBound, IVec, IVec3, XYWH } from '@blocksuite/global/gfx';
 import {
   almostEqual,
   Bound,
@@ -1256,8 +1256,14 @@ export class ConnectorPathGenerator extends PathGenerator {
       const [cx, cy] = model.getPointByOffsetDistance(
         model.labelOffset.distance
       );
-      const [, , w, h] = model.labelXYWH!;
-      model.labelXYWH = [cx - w / 2, cy - h / 2, w, h];
+      const current = model.labelXYWH!;
+      const [, , w, h] = current;
+      const next: XYWH = [cx - w / 2, cy - h / 2, w, h];
+      // This is shared data. Writing it again unchanged would clear Redo after
+      // each Undo, and add an Undo step on devices that only watch.
+      if (next.some((value, i) => !almostEqual(value, current[i]))) {
+        model.labelXYWH = next;
+      }
     }
 
     connector.updatingPath = false;

@@ -99,32 +99,30 @@ export class FrameBlockModel
   }
 
   addChild(element: GfxModel) {
-    if (!canSafeAddToContainer(this, element)) return;
-
-    this.store.transact(() => {
-      this.props.childElementIds = {
-        ...this.props.childElementIds,
-        [element.id]: true,
-      };
-    });
+    this.addChildren([element]);
   }
 
+  /**
+   * Writes single entries, as groups do. Replacing the whole map would drop what
+   * another person adds at the same time, and keep their Undo from putting back
+   * into the frame what they deleted.
+   */
   addChildren(elements: GfxModel[]): void {
-    elements = [...new Set(elements)].filter(element =>
-      canSafeAddToContainer(this, element)
-    );
-
-    const newChildren: Record<string, boolean> = {};
-    for (const element of elements) {
-      const id = typeof element === 'string' ? element : element.id;
-      newChildren[id] = true;
-    }
+    const ids = [...new Set(elements)]
+      .filter(element => canSafeAddToContainer(this, element))
+      .map(element => element.id);
 
     this.store.transact(() => {
-      this.props.childElementIds = {
-        ...this.props.childElementIds,
-        ...newChildren,
-      };
+      const { childElementIds } = this.props;
+      if (!childElementIds) {
+        this.props.childElementIds = Object.fromEntries(
+          ids.map(id => [id, true])
+        );
+        return;
+      }
+      ids.forEach(id => {
+        if (!childElementIds[id]) childElementIds[id] = true;
+      });
     });
   }
 

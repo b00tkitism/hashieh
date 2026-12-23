@@ -57,10 +57,11 @@ async function setup(t, update) {
       history.stopCapturing();
       return id;
     },
-    join: async (source, target) => {
+    join: async (source, target, props) => {
       const id = crud.addElement('connector', {
         source: { id: source },
         target: { id: target },
+        ...props,
       });
       await settled();
       history.stopCapturing();
@@ -1400,4 +1401,271 @@ test('contents of a grouped frame go to the frame around the group', async t => 
     assert.deepEqual(chain(u), [outer]);
     assert.equal(!!gfx.getElementById(group), !alone);
   }
+});
+
+test('Undo puts a deleted element back where it was, whatever others did to the frame', async t => {
+  const { Straight } = ConnectorMode;
+  // What someone else does to the frame in the meantime.
+  const others = {
+    draws: peer =>
+      peer.surface.addElement({
+        type: 'shape',
+        shapeType: 'rect',
+        xywh: '[500,400,50,50]',
+      }),
+    empties: (peer, f) =>
+      peer.frames.removeAllChildrenFromFrame(peer.gfx.getElementById(f)),
+  };
+  for (const act of Object.values(others)) {
+    for (const byPlugin of [false, true]) {
+      const note = await setup(t);
+      const { doc, canvas, crud, gfx, history, surface } = note;
+      const f = note.draw(0, 0, 800, 600);
+      const [s, inner, over] = await note.insert(
+        shape(10, 10),
+        frame(200, 10, 100, 100),
+        shape(10, 500)
+      );
+      const image = await note.edit(() =>
+        canvas.insertImage(doc, picture([10, 300, 50, 50]))
+      );
+      const edge = await note.join(s, inner, { mode: Straight });
+      await note.edit(() =>
+        canvas.updateElement(doc, f, {
+          kind: 'frame',
+          children: [s, inner, image, edge],
+        })
+      );
+      const held = [s, inner, image, edge].sort();
+      assert.deepEqual(note.children(f), held);
+      const peer = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+      t.after(peer.dispose);
+      // One of these only lies over the frame. It must stay out.
+      const gone = [...held, over];
+      history.stopCapturing();
+      if (byPlugin) {
+        await note.edit(() => canvas.removeElements(doc, gone));
+      } else {
+        crud.deleteElements(gone.map(id => gfx.getElementById(id)));
+        await settled();
+      }
+      sync(note, peer);
+      await settled();
+      act(peer, f);
+      await settled();
+      sync(note, peer);
+      await settled();
+      const added = note.children(f);
+      history.undo();
+      await settled();
+      sync(note, peer);
+      await settled();
+      assert.deepEqual(note.children(f), [...held, ...added].sort());
+      assert.equal(surface.getGroup(over), null);
+      assert.deepEqual(peer.data(), note.data());
+      assert.equal(peer.surface.getGroup(s).id, f);
+      assert.equal(history.redoStack.length, 1);
+    }
+  }
+});
+
+test('two people can fill the same frame at the same time', async t => {
+  const note = await setup(t);
+  const { history } = note;
+  const f = note.draw(0, 0, 800, 600);
+  const peer = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+  t.after(peer.dispose);
+  const draw = async ({ surface }, x) => {
+    const id = surface.addElement({
+      type: 'shape',
+      shapeType: 'rect',
+      xywh: `[${x},10,50,50]`,
+    });
+    await settled();
+    return id;
+  };
+  const mine = await draw(note, 10);
+  const theirs = await draw(peer, 100);
+  sync(note, peer);
+  await settled();
+  assert.deepEqual(note.children(f), [mine, theirs].sort());
+  assert.deepEqual(peer.data(), note.data());
+  // Each takes back only what is theirs.
+  history.undo();
+  await settled();
+  assert.deepEqual(note.children(f), [theirs]);
+});
+
+test('the label of a connector moves in the same Undo step', async t => {
+  const label = () => ({
+    text: new Y.Text('yes'),
+    labelXYWH: [0, 0, 40, 20],
+    labelOffset: { distance: 0.3 },
+  });
+  for (const mode of [
+    ConnectorMode.Straight,
+    ConnectorMode.Orthogonal,
+    ConnectorMode.Curve,
+  ]) {
+    const note = await setup(t);
+    const { doc, canvas, surface, history } = note;
+    const f = note.draw(-50, -50, 900, 700);
+    const [a, b, c, d] = await note.insert(
+      shape(0, 0),
+      shape(400, 90),
+      shape(100, 400),
+      { ...shape(500, 450), shape: 'diamond' }
+    );
+    const image = await note.edit(() =>
+      canvas.insertImage(doc, picture([700, 300, 50, 50]))
+    );
+    const edges = [
+      await note.join(a, b, { mode, ...label() }),
+      await note.join(b, image, { mode, ...label() }),
+    ];
+    // One arrow is part of a group, and another one ends at that group.
+    const inside = await note.join(c, d, { mode, ...label() });
+    const group = await note.group([c, d, inside], f);
+    edges.push(inside, await note.join(group, a, { mode, ...label() }));
+    const places = () =>
+      edges.map(id => {
+        const edge = surface.getElementById(id);
+        const [x, y, w, h] = edge.labelXYWH;
+        const [left, top] = edge.getPointByOffsetDistance(0.3);
+        assert(
+          Math.hypot(x + w / 2 - left, y + h / 2 - top) < 0.01,
+          `label ${edges.indexOf(id)} is off its connector`
+        );
+        return edge.labelXYWH;
+      });
+    // Someone who only watches does not write, and gets no Undo step.
+    const peer = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+    t.after(peer.dispose);
+    note.store.spaceDoc.on('update', update =>
+      Y.applyUpdate(peer.store.spaceDoc, update)
+    );
+    const changes = [
+      () =>
+        canvas.updateElement(doc, a, {
+          kind: 'shape',
+          bounds: [9, -40, 90, 50],
+        }),
+      () => canvas.updateImage(doc, image, picture([650, -30, 70, 70])),
+      () =>
+        canvas.updateElement(doc, c, {
+          kind: 'shape',
+          bounds: [40, 300, 120, 80],
+        }),
+      () => {
+        canvas.updateElement(doc, b, {
+          kind: 'shape',
+          bounds: [300, 200, 50, 50],
+        });
+        canvas.updateElement(doc, b, {
+          kind: 'shape',
+          shape: 'ellipse',
+          bounds: [350, 150, 90, 40],
+        });
+        canvas.updateElement(doc, d, {
+          kind: 'shape',
+          bounds: [600, 500, 60, 60],
+        });
+      },
+      () =>
+        canvas.updateElement(doc, f, {
+          kind: 'frame',
+          bounds: [250, 450, 900, 700],
+          moveContents: true,
+        }),
+      () =>
+        canvas.updateElement(doc, edges[0], {
+          kind: 'connector',
+          mode: mode === ConnectorMode.Curve ? 'straight' : 'curve',
+          source: { id: a, position: [1, 0.5] },
+        }),
+      // The group gets smaller.
+      () => {
+        canvas.removeElements(doc, [d, inside]);
+        edges.splice(2, 1);
+      },
+    ];
+    for (const change of changes) {
+      const before = places();
+      await oneStep(note, () => note.edit(change));
+      assert.notDeepEqual(places(), before);
+      assert.deepEqual(peer.data(), note.data());
+      assert.equal(peer.history.undoStack.length, 0);
+    }
+    // Opening the note finds every label in place.
+    const other = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+    t.after(other.dispose);
+    assert.deepEqual(other.data(), note.data());
+    assert.equal(
+      other.store.spaceDoc.store.clients.has(other.store.spaceDoc.clientID),
+      false
+    );
+    // Undo by itself does not clear Redo.
+    history.undo();
+    await settled();
+    assert.equal(history.redoStack.length, 1);
+  }
+});
+
+test('orderFrames leaves frames that are locked or not listed alone', async t => {
+  const note = await setup(t);
+  const { doc, canvas, frames, store } = note;
+  const ids = await note.insert(
+    ...[0, 1, 2, 3, 4, 5].map(i => frame(i * 200, 0, 100, 100))
+  );
+  const [a, b, c, d, e, f] = ids;
+  const model = id => store.getBlock(id).model;
+  model(b).lock();
+  const presented = () => frames.frames.map(({ id }) => id);
+  const keys = () =>
+    Object.fromEntries(ids.map(id => [id, model(id).props.presentationIndex]));
+  const order = async (listed, expected) => {
+    const before = keys();
+    await oneStep(note, () => note.edit(() => canvas.orderFrames(doc, listed)));
+    assert.deepEqual(presented(), expected);
+    const after = keys();
+    return ids.filter(id => after[id] !== before[id]);
+  };
+  // The longest run in order would be the listed ones here.
+  assert.deepEqual(await order([c, a], [c, b, a, d, e, f]), [a, c]);
+  assert.deepEqual(await order([e, f, c, a], [e, b, f, d, c, a]), [a, c, e, f]);
+  // Two frames with the same key, as two people can leave them, are only
+  // rewritten if something has to go between them. Then the locked one stays.
+  const reset = async places => {
+    ids.forEach((id, i) => {
+      const props = model(id).props;
+      if (places[i]) {
+        props.presentationIndex = places[i];
+      } else {
+        delete props.presentationIndex;
+      }
+    });
+    await settled();
+    note.history.stopCapturing();
+  };
+  await reset(['a1', 'a2', 'a2', 'a3', 'a4', 'a5']);
+  const [first, second] = presented().slice(1, 3);
+  assert.deepEqual([first, second].sort(), [b, c].sort());
+  assert.deepEqual(await order([d, a], [d, first, second, a, e, f]), [a, d]);
+  // Old frames without a key are presented last, and need none.
+  await reset(['a1', 'a2', 'a3', 'a4', undefined, undefined]);
+  const tail = presented().slice(4);
+  assert.deepEqual(await order([c, a], [c, b, a, d, ...tail]), [a, c]);
+  // A locked frame without a key cannot stay in front of one that has a key.
+  await reset(['a1', undefined, undefined, undefined, undefined, undefined]);
+  const legacy = presented();
+  assert.equal(legacy[0], a);
+  model(b).unlock();
+  model(legacy[1]).lock();
+  note.history.stopCapturing();
+  const before = note.data();
+  assert.throws(
+    () => doc.transact(() => canvas.orderFrames(doc, [legacy[2], a])),
+    { code: 'read_only' }
+  );
+  assert.deepEqual(note.data(), before);
 });

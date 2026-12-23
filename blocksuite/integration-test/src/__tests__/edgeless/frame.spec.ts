@@ -6,6 +6,7 @@ import { OverlayIdentifier } from '@blocksuite/affine-block-surface';
 import type { ConnectionOverlay } from '@blocksuite/affine-gfx-connector';
 import type { IVec } from '@blocksuite/global/gfx';
 import { assertType } from '@blocksuite/global/utils';
+import { InteractivityIdentifier } from '@blocksuite/std/gfx';
 import { Text } from '@blocksuite/store';
 import { beforeEach, describe, expect, test } from 'vitest';
 
@@ -132,6 +133,63 @@ describe('frame', () => {
     expect(frames[0].descendantElements).toHaveLength(2);
     expect(frames[1].descendantElements).toHaveLength(1);
     expect(frames[2].descendantElements).toHaveLength(0);
+  });
+
+  test('resizing a frame changes only the entries that differ', async () => {
+    const { crud, doc, std, surface, viewport } = service;
+    const draw = (xywh: string) =>
+      crud.addElement('shape', { shapeType: 'rect', xywh })!;
+    const id = doc.addBlock(
+      'affine:frame',
+      { xywh: '[0,0,200,200]', title: new Text('Frame') },
+      surface.id
+    );
+    await wait();
+    const [kept, left, taken] = [
+      draw('[20,20,20,20]'),
+      draw('[20,150,20,20]'),
+      draw('[250,20,20,20]'),
+    ];
+    viewport.setViewport(1, [200, 200]);
+    await wait();
+
+    const frame = doc.getBlock(id)!.model as FrameBlockModel;
+    const entries = frame.yBlock.get('prop:childElementIds');
+    expect(frame.childIds.sort()).toEqual([kept, left].sort());
+    doc.captureSync();
+
+    const at = (type: string, x: number, y: number) => {
+      const [left, top] = viewport.toViewCoord(x, y);
+      return new PointerEvent(type, {
+        clientX: viewport.left + left,
+        clientY: viewport.top + top,
+        bubbles: true,
+      });
+    };
+    std.get(InteractivityIdentifier).handleElementResize({
+      elements: [frame],
+      handle: 'bottom-right',
+      event: at('pointerdown', 200, 200),
+    });
+    for (const [x, y] of [
+      [250, 150],
+      [300, 100],
+    ]) {
+      std.host.dispatchEvent(at('pointermove', x, y));
+      await wait();
+    }
+    std.host.dispatchEvent(at('pointerup', 300, 100));
+    await wait();
+
+    expect(frame.xywh).toBe('[0,0,300,100]');
+    expect(frame.childIds.sort()).toEqual([kept, taken].sort());
+    // Another person's Undo can only restore entries of the same map.
+    expect(frame.yBlock.get('prop:childElementIds')).toBe(entries);
+
+    doc.undo();
+    await wait();
+    expect(frame.xywh).toBe('[0,0,200,200]');
+    expect(frame.childIds.sort()).toEqual([kept, left].sort());
   });
 
   test.each<{ name: string; point: IVec; target?: 'frame' | 'shape' }>([

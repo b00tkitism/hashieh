@@ -11,6 +11,7 @@ import { GfxBlockComponent } from '@blocksuite/std';
 import {
   type BoxSelectionContext,
   getTopElements,
+  type GfxModel,
   GfxViewInteractionExtension,
 } from '@blocksuite/std/gfx';
 import { cssVarV2 } from '@toeverything/theme/v2';
@@ -129,18 +130,18 @@ export const FrameBlockInteraction =
     {
       handleResize: context => {
         const { model, std } = context;
+        const frameManager = std.getOptional(EdgelessFrameManagerIdentifier);
+        // What the frame will hold. It is written once, at the end, and only
+        // where it differs, so that changes of other people survive.
+        let children: GfxModel[] | undefined;
 
         return {
           onResizeStart(context): void {
             context.default(context);
-            model.stash('childElementIds');
           },
 
           onResizeMove(context): void {
             const { newBound } = context;
-            const frameManager = std.getOptional(
-              EdgelessFrameManagerIdentifier
-            );
             const overlay = std.getOptional(
               OverlayIdentifier('frame')
             ) as FrameOverlay;
@@ -151,9 +152,10 @@ export const FrameBlockInteraction =
               return;
             }
 
-            const oldChildren = frameManager.getChildElementsInFrame(model);
+            const oldChildren =
+              children ?? frameManager.getChildElementsInFrame(model);
 
-            const newChildren = getTopElements(
+            children = getTopElements(
               frameManager.getElementsInFrameBound(model)
             ).concat(
               oldChildren.filter(oldChild => {
@@ -161,14 +163,17 @@ export const FrameBlockInteraction =
               })
             );
 
-            frameManager.removeAllChildrenFromFrame(model);
-            frameManager.addElementsToFrame(model, newChildren);
-
             overlay?.highlight(model, true, false);
           },
           onResizeEnd(context): void {
             context.default(context);
-            model.pop('childElementIds');
+            if (!frameManager || !children) return;
+
+            const kept = new Set(children);
+            model.removeChildren(
+              model.childElements.filter(child => !kept.has(child))
+            );
+            frameManager.addElementsToFrame(model, children);
           },
         };
       },

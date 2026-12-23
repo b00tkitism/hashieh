@@ -1,5 +1,6 @@
 import {
   type SurfaceBlockModel,
+  SurfaceGroupLikeModel,
   type SurfaceMiddleware,
   surfaceMiddlewareExtension,
 } from '@blocksuite/affine-block-surface';
@@ -7,6 +8,8 @@ import type { ConnectorElementModel } from '@blocksuite/affine-model';
 import { getGfxBlockById, type GfxModel } from '@blocksuite/std/gfx';
 
 import { ConnectorPathGenerator } from './connector-manager';
+
+const maxVisits = 10;
 
 export const connectorWatcher: SurfaceMiddleware = (
   surface: SurfaceBlockModel
@@ -26,17 +29,40 @@ export const connectorWatcher: SurfaceMiddleware = (
     }
   };
   const pendingList = new Set<ConnectorElementModel>();
+  const endsAtUnsettledGroup = ({ source, target }: ConnectorElementModel) =>
+    [source, target].some(end => {
+      const group = end?.id && surface.getElementById(end.id);
+      return (
+        group instanceof SurfaceGroupLikeModel &&
+        [...pendingList].some(other => group.hasDescendant(other))
+      );
+    });
   let pendingFlag = false;
+  const updatePending = () => {
+    pendingFlag = true;
+    // A new route can resize the group around the connector. What ends at that
+    // group is routed after it, and again if the group still changes. The limit
+    // is for a connector that ends at its own group.
+    const visits = new Map<ConnectorElementModel, number>();
+    pendingList.forEach(connector => {
+      pendingList.delete(connector);
+      const visit = (visits.get(connector) ?? 0) + 1;
+      if (visit > maxVisits) return;
+      visits.set(connector, visit);
+      if (visit < maxVisits / 2 && endsAtUnsettledGroup(connector)) {
+        pendingList.add(connector);
+      } else {
+        updateConnectorPath(connector);
+      }
+    });
+    pendingFlag = false;
+  };
   const addToUpdateList = (connector: ConnectorElementModel) => {
     pendingList.add(connector);
 
     if (!pendingFlag) {
       pendingFlag = true;
-      queueMicrotask(() => {
-        pendingList.forEach(updateConnectorPath);
-        pendingList.clear();
-        pendingFlag = false;
-      });
+      queueMicrotask(updatePending);
     }
   };
 
@@ -79,9 +105,8 @@ export const connectorWatcher: SurfaceMiddleware = (
 
   surface
     .getElementsByType('connector')
-    .forEach(connector =>
-      updateConnectorPath(connector as ConnectorElementModel)
-    );
+    .forEach(connector => pendingList.add(connector as ConnectorElementModel));
+  updatePending();
 
   return () => {
     pendingFlag = false;

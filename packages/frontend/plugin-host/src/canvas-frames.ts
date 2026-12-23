@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 
 import type { Box, CanvasTools, Edge } from './canvas-native';
 import { PluginError } from './errors';
+import { runningWrite } from './transactions';
 
 type Block = Y.Map<unknown>;
 type Members = Record<string, boolean>;
@@ -18,6 +19,12 @@ class Draft {
   readonly parents = new Map<string, string | null>();
   /** Elements whose position or connections changed, including new ones. */
   readonly moved = new Set<string>();
+  /** Those of them for which the editor will route connectors again. */
+  readonly routed = new Set<string>();
+  /** Groups that lost an element, and so can have another size. */
+  readonly regrouped = new Set<string>();
+  /** The plugin write that will place connector labels before it ends. */
+  write?: object;
 }
 const drafts = new WeakMap<Y.Doc, Draft>();
 
@@ -54,14 +61,18 @@ export function canvasFrames(
   };
 
   function draft() {
-    const current = drafts.get(doc);
-    if (current) {
-      return current;
+    let current = drafts.get(doc);
+    if (!current) {
+      current = new Draft();
+      drafts.set(doc, current);
+      doc.once('beforeObserverCalls', () => drafts.delete(doc));
     }
-    const created = new Draft();
-    drafts.set(doc, created);
-    doc.once('beforeObserverCalls', () => drafts.delete(doc));
-    return created;
+    const write = runningWrite(doc);
+    if (write && current.write !== write) {
+      current.write = write;
+      write.finish.push(placeLabels);
+    }
+    return current;
   }
   const pending = () => drafts.get(doc);
 
@@ -141,7 +152,7 @@ export function canvasFrames(
     target: string | null,
     removed?: ReadonlySet<string>
   ) {
-    const { parents, pinned } = draft();
+    const { parents, pinned, regrouped } = draft();
     for (const frame of frames()) {
       if (frame !== target && !removed?.has(frame) && members(frame)?.has(id)) {
         assign(frame, id, false);
@@ -153,6 +164,7 @@ export function canvasFrames(
     const group = holder && !removed?.has(holder) && primitive(holder);
     if (group && group.get('type') === 'group') {
       (group.get('children') as Y.Map<boolean>).delete(id);
+      regrouped.add(String(holder));
     }
     if (target && !members(target)?.has(id)) {
       assign(target, id, true);
@@ -181,37 +193,140 @@ export function canvasFrames(
     const [x, y, w, h] = JSON.parse(String(value));
     return { x, y, w, h };
   }
-  function box(id: string): Box {
-    const data = primitive(id);
-    if (data) {
+  const typeOf = (id: string) => primitive(id)?.get('type');
+  const isGroup = (id: string) =>
+    ['group', 'mindmap'].includes(String(typeOf(id)));
+  const nativeBox = (id: string) => {
+    const model = gfx.getElementById(id);
+    return model
+      ? boxOf(model as { elementBound: Box })
+      : parseBox(
+          primitive(id)?.get('xywh') ?? blocks.get(id)?.get('prop:xywh')
+        );
+  };
+  /**
+   * The boxes that elements will have after the transaction. Connectors follow
+   * their ends and groups their contents, but their models only do so later.
+   */
+  function measurer() {
+    const known = new Map<string, Box>();
+    const started = new Set<string>();
+    function measure(id: string): Box {
+      const done = known.get(id);
+      // A connector can end at the group that contains it.
+      if (done || started.has(id)) {
+        return done ?? nativeBox(id);
+      }
+      started.add(id);
+      const value = isGroup(id)
+        ? groupBox(id)
+        : (typeOf(id) === 'connector' && route(id)?.box) || nativeBox(id);
+      known.set(id, value);
+      return value;
+    }
+    // Follows GfxGroupLikeElementModel.
+    function groupBox(id: string): Box {
+      const children = primitive(id)?.get('children');
+      const parts = [...(children instanceof Y.Map ? children.keys() : [])]
+        .filter(
+          child =>
+            blocks.has(child) ||
+            (primitive(child) && !primitive(child)?.get('hidden'))
+        )
+        .map(measure)
+        .filter(({ x, y, w, h }) => x || y || w || h);
+      if (!parts.length) {
+        return { x: 0, y: 0, w: 0, h: 0 };
+      }
+      const x = Math.min(...parts.map(part => part.x));
+      const y = Math.min(...parts.map(part => part.y));
+      const right = Math.max(...parts.map(part => part.x + part.w));
+      const bottom = Math.max(...parts.map(part => part.y + part.h));
+      return { x, y, w: right - x, h: bottom - y };
+    }
+    /** Nothing if the editor will leave the connector as it is. */
+    function route(id: string) {
       const model = surface.getElementById(id);
-      const edge = data.toJSON() as Edge & { type: string };
+      const edge = (model ?? primitive(id)?.toJSON()) as Edge | undefined;
+      if (!edge) {
+        return undefined;
+      }
+      const { mode, source, target } = edge;
+      const ends = [source, target];
+      const state = pending();
       if (
-        edge.type === 'connector' &&
-        (!model ||
-          [id, edge.source.id, edge.target.id].some(
-            item => item && pending()?.moved.has(item)
+        ![0, 1, 2].includes(mode) ||
+        !ends.every(end =>
+          end?.id ? primitive(end.id) || blocks.has(end.id) : end?.position
+        ) ||
+        (model &&
+          ![id, ...ends.map(end => end.id)].some(
+            key => key && (state?.moved.has(key) || (state && isGroup(key)))
           ))
       ) {
-        return tools().connectorBox(edge, endpoint => {
-          const current = gfx.getElementById(endpoint);
-          const shape = primitive(endpoint);
-          return (
-            current ??
-            (shape &&
-              tools().shape(
-                String(shape.get('shapeType')),
-                String(shape.get('xywh'))
-              ))
-          );
+        return undefined;
+      }
+      const end = (key: string) => {
+        const current = gfx.getElementById(key);
+        if (current && isGroup(key)) {
+          return tools().resized(current, measure(key));
+        }
+        const data = primitive(key);
+        return (
+          current ??
+          (data &&
+            tools().shape(
+              String(data.get('shapeType')),
+              String(data.get('xywh'))
+            ))
+        );
+      };
+      return tools().route({ mode, source, target }, end, model);
+    }
+    return { measure, route };
+  }
+  const box = (id: string) => measurer().measure(id);
+
+  // The editor moves the label of a connector after the transaction. For a
+  // plugin that would be a second Undo step, so it is done here first.
+  function placeLabels() {
+    const state = pending();
+    if (!state) {
+      return;
+    }
+    const edges = new Set<string>();
+    const seen = new Set<string>();
+    const visit = (id: string) => {
+      if (seen.has(id)) {
+        return;
+      }
+      seen.add(id);
+      if (typeOf(id) === 'connector') {
+        edges.add(id);
+      }
+      connectors(id).forEach(visit);
+      const holder = parent(id);
+      if (holder && isGroup(holder)) {
+        visit(holder);
+      }
+    };
+    [...state.routed, ...state.regrouped].forEach(visit);
+    const { route } = measurer();
+    for (const id of edges) {
+      const label = route(id)?.label;
+      const current = (
+        surface.getElementById(id) as { labelXYWH?: number[] } | null
+      )?.labelXYWH;
+      if (
+        label &&
+        current &&
+        label.some((value, i) => Math.abs(value - current[i]) >= 0.0001)
+      ) {
+        surface.updateElement<Record<string, unknown>>(id, {
+          labelXYWH: label,
         });
       }
-      return model ? boxOf(model) : parseBox(data.get('xywh'));
     }
-    const model = store.getBlock(id)?.model;
-    return model && 'elementBound' in model
-      ? boxOf(model as { elementBound: Box })
-      : parseBox(blocks.get(id)?.get('prop:xywh'));
   }
   const boxOf = ({ elementBound: { x, y, w, h } }: { elementBound: Box }) => ({
     x,
@@ -318,9 +433,13 @@ export function canvasFrames(
       state.moved.add(id);
       place([id]);
     },
-    moved(id: string) {
+    /** `reroute`: whether the editor will also route its connectors again. */
+    moved(id: string, reroute = true) {
       const state = draft();
       state.moved.add(id);
+      if (reroute) {
+        state.routed.add(id);
+      }
       if (!state.added.size) {
         return;
       }
@@ -335,6 +454,8 @@ export function canvasFrames(
       for (const id of ids) {
         state.added.delete(id);
         state.moved.delete(id);
+        state.routed.delete(id);
+        state.regrouped.delete(id);
         state.parents.delete(id);
       }
       place();
@@ -391,31 +512,62 @@ export function canvasFrames(
           .map(order)
           .findLast(key => key) ?? null
       ),
-    /** Give the listed frames, in this order, the places they hold now. */
+    /**
+     * Give the listed frames, in this order, the places they hold now. The
+     * others keep their data as well, unless there is no room between them.
+     */
     reorder(ids: string[], write: (id: string, key: string) => void) {
       const listed = new Set(ids);
       const queue = [...ids];
       const sequence = ordered().map(id =>
         listed.has(id) ? String(queue.shift()) : id
       );
-      // Rewrite as few frames as possible: keep the longest run that is
-      // already in order, so that concurrent changes elsewhere survive.
+      // Old frames without a key come last anyway.
+      while (
+        sequence.length &&
+        !listed.has(sequence[sequence.length - 1]) &&
+        !order(sequence[sequence.length - 1])
+      ) {
+        sequence.pop();
+      }
+      // Rewrite as few frames as possible, so that concurrent changes elsewhere
+      // survive: keep a run that is already in order. One frame that is locked
+      // counts for more than all that are not, and one that is not listed for
+      // more than all that are.
       const keys = sequence.map(id => order(id) ?? '');
+      const unit = sequence.length + 1;
+      const weights = sequence.map(id =>
+        listed.has(id) ? 1 : isLocked(id) ? unit * unit : unit
+      );
+      // Two people can have given neighbours the same key.
+      const follows = (i: number, j: number) =>
+        keys[j] < keys[i] ||
+        (keys[j] === keys[i] &&
+          j === i - 1 &&
+          !listed.has(sequence[i]) &&
+          !listed.has(sequence[j]));
       const best: number[] = [];
       const previous: number[] = [];
       for (let i = 0; i < keys.length; i++) {
-        best[i] = keys[i] ? 1 : 0;
+        best[i] = keys[i] ? weights[i] : 0;
         previous[i] = -1;
         for (let j = 0; keys[i] && j < i; j++) {
-          if (keys[j] && keys[j] < keys[i] && best[j] + 1 > best[i]) {
-            best[i] = best[j] + 1;
+          if (keys[j] && follows(i, j) && best[j] + weights[i] > best[i]) {
+            best[i] = best[j] + weights[i];
             previous[i] = j;
           }
         }
       }
       const kept = new Set<number>();
-      for (let i = best.indexOf(Math.max(...best)); i >= 0; i = previous[i]) {
+      const most = Math.max(1, ...best);
+      for (let i = best.indexOf(most); i >= 0; i = previous[i]) {
         kept.add(i);
+      }
+      if (weights.some((weight, i) => weight > unit && !kept.has(i))) {
+        throw new PluginError(
+          'read_only',
+          'A locked frame would need another place in the presentation'
+        );
       }
       let last: string | null = null;
       sequence.forEach((id, i) => {

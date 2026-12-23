@@ -627,7 +627,7 @@ export function canvasElements(
       if (Object.keys(props).length) {
         surface.updateElement(id, props);
         if (props.xywh || props.shapeType) {
-          layout.moved(id);
+          layout.moved(id, !!props.xywh);
         }
       }
     },
