@@ -80,8 +80,8 @@ export class DocCRUD {
       this._yBlocks.get(id)?.get('sys:flavour') as string;
     const deletedFlavour = flavourOf(deleted);
     const isLine =
-      this._yBlocks.get(deleted)?.get('prop:text') instanceof Y.Text &&
-      this._schema.isValid(deletedFlavour, flavourOf(parent));
+      this._yBlocks.get(deleted)?.get('prop:text') instanceof Y.Text;
+    const canHold = this._schema.isValid(deletedFlavour, flavourOf(parent));
     let holder: string | undefined;
     // Insert from last to first, so that the position stays the same.
     detached.reverse().forEach(id => {
@@ -97,13 +97,15 @@ export class DocCRUD {
               this._deleteNested(id);
               return;
             }
-            if (!holder) {
-              holder = this._newId();
-              this.addBlock(holder, deletedFlavour, {}, parent, index);
+            if (canHold) {
+              if (!holder) {
+                holder = this._newId();
+                this.addBlock(holder, deletedFlavour, {}, parent, index);
+              }
+              target = holder;
+              position = 0;
+              break;
             }
-            target = holder;
-            position = 0;
-            break;
           }
           // No container accepts it. Keep it close to where it was.
           target = parent;
