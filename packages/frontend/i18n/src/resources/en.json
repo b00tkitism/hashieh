@@ -1472,6 +1472,7 @@
   "com.affine.plugins.find-command": "Find a command",
   "com.affine.plugins.no-commands": "No matching commands",
   "com.affine.plugins.doc-changed": "Document changed",
+  "com.affine.plugins.transfer-lost": "Nothing was inserted, because you have moved on. Try again.",
   "com.affine.plugins.action-unavailable": "Action unavailable",
   "com.affine.plugins.reload-notice": "Editor extensions changed. Reload to update open editors.",
   "com.affine.plugins.failed-starts": "Disabled after three failed starts",
