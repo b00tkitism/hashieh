@@ -159,7 +159,7 @@ export async function store(key: string, blob: Blob, hash?: string) {
   }
 }
 
-async function checked(blob: Blob, limit: number, hash?: string) {
+export async function checked(blob: Blob, limit: number, hash?: string) {
   if (blob.size > limit) {
     throw tooLarge();
   }
@@ -280,12 +280,14 @@ export type Resource = {
  * Read a catalog or plugin file. A connection error, a server error (5xx, 408
  * or 429) and a response that `validate` rejects all leave the last good copy
  * in use. 404 and 410 withdraw it. Wrong bytes for `hash`, an oversized body
- * and cancellation always throw.
+ * and cancellation always throw. If the saved copy is unusable too, the failed
+ * download is what gets reported, because a later one repairs both.
  */
 export async function resource(
   url: string,
   {
     cache = true,
+    save = cache,
     hash,
     limit = limits.asset,
     validate,
@@ -293,6 +295,8 @@ export async function resource(
     ...transfer
   }: Partial<Transfer> & {
     cache?: boolean;
+    /** False leaves it to the caller to save a downloaded file. */
+    save?: boolean;
     hash?: string;
     /** Throw to refuse a response before it replaces the last good copy. */
     validate?: (blob: Blob) => Promise<void>;
@@ -324,7 +328,7 @@ export async function resource(
       const value = await checked(result, limit, hash);
       await validate?.(value);
       signal?.throwIfAborted();
-      const saved = cache && (await store(cacheKey, value, hash));
+      const saved = save && (await store(cacheKey, value, hash));
       signal?.throwIfAborted();
       return { value, saved };
     }
@@ -346,7 +350,17 @@ export async function resource(
     return { value: status, saved: false };
   }
   const last = cache
-    ? await lastGood(cacheKey, limit, hash, validate)
+    ? await lastGood(cacheKey, limit, hash, validate).catch(error => {
+        if (failure instanceof DownloadFailed) {
+          const { message, unreachable } = failure;
+          throw new DownloadFailed(
+            `${message}; saved copy unusable: ${error.message}`,
+            unreachable,
+            { cause: failure }
+          );
+        }
+        throw failure;
+      })
     : undefined;
   signal?.throwIfAborted();
   if (last !== undefined) {

@@ -10,10 +10,27 @@ export function catalogTransition(run: () => Promise<void>): Promise<void> {
 const files = 'affine:plugin-files';
 
 // Hold this from the first download until the approval is saved. Until then
-// nothing else shows that the files are in use.
-export function whileUsingFiles(run: () => Promise<void>): Promise<void> {
+// nothing else shows that the files are in use. Nested calls cannot deadlock,
+// because cleanup never queues for the lock.
+export function whileUsingFiles<T>(run: () => Promise<T>): Promise<T> {
   const locks = globalThis.navigator?.locks;
   return locks ? locks.request(files, { mode: 'shared' }, run) : run();
+}
+
+// Startup never waits for another window's cleanup.
+export function unlessCleaningFiles(run: () => Promise<unknown>) {
+  const locks = globalThis.navigator?.locks;
+  return locks
+    ? locks.request(
+        files,
+        { mode: 'shared', ifAvailable: true },
+        async lock => {
+          if (lock) {
+            await run();
+          }
+        }
+      )
+    : run();
 }
 
 // Cleanup never waits for a download. The next start tries again.

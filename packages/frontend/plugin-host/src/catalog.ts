@@ -1,7 +1,9 @@
+import { unlessCleaningFiles, whileUsingFiles } from './catalog-lock';
 import { fileLimit, limits } from './limits';
 import { identifier, manifest, path } from './manifest';
 import type { DownloadOptions, Source } from './plugin';
 import {
+  checked,
   digest,
   DownloadFailed,
   fileKey,
@@ -55,14 +57,118 @@ async function parseIndex(index: Blob): Promise<unknown[]> {
   return entries;
 }
 
+/** Undefined if nothing is saved, or if it cannot be read back. */
 async function savedIndex(url: string) {
-  const saved = await offline(url, limits.index).catch(() => undefined);
-  return saved instanceof Blob ? saved.text() : saved;
+  try {
+    const saved = await offline(url, limits.index);
+    return saved instanceof Blob ? await saved.text() : saved;
+  } catch {
+    return;
+  }
+}
+
+function parseSaved(index: string | number | undefined) {
+  return typeof index === 'string'
+    ? parseIndex(new Blob([index])).catch(() => [])
+    : [];
+}
+
+type CatalogIndex = {
+  list: CatalogEntry[];
+  /** What was read for each listed plugin, so that it can be saved again. */
+  manifests: Map<CatalogEntry, { key: string; blob: Blob; saved: boolean }>;
+  /**
+   * Save the catalog if startup could not, for example because storage was
+   * full. False means an offline start would not find this plugin revision.
+   */
+  save: (entry: CatalogEntry) => Promise<boolean>;
+};
+
+/**
+ * Decide when a downloaded catalog replaces the saved one. An offline start
+ * shows only plugins whose manifests are saved, so those are saved first. A
+ * plugin whose new manifest is missing keeps its entry from the saved catalog.
+ */
+function indexWriter(
+  root: string,
+  value: Blob,
+  entries: unknown[],
+  before: Awaited<ReturnType<typeof savedIndex>>,
+  { list, manifests }: Pick<CatalogIndex, 'list' | 'manifests'>
+) {
+  const url = indexURL(root);
+  let complete = false;
+
+  async function findIncomplete() {
+    const keys = new Set(await savedKeys(root).catch(() => []));
+    const incomplete = new Set<unknown>();
+    for (const entry of list) {
+      const read = manifests.get(entry);
+      if (read && !(read.saved && keys.has(read.key))) {
+        read.saved = await store(read.key, read.blob, entry.files[metadata]);
+      }
+      if (!read?.saved) {
+        incomplete.add(entry);
+      }
+    }
+    return incomplete;
+  }
+
+  return async (entry?: CatalogEntry) => {
+    if (complete) {
+      return true;
+    }
+    const current = await savedIndex(url);
+    // Another window may have saved a newer catalog or a withdrawal since.
+    if (current !== undefined && current !== before) {
+      return !!entry && lists(await parseSaved(current), entry);
+    }
+    const incomplete = await findIncomplete();
+    let next = value;
+    let saved = entries;
+    if (incomplete.size) {
+      const previous = new Map(
+        (await parseSaved(current)).map(old => [(old as CatalogEntry)?.id, old])
+      );
+      saved = entries.map(listed =>
+        incomplete.has(listed)
+          ? (previous.get((listed as CatalogEntry).id) ?? listed)
+          : listed
+      );
+      next = new Blob([JSON.stringify(saved)], { type: 'application/json' });
+    }
+    const text = await next.text();
+    if (
+      text !== current &&
+      (next.size > limits.index || !(await store(url, next)))
+    ) {
+      return false;
+    }
+    before = text;
+    complete = !incomplete.size;
+    if (complete) {
+      manifests.clear();
+    }
+    return !entry || saved.includes(entry);
+  };
+}
+
+async function lists(entries: unknown[], { id, files }: CatalogEntry) {
+  const listed = entries
+    .map(readEntry)
+    .find(entry => entry?.id === id && entry.enabled !== false);
+  return (
+    !!listed &&
+    (await catalogApproval('', listed)) ===
+      (await catalogApproval('', { id, files }))
+  );
 }
 
 async function readCatalog(root: string, errors: string[]) {
   const url = indexURL(root);
+  const before = await savedIndex(url);
   const { value, stale, saved } = await resource(url, {
+    save: false,
     limit: limits.index,
     deadline: 'index',
     validate: async blob => {
@@ -87,26 +193,14 @@ async function readCatalog(root: string, errors: string[]) {
       : 'Using the saved plugin catalog';
     errors.push(`${state}: ${stale.message}`);
   }
+  const list: CatalogEntry[] = [];
+  const manifests: CatalogIndex['manifests'] = new Map();
   if (withdrawn) {
-    return { list: [], save: async () => true };
+    return { list, manifests, save: async () => true };
   }
   if (typeof value === 'number') {
     throw new Error(`Plugin catalog HTTP ${value}`);
   }
-  let kept = saved;
-  const before = kept ? undefined : await savedIndex(url);
-  // Retry a failed save when a plugin is installed, so it works offline.
-  // Another window may have saved a newer catalog or a withdrawal since.
-  const save = async () => {
-    if (!kept) {
-      const current = await savedIndex(url);
-      kept =
-        current === before
-          ? await store(url, value)
-          : typeof current === 'string';
-    }
-    return kept;
-  };
   const entries = (await parseIndex(value)) as CatalogEntry[];
   // Never pick the first or last copy of an ambiguous ID. Unrelated
   // packages can still be inspected and installed independently.
@@ -122,7 +216,6 @@ async function readCatalog(root: string, errors: string[]) {
     }
     descriptors.set(entry.id, entry);
   }
-  const list: CatalogEntry[] = [];
   for (const [id, entry] of descriptors) {
     if (!entry) {
       errors.push(`Expected one descriptor per plugin: ${id}`);
@@ -132,7 +225,10 @@ async function readCatalog(root: string, errors: string[]) {
       errors.push(`Invalid enabled flag for ${id}`);
     }
   }
-  return { list, save };
+  const save = saved
+    ? async () => true
+    : indexWriter(root, value, entries, before, { list, manifests });
+  return { list, manifests, save };
 }
 
 function validateIntegrity({ id, files, sha256: digest }: CatalogEntry) {
@@ -181,6 +277,24 @@ type ReadOptions = {
   onProgress?: (received: number) => void;
 };
 
+// The server may no longer have these files, so only a saved copy will do.
+async function readRollback(
+  file: string,
+  key: string,
+  limit: number,
+  hash: string
+) {
+  try {
+    const blob = await offline(key, limit);
+    if (blob instanceof Blob) {
+      return await checked(blob, limit, hash);
+    }
+  } catch (error) {
+    console.warn(error);
+  }
+  throw new DownloadFailed(`Verified rollback file unavailable: ${file}`);
+}
+
 function assetReader(entry: CatalogEntry, base: string, cached = false) {
   return async (
     file: string,
@@ -197,28 +311,18 @@ function assetReader(entry: CatalogEntry, base: string, cached = false) {
     const url = new URL(file, base).href;
     const hash = entry.files[file];
     const limit = Math.min(fileLimit(file), remaining);
-    let blob: Blob | number | undefined;
-    let saved = true;
-    if (cached) {
-      blob = await offline(fileKey(url, hash), limit);
-    } else {
-      ({ value: blob, saved } = await resource(url, {
-        hash,
-        limit,
-        signal,
-        deadline: startup ? 'index' : 'asset',
-        onProgress,
-      }));
-    }
-    if (
-      !blob ||
-      (cached &&
-        blob instanceof Blob &&
-        (blob.size > limit ||
-          (await digest(await blob.arrayBuffer())) !== hash))
-    ) {
-      throw new Error(`Verified rollback file unavailable: ${file}`);
-    }
+    const { value: blob, saved } = cached
+      ? {
+          value: await readRollback(file, fileKey(url, hash), limit, hash),
+          saved: true,
+        }
+      : await resource(url, {
+          hash,
+          limit,
+          signal,
+          deadline: startup ? 'index' : 'asset',
+          onProgress,
+        });
     if (typeof blob === 'number') {
       throw new DownloadFailed(`${entry.id}/${file}: HTTP ${blob}`);
     }
@@ -285,15 +389,25 @@ async function importRenderer(blob: Blob, signal: AbortSignal) {
 async function readSource(
   entry: CatalogEntry,
   root: string,
-  cached = false,
-  saveIndex = async () => true
+  index?: CatalogIndex
 ): Promise<Source> {
+  const cached = !index;
+  const saveIndex = async () =>
+    !index || whileUsingFiles(() => index.save(entry));
   const id = identifier.parse(entry.id);
   validateIntegrity(entry);
   const base = new URL(`${id}/`, root).href;
   const approval = await catalogApproval(base, entry);
   const readFile = assetReader(entry, base, cached);
-  const { blob: metadataBlob } = await readFile(metadata, { startup: true });
+  const { blob: metadataBlob, saved: metadataSaved } = await readFile(
+    metadata,
+    { startup: true }
+  );
+  index?.manifests.set(entry, {
+    key: fileKey(new URL(metadata, base).href, entry.files[metadata]),
+    blob: metadataBlob,
+    saved: metadataSaved,
+  });
   const manifestSize = metadataBlob.size;
   const definition = manifest.parse(JSON.parse(await metadataBlob.text()));
   if (
@@ -314,7 +428,9 @@ async function readSource(
   const unsaved = new Map<string, Blob>();
   let waiting = new Set<string>();
   let confirming = false;
+  // This device refused a file, so any saved copy of it is damaged.
   let saveFailed = false;
+  let readFailed = false;
   let preparedSize = manifestSize;
   const read: ReadAsset = async (file, options) => {
     const held = unsaved.get(file);
@@ -329,6 +445,7 @@ async function readSource(
       files.delete(file);
       return blob;
     } catch (error) {
+      readFailed = true;
       if (!(error instanceof DownloadFailed) && !options.signal?.aborted) {
         files.clear();
       }
@@ -390,7 +507,7 @@ async function readSource(
         offlineReady = (await saveIndex()) && described && offlineReady;
       }
       controller.signal.throwIfAborted();
-      saveFailed = !offlineReady;
+      saveFailed = unsaved.size > 0;
       return { offlineReady };
     } catch (error) {
       unsaved.clear();
@@ -411,14 +528,15 @@ async function readSource(
     awaitingFiles: () => waiting.size > 0 || confirming,
     async checkOffline(signal) {
       const indexSaved = await saveIndex();
-      const keys = new Set(await savedKeys(root));
-      const needed = recordKeys(root, base, approval, entry, names);
-      if (needed.every(key => keys.has(key))) {
-        return indexSaved;
-      }
       // Storage is full. The next start downloads and saves the files again.
       if (saveFailed) {
         return false;
+      }
+      const keys = new Set(await savedKeys(root));
+      const needed = recordKeys(root, base, approval, entry, names);
+      // A file that startup could not read may be saved but damaged.
+      if (!readFailed && needed.every(key => keys.has(key))) {
+        return indexSaved;
       }
       try {
         source.checkApproval?.();
@@ -434,6 +552,7 @@ async function readSource(
       source.checkApproval?.();
       confirming = false;
       waiting = new Set();
+      readFailed = false;
       const schema = settings
         ? await read(settings.$ref, { signal })
         : undefined;
@@ -471,8 +590,8 @@ async function readSource(
       return importRenderer(script, signal);
     },
   };
-  if (!cached && !(await rememberDescriptor(entry, base, approval))) {
-    saveFailed = true;
+  if (!cached) {
+    await rememberDescriptor(entry, base, approval);
   }
   return source;
 }
@@ -510,22 +629,31 @@ async function rememberDescriptor(
 }
 
 /** Revisions that some account on this device selected or can return to. */
-export type SavedReferences = { roots: Set<string>; approvals: Set<string> };
+export type SavedReferences = {
+  roots: Set<string>;
+  approvals: Set<string>;
+  /** Base URLs of the plugins that some account removed. */
+  removed: Set<string>;
+};
 
 /**
  * Delete saved files that belong to neither the current catalog of a root in
- * use nor an approved revision. Pass the base URL of a removed plugin to clean
- * up only that plugin. If a catalog still lists it, the manifest is kept,
- * because an offline start reads it to show the plugin.
+ * use nor an approved revision. Of a removed plugin that a catalog still lists,
+ * only the manifest is kept, because an offline start reads it to show the
+ * plugin. Pass a plugin's base URL to clean up only that plugin.
  */
 export function pruneFiles(
-  { roots, approvals }: SavedReferences,
-  removed = ''
+  { roots, approvals, removed }: SavedReferences,
+  only = ''
 ): Promise<void> {
-  return prune(removed, async keys => {
+  return prune(only, async keys => {
     const keep = new Set<string>();
-    const retain = async (root: string, base: string, entry: CatalogEntry) => {
-      const approval = await catalogApproval(base, entry);
+    const retain = (
+      root: string,
+      base: string,
+      entry: CatalogEntry,
+      approval: string
+    ) => {
       for (const key of recordKeys(root, base, approval, entry)) {
         keep.add(key);
       }
@@ -542,9 +670,13 @@ export function pruneFiles(
           continue;
         }
         const base = new URL(`${entry.id}/`, root).href;
-        if (!removed) {
-          await retain(root, base, entry);
-        } else if (base === removed) {
+        if (only && base !== only) {
+          continue;
+        }
+        const approval = await catalogApproval(base, entry);
+        if (approvals.has(approval) || !removed.has(base)) {
+          retain(root, base, entry, approval);
+        } else {
           const url = new URL(metadata, base).href;
           keep.add(fileKey(url, entry.files[metadata]));
         }
@@ -558,7 +690,7 @@ export function pruneFiles(
           saved instanceof Blob &&
           readEntry(await new Response(saved).json().catch(() => undefined));
         if (entry) {
-          await retain(new URL('..', base).href, base, entry);
+          retain(new URL('..', base).href, base, entry, approval);
         }
       }
     }
@@ -595,7 +727,7 @@ export async function cachedSource(root: string, id: string, approval: string) {
   ) {
     return;
   }
-  return readSource(entry, root, true);
+  return readSource(entry, root);
 }
 
 export async function discover(root: string, errors: string[]) {
@@ -609,10 +741,11 @@ export async function discover(root: string, errors: string[]) {
   ) {
     throw new Error('Invalid HTTPS catalog');
   }
-  const { list, save } = await readCatalog(root, errors);
+  const index = await readCatalog(root, errors);
   const results = await Promise.allSettled(
-    list.map(entry => readSource(entry, root, false, save))
+    index.list.map(entry => readSource(entry, root, index))
   );
+  await unlessCleaningFiles(index.save).catch(console.warn);
   const sources: Source[] = [];
   for (const result of results) {
     if (result.status === 'fulfilled') {

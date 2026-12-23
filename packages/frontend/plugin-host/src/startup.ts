@@ -51,6 +51,7 @@ export function catalogRoot(value: string) {
 function savedReferences(): SavedReferences {
   const roots = new Set<string>();
   const approvals = new Set<string>();
+  const removed = new Set<string>();
   for (let index = 0; index < localStorage.length; index++) {
     const key = localStorage.key(index) ?? '';
     const value = localStorage.getItem(key) ?? '';
@@ -63,9 +64,12 @@ function savedReferences(): SavedReferences {
       for (const [approval] of value.matchAll(/sha256:[a-f\d]{64}/g)) {
         approvals.add(approval);
       }
+      if (value.startsWith('removed:')) {
+        removed.add(value.slice('removed:'.length));
+      }
     }
   }
-  return { roots, approvals };
+  return { roots, approvals, removed };
 }
 
 function catalogServer(

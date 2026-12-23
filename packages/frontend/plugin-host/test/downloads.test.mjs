@@ -417,13 +417,15 @@ test('progress counts a settings schema stored with the assets once', async () =
   assert.equal(progress.at(-1).totalFiles, 3);
 });
 
-// Storage that refuses the catalog index until `full` is cleared.
-function fillStorage(t) {
+const offline = () => Promise.reject(new TypeError('Failed to fetch'));
+
+// Storage that refuses matching records until `full` is cleared.
+function fillStorage(t, refuses = key => key.endsWith('index.json')) {
   const state = { full: true };
   const { put } = IDBObjectStore.prototype;
   t.mock.method(console, 'warn', () => {});
   t.mock.method(IDBObjectStore.prototype, 'put', function (value, key) {
-    if (state.full && key.endsWith('index.json')) {
+    if (state.full && refuses(key)) {
       throw new DOMException('Disk full', 'QuotaExceededError');
     }
     return put.call(this, value, key);
@@ -706,4 +708,274 @@ test('a slow installation neither blocks other windows nor loses files to their 
   assert.equal(device.approved(id), old);
   assert.equal(installing.host.entries.get(id).status, 'configured');
   assert.equal(installing.host.entries.get(id).source.offlineReady, true);
+});
+
+for (const [name, refuses] of [
+  ['everything', () => true],
+  ['the catalog', key => key.endsWith('index.json')],
+]) {
+  test(`a catalog saved after cleanup lists every plugin offline when storage refused ${name}`, async t => {
+    const device = createDevice(root);
+    device.publish(other, '1.0.0');
+    await (await device.start()).host.enable(other, true);
+    for (const version of ['1.0.0', '1.1.0', '1.2.0']) {
+      device.publish(id, version);
+      await (await device.start()).host.enable(id, true);
+    }
+    device.publish(other, '2.0.0');
+    const storage = fillStorage(t, refuses);
+    // Cleanup frees space by deleting the obsolete 1.0.0.
+    const remove = IDBObjectStore.prototype.delete;
+    t.mock.method(IDBObjectStore.prototype, 'delete', function (key) {
+      storage.full = false;
+      return remove.call(this, key);
+    });
+    const online = await device.start();
+    assert.equal(storage.full, false);
+    assert.equal(online.host.entries.get(id).source.offlineReady, true);
+
+    device.respond = offline;
+    const { host, errors } = await device.start();
+    assert.deepEqual(errors, []);
+    assert.equal(host.entries.get(id).status, 'configured');
+    assert.equal(host.entries.get(other)?.manifest.version, '2.0.0');
+    assert.equal(host.entries.get(other).source.updateFrom, '1.0.0');
+  });
+}
+
+for (const name of ['cannot be saved', 'cannot be downloaded']) {
+  test(`an update whose manifest ${name} leaves the approved revision offline`, async t => {
+    const device = createDevice(root);
+    device.publish(id, '1.0.0');
+    device.publish(other, '1.0.0');
+    const first = await device.start();
+    await first.host.enable(id, true);
+    await first.host.enable(other, true);
+    device.publish(id, '1.1.0');
+    device.publish(other, '2.0.0');
+    const manifest = `${other}/affine-plugin.json`;
+    const storage = fillStorage(
+      t,
+      key => name === 'cannot be saved' && key.includes(manifest)
+    );
+    if (name === 'cannot be downloaded') {
+      device.respond = url =>
+        url.includes(manifest) ? new Response(null, { status: 503 }) : null;
+    }
+    // The other plugin's update does not have to wait.
+    const { host } = await device.start();
+    await host.enable(id, true);
+    assert.equal(host.entries.get(id).source.offlineReady, true);
+    // An installation whose manifest was refused is not ready offline.
+    if (name === 'cannot be saved') {
+      await host.enable(other, true);
+      assert.equal(host.entries.get(other).source.offlineReady, false);
+      device.approve(other, '1.0.0');
+    }
+
+    device.respond = offline;
+    const later = await device.start();
+    assert.deepEqual(later.errors, []);
+    assert.equal(later.host.entries.get(id).manifest.version, '1.1.0');
+    assert.equal(later.host.entries.get(id).status, 'configured');
+    assert.equal(later.host.entries.get(other)?.manifest.version, '1.0.0');
+    assert.equal(later.host.entries.get(other).status, 'configured');
+
+    // The next healthy start completes the saved catalog.
+    storage.full = false;
+    device.respond = null;
+    await device.start();
+    device.respond = offline;
+    const complete = await device.start();
+    const { source, manifest: latest } = complete.host.entries.get(other);
+    assert.equal(latest.version, '2.0.0');
+    assert.equal(source.updateFrom, '1.0.0');
+  });
+}
+
+// The browser can list a record whose bytes it has lost.
+const lost = 'application/x-lost';
+function loseBlobs(t) {
+  for (const method of ['text', 'arrayBuffer']) {
+    const read = Blob.prototype[method];
+    t.mock.method(Blob.prototype, method, function () {
+      return this.type === lost
+        ? Promise.reject(new DOMException('gone', 'NotReadableError'))
+        : read.call(this);
+    });
+  }
+}
+
+test('an unreadable saved catalog never hides the one the server returned', async t => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await (await device.start()).host.enable(id, true);
+  device.publish(other, '1.0.0');
+  const { saveBlob } = await loadModule('../src/resource.ts', device.globals);
+  await saveBlob(`${root}index.json`, new Blob(['[]'], { type: lost }));
+  loseBlobs(t);
+  const storage = fillStorage(t);
+  const { host, errors } = await device.start();
+  assert.deepEqual(errors, []);
+  assert.equal(host.entries.get(id)?.status, 'configured');
+  await host.enable(other, true);
+  assert.equal(host.entries.get(other).status, 'configured');
+  assert.equal(host.entries.get(other).source.offlineReady, false);
+
+  storage.full = false;
+  await device.start();
+  device.respond = offline;
+  const repaired = await device.start();
+  assert.equal(repaired.host.entries.get(other)?.status, 'configured');
+});
+
+for (const [damage, record] of [
+  ['damaged', new Blob(['?'])],
+  ['unreadable', new Blob(['?'], { type: lost })],
+]) {
+  for (const [outage, respond] of [
+    ['Failed to fetch', offline],
+    ['HTTP 503', failures['HTTP 503']],
+  ]) {
+    test(`a ${damage} saved file during "${outage}" is not a failed start`, async t => {
+      const device = createDevice(root);
+      t.mock.method(console, 'warn', () => {});
+      device.publish(id, '1.0.0');
+      await (await device.start()).host.enable(id, true);
+      const resources = await loadModule('../src/resource.ts', device.globals);
+      const keys = await device.keys(base);
+      const renderer = keys.find(key => key.includes('renderer.js'));
+      await resources.saveBlob(renderer, record);
+      loseBlobs(t);
+      device.respond = respond;
+      for (let i = 0; i < 4; i++) {
+        const { host } = await device.start();
+        const entry = host.entries.get(id);
+        assert.equal(entry.status, 'failed');
+        // Name the outage and what is wrong with the saved copy.
+        assert(entry.reason.includes(outage), entry.reason);
+        assert.match(entry.reason, /saved copy/);
+        assert.equal(entry.failures, 0);
+        assert.equal(entry.source.offlineReady, false);
+      }
+      device.respond = null;
+      const { host } = await device.start();
+      assert.equal(host.entries.get(id).status, 'configured');
+      assert.equal(host.entries.get(id).source.offlineReady, true);
+      device.respond = offline;
+      const later = await device.start();
+      assert.equal(later.host.entries.get(id).status, 'configured');
+    });
+  }
+}
+
+test('a damaged file that storage will not replace is not ready offline', async t => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await (await device.start()).host.enable(id, true);
+  const { saveBlob } = await loadModule('../src/resource.ts', device.globals);
+  const keys = await device.keys(base);
+  const renderer = keys.find(key => key.includes('renderer.js'));
+  await saveBlob(renderer, new Blob(['?']));
+  fillStorage(t, key => key === renderer);
+  const { host } = await device.start();
+  assert.equal(host.entries.get(id).status, 'configured');
+  assert.equal(host.entries.get(id).source.offlineReady, false);
+});
+
+test('a damaged file whose download is wrong too is not ready offline', async t => {
+  const device = createDevice(root);
+  t.mock.method(console, 'warn', () => {});
+  device.publish(id, '1.0.0');
+  await (await device.start()).host.enable(id, true);
+  const { saveBlob } = await loadModule('../src/resource.ts', device.globals);
+  const keys = await device.keys(base);
+  const renderer = keys.find(key => key.includes('renderer.js'));
+  await saveBlob(renderer, new Blob(['?']));
+  device.respond = url => (url.includes('renderer') ? new Response('!') : null);
+  // The server did answer, so these starts do count.
+  for (const failures of [0, 1]) {
+    const { host } = await device.start();
+    const entry = host.entries.get(id);
+    assert.match(entry.reason, /integrity/);
+    assert.equal(entry.failures, failures);
+    assert.equal(entry.source.offlineReady, false);
+  }
+});
+
+test('a damaged rollback revision is not counted as a failed start', async t => {
+  const device = createDevice(root);
+  t.mock.method(console, 'warn', () => {});
+  for (const version of ['1.0.0', '1.1.0']) {
+    device.publish(id, version);
+    await (await device.start()).host.enable(id, true);
+  }
+  await (await device.start()).host.changeRevision(id);
+  assert.equal(device.approved(id), device.approval(id, '1.0.0'));
+  const keys = await device.keys(base);
+  const { saveBlob } = await loadModule('../src/resource.ts', device.globals);
+  for (const key of keys.filter(key => key.includes('renderer.js'))) {
+    await saveBlob(key, new Blob(['?']));
+  }
+  for (let i = 0; i < 4; i++) {
+    const { host } = await device.start();
+    const entry = host.entries.get(id);
+    assert.equal(entry.manifest.version, '1.0.0');
+    assert.match(entry.reason, /rollback file unavailable/);
+    assert.equal(entry.failures, 0);
+    assert.equal(entry.source.offlineReady, false);
+  }
+});
+
+test('files of a plugin removed during an installation are deleted by the next start', async () => {
+  const locks = createLocks();
+  const device = createDevice(root, { globalThis: { navigator: { locks } } });
+  device.publish(id, '1.0.0', { 'assets/big.bin': 'big' });
+  device.publish(other, '1.0.0', { 'assets/note.bin': 'note' });
+  await (await device.start()).host.enable(id, true);
+  const installing = await device.start();
+  const second = await device.start();
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  device.respond = async url => {
+    if (url.includes(`${other}/dist/renderer.js`)) {
+      started.resolve();
+      await release.promise;
+      return new Response(null, { status: 503 });
+    }
+    return null;
+  };
+  const install = installing.host.enable(other, true);
+  await started.promise;
+  await second.host.removeCatalogPlugin(id);
+  release.resolve();
+  await install;
+  assert.equal((await device.keys(base)).length, 4);
+
+  device.respond = null;
+  const { host } = await device.start();
+  const kept = await device.keys(base);
+  assert.equal(kept.length, 1);
+  assert(kept[0].startsWith(`${base}affine-plugin.json#`));
+  // An interrupted installation still continues where it stopped.
+  device.requests.length = 0;
+  await host.enable(other, true);
+  assert(!device.requests.some(url => url.includes('note.bin')));
+  assert.equal(host.entries.get(other).source.offlineReady, true);
+});
+
+test('startup never waits for the cleanup of another window', async () => {
+  const locks = createLocks();
+  const device = createDevice(root, { globalThis: { navigator: { locks } } });
+  device.publish(id, '1.0.0');
+  const release = Promise.withResolvers();
+  const cleanup = locks.request('affine:plugin-files', () => release.promise);
+  const { host } = await device.start();
+  assert.equal(host.entries.size, 1);
+  // Saving now could race with the files that cleanup is about to delete.
+  assert(!(await device.keys(root)).includes(`${root}index.json`));
+  release.resolve();
+  await cleanup;
+  await host.enable(id, true);
+  assert.equal(host.entries.get(id).source.offlineReady, true);
 });

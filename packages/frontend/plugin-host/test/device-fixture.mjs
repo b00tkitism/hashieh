@@ -30,6 +30,11 @@ export function createDevice(root, globals = {}, options = {}) {
       values.set(`extensions:${device.account}:${serverKey}`, address),
     approved: id =>
       localStorage.getItem(`extensions:${device.account}:enabled:${id}`),
+    approve: (id, version) =>
+      localStorage.setItem(
+        `extensions:${device.account}:enabled:${id}`,
+        device.approval(id, version)
+      ),
     approval: (id, version) =>
       savedApproval(
         new URL('..', root).href.slice(0, -1),

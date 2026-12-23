@@ -226,25 +226,29 @@ The host caches verified assets in IndexedDB for offline use.
 When the catalog is unreachable, answers with HTTP 408, 429 or 5xx, stalls,
 or returns something other than a catalog, the host uses the last valid one.
 Settings reports this unless the device is offline. Cached files are rechecked
-against their digests before loading. Web and mobile web still require a
-successful session check. A catalog returning HTTP 404 or 410 stays
-withdrawn on the next offline startup.
+against their digests before loading. The host saves a new catalog only after
+the manifests it lists. If one of them cannot be downloaded or saved, the saved
+catalog keeps that plugin's previous entry, so it stays available offline.
+Web and mobile web still require a successful session check. A catalog returning
+HTTP 404 or 410 stays withdrawn on the next offline startup.
 
 The catalog and each manifest must arrive within 3.5 seconds, because startup
 waits for them. During installation, other files may take longer: the server
 must start answering within 3.5 seconds and send data at least every 5 seconds.
 Each file has 60 seconds plus one second per 16 KiB. Finished files are kept, so
 a retry only repeats the others. Startup still limits each plugin to 10 seconds.
-A file that misses this limit is fetched after startup, and the delay does not
-count toward the three failed starts that disable a plugin.
+A file that misses this limit is fetched after startup. Neither the delay nor a
+file that cannot be downloaded counts toward the three failed starts that
+disable a plugin, even if a damaged copy of that file is saved.
 
 After a successful start the host deletes saved files that no account on the
 device needs. It keeps the current catalog's files and every approved, pinned
 and rollback revision. **Remove** deletes the plugin's files unless another
-account uses them. It keeps the manifest while the catalog lists the plugin, so
-the plugin can still be shown offline. `source.offlineReady` is false when the
-device could not save every file the app uses. Other listed files, such as
-`THIRD-PARTY.txt`, are neither downloaded nor counted.
+account uses them. If another window is installing a plugin at that moment, a
+later start deletes them. The manifest is kept while the catalog lists the
+plugin, so the plugin can still be shown offline. `source.offlineReady` is false
+when the device could not save every file the app uses. Other listed files, such
+as `THIRD-PARTY.txt`, are neither downloaded nor counted.
 Hashes check file integrity against the catalog; they do not establish
 the identity of the publisher.
 
