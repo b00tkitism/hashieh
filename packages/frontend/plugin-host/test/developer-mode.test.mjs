@@ -251,6 +251,19 @@ test('connecting needs a loopback address and the approval of the user', async (
   assert.equal((await context.start()).entry.manifest.version, '1.0.0');
 });
 
+test('a server that does not answer is named', async () => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  await context.install();
+  const { host } = await context.start();
+  context.dev.down = true;
+  await assert.rejects(
+    context.connect(host),
+    /developer\.unreachable|Could not reach/
+  );
+  assert.equal(host.storage.getItem('developer'), null);
+});
+
 test('a developer build replaces the installed one and leaves no trace', async () => {
   const context = await setup();
   context.dev.publish('2.0.0');

@@ -199,10 +199,13 @@ choose **Connect** and confirm.
 - If the server does not answer at startup, the installed versions run, and the
   page reloads when the server is back.
 
-For Android, forward the port with `adb reverse tcp:8791 tcp:8791`; the app
-allows cleartext traffic. A browser may ask for permission to reach the local
-network: allow it and connect again. Neither has been verified on a device, and
-iOS and Safari may refuse plain HTTP from the app's own secure page.
+Chromium lets a secure page reach this device only with the local network
+permission; **Connect** waits a minute for the user's answer.
+`test/developer-mode-browser.mjs` checks the whole loop there against the SDK's
+`dev --serve`. For Android, forward the port with
+`adb reverse tcp:8791 tcp:8791`; the app allows cleartext traffic. The desktop
+and Android apps have not been verified, and iOS and Safari may refuse plain
+HTTP from a secure page.
 
 ## Publishing a catalog
 

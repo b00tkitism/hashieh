@@ -177,14 +177,14 @@ function adopt(
  * The time of the server's last build. Null if the server does not answer, and
  * undefined if it says nothing about builds.
  */
-async function readBuild(root: string) {
+async function readBuild(root: string, timeout = 3000) {
   let response: Response;
   try {
     response = await fetch(new URL('revision.json', root).href, {
       cache: 'no-store',
       credentials: 'omit',
       redirect: 'error',
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch {
     return null;
@@ -312,6 +312,14 @@ export async function connectDeveloper(
   const { server, storage } = host;
   if (!server) {
     throw new Error('The session could not be confirmed. Reload to retry.');
+  }
+  // A browser may first ask whether the app may reach this device, and the
+  // request waits for the answer. The limits for catalogs are too short.
+  if ((await readBuild(root, 60_000)) === null) {
+    const { origin } = new URL(root);
+    throw new Error(
+      I18n['com.affine.plugins.developer.unreachable']({ origin })
+    );
   }
   const errors: string[] = [];
   const sources = await developerSources(root, storage, server, errors);

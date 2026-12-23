@@ -1632,6 +1632,7 @@
   "com.affine.plugins.developer.badge": "Development",
   "com.affine.plugins.developer.banner": "Developer mode: {{names}} from {{origin}}",
   "com.affine.plugins.developer.offline": "Developer mode: {{origin}} does not answer",
+  "com.affine.plugins.developer.unreachable": "Could not reach {{origin}}. Is affine-plugin dev --serve running? If the browser asked about your local network, allow it.",
   "com.affine.plugins.developer.access": "{{names}} now asks for more access. The previous build runs until you review it.",
   "com.affine.plugins.developer.review": "Review",
   "com.affine.plugins.view.back": "Back to plugins",
