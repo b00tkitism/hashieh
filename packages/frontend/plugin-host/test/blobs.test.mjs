@@ -354,6 +354,147 @@ test('holding a file again is neither a change nor an Undo step', async t => {
   assert.deepEqual(events, [['card']], 'a first hold is a change');
 });
 
+// A note whose editor has an Undo history, and a card that shows a file.
+async function undoable(t) {
+  const setting = await setup(t);
+  const { ctx, runtime, workspace } = setting;
+  const { spaceDoc } = workspace.docCollection.docs.get('note');
+  const history = new Y.UndoManager(spaceDoc.getMap('blocks'), {
+    trackedOrigins: new Set(['user']),
+    captureTimeout: 0,
+  });
+  t.after(runtime.binding.attach(spaceDoc, history));
+  const doc = await ctx.docs.get(ctx.workspaces.current, 'note');
+  const { blobs } = ctx.storage;
+  const ref = { doc: 'note', block: 'card' };
+  return {
+    ...setting,
+    history,
+    spaceDoc,
+    doc,
+    blobs,
+    ref,
+    // What a plugin does when the user adds a file to a card.
+    add: (key, field, options) =>
+      doc.transact(() => {
+        blobs.retain(key, ref);
+        doc.records('card').set(field, key);
+      }, options),
+    refs: async () => (await blobs.list()).flatMap(({ refs }) => refs),
+  };
+}
+
+test('Undo of every step that held a file releases it', async t => {
+  for (const mime of ['image/png', undefined]) {
+    const { blobs, history, spaceDoc, add, ref, refs } = await undoable(t);
+    // Without storing or reading it first, the plugin does not know the type.
+    const key = mime ? await blobs.put(file()) : 'elsewhere';
+    const steps = ['file', 'title', 'cover'];
+    steps.forEach(field => add(key, field));
+    assert.equal(history.undoStack.length, steps.length);
+    for (let round = 0; round < 2; round++) {
+      for (const left of [2, 1, 0]) {
+        history.undo();
+        assert.deepEqual(await refs(), left ? [ref] : []);
+        assert.equal(used(spaceDoc, key), left > 0);
+      }
+      for (const _ of steps) {
+        history.redo();
+        assert.deepEqual(await refs(), [ref]);
+      }
+    }
+  }
+});
+
+test('Undo of a move and of a later renewal leaves one hold', async t => {
+  const { blobs, doc, history, ref, refs } = await undoable(t);
+  const text = { doc: 'note', block: 'text' };
+  const key = await blobs.put(file(), { ref });
+  doc.transact(() => {
+    blobs.retain(key, text);
+    blobs.release(key, ref);
+  });
+  doc.transact(() => {
+    blobs.retain(key, text);
+    doc.records('text').set('title', 'Moved');
+  });
+  assert.deepEqual(await refs(), [text]);
+  history.undo();
+  history.undo();
+  assert.deepEqual(await refs(), [ref]);
+  history.redo();
+  history.redo();
+  assert.deepEqual(await refs(), [text]);
+});
+
+test('learning the type of a file does not take its hold out of Undo', async t => {
+  const { blobs, files, doc, history, add, ref, refs } = await undoable(t);
+  files.set('late', {
+    key: 'late',
+    data: new Uint8Array(3),
+    mime: 'image/png',
+  });
+  add('late', 'file');
+  await blobs.get('late');
+  // By itself, or as the only call in a transaction, this is no step.
+  for (const again of [
+    () => blobs.retain('late', ref),
+    () => doc.transact(() => blobs.retain('late', ref)),
+  ]) {
+    again();
+    assert.equal(history.undoStack.length, 1);
+    files.clear();
+    assert.deepEqual(await blobs.list(), [
+      { key: 'late', size: 3, mime: 'image/png', refs: [ref] },
+    ]);
+    history.undo();
+    assert.deepEqual(await refs(), []);
+    history.redo();
+    assert.deepEqual(await refs(), [ref]);
+    history.undo();
+    add('late', 'file');
+  }
+});
+
+test('a transaction that fails renews nothing', async t => {
+  const { blobs, doc, spaceDoc, history, ref } = await undoable(t);
+  const key = await blobs.put(file(), { ref });
+  const map = spaceDoc.getMap('ext:$blobs:card');
+  const entry = map._map.get(`${cards}:${key}`);
+  assert.throws(() =>
+    doc.transact(() => {
+      doc.records('card').set('title', 'Sketch');
+      blobs.retain(key, ref);
+      throw new Error('failed');
+    })
+  );
+  assert.equal(map._map.get(`${cards}:${key}`), entry);
+  assert.equal(history.undoStack.length, 0);
+});
+
+test('Undo of an older step does not take back a hold made outside Undo', async t => {
+  const upload = Promise.withResolvers();
+  const { blobs, workspace, history, add, ref, refs } = await undoable(t);
+  workspace.engine.blob.upload = () => upload.promise;
+  const key = await blobs.put(file());
+  // The user adds the file, adds it again, and presses Undo while it uploads.
+  // The plugin was promised this hold and has yet to write its record.
+  add(key, 'file');
+  const again = blobs.put(file(), { ref, waitForUpload: true });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  history.undo();
+  upload.resolve(true);
+  await again;
+  assert.deepEqual(await refs(), [ref]);
+  blobs.release(key, ref);
+
+  // The same for a write that asks to stay out of Undo.
+  add(key, 'file');
+  add(key, 'cover', { undo: 'none' });
+  history.undo();
+  assert.deepEqual(await refs(), [ref]);
+});
+
 test('a file keeps its size and type when it moves to another place', async t => {
   const { ctx, workspace, files } = await setup(t);
   const { blobs } = ctx.storage;

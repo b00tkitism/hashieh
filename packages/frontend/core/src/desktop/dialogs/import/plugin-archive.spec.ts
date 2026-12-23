@@ -24,6 +24,7 @@ import {
 } from '@blocksuite/affine/widgets/linked-doc';
 import { sha } from '@blocksuite/global/utils';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import * as Y from 'yjs';
 
 const plugin = 'org.example.cards';
 const extensions = getStoreManager().config.init().value.get('store');
@@ -346,6 +347,97 @@ test('cancelling the import answers a question that nobody can see', async () =>
   );
   controller.abort();
   expect(await asked).toBe(false);
+});
+
+test('cancelling before the question means no', async () => {
+  const controller = new AbortController();
+  const { collection, doc, deck } = await source();
+  const archive = await save(collection, doc, { workspaceData: true });
+  const target = importTarget();
+  const open = vi.fn();
+  // Nothing stops the pages, so the import still gets to its question.
+  controller.abort();
+  const [imported] = await ZipTransformer.importDocs(
+    target,
+    schema(),
+    archive,
+    undefined,
+    () =>
+      askWorkspaceData(
+        open,
+        'import',
+        new Proxy({}, { get: () => () => '' }) as never,
+        controller.signal
+      )
+  );
+  expect(open).not.toHaveBeenCalled();
+  expect(imported).toBeTruthy();
+  expect(await target.blobSync.get(deck.key)).toBeFalsy();
+  expect(saveWorkspaceData(target.doc)).toBeUndefined();
+});
+
+test('an archive cannot change what the workspace knows about its files', async () => {
+  const { collection, doc, deck } = await source();
+  const archive = await save(collection, doc, { workspaceData: true });
+  const forged = await altered(archive, path =>
+    path === 'workspace/plugins.json'
+      ? JSON.stringify({
+          version: 1,
+          plugins: {},
+          files: {
+            [`${plugin}:${deck.key}`]: { size: 1, mime: 'text/html' },
+            // Another plugin that holds the same file, also here.
+            [`org.example.other:${deck.key}`]: { size: 2, mime: 'text/css' },
+          },
+        })
+      : undefined
+  );
+  const name = `${plugin}:${deck.key}`;
+  for (const [current, restored] of [
+    [deck.info, deck.info],
+    // What is still unknown here may come from the archive.
+    [{ mime: 'application/x-deck' }, { size: 1, mime: 'application/x-deck' }],
+  ]) {
+    const target = importTarget();
+    await target.blobSync.set(
+      deck.key,
+      new Blob(['deck'], { type: 'application/x-deck' })
+    );
+    const holds = target.doc.getMap('plugin:$blobs');
+    holds.set(name, current);
+    holds.set(`org.example.other:${deck.key}`, deck.info);
+    await ZipTransformer.importDocs(
+      target,
+      schema(),
+      forged,
+      undefined,
+      () => true
+    );
+    expect(holds.toJSON()).toEqual({
+      [name]: restored,
+      [`org.example.other:${deck.key}`]: deck.info,
+    });
+    expect((await target.blobSync.get(deck.key))?.type).toBe(
+      'application/x-deck'
+    );
+  }
+});
+
+test('an import keeps files that another device is releasing', () => {
+  const { doc } = workspace('target');
+  const name = `${plugin}:key`;
+  const info = { size: 7, mime: 'image/png' };
+  doc.getMap('plugin:$blobs').set(name, info);
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+  peer.getMap('plugin:$blobs').delete(name);
+  restoreWorkspaceData(
+    doc,
+    { version: 1, plugins: {}, files: { [name]: { size: 1 } } },
+    new Map()
+  );
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+  expect(doc.getMap('plugin:$blobs').toJSON()).toEqual({ [name]: info });
 });
 
 test('damaged workspace data is refused or cleaned', () => {

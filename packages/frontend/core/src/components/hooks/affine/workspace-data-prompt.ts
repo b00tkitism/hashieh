@@ -12,6 +12,10 @@ export function askWorkspaceData(
   t: ReturnType<typeof useI18n>,
   signal?: AbortSignal
 ) {
+  if (signal?.aborted) {
+    // The user cancelled while the pages were still being imported.
+    return Promise.resolve(false);
+  }
   const exporting = action === 'export';
   return new Promise<boolean>(resolve => {
     signal?.addEventListener('abort', () => resolve(false), { once: true });

@@ -1,6 +1,6 @@
 import type * as Y from 'yjs';
 
-import { readRefs, readWorkspaceRefs, retainBlob } from './blob-refs';
+import { heldInfo, readRefs, readWorkspaceRefs, retainBlob } from './blob-refs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
 
@@ -112,9 +112,13 @@ export function restoreWorkspaceData(
       : value;
   };
   const { plugins } = data;
-  const refs = readRefs(
-    Object.entries(isObject(data.files) ? data.files : {})
-  ).filter(({ plugin }) => identifier.safeParse(plugin).success);
+  const refs = readRefs(Object.entries(isObject(data.files) ? data.files : {}))
+    .filter(({ plugin }) => identifier.safeParse(plugin).success)
+    .map(({ plugin, key, info }) => ({
+      plugin,
+      key,
+      info: { ...info, ...heldInfo(root, undefined, plugin, key) },
+    }));
   root.transact(() => {
     for (const [id, values] of Object.entries(plugins)) {
       if (!identifier.safeParse(id).success || !isObject(values)) {
@@ -129,6 +133,8 @@ export function restoreWorkspaceData(
       }
     }
     for (const { plugin, key, info } of refs) {
+      // Also if the workspace holds the file: another device can be releasing
+      // it at the same time.
       retainBlob(root, undefined, plugin, key, info);
     }
   }, 'affine-ext:import');

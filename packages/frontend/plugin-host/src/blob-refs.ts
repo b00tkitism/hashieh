@@ -67,6 +67,27 @@ export function retainBlob(
 }
 
 /**
+ * Add details to a hold in a transaction that no Undo history records. An Undo
+ * step that made the hold must still release it. Yjs therefore learns that the
+ * new entry continues the old one, as it does for an entry that Redo restores.
+ */
+export function describeHold(
+  doc: Y.Doc,
+  block: string | undefined,
+  plugin: string,
+  key: string,
+  details: BlobInfo
+) {
+  const entry = () =>
+    doc.getMap(rootName(block))._map.get(`${plugin}:${key}`) ?? null;
+  const old = entry();
+  retainBlob(doc, block, plugin, key, details);
+  if (old) {
+    old.redone = entry()?.id ?? null;
+  }
+}
+
+/**
  * Whether a transaction changed a root only by holding files again. That is no
  * news for plugins: one that stores a preview for every change would otherwise
  * answer itself forever.

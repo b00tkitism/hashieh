@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 
 import {
   type BlobInfo,
+  describeHold,
   heldBlobs,
   heldInfo,
   mayHoldBlobs,
@@ -15,6 +16,7 @@ import { PluginError, stored } from './errors';
 import { copy } from './json';
 import { abortable } from './lifetime';
 import { callSignal, isDenied } from './read-permission';
+import { beforeEnd } from './transactions';
 import type { BlobState, Workspace, WorkspaceInfo } from './workspace';
 
 type BlobRef = 'workspace' | { doc: string; block: string };
@@ -166,34 +168,46 @@ export function workspaceBlobs(
 
   function retain(ref: BlobRef, workspace: Workspace, key: string) {
     const { doc, block } = target(ref, workspace, true);
-    // Inside DocHandle.transact this joins the plugin's own Undo step. By
-    // itself it is no step: Undo would appear to do nothing.
-    doc.transact(transaction => {
+    if (!heldInfo(doc, block, id, key)) {
+      // Inside DocHandle.transact this joins the plugin's own Undo step. By
+      // itself it is no step: Undo would appear to do nothing.
+      const details = describe(workspace, key);
+      doc.transact(() => retainBlob(doc, block, id, key, details), id);
+      return;
+    }
+    // Plugins repeat this when a page opens or for every change. That alone
+    // edits the page only if it adds what the hold does not say yet.
+    const missing = () => {
       const held = heldInfo(doc, block, id, key);
       const details =
-        held?.mime === undefined ? describe(workspace, key) : undefined;
-      if (!held || details?.mime !== undefined) {
-        retainBlob(doc, block, id, key, details);
-        return;
+        held && held.mime === undefined ? describe(workspace, key) : undefined;
+      return details?.mime === undefined ? undefined : details;
+    };
+    const complete = () => {
+      const details = missing();
+      if (details) {
+        doc.transact(({ origin }) => {
+          // The app's own transactions can be part of an Undo step.
+          if (origin === id) {
+            describeHold(doc, block, id, key, details);
+          }
+        }, id);
       }
-      // Plugins repeat this when a page opens or for every change. That alone
-      // must not edit the page. If the plugin changes something with it, renew
-      // the hold, so that it outlives a release on another device. Do that
-      // afterwards and under another origin: Undo has nothing to take back.
-      const renew = (ended: Y.Transaction) => {
-        if (ended !== transaction) {
-          return;
-        }
-        doc.off('beforeObserverCalls', renew);
-        if (ended.changed.size && heldInfo(doc, block, id, key)) {
-          doc.transact(
-            () => retainBlob(doc, block, id, key),
-            'affine-ext:renew'
-          );
-        }
-      };
-      doc.on('beforeObserverCalls', renew);
-    }, id);
+    };
+    const joined = beforeEnd(doc, changed => {
+      if (!changed) {
+        // This must not become an Undo step without a visible effect.
+        doc.once('afterAllTransactions', complete);
+      } else if (heldInfo(doc, block, id, key)) {
+        // The plugin changes something that needs the file. Only a new entry
+        // outlives a release on another device. In the same step, Undo puts
+        // the old entry back, which the step that made it then removes.
+        retainBlob(doc, block, id, key, missing());
+      }
+    });
+    if (!joined) {
+      complete();
+    }
   }
 
   function changing(key: string) {
