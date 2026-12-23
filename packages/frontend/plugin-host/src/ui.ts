@@ -1,4 +1,7 @@
 import { I18n } from '@affine/i18n';
+import type { EditorHost, TextSelection } from '@blocksuite/affine/std';
+import type { InlineRootElement } from '@blocksuite/affine/std/inline';
+import * as Y from 'yjs';
 
 import { PluginError } from './errors';
 import {
@@ -65,6 +68,71 @@ export function addStyle(lifetime: Lifetime, css: string, kind = 'host:style') {
   return lifetime.add(() => style.remove(), kind);
 }
 
+const inlineRootOf = (node: Node) =>
+  (node instanceof Element ? node : node.parentElement)?.closest<
+    InlineRootElement & HTMLElement
+  >('[data-v-root]');
+
+/** Remember a place in the text of a cell or a title. */
+function rememberInline(inline: InlineRootElement['inlineEditor'], at: Range) {
+  const { yText } = inline;
+  const range = inline.toInlineRange(at);
+  const ends =
+    range &&
+    [range.index, range.index + range.length].map(index =>
+      Y.createRelativePositionFromTypeIndex(yText, index)
+    );
+  return () => {
+    const { doc } = yText;
+    const [start, end] = (ends ?? []).map(
+      position =>
+        doc && Y.createAbsolutePositionFromRelativePosition(position, doc)
+    );
+    if (!start || !end || !inline.rootElement?.isConnected) {
+      return undefined;
+    }
+    const moved = { index: start.index, length: end.index - start.index };
+    // It selects this again once it has drawn a change that came just now.
+    inline.rangeService.keepInlineRange(moved);
+    return inline.toDomRange(moved) ?? undefined;
+  };
+}
+
+/**
+ * Remember a selection of the page. When the editor draws a line again, such a
+ * range falls back to the start of the line.
+ */
+function rememberRange(selected: Range) {
+  const range = selected.cloneRange();
+  const roots = [range.startContainer, range.endContainer].map(inlineRootOf);
+  const inline = roots[0]?.inlineEditor;
+  if (!inline) {
+    return () => range;
+  }
+  if (!inline.inlineRangeProviderOverride) {
+    return rememberInline(inline, range);
+  }
+  const state = () => [
+    range.startContainer,
+    range.startOffset,
+    range.endContainer,
+    range.endOffset,
+    ...roots.map(root => root?.textContent),
+  ];
+  const before = state();
+  return (host: EditorHost | null) => {
+    const now = state();
+    if (before.every((value, index) => value === now[index])) {
+      return range;
+    }
+    // The editor moves its own selection along with the text.
+    const selection = host?.std.selection.value.find(
+      (item): item is TextSelection => item.type === 'text'
+    );
+    return selection && host?.std.range.textSelectionToRange(selection);
+  };
+}
+
 // The page has one selection. A field in a panel takes it over, and focusing
 // the editor again would put the caret at its start.
 function rememberFocus() {
@@ -82,17 +150,21 @@ function rememberFocus() {
     const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
     return range && element?.contains(range.startContainer) ? range : undefined;
   };
-  let saved = selected()?.cloneRange();
+  const remember = () => {
+    const range = selected();
+    return range && rememberRange(range);
+  };
+  let saved = remember();
   return {
     element,
     /** The user can go on typing next to a popover. */
     update() {
-      saved = selected()?.cloneRange() ?? saved;
+      saved = remember() ?? saved;
     },
     /** Call before the panel closes, which can already move the selection. */
     prepare() {
       // It may have been set on purpose while the panel was open.
-      const range = selected() ? undefined : saved;
+      const place = selected() ? undefined : saved;
       return () => {
         if (!(element instanceof HTMLElement) || !element.isConnected) {
           return;
@@ -102,10 +174,13 @@ function rememberFocus() {
           // As if the pointer came back to it.
           editor.dispatchEvent(new Event('pointerenter'));
         }
-        if (range && element.isContentEditable) {
+        if (place && element.isContentEditable) {
+          const range = place(element.closest('editor-host'));
           const selection = document.getSelection();
           selection?.removeAllRanges();
-          selection?.addRange(range);
+          if (range) {
+            selection?.addRange(range);
+          }
         }
       };
     },

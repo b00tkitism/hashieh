@@ -1530,6 +1530,250 @@ await check('a box in the page can give the caret back', async page => {
   assert.equal(await field.inputValue(), '');
 });
 
+/** Open a panel with a field, and type in it. */
+const typeInPanel = async (page, presentation = 'popover') => {
+  await defineField(page);
+  await page.evaluate(presentation => {
+    if (presentation === 'question') {
+      ctx.ui.input('Form');
+      return;
+    }
+    window.panel = ctx.ui.openPanel(
+      'Form',
+      el => {
+        el.append(document.createElement('shadow-field'));
+        return { dispose() {} };
+      },
+      { presentation }
+    );
+  }, presentation);
+  const field = page.locator('#field, .ext-field').last();
+  await field.click();
+  await page.keyboard.type('ab');
+  await settle(page);
+  return field;
+};
+const peerWrites = (page, offset, text, index = 0) =>
+  page.evaluate(
+    ([offset, text, index]) =>
+      remote('a', index, block => block.get('prop:text').insert(offset, text)),
+    [offset, text, index]
+  );
+/** Close the panel, and go on typing where the user was before. */
+const goOn = async (page, close = 'Escape') => {
+  if (close === 'Escape') {
+    await page.keyboard.press('Escape');
+  } else {
+    await page.evaluate(() => panel.dispose());
+  }
+  await page.locator('.affine-ext-panel').waitFor({ state: 'detached' });
+  await settle(page);
+  await page.keyboard.type('!');
+  await settle(page);
+};
+
+for (const [name, presentation, close] of [
+  ['a popover', 'popover'],
+  ['a popover that its plugin closes', 'popover', 'dispose'],
+  ['a dialog', 'dialog'],
+  ['a question', 'question'],
+]) {
+  await check(
+    `the caret is still in a changed line after ${name}`,
+    async page => {
+      await single(page);
+      await select(page, 'left', 0, 5, 0);
+      await typeInPanel(page, presentation);
+      await peerWrites(page, 10, ' PEER');
+      await settle(page);
+      await goOn(page, close);
+      assert.equal((await texts(page))[0], 'first! line PEER');
+      // The text before the caret moves it.
+      await typeInPanel(page, presentation);
+      await peerWrites(page, 0, 'NEW ');
+      await peerWrites(page, 0, 'A ');
+      await settle(page);
+      await goOn(page, close);
+      assert.equal((await texts(page))[0], 'A NEW first!! line PEER');
+    }
+  );
+}
+
+await check('selected text is still selected after a panel', async page => {
+  await single(page);
+  await select(page, 'left', 0, 0, 5);
+  await typeInPanel(page);
+  await peerWrites(page, 10, ' PEER');
+  await settle(page);
+  await goOn(page);
+  assert.equal((await texts(page))[0], '! line PEER');
+  // Only the format changes, so the text looks the same.
+  await select(page, 'left', 0, 2, 4);
+  await typeInPanel(page);
+  await page.evaluate(() =>
+    remote('a', 0, block => block.get('prop:text').format(0, 4, { bold: true }))
+  );
+  await settle(page);
+  await goOn(page);
+  assert.equal((await texts(page))[0], '! ! PEER');
+});
+
+await check('an empty line gets the caret back after a panel', async page => {
+  await single(page);
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await settle(page);
+  await page.keyboard.press('Enter');
+  await settle(page);
+  await typeInPanel(page);
+  const index = await page.evaluate(() => {
+    const [, id] = stores.a.getModelById(blocks.a.note).children;
+    return blocks.a.push(id.id) - 1;
+  });
+  await peerWrites(page, 0, 'PEER', index);
+  await settle(page);
+  await goOn(page);
+  assert.equal((await texts(page))[index], 'PEER!');
+});
+
+await check('a cell gets the caret back after a panel', async page => {
+  await single(page);
+  const table = await page.evaluate(() => addTable('a'));
+  await page.locator('affine-table-cell rich-text').first().click();
+  await page.keyboard.press('End');
+  await settle(page);
+  await page.evaluate(table => blocks.a.push(table), table);
+  const change = (offset, text) =>
+    page.evaluate(
+      ([offset, text]) =>
+        remote('a', blocks.a.length - 1, block =>
+          block.get('prop:cells.r:c.text').insert(offset, text)
+        ),
+      [offset, text]
+    );
+  await typeInPanel(page);
+  await change(0, 'PEER ');
+  await settle(page);
+  await goOn(page);
+  assert.equal((await cellTexts(page, table))[0], 'PEER one cell!');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await settle(page);
+  await typeInPanel(page);
+  await change(5, 'NEW ');
+  await settle(page);
+  await goOn(page);
+  assert.equal((await cellTexts(page, table))[0], 'PEER NEW one cel!');
+  // The edit comes together with the end of the panel.
+  let expected = 'PEER NEW one cel!';
+  for (const first of ['edit', 'close']) {
+    await typeInPanel(page);
+    await page.evaluate(first => {
+      const edit = () =>
+        remote('a', blocks.a.length - 1, block =>
+          block.get('prop:cells.r:c.text').insert(0, 'A ')
+        );
+      if (first === 'edit') edit();
+      panel.dispose();
+      if (first === 'close') edit();
+    }, first);
+    await settle(page);
+    await page.keyboard.type('!');
+    await settle(page);
+    expected = `A ${expected}!`;
+    assert.equal((await cellTexts(page, table))[0], expected);
+  }
+  // Nothing has changed.
+  await typeInPanel(page);
+  await goOn(page);
+  assert.equal((await cellTexts(page, table))[0], `${expected}!`);
+});
+
+await check('a form can write into the line of the caret', async page => {
+  await single(page);
+  await select(page, 'left', 0, 5, 0);
+  const field = await typeInPanel(page);
+  await page.evaluate(async () => {
+    const doc = await ctx.docs.get(ctx.workspaces.current, 'a');
+    let written = 0;
+    document.querySelector('shadow-field').addEventListener('input', event => {
+      const { value } = event.composedPath()[0];
+      const text = value.slice(written);
+      written = value.length;
+      doc.transact(() =>
+        doc.replaceText(blocks.a[0], textOf('a')[0].length, 0, text)
+      );
+    });
+  });
+  await page.keyboard.type('cd');
+  await waitForText(page, 0, 'first lineabcd');
+  await settle(page);
+  assert.equal(await field.inputValue(), 'abcd');
+  await goOn(page);
+  assert.equal((await texts(page))[0], 'first! lineabcd');
+});
+
+await check(
+  'a line that changes as its panel closes keeps the caret',
+  async page => {
+    await single(page);
+    for (const [first, expected] of [
+      ['edit', 'NEW first! line'],
+      ['close', 'NEW NEW first!! line'],
+    ]) {
+      if (first === 'edit') await select(page, 'left', 0, 5, 0);
+      await typeInPanel(page);
+      await page.evaluate(first => {
+        const edit = () =>
+          remote('a', 0, block => block.get('prop:text').insert(0, 'NEW '));
+        if (first === 'edit') edit();
+        panel.dispose();
+        if (first === 'close') edit();
+      }, first);
+      await settle(page);
+      await page.keyboard.type('!');
+      await settle(page);
+      assert.equal((await texts(page))[0], expected);
+    }
+  }
+);
+
+await check('a slow paste moves the caret behind an open panel', async page => {
+  await single(page);
+  await slowPicture(page);
+  await decideLater(page, { types: ['text/plain'] });
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await transfer(page, 'paste', withPicture);
+  await release(page);
+  await settle(page);
+  await typeInPanel(page);
+  assert.ok(!(await lines(page)).includes('affine:image'));
+  await page.waitForFunction(
+    () => stores.a.getModelById(blocks.a.note).children.length === 4
+  );
+  await settle(page);
+  await goOn(page);
+  assert.deepEqual(await lines(page), [
+    'first line1',
+    'affine:image',
+    '2!',
+    'second line',
+  ]);
+});
+
+await check('text over two lines stays selected after a panel', async page => {
+  await single(page);
+  await select(page, 'left', 0, 6, 0);
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.waitForFunction(() => ctx.selection.getAll().length === 2);
+  await settle(page);
+  await typeInPanel(page);
+  await goOn(page);
+  assert.match((await lines(page)).join('|'), /^first !.*line$/);
+  assert.equal((await lines(page)).length, 1);
+});
+
 for (const [name, edit, expected, index = 0] of [
   [
     'becomes shorter',
