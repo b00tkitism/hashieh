@@ -75,6 +75,12 @@ export function createContext(
   const actions = host.actions.context(manifest, host.binding, lifetime, check);
   const { run, runScheduled } = entry.tasks.context(lifetime);
   const search = searchAPI(host, entry, options, check);
+  const secrets = host.secrets.context(
+    id,
+    lifetime,
+    () => check('storage'),
+    checkInstallation
+  );
 
   return {
     plugin: { id, version: manifest.version },
@@ -112,7 +118,7 @@ export function createContext(
         run: runScheduled,
         binding: host.binding,
         account: () => host.dataAccount,
-        storage: preferences.scheduleStorage(id),
+        storage: account => preferences.scheduleStorage(id, account),
       }),
     },
     diagnostics: {
@@ -183,16 +189,17 @@ export function createContext(
         return host.execute(key, ...args);
       },
     },
-    secrets: host.secrets.context(
+    secrets,
+    auth: host.auth.context(
       id,
+      manifest.name,
       lifetime,
-      () => check('storage'),
-      checkInstallation
+      () => {
+        checkInteractive();
+        check('net');
+      },
+      secrets.pin
     ),
-    auth: host.auth.context(id, manifest.name, lifetime, () => {
-      checkInteractive();
-      check('net');
-    }),
     settings: preferences.context(entry, () => {
       checkInteractive();
       checkInstallation();

@@ -42,6 +42,16 @@ secrets. `onDidResume` gets the answer only while the account that started the
 sign-in is active. Until then, and after its handler is disposed, the answer
 waits. Expired sign-ins are deleted when the plugin starts for their account.
 
+The page that runs a sign-in holds a Web Lock until the saved sign-in is
+deleted. Other tabs with a handler wait for that lock, so one of them takes over
+when the page closes. A server without HTTPS has no locks. There every tab waits
+for the answer, and deleting the saved sign-in decides who gets it; the page that
+started it goes first.
+
+The active account can change while a plugin exchanges a code or refreshes a
+token. `AuthorizeResult.secrets` and `ctx.secrets.pin()` keep writing to the
+account they began with.
+
 ## AI integration candidate
 
 The unpublished SDK 1.0 contract exposes separately approved generation and

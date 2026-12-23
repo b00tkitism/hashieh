@@ -17,70 +17,131 @@ const { CallbackInbox, readCallback, isPluginAddress } = await loadModule(
   '../src/callbacks.ts'
 );
 
-// Sign-ins that a test leaves open keep their timers.
-const lifetimes = [];
-after(() => lifetimes.forEach(lifetime => lifetime.dispose()));
+// Sign-ins and handlers that a test leaves open keep their timers and channels.
+const hosts = [];
+after(() => hosts.forEach(host => host.entries.get(id).lifetime.dispose()));
 
 /** Web Locks for pages that share a browser profile. */
 function lockManager() {
   const tails = new Map();
-  const request = async (name, options, run = options) => {
-    const { signal } = options;
-    signal?.throwIfAborted();
-    const previous = tails.get(name) ?? Promise.resolve();
-    const turn = Promise.withResolvers();
-    tails.set(
-      name,
-      previous.then(() => turn.promise)
-    );
-    try {
-      const aborted = new Promise((_, reject) =>
-        signal?.addEventListener('abort', () => reject(signal.reason))
+  return () => {
+    const held = new Set();
+    const gone = Promise.withResolvers();
+    const request = async (name, options, run = options) => {
+      const { signal } = options;
+      signal?.throwIfAborted();
+      const previous = tails.get(name) ?? Promise.resolve();
+      const turn = Promise.withResolvers();
+      held.add(turn);
+      tails.set(
+        name,
+        previous.then(() => turn.promise)
       );
-      await Promise.race([previous, aborted]);
-      return await run();
-    } finally {
-      turn.resolve();
-    }
+      try {
+        const aborted = new Promise((_, reject) =>
+          signal?.addEventListener('abort', () => reject(signal.reason))
+        );
+        await Promise.race([previous, aborted, gone.promise]);
+        return await (held.has(turn) ? run() : new Promise(() => {}));
+      } finally {
+        held.delete(turn);
+        turn.resolve();
+      }
+    };
+    const release = () => {
+      const turns = [...held];
+      held.clear();
+      turns.forEach(turn => turn.resolve());
+      gone.resolve();
+    };
+    return { request, release };
   };
-  return { request, release: () => tails.clear() };
 }
 
-/** A desktop profile. Pages come and go; the main process keeps the inbox. */
-function desktop() {
+let devices = 0;
+
+/**
+ * A profile whose pages come and go. On desktop the main process keeps the
+ * answers. With `web` the callback page repeats them, as in core/public.
+ */
+function desktop({ web = false, locks = true } = {}) {
   const inbox = new CallbackInbox();
-  const locks = lockManager();
+  const connect = lockManager();
   const opened = [];
-  let pages = 0;
-  const globals = {
-    indexedDB: new IDBFactory(),
-    IDBKeyRange,
-    globalThis: Object.create(globalThis, {
-      navigator: { value: { locks } },
-      crypto: { value: crypto },
-    }),
+  const pages = new Set();
+  const indexedDB = new IDBFactory();
+  const scope = `device-${devices++}:`;
+  const start = () => {
+    const channels = new Set();
+    class Channel extends BroadcastChannel {
+      constructor(name) {
+        super(scope + name);
+        channels.add(this);
+      }
+      postMessage(data) {
+        if (!page.closed) {
+          super.postMessage(data);
+        }
+      }
+    }
+    const manager = connect();
+    const page = {
+      closed: false,
+      globals: {
+        indexedDB,
+        IDBKeyRange,
+        BroadcastChannel: Channel,
+        globalThis: Object.create(globalThis, {
+          navigator: { value: locks ? { locks: manager } : {} },
+          crypto: { value: crypto },
+        }),
+      },
+      /** Nothing of the page runs any more. */
+      close() {
+        page.closed = true;
+        channels.forEach(channel => channel.close());
+        manager.release();
+        pages.delete(page);
+      },
+    };
+    pages.add(page);
+    return page;
   };
+  const pageCallbacks = page => ({
+    async wait(...signIn) {
+      const address = await inbox.wait(...signIn);
+      return page.closed ? new Promise(() => {}) : address;
+    },
+    drop: (...signIn) => page.closed || inbox.drop(...signIn),
+  });
   return {
     inbox,
     opened,
-    /** Every page is gone, with its locks and promises. */
-    close() {
-      pages++;
-      locks.release();
+    close: () => pages.forEach(page => page.close()),
+    /** The web's callback page: it answers every tab until one is done. */
+    callbackPage(address) {
+      const channel = new BroadcastChannel(scope + 'affine-plugin-callback');
+      const send = () => channel.postMessage({ type: 'callback', address });
+      channel.onmessage = ({ data }) => {
+        if (data.type === 'ready') {
+          send();
+        } else if (data.type === 'done') {
+          channel.close();
+        }
+      };
+      after(() => channel.close());
+      send();
     },
     async page({ account = 'alice', plugin = {}, ...options } = {}) {
-      const { Host } = await loadModule('../src/host.ts', globals);
-      const { authPlatform } = await loadModule('../src/oauth.ts', globals);
+      const page = start();
+      const { Host } = await loadModule('../src/host.ts', page.globals);
+      const { authPlatform, browserCallbacks } = await loadModule(
+        '../src/oauth.ts',
+        page.globals
+      );
       const auth = authPlatform('desktop', {
         scheme: 'affine-test',
-        callbacks: {
-          async wait(...signIn) {
-            const start = pages;
-            const address = await inbox.wait(...signIn);
-            return start === pages ? address : new Promise(() => {});
-          },
-          drop: (...signIn) => inbox.drop(...signIn),
-        },
+        callbacks: web ? browserCallbacks() : pageCallbacks(page),
         openExternal: value => opened.push(new URL(value)),
       });
       const host = new Host({
@@ -100,8 +161,8 @@ function desktop() {
         ),
       ]);
       await host.start();
-      lifetimes.push(host.entries.get(id).lifetime);
-      return { host, context: await host.activate(id) };
+      hosts.push(host);
+      return { host, context: await host.activate(id), close: page.close };
     },
     async next(count = 1) {
       for (let tries = 0; opened.length < count; tries++) {
@@ -329,6 +390,131 @@ for (const early of [true, false]) {
     assert.deepEqual(results, [code]);
   });
 }
+
+for (const resumed of [false, true]) {
+  test(`tokens stay with the account that signed in, ${resumed ? 'onDidResume' : 'authorize'}`, async () => {
+    const device = desktop();
+    const address = resumed && (await interrupted(device));
+    const { host, context } = await device.page();
+    const received = Promise.withResolvers();
+    if (resumed) {
+      context.auth.onDidResume(received.resolve);
+      device.inbox.receive(address);
+    } else {
+      context.auth.authorize({ url }).then(received.resolve, received.reject);
+      device.inbox.receive(answer(await device.next()));
+    }
+    // As documented: request the tokens, then save them.
+    const { params, secrets } = await received.promise;
+    host.setDataAccount('bob');
+    await context.secrets.set('tokens', 'of bob');
+    await secrets.set('tokens', params.code);
+    assert.equal(await secrets.get('tokens'), code);
+    assert.equal(await context.secrets.get('tokens'), 'of bob');
+    host.setDataAccount('alice');
+    assert.equal(await context.secrets.get('tokens'), code);
+  });
+}
+
+test('a tab that is already open takes over when the sign-in tab closes', async () => {
+  const device = desktop();
+  const tab = await device.page();
+  const { results } = saveResumed(tab.context);
+  const other = await device.page();
+  const late = saveResumed(other.context);
+  const bob = await device.page({ account: 'bob' });
+  bob.context.auth.onDidResume(() => assert.fail('Another account'));
+  await quiet();
+  const first = await device.page();
+  first.context.auth.authorize({ url }).catch(() => {});
+  const address = answer(await device.next());
+  await quiet();
+  first.close();
+  await quiet();
+  device.inbox.receive(address);
+  await quiet();
+  assert.deepEqual([...results, ...late.results], [code]);
+  assert.equal(await tab.context.secrets.get('tokens'), code);
+});
+
+test('a waiting tab gets nothing from a sign-in that ends in its own tab', async () => {
+  const device = desktop();
+  const tab = await device.page();
+  const { results } = saveResumed(tab.context);
+  const { host, context } = await device.page();
+  // Slow enough that a lock released too early would show the sign-in.
+  const { store } = host.secrets;
+  host.secrets.store = {
+    ...store,
+    delete: async (...args) => {
+      await quiet();
+      await store.delete(...args);
+    },
+  };
+  const signIn = context.auth.authorize({ url });
+  const address = answer(await device.next());
+  await quiet();
+  device.inbox.receive(address);
+  assert.equal((await signIn).params.code, code);
+  device.inbox.receive(address);
+  await setTimeout(150);
+  assert.deepEqual(results, []);
+  assert.deepEqual(await store.keys({ plugin: id, account: 'alice' }), []);
+});
+
+for (const locks of [true, false]) {
+  const name = locks ? 'with' : 'without';
+  test(`on the web an answer arrives once in several tabs, ${name} locks`, async () => {
+    const device = desktop({ web: true, locks });
+    const tabs = [await device.page(), await device.page()];
+    const results = tabs.map(({ context }) => saveResumed(context).results);
+    await quiet();
+    const first = await device.page();
+    const signIn = first.context.auth.authorize({ url, pkce: false });
+    const query = await device.next();
+    // A tab that opens now finds the saved sign-in instead of hearing of it.
+    const late = await device.page();
+    results.push(saveResumed(late.context).results);
+    await quiet();
+    device.callbackPage(answer(query));
+    assert.equal((await signIn).params.code, code);
+    await setTimeout(700);
+    assert.deepEqual(results.flat(), []);
+
+    first.context.auth.authorize({ url, pkce: false }).catch(() => {});
+    const second = await device.next(2);
+    await quiet();
+    first.close();
+    device.callbackPage(answer(second, { code: 'two' }));
+    await setTimeout(700);
+    assert.deepEqual(results.flat(), ['two']);
+  });
+}
+
+test('without locks a replaced handler leaves the answer for the next one', async () => {
+  const device = desktop({ web: true, locks: false });
+  const address = await interrupted(device);
+  const { host, context } = await device.page();
+  const first = saveResumed(context);
+  // Replaced while it takes the answer, which is then saved again.
+  const { store } = host.secrets;
+  let second;
+  host.secrets.store = {
+    ...store,
+    take: async (...args) => {
+      const found = await store.take(...args);
+      if (!second) {
+        first.subscription.dispose();
+        second = saveResumed(context);
+        await quiet();
+      }
+      return found;
+    },
+  };
+  device.callbackPage(address);
+  await setTimeout(1500);
+  assert.deepEqual([first.results, second.results], [[], [code]]);
+});
 
 test("a sign-in resumes when its account's workspace opens later", async () => {
   const device = desktop();

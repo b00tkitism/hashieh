@@ -111,6 +111,31 @@ test('secrets belong to one plugin and one account', async () => {
   assert.equal(await alice.context.secrets.get('token'), secret);
 });
 
+test('pinned secrets stay with their account', async () => {
+  const native = keyStore();
+  const { host, context } = await page(profile(), { native });
+  await context.secrets.set('token', 'old');
+  // As documented for a refresh: read, ask the provider, save.
+  const mine = context.secrets.pin();
+  const changes = [];
+  context.secrets.onDidChange(keys => changes.push(...keys));
+  assert.equal(await mine.get('token'), 'old');
+  host.setDataAccount('bob');
+  await mine.set('token', secret);
+  assert.equal(await context.secrets.get('token'), undefined);
+  assert.deepEqual(await context.secrets.keys(), []);
+  assert.deepEqual(await mine.keys(), ['token']);
+  await context.secrets.set('token', 'of bob');
+  await mine.delete('token');
+  assert.equal(await mine.get('token'), undefined);
+  assert.equal(await context.secrets.get('token'), 'of bob');
+  await mine.set('token', secret);
+  host.setDataAccount('alice');
+  assert.equal(await context.secrets.get('token'), secret);
+  await host.enable(id, false);
+  await assert.rejects(mine.set('token', 'late'), { code: 'disposed' });
+});
+
 test('secrets survive a restart but not removal of the plugin', async () => {
   const globals = profile();
   const storage = memory();

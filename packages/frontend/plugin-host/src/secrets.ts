@@ -11,8 +11,21 @@ export type SecretStore = {
   set(owner: SecretOwner, key: string, value: string): Promise<void>;
   delete(owner: SecretOwner, key: string): Promise<void>;
   keys(owner: SecretOwner): Promise<string[]>;
+  /**
+   * Delete a value and tell whether it was there. In browser storage only one
+   * of several tabs gets true. Native clients rely on Web Locks instead.
+   */
+  take(owner: SecretOwner, key: string): Promise<boolean>;
   /** Without an account, delete the values of every account. */
   clear(plugin: string, account?: string): Promise<void>;
+};
+
+/** One account's values, whichever account is active when a call is made. */
+export type AccountSecrets = {
+  get(key: string): Promise<string | undefined>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+  keys(): Promise<string[]>;
 };
 
 const maxKey = 512;
@@ -28,7 +41,8 @@ const everything = (prefix: string[]) =>
 
 async function transact<T>(
   mode: IDBTransactionMode,
-  run: (store: IDBObjectStore) => IDBRequest<T>
+  run: (store: IDBObjectStore) => IDBRequest<T>,
+  also?: (store: IDBObjectStore) => unknown
 ) {
   if (typeof indexedDB === 'undefined') {
     throw new PluginError('unavailable', 'Browser storage is unavailable');
@@ -43,10 +57,10 @@ async function transact<T>(
           tx.error ?? new PluginError('unavailable', 'Browser storage failed')
         );
     });
-    const [value] = await Promise.all([
-      read(run(tx.objectStore('local'))),
-      done,
-    ]);
+    const values = tx.objectStore('local');
+    const request = run(values);
+    also?.(values);
+    const [value] = await Promise.all([read(request), done]);
     return value;
   } catch (error) {
     throw storageError(error);
@@ -75,6 +89,15 @@ export const browserSecrets = {
     );
     return keys.map(key => (key as string[])[2]);
   },
+  async take({ plugin, account }, key) {
+    const name = [plugin, account, key];
+    const found = await transact(
+      'readwrite',
+      store => store.count(name),
+      store => store.delete(name)
+    );
+    return found > 0;
+  },
   async clear(plugin, account) {
     if (typeof indexedDB !== 'undefined') {
       await transact('readwrite', store =>
@@ -99,9 +122,10 @@ export function nativeSecrets(
       ? new PluginError('quota', 'This device has no space left')
       : new PluginError('unavailable', 'The system key store is unavailable');
   };
+  const get = async (owner: SecretOwner, key: string) =>
+    (await ask({ type: 'get', ...owner, key })).value;
   return {
-    get: async (owner, key) =>
-      (await ask({ type: 'get', ...owner, key })).value,
+    get,
     async set(owner, key, value) {
       await ask({ type: 'set', ...owner, key, value });
     },
@@ -109,6 +133,11 @@ export function nativeSecrets(
       await ask({ type: 'delete', ...owner, key });
     },
     keys: async owner => (await ask({ type: 'keys', ...owner })).keys ?? [],
+    async take(owner, key) {
+      const found = (await get(owner, key)) !== undefined;
+      await ask({ type: 'delete', ...owner, key });
+      return found;
+    },
     async clear(plugin, account) {
       await ask({ type: 'clear', plugin, account });
     },
@@ -167,6 +196,7 @@ function combinedStore(store: SecretStore, encrypted: boolean): SecretStore {
     set: (...args) => ready().then(() => store.set(...args)),
     delete: (...args) => ready().then(() => store.delete(...args)),
     keys: (...args) => ready().then(() => store.keys(...args)),
+    take: (...args) => ready().then(() => store.take(...args)),
     async clear(plugin, account) {
       await browserSecrets.clear(plugin, account);
       await store.clear(plugin, account);
@@ -220,7 +250,7 @@ export class PluginSecrets {
     check: () => void,
     checkInstallation: () => void
   ) {
-    const owner = () => ({ plugin, account: this.account() });
+    const active = () => ({ plugin, account: this.account() });
     const stored = (key: string) => {
       if (typeof key !== 'string' || !key || key.length > maxKey) {
         throw new PluginError('invalid', 'Invalid secret key');
@@ -235,13 +265,13 @@ export class PluginSecrets {
     const next = <T>(run: () => Promise<T>) =>
       enqueue(JSON.stringify([database, plugin]), run);
     const write = (
+      from: SecretOwner,
       key: string,
-      run: (from: SecretOwner, name: string) => Promise<void>
+      run: (name: string) => Promise<void>
     ) => {
-      const from = owner();
       const name = stored(key);
       return next(async () => {
-        await run(from, name);
+        await run(name);
         try {
           checkInstallation();
         } catch (error) {
@@ -252,9 +282,8 @@ export class PluginSecrets {
         this.announce({ ...from, key });
       });
     };
-    return {
-      protection: this.protection,
-      get: async (key: string) => {
+    const values = (owner: () => SecretOwner): AccountSecrets => ({
+      get: async key => {
         check();
         const from = owner();
         const name = stored(key);
@@ -262,7 +291,7 @@ export class PluginSecrets {
         check();
         return value;
       },
-      set: async (key: string, value: string) => {
+      set: async (key, value) => {
         check();
         if (typeof value !== 'string') {
           throw new PluginError('invalid', 'A secret must be a string');
@@ -273,11 +302,13 @@ export class PluginSecrets {
             `A secret can have at most ${maxValue} characters`
           );
         }
-        await write(key, (from, name) => this.store.set(from, name, value));
+        const from = owner();
+        await write(from, key, name => this.store.set(from, name, value));
       },
-      delete: async (key: string) => {
+      delete: async key => {
         check();
-        await write(key, (from, name) => this.store.delete(from, name));
+        const from = owner();
+        await write(from, key, name => this.store.delete(from, name));
       },
       keys: async () => {
         check();
@@ -285,6 +316,15 @@ export class PluginSecrets {
         const keys = await next(() => names(from));
         check();
         return keys;
+      },
+    });
+    return {
+      protection: this.protection,
+      ...values(active),
+      // Its calls check the capability. A sign-in pins without having it.
+      pin: () => {
+        const owner = active();
+        return values(() => owner);
       },
       onDidChange: (fn: (keys: string[]) => void): Disposable => {
         check();
@@ -294,7 +334,7 @@ export class PluginSecrets {
           }
         };
         const switched = async (previous: string) => {
-          const current = owner();
+          const current = active();
           const keys = new Set([
             ...(await names({ plugin, account: previous })),
             ...(await names(current)),

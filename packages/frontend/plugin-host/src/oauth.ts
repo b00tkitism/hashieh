@@ -7,7 +7,7 @@ import {
 import { PluginError } from './errors';
 import { invoke, type Lifetime } from './lifetime';
 import type { Platform } from './manifest';
-import type { PluginSecrets, SecretOwner } from './secrets';
+import type { AccountSecrets, PluginSecrets, SecretOwner } from './secrets';
 import { signInPanel } from './sign-in-panel';
 
 export type Callbacks = {
@@ -198,9 +198,11 @@ export type AuthorizeResult = {
   params: Record<string, string>;
   redirectUri: string;
   codeVerifier?: string;
+  /** Of the account that started the sign-in. */
+  secrets: AccountSecrets;
 };
 
-type Flow = Omit<AuthorizeResult, 'params'> & {
+type Flow = Omit<AuthorizeResult, 'params' | 'secrets'> & {
   state: string;
   expires: number;
 };
@@ -223,8 +225,33 @@ function cancelled() {
   return new DOMException('Sign-in cancelled', 'AbortError');
 }
 
-// The page that runs a sign-in holds this lock. Another tab, or this one after
-// a reload, can take the sign-in over only when that page is gone.
+const moved = () =>
+  new PluginError('closed', 'The sign-in moved to another window');
+
+const result = (
+  { redirectUri, codeVerifier }: Flow,
+  params: Callback['params'],
+  secrets: AccountSecrets
+): AuthorizeResult => ({
+  params,
+  redirectUri,
+  ...(codeVerifier ? { codeVerifier } : {}),
+  secrets,
+});
+
+const savedChannel = 'affine-plugin-sign-in';
+
+// Without locks, how long the page that runs a sign-in has to take its answer
+// before another one does. That page needs one database write.
+const graceMs = 500;
+
+/** Browsers have no locks on a server without HTTPS. */
+const hasLocks = () => !!globalThis.navigator?.locks;
+
+// The page that runs a sign-in holds this lock until nothing of it is left.
+// Another tab, or this one after a reload, can take the sign-in over only when
+// that page is gone. Without locks both wait, and claiming the saved sign-in
+// decides who gets the answer.
 function exclusively<T>(
   state: string,
   signal: AbortSignal,
@@ -253,27 +280,43 @@ export class PluginAuth {
     return this.platform;
   }
 
+  /** Keep it for a later page, and for tabs that are open already. */
+  private async save(owner: SecretOwner, flow: Flow) {
+    const name = savedName(flow);
+    await this.secrets.store.set(owner, name, JSON.stringify(flow));
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel(savedChannel);
+      channel.postMessage({ ...owner, name });
+      channel.close();
+    }
+  }
+
   private async forget(owner: SecretOwner, flow: Flow) {
     this.platform?.callbacks.drop(owner.plugin, flow.state);
     await this.secrets.store.delete(owner, savedName(flow));
   }
 
+  /** True for only one of the pages that got the answer. */
+  private claim(owner: SecretOwner, flow: Flow) {
+    return this.secrets.store.take(owner, savedName(flow));
+  }
+
   /** The account's sign-ins that can still finish. Deletes expired ones. */
   private async unfinished(owner: SecretOwner) {
     const { store } = this.secrets;
-    const flows: { name: string; state: string }[] = [];
+    const found: string[] = [];
     for (const name of await store.keys(owner)) {
-      const [kind, expires, state] = name.split(':');
+      const [kind, expires] = name.split(':');
       if (kind !== 'auth') {
         continue;
       }
       if (Number(expires) > Date.now()) {
-        flows.push({ name, state });
+        found.push(name);
       } else {
         await store.delete(owner, name);
       }
     }
-    return flows;
+    return found;
   }
 
   /** Wait for the answer to one sign-in. The caller holds its lock. */
@@ -307,7 +350,7 @@ export class PluginAuth {
       ]);
       const callback = address && readCallback(address);
       if (!callback || callback.state !== flow.state) {
-        throw new PluginError('closed', 'The sign-in moved to another window');
+        throw moved();
       }
       return callback;
     } finally {
@@ -320,6 +363,7 @@ export class PluginAuth {
     name: string,
     lifetime: Lifetime,
     check: () => void,
+    pin: () => AccountSecrets,
     request: AuthorizeRequest
   ): Promise<AuthorizeResult> {
     // Everything up to open() must stay synchronous to keep the user's click.
@@ -349,6 +393,7 @@ export class PluginAuth {
     const page = platform.open();
 
     const owner = { plugin, account: this.account() };
+    const secrets = pin();
     const controller = new AbortController();
     const signals = [controller.signal, lifetime.signal];
     if (request.signal) {
@@ -362,113 +407,152 @@ export class PluginAuth {
       ...(pkce ? { codeVerifier: random() } : {}),
     };
     this.live.add(flow.state);
-    let panel: { dispose(): void } | undefined;
     try {
       return await exclusively(flow.state, signal, async () => {
-        const added = new URLSearchParams({
-          [redirectParam]: redirectUri,
-          state: flow.state,
-        });
-        if (flow.codeVerifier) {
-          const hash = await crypto.subtle.digest(
-            'SHA-256',
-            new TextEncoder().encode(flow.codeVerifier)
+        let panel: { dispose(): void } | undefined;
+        try {
+          const added = new URLSearchParams({
+            [redirectParam]: redirectUri,
+            state: flow.state,
+          });
+          if (flow.codeVerifier) {
+            const hash = await crypto.subtle.digest(
+              'SHA-256',
+              new TextEncoder().encode(flow.codeVerifier)
+            );
+            added.set('code_challenge', base64url(new Uint8Array(hash)));
+            added.set('code_challenge_method', 'S256');
+          }
+          // Keep the author's part of the query exactly as written.
+          target.search = [target.search.slice(1), String(added)]
+            .filter(Boolean)
+            .join('&');
+          // Losing this only means that a restart ends the sign-in.
+          const saved = await this.save(owner, flow).then(
+            () => true,
+            () => console.warn('Could not save an unfinished sign-in')
           );
-          added.set('code_challenge', base64url(new Uint8Array(hash)));
-          added.set('code_challenge_method', 'S256');
+          signal.throwIfAborted();
+          const answer = this.answer(owner, flow, signal);
+          // Reported by the await below, unless opening the page fails first.
+          answer.catch(() => {});
+          const opened = page.show(target.href);
+          panel = signInPanel(lifetime, {
+            plugin: name,
+            host: target.host,
+            opened,
+            open: () => page.show(target.href),
+            cancel: () => controller.abort(cancelled()),
+          });
+          const { params } = await answer;
+          if (saved && !hasLocks() && !(await this.claim(owner, flow))) {
+            throw moved();
+          }
+          lifetime.assertActive();
+          if (this.account() !== owner.account) {
+            throw new PluginError(
+              'stale',
+              'The account changed during the sign-in'
+            );
+          }
+          return result(flow, params, secrets);
+        } finally {
+          panel?.dispose();
+          // Still under the lock, or a waiting tab could find the sign-in.
+          await this.forget(owner, flow).catch(console.warn);
         }
-        // Keep the author's part of the query exactly as written.
-        target.search = [target.search.slice(1), String(added)]
-          .filter(Boolean)
-          .join('&');
-        // Losing this only means that a restart ends the sign-in.
-        await this.secrets.store
-          .set(owner, savedName(flow), JSON.stringify(flow))
-          .catch(() => console.warn('Could not save an unfinished sign-in'));
-        signal.throwIfAborted();
-        const answer = this.answer(owner, flow, signal);
-        // Reported by the await below, unless opening the page fails first.
-        answer.catch(() => {});
-        const opened = page.show(target.href);
-        panel = signInPanel(lifetime, {
-          plugin: name,
-          host: target.host,
-          opened,
-          open: () => page.show(target.href),
-          cancel: () => controller.abort(cancelled()),
-        });
-        const { params } = await answer;
-        lifetime.assertActive();
-        if (this.account() !== owner.account) {
-          throw new PluginError(
-            'stale',
-            'The account changed during the sign-in'
-          );
-        }
-        const { redirectUri: used, codeVerifier } = flow;
-        return {
-          params,
-          redirectUri: used,
-          ...(codeVerifier ? { codeVerifier } : {}),
-        };
       });
     } catch (error) {
       page.close();
       throw error;
     } finally {
       this.live.delete(flow.state);
-      panel?.dispose();
-      await this.forget(owner, flow).catch(console.warn);
     }
   }
 
   /**
-   * Finish the current account's sign-ins that outlived the page which started
-   * them. After an abort they stay saved, with any answer, for the next call.
+   * Finish a saved sign-in once the page that ran it is gone. After an abort it
+   * stays saved, with any answer, for the next handler.
    */
-  private async resume(plugin: string, signal: AbortSignal, fn: Resume) {
-    const owner = { plugin, account: this.account() };
-    const finish = async (name: string) => {
-      // Another tab may have finished it while this one waited.
-      const value = await this.secrets.store.get(owner, name);
+  private async resume(
+    owner: SecretOwner,
+    name: string,
+    signal: AbortSignal,
+    deliver: (flow: Flow, params: Callback['params']) => void
+  ) {
+    // Another tab may have finished it while this one waited.
+    const value = await this.secrets.store.get(owner, name);
+    signal.throwIfAborted();
+    if (value === undefined) {
+      return;
+    }
+    const flow: Flow = JSON.parse(value);
+    try {
+      const { params } = await this.answer(owner, flow, signal);
+      if (!hasLocks()) {
+        await new Promise(resolve => setTimeout(resolve, graceMs));
+        signal.throwIfAborted();
+        if (!(await this.claim(owner, flow))) {
+          return;
+        }
+        if (signal.aborted) {
+          await this.save(owner, flow);
+        }
+      }
       signal.throwIfAborted();
-      if (value === undefined) {
+      deliver(flow, params);
+    } catch (error) {
+      if (!(error instanceof PluginError && error.code === 'timeout')) {
+        throw error;
+      }
+    }
+    await this.forget(owner, flow);
+  }
+
+  /**
+   * Take over the current account's sign-ins whose page is gone, now or later,
+   * until the signal aborts.
+   */
+  private watch(
+    plugin: string,
+    signal: AbortSignal,
+    pin: () => AccountSecrets,
+    fn: Resume
+  ) {
+    const owner = { plugin, account: this.account() };
+    const secrets = pin();
+    const seen = new Set<string>();
+    const add = (name: string) => {
+      const state = name.split(':')[2];
+      if (signal.aborted || seen.has(name) || this.live.has(state)) {
         return;
       }
-      const flow: Flow = JSON.parse(value);
-      const { redirectUri, codeVerifier } = flow;
-      try {
-        const { params } = await this.answer(owner, flow, signal);
-        signal.throwIfAborted();
-        if (this.account() !== owner.account) {
-          return;
+      seen.add(name);
+      exclusively(state, signal, () =>
+        this.resume(owner, name, signal, (flow, params) =>
+          invoke(
+            () => fn(result(flow, params, secrets)),
+            'Plugin sign-in handler failed'
+          )
+        )
+      ).catch(error => {
+        if (!signal.aborted) {
+          console.warn('Could not resume a sign-in', error);
         }
-        const result = {
-          params,
-          redirectUri,
-          ...(codeVerifier ? { codeVerifier } : {}),
-        };
-        invoke(() => fn(result), 'Plugin sign-in handler failed');
-      } catch (error) {
-        if (!(error instanceof PluginError && error.code === 'timeout')) {
-          throw error;
-        }
-      }
-      await this.forget(owner, flow);
+      });
     };
-    const flows = await this.unfinished(owner);
-    await Promise.all(
-      flows.map(async ({ name, state }) => {
-        if (signal.aborted || this.live.has(state)) {
-          return;
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel(savedChannel);
+      channel.onmessage = ({ data }) => {
+        if (data.plugin === plugin && data.account === owner.account) {
+          add(data.name);
         }
-        await exclusively(state, signal, () => finish(name)).catch(error => {
-          if (!signal.aborted) {
-            console.warn('Could not resume a sign-in', error);
-          }
-        });
-      })
-    );
+      };
+      signal.addEventListener('abort', () => channel.close(), { once: true });
+    }
+    this.unfinished(owner)
+      .then(names => names.forEach(add))
+      .catch(console.warn);
   }
 
   /** Remove what interrupted sign-ins left, also if nobody resumes them. */
@@ -486,7 +570,14 @@ export class PluginAuth {
     run();
   }
 
-  context(plugin: string, name: string, lifetime: Lifetime, check: () => void) {
+  /** `pin` gives the plugin's secrets of the account that is active now. */
+  context(
+    plugin: string,
+    name: string,
+    lifetime: Lifetime,
+    check: () => void,
+    pin: () => AccountSecrets
+  ) {
     if (this.platform) {
       this.tidy(plugin, lifetime, check);
     }
@@ -495,15 +586,13 @@ export class PluginAuth {
     return {
       redirectUri: uri,
       authorize: (request: AuthorizeRequest) =>
-        this.authorize(plugin, name, lifetime, check, request),
+        this.authorize(plugin, name, lifetime, check, pin, request),
       onDidResume: (fn: Resume) => {
         check();
         let current = new AbortController();
-        const start = () => {
-          this.resume(plugin, current.signal, fn).catch(console.warn);
-        };
         const cleanups = [() => current.abort()];
         if (this.platform) {
+          const start = () => this.watch(plugin, current.signal, pin, fn);
           // Native clients can open another account's workspace at any time.
           const off = this.secrets.accountChanged.subscribe(() => {
             current.abort();

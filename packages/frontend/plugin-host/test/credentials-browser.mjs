@@ -9,6 +9,8 @@ import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright';
 
 const app = 'http://localhost:33178';
+// Not a secure context, like a server on a local network without HTTPS.
+const insecure = 'http://notes.example.org';
 const provider = 'http://127.0.0.1:33179';
 const { outputFiles } = await build({
   stdin: {
@@ -48,7 +50,10 @@ const { outputFiles } = await build({
         window.resumed = [];
         document.querySelector('button').onclick = () => {
           window.result = context.auth
-            .authorize({ url: '${provider}/authorize?client_id=test' })
+            .authorize({
+              url: '${provider}/authorize?client_id=test',
+              pkce: isSecureContext,
+            })
             .catch(error => error.name);
         };
         window.ready = true;
@@ -88,18 +93,18 @@ try {
       ? route.fulfill(html('<button>Connect</button>'))
       : route.fulfill({ status: 404 });
   });
-  const start = async () => {
+  const start = async (origin = app) => {
     const page = await context.newPage();
     page.on('pageerror', error => assert.fail(error));
-    await page.goto(app);
+    await page.goto(origin);
     await page.addScriptTag({ content: outputFiles[0].text });
     await page.waitForFunction(() => window.ready);
     return page;
   };
   const page = await start();
-  const signIn = async () => {
+  const signIn = async (tab = page) => {
     const opened = context.waitForEvent('page');
-    await page.click('button');
+    await tab.click('button');
     const popup = await opened;
     await popup.waitForURL(`${provider}/**`);
     assert.equal(await popup.evaluate(() => window.opener), null);
@@ -132,12 +137,44 @@ try {
     window.stopped = 0;
     context.auth.onDidResume(() => window.stopped++).dispose();
     window.resumed = new Promise(resolve => {
-      context.auth.onDidResume(resolve);
+      window.handler = context.auth.onDidResume(resolve);
     });
   });
   const resumed = await page.evaluate(() => window.resumed);
   assert.deepEqual(resumed.params, { code: 'not-a-real-code' });
   assert.equal(await page.evaluate(() => window.stopped), 0);
+  await page.evaluate(() => handler.dispose());
+
+  // Two tabs: only one gets each answer, and an open one takes over from one
+  // that closed.
+  for (const origin of [app, insecure]) {
+    const waiting = await start(origin);
+    assert.equal(
+      await waiting.evaluate(() => !!navigator.locks),
+      origin === app
+    );
+    await waiting.evaluate(() => {
+      window.codes = [];
+      context.auth.onDidResume(({ params }) => codes.push(params.code));
+    });
+    const running = await start(origin);
+    const whole = await signIn(running);
+    const done = whole.popup.waitForEvent('close');
+    await answer(whole);
+    const { params } = await running.evaluate(() => window.result);
+    assert.deepEqual(params, { code: 'not-a-real-code' });
+    await done;
+    await waiting.waitForTimeout(1000);
+    assert.deepEqual(await waiting.evaluate(() => codes), []);
+
+    const left = await signIn(running);
+    await running.close();
+    const finished = left.popup.waitForEvent('close');
+    await answer(left);
+    await finished;
+    assert.deepEqual(await waiting.evaluate(() => codes), ['not-a-real-code']);
+    await waiting.close();
+  }
 
   await page.evaluate(async () => {
     window.seen = new Promise(resolve => {
