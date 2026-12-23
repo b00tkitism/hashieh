@@ -90,8 +90,10 @@ test.each(['current', 'account', 'provider', 'block', 'disconnect'] as const)(
       quote: 'quote',
       markdown: 'markdown',
       images: [image],
+      docs: ['removed', 'sent'],
     });
     const captured = view['captureSendContext']()!;
+    view.updateContext({ docs: ['sent'] }, 'remove');
     view.updateContext({ quote: 'other' });
     view.updateContext({ quote: 'quote' });
     view['updateImages']({ type: 'append', images: [image] });
@@ -110,6 +112,7 @@ test.each(['current', 'account', 'provider', 'block', 'disconnect'] as const)(
         quote: 'quote',
         markdown: '',
         images: [image],
+        docs: [],
       });
       expect(captured.consume()).toBe(false);
     } else expect(view.chatContext).toBe(current);

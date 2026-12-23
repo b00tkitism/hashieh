@@ -54,6 +54,7 @@ import {
 } from '../ai-chat-chips';
 import type {
   ChatContextCapture,
+  ChatContextChange,
   ChatImageChange,
 } from '../ai-chat-content/context-ownership';
 import type { AIChatInputContext, AIReasoningConfig } from '../ai-chat-input';
@@ -105,7 +106,10 @@ export class AIChatComposer extends SignalWatcher(
   accessor chatContextValue!: AIChatInputContext;
 
   @property({ attribute: false })
-  accessor updateContext!: (context: Partial<AIChatInputContext>) => void;
+  accessor updateContext!: (
+    context: Partial<AIChatInputContext>,
+    change?: ChatContextChange
+  ) => void;
 
   @property({ attribute: false })
   accessor updateImages!: (change: ChatImageChange) => void;
@@ -517,9 +521,10 @@ export class AIChatComposer extends SignalWatcher(
     const selected = this.selectedContext;
     if (!selected) return;
     const context = selected.capture?.value ?? selected.value;
-    this.updateContext({
-      docs: context.docs.filter(docId => !docIds.includes(docId)),
-    });
+    this.updateContext(
+      { docs: context.docs.filter(docId => !docIds.includes(docId)) },
+      'remove'
+    );
     this.syncSelectedContext();
   };
 
@@ -714,11 +719,14 @@ export class AIChatComposer extends SignalWatcher(
         this.removeContextDocs([chip.docId]);
         sources?.noteChoice([sourceKey({ kind: 'doc', id: chip.docId })]);
       } else if (isAttachmentChip(chip)) {
-        this.updateContext({
-          attachments: context.attachments.filter(
-            attachment => attachment.sourceId !== chip.sourceId
-          ),
-        });
+        this.updateContext(
+          {
+            attachments: context.attachments.filter(
+              attachment => attachment.sourceId !== chip.sourceId
+            ),
+          },
+          'remove'
+        );
         sources?.noteChoice([attachmentKey(chip.sourceId)]);
       } else if (isSelectedContextChip(chip))
         this.updateContext({

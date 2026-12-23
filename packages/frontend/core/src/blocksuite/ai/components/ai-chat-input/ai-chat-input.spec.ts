@@ -1340,3 +1340,35 @@ test('disconnecting chat releases its source and preference menus immediately', 
   expect(closeMenu).toHaveBeenCalledOnce();
   expect(preference['preferenceMenu']).toBeUndefined();
 });
+
+test('a document that was sent leaves the saved draft although another one was removed first', async () => {
+  const { input, content, request, finish, settleDrafts } = await createInput();
+  content['updateContext']({ docs: ['removed', 'sent'] });
+  vi.mocked(request.executeAction).mockRejectedValueOnce(
+    new Error('connection lost')
+  );
+  await input.send('question');
+  content['updateContext']({ docs: ['sent'] }, 'remove');
+  await input.runtime!.dispatch({
+    type: 'setRetrySource',
+    key: 'doc:removed',
+    isIncluded: false,
+    fromComposer: true,
+  });
+  await settleDrafts();
+  expect(await input.aiDraftService!.getDraft()).toMatchObject({
+    docs: ['sent'],
+  });
+  finish();
+  await input.runtime!.dispatch({ type: 'retry', messageId: '' });
+  await settleDrafts();
+  expect(request.executeAction).toHaveBeenLastCalledWith(
+    'chat',
+    expect.objectContaining({
+      scopeSelectors: [expect.objectContaining({ id: 'sent' })],
+    })
+  );
+  expect(content.chatContextValue.docs).toEqual([]);
+  expect((await input.aiDraftService!.getDraft()).docs ?? []).toEqual([]);
+  input.runtime?.dispose();
+});

@@ -33,6 +33,9 @@ type RuntimeOptions = {
 type CreatedChatMessage = AICreatedMessage & {
   /** The sources the server stored with it. */
   readonly selection: string | undefined;
+  readonly plan: AIChatSourcePlan | undefined;
+  /** Why it has no answer yet, unless the user stopped it. */
+  readonly failure?: Error;
   /** It is part of the chat, so only its answer can still be requested. */
   readonly isAccepted?: boolean;
 };
@@ -76,8 +79,12 @@ export class AIChatRuntime {
     userMessage: AIChatMessage;
     sessionId: string | null;
     isScopeCurrent: () => boolean;
-    /** Created on the server, but no answer has confirmed its delivery. */
     message?: CreatedChatMessage;
+    /**
+     * An answer started. Retry only asks for another one, but the composer still
+     * holds what was sent until an answer is complete.
+     */
+    isDelivered?: boolean;
   };
 
   constructor(private readonly options: RuntimeOptions) {
@@ -268,8 +275,14 @@ export class AIChatRuntime {
         const prepared = this.getRetrySend()?.prepared;
         // The composer never held the sources of an isolated message.
         if (!prepared || (action.fromComposer && prepared.isolated)) return;
-        if (prepared.sourceCheck?.setIncluded(action.key, action.isIncluded))
-          this.commit({});
+        if (
+          prepared.sourceCheck?.setIncluded(
+            action.key,
+            action.isIncluded,
+            action.item
+          )
+        )
+          this.commit(this.withdrawRefusal());
         return;
       }
       case 'stop':
@@ -621,9 +634,6 @@ export class AIChatRuntime {
       return {
         plan,
         selection: plan ? plan.selection : options.sourceCheck?.selection,
-        /** What the composer held of it. Everything else stays selected. */
-        sentItems: items,
-        sentAttachments,
         scopeSelectors,
         attachments,
         contexts: contexts?.docs
@@ -661,6 +671,8 @@ export class AIChatRuntime {
       isPersisted: false,
       isAttempted: false,
       sourceCheck: options.sourceCheck,
+      scopeItems,
+      composerAttachments,
       ...selection,
       focusSelectors,
       options: {
@@ -688,7 +700,8 @@ export class AIChatRuntime {
     });
   }
 
-  private getRetrySend() {
+  /** The last question, until its answer is complete. */
+  private getQuestion() {
     const retry = this.retrySend;
     if (
       retry &&
@@ -698,6 +711,70 @@ export class AIChatRuntime {
     )
       this.retrySend = undefined;
     return this.retrySend;
+  }
+
+  /** The last question while no answer has started. */
+  private getRetrySend() {
+    const question = this.getQuestion();
+    return question?.isDelivered ? undefined : question;
+  }
+
+  /**
+   * Retry was refused because the sources had changed. Once they are the same
+   * again it works, so what went wrong before is shown instead.
+   */
+  private withdrawRefusal(): Partial<AIChatSnapshot> {
+    const { message, prepared } = this.getRetrySend() ?? {};
+    if (
+      !(this.snapshot.error instanceof SentSourcesChangedError) ||
+      message?.selection !== prepared?.sourceCheck?.selection
+    )
+      return {};
+    const error = message?.failure ?? null;
+    return { status: error ? 'error' : 'success', error };
+  }
+
+  /**
+   * Takes what an answered question sent out of the composer. Everything else,
+   * also an equal source that was selected later, is for the next question.
+   */
+  private consumeComposer({
+    prepared,
+    message,
+  }: NonNullable<typeof this.retrySend>): AIChatSnapshot['composer'] {
+    const { composer } = this.snapshot;
+    if (prepared.isolated) return composer;
+    const { sourceCheck, scopeItems, composerAttachments } = prepared;
+    const plan = message ? message.plan : prepared.plan;
+    const clearText =
+      this.composerTextRevision === prepared.composerTextRevision;
+    if (clearText) this.composerTextRevision++;
+    const sent = new Set(
+      composer.scopeSelection.items.filter(item =>
+        sourceCheck && plan
+          ? sourceCheck.isSent(item, plan)
+          : scopeItems.includes(item)
+      )
+    );
+    const sentKeys = new Set(
+      Array.from(sent, item => this.getScopeSelectorKey(item))
+    );
+    this.composerAttachments = this.composerAttachments.filter(attachment =>
+      attachment.selectorKey === undefined
+        ? !composerAttachments.includes(attachment)
+        : !sentKeys.has(attachment.selectorKey)
+    );
+    return {
+      ...composer,
+      text: clearText ? '' : composer.text,
+      attachments: this.composerAttachments.map(({ value }) => value),
+      scopeSelection: {
+        ...composer.scopeSelection,
+        items: composer.scopeSelection.items.filter(item => !sent.has(item)),
+        syncing: false,
+        error: null,
+      },
+    };
   }
 
   private async send(
@@ -743,11 +820,10 @@ export class AIChatRuntime {
     // The caller resolved the sources for the first attempt.
     const isRepeated = prepared.isAttempted;
     prepared.isAttempted = true;
-    let isDelivered = false;
+    let isRequested = false;
     const confirmDelivery = () => {
-      if (isDelivered) return;
-      isDelivered = true;
-      if (this.getRetrySend() === retryState) this.retrySend = undefined;
+      if (retryState.isDelivered) return;
+      retryState.isDelivered = true;
       this.reportDelivered(prepared);
     };
     try {
@@ -798,6 +874,7 @@ export class AIChatRuntime {
         await resolveSources();
       }
       sourceCheck?.assertPresent();
+      isRequested = true;
       const stream = (await this.options.request.executeAction('chat', {
         ...prepared.options,
         workspaceId: this.snapshot.scope.workspaceId,
@@ -817,6 +894,7 @@ export class AIChatRuntime {
             sessionId: session.sessionId,
             messageId,
             selection: prepared.selection,
+            plan: prepared.plan,
           };
           if (prepared.isPersisted) return;
           prepared.isPersisted = true;
@@ -844,35 +922,11 @@ export class AIChatRuntime {
       }
       if (seq !== this.requestSeq) return;
       confirmDelivery();
-      const clearText =
-        !prepared.isolated &&
-        this.composerTextRevision === prepared.composerTextRevision;
-      if (clearText) this.composerTextRevision++;
-      if (!prepared.isolated) {
-        this.composerAttachments = this.composerAttachments.filter(
-          attachment => !prepared.sentAttachments.includes(attachment)
-        );
-      }
+      this.retrySend = undefined;
       this.commit({
         status: 'success',
         tabs: this.markActiveTabHasMessages(this.snapshot.tabs),
-        composer: prepared.isolated
-          ? this.snapshot.composer
-          : {
-              ...this.snapshot.composer,
-              text: clearText ? '' : this.snapshot.composer.text,
-              attachments: this.composerAttachments.map(
-                attachment => attachment.value
-              ),
-              scopeSelection: {
-                ...this.snapshot.composer.scopeSelection,
-                items: this.snapshot.composer.scopeSelection.items.filter(
-                  item => !prepared.sentItems.includes(item)
-                ),
-                syncing: false,
-                error: null,
-              },
-            },
+        composer: this.consumeComposer(retryState),
       });
       await this.refreshLastMessageId(session.sessionId, signal).catch(() => {
         if (!signal.aborted)
@@ -887,6 +941,8 @@ export class AIChatRuntime {
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
+      if (isRequested && retryState.message)
+        retryState.message = { ...retryState.message, failure: resolved };
       if (!prepared.isolated)
         this.updateScopeSelection({ syncing: false, error: resolved });
       if (seq !== this.requestSeq) return;
@@ -996,6 +1052,8 @@ export class AIChatRuntime {
     }
     const { seq, signal } = this.beginRequest();
     if (signal.aborted) return;
+    const question = this.getQuestion();
+    let isRequested = false;
     this.commit({
       status: 'loading',
       error: null,
@@ -1011,10 +1069,7 @@ export class AIChatRuntime {
         retained?.message,
         retained?.prepared.sourceCheck?.selection
       );
-      const finishRetry = () => {
-        if (retained && this.getRetrySend() === retained)
-          this.retrySend = undefined;
-      };
+      isRequested = true;
       const stream = (await this.options.request.executeAction('chat', {
         workspaceId: this.snapshot.scope.workspaceId,
         sessionId: this.snapshot.activeSessionId,
@@ -1025,14 +1080,17 @@ export class AIChatRuntime {
       })) as AsyncIterable<string>;
       for await (const chunk of stream) {
         if (seq !== this.requestSeq) return;
-        finishRetry();
+        if (question) question.isDelivered = true;
         this.appendAssistantContent(chunk);
         if (seq !== this.requestSeq) return;
         this.commit({ status: 'transmitting' });
       }
       if (seq === this.requestSeq) {
-        finishRetry();
-        this.commit({ status: 'success' });
+        this.retrySend = undefined;
+        this.commit({
+          status: 'success',
+          ...(question ? { composer: this.consumeComposer(question) } : {}),
+        });
         await this.refreshLastMessageId(
           this.snapshot.activeSessionId,
           signal
@@ -1049,7 +1107,10 @@ export class AIChatRuntime {
       }
     } catch (error) {
       if (seq !== this.requestSeq) return;
-      this.commit({ status: 'error', error: this.toError(error) });
+      const resolved = this.toError(error);
+      if (isRequested && question?.message)
+        question.message = { ...question.message, failure: resolved };
+      this.commit({ status: 'error', error: resolved });
     }
   }
 

@@ -39,6 +39,7 @@ import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { ChatContextValue } from '../ai-chat-content';
 import {
   type ChatContextCapture,
+  type ChatContextChange,
   ChatContextOwnership,
   type ChatImageChange,
 } from '../ai-chat-content/context-ownership';
@@ -354,11 +355,15 @@ export class PlaygroundChat extends SignalWatcher(
       });
   };
 
-  private readonly updateContext = (context: Partial<ChatContextValue>) => {
+  private readonly updateContext = (
+    context: Partial<ChatContextValue>,
+    change?: ChatContextChange
+  ) => {
     if (!this.scopeController.capture()?.accountId) return;
     this.chatContextValue = this.contextOwnership.update(
       this.chatContextValue,
-      context
+      context,
+      change
     );
   };
 

@@ -6,6 +6,12 @@ export type ChatImageChange =
   | { type: 'append'; images: File[] }
   | { type: 'remove'; images: File[]; index: number };
 
+/**
+ * Whether the context was selected for the next message, or something was only
+ * taken out of it. What remains still belongs to a message that was sent.
+ */
+export type ChatContextChange = 'select' | 'remove';
+
 export type ChatContextCapture = {
   readonly value: ChatContextValue;
   readonly isCurrent: () => boolean;
@@ -74,12 +80,17 @@ export class ChatContextOwnership<
     return value;
   }
 
-  update(value: Context, patch: Partial<Context>) {
+  update(
+    value: Context,
+    patch: Partial<Context>,
+    change: ChatContextChange = 'select'
+  ) {
     this.synchronize(value);
     if (Object.hasOwn(patch, 'quote')) this.quoteOwner = {};
     if (Object.hasOwn(patch, 'markdown')) this.markdownOwner = {};
     for (const field of sourceFields) {
-      if (Object.hasOwn(patch, field)) this.sourceOwners.set(field, {});
+      if (change === 'select' && Object.hasOwn(patch, field))
+        this.sourceOwners.set(field, {});
     }
     patch = {
       ...patch,

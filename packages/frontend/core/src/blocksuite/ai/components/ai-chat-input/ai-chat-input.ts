@@ -1869,7 +1869,7 @@ export class AIChatInput extends SignalWatcher(
             (isContextCurrent && !isContextCurrent())
           )
             return;
-          captured?.consume(sent);
+          captured?.consume(messageSources, sent);
           if (context.consume(sent)) onPersisted?.();
         },
         input: text,

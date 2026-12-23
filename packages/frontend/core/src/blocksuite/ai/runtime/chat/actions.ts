@@ -19,6 +19,8 @@ export type AIChatSourcePlan = {
   readonly blobIds: readonly string[];
   /** The `selection` of the check that all of this belongs to. */
   readonly selection: string;
+  /** The keys of all of this, as `list` has them. */
+  readonly keys: ReadonlySet<string>;
 };
 
 export interface AIChatSourceCheck {
@@ -26,8 +28,20 @@ export interface AIChatSourceCheck {
   readonly selection: string;
   /** What belongs to the message now. The same array until that changes. */
   list(): readonly AIChatRetrySource[];
-  /** Takes one source out or back in. Returns whether anything changed. */
-  setIncluded(key: string, isIncluded: boolean): boolean;
+  /**
+   * Takes one source out or back in. Returns whether anything changed. `item` is
+   * what the composer holds of a source that comes back.
+   */
+  setIncluded(
+    key: string,
+    isIncluded: boolean,
+    item?: AIChatScopeSelector
+  ): boolean;
+  /**
+   * Whether the plan sent what the composer holds as this item. An equal source
+   * that was selected for the next message is another item.
+   */
+  isSent(item: AIChatScopeSelector, plan: AIChatSourcePlan): boolean;
   /** Rejects when a source is unavailable or its state is unknown. */
   resolve(signal: AbortSignal): Promise<AIChatSourcePlan>;
   /** Throws when a checked source is known to be gone. Never waits. */
@@ -114,6 +128,8 @@ export type AIChatAction =
       type: 'setRetrySource';
       key: string;
       isIncluded: boolean;
+      /** What the composer holds of it now. */
+      item?: AIChatScopeSelector;
       /** The change was made in the composer, not where Retry lists it. */
       fromComposer?: boolean;
     }

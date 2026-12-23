@@ -199,6 +199,8 @@ export const attachmentKey = (id: string) =>
 export class MessageSources implements AIChatSourceCheck {
   private checked: readonly LibrarySource[] = [];
   private readonly removed = new Set<string>();
+  /** What the composer holds or held of this message. */
+  private readonly selected: Set<AIChatScopeSelector>;
   private listed?: readonly AIChatRetrySource[];
 
   constructor(
@@ -211,7 +213,9 @@ export class MessageSources implements AIChatSourceCheck {
         sources: readonly LibrarySource[]
       ) => SourceObserver | undefined;
     }
-  ) {}
+  ) {
+    this.selected = new Set(options.items);
+  }
 
   get isEmpty() {
     const { items, docIds, attachments } = this.options;
@@ -237,7 +241,7 @@ export class MessageSources implements AIChatSourceCheck {
     return JSON.stringify(this.list().map(({ key }) => key));
   }
 
-  setIncluded(key: string, isIncluded: boolean) {
+  setIncluded(key: string, isIncluded: boolean, item?: AIChatScopeSelector) {
     const { items, docIds, attachments } = this.options;
     if (
       this.removed.has(key) !== isIncluded ||
@@ -248,10 +252,16 @@ export class MessageSources implements AIChatSourceCheck {
       )
     )
       return false;
-    if (isIncluded) this.removed.delete(key);
-    else this.removed.add(key);
+    if (isIncluded) {
+      this.removed.delete(key);
+      if (item) this.selected.add(item);
+    } else this.removed.add(key);
     this.listed = undefined;
     return true;
+  }
+
+  isSent(item: AIChatScopeSelector, { keys }: AIChatSourcePlan) {
+    return this.selected.has(item) && keys.has(itemKey(item));
   }
 
   private readonly isIncluded = (key: string) => !this.removed.has(key);
@@ -372,6 +382,7 @@ export class MessageSources implements AIChatSourceCheck {
       docIds,
       blobIds: attachments.map(({ sourceId }) => sourceId),
       selection: this.selection,
+      keys: new Set(this.list().map(({ key }) => key)),
     };
   }
 

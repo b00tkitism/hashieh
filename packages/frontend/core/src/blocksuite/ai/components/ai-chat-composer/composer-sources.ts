@@ -99,7 +99,7 @@ export type BlockingSource = {
 export type CapturedSources = {
   readonly items: readonly AIChatScopeSelector[];
   /** The server has these sources, so the draft must not offer them again. */
-  consume(sent: AIChatSourcePlan | undefined): void;
+  consume(message: MessageSources, sent: AIChatSourcePlan | undefined): void;
 };
 
 /**
@@ -437,18 +437,20 @@ export class ComposerSources {
    */
   noteChoice(keys: readonly string[]) {
     if (!this.options.isCurrent()) return;
-    const selected = new Set([
-      ...this.items.map(itemKey),
-      ...this.references.map(id => sourceKey({ kind: 'doc', id })),
-    ]);
+    const items = new Map(this.items.map(item => [itemKey(item), item]));
+    const references = new Set(
+      this.references.map(id => sourceKey({ kind: 'doc', id }))
+    );
     for (const key of keys) {
-      const isIncluded = selected.has(key);
-      this.preparing?.setIncluded(key, isIncluded);
+      const item = items.get(key);
+      const isIncluded = !!item || references.has(key);
+      this.preparing?.setIncluded(key, isIncluded, item);
       this.options.runtime
         .dispatch({
           type: 'setRetrySource',
           key,
           isIncluded,
+          item,
           fromComposer: true,
         })
         .catch(() => {});
@@ -568,9 +570,10 @@ export class ComposerSources {
     const { items } = this;
     return {
       items,
-      consume: sent => {
-        for (const item of items)
-          if (sent?.items.has(item)) delivered.add(item);
+      consume: (message, sent) => {
+        // What was removed and added again since is another item by now.
+        for (const item of this.items)
+          if (sent && message.isSent(item, sent)) delivered.add(item);
         this.persist();
       },
     };

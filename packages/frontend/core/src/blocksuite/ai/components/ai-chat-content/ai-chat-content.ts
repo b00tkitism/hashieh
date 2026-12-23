@@ -46,6 +46,7 @@ import {
 } from '../ai-chat-messages';
 import {
   type ChatContextCapture,
+  type ChatContextChange,
   ChatContextOwnership,
   type ChatImageChange,
 } from './context-ownership';
@@ -240,12 +241,16 @@ export class AIChatContent extends SignalWatcher(
     );
   }
 
-  private readonly updateContext = (context: Partial<ChatContextValue>) => {
+  private readonly updateContext = (
+    context: Partial<ChatContextValue>,
+    change?: ChatContextChange
+  ) => {
     if (this.aiDraftService && !this.aiDraftService.isCurrent()) return;
     this.contextVersion++;
     this.chatContextValue = this.contextOwnership.update(
       this.chatContextValue,
-      context
+      context,
+      change
     );
     this.updateDraft(context).catch(() => {
       console.warn('AI draft could not be saved.');

@@ -297,3 +297,27 @@ test('an acknowledgement keeps the documents and attachments that were not sent'
     unsent.consume(consumed.value, { docIds: [], blobIds: [] })!.patch
   ).toEqual({});
 });
+
+test('what remains after a removal still belongs to the message, a new selection does not', () => {
+  const { owner, value } = setup();
+  const attachment = (id: string) => ({ sourceId: id, name: `${id}.pdf` });
+  const current = owner.update(value, {
+    docs: ['removed', 'sent'],
+    attachments: [attachment('removed-blob'), attachment('sent-blob')],
+  });
+  const sent = { docIds: ['sent'], blobIds: ['sent-blob'] };
+  const first = owner.capture(current);
+  const second = owner.capture(current);
+  const rest = {
+    docs: ['sent'],
+    attachments: [attachment('sent-blob')],
+  };
+  const removed = owner.update(current, rest, 'remove');
+  expect(first.isUnchanged(removed)).toBe(false);
+  expect(first.consume(removed, sent)!.value).toMatchObject({
+    docs: [],
+    attachments: [],
+  });
+  const selected = owner.update(owner.reset(removed), rest);
+  expect(second.consume(selected, sent)!.value).toMatchObject(rest);
+});

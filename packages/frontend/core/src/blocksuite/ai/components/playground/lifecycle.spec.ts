@@ -193,8 +193,10 @@ test('playground selection cleanup survives runtime metadata changes without los
     quote: 'quote',
     markdown: 'markdown',
     images: [image],
+    docs: ['removed', 'sent'],
   });
   const captured = view['captureSendContext']()!;
+  view['updateContext']({ docs: ['sent'] }, 'remove');
   view['updateContext']({ quote: 'other' });
   view['updateContext']({ quote: 'quote' });
   view['updateImages']({ type: 'append', images: [image] });
@@ -208,6 +210,7 @@ test('playground selection cleanup survives runtime metadata changes without los
     quote: 'quote',
     markdown: '',
     images: [image],
+    docs: [],
   });
   expect(captured.consume()).toBe(false);
 });

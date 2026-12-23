@@ -39,6 +39,7 @@ import type { SearchMenuConfig } from '../components/ai-chat-add-context';
 import type { DocDisplayConfig } from '../components/ai-chat-chips';
 import {
   type ChatContextCapture,
+  type ChatContextChange,
   ChatContextOwnership,
   type ChatImageChange,
 } from '../components/ai-chat-content/context-ownership';
@@ -459,9 +460,16 @@ export class AIChatBlockPeekView extends LitElement {
     });
   };
 
-  updateContext = (context: Partial<ChatContext>) => {
+  updateContext = (
+    context: Partial<ChatContext>,
+    change?: ChatContextChange
+  ) => {
     if (!this.scopeController.capture()?.accountId) return;
-    this.chatContext = this.contextOwnership.update(this.chatContext, context);
+    this.chatContext = this.contextOwnership.update(
+      this.chatContext,
+      context,
+      change
+    );
   };
 
   private readonly updateImages = (change: ChatImageChange) => {
