@@ -479,9 +479,11 @@ await check(
       'label'
     );
     await page.keyboard.press('Control+c');
-    for (const key of ['Backspace', 'Enter', 'z', 'Control+x']) {
+    await page.waitForTimeout(100);
+    for (const key of ['Backspace', 'Enter', 'z', 'Control+x', 'Control+v']) {
       await page.keyboard.press(key);
     }
+    await page.waitForTimeout(100);
     assert.deepEqual(await noteState(page), before);
     // The same place in the note can be selected again.
     await selections.caret(page, line);
@@ -492,7 +494,10 @@ await check(
     await input.click();
     await page.keyboard.press('End');
     await page.keyboard.press('Control+v');
-    assert.equal((await input.inputValue()).trim(), 'hellolabel');
+    // WebKit on Linux has no copy shortcut for text that cannot be edited.
+    if (engine === chromium) {
+      assert.equal((await input.inputValue()).trim(), 'hellolabel');
+    }
   }
 );
 
