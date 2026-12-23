@@ -113,7 +113,7 @@ const newHost = () =>
     version: '0.27.5',
     platform: 'web',
     modules,
-    databases: databaseExtensions,
+    databases: async () => databaseExtensions,
     storage: {
       getItem: key => saved.get(key) ?? null,
       setItem: (key, value) => saved.set(key, value),

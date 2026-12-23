@@ -224,8 +224,8 @@ export type Options = {
   modules: Record<string, unknown>;
   /** AFFiNE's service classes, for internals plugins. */
   services?: Record<string, unknown>;
-  /** Adds columns and views to databases. It is loaded with the first plugin. */
-  databases?: Partial<DatabaseExtensions>;
+  /** Adds columns and views to databases. Loaded for plugins that have some. */
+  databases?: () => Promise<DatabaseExtensions>;
   /** The scopes in which they, and a plugin's own services, are registered. */
   scopes?: Record<string, unknown>;
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &

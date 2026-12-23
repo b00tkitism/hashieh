@@ -212,7 +212,6 @@ export async function bootPluginHost(
     const modules: Record<string, unknown> = {};
     const coreServices: Record<string, unknown> = {};
     const coreScopes: Record<string, unknown> = {};
-    const databases: Options['databases'] = {};
     let registry: typeof Registry | undefined;
     const runtime = new Host({
       platform,
@@ -220,7 +219,8 @@ export async function bootPluginHost(
       modules,
       services: coreServices,
       scopes: coreScopes,
-      databases,
+      databases: async () =>
+        (await import('./database-views')).databaseExtensions,
       storage,
       dataStorage,
       auth: authPlatform(platform, {
@@ -291,13 +291,11 @@ export async function bootPluginHost(
     runtime.account = account;
     runtime.server = server;
     if (sources.length) {
-      const [, shared, commands, { databaseExtensions }] = await Promise.all([
+      const [, shared, commands] = await Promise.all([
         connectSecrets(runtime, api?.secrets ?? native.secrets),
         import('./shared'),
         import('../../core/src/commands/registry'),
-        import('./database-views'),
       ]);
-      Object.assign(databases, databaseExtensions);
       registry = commands;
       // Built-in keyboard shortcuts and palette entries call .run() directly.
       commands.commandInvoked$.subscribe(id => {

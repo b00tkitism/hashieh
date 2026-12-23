@@ -24,7 +24,8 @@ import {
   fallbackStyle,
   inlineView,
 } from './custom-views';
-import { databaseAccess } from './database-access';
+import { databaseAccess, type DatabaseOwner } from './database-access';
+import type { DatabaseExtensions } from './database-views';
 import type { DataContext } from './doc-handle';
 import { fileViewer, linkEmbed } from './embeds';
 import { errorText, PluginError } from './errors';
@@ -127,29 +128,37 @@ export class ExtensionRegistry {
       }
       names.add(name);
     };
-    const { databases } = this.options;
-    const owner = () =>
-      databaseAccess({
-        id: entry.manifest.id,
-        lifetime,
-        contributions: declarations,
-        ...this.access(entry),
-      });
+    // Databases that are open by then show it as soon as it is there.
+    const extend = (
+      add: (to: DatabaseExtensions, owner: DatabaseOwner) => () => void
+    ) => {
+      this.options
+        .databases?.()
+        .then(databases => {
+          if (lifetime.disposed) {
+            return;
+          }
+          const owner = databaseAccess({
+            id: entry.manifest.id,
+            lifetime,
+            contributions: declarations,
+            ...this.access(entry),
+          });
+          lifetime.add(add(databases, owner), 'host:extension');
+        })
+        .catch(error => lifetime.report('database types', error));
+    };
     return {
       registerDatabaseColumn: (input: unknown) => {
         guard();
         const spec = declarations.database.addColumn(input, entry);
-        const remove = databases?.addColumn?.(owner(), spec);
-        lifetime.add(() => remove?.(), 'host:extension');
+        extend((to, owner) => to.addColumn(owner, spec));
       },
       registerDatabaseView: (input: unknown) => {
         guard();
         const spec = declarations.database.addView(input, entry);
-        if (databases?.addView) {
-          defineViews(shared);
-          const remove = databases.addView(owner(), spec);
-          lifetime.add(remove, 'host:extension');
-        }
+        defineViews(shared);
+        extend((to, owner) => to.addView(owner, spec));
       },
       registerBlock: (input: unknown) => {
         guard();

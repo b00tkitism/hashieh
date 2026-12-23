@@ -163,7 +163,7 @@ const plugin = {
 const withPlugin = {
   plugin,
   modules: app.modules,
-  databases: app.databaseExtensions,
+  databases: async () => app.databaseExtensions,
 };
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 // This page cannot make custom elements. Chromium tests the real one, see
