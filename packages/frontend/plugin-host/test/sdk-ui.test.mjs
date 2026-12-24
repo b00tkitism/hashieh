@@ -76,7 +76,7 @@ test('menu, toolbar and search share keyboard navigation without dismissing the 
 
 // Chromium tells screen readers of no new text in the frame in which the focus
 // moves from an option back to the field.
-test('a list without a match says so again once the focus has left its options', async t => {
+test('screen readers hear what a search found after the focus has moved', async t => {
   const { window, document, ui, dispose } = await uiFixture();
   t.after(dispose);
   const list = ui.controls.searchableList(
@@ -87,24 +87,27 @@ test('a list without a match says so again once the focus has left its options',
   document.body.append(list);
   const input = list.querySelector('input');
   const status = list.querySelector('[role=status]');
+  const spoken = list.querySelector('[aria-live=polite]');
+  assert.equal(status.getAttribute('aria-live'), 'off');
   input.focus();
   const type = value => {
     input.value = value;
     input.dispatchEvent(new window.Event('input'));
   };
-  const later = () => new Promise(done => setTimeout(done, 250));
+  const later = () => new Promise(done => setTimeout(done, 300));
   type('x');
-  const first = status.firstChild;
-  assert.equal(first.data, 'Nothing found');
-  await later();
   assert.equal(status.textContent, 'Nothing found');
-  assert.notEqual(status.firstChild, first);
-  // A match that is back in time leaves nothing to say.
-  type('');
-  type('x');
+  assert.equal(spoken.textContent, '');
+  await later();
+  assert.equal(spoken.textContent, 'Nothing found');
   type('Op');
   await later();
-  assert.equal(status.textContent, '');
+  assert.equal(spoken.textContent, '');
+  // A match that is back in time leaves nothing to say.
+  type('x');
+  type('');
+  await later();
+  assert.equal(spoken.textContent, '');
 });
 
 test('panel shortcuts, nested dismissals and pointer events stay inside the active panel', async t => {

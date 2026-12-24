@@ -216,7 +216,14 @@ export function nativeControls(lifetime: Lifetime) {
     input.setAttribute('aria-controls', list.id);
     const status = document.createElement('div');
     status.setAttribute('role', 'status');
-    root.append(input, list, status);
+    status.setAttribute('aria-live', 'off');
+    // For screen readers. Chromium tells them of no new text in the frame in
+    // which the focus moves from an option back to the field.
+    const spoken = document.createElement('div');
+    spoken.className = 'ext-spoken';
+    spoken.setAttribute('aria-live', 'polite');
+    let speaking: ReturnType<typeof setTimeout> | undefined;
+    root.append(input, list, status, spoken);
     let entries = flatten(actions);
     let matches = entries;
     let options: { key: string; el: HTMLElement }[] = [];
@@ -249,7 +256,6 @@ export function nativeControls(lifetime: Lifetime) {
         `${shown.label} ${shown.detail}`.toLocaleLowerCase().includes(query)
       );
       keys = keysOf(matches.map(({ shown }) => shown));
-      const focusMoves = active >= 0;
       list.replaceChildren();
       options = [];
       active = -1;
@@ -258,14 +264,11 @@ export function nativeControls(lifetime: Lifetime) {
         more();
       } while (list.childElementCount < Math.min(count, matches.length));
       select(options.length ? 0 : -1);
-      if (focusMoves && list.hidden) {
-        // The focus moves from the option to the field. Chromium tells screen
-        // readers of no other change in that frame, so show the text again.
-        setTimeout(() => {
-          if (list.hidden) {
-            status.textContent = empty;
-          }
-        }, 100);
+      if (root.isConnected) {
+        clearTimeout(speaking);
+        speaking = setTimeout(() => {
+          spoken.textContent = status.textContent;
+        }, 200);
       }
     }
     // Render a page at a time. Reaching its end adds the next one.

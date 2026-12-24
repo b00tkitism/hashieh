@@ -481,7 +481,11 @@ export function SettingsForm({
                 }}
               />
             )}
-            {problem && <p id={at + ':problem'}>{problem}</p>}
+            {problem && (
+              <p id={at + ':problem'} role="alert">
+                {problem}
+              </p>
+            )}
             {field.description && (
               <small id={at + ':help'}>{field.description}</small>
             )}

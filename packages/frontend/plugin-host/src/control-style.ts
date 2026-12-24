@@ -86,6 +86,7 @@ svg.ext-icon { flex:none; inline-size:16px; block-size:16px; fill:none; stroke:c
 .ext-menu > [aria-expanded=true],.ext-picker [role=option]:hover,.ext-picker [aria-selected=true] { background:var(--affine-ext-hover) }
 :is(.ext-toolbar,.ext-menu) > button:focus-visible,button.ext-menu-trigger:focus-visible,.ext-picker [aria-selected=true] {
   outline:2px solid var(--affine-ext-accent); outline-offset:-2px }
+.ext-spoken { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
 .ext-picker [role=status]:not(:empty) { padding:12px; text-align:center; color:var(--affine-ext-muted) }
 @media (forced-colors:active) {
   .ext-toolbar > [aria-pressed=true] { background:Highlight; color:HighlightText; forced-color-adjust:none }
