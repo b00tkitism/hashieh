@@ -301,6 +301,88 @@ test('a list of ten thousand rows has elements for a few', async t => {
   lifetime.dispose();
 });
 
+test('drawing the rows again keeps the focused control and its caret', async t => {
+  const fixture = await uiFixture();
+  t.after(fixture.dispose);
+  const { document, ui, lifetime } = fixture;
+  const data = [
+    { name: '', note: '' },
+    { name: '', note: '' },
+  ];
+  let warned = false;
+  let locked = false;
+  const field = (index, key) => {
+    const input = document.createElement('input');
+    // As the fields of ctx.ui.controls do, a new ID each time.
+    input.id = `${key}-${Math.random()}`;
+    input.dataset.k = key;
+    input.value = data[index][key];
+    return input;
+  };
+  const button = (text, key = text) => {
+    const element = document.createElement('button');
+    element.textContent = text;
+    element.dataset.k = key;
+    return element;
+  };
+  const list = ui.controls.virtualList({
+    count: data.length,
+    estimateSize: 40,
+    render: index => {
+      const row = document.createElement('div');
+      const star = button(data[index].star ? 'Unstar' : 'Star', 'star');
+      star.disabled = locked;
+      row.append(
+        field(index, 'name'),
+        field(index, 'note'),
+        ...(warned ? [button('Warning')] : []),
+        button('Delete'),
+        star
+      );
+      return row;
+    },
+  });
+  document.body.append(list);
+  const row = index => list.querySelectorAll('[role=listitem]')[index];
+  const control = (index, key) => row(index).querySelector(`[data-k=${key}]`);
+  const focus = () => document.activeElement.dataset.k;
+
+  // The second field, with the caret in the middle of its text.
+  data[1].note = 'hello';
+  list.update();
+  control(1, 'note').focus();
+  control(1, 'note').setSelectionRange(1, 3, 'backward');
+  list.update();
+  assert(document.activeElement === control(1, 'note'), `focus: ${focus()}`);
+  const { selectionStart, selectionEnd, selectionDirection } =
+    document.activeElement;
+  assert.deepEqual(
+    [selectionStart, selectionEnd, selectionDirection],
+    [1, 3, 'backward']
+  );
+
+  // A button whose text changes stays where it was.
+  control(1, 'star').focus();
+  data[1].star = true;
+  list.update();
+  assert(document.activeElement === control(1, 'star'), `focus: ${focus()}`);
+  // One that appears before it does not take its place.
+  warned = true;
+  list.update();
+  assert(document.activeElement === control(1, 'star'), `focus: ${focus()}`);
+  control(1, 'Delete').focus();
+  warned = false;
+  list.update();
+  assert.equal(focus(), 'Delete');
+
+  // Without its control the row has the focus, not another control.
+  control(1, 'star').focus();
+  locked = true;
+  list.update();
+  assert(document.activeElement === row(1), `focus: ${focus()}`);
+  lifetime.dispose();
+});
+
 test('a move does not take the focus from where the user has gone', async t => {
   const { document, data, lists, item, key, draw } = await board(t);
   item('a').focus();

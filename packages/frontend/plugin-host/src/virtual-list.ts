@@ -19,10 +19,68 @@ export type VirtualList = HTMLDivElement & {
 
 /** Rows that are drawn before and after those that show. */
 const spare = 4;
-const focusable =
-  'a[href],button:enabled,input:enabled,select:enabled,textarea:enabled,[tabindex]';
+/** Disabled ones too, so that the others keep their places. */
+const controls =
+  'a[href],button,input,select,textarea,[tabindex],[contenteditable]';
 const valid = (count: unknown) =>
   Number.isSafeInteger(count) && (count as number) >= 0;
+
+/** What may tell a control from others like it. */
+const hints = (control: Element) => [
+  control.id,
+  control.getAttribute('name'),
+  // Not of a field, whose content is what the user types into it.
+  control.matches('a,button') &&
+    (control.getAttribute('aria-label') || control.textContent),
+];
+
+/**
+ * Remember where in a row the focus is, to give it to the same control and
+ * place of the caret in the row that is drawn in its stead. Never to another
+ * control, which the next key would then act on.
+ */
+function holdFocus(row: HTMLElement, held: HTMLInputElement) {
+  const alike = (from: HTMLElement) =>
+    [...from.querySelectorAll<HTMLInputElement>(controls)].filter(
+      control =>
+        control.tagName === held.tagName &&
+        control.getAttribute('type') === held.getAttribute('type')
+    );
+  const place = alike(row).indexOf(held);
+  const known = place < 0 ? [] : hints(held);
+  const { selectionStart, selectionEnd, selectionDirection } = held;
+
+  return (next: HTMLElement) => {
+    const found = place < 0 ? [] : alike(next);
+    let control = found[place];
+    // An ID or a name that is new with each drawing tells nothing.
+    for (const [kind, hint] of known.entries()) {
+      const same = found.filter(other => hint && hints(other)[kind] === hint);
+      if (same.length === 1) {
+        control = same[0];
+        break;
+      }
+    }
+    control?.focus({ preventScroll: true });
+    if (!control || !next.contains(document.activeElement)) {
+      next.focus({ preventScroll: true });
+    } else if (typeof selectionStart === 'number') {
+      control.setSelectionRange(
+        selectionStart,
+        selectionEnd,
+        selectionDirection ?? undefined
+      );
+    } else if (control.type === 'number' || control.type === 'email') {
+      // They have no selection to set. A new value puts the caret at its end.
+      const { value } = control;
+      control.value = '';
+      control.value = value;
+    } else if (control.isContentEditable) {
+      getSelection()?.selectAllChildren(control);
+      getSelection()?.collapseToEnd();
+    }
+  };
+}
 
 export function virtualLists(lifetime: Lifetime) {
   return function virtualList(options: VirtualListOptions): VirtualList {
@@ -228,8 +286,9 @@ export function virtualLists(lifetime: Lifetime) {
         throw new PluginError('invalid', 'The count must be a whole number');
       }
       const keep = focused();
-      const onRow =
-        keep !== undefined && rows.get(keep) === document.activeElement;
+      const held = keep === undefined ? undefined : rows.get(keep);
+      const restore =
+        held && holdFocus(held, document.activeElement as HTMLInputElement);
       for (const index of rows.keys()) {
         remove(index);
       }
@@ -244,10 +303,7 @@ export function virtualLists(lifetime: Lifetime) {
         const index = Math.min(keep, count - 1);
         const row = rows.get(index) ?? add(index);
         row.style.top = `${tops[index]}px`;
-        const control = onRow
-          ? null
-          : row.querySelector<HTMLElement>(focusable);
-        (control ?? row).focus({ preventScroll: true });
+        restore?.(row);
       }
     };
     root.scrollToIndex = index => {

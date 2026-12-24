@@ -513,6 +513,53 @@ await check('a long list draws and measures only what shows', async page => {
   );
 });
 
+await check('typing goes on in a row that is drawn anew', async page => {
+  await page.evaluate(() => {
+    ui.openPanel('Fields', el => {
+      const data = [{}, { text: '', number: '', email: '', edit: '' }];
+      const list = ui.controls.virtualList({
+        count: 2,
+        estimateSize: 40,
+        render: index => {
+          const row = document.createElement('div');
+          for (const key of ['text', 'number', 'email', 'edit']) {
+            const edit = key === 'edit';
+            const field = document.createElement(edit ? 'div' : 'input');
+            if (edit) {
+              field.contentEditable = 'true';
+              field.textContent = data[index][key] ?? '';
+            } else {
+              field.type = key;
+              field.defaultValue = data[index][key] ?? '';
+            }
+            field.dataset.k = key + index;
+            field.oninput = () => {
+              data[index][key] = edit ? field.textContent : field.value;
+              list.update();
+            };
+            row.append(field);
+          }
+          return row;
+        },
+      });
+      el.append(list);
+      window.data = data;
+      return { dispose() {} };
+    });
+  });
+  const typed = { text: 'hello', number: '123', email: 'ab', edit: 'word' };
+  for (const [key, text] of Object.entries(typed)) {
+    await page.locator(`[data-k=${key}1]`).click();
+    await page.keyboard.type(text);
+  }
+  assert.deepEqual(await page.evaluate(() => data[1]), typed);
+  // In the middle of a text too.
+  await page.locator('[data-k=text1]').focus();
+  await page.evaluate(() => document.activeElement.setSelectionRange(2, 2));
+  await page.keyboard.type('XY');
+  assert.equal(await page.evaluate(() => data[1].text), 'heXYllo');
+});
+
 await browser.close();
 if (failures.length) {
   console.log(failures.length, 'failed');
