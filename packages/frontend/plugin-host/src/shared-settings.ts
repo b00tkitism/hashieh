@@ -51,6 +51,8 @@ type Edit = {
   from?: { value?: Json };
   /** Higher than that of every change that the member knew. */
   at: number;
+  /** When it counts, if that is earlier: `at` of the first edit it stands for. */
+  since?: number;
   /** The Yjs client, because two members can use the same number. */
   by: number;
 };
@@ -115,16 +117,19 @@ export const sharedState = (doc: Y.Doc, id: string): unknown[] => [
 
 const nameOf = ({ at, by }: Edit) => `${at}.${by}`;
 
+const placeOf = ({ since, at }: Edit) => since ?? at;
+
 const valueOf = (from: object, name = 'value'): { value?: Json } =>
   Object.hasOwn(from, name) ? { value: (from as Settings)[name] } : {};
 
 function editOf(saved: Settings): Edit {
-  const { version, from, at, by } = saved;
+  const { version, from, at, since, by } = saved;
   return {
     version: savedVersion(version),
     ...valueOf(saved),
     ...(isSettings(from) ? { from: valueOf(from) } : {}),
     at: Number(at) || 0,
+    ...(Number(since) ? { since: Number(since) } : {}),
     by: Number(by) || 0,
   };
 }
@@ -272,10 +277,14 @@ export function readShared(
     // The object has an edit that lost against another one made at the same
     // time, or lacks some that are no longer kept. All others count after that.
     const { value } = head.from;
-    return [{ ...head, value, from: valueOf(base, name), at: 0 }, ...found];
+    return [
+      { ...head, value, from: valueOf(base, name), at: 0, since: 0 },
+      ...found,
+    ];
   });
   edits.sort(
-    (a, b) => a.at - b.at || compare(a.version, b.version) || a.by - b.by
+    (a, b) =>
+      placeOf(a) - placeOf(b) || compare(a.version, b.version) || a.by - b.by
   );
   // The object of a newer version can have edits that the older one lacks. And
   // what the object has counts again after an edit that it lacks.
@@ -312,47 +321,122 @@ export function readShared(
 }
 
 /**
- * Drops edits that are too many: first the oldest that the object has. Joining
- * recent ones instead could replace what a newer version, which has seen only
- * one of them, sets at the same time.
+ * Joins edits that are too many, the oldest first. The later one then stands
+ * for both, but counts from when the first did: a member who knew only the
+ * first and replaced it must not lose that. Whoever changed something in the
+ * meantime did not know the later one, so there either may win.
  *
- * Of those that the object lacks, two become one if no other version changed
- * anything between them. The later one then stands for both, unless it only
- * takes back the other: that still replaces what a newer version had set
- * before. For the same reason the first of several in a row stays if possible.
+ * Two are not joined if another version changed something between them, or if
+ * the later one takes back a part of the first: that still replaces what a
+ * newer version had set before, unless an earlier one in the row does. For the
+ * same reason the first in a row stays if possible. And the last one that the
+ * object has stays, to tell which are new. If none can be joined, the oldest
+ * goes.
  */
-function shorten(edits: Edit[], known: Edit[], seen?: string) {
+function shorten(edits: Edit[], all: Edit[][], seen?: string) {
   const result = [...edits];
+  // The last change of a setting by a version replaces those before it, so
+  // what counts between them does not matter.
+  const latest = all.flatMap(item =>
+    item.filter(
+      ({ version }, index) =>
+        !item.slice(index + 1).some(next => next.version === version)
+    )
+  );
   while (isTooMuch(result)) {
-    const isSeen = result.some(edit => nameOf(edit) === seen);
     const follows = result.map((next, index) => {
-      const last = result[index - 1];
+      const edit = result[index - 1];
       return (
-        last?.version === next.version &&
-        !known.some(
-          ({ version, at }) =>
-            version !== next.version && at >= last.at && at <= next.at
+        edit?.version === next.version &&
+        !latest.some(
+          other =>
+            other.version !== next.version &&
+            placeOf(other) >= placeOf(edit) &&
+            placeOf(other) <= placeOf(next)
         )
       );
     });
-    const canJoin = follows.map(
-      (is, index) =>
-        is &&
-        !same(
-          (result[index - 1].from ?? result[index - 2])?.value,
-          result[index].value
-        )
-    );
-    const third = canJoin.findIndex((is, index) => is && follows[index - 1]);
-    const joined = third < 0 ? canJoin.indexOf(true) : third;
-    const found = isSeen ? -1 : joined;
+    const find = (isLost: (values: unknown[]) => boolean) => {
+      const canJoin = follows.map((is, index) => {
+        if (!is || nameOf(result[index - 1]) === seen) {
+          return false;
+        }
+        // All values since another version changed something.
+        const start = follows.lastIndexOf(false, index);
+        const first = result[start].from ?? result[start - 1];
+        const all = [first, ...result.slice(start, index + 1)];
+        return !isLost(all.map(item => item?.value));
+      });
+      const third = canJoin.findIndex((is, index) => is && follows[index - 1]);
+      return third < 0 ? canJoin.indexOf(true) : third;
+    };
+    const checks = [
+      (all: unknown[]) => takesBack(all.slice(-3)),
+      (all: unknown[]) => takesBack(all),
+    ];
+    if (!result.some(edit => nameOf(edit) === seen)) {
+      checks.push(all => takesBack(all, false));
+    }
+    const found = checks.map(find).find(index => index > 0) ?? -1;
     const at = Math.max(1, found);
-    const [edit, next] = result.slice(at - 1);
-    // Without the oldest one, the next only needs the value before.
-    const from = found < 0 ? (next.from ?? valueOf(edit)) : edit.from;
-    result.splice(at - 1, 2, from ? { ...next, from } : next);
+    const [edit, { from: before, ...next }] = result.slice(at - 1);
+    if (found < 0) {
+      // Without the oldest one, the next only needs the value before.
+      result.splice(0, 2, { ...next, from: before ?? valueOf(edit) });
+    } else {
+      const from = edit.from ?? (at > 1 ? undefined : before);
+      const since = placeOf(edit);
+      result.splice(at - 1, 2, { ...next, ...(from && { from }), since });
+    }
   }
   return result;
+}
+
+/** The words of a text and what is between them, or the parts of "1x2". */
+function partsOf(value: unknown) {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  const words = value.match(/[\p{N}\p{L}]+|[^\p{N}\p{L}]+/gu) ?? [];
+  return words.length > 1 ? words : (value.match(/\p{N}+|\p{L}+/gu) ?? []);
+}
+
+/**
+ * Whether the last of these values takes back what the one before it changed in
+ * a part, and no earlier one changed that part. The words of two texts may not
+ * correspond, and then only `ifUnclear` or a text that returns is a yes.
+ */
+function takesBack(values: unknown[], ifUnclear = true): boolean {
+  const last = values.slice(-3);
+  const [from, value, next] = last;
+  if (same(from, value) || same(value, next)) {
+    return false;
+  }
+  const parts = values.map(partsOf);
+  const [first, second] = parts.slice(-3) as Settings[];
+  if (last.every(item => typeof item === 'string')) {
+    const lists = parts.filter(Array.isArray);
+    if (new Set(lists.map(item => item.length)).size > 1) {
+      const isWord = last.every(item => !/[^\p{N}\p{L}]/u.test(item));
+      return (!isWord && ifUnclear) || same(from, next);
+    }
+  }
+  const isList = parts.slice(-3).every(Array.isArray);
+  const names = Object.keys({ ...first, ...second });
+  if (
+    (isList || parts.slice(-3).every(isSettings)) &&
+    (names.length > 1 || typeof from !== 'string')
+  ) {
+    return names.some(name =>
+      takesBack(
+        parts.map(item => (item as Settings | undefined)?.[name]),
+        ifUnclear
+      )
+    );
+  }
+  return (
+    same(from, next) && values.slice(0, -2).every(item => same(item, from))
+  );
 }
 
 /**
@@ -387,7 +471,7 @@ export function writeShared(
     const state = readState(doc, id);
     const { saved } = state;
     const changes = new Map(state.changes);
-    const known = [...changes.values()].flatMap(editsOf);
+    const known = [...changes.values()].map(editsOf);
     for (const name of new Set([...names, ...secrets])) {
       const last = changes.get(name);
       const from = valueOf(previous, name);

@@ -1011,6 +1011,89 @@ for (const client of [2, 9])
     noProblems(old, current);
   });
 
+const kinds = {
+  object: {
+    names: () => ({
+      ...texts('k', 'm').properties,
+      colors: { type: 'object' },
+    }),
+    set: (member, a, b) => change(member, 'colors', { a, b }),
+    convert: splitColors,
+  },
+  text: {
+    names: () => texts('colors', 'k', 'm').properties,
+    set: (member, a, b) => change(member, 'colors', `${a}/${b}`),
+    convert: ({ colors, ...rest }) => {
+      const [a, b] = String(colors).split('/');
+      return { ...rest, a, b };
+    },
+  },
+};
+// 2.0.0 saves a setting that both have, or one that only it has.
+for (const [kind, { names, set, convert }] of Object.entries(kinds))
+  for (const version of ['1.0.0', '2.0.0'])
+    for (const saved of ['k', 'c'])
+      for (const isBack of [false, true])
+        test(`an old change from elsewhere takes nothing back (${kind}, ${version}, saves ${saved}, ${isBack ? 'first' : 'new'} value)`, async () => {
+          const open = (client, version) =>
+            version === '1.0.0'
+              ? memberOf(client, version, {
+                  type: 'object',
+                  properties: names(),
+                })
+              : memberOf(client, version, texts(...'abckm'), convert);
+          for (const length of [1, 60, 500])
+            for (const [every, count] of [
+              [40, 24],
+              [3, 24],
+              [1, 24],
+              [40, 2],
+              [3, 2],
+            ])
+              for (const client of [2, 9]) {
+                const text = value => value.repeat(length);
+                const old = await open(3, '1.0.0');
+                const current = await open(5, '2.0.0');
+                const laptop = await open(client, version);
+                set(old, text('o'), text('o'));
+                sync(old, current, laptop);
+                change(laptop, 'm', 1);
+                change(current, 'a', text('b'));
+                sync(old, current);
+                set(old, text('r'), text('o'));
+                sync(old, current);
+                const a = text(isBack ? 'o' : 'r');
+                if (isBack) {
+                  set(old, a, text('o'));
+                }
+                for (let index = 0; index < 24; index++) {
+                  const b = text(String.fromCharCode(65 + (index % count)));
+                  set(old, a, b);
+                  sync(old, current);
+                  if (index % every === 0) {
+                    change(current, saved, index);
+                    sync(old, current);
+                  }
+                  // The other member can come back at any time.
+                  const last = await open(20, '2.0.0');
+                  for (const { doc } of [old, current, laptop]) {
+                    Y.applyUpdate(last.doc, Y.encodeStateAsUpdate(doc));
+                  }
+                  const values = settingsOf(last);
+                  const at = `${length} characters, every ${every}, ${count} values, client ${client}, change ${index}`;
+                  assert.deepEqual(
+                    [values.a, values.b, values.m],
+                    [a, b, 1],
+                    at
+                  );
+                }
+                sync(old, current, laptop);
+                change(current, 'k', 'last');
+                assert.equal(settingsOf(current).a, a);
+                noProblems(old, current, laptop);
+              }
+        });
+
 for (const length of [1, 500])
   test(`two versions keep each part when only some members meet (${length} characters)`, async () => {
     let seed = 7;
@@ -1104,6 +1187,38 @@ test('a newer version that changes the same setting does not hide what an older 
   }
   noProblems(a, b, c);
 });
+
+for (const length of [1, 60])
+  test(`the newest of three versions follows the others without saving (${length} characters)`, async () => {
+    const text = value => value.repeat(length);
+    const older = { type: 'object', properties: kinds.object.names() };
+    const renamed = ({ a, b, ...rest }) => ({ ...rest, d: a, e: b });
+    const convert = (values, version) =>
+      renamed(version === '1.0.0' ? splitColors(values) : values);
+    const first = await memberOf(3, '1.0.0', older);
+    const second = await memberOf(5, '2.0.0', texts(...'abk'), splitColors);
+    const third = await memberOf(7, '3.0.0', texts(...'dek'), convert);
+    const members = [first, second, third];
+    kinds.object.set(first, text('o'), text('o'));
+    sync(...members);
+    change(second, 'a', text('b'));
+    sync(...members);
+    change(third, 'k', 1);
+    sync(...members);
+    kinds.object.set(first, text('r'), text('o'));
+    sync(...members);
+    for (let turn = 0; turn < 24; turn++) {
+      change(second, 'b', text(String.fromCharCode(65 + turn)));
+      sync(...members);
+      const b = text(String.fromCharCode(97 + turn));
+      kinds.object.set(first, text('r'), b);
+      sync(...members);
+      const { a, b: actual } = settingsOf(second);
+      const { d, e } = settingsOf(third);
+      assert.deepEqual([a, actual, d, e], [text('r'), b, text('r'), b]);
+    }
+    noProblems(...members);
+  });
 
 for (const apart of [false, true])
   test(`three versions keep each part of a split setting (${apart ? 'some of them meet' : 'online'})`, async () => {
