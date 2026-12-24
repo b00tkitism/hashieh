@@ -12,6 +12,7 @@ type Frame = { id: string };
 type Bar = HTMLElement & {
   /** What outlives a bar. */
   readonly _state: {
+    hasEnded: boolean;
     source?: { frames(): Frame[]; onEnd(): void };
     place?: { ids: string[]; index: number; isChosen?: boolean };
   };
@@ -20,6 +21,8 @@ type Bar = HTMLElement & {
   _currentFrameIndex: number;
   updateComplete: Promise<unknown>;
   _exitPresentation(): void;
+  /** Leaves full screen if anything is in it. */
+  _toggleFullScreen(): void;
 };
 const toolName = 'frameNavigator';
 const barTimeout = 5000;
@@ -81,12 +84,22 @@ export async function present(
     );
   }
 
+  /** AFFiNE makes a new bar each time that the hand tool gives way to it. */
+  const barNow = () => {
+    const toolbar = editor.querySelector('edgeless-toolbar-widget');
+    return (toolbar?.shadowRoot ?? toolbar)?.querySelector<Bar>(
+      'presentation-toolbar'
+    );
+  };
+
   const changes = new Signal<string | undefined>();
   const stops: (() => void)[] = [];
   let current: string | undefined;
   let bar: Bar | undefined;
   /** Whether the bar shows our frames. */
   let isOurs = false;
+  /** Whether the bar ends it, which then leaves full screen by itself. */
+  let isLeft = false;
   let ended = false;
   const end = () => {
     if (ended) {
@@ -98,16 +111,28 @@ export async function present(
     registration.dispose();
     changes.emit(undefined);
   };
+  /** Another tool ended it, and only the frames needed the full screen. */
+  const leaveScreen = (asked: Bar) => {
+    // If full screen is still on its way, the bar leaves it on arrival. It
+    // takes the hand tool for a pause, also when that was chosen for good.
+    asked._state.hasEnded = true;
+    const { fullscreenElement: full } = document;
+    if (full && (full.contains(editor) || editor.contains(full))) {
+      asked._toggleFullScreen();
+    }
+  };
   const stop = () => {
     if (ended) {
       return;
     }
     const name = tool.currentToolName$.peek();
+    // The screen can be full before the bar shows our frames.
+    const asked = bar ?? barNow();
     end();
     if (name === toolName || name === 'pan') {
-      if (bar) {
+      if (asked) {
         // Also without its place on the page, as it leaves full screen.
-        bar._exitPresentation();
+        asked._exitPresentation();
       } else {
         tool.setTool(toolNamed(gfx, 'default'));
       }
@@ -158,6 +183,8 @@ export async function present(
     if (name === toolName) {
       return;
     }
+    // Another tool takes it off the page.
+    const asked = bar ?? barNow();
     queueMicrotask(() => {
       const { toolType, options } = tool.currentToolOption$.peek();
       const isPaused =
@@ -165,6 +192,9 @@ export async function present(
         (holdsSpace || (options as { panning?: boolean })?.panning);
       if (toolType?.toolName !== toolName && !isPaused) {
         end();
+        if (asked && !isLeft) {
+          leaveScreen(asked);
+        }
       }
     });
   });
@@ -184,13 +214,6 @@ export async function present(
   document.body.append(back);
   stops.push(() => back.remove());
 
-  /** AFFiNE makes a new bar each time that the hand tool gives way to it. */
-  const barNow = () => {
-    const toolbar = editor.querySelector('edgeless-toolbar-widget');
-    return (toolbar?.shadowRoot ?? toolbar)?.querySelector<Bar>(
-      'presentation-toolbar'
-    );
-  };
   const show = (index: number) => {
     const shownBar = tool.currentToolName$.peek() === toolName && barNow();
     if (shownBar) {
@@ -225,9 +248,18 @@ export async function present(
     if (ended) {
       return;
     }
+    let last = listed();
     bar._state.source = {
-      frames: listed,
+      frames: () => {
+        // The bar can ask once more after the canvas has closed.
+        if (!ended) {
+          last = listed();
+        }
+        return last;
+      },
       onEnd: () => {
+        const name = tool.currentToolName$.peek();
+        isLeft = name === toolName || name === 'pan';
         // The bar can show other frames from here on.
         isOurs = false;
         // This can be in the middle of a change of the tool.

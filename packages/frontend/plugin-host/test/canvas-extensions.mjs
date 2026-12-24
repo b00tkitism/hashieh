@@ -1159,6 +1159,219 @@ const startShow = async (page, options) => {
   await page.waitForTimeout(1000);
 };
 
+await check('another tool ends full screen as well', async page => {
+  await open(page);
+  await frames(page);
+  // The browser can take longer than the plugin, or not.
+  await page.evaluate(() => {
+    const { requestFullscreen } = Element.prototype;
+    Element.prototype.requestFullscreen = async function (...options) {
+      await new Promise(resolve => setTimeout(resolve, window.delay));
+      return requestFullscreen.apply(this, options);
+    };
+  });
+  const state = () =>
+    page.evaluate(() => [
+      gfx.tool.currentToolName$.value,
+      !!document.fullscreenElement,
+      window.seen,
+    ]);
+  const begin = delay =>
+    page.evaluate(async delay => {
+      window.delay = delay;
+      window.seen = [];
+      window.show = await canvas.present();
+      window.presentTool = gfx.tool.currentToolOption$.peek().toolType;
+      show.onDidChange(id => seen.push(id ?? 'end'));
+    }, delay);
+  const full = () => page.waitForFunction(() => document.fullscreenElement);
+  for (const [key, name] of [
+    ['v', 'default'],
+    ['p', 'brush'],
+    ['h', 'pan'],
+  ]) {
+    await begin(0);
+    await full();
+    await page.keyboard.press(key);
+    await page.waitForTimeout(1000);
+    assert.deepEqual([key, ...(await state())], [key, name, false, ['end']]);
+    await begin(400);
+    await page.keyboard.press(key);
+    assert.equal((await state())[1], false, 'pressed before it is full');
+    await page.waitForTimeout(1400);
+    assert.deepEqual([key, ...(await state())], [key, name, false, ['end']]);
+  }
+  // While the view is moved.
+  await begin(0);
+  await full();
+  await page.keyboard.down('Space');
+  await page.waitForTimeout(200);
+  await page.evaluate(() => canvas.setTool('default'));
+  await page.waitForTimeout(1000);
+  assert.deepEqual(await state(), ['default', false, ['end']]);
+  await page.keyboard.up('Space');
+  await page.waitForTimeout(700);
+  // The next one starts from the end of the last.
+  await begin(0);
+  await full();
+  await page.evaluate(() => {
+    show.onDidChange(async id => {
+      if (!id) window.next = await canvas.present();
+    });
+  });
+  await page.keyboard.press('v');
+  await page.waitForTimeout(1500);
+  assert.deepEqual((await state()).slice(0, 2), ['frameNavigator', true]);
+  assert.notEqual(await page.evaluate(() => next.current), undefined);
+  await page.evaluate(() => next.dispose());
+  await page.waitForTimeout(1000);
+  // Without a plugin, AFFiNE lets the user draw on the full screen.
+  await page.evaluate(() => gfx.tool.setTool(presentTool));
+  await full();
+  await page.waitForTimeout(500);
+  await page.keyboard.press('p');
+  await page.waitForTimeout(1000);
+  assert.deepEqual((await state()).slice(0, 2), ['brush', true]);
+});
+
+await check(
+  'full screen that comes before the presentation is ready is left',
+  async page => {
+    await open(page);
+    await frames(page);
+    const code = await codeOf(page, async () => {
+      const { requestAnimationFrame } = window;
+      window.requestAnimationFrame = () => 0;
+      const stop = new AbortController();
+      document.addEventListener('fullscreenchange', () => stop.abort(), {
+        once: true,
+      });
+      try {
+        await canvas.present({ signal: stop.signal });
+      } finally {
+        window.requestAnimationFrame = requestAnimationFrame;
+      }
+    });
+    assert.equal(code[0], 'AbortError');
+    await page.waitForTimeout(1000);
+    assert.deepEqual(
+      await page.evaluate(() => [
+        gfx.tool.currentToolName$.value,
+        !!document.fullscreenElement,
+      ]),
+      ['default', false]
+    );
+  }
+);
+
+await check('a presentation that ended moves the view no more', async page => {
+  await open(page);
+  await frames(page);
+  const ways = {
+    dispose: () => show.dispose(),
+    tool: () => canvas.setTool('default'),
+    plugin: () => host.disable([...host.entries.values()][0]),
+  };
+  for (const [name, end] of Object.entries(ways)) {
+    await page.evaluate(
+      async () => void (window.show = await canvas.present())
+    );
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.waitForTimeout(100);
+    await page.evaluate(end);
+    await page.evaluate(() => gfx.viewport.setViewport(1, [7000, 7000]));
+    await page.waitForTimeout(1000);
+    const state = await page.evaluate(() => {
+      const { centerX, centerY } = gfx.viewport;
+      const isFull = !!document.fullscreenElement;
+      return [isFull, ...[centerX, centerY].map(Math.round)];
+    });
+    assert.deepEqual([name, ...state], [name, false, 7000, 7000]);
+  }
+});
+
+// The bar fits the frame a moment after each change of full screen.
+for (const [when, isLeft] of [
+  ['starts', false],
+  ['ends', true],
+]) {
+  for (const [what, close] of Object.entries({
+    note: () => editor.remove(),
+    plugin: () => host.disable([...host.entries.values()][0]),
+  })) {
+    await check(
+      `the ${what} can close as a presentation ${when}`,
+      async page => {
+        await open(page);
+        await frames(page);
+        await startShow(page, { frames: [1, 2] });
+        await page.waitForFunction(() => document.fullscreenElement);
+        if (isLeft) {
+          await leaveFull(page);
+        } else {
+          await page.evaluate(async () => {
+            show.dispose();
+            window.show = await canvas.present();
+          });
+          await page.waitForFunction(
+            () => document.fullscreenElement && show.current
+          );
+        }
+        await page.waitForTimeout(100);
+        await page.evaluate(close);
+        await page.waitForTimeout(1000);
+        assert.deepEqual(
+          await page.evaluate(() => [
+            show.current,
+            !!document.fullscreenElement,
+          ]),
+          [undefined, false]
+        );
+      }
+    );
+  }
+}
+
+await check('a presentation without full screen', async page => {
+  await open(page);
+  await frames(page);
+  const name = () => page.evaluate(() => gfx.tool.currentToolName$.value);
+  // Refused by the browser, or not there at all as in Safari on an iPhone.
+  for (const how of ['refused', 'absent']) {
+    await page.evaluate(how => {
+      for (const key of ['requestFullscreen', 'webkitRequestFullscreen']) {
+        delete Element.prototype[key];
+      }
+      if (how === 'refused') {
+        Element.prototype.requestFullscreen = () =>
+          Promise.reject(new TypeError('Refused'));
+      } else {
+        Object.defineProperty(document, 'fullscreenElement', {
+          value: undefined,
+        });
+      }
+    }, how);
+    const ways = {
+      key: () => page.keyboard.press('Escape'),
+      dispose: () => page.evaluate(() => show.dispose()),
+      tool: () => page.keyboard.press('v'),
+    };
+    for (const [way, end] of Object.entries(ways)) {
+      await startShow(page, { frames: [1, 2, 0], start: 2 });
+      assert.deepEqual([way, await viewAt(page)], [way, [2200, 150]]);
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(300);
+      assert.deepEqual([way, await viewAt(page)], [way, [200, 150]]);
+      await end();
+      await page.waitForTimeout(600);
+      assert.deepEqual(
+        [how, way, await name(), await page.evaluate(() => seen)],
+        [how, way, 'default', [0, 'end']]
+      );
+    }
+  }
+});
+
 await check('the view stays where a presentation ended', async page => {
   await open(page);
   await frames(page);
