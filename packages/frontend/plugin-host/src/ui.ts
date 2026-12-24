@@ -2,7 +2,7 @@ import { I18n } from '@affine/i18n';
 
 import { installControlStyle } from './control-style';
 import { PluginError } from './errors';
-import { giveFocusBack } from './give-focus';
+import { giveFocusBack, rememberItem } from './give-focus';
 import {
   assertSynchronous,
   type Disposable,
@@ -101,6 +101,7 @@ function rememberFocus() {
       : undefined;
   };
   let saved = selected();
+  const isSameItem = element ? rememberItem(element) : () => true;
   return {
     element,
     /** The user can go on typing next to a popover. */
@@ -111,9 +112,14 @@ function rememberFocus() {
     prepare() {
       // It may have been set on purpose while the panel was open.
       const text = selected() ? undefined : saved;
+      const same = isSameItem();
       return function restore() {
         // A cell of a database goes away when something else is selected.
-        const target = element?.isConnected ? element : editor;
+        const target = same && element?.isConnected ? element : editor;
+        if (!same && document.activeElement === element) {
+          // The browser gave it back.
+          (element as HTMLElement).blur();
+        }
         if (!(target instanceof HTMLElement) || !target.isConnected) {
           return;
         }
@@ -356,24 +362,16 @@ export function ui(
     };
     // Pressing Close or the backdrop takes the focus from the field in use.
     let used: HTMLElement | undefined;
-    let usedIn: string | undefined;
-    // Without keys, a list can show another item in the same element later.
-    const namesOf = (element: HTMLElement) => {
-      const names = [];
-      for (let at: HTMLElement | null = element; at; at = at.parentElement) {
-        names.push(at.dataset.sortId ?? at.id);
-      }
-      return names.join();
-    };
+    let isSameItem = () => true;
     body.addEventListener('focusin', event => {
       used = event.target as HTMLElement;
-      usedIn = namesOf(used);
+      isSameItem = rememberItem(used);
     });
     function stay(asked = false) {
       const { activeElement: now } = document;
       if (
         used &&
-        usedIn === namesOf(used) &&
+        isSameItem() &&
         (now === dialog ||
           now === close ||
           // The page keeps the focus next to a popover that only refused.

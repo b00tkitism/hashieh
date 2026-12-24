@@ -1,7 +1,7 @@
 import { I18n } from '@affine/i18n';
 
 import { PluginError } from './errors';
-import { giveFocusBack } from './give-focus';
+import { giveFocusBack, rememberItem } from './give-focus';
 import { type Disposable, invoke } from './lifetime';
 
 const icons = {
@@ -321,9 +321,13 @@ export function notify(
   let since: number | undefined;
   let speaking: ReturnType<typeof setTimeout> | undefined;
   let cameFrom: EventTarget | null = null;
+  let isSameItem = () => true;
   toast.addEventListener('focusin', event => {
     if (!toast.contains(event.relatedTarget as Node | null)) {
       cameFrom = event.relatedTarget;
+      if (cameFrom instanceof Element) {
+        isSameItem = rememberItem(cameFrom);
+      }
     }
   });
 
@@ -338,7 +342,12 @@ export function notify(
     clearTimeout(speaking);
     const focused = toast.contains(document.activeElement);
     toast.remove();
-    if (focused && cameFrom instanceof HTMLElement && cameFrom.isConnected) {
+    if (
+      focused &&
+      cameFrom instanceof HTMLElement &&
+      cameFrom.isConnected &&
+      isSameItem()
+    ) {
       giveFocusBack(cameFrom, { preventScroll: true });
     }
     settle();

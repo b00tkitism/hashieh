@@ -1,7 +1,7 @@
 // The items of ctx.ui.controls menus, toolbars and lists, and the menus that
 // open from them. Items are updated in place, so the focus stays where it is.
 import { PluginError } from './errors';
-import { giveFocusBack } from './give-focus';
+import { giveFocusBack, rememberItem } from './give-focus';
 import { isApple, shortcutLabel, split, systemKeybinding } from './keybindings';
 import { type Disposable, invoke, type Lifetime } from './lifetime';
 import { randomId } from './random-id';
@@ -294,13 +294,14 @@ export function popupMenu(
 ) {
   const levels: Level[] = [];
   let open: Disposable | undefined;
+  let isSameItem = () => true;
   let leaving: ReturnType<typeof setTimeout> | undefined;
   const stay = () => clearTimeout(leaving);
 
   function close(restore: boolean) {
     if (open) {
       open.dispose();
-      if (restore && anchor.isConnected) {
+      if (restore && anchor.isConnected && isSameItem()) {
         giveFocusBack(anchor);
       }
     }
@@ -519,6 +520,7 @@ export function popupMenu(
     document.addEventListener('focusin', outside, true);
     window.addEventListener('resize', reposition);
     document.addEventListener('scroll', reposition, true);
+    isSameItem = rememberItem(anchor);
     open = lifetime.add(() => {
       open = undefined;
       observer.disconnect();

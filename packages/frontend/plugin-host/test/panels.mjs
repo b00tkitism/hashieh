@@ -1118,6 +1118,48 @@ for (const lower of ['popover', 'dialog']) {
   });
 }
 
+test('a field gets the focus back from a panel that stays, whatever is named anew meanwhile', async t => {
+  const page = await open(t);
+  for (const asks of [false, true])
+    for (const by of ['Close', 'the page'])
+      for (const part of ['#in', '#around', 'dialog', 'body', 'html']) {
+        await page.evaluate(
+          ([part, asks]) => {
+            const panel = ui.openPanel('Card', element => {
+              element.innerHTML = '<p id="around"><input id="in"></p>';
+              return { dispose() {} };
+            });
+            const named = document.querySelector(part);
+            const { id } = named;
+            window.field = document.querySelector('#in');
+            window.finish = () => {
+              panel.dispose();
+              named.id = id;
+            };
+            panel.onBeforeClose(() => {
+              named.id = 'new';
+              return asks ? Promise.resolve(false) : false;
+            });
+          },
+          [part, asks]
+        );
+        await page.waitForTimeout(150);
+        await page.evaluate(() => field.focus());
+        if (by === 'Close')
+          await page
+            .getByRole('dialog', { name: 'Card' })
+            .getByRole('button', { name: 'Close' })
+            .click();
+        else await hold(page, 5, 5);
+        await page.waitForTimeout(50);
+        assert(
+          await page.evaluate(() => document.activeElement === field),
+          `${part} by ${by}, asks: ${asks}`
+        );
+        await page.evaluate(() => finish());
+      }
+});
+
 test('the editor gets the focus when the button that opened a panel is gone', async t => {
   const page = await open(t);
   for (const gone of ['as the panel closes', 'as it gets the focus back']) {

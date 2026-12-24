@@ -1539,30 +1539,36 @@ for (const what of [...opens, 'a menu', 'a message'])
     () => null
   );
 for (const what of opens) {
-  add(
-    `${what} over a drawing in an item`,
-    all,
-    { inner: true },
-    async tools => {
-      const { run } = tools;
-      await openIn(tools, what);
-      await run(() => {
-        const svg = document.createElementNS(
-          'http://www.w3.org/2000/svg',
-          'svg'
+  for (const [tag, space] of [
+    ['svg', 'http://www.w3.org/2000/svg'],
+    ['math', 'http://www.w3.org/1998/Math/MathML'],
+  ])
+    add(
+      `${what} over a drawing or formula in an item, ${tag}`,
+      all,
+      { inner: true },
+      async tools => {
+        const { run } = tools;
+        await openIn(tools, what);
+        await run(
+          ([tag, space]) => {
+            const svg = document.createElementNS(space, tag);
+            // It needs a size to get the focus.
+            svg.style.cssText = 'display: block; width: 20px; height: 20px';
+            svg.setAttribute('tabindex', '0');
+            board.at = 'b';
+            board.li('b').append(svg);
+            svg.focus();
+            void open();
+            board.data.todo.reverse();
+            board.draw();
+          },
+          [tag, space]
         );
-        svg.setAttribute('tabindex', '0');
-        board.at = 'b';
-        board.li('b').append(svg);
-        svg.focus();
-        void open();
-        board.data.todo.reverse();
-        board.draw();
-      });
-      return shut(tools, what);
-    },
-    way => (kept.includes(way) && what !== 'a popover' ? 'b' : null)
-  );
+        return shut(tools, what);
+      },
+      way => (kept.includes(way) && what !== 'a popover' ? 'b' : null)
+    );
   add(
     `${what} over a field that passes the focus on to what is inside`,
     all,
@@ -1600,6 +1606,205 @@ for (const what of opens) {
   );
 }
 
+// The user leaves a popover and comes back to it. Its list forgets the item,
+// and the element that the popover was opened from can show another one.
+for (const goes of ['by Tab', 'by a click that does not close it'])
+  add(
+    `the user leaves a popover ${goes} and comes back, and the list changes`,
+    all,
+    { focusable: true },
+    async ({ focus, run, page, wait, where }) => {
+      await run(() => {
+        window.open = () => {
+          const panel = ui.openPanel(
+            'Card',
+            element => {
+              element.innerHTML = '<input id="in">';
+            },
+            { presentation: 'popover', focus: true }
+          );
+          panel.onBeforeClose(reason => reason !== 'backdrop');
+        };
+      });
+      await focus('b');
+      await run(() => {
+        open();
+        board.probed = board.probe;
+        board.probe = () => {};
+      });
+      await page.locator('#in').click();
+      const inside = () =>
+        run(() => !!document.activeElement.closest('dialog'));
+      if (goes === 'by Tab') {
+        while (await inside()) await page.keyboard.press('Shift+Tab');
+      } else await page.locator('#field').click();
+      assert.equal(await inside(), false);
+      await run(() => {
+        board.data.todo.unshift('new');
+        board.draw();
+      });
+      await wait(50);
+      if (goes === 'by Tab') {
+        for (let left = 20; left && !(await inside()); left--)
+          await page.keyboard.press('Tab');
+      } else await page.locator('#in').click();
+      assert.equal(await inside(), true);
+      await run(() => {
+        board.at = 'b';
+        board.probe = board.probed;
+      });
+      await page.keyboard.press('Escape');
+      await wait(100);
+      assert.equal(await page.locator('dialog').count(), 0);
+      return where();
+    },
+    way => (kept.includes(way) ? 'b' : null)
+  );
+for (const what of opens)
+  add(
+    `${what} over a list that is registered again later, after a change`,
+    [plain, lit, litBare],
+    { focusable: true },
+    async tools => {
+      const { focus, run, wait } = tools;
+      await openIn(tools, what);
+      await focus('b');
+      await run(() => {
+        void open();
+        board.dispose();
+      });
+      await wait(150);
+      await run(() => {
+        board.data.todo.unshift('new');
+        board.draw();
+        board.register();
+      });
+      return shut(tools, what);
+    },
+    way => (kept.includes(way) ? 'b' : null)
+  );
+for (const what of opens)
+  add(
+    `${what} closes, and the plugin deletes the item and focuses the next one`,
+    bare,
+    { focusable: true },
+    async tools => {
+      const { focus, run } = tools;
+      await openIn(tools, what);
+      await focus('b');
+      await run(() => {
+        void open();
+        board.list('todo').addEventListener(
+          'focus',
+          () => {
+            if (board.selected) return;
+            board.selected = true;
+            board.at = 'c';
+            board.without('b');
+            board.draw();
+            board.li('c').focus();
+          },
+          true
+        );
+      });
+      return shut(tools, what);
+    },
+    () => 'c'
+  );
+for (const what of opens)
+  add(
+    `${what} over a list that is no longer sortable`,
+    all,
+    { focusable: true },
+    async tools => {
+      const { focus, run, wait } = tools;
+      await openIn(tools, what);
+      await focus('b');
+      await run(() => {
+        void open();
+        board.dispose();
+      });
+      await wait(150);
+      return shut(tools, what);
+    },
+    () => 'b',
+    'no list'
+  );
+/** Opens it from a button in the item, which gets the focus back. */
+const openFrom = async (tools, what) => {
+  await tools.run(what => {
+    const button =
+      what === 'a menu'
+        ? ui.controls.menu('More', [{ label: 'One', onClick() {} }])
+        : document.createElement('button');
+    board.at = 'b';
+    board.li('b').append(button);
+    button.focus();
+    if (what === 'a menu') button.click();
+    else ui.notify('Done', { action: { label: 'Undo', run() {} } });
+  }, what);
+  const inside = tools.page.locator(
+    what === 'a menu' ? '.ext-menu button' : '.ext-toast-action'
+  );
+  await inside.waitFor();
+  await inside.focus();
+  return async () => {
+    await tools.page.keyboard.press(what === 'a menu' ? 'Escape' : 'Enter');
+    await tools.wait(100);
+    return tools.where();
+  };
+};
+for (const what of ['a menu', 'a message']) {
+  add(
+    `${what} over a list that is registered again later, after a change`,
+    [lit, litBare],
+    { inner: true },
+    async tools => {
+      const close = await openFrom(tools, what);
+      await tools.run(() => board.dispose());
+      await tools.wait(150);
+      await tools.run(() => {
+        board.data.todo.unshift('new');
+        board.draw();
+        board.register();
+      });
+      return close();
+    },
+    way => (kept.includes(way) ? 'b' : null)
+  );
+  for (const goes of ['away', 'to a field'])
+    for (const change of ['a new item', 'the end first', 'no first item'])
+      add(
+        `${what} closes, and the plugin draws ${change} and takes the focus ${goes}`,
+        all,
+        { inner: true },
+        async tools => {
+          const close = await openFrom(tools, what);
+          await tools.run(
+            ([goes, change]) => {
+              board.list('todo').addEventListener(
+                'focus',
+                () => {
+                  if (board.selected) return;
+                  board.selected = true;
+                  const { todo } = board.data;
+                  if (change === 'a new item') todo.unshift('new');
+                  else if (change === 'the end first') todo.reverse();
+                  else todo.shift();
+                  board.draw();
+                  if (goes === 'away') document.activeElement.blur();
+                  else document.querySelector('#field').focus();
+                },
+                true
+              );
+            },
+            [goes, change]
+          );
+          return close();
+        },
+        () => (goes === 'away' ? null : 'field')
+      );
+}
 add(
   'the user answers a message, and the list changes meanwhile',
   all,

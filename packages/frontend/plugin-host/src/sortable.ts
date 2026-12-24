@@ -5,7 +5,7 @@ import { I18n } from '@affine/i18n';
 
 import { installControlStyle } from './control-style';
 import { PluginError } from './errors';
-import { isGivingFocus } from './give-focus';
+import { focusArrived, isGivingFocus, itemFinders } from './give-focus';
 import { type Disposable, invoke, type Lifetime } from './lifetime';
 import { randomId } from './random-id';
 
@@ -400,6 +400,11 @@ export function sortables(lifetime: Lifetime) {
       }
     );
   }
+  /** The item that an element stands for, also until the focus is put right. */
+  function standsFor(element: Element) {
+    const item = itemAt(element)?.item;
+    return spot?.element === element ? spot.id : item && idOf(item);
+  }
   /** The last move if the user is still on that item, which may be drawn later. */
   const waits = () => (moved?.id === spot?.id ? moved : undefined);
   /** Whether something is in a dialog that gives the focus back to the spot. */
@@ -498,15 +503,17 @@ export function sortables(lifetime: Lifetime) {
     }
     go(move && !turned ? { ...last, lost: true } : undefined);
     if (hasFocus(element)) {
-      // Its own method can do something else. A drawing has another one.
+      // Its own method can do something else. Drawings and formulas have others.
       const { prototype } =
-        element instanceof HTMLElement ? HTMLElement : SVGElement;
+        [HTMLElement, SVGElement].find(type => element instanceof type) ??
+        MathMLElement;
       prototype.blur.call(element);
     }
   }
 
   function onFocus(event: Event) {
     const element = event.composedPath()[0] as HTMLElement;
+    focusArrived();
     // The window has this event, too.
     if (!(element instanceof Element) || !hasFocus(element)) {
       return;
@@ -560,6 +567,7 @@ export function sortables(lifetime: Lifetime) {
   }
   function listen() {
     page = new AbortController();
+    itemFinders.add(standsFor);
     observer = new MutationObserver(onChange);
     const { signal } = page;
     const on = <K extends keyof WindowEventMap>(
@@ -1234,6 +1242,7 @@ export function sortables(lifetime: Lifetime) {
       lists.forEach(observe);
       if (!lists.size) {
         page?.abort();
+        itemFinders.delete(standsFor);
         page = observer = undefined;
       }
       const unmark = (handle: HTMLElement, added: string[]) => {
