@@ -1,6 +1,7 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
 import {
+  GeneralNetworkError,
   RequestTimeoutError,
   SentSourcesChangedError,
 } from '../../provider/error';
@@ -668,6 +669,7 @@ export class AIChatRuntime {
     const { attachments, contexts: _contexts, ...selection } = select();
     const prepared = {
       isolated,
+      withEditor: options.withEditor ?? !isolated,
       composerTextRevision: this.composerTextRevision,
       content,
       onPersisted: options.onPersisted,
@@ -745,7 +747,10 @@ export class AIChatRuntime {
     this.commit({});
   }
 
-  private markAnswerEnded() {
+  private markAnswerEnded(error?: Error) {
+    // Without a connection the server still answers. A page that reloads loses
+    // it before this code stops.
+    if (error instanceof GeneralNetworkError && error.disconnected) return;
     const { activeSessionId } = this.snapshot;
     if (activeSessionId) answering.end(activeSessionId);
   }
@@ -939,9 +944,9 @@ export class AIChatRuntime {
       if (!this.snapshot.activeSessionId) {
         this.openSessionObject(session, true);
       }
-      const liveEditorContext = prepared.isolated
-        ? undefined
-        : await this.activateEditorContext(session.sessionId, signal);
+      const liveEditorContext = prepared.withEditor
+        ? await this.activateEditorContext(session.sessionId, signal)
+        : undefined;
       if (seq !== this.requestSeq) return;
       for (;;) {
         if (prepared.scopeSelectors.length || focusSelectors.length) {
@@ -1036,7 +1041,7 @@ export class AIChatRuntime {
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
-      this.markAnswerEnded();
+      this.markAnswerEnded(resolved);
       if (isRequested && retryState.message)
         retryState.message = { ...retryState.message, failure: resolved };
       if (!prepared.isolated)
@@ -1207,7 +1212,7 @@ export class AIChatRuntime {
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
-      this.markAnswerEnded();
+      this.markAnswerEnded(resolved);
       if (isRequested && question?.message)
         question.message = { ...question.message, failure: resolved };
       this.commit({ status: 'error', error: resolved });

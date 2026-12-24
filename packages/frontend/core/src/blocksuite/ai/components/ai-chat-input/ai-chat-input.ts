@@ -1879,6 +1879,7 @@ export class AIChatInput extends SignalWatcher(
       submit = runtime.prepareSend({
         type: 'send',
         contextMode: pending ? 'isolated' : 'composer',
+        withEditor: pending?.isNew,
         onAccepted: pending
           ? () => {
               activePendingRequest = runtime.captureRequest();

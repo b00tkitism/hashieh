@@ -93,7 +93,7 @@ async function setup() {
       docId: 'doc-a',
       messages: [],
     }),
-    getActiveEditorContext: vi.fn(),
+    getActiveEditorContext: vi.fn(() => 'open editor'),
     activateEditor: vi.fn(),
     cancelActiveEditorWork: vi.fn(),
     waitForSelectedSources: vi.fn().mockResolvedValue(undefined),
@@ -349,7 +349,7 @@ test('a question goes out at once with its own sources, and nothing of the draft
         selectedMarkdown: '**selected**',
         html: source.html,
       }),
-      liveEditorContext: undefined,
+      liveEditorContext: 'open editor',
     })
   );
   expect(input.captureSendContext).not.toHaveBeenCalled();
@@ -411,6 +411,11 @@ test('after a reload the question waits for the person, with their words and wha
   button(input, 'Send again').click();
   await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
   expect(request.executeAction).toHaveBeenCalledOnce();
+  // The editor may show something else by now.
+  expect(request.executeAction).toHaveBeenCalledWith(
+    'chat',
+    expect.objectContaining({ liveEditorContext: undefined })
+  );
 });
 
 test('another tab does not offer a question that is on its way', async () => {

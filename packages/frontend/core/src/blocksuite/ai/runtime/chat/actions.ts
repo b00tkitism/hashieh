@@ -65,6 +65,8 @@ export type AIChatSendOptions = {
    */
   sourceCheck?: AIChatSourceCheck;
   contextMode?: 'composer' | 'isolated';
+  /** Also for an isolated question: the AI can use the open editor. */
+  withEditor?: boolean;
   /** Called with the sources that the saved message has. */
   onPersisted?: (plan?: AIChatSourcePlan) => void | Promise<void>;
   /** Awaited before the server can add the message to the chat. */

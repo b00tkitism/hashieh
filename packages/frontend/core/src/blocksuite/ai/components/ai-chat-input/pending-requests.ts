@@ -27,6 +27,8 @@ import type {
 
 export type PendingSend = {
   payload: AIDraftState;
+  /** Just asked, so the editor is as it was then. */
+  isNew: boolean;
   signal: AbortSignal;
   /** The chat took the question. It shows it for as long as `isShown`. */
   onAccepted: (isShown: () => boolean) => void;
@@ -153,6 +155,8 @@ export class PendingRequestsController implements ReactiveController {
   private isSending = false;
   /** Its buttons wait for the server or for a decision. */
   private acting?: string;
+  /** What the person sent again, perhaps long after asking it. */
+  private readonly repeated = new Set<string>();
   private failed = false;
   private outcome?: Exclude<AIWithdrawOutcome, 'withdrawn'>;
   private foreignTimer?: ReturnType<typeof setTimeout>;
@@ -326,6 +330,7 @@ export class PendingRequestsController implements ReactiveController {
       if (!isCurrent()) return;
       await binding.send({
         payload,
+        isNew: !this.repeated.has(id),
         signal,
         onAccepted: isShown => pendingActivity.show(id, isShown),
         onBeforeStream: async message => {
@@ -419,6 +424,7 @@ export class PendingRequestsController implements ReactiveController {
           return;
         }
       }
+      this.repeated.add(id);
       pendingActivity.announce(id, binding.host);
     });
 

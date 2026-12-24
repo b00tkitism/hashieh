@@ -3,6 +3,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import { GeneralNetworkError } from '../../provider/error';
 import type { AIRequestService } from '../request';
 import { AIChatRuntime } from './runtime';
 import { DocAIChatSessionStrategy } from './session-strategy';
@@ -42,7 +43,7 @@ function open(messages: () => unknown[], executeAction?: unknown) {
 }
 
 /** A page that asks, and is gone before the answer is complete. */
-async function askAndLeave(end: 'reload' | 'stop' | 'failure') {
+async function askAndLeave(end: 'reload' | 'lost' | 'stop' | 'failure') {
   const { runtime } = open(
     () => [],
     vi.fn(async (_action, options) => {
@@ -50,6 +51,8 @@ async function askAndLeave(end: 'reload' | 'stop' | 'failure') {
       return (async function* () {
         yield 'the whole';
         if (end === 'failure') throw new Error('provider failed');
+        // A browser breaks the connection before it leaves the page.
+        if (end === 'lost') throw new GeneralNetworkError('lost', true);
         await new Promise(() => {});
       })();
     })
@@ -58,7 +61,7 @@ async function askAndLeave(end: 'reload' | 'stop' | 'failure') {
   runtime.dispatch({ type: 'send', input: 'question' }).catch(() => {});
   await vi.waitFor(() =>
     expect(runtime.getSnapshot().status).toBe(
-      end === 'failure' ? 'error' : 'transmitting'
+      end === 'failure' || end === 'lost' ? 'error' : 'transmitting'
     )
   );
   if (end === 'stop') await runtime.dispatch({ type: 'stop' });
@@ -71,30 +74,33 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-test('after a reload chat shows that it still answers, and then the answer', async () => {
-  await askAndLeave('reload');
-  const messages: unknown[] = [question];
-  const { runtime, request, load } = open(() => [...messages]);
-  await load();
-  expect(runtime.getSnapshot()).toMatchObject({
-    status: 'loading',
-    uiPolicy: { canSend: false },
-    messages: [question, { role: 'assistant', content: '' }],
-  });
-  request.getSession.mockRejectedValueOnce(new Error('offline'));
-  await vi.advanceTimersByTimeAsync(4_000);
-  expect(runtime.getSnapshot().status).toBe('loading');
-  messages.push(answer);
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(runtime.getSnapshot()).toMatchObject({
-    status: 'idle',
-    messages: [question, answer],
-  });
-  expect(localStorage).toHaveLength(0);
-  const asked = request.getSession.mock.calls.length;
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(request.getSession).toHaveBeenCalledTimes(asked);
-});
+test.each(['reload', 'lost'] as const)(
+  'after a reload (%s) chat shows that it still answers, and then the answer',
+  async end => {
+    await askAndLeave(end);
+    const messages: unknown[] = [question];
+    const { runtime, request, load } = open(() => [...messages]);
+    await load();
+    expect(runtime.getSnapshot()).toMatchObject({
+      status: 'loading',
+      uiPolicy: { canSend: false },
+      messages: [question, { role: 'assistant', content: '' }],
+    });
+    request.getSession.mockRejectedValueOnce(new Error('offline'));
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(runtime.getSnapshot().status).toBe('loading');
+    messages.push(answer);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(runtime.getSnapshot()).toMatchObject({
+      status: 'idle',
+      messages: [question, answer],
+    });
+    expect(localStorage).toHaveLength(0);
+    const asked = request.getSession.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(request.getSession).toHaveBeenCalledTimes(asked);
+  }
+);
 
 test('an answer that never comes ends with an error, and Stop ends the waiting', async () => {
   await askAndLeave('reload');
