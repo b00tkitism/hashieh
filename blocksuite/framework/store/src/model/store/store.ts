@@ -874,7 +874,7 @@ export class Store {
 
     const id = typeof modelOrId === 'string' ? modelOrId : modelOrId.id;
     const yBlock = this._yBlocks.get(id);
-    if (!yBlock) {
+    if (!yBlock || (typeof modelOrId === 'string' && !this.isEditable(id))) {
       throw new BlockSuiteError(
         ErrorCode.ModelCRUDError,
         `updating block: ${id} not found`
@@ -1201,6 +1201,23 @@ export class Store {
   }
 
   /**
+   * Whether a block can be changed: it has a model, or the running transaction
+   * added it, so that it gets one at the end. A block without either cannot be
+   * read, for example since another device left out a part of it.
+   * @param id - The block's ID
+   *
+   * @category Block CRUD
+   */
+  isEditable(id: string) {
+    if (this.hasBlock(id)) return true;
+    const item = this._yBlocks.get(id)?._item;
+    const running = this.spaceDoc._transaction;
+    if (!item || !running) return false;
+    const { client, clock } = item.id;
+    return clock >= (running.beforeState.get(client) ?? 0);
+  }
+
+  /**
    * Move blocks to a new parent block. A block that the running transaction has
    * added has no model yet, so it needs the ID.
    * @param blocksToMove - Array of block models or block IDs to move
@@ -1223,6 +1240,16 @@ export class Store {
 
     const idOf = (block: BlockModel | string) =>
       typeof block === 'string' ? block : block.id;
+
+    const unknown = [...blocksToMove, newParent].find(
+      block => typeof block === 'string' && !this.isEditable(block)
+    );
+    if (unknown) {
+      throw new BlockSuiteError(
+        ErrorCode.ModelCRUDError,
+        `moving blocks: ${idOf(unknown)} not found`
+      );
+    }
 
     this.transact(() => {
       this._crud.moveBlocks(

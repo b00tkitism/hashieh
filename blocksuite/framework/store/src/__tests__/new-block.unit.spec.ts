@@ -248,6 +248,51 @@ describe('a block in the transaction that adds it', () => {
     logged.mockClear();
   });
 
+  test('is not mistaken for one that cannot be read', () => {
+    const { doc, store, note, one } = open();
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(store.spaceDoc));
+    const blocks = other.getMap<Y.Map<unknown>>('blocks');
+    // Without `sys:id`.
+    blocks.set(
+      'broken',
+      new Y.Map<unknown>([
+        ['sys:flavour', 'affine:paragraph'],
+        ['sys:children', new Y.Array()],
+      ])
+    );
+    (blocks.get(note)!.get('sys:children') as Y.Array<string>).push(['broken']);
+    Y.applyUpdate(store.spaceDoc, Y.encodeStateAsUpdate(other));
+    expect(logged).toHaveBeenCalled();
+    logged.mockClear();
+    const refuse = () => {
+      const before = data(store);
+      for (const fn of [
+        () => store.updateBlock('broken', { type: 'h1' }),
+        () => store.updateBlock('broken', () => {}),
+        () => store.moveBlocks(['broken'], note, one),
+        () => store.moveBlocks([one], 'broken'),
+      ]) {
+        expect(fn).toThrow(/not found/);
+      }
+      expect(data(store)).toEqual(before);
+      expect(store.isEditable('broken')).toBe(false);
+      expect(store.isEditable('missing')).toBe(false);
+    };
+    refuse();
+    store.transact(() => {
+      const id = line(store, 'a', note);
+      expect(store.isEditable(id)).toBe(true);
+      refuse();
+      store.updateBlock(id, { type: 'h1' });
+      store.moveBlocks([id], note, 'broken');
+      store.deleteBlock(id);
+      expect(store.isEditable(id)).toBe(false);
+    });
+    expect(store.isEditable(one)).toBe(true);
+    expect(doc.spaceDoc).toBe(store.spaceDoc);
+  });
+
   test('reaches listeners and other stores whole', () => {
     const { doc, store, note } = open();
     const other = doc.getStore({ id: 'other', extensions });
@@ -272,4 +317,44 @@ describe('a block in the transaction that adds it', () => {
     ]);
     expect(models(other)).toEqual(models(store));
   });
+});
+
+test('flat props with similar names do not take each other along', () => {
+  const { store, note } = open();
+  const id = store.addBlock(
+    'affine:note-block-flat',
+    { nested: { a: 1, ab: 2, b: { c: 3 } }, nestedToo: { a: 1 }, nest: 'x' },
+    note
+  );
+  const props = store.getModelById(id)!.props as Record<string, any>;
+  const stored = () =>
+    [...yBlock(store, id).keys()].filter(key => key.startsWith('prop:nest'));
+  store.transact(() => {
+    props.nested = { b: { d: 4 } };
+  });
+  expect(stored().sort()).toEqual([
+    'prop:nest',
+    'prop:nested.b.d',
+    'prop:nestedToo.a',
+  ]);
+  store.transact(() => {
+    props.nested.a = 1;
+    props.nested.ab = { c: 1 };
+    delete props.nested.a;
+  });
+  expect(props.nested).toEqual({ b: { d: 4 }, ab: { c: 1 } });
+  store.transact(() => {
+    delete props.nested;
+  });
+  expect(stored().sort()).toEqual(['prop:nest', 'prop:nestedToo.a']);
+  expect(props.nestedToo).toEqual({ a: 1 });
+  // A short name does not match what every block has, such as `sys:id`.
+  store.transact(() => {
+    props.i = { x: 1 };
+    delete props.i;
+    props.s = 1;
+    delete props.s;
+  });
+  expect(yBlock(store, id).get('sys:id')).toBe(id);
+  expect(yBlock(store, id).get('sys:flavour')).toBe('affine:note-block-flat');
 });

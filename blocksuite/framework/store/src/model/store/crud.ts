@@ -2,6 +2,7 @@ import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
 import * as Y from 'yjs';
 
 import { SYS_KEYS } from '../../consts.js';
+import { isPathIn } from '../../reactive/flat-native-y/utils.js';
 import { isPureObject, native2Y } from '../../reactive/index.js';
 import type { Schema } from '../../schema/index.js';
 import { transferHooks } from '../../transfer-hooks.js';
@@ -682,7 +683,7 @@ export class DocCRUD {
       if (isPureObject(value)) {
         // It takes the place of all that is stored below this key.
         [...yBlock.keys()]
-          .filter(path => `${path}.`.startsWith(`prop:${key}.`))
+          .filter(path => isPathIn(path, `prop:${key}`))
           .forEach(path => yBlock.delete(path));
       }
       Object.entries(flattenProps({ [key]: value })).forEach(entry =>

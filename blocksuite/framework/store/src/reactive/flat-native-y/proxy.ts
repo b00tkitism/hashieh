@@ -8,6 +8,7 @@ import type { CreateProxyOptions } from './types';
 import {
   bindOnChangeIfNeed,
   getFirstKey,
+  isPathIn,
   isProxy,
   keyWithPrefix,
   markProxy,
@@ -184,7 +185,7 @@ function createProxyHandler(
             () => {
               const fullKey = keyWithPrefix(fullPath);
               yMap.forEach((_, key) => {
-                if (key.startsWith(fullKey)) {
+                if (isPathIn(key, fullKey)) {
                   yMap.delete(key);
                 }
               });
