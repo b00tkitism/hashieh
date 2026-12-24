@@ -1492,15 +1492,15 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.tool.plugin.failed"](): string;
     /**
-      * `Review AI proposed changes`
+      * `Review changes`
       */
     ["com.affine.plugins.ai.review"](): string;
     /**
-      * `Diagram layout preview`
+      * `Picture of the drawing`
       */
     ["com.affine.plugins.ai.diagram"](): string;
     /**
-      * `Paths and styles are schematic. Exact saved properties appear below. Dashed shapes already exist.`
+      * `Shapes with a dashed outline are already there.`
       */
     ["com.affine.plugins.ai.diagram-note"](): string;
     /**
@@ -1512,19 +1512,19 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.after"](): string;
     /**
-      * `Apply reviewed changes`
+      * `Apply changes`
       */
     ["com.affine.plugins.ai.apply"](): string;
     /**
-      * `Reject changes`
+      * `Do not change anything`
       */
     ["com.affine.plugins.ai.reject"](): string;
     /**
-      * `Review suggested action`
+      * `Review action`
       */
     ["com.affine.plugins.ai.review-action"](): string;
     /**
-      * `Confirm action`
+      * `Do it`
       */
     ["com.affine.plugins.ai.confirm"](): string;
     /**
@@ -1552,6 +1552,91 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.remove"](): string;
     /**
+      * `Details`
+      */
+    ["com.affine.plugins.ai.details"](): string;
+    /**
+      * `See "Details" for the exact values.`
+      */
+    ["com.affine.plugins.ai.more"](): string;
+    /**
+      * `Empty`
+      */
+    ["com.affine.plugins.ai.empty"](): string;
+    /**
+      * `Yes`
+      */
+    ["com.affine.plugins.ai.yes"](): string;
+    /**
+      * `No`
+      */
+    ["com.affine.plugins.ai.no"](): string;
+    /**
+      * `Shape`
+      */
+    ["com.affine.plugins.ai.shape"](): string;
+    /**
+      * `Arrow from “{{from}}” to “{{to}}”`
+      */
+    ["com.affine.plugins.ai.arrow"](options: Readonly<{
+        from: string;
+        to: string;
+    }>): string;
+    /**
+      * `Goes before “{{text}}”`
+      */
+    ["com.affine.plugins.ai.place.before"](options: {
+        readonly text: string;
+    }): string;
+    /**
+      * `Goes after “{{text}}”`
+      */
+    ["com.affine.plugins.ai.place.after"](options: {
+        readonly text: string;
+    }): string;
+    /**
+      * `Goes into “{{text}}”`
+      */
+    ["com.affine.plugins.ai.place.parent"](options: {
+        readonly text: string;
+    }): string;
+    /**
+      * `Goes to another place in this note`
+      */
+    ["com.affine.plugins.ai.place.other"](): string;
+    /**
+      * `Text`
+      */
+    ["com.affine.plugins.ai.field.text"](): string;
+    /**
+      * `Title`
+      */
+    ["com.affine.plugins.ai.field.title"](): string;
+    /**
+      * `Position and size`
+      */
+    ["com.affine.plugins.ai.field.bounds"](): string;
+    /**
+      * `Look`
+      */
+    ["com.affine.plugins.ai.field.style"](): string;
+    /**
+      * `Done`
+      */
+    ["com.affine.plugins.ai.field.checked"](): string;
+    /**
+      * `Favorite`
+      */
+    ["com.affine.plugins.ai.field.favorite"](): string;
+    /**
+      * `Tags`
+      */
+    ["com.affine.plugins.ai.field.tags"](): string;
+    /**
+      * `Link`
+      */
+    ["com.affine.plugins.ai.field.url"](): string;
+    /**
       * `The server could not be reached, so nothing has been changed. Try again when you are online.`
       */
     ["com.affine.plugins.ai.notice.offline"](): string;
@@ -1568,11 +1653,11 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.notice.incomplete"](): string;
     /**
-      * `This action awaits your review. Nothing has been done.`
+      * `Nothing has been done yet.`
       */
     ["com.affine.plugins.ai.action.pending"](): string;
     /**
-      * `Read what the plugin will do before you confirm. Nothing has been done.`
+      * `Nothing has been done yet. Read what the plugin will do.`
       */
     ["com.affine.plugins.ai.action.reviewing"](): string;
     /**
@@ -1588,15 +1673,15 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.action.undone"](): string;
     /**
-      * `Rejected. Nothing was done.`
+      * `Nothing was done.`
       */
     ["com.affine.plugins.ai.action.rejected"](): string;
     /**
-      * `The plugin or your account changed. Nothing was done. Request it again.`
+      * `The plugin or your account changed meanwhile, so nothing was done. Ask again.`
       */
     ["com.affine.plugins.ai.action.stale"](): string;
     /**
-      * `This suggestion expired. Request it again.`
+      * `This suggestion is too old. Ask again.`
       */
     ["com.affine.plugins.ai.action.expired"](): string;
     /**
@@ -1604,43 +1689,43 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.action.failed"](): string;
     /**
-      * `It is not known whether these changes were applied. Check the document.`
+      * `It is not certain whether the changes were made. Check the note.`
       */
     ["com.affine.plugins.ai.status.unknown"](): string;
     /**
-      * `The applied changes were undone.`
+      * `The changes were taken back.`
       */
     ["com.affine.plugins.ai.status.undone"](): string;
     /**
-      * `Proposed changes await your review. Nothing has been applied.`
+      * `Nothing has changed yet. Look at the changes first.`
       */
     ["com.affine.plugins.ai.status.pending"](): string;
     /**
-      * `Review every change before applying. Nothing has been applied.`
+      * `Nothing has changed yet.`
       */
     ["com.affine.plugins.ai.status.reviewing"](): string;
     /**
-      * `Checking permissions and applying reviewed changes…`
+      * `Making the changes…`
       */
     ["com.affine.plugins.ai.status.applying"](): string;
     /**
-      * `Reviewed changes applied. You can use Undo to revert them.`
+      * `Done. You can undo the changes.`
       */
     ["com.affine.plugins.ai.status.applied"](): string;
     /**
-      * `Proposal rejected. No changes were applied.`
+      * `Nothing was changed.`
       */
     ["com.affine.plugins.ai.status.rejected"](): string;
     /**
-      * `The document or permission changed. Request a new proposal.`
+      * `The note or your rights changed meanwhile, so nothing was done. Ask again.`
       */
     ["com.affine.plugins.ai.status.stale"](): string;
     /**
-      * `This proposal expired. Request a new proposal.`
+      * `This suggestion is too old. Ask again.`
       */
     ["com.affine.plugins.ai.status.expired"](): string;
     /**
-      * `The proposed changes could not be applied.`
+      * `The changes could not be made.`
       */
     ["com.affine.plugins.ai.status.failed"](): string;
     /**

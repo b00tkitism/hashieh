@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { loadModule } from './load-module.mjs';
-import { uiFixture } from './ui-fixture.mjs';
+import { i18n, uiFixture } from './ui-fixture.mjs';
 
 test('trusted proposal review shows exact escaped content, focuses rejection and ignores synthetic approval', async context => {
   const fixture = await uiFixture();
@@ -60,14 +60,21 @@ test('trusted proposal review shows exact escaped content, focuses rejection and
     dialog.getAttribute('aria-label'),
     'com.affine.plugins.ai.review'
   );
-  assert(dialog.textContent.includes('example.plugin · 1.0.0'));
-  assert(dialog.textContent.includes('Document (doc)'));
+  // The exact values, IDs and versions wait behind a fold.
+  const exact = dialog.querySelector('details');
+  assert.equal(exact.open, false);
+  assert(exact.textContent.includes('example.plugin · 1.0.0'));
+  assert(exact.textContent.includes('Document (doc)'));
   assert.deepEqual(
-    [...dialog.querySelectorAll('pre')].map(element => element.textContent),
+    [...exact.querySelectorAll('pre')].map(element => element.textContent),
+    [before, after]
+  );
+  assert.deepEqual(
+    [...dialog.querySelectorAll('dd')].map(element => element.textContent),
     [before, after]
   );
   assert.equal(dialog.querySelector('script'), null);
-  assert.equal(dialog.querySelector('pre').dir, 'auto');
+  assert.equal(dialog.querySelector('dd p').dir, 'auto');
   const [reject, apply] = dialog.querySelectorAll('.ext-options button');
   assert(document.activeElement === reject, 'Reject receives initial focus');
   apply.click();
@@ -193,7 +200,7 @@ test('a review of several notes names each one, and what is added or removed', a
             type: 'block.delete',
             target: 'block',
             label: '<b>old</b>',
-            before: { text: 'old' },
+            before: { text: '<b>old</b>' },
             after: null,
           },
         ],
@@ -208,17 +215,15 @@ test('a review of several notes names each one, and what is added or removed', a
     [...dialog.querySelectorAll('.ext-ai-details h3')].map(
       item => item.textContent
     ),
-    ['First (a)', 'Second (b)']
+    ['First', 'Second']
   );
   assert.equal(
     dialog.querySelector('legend').textContent,
-    'com.affine.plugins.ai.remove: <b>old</b>'
+    'com.affine.plugins.ai.remove'
   );
   assert.equal(dialog.querySelector('b'), null);
-  assert.equal(
-    dialog.querySelectorAll('fieldset')[0].querySelectorAll('pre').length,
-    1
-  );
+  assert.equal(dialog.querySelector('fieldset').querySelector('dl'), null);
+  assert.equal(dialog.querySelector('fieldset li').textContent, '<b>old</b>');
 });
 
 test('an offline Apply says so and can be repeated, and Undo is there while it works', async context => {
@@ -287,4 +292,246 @@ test('an action shows its details as text and has its own wording', async contex
   );
   assert.equal(dialog.querySelector('img'), null);
   assert.equal(buttons()[1].textContent, 'com.affine.plugins.ai.confirm');
+});
+
+/** The dialog in English, without what is behind the fold. */
+async function read(context, preview) {
+  const fixture = await uiFixture();
+  context.after(fixture.dispose);
+  const { window, document, HTMLElement } = fixture;
+  const { presentAIReview } = await loadModule(
+    '../src/ai-review.ts',
+    { window, document, HTMLElement },
+    { '@affine/i18n': i18n }
+  );
+  const panel = presentAIReview(
+    {
+      id: 'proposal',
+      status: 'reviewing',
+      owner: { id: 'org.example.plugin', name: 'Plugin', version: '1.0.0' },
+      summary: preview.summary,
+      expiresAt: Date.now() + 300_000,
+    },
+    preview,
+    { confirm: async () => {}, reject() {}, subscribe: () => () => {} }
+  );
+  context.after(() => panel.dispose());
+  const dialog = document.querySelector('dialog');
+  const shown = dialog.querySelector('.ext-ai-details').cloneNode(true);
+  shown.querySelector('details').remove();
+  return {
+    dialog,
+    text: shown.textContent,
+    fields: [...shown.querySelectorAll('fieldset')].map(field => ({
+      title: field.querySelector('legend').textContent,
+      lines: [...field.querySelectorAll('p, small, li')]
+        .filter(item => !item.querySelector('p, li'))
+        .map(item => item.textContent),
+      marks: [...field.querySelectorAll('del, ins')].map(
+        item => item.textContent
+      ),
+    })),
+  };
+}
+
+const note = 'hMv7TNxMPUTtaSzMB6TYt';
+const uuid = n => `f1355399-3d4b-47b0-bfc4-de95f485920${n}`;
+
+test('a review says in words what changes, without IDs, code or empty values', async context => {
+  const { text, fields } = await read(context, {
+    summary: 'Tidy up',
+    document: { id: note, title: 'Tea' },
+    changes: [
+      { target: uuid(1), before: 'Buy milk 🥛', after: 'Buy oat milk 🥛' },
+      {
+        type: 'block.insert',
+        target: uuid(2),
+        label: 'Shopping',
+        place: { at: 'after', text: 'Shopping' },
+        before: null,
+        after: [
+          {
+            flavour: 'affine:list',
+            text: 'Bread',
+            props: { type: 'todo', checked: false },
+            children: [{ flavour: 'affine:paragraph', text: 'Whole grain' }],
+          },
+          { flavour: 'affine:divider' },
+        ],
+      },
+      {
+        type: 'block.update',
+        target: uuid(3),
+        label: 'Eggs',
+        before: { checked: false },
+        after: { checked: true },
+      },
+      {
+        type: 'block.move',
+        target: uuid(4),
+        label: 'Tea',
+        place: { at: 'before', text: 'Coffee' },
+        before: { parent: uuid(5) },
+        after: { before: uuid(6) },
+      },
+      {
+        type: 'block.delete',
+        target: uuid(7),
+        label: 'Old',
+        before: {
+          flavour: 'affine:paragraph',
+          text: 'Old',
+          props: { collapsed: false },
+          children: [
+            {
+              flavour: 'affine:bookmark',
+              props: { url: 'https://example.com' },
+            },
+          ],
+        },
+        after: null,
+      },
+      { type: 'doc.meta', target: 'title', before: 'Tea', after: 'Tea time' },
+      { type: 'doc.meta', target: 'tags', before: [], after: ['Kitchen'] },
+      {
+        type: 'canvas.update',
+        target: uuid(8),
+        before: { kind: 'shape', text: 'Boil', bounds: [0, 0, 1, 1] },
+        after: { kind: 'shape', text: 'Boil water', bounds: [0, 0, 2, 1] },
+      },
+    ],
+  });
+  assert.doesNotMatch(
+    text,
+    /f1355399|hMv7|null|undefined|[{}[\]]|affine:|kind/
+  );
+  assert.deepEqual(fields, [
+    {
+      title: 'Change',
+      lines: ['Buy milk 🥛', 'Buy oat milk 🥛'],
+      marks: ['oat '],
+    },
+    {
+      title: 'Add',
+      lines: [
+        'Goes after “Shopping”',
+        'Bread',
+        'Type: todo',
+        'Done: No',
+        'Whole grain',
+        'Divider',
+      ],
+      marks: [],
+    },
+    { title: 'Change: Eggs', lines: ['No', 'Yes'], marks: ['No', 'Yes'] },
+    { title: 'Move: Tea', lines: ['Goes before “Coffee”'], marks: [] },
+    {
+      title: 'Remove',
+      lines: [
+        'Old',
+        'https://example.com',
+        'See "Details" for the exact values.',
+      ],
+      marks: [],
+    },
+    { title: 'Change: Title', lines: ['Tea', 'Tea time'], marks: [' time'] },
+    {
+      title: 'Change: Tags',
+      lines: ['Empty', 'Kitchen'],
+      marks: ['Empty', 'Kitchen'],
+    },
+    {
+      title: 'Change',
+      lines: ['Boil', 'Boil water', 'See "Details" for the exact values.'],
+      marks: [' water'],
+    },
+  ]);
+});
+
+test('a drawing is shown as a picture and as a list, and its data behind the fold', async context => {
+  const shape = (n, text, existing = false) => ({
+    id: uuid(n),
+    shape: 'rect',
+    bounds: [n * 200, 0, 160, 80],
+    text,
+    existing,
+    rotate: 0,
+    filled: true,
+  });
+  const data = { type: 'shape', seed: 2036324614, fillColor: '#fcd34d' };
+  const { dialog, text, fields } = await read(context, {
+    summary: 'Two steps',
+    document: { id: note, title: 'Tea' },
+    diagram: {
+      shapes: [shape(1, 'Boil water'), shape(2, 'Add tea'), shape(3, '', true)],
+      connectors: [
+        {
+          id: uuid(4),
+          source: uuid(1),
+          target: uuid(2),
+          sourcePosition: [1, 0.5],
+          targetPosition: [0, 0.5],
+          mode: 'orthogonal',
+        },
+      ],
+    },
+    changes: [1, 2, 4].map(n => ({
+      target: uuid(n),
+      before: null,
+      after: data,
+    })),
+  });
+  assert.doesNotMatch(text, /f1355399|seed|null|[{}]/);
+  assert.deepEqual(fields, [
+    {
+      title: 'Add',
+      lines: ['Boil water', 'Add tea', 'Arrow from “Boil water” to “Add tea”'],
+      marks: [],
+    },
+  ]);
+  assert.match(text, /dashed outline are already there/);
+  assert.equal(dialog.querySelectorAll('details pre').length, 6);
+  assert.match(dialog.querySelector('details').textContent, /2036324614/);
+});
+
+test('arrows with right angles go around the shapes of a grid', async () => {
+  const { orthogonalPath } = await loadModule(
+    '../src/ai-diagram.ts',
+    {},
+    {
+      '@affine/i18n': i18n,
+    }
+  );
+  const at = (x, y) => ({ bounds: [x, y, 160, 80], rotate: 0 });
+  const grid = [at(0, 0), at(210, 0), at(0, 130), at(210, 130)];
+  const boxes = grid.map(({ bounds: [x, y, w, h] }) => [x, y, x + w, y + h]);
+  for (const source of grid) {
+    for (const target of grid) {
+      if (source === target) continue;
+      const start = [source.bounds[0] + 160, source.bounds[1] + 40];
+      const end = [target.bounds[0], target.bounds[1] + 40];
+      const path = orthogonalPath(source, target, start, end, boxes);
+      assert.deepEqual([path[0], path.at(-1)], [start, end]);
+      for (const [index, b] of path.slice(1).entries()) {
+        const a = path[index];
+        assert(a[0] === b[0] || a[1] === b[1], 'Only right angles');
+        for (const [left, top, right, bottom] of boxes) {
+          assert(
+            Math.max(a[0], b[0]) <= left ||
+              Math.min(a[0], b[0]) >= right ||
+              Math.max(a[1], b[1]) <= top ||
+              Math.min(a[1], b[1]) >= bottom,
+            `${JSON.stringify(path)} crosses a shape`
+          );
+        }
+      }
+    }
+  }
+  assert.deepEqual(
+    orthogonalPath(grid[0], grid[1], [160, 40], [210, 40], boxes),
+    [
+      [160, 40],
+      [210, 40],
+    ]
+  );
 });

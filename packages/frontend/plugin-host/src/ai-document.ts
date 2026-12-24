@@ -41,6 +41,8 @@ export type AIChange = {
   target: string;
   /** Text by which a person knows the block. */
   label?: string;
+  /** Where the block goes: beside or in which other one, by its text. */
+  place?: { at: 'before' | 'after' | 'parent'; text?: string };
   before: AIJson;
   after: AIJson;
 };
@@ -400,6 +402,13 @@ export async function prepareDocument(
     type Block = ReturnType<typeof read>;
     const labelOf = ({ text }: Block) =>
       text.trim() ? { label: text.trim().slice(0, 120).toWellFormed() } : {};
+    const placeOf = (at: Place): Pick<AIChange, 'place'> => {
+      const [[side, id]] = Object.entries(at) as [
+        [NonNullable<AIChange['place']>['at'], string],
+      ];
+      const { label: text } = labelOf(read(id));
+      return { place: { at: side, ...(text && { text }) } };
+    };
     /** A block that may be changed and is as the plugin has seen it. */
     const target = (id: string, expected: ExpectedBlock) => {
       const block = read(id);
@@ -598,6 +607,7 @@ export async function prepareDocument(
             type: operation.type,
             target: beside ?? docId,
             ...(beside && labelOf(read(beside))),
+            ...(at && placeOf(at)),
             before: null,
             after: input as AIJson,
           });
@@ -663,6 +673,7 @@ export async function prepareDocument(
             type: operation.type,
             target: blockId,
             ...labelOf(block),
+            ...placeOf(to),
             before: { parent: from ?? null },
             after: to,
           });

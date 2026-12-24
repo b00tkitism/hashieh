@@ -1,71 +1,12 @@
 import { I18n } from '@affine/i18n';
 
+import { changesView, element, exactChanges } from './ai-changes';
 import { diagramPreview } from './ai-diagram';
-import type { AIChange, AIDocumentPreview } from './ai-document';
+import type { AIDocumentPreview } from './ai-document';
 import type { AIEditPreview } from './ai-edits';
 import type { AIProposalState, AIReview } from './ai-proposals';
 import { Lifetime } from './lifetime';
 import { ui } from './ui';
-
-const verbs: Record<string, 'add' | 'change' | 'move' | 'remove'> = {
-  'block.insert': 'add',
-  'canvas.frame': 'add',
-  'block.update': 'change',
-  'canvas.update': 'change',
-  'doc.meta': 'change',
-  'block.move': 'move',
-  'block.delete': 'remove',
-  'canvas.remove': 'remove',
-};
-
-function element<K extends keyof HTMLElementTagNameMap>(
-  name: K,
-  text?: string
-) {
-  const result = document.createElement(name);
-  if (text !== undefined) {
-    result.textContent = text;
-    result.dir = 'auto';
-  }
-  return result;
-}
-
-const asText = (value: unknown) =>
-  typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-
-function content(value: unknown) {
-  const result = element('pre', asText(value));
-  result.style.whiteSpace = 'pre-wrap';
-  result.style.overflowWrap = 'anywhere';
-  return result;
-}
-
-function changeField({ type, target, label, before, after }: AIChange) {
-  const field = element('fieldset');
-  const verb = type && verbs[type];
-  const name = label ?? target;
-  field.append(
-    element(
-      'legend',
-      verb ? `${I18n[`com.affine.plugins.ai.${verb}`]()}: ${name}` : name
-    )
-  );
-  // Nothing was there before, or nothing is there afterwards.
-  const parts = [
-    ...(verb === 'add'
-      ? []
-      : [[I18n['com.affine.plugins.ai.before'](), before] as const]),
-    ...(verb === 'remove'
-      ? []
-      : [[I18n['com.affine.plugins.ai.after'](), after] as const]),
-  ];
-  for (const [heading, value] of parts) {
-    const title = element('h4');
-    title.textContent = heading;
-    field.append(title, content(value));
-  }
-  return field;
-}
 
 function documentsOf(preview: AIEditPreview): AIDocumentPreview[] {
   const { document, changes = [], diagram, documents = [] } = preview;
@@ -78,10 +19,49 @@ function actionDetails(details: NonNullable<AIEditPreview['details']>) {
   const list = element('dl');
   for (const { label, value } of details) {
     const description = element('dd');
-    description.append(content(value));
+    const text = element('p', value);
+    text.className = 'ext-ai-text';
+    description.append(text);
     list.append(element('dt', label), description);
   }
   return list;
+}
+
+const style = `
+.ext-ai-details { display: grid; gap: 14px; align-content: start; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere }
+.ext-ai-details :is(p, h3, h4, h5, ul, dl, dd, pre, figure) { margin: 0 }
+.ext-ai-details h3 { font: inherit; font-weight: 600 }
+.ext-ai-details fieldset { min-width: 0; margin: 0; padding: 10px 14px 12px; display: grid; gap: 8px; border: 1px solid var(--ext-line); border-radius: 10px }
+.ext-ai-details :is(legend, strong) { font-weight: 600 }
+.ext-ai-details legend { padding: 0 6px; margin-inline-start: -6px }
+.ext-ai-details ul { padding-inline-start: 18px }
+.ext-ai-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px }
+.ext-ai-details :is(dt, small, figcaption, .ext-ai-owner) { color: var(--ext-muted) }
+.ext-ai-details li > small { display: block }
+.ext-ai-text { white-space: pre-wrap }
+.ext-ai-details :is(del, ins) { color: inherit; border-radius: 3px; padding: 0 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone }
+.ext-ai-details del { background: color-mix(in srgb, var(--affine-v2-status-error, #c64a4a) 18%, transparent); text-decoration: line-through }
+.ext-ai-details ins { background: color-mix(in srgb, var(--affine-v2-status-success, #2f8f5b) 22%, transparent); text-decoration: none }
+.ext-ai-exact summary { cursor: pointer; color: var(--ext-muted) }
+.ext-ai-exact > div { display: grid; gap: 6px; padding-block-start: 8px }
+.ext-ai-exact :is(h4, h5) { font: inherit; font-weight: 600 }
+.ext-ai-exact pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--affine-font-code-family, monospace) }
+@media (pointer: coarse) { .ext-ai-exact summary { min-height: 44px; align-content: center } }
+`;
+
+/** What only someone who knows plugins can read. It is closed at first. */
+function exactDetails(owner: string, documents: AIDocumentPreview[]) {
+  const box = element('details');
+  box.className = 'ext-ai-exact';
+  const content = element('div');
+  const id = element('bdi', owner);
+  id.dir = 'ltr';
+  content.append(id, ...documents.flatMap(exactChanges));
+  box.append(
+    element('summary', I18n['com.affine.plugins.ai.details']()),
+    content
+  );
+  return box;
 }
 
 export const presentAIReview: AIReview = (initial, preview, controls) => {
@@ -105,13 +85,8 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
       details.style.overflow = 'auto';
       details.style.minHeight = '0';
       details.style.flex = '1 1 auto';
-      const identity = element('p');
-      const ownerName = element('bdi');
-      ownerName.textContent = initial.owner.name;
-      const ownerId = element('bdi');
-      ownerId.dir = 'ltr';
-      ownerId.textContent = `${initial.owner.id} · ${initial.owner.version}`;
-      identity.append(ownerName, ' (', ownerId, ')');
+      const owner = element('p', initial.owner.name);
+      owner.className = 'ext-ai-owner';
       const status = element('p');
       status.setAttribute('role', 'status');
       status.setAttribute('aria-live', 'polite');
@@ -185,35 +160,20 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
       render(initial);
       const off = controls.subscribe(render);
       const summary = element('p', preview.summary);
-      details.append(identity);
-      for (const [
-        index,
-        { document, changes, diagram },
-      ] of documents.entries()) {
-        const isOnly = documents.length === 1;
-        const title = element(
-          isOnly ? 'p' : 'h3',
-          `${document.title} (${document.id})`
-        );
-        if (isOnly) {
-          details.append(title, summary);
-        } else if (index === 0) {
-          details.append(summary, title);
-        } else {
-          details.append(title);
+      details.append(owner, summary);
+      for (const item of documents) {
+        details.append(element('h3', item.document.title));
+        if (item.diagram) {
+          details.append(diagramPreview(item.diagram));
         }
-        if (diagram) {
-          details.append(diagramPreview(diagram));
-        }
-        details.append(...changes.map(changeField));
-      }
-      if (isAction) {
-        details.append(summary);
+        details.append(...changesView(item));
       }
       if (preview.details) {
         details.append(actionDetails(preview.details));
       }
-      body.append(status, details, actions);
+      const { id, version } = initial.owner;
+      details.append(exactDetails(`${id} · ${version}`, documents));
+      body.append(element('style', style), status, details, actions);
       return {
         dispose() {
           off();
