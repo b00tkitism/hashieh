@@ -925,6 +925,102 @@ await check('a presentation goes on where the view was moved', async page => {
   assert.deepEqual(await page.evaluate(() => seen), [0, 1, 2, 'end']);
 });
 
+await check('a presentation can end while the view is moved', async page => {
+  await open(page);
+  await frames(page);
+  for (const readonly of [false, true]) {
+    await page.evaluate(async readonly => {
+      stores.a.readonly = readonly;
+      window.show = await canvas.present();
+    }, readonly);
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(200);
+    await page.evaluate(() => show.dispose());
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(1000);
+    assert.deepEqual(
+      await page.evaluate(() => [
+        gfx.tool.currentToolName$.value,
+        !!document.fullscreenElement,
+      ]),
+      [readonly ? 'pan' : 'default', false]
+    );
+  }
+  // The next one is not taken for one that already runs.
+  await page.evaluate(async () => (await canvas.present()).dispose());
+});
+
+await check(
+  'presentations of two editors do not end each other',
+  async page => {
+    await open(page);
+    await frames(page);
+    await page.evaluate(async () => {
+      const show = await canvas.present();
+      window.present = gfx.tool.currentToolOption$.peek().toolType;
+      show.dispose();
+      addNote('b');
+      await openEditor('b', 'right', 'edgeless');
+      window.both = [...document.querySelectorAll('affine-edgeless-root')];
+      window.barOf = root => {
+        const widget = root.querySelector('edgeless-toolbar-widget');
+        return (widget.shadowRoot ?? widget).querySelector(
+          'presentation-toolbar'
+        );
+      };
+    });
+    assert.equal(await page.evaluate(() => both.length), 2);
+    const full = on =>
+      page.waitForFunction(on => !!document.fullscreenElement === on, on);
+    await full(false);
+    await page.waitForTimeout(500);
+    await page.evaluate(() => both[0].gfx.tool.setTool(present));
+    await full(true);
+    await page.waitForTimeout(500);
+    // As its buttons do: it goes on in the window.
+    await page.evaluate(() => barOf(both[0])._toggleFullScreen());
+    await full(false);
+    await page.waitForTimeout(500);
+    await page.evaluate(() => both[1].gfx.tool.setTool(present));
+    await full(true);
+    await page.waitForTimeout(500);
+    await page.evaluate(() => barOf(both[1])._exitPresentation());
+    await full(false);
+    await page.waitForTimeout(500);
+    await page.evaluate(() => barOf(both[0])._toggleFullScreen());
+    await full(true);
+    await page.waitForTimeout(1000);
+    assert.deepEqual(
+      await page.evaluate(() => [
+        !!document.fullscreenElement,
+        ...both.map(({ gfx }) => gfx.tool.currentToolName$.value),
+      ]),
+      [true, 'frameNavigator', 'default']
+    );
+    // The last frame is deleted while the view is moved.
+    await page.evaluate(() => {
+      const bar = barOf(both[0]);
+      bar._currentFrameIndex = bar._frames.length - 1;
+    });
+    await page.waitForTimeout(500);
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(200);
+    await page.evaluate(() =>
+      stores.a.deleteBlock(stores.a.getModelById(frames3[2]))
+    );
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(500);
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const { _frames, _currentFrameIndex } = barOf(both[0]);
+        return [_frames.length, _currentFrameIndex];
+      }),
+      [2, 1]
+    );
+  }
+);
+
 await check('a move of the view can be animated', async page => {
   await open(page);
   const move = () =>

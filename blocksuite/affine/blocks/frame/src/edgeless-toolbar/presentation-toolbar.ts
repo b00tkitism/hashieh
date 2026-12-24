@@ -174,7 +174,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
   }
 
   private _exitPresentation() {
-    hasEnded = true;
+    this._state.hasEnded = true;
     // When exit presentation mode, we need to set the tool to default or pan
     // And exit fullscreen
     if (this.edgeless.store.readonly) {
@@ -287,6 +287,15 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     }
   }
 
+  private get _state() {
+    let state = states.get(this.edgeless);
+    if (!state) {
+      state = { hasEnded: true };
+      states.set(this.edgeless, state);
+    }
+    return state;
+  }
+
   /**
    * Whether frames are shown. While the hand tool moves the view, this toolbar
    * is not on the page, and only the end of a presentation tells them apart.
@@ -295,7 +304,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     const toolType = this.gfx.tool.currentToolOption$.peek()?.toolType;
     return (
       this.edgeless.isConnected &&
-      !hasEnded &&
+      !this._state.hasEnded &&
       (toolType === PresentTool || toolType === PanTool)
     );
   }
@@ -314,7 +323,13 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             | ToolOptions<PresentTool>
             | undefined;
 
-          hasEnded = false;
+          const state = this._state;
+          if (opts?.restoredAfterPan && state.hasEnded) {
+            // It was ended while the hand tool moved the view.
+            this._exitPresentation();
+            return;
+          }
+          state.hasEnded = false;
           const isAlreadyFullscreen = !!document.fullscreenElement;
 
           if (leaving) {
@@ -337,10 +352,15 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             this._fullScreenMode = true;
           }
 
-          if (opts?.restoredAfterPan && lastIndex !== undefined) {
-            // The toolbar before the pause was another element.
-            this._currentFrameIndex = lastIndex;
-            lastIndex = undefined;
+          if (opts?.restoredAfterPan && state.index !== undefined) {
+            // The toolbar before the pause was another element. Its frame can
+            // have been deleted since.
+            this._currentFrameIndex = clamp(
+              state.index,
+              0,
+              Math.max(0, this._frames.length - 1)
+            );
+            state.index = undefined;
           }
           this._cachedIndex = this._currentFrameIndex;
           this._navigatorMode = opts?.mode ?? this._navigatorMode;
@@ -384,7 +404,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    lastIndex = this._currentFrameIndex;
+    this._state.index = this._currentFrameIndex;
   }
 
   override firstUpdated() {
@@ -591,11 +611,17 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
  */
 let leaving: Promise<void> | undefined;
 
-/** Whether the last presentation was ended, and not only paused. */
-let hasEnded = true;
-
-/** The frame at which the last toolbar was when it left the page. */
-let lastIndex: number | undefined;
+/**
+ * What outlives a toolbar, as each use of the hand tool replaces it. Editors
+ * can be side by side.
+ */
+type PresentationState = {
+  /** Whether the last presentation was ended, and not only paused. */
+  hasEnded: boolean;
+  /** The frame at which the last toolbar was when it left the page. */
+  index?: number;
+};
+const states = new WeakMap<object, PresentationState>();
 
 function leaveFullScreen() {
   const controller = new AbortController();
