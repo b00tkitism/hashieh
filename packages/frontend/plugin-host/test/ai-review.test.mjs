@@ -75,7 +75,7 @@ test('trusted proposal review shows exact escaped content, focuses rejection and
   );
   assert.equal(dialog.querySelector('script'), null);
   assert.equal(dialog.querySelector('dd p').dir, 'auto');
-  const [reject, apply] = dialog.querySelectorAll('.ext-options button');
+  const [reject, apply] = dialog.querySelectorAll('.ext-footer button');
   assert(document.activeElement === reject, 'Reject receives initial focus');
   apply.click();
   assert.equal(confirmed, 0);
@@ -185,7 +185,7 @@ async function present(context, preview, controls = {}) {
     dialog,
     show: state => listener({ ...initial, ...state }),
     status: () => dialog.querySelector('[role=status]').textContent,
-    buttons: () => [...dialog.querySelectorAll('.ext-options button')],
+    buttons: () => [...dialog.querySelectorAll('.ext-footer button')],
   };
 }
 

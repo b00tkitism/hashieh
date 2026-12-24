@@ -95,11 +95,12 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
       status.setAttribute('aria-live', 'polite');
       status.style.flexShrink = '0';
       const actions = element('div');
-      actions.className = 'ext-options';
+      actions.className = 'ext-footer';
       actions.style.flexShrink = '0';
       const button = (text: string, onClick: () => Promise<void>) => {
         const result = element('button');
         result.textContent = text;
+        result.className = 'ext-button';
         result.style.minHeight = '44px';
         result.onclick = event => {
           // Only a person can agree. Code of a page or a plugin cannot.
@@ -115,6 +116,7 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
       };
       const reject = element('button');
       reject.setAttribute('autofocus', '');
+      reject.className = 'ext-button';
       reject.style.minHeight = '44px';
       reject.onclick = () => {
         lifetime.dispose();
