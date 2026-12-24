@@ -1240,17 +1240,20 @@ await check(
     await open(page);
     await frames(page);
     const code = await codeOf(page, async () => {
-      const { requestAnimationFrame } = window;
-      window.requestAnimationFrame = () => 0;
+      // The presentation finds its bar only once the screen is full.
+      const { host } = gfx.std;
+      const { querySelector } = Element.prototype;
+      host.querySelector = selector =>
+        selector === 'edgeless-toolbar-widget'
+          ? null
+          : querySelector.call(host, selector);
       const stop = new AbortController();
-      document.addEventListener('fullscreenchange', () => stop.abort(), {
-        once: true,
-      });
-      try {
-        await canvas.present({ signal: stop.signal });
-      } finally {
-        window.requestAnimationFrame = requestAnimationFrame;
-      }
+      const onFull = () => {
+        delete host.querySelector;
+        stop.abort();
+      };
+      document.addEventListener('fullscreenchange', onFull, { once: true });
+      await canvas.present({ signal: stop.signal });
     });
     assert.equal(code[0], 'AbortError');
     await page.waitForTimeout(1000);
