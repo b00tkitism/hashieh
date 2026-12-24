@@ -6,6 +6,9 @@
 //
 // The limits are far above what a desktop needs, so that only a change of kind
 // exceeds them, such as reading everything at once or walking a note per block.
+// What is over a limit of time is measured up to three times, and fails only
+// if it was over every time: the block of a change shows each time, a pause of
+// the machine does not.
 //
 // AFFINE_SCALE_WEB    directory of the build (default apps/web/dist)
 // AFFINE_SCALE_NOTES  sizes, such as 1000,5000 (default 1000,5000,10000)
@@ -34,7 +37,11 @@ const large = { blocks: 10_000, records: 5_000 };
 /** Milliseconds and megabytes on a desktop. Times grow with a slower one. */
 const limits = {
   scanPerNote: 15,
+  // Without garbage collection, so that it is about the plugin's and the
+  // app's own work.
   longestTask: 400,
+  // With it, 32 runs on 1 or 2 processors needed 1.1 s at most: about twice that.
+  longestTaskWithGc: 2_000,
   typing: 300,
   abort: 250,
   heapMB: 150,
@@ -209,7 +216,9 @@ async function scanAll() {
   const { ctx } = window.scale;
   const tasks = [];
   const watch = new PerformanceObserver(list =>
-    list.getEntries().forEach(task => tasks.push(task.duration))
+    list
+      .getEntries()
+      .forEach(task => tasks.push([task.startTime, task.duration]))
   );
   watch.observe({ entryTypes: ['longtask'] });
   const began = performance.now();
@@ -224,7 +233,7 @@ async function scanAll() {
   const ms = performance.now() - began;
   await new Promise(done => setTimeout(done, 100));
   watch.disconnect();
-  return { ms, first, blocks, seen, longestTask: Math.max(0, ...tasks) };
+  return { ms, first, blocks, seen, tasks };
 }
 
 /** How long a scan goes on after it was cancelled. */
@@ -249,7 +258,7 @@ async function abortScan() {
   return { ms: 0, after, finished: true };
 }
 
-async function measureLarge(id, { records }) {
+async function measureLarge(id, { records }, run) {
   const { ctx } = window.scale;
   const ws = ctx.workspaces.current;
   const time = async run => {
@@ -261,9 +270,11 @@ async function measureLarge(id, { records }) {
   const [open, doc] = await time(() => ctx.docs.get(ws, id));
   const lines = doc.blocks().filter(b => b.flavour === 'affine:paragraph');
   const [parents] = await time(() => lines.forEach(b => doc.parent(b.id)));
-  const [all, kept] = await time(
-    () => lines.filter(b => doc.records(b.id).get('card')).length
+  const [all, cards] = await time(() =>
+    lines.map(b => doc.records(b.id).get('card'))
   );
+  // Only the seeded lines: the writes of an earlier run gave others a card.
+  const kept = cards.slice(0, records).filter(Boolean).length;
   if (kept !== records) {
     throw new Error(`${kept} of ${records} records`);
   }
@@ -277,8 +288,9 @@ async function measureLarge(id, { records }) {
     const line = lines[(i * 97) % lines.length].id;
     const began = performance.now();
     doc.transact(() => {
-      doc.records(line).set('card', { due: i, ease: 2.5 });
-      doc.updateBlock(line, { type: 'h3' });
+      // Other values in each run, so that each one writes.
+      doc.records(line).set('card', { due: run * 1000 + i, ease: 2.5 });
+      doc.updateBlock(line, { type: `h${run}` });
     });
     writes.push(performance.now() - began);
     await new Promise(done => setTimeout(done, 0));
@@ -311,11 +323,33 @@ process.on('uncaughtExceptionMonitor', error =>
 const browser = await chromium.launch();
 const failures = [];
 const report = { cpu, notes: [], large: undefined };
-const check = (label, value, limit) => {
-  if (value > limit * cpu) {
-    failures.push(`${label}: ${Math.round(value)}, over ${limit * cpu}`);
+
+/**
+ * `measure` returns [value, limit] by name. It runs again, at most twice, while
+ * something was over its limit in every run so far.
+ */
+async function timed(label, measure) {
+  const best = {};
+  for (let run = 1; ; run++) {
+    for (const [name, [value, limit]] of Object.entries(await measure(run))) {
+      best[name] = [Math.min(value, best[name]?.[0] ?? value), limit * cpu];
+    }
+    const over = Object.entries(best)
+      .filter(([, [value, limit]]) => value > limit)
+      .map(
+        ([name, [value, limit]]) =>
+          `${label}, ${name}: ${Math.round(value)}, over ${limit}`
+      );
+    if (!over.length) {
+      return;
+    }
+    if (run === 3) {
+      failures.push(...over.map(text => `${text} in all ${run} runs`));
+      return;
+    }
+    console.log(`Measuring again after run ${run}: ${over.join('; ')}`);
   }
-};
+}
 try {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
@@ -428,6 +462,60 @@ try {
     };
   };
 
+  /**
+   * Scan all notes under the CPU profiler, which says when garbage was
+   * collected. The longest long task, with and without that.
+   */
+  const scanProfiled = async () => {
+    await session.send('Profiler.enable');
+    await session.send('Profiler.start');
+    // The profile has a clock of its own: this call shows where it stands.
+    const mark = await page.evaluate(() =>
+      (function scaleMark() {
+        const at = performance.now();
+        while (performance.now() < at + 20);
+        return at;
+      })()
+    );
+    const { tasks, ...scan } = await page.evaluate(() =>
+      window.scale.scanAll()
+    );
+    const { profile } = await session.send('Profiler.stop');
+    const named = name =>
+      new Set(
+        profile.nodes
+          .filter(({ callFrame }) => callFrame.functionName === name)
+          .map(({ id }) => id)
+      );
+    const marks = named('scaleMark');
+    const collector = named('(garbage collector)');
+    let time = profile.startTime;
+    const times = profile.timeDeltas.map(delta => (time += delta));
+    const first = profile.samples.findIndex(id => marks.has(id));
+    assert(first >= 0, 'The profile does not show the mark');
+    // Milliseconds of the page's clock.
+    const at = index => mark + (times[index] - times[first]) / 1000;
+    const collected = profile.samples.flatMap((id, index) =>
+      collector.has(id) && index + 1 < times.length
+        ? [[at(index), at(index + 1)]]
+        : []
+    );
+    let longestTask = 0;
+    let longestTaskWithGc = 0;
+    for (const [start, duration] of tasks) {
+      let gc = 0;
+      for (const [from, to] of collected) {
+        gc += Math.max(
+          0,
+          Math.min(to, start + duration) - Math.max(from, start)
+        );
+      }
+      longestTask = Math.max(longestTask, duration - gc);
+      longestTaskWithGc = Math.max(longestTaskWithGc, duration);
+    }
+    return { ...scan, longestTask, longestTaskWithGc };
+  };
+
   await start();
   let made = 0;
   for (const size of sizes) {
@@ -437,38 +525,47 @@ try {
       [made, size]
     );
     made = size;
-    await start();
-    const quiet = await typeDuring(page.waitForTimeout(2000));
-    await session.send('HeapProfiler.collectGarbage');
-    const base = await heap();
-    const run = await typeDuring(page.evaluate(() => window.scale.scanAll()));
-    await session.send('HeapProfiler.collectGarbage');
-    const kept = (await heap()) - base;
-    const abort = await page.evaluate(() => window.scale.abortScan());
-    const { value: scan } = run;
-    assert(scan.seen.ready >= size, JSON.stringify(scan.seen));
-    assert.equal(abort.after, 0, 'Notes came after the scan was cancelled');
-    const row = {
-      notes: size,
-      blocks: scan.blocks,
-      scanMs: scan.ms,
-      firstMs: scan.first,
-      longestTaskMs: scan.longestTask,
-      typingMs: run.typing,
-      typingQuietMs: quiet.typing,
-      heapAddedMB: run.peak - base,
-      heapKeptMB: kept,
-      abortMs: abort.ms,
-    };
-    report.notes.push(row);
-    console.log(JSON.stringify(row, (_, v) => (v > 10 ? Math.round(v) : v)));
-    check(`${size} notes, ms per note`, scan.ms / size, limits.scanPerNote);
-    check(`${size} notes, longest task`, scan.longestTask, limits.longestTask);
-    check(`${size} notes, typing`, run.typing, limits.typing);
-    check(`${size} notes, cancel`, abort.ms, limits.abort);
-    if (row.heapAddedMB > limits.heapMB) {
-      failures.push(`${size} notes: ${row.heapAddedMB} MB more memory`);
-    }
+    await timed(`${size} notes`, async () => {
+      await start();
+      const quiet = await typeDuring(page.waitForTimeout(2000));
+      await session.send('HeapProfiler.collectGarbage');
+      const base = await heap();
+      const run = await typeDuring(scanProfiled());
+      await session.send('HeapProfiler.collectGarbage');
+      const kept = (await heap()) - base;
+      const abort = await page.evaluate(() => window.scale.abortScan());
+      const { value: scan } = run;
+      assert(scan.seen.ready >= size, JSON.stringify(scan.seen));
+      assert.equal(abort.after, 0, 'Notes came after the scan was cancelled');
+      const row = {
+        notes: size,
+        blocks: scan.blocks,
+        scanMs: scan.ms,
+        firstMs: scan.first,
+        longestTaskMs: scan.longestTask,
+        longestTaskWithGcMs: scan.longestTaskWithGc,
+        typingMs: run.typing,
+        typingQuietMs: quiet.typing,
+        heapAddedMB: run.peak - base,
+        heapKeptMB: kept,
+        abortMs: abort.ms,
+      };
+      report.notes.push(row);
+      console.log(JSON.stringify(row, (_, v) => (v > 10 ? Math.round(v) : v)));
+      if (row.heapAddedMB > limits.heapMB) {
+        failures.push(`${size} notes: ${row.heapAddedMB} MB more memory`);
+      }
+      return {
+        'ms per note': [scan.ms / size, limits.scanPerNote],
+        'longest task': [scan.longestTask, limits.longestTask],
+        'longest task with GC': [
+          scan.longestTaskWithGc,
+          limits.longestTaskWithGc,
+        ],
+        typing: [run.typing, limits.typing],
+        cancel: [abort.ms, limits.abort],
+      };
+    });
   }
 
   await slowDown(1);
@@ -476,19 +573,23 @@ try {
     size => window.scale.seedLarge(size),
     large
   );
-  await start();
-  const row = {
-    seedMs,
-    ...(await page.evaluate(
-      ([note, size]) => window.scale.measureLarge(note, size),
-      [note, large]
-    )),
-  };
-  report.large = row;
-  console.log(JSON.stringify(row, (_, v) => (v > 10 ? Math.round(v) : v)));
-  check('Reading the large note', row.read, limits.readLarge);
-  check('Opening the large note', row.open, limits.openLarge);
-  check('A write in the large note', row.write, limits.writeLarge);
+  await timed('The large note', async run => {
+    await start();
+    const row = {
+      seedMs,
+      ...(await page.evaluate(
+        ([note, size, run]) => window.scale.measureLarge(note, size, run),
+        [note, large, run]
+      )),
+    };
+    report.large = row;
+    console.log(JSON.stringify(row, (_, v) => (v > 10 ? Math.round(v) : v)));
+    return {
+      reading: [row.read, limits.readLarge],
+      opening: [row.open, limits.openLarge],
+      'a write': [row.write, limits.writeLarge],
+    };
+  });
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
