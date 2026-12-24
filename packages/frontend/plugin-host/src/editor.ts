@@ -439,6 +439,7 @@ export class EditorBridge {
     const native = range.value;
     if (
       !native ||
+      !range.binding?.isShown ||
       selection.value.some(s => s instanceof BlockSelection) ||
       range.getClosestBlock(native.startContainer)?.host !== editor ||
       range.getClosestBlock(native.endContainer)?.host !== editor

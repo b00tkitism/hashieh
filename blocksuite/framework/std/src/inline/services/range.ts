@@ -245,9 +245,11 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
         if (newInlineRange) {
           this._lastStartRelativePosition =
             Y.createRelativePositionFromTypeIndex(yText, newInlineRange.index);
+          // What is added right behind selected text is not selected.
           this._lastEndRelativePosition = Y.createRelativePositionFromTypeIndex(
             yText,
-            newInlineRange.index + newInlineRange.length
+            newInlineRange.index + newInlineRange.length,
+            newInlineRange.length ? -1 : 0
           );
         } else {
           this._lastStartRelativePosition = null;
@@ -284,11 +286,11 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
   unlockSyncInlineRange = () => {
     this._syncInlineRangeLock = false;
   };
-  /** Set the range, but leave the caret to a user who types in a field. */
+  /** Set the range, but not the caret, because the user is elsewhere. */
   keepInlineRange = (inlineRange: InlineRange) => {
     const isLocked = this._syncInlineRangeLock;
     this._syncInlineRangeLock = true;
-    this.editor.setInlineRange(inlineRange, true);
+    this.editor.setInlineRange(inlineRange);
     this._syncInlineRangeLock = isLocked;
   };
   /**

@@ -1,3 +1,4 @@
+import type { EditorHost } from '../../view/index.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
 
 function getClosestElement(target: EventTarget | null) {
@@ -42,6 +43,12 @@ export function shouldDeactivateEditorOnFocusOut(
   return true;
 }
 
+/**
+ * An embedder sets this key in `transaction.meta` when it edits text by itself,
+ * and not for the user. It then counts like an edit from another device.
+ */
+export const externalEdit = 'blocksuite:external-edit';
+
 /** The document only knows the outermost element around a shadow root. */
 function getFocusedElement() {
   let active = document.activeElement;
@@ -53,15 +60,20 @@ function getFocusedElement() {
 
 /**
  * Whether a control outside of the editor around `root` has the focus, such as
- * a button in a popover. The toolbars of the editor are not outside.
+ * a button in a popover. The toolbars of the editor are not outside. If nothing
+ * has the focus, one editor can still have the keys.
  */
 export function isFocusOutside(root: HTMLElement) {
+  const editorHost = root.closest<EditorHost>('editor-host');
   const active = getFocusedElement();
-  if (!active || active.contains(root)) return false;
+  if (!active || active === document.body) {
+    return editorHost?.std?.event.active === false;
+  }
+  if (active.contains(root)) return false;
   const outermost = document.activeElement;
   if (isRangeSyncExcludedTarget(outermost)) return false;
   const host = outermost?.closest('editor-host');
-  return !host || host !== root.closest('editor-host');
+  return !host || host !== editorHost;
 }
 
 /**

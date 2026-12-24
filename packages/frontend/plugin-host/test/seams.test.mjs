@@ -211,6 +211,7 @@ for (const file of [
 }
 seams['../../blocksuite/framework/std/src/inline/range/range-binding.ts'] = [
   'deleteJoinedBlock',
+  'externalEdit',
 ];
 // Every command that inserts a block in place of a blank line.
 for (const file of [

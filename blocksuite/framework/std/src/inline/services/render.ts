@@ -6,14 +6,13 @@ import * as Y from 'yjs';
 
 import type { VLine } from '../components/v-line.js';
 import type { InlineEditor } from '../inline-editor.js';
-import { isFocusOutside, isTypingOutside } from '../range/active.js';
+import {
+  externalEdit,
+  isFocusOutside,
+  isTypingOutside,
+} from '../range/active.js';
 import type { InlineRange } from '../types.js';
 import { deltaInsertsToChunks } from '../utils/delta-convert.js';
-
-// An embedder sets this key in `transaction.meta` when it edits text by itself.
-// Nobody else moves the caret then, so it has to stay with the text around it,
-// as it does for edits from other devices.
-const externalEdit = 'blocksuite:external-edit';
 
 export class RenderService<TextAttributes extends BaseTextAttributes> {
   private _pendingRemoteInlineRangeSync = false;
@@ -64,34 +63,6 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
     this.editor.rangeService.keepInlineRange(newInlineRange);
   };
 
-  private _stopWaiting: (() => void) | null = null;
-  /** Until the user comes back, the page has a wrong selection in this line. */
-  get isWaitingForUser() {
-    return !!this._stopWaiting;
-  }
-
-  /**
-   * A line that is drawn again loses its place in the selection of the page.
-   * To set that would also move the focus, so wait until the user comes back.
-   */
-  private readonly _syncOnReturn = (rootElement: HTMLElement) => {
-    const host = rootElement.closest<HTMLElement>('editor-host');
-    if (!host || this._stopWaiting || !this.editor.inlineRange$.peek()) return;
-
-    const onFocus = ({ target }: FocusEvent) => {
-      if (!(target instanceof Node && host.contains(target))) return;
-      this._stopWaiting?.();
-      if (target.contains(rootElement) && this.editor.inlineRange$.peek()) {
-        this.editor.syncInlineRange();
-      }
-    };
-    document.addEventListener('focusin', onFocus);
-    this._stopWaiting = () => {
-      document.removeEventListener('focusin', onFocus);
-      this._stopWaiting = null;
-    };
-  };
-
   private readonly _onYTextChange = (
     _: Y.YTextEvent,
     transaction: Y.Transaction
@@ -128,7 +99,6 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
       dispose: () => {
         yText.unobserve(this._onYTextChange);
         this._pendingRemoteInlineRangeSync = false;
-        this._stopWaiting?.();
       },
     });
   };
@@ -213,22 +183,26 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
       .waitForUpdate()
       .then(() => {
         if (renderVersion !== this._renderVersion) return;
-        // A line that is drawn again by itself must not take the focus out of a
-        // field or away from a button, which would then not get the next key.
+        // See the rule in `RangeBinding`.
         const keepsFocus =
           isTypingOutside(rootElement) ||
           (!this._changedByUser && isFocusOutside(rootElement));
         this._changedByUser = false;
+        const { inlineRangeProviderOverride } = this.editor;
         if (this._pendingRemoteInlineRangeSync) {
           this._pendingRemoteInlineRangeSync = false;
-          this._syncRemoteInlineRange(keepsFocus);
+          // The selection of a note already moves with the text.
+          if (!inlineRangeProviderOverride) {
+            this._syncRemoteInlineRange(keepsFocus);
+          }
         }
         this._rendering = false;
         this.editor.slots.renderComplete.next();
-        if (!keepsFocus) {
+        if (keepsFocus) return;
+        if (inlineRangeProviderOverride) {
+          this.editor.inlineRangeProvider.showSelection?.();
+        } else {
           this.editor.syncInlineRange();
-        } else if (rootElement.isConnected && isFocusOutside(rootElement)) {
-          this._syncOnReturn(rootElement);
         }
       })
       .catch(error => {

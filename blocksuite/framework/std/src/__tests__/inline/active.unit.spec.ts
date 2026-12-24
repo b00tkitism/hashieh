@@ -97,5 +97,12 @@ describe('editor active helpers', () => {
       element.focus();
       expect(isFocusOutside(line)).toBe(expected);
     }
+
+    // Without the focus, an editor can still have the keys.
+    (document.activeElement as HTMLElement).blur();
+    for (const active of [true, false]) {
+      Object.assign(host, { std: { event: { active } } });
+      expect(isFocusOutside(line)).toBe(!active);
+    }
   });
 });

@@ -4,15 +4,32 @@ import {
   deleteJoinedBlock,
 } from '@blocksuite/store';
 import throttle from 'lodash-es/throttle';
+import * as Y from 'yjs';
 
-import { TextSelection } from '../../selection/index.js';
+import { type TextRangePoint, TextSelection } from '../../selection/index.js';
 import { type BlockComponent, EditorHost } from '../../view/index.js';
 import { isBesideToken } from '../utils/token.js';
-import { isActiveInEditor } from './active.js';
+import {
+  externalEdit,
+  isActiveInEditor,
+  isRangeSyncExcludedTarget,
+} from './active.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
 import type { RangeManager } from './range-manager.js';
+type End = {
+  yText: Y.Text;
+  start: Y.RelativePosition;
+  end: Y.RelativePosition;
+};
+
 /**
  * Two-way binding between native range and text selection
+ *
+ * Only an action of the user in the editor moves the focus or the caret. When
+ * anything else happens, such as an edit by another client or by an embedder,
+ * the focused element keeps the focus, and both ends of the selection stay
+ * between the same characters. While the focus is elsewhere, the editor only
+ * remembers what is selected. It shows that when the focus returns.
  */
 export class RangeBinding {
   private _compositionStartCallback:
@@ -344,6 +361,9 @@ export class RangeBinding {
     // wait for lit updated
     this.host.updateComplete
       .then(() => {
+        const latest = this.selectionManager.find(TextSelection);
+        // By now it can have moved or gone with its text.
+        if (text && !latest?.equals(text)) return;
         const id = text?.blockId;
         const path = id && this._computePath(id);
 
@@ -378,6 +398,146 @@ export class RangeBinding {
     path: string[];
   } | null = null;
 
+  /** What is selected, in terms of the characters around it. */
+  private _ends: (End | null)[] = [];
+
+  private readonly _textOf = (at: TextRangePoint | null) =>
+    (at && this.host.store.getModelById(at.blockId)?.text?.yText) ?? null;
+
+  private readonly _rememberEnds = () => {
+    const text = this.selectionManager.find(TextSelection);
+    this._ends = [text?.from ?? null, text?.to ?? null].map(at => {
+      const yText = this._textOf(at);
+      if (!at || !yText) return null;
+      const positionOf = (index: number, side: number) =>
+        Y.createRelativePositionFromTypeIndex(
+          yText,
+          Math.min(index, yText.length),
+          side
+        );
+      return {
+        yText,
+        start: positionOf(at.index, 0),
+        // What is added right behind selected text is not selected.
+        end: positionOf(at.index + at.length, at.length ? -1 : 0),
+      };
+    });
+  };
+
+  /** Move the selection with its text, if nobody else does. */
+  private readonly _followText = (transaction: Y.Transaction) => {
+    if (this.isComposing) return;
+    if (transaction.local && !transaction.meta.has(externalEdit)) return;
+    const text = this.selectionManager.find(TextSelection);
+    if (!text) return;
+
+    const [from, to] = [text.from, text.to].map((at, i) => {
+      const yText = this._textOf(at);
+      if (!at || !yText?.doc) return null;
+      const known = this._ends[i];
+      if (known?.yText !== yText) return at;
+      const { doc } = yText;
+      const [start, end] = [known.start, known.end].map(
+        position =>
+          Y.createAbsolutePositionFromRelativePosition(position, doc)?.index ??
+          0
+      );
+      if (!text.to || !this._textOf(text.to)) {
+        return { ...at, index: start, length: Math.max(end - start, 0) };
+      }
+      // A selection over several lines has the end of one and the start of one.
+      return i
+        ? { ...at, index: 0, length: end }
+        : { ...at, index: start, length: yText.length - start };
+    });
+    const first = from ?? to;
+    const moved =
+      first &&
+      this.selectionManager.create(TextSelection, {
+        from: first,
+        to: from && to,
+        reverse: text.reverse,
+      });
+    if (moved?.equals(text)) return;
+    this.leaveCaret(() =>
+      this.selectionManager.set(
+        this.selectionManager.value.flatMap(item =>
+          item === text ? (moved ?? []) : item
+        )
+      )
+    );
+    // A line that was changed shows it once it is drawn. This one was not.
+    if (moved && (!from || (text.to && !to))) {
+      this.host.updateComplete
+        .then(() => {
+          if (isActiveInEditor(this.host)) this.showSelection(moved.blockId);
+        })
+        .catch(console.error);
+    }
+  };
+
+  /** Show the selection again if the block has an end of it. */
+  showSelection(blockId: string) {
+    const text = this.selectionManager.find(TextSelection);
+    if (!text || ![text.from.blockId, text.to?.blockId].includes(blockId)) {
+      return;
+    }
+    const range = this.rangeManager.textSelectionToRange(text);
+    if (!range) return;
+    this.rangeManager.set(range);
+    this._prevTextSelection = {
+      selection: text,
+      path: this._computePath(text.blockId),
+    };
+  }
+
+  /** Whether the page has the selection of the editor, or a newer one. */
+  get isShown() {
+    const text = this.selectionManager.find(TextSelection);
+    const shown = this._prevTextSelection?.selection;
+    return text && shown ? text.equals(shown) : !text && !shown;
+  }
+
+  /** Set while the focus is not in a text of this editor. */
+  private _away: { hadText: boolean } | null = null;
+
+  private _isInText(target: EventTarget | null): target is Element {
+    return (
+      target === this.host ||
+      (target instanceof Element &&
+        this.host.contains(target) &&
+        target.matches('[contenteditable="true"]'))
+    );
+  }
+
+  private readonly _onFocusOut = ({ target, relatedTarget }: FocusEvent) => {
+    if (this._isInText(target) && !this._isInText(relatedTarget)) {
+      this._away = { hadText: !!this.selectionManager.find(TextSelection) };
+    }
+  };
+
+  private readonly _onFocusIn = ({ target }: FocusEvent) => {
+    const away = this._away;
+    if (!away || !this._isInText(target)) return;
+    this._away = null;
+    const text = this.selectionManager.find(TextSelection);
+    if (
+      !text ||
+      // A pointer puts the caret where it is.
+      this.host.matches(':active') ||
+      // The editor goes to a cell, unless an embedder has selected the text
+      // while the user of a cell was away.
+      (away.hadText && isRangeSyncExcludedTarget(target))
+    ) {
+      return;
+    }
+    // The lines have not heard of changes.
+    this.leaveCaret(() =>
+      this.selectionManager.set([...this.selectionManager.value])
+    );
+    this.showSelection(text.blockId);
+  };
+
   isComposing = false;
 
   private _leavesCaret = false;
@@ -408,6 +568,20 @@ export class RangeBinding {
     this.host.disposables.add(
       this.selectionManager.slots.changed.subscribe(this._onStdSelectionChanged)
     );
+
+    this.host.disposables.add(
+      this.selectionManager.slots.changed.subscribe(this._rememberEnds)
+    );
+    const { spaceDoc } = this.host.store;
+    // The editor may have changed the text since then.
+    spaceDoc.on('beforeTransaction', this._rememberEnds);
+    spaceDoc.on('afterTransaction', this._followText);
+    this.host.disposables.add(() => {
+      spaceDoc.off('beforeTransaction', this._rememberEnds);
+      spaceDoc.off('afterTransaction', this._followText);
+    });
+    this.host.disposables.addFromEvent(document, 'focusout', this._onFocusOut);
+    this.host.disposables.addFromEvent(document, 'focusin', this._onFocusIn);
 
     this.host.disposables.addFromEvent(
       document,

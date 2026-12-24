@@ -6,8 +6,11 @@ import {
   getAndroidIMEBridge,
   isAndroidIME,
 } from '../../event/android-ime.js';
+import { TextSelection } from '../../selection/index.js';
+import type { EditorHost } from '../../view/index.js';
 import { INLINE_ROOT_ATTR } from '../consts.js';
 import type { InlineEditor } from '../inline-editor.js';
+import { isFocusOutside, isTypingOutside } from '../range/active.js';
 import type { InlineRange } from '../types.js';
 import {
   growOverTokens,
@@ -628,7 +631,13 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     if (!rootElement) return;
 
     const previousInlineRange = this.editor.getInlineRange();
-    if (this._isComposing || this.editor.renderService.isWaitingForUser) {
+    if (this._isComposing) {
+      return;
+    }
+    // The page then selects something else, or a wrong place in a text that has
+    // been drawn again. This text shows its range when the user returns.
+    if (isTypingOutside(rootElement) || isFocusOutside(rootElement)) {
+      this._isAway = true;
       return;
     }
 
@@ -672,6 +681,29 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }
   };
 
+  /** Whether the focus has left the editor or title with this text. */
+  private _isAway = false;
+
+  /** See the rule in `RangeBinding`, which does this for the text of blocks. */
+  private readonly _onFocusIn = ({ target }: FocusEvent) => {
+    const { rootElement } = this.editor;
+    if (!rootElement || !this.editor.getInlineRange()) return;
+    if (isTypingOutside(rootElement) || isFocusOutside(rootElement)) {
+      this._isAway = true;
+    } else if (this._isAway) {
+      this._isAway = false;
+      const host = rootElement.closest<EditorHost>('editor-host');
+      if (
+        target instanceof HTMLElement &&
+        target.contains(rootElement) &&
+        !target.matches(':active') &&
+        !host?.std.selection.find(TextSelection)
+      ) {
+        this.editor.syncInlineRange();
+      }
+    }
+  };
+
   mount = () => {
     const eventSource = this.editor.eventSource;
     const rootElement = this.editor.rootElement;
@@ -681,6 +713,11 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
         document,
         'selectionchange',
         this._onSelectionChange
+      );
+      this.editor.disposables.addFromEvent(
+        document,
+        'focusin',
+        this._onFocusIn
       );
     }
 
