@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { createHost, fixture } from './host-fixture.mjs';
+import { createHost, fixture, memory } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
 
 const a = 'org.example.consumer';
@@ -441,6 +441,87 @@ test('activate() reports a provider that fails, and can be given up', async t =>
   await delay(250);
 });
 
+test('activate() waits for a provider that is still loading', async t => {
+  const runtime = createHost();
+  t.after(() => runtime.enable(a, false).catch(() => {}));
+  let load = async () => ({});
+  await runtime.load([
+    fixture(a, optional, { activate: ctx => ctx }),
+    { ...fixture(b), load: () => load() },
+  ]);
+  await runtime.start();
+  const { plugins } = await runtime.activate(a);
+  await runtime.enable(b, false);
+
+  let finish;
+  const slowly = plugin => {
+    load = () => new Promise(resolve => (finish = () => resolve(plugin)));
+    const enabling = runtime.enable(b, true);
+    return delay(20).then(() => ({ enabling }));
+  };
+  const first = await slowly({});
+  assert.equal(plugins.status(b).reason, 'not-started');
+  assert.notEqual(runtime.entries.get(b).status, 'configured');
+  await rejectsSoon(plugins.activate(b, { timeoutMs: 10 }), {
+    code: 'timeout',
+  });
+  const waiting = plugins.activate(b);
+  finish();
+  assert.equal((await waiting).status, 'available');
+  await first.enabling;
+  await runtime.enable(b, false);
+
+  // What it turned out to be, and not only that it is unavailable.
+  const second = await slowly({ configure() {} });
+  const refused = plugins.activate(b);
+  finish();
+  await rejectsSoon(refused, { code: 'unavailable', provider: b });
+  await assert.rejects(refused, /it is pending-reload/);
+  await second.enabling;
+});
+
+test('a plugin that is on but cannot run is not called switched off', async t => {
+  t.mock.method(console, 'error', () => {});
+  const reasonFor = async (changes, plugin, storage = memory()) => {
+    const runtime = createHost({ storage });
+    await runtime.load([
+      fixture(a, optional, { activate: ctx => ctx }),
+      fixture(b, changes, plugin),
+    ]);
+    await runtime.start();
+    const { plugins } = await runtime.activate(a);
+    await runtime.activate(b).catch(() => {});
+    const { reason } = plugins.status(b);
+    const { status } = runtime.entries.get(b);
+    await runtime.enable(a, false);
+    return [reason, status];
+  };
+  assert.deepEqual(
+    await reasonFor({ dependencies: { 'org.example.none': '^1' } }),
+    ['blocked', 'disabled']
+  );
+  assert.deepEqual(await reasonFor({ platforms: ['ios'] }), [
+    'blocked',
+    'disabled',
+  ]);
+  const storage = memory();
+  const seen = [];
+  for (let start = 0; start < 4; start++) {
+    const failing = {
+      activate() {
+        throw new Error('No room');
+      },
+    };
+    seen.push(await reasonFor({}, failing, storage));
+  }
+  assert.deepEqual(seen, [
+    ['failed', 'failed'],
+    ['failed', 'failed'],
+    ['failed', 'failed'],
+    ['failed', 'disabled'],
+  ]);
+});
+
 test('commands of another plugin get copies, and end with either plugin', async t => {
   const logged = t.mock.method(console, 'debug', () => {});
   let kept;
@@ -567,6 +648,53 @@ test("AFFiNE's commands are listed on request and take no arguments", async t =>
   assert.deepEqual(ran, ['affine:go']);
 });
 
+test('a click or an event while a plugin starts runs the command once it can', async t => {
+  const c = 'org.example.dependent';
+  const contexts = {};
+  let ready = false;
+  const runtime = createHost({ timeout: 2000 });
+  t.after(() => runtime.enable(b, false).catch(() => {}));
+  await runtime.load([
+    fixture(
+      b,
+      command('provider.run', { optionalDependencies: { [c]: '^1' } }),
+      {
+        async activate(ctx) {
+          contexts.b = ctx;
+          ctx.commands.register('provider.run', () => ready);
+          await delay(200);
+          ready = true;
+        },
+      }
+    ),
+    fixture(c, command('dependent.run', { dependencies: { [b]: '^1' } }), {
+      activate: ctx => void ctx.commands.register('dependent.run', () => ready),
+    }),
+  ]);
+  await runtime.start();
+  // Also after a restart, whose time counts anew.
+  for (let run = 0; run < 2; run++) {
+    ready = false;
+    const starting = runtime.activate(b);
+    await delay(50);
+    const { commands, plugins } = contexts.b;
+    assert.deepEqual(
+      await Promise.all([
+        commands.execute('provider.run'),
+        commands.execute('dependent.run'),
+        plugins.activate(c).then(({ status }) => status),
+      ]),
+      [true, true, 'available']
+    );
+    await starting;
+    assert.equal(runtime.entries.get(b).status, 'active');
+    await runtime.enable(b, false);
+    await delay(run ? 0 : 1000);
+    await runtime.enable(b, true);
+    await runtime.enable(c, true);
+  }
+});
+
 test('a starting plugin cannot wait for itself or for one that waits for it', async t => {
   const failures = {};
   const attempt = async (name, work) => {
@@ -575,7 +703,8 @@ test('a starting plugin cannot wait for itself or for one that waits for it', as
     assert(performance.now() - started < 1000, `${name} waited`);
   };
   const c = 'org.example.dependent';
-  const runtime = createHost();
+  // The host waits for half of this time, in case activate() does not wait.
+  const runtime = createHost({ timeout: 1000 });
   await runtime.load([
     fixture(
       b,
@@ -632,4 +761,25 @@ test('the palette names the commands of the app', async () => {
     ).nativeCommands(),
     []
   );
+});
+
+test('chat hears why a plugin that is on does not run', async t => {
+  const { describePlugins } = await loadModule('../src/ai-plugins.ts');
+  const off = fixture(a);
+  off.enabled = false;
+  const runtime = createHost();
+  t.after(() => runtime.enable(a, false).catch(() => {}));
+  await runtime.load([
+    off,
+    fixture(b, { dependencies: { 'org.example.none': '^1' } }),
+  ]);
+  const { plugins } = describePlugins(runtime);
+  assert.deepEqual(
+    plugins.map(({ id, state, why }) => ({ id, state, why })),
+    [
+      { id: a, state: 'off', why: 'The user has not turned it on.' },
+      { id: b, state: 'off', why: runtime.entries.get(b).reason },
+    ]
+  );
+  assert.match(plugins[1].why, /org\.example\.none/);
 });

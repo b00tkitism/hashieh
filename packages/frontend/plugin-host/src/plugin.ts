@@ -140,6 +140,14 @@ export type Source = {
 };
 
 export type Handler = (...args: unknown[]) => unknown;
+
+/** A command that a running plugin adds, with what it does. */
+export type AddedCommand<Args extends unknown[]> = Omit<
+  Manifest['contributes']['commands'][number],
+  'menus' | 'docs'
+> & {
+  run(...args: Args): unknown;
+};
 export type Mount = (
   el: HTMLElement,
   props: Record<string, unknown>

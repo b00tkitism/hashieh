@@ -27,6 +27,7 @@ import {
 } from './manifest';
 import { PluginAuth } from './oauth';
 import {
+  type AddedCommand,
   type DownloadOptions,
   type Entry,
   type Handler,
@@ -121,6 +122,7 @@ export type BrokenDependent = {
 
 /** How long the code of a developer build may take, breakpoints included. */
 const developmentTimeout = 600_000;
+const activationTimeoutMs = 10_000;
 
 /** What else is saved about the decisions that end with a removal. */
 const removedKeys = [
@@ -194,6 +196,10 @@ export class Host {
   private readonly handlers = new Map<string, Handler>();
   /** What a starting plugin waits for, besides the plugins it requires. */
   private readonly waits = new Set<{ from: Entry; to: Entry }>();
+  /** When activate() of a starting plugin was called. */
+  private readonly begun = new WeakMap<Entry, number>();
+  /** Settles once the code of an enabled plugin was read, or could not be. */
+  readonly loading = new WeakMap<Entry, Promise<void>>();
   readonly pluginEvents = new PluginEvents();
   private readonly preferences: PluginPreferences;
   private transitions = Promise.resolve();
@@ -497,7 +503,7 @@ export class Host {
   }
 
   /** The host keeps it off after failed or unfinished starts. */
-  private isSwitchedOff({ failures, crashes, source }: Entry) {
+  isSwitchedOff({ failures, crashes, source }: Entry) {
     return (
       (failures >= maxStrikes && !source.development) || crashes >= maxCrashes
     );
@@ -505,7 +511,9 @@ export class Host {
 
   /** A developer may stop its code at a breakpoint for a long time. */
   private timeoutFor({ source }: Entry) {
-    return source.development ? developmentTimeout : this.options.timeout;
+    return source.development
+      ? developmentTimeout
+      : (this.options.timeout ?? activationTimeoutMs);
   }
 
   private createEntry(source: Source, manifest: Manifest): Entry {
@@ -1024,11 +1032,9 @@ export class Host {
    * Add a command that the manifest cannot know, such as one for each saved
    * template. It lasts until the plugin stops or disposes of it.
    */
-  addCommand(
+  addCommand<Args extends unknown[]>(
     entry: Entry,
-    options: Omit<Command, 'menus' | 'docs'> & {
-      run(...args: Json[]): unknown;
-    }
+    options: AddedCommand<Args>
   ) {
     const { run, ...declared } = options;
     // The same rules as in a manifest, also for the permissions it needs.
@@ -1179,6 +1185,7 @@ export class Host {
       return entry.pending;
     }
     const generation = entry.generation;
+    this.begun.delete(entry);
     entry.pending = Promise.resolve()
       .then(async () => {
         for (const dependency of Object.keys(entry.manifest.dependencies)) {
@@ -1199,10 +1206,10 @@ export class Host {
           'activate',
           () =>
             entry.timings.measure('activate', () =>
-              bounded(
-                () => entry.plugin?.activate?.(this.context(entry)),
-                this.timeoutFor(entry)
-              )
+              bounded(() => {
+                this.begun.set(entry, performance.now());
+                return entry.plugin?.activate?.(this.context(entry));
+              }, this.timeoutFor(entry))
             )
         );
         if (generation !== entry.generation) {
@@ -1365,24 +1372,49 @@ export class Host {
   }
 
   /**
-   * Start what a plugin has asked for. A plugin that is starting itself must
-   * not wait for something that waits for it: both would time out.
+   * Start what a plugin has asked for. If that waits for the plugin, which is
+   * starting itself, activate() must not wait for it: both would time out. A
+   * click or an event may, and nothing tells the two apart. So wait, but give
+   * up while activate() has time left to go on without it.
    */
-  activateFor(caller: Entry, target: Entry, what: string): Promise<unknown> {
+  async activateFor(
+    caller: Entry,
+    target: Entry,
+    what: string
+  ): Promise<unknown> {
     const { id } = target.manifest;
     if (!this.isStarting(caller) || target.status === 'active') {
       return this.activate(id);
     }
+    const work = [this.activate(id)];
+    let timer: ReturnType<typeof setTimeout> | undefined;
     if (this.waitsFor(target, caller)) {
-      throw new PluginError(
-        'unavailable',
-        `${what} unavailable until activation finishes. activate() of ${caller.manifest.id} must not wait for it.`,
-        { provider: id }
+      // Another one in the circle may have begun earlier, and ends earlier.
+      const begun = [...this.entries.values()]
+        .filter(entry => this.isStarting(entry) && this.waitsFor(entry, caller))
+        .map(entry => this.begun.get(entry) ?? performance.now());
+      // Not the longer time of a build in development, whose author waits.
+      const patience = (this.options.timeout ?? activationTimeoutMs) / 2;
+      const left = Math.min(...begun) + patience - performance.now();
+      work.push(
+        new Promise((_, reject) => {
+          const error = new PluginError(
+            'unavailable',
+            `${what} unavailable until activation finishes. activate() of ${caller.manifest.id} must not wait for it.`,
+            { provider: id }
+          );
+          timer = setTimeout(() => reject(error), Math.max(left, 0));
+        })
       );
     }
     const wait = { from: caller, to: target };
     this.waits.add(wait);
-    return this.activate(id).finally(() => this.waits.delete(wait));
+    try {
+      return await Promise.race(work);
+    } finally {
+      clearTimeout(timer);
+      this.waits.delete(wait);
+    }
   }
 
   private isStarting({ status, pending }: Entry) {
@@ -1408,7 +1440,7 @@ export class Host {
     return next.some((item): boolean => this.waitsFor(item, target, seen));
   }
 
-  /** Start the owner of a command. If `start` throws, nothing else starts. */
+  /** Start the owner of a command, and what waits for that command. */
   async startOwner(id: string, start: () => Promise<unknown>) {
     const started = start();
     // Direct plugin execution bypasses the app's command registry. Activation
@@ -2567,7 +2599,9 @@ export class Host {
     entry.lifetime = new Lifetime(timings, manifest.id, problems);
     entry.status = 'discovered';
     if (!this.options.managementOnly) {
-      await this.configure(entry, 'enable');
+      const loading = this.configure(entry, 'enable');
+      this.loading.set(entry, loading);
+      await loading;
     }
   }
 

@@ -54,9 +54,15 @@ export class PluginEvents {
   }
 }
 
-function reasonOf({ status }: Entry): Reason {
+function reasonOf(host: Host, entry: Entry): Reason {
+  const { status, source } = entry;
   switch (status) {
     case 'disabled':
+      // The user switched it on, but the host keeps it off.
+      if (source.enabled) {
+        return host.isSwitchedOff(entry) ? 'failed' : 'blocked';
+      }
+      return status;
     case 'failed':
     case 'blocked':
       return status;
@@ -207,7 +213,7 @@ export function services(host: Host, entry: Entry, check: () => void) {
     }
     return provider.status === 'active' && !provider.lifetime.disposed
       ? { status: 'available', version }
-      : { status: 'inactive', version, reason: reasonOf(provider) };
+      : { status: 'inactive', version, reason: reasonOf(host, provider) };
   }
 
   async function invoke(
@@ -350,29 +356,49 @@ export function services(host: Host, entry: Entry, check: () => void) {
     async activate(id: string, { signal, timeoutMs }: CallOptions = {}) {
       check();
       checkTimeout(timeoutMs);
-      const { status: now, reason } = status(id);
-      signal?.throwIfAborted();
-      const provider = host.entries.get(id);
-      if (now === 'available') {
-        return status(id);
-      }
-      if (!provider || reason !== 'not-started') {
-        throw new PluginError(
-          'unavailable',
-          `Cannot start ${id}: it is ${reason ?? now}`,
-          { provider: id }
-        );
-      }
-      await until(
-        [callerStopped(entry), cancelled(signal)],
-        () =>
-          host.activateFor(entry, provider, id).catch(cause => {
+      /** The provider, if it still has to start. */
+      const waiting = () => {
+        const { status: now, reason } = status(id);
+        const provider = host.entries.get(id);
+        if (now === 'available') {
+          return undefined;
+        }
+        if (!provider || reason !== 'not-started') {
+          throw new PluginError(
+            'unavailable',
+            `Cannot start ${id}: it is ${reason ?? now}`,
+            { provider: id }
+          );
+        }
+        return provider;
+      };
+      const start = async (stopped: AbortSignal) => {
+        const enabled = waiting();
+        const loading = enabled && host.loading.get(enabled);
+        if (loading) {
+          // The user has just switched it on. What became of it shows below.
+          await until([providerStopped(enabled)], () => loading).catch(
+            () => {}
+          );
+        }
+        // Do not start it for a caller that has given up meanwhile.
+        stopped.throwIfAborted();
+        const provider = waiting();
+        if (provider) {
+          await host.activateFor(entry, provider, id).catch(cause => {
             throw new PluginError(
               'unavailable',
               `${id} could not start: ${errorText(cause)}`,
               { provider: id, cause }
             );
-          }),
+          });
+        }
+      };
+      status(id);
+      signal?.throwIfAborted();
+      await until(
+        [callerStopped(entry), cancelled(signal)],
+        start,
         timeoutMs === undefined ? undefined : { ms: timeoutMs, provider: id }
       );
       return status(id);

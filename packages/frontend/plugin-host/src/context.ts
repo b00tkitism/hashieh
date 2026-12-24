@@ -10,7 +10,6 @@ import { platformFiles } from './files';
 import type { Host } from './host';
 import { i18nAPI, Translations } from './i18n';
 import { noteOpener } from './input-shared';
-import type { Json } from './json';
 import { abortable } from './lifetime';
 import { localStorageAPI } from './local';
 import { pluginLog } from './log';
@@ -18,7 +17,7 @@ import { moduleVersions } from './module-versions';
 import { networkAPI, type NetworkOptions } from './net';
 import { openExternal } from './oauth';
 import { platformUI } from './platform-ui';
-import type { Entry, Handler, Mount, Options } from './plugin';
+import type { AddedCommand, Entry, Handler, Mount, Options } from './plugin';
 import type { PluginPreferences } from './preferences';
 import { schedules } from './schedule';
 import { features, type SdkVersion } from './sdk-version';
@@ -256,12 +255,15 @@ export function createContext(
     commands: {
       ...actions.commands,
       ...host.docMenus.context(manifest.contributes, lifetime),
-      register: (key: string, fn: (...args: Json[]) => unknown) => {
+      register: <Args extends unknown[]>(
+        key: string,
+        fn: (...args: Args) => unknown
+      ) => {
         checkInteractive();
-        // Callers pass JSON; the host itself forwards arguments untyped.
+        // The author names the types. Callers and the host pass any value.
         return host.registerHandler(entry, key, fn as Handler);
       },
-      add: (command: Parameters<typeof host.addCommand>[1]) => {
+      add: <Args extends unknown[]>(command: AddedCommand<Args>) => {
         checkInteractive();
         return host.addCommand(entry, command);
       },

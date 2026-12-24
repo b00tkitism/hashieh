@@ -52,7 +52,7 @@ const text = (value: string, maximum = 200) =>
  * Only the host's own words. What a plugin's code threw can hold parts of a
  * note, so chat does not get it.
  */
-function stateOf({ status, reason, unread }: Entry) {
+function stateOf({ status, reason, unread, source }: Entry) {
   if (isEnabled(status)) {
     return { state: 'on' };
   }
@@ -61,7 +61,13 @@ function stateOf({ status, reason, unread }: Entry) {
   }
   switch (status) {
     case 'disabled':
-      return { state: 'off', why: 'The user has not turned it on.' };
+      return {
+        state: 'off',
+        // The host can keep off what the user turned on, and says why.
+        why: text(
+          (source.enabled && reason) || 'The user has not turned it on.'
+        ),
+      };
     case 'blocked':
       return {
         state: 'off',
