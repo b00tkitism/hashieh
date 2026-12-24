@@ -35,14 +35,28 @@ export function parseMessages(text: string): ReadonlyMap<string, string> {
   );
 }
 
-/** The listed language tag that suits the user's language best. */
-export function matchLocale(available: readonly string[], language: string) {
-  const byName = new Map(available.map(tag => [tag.toLowerCase(), tag]));
-  const parts = language.toLowerCase().split('-');
-  // Chinese is written in two ways, which the region decides.
+/**
+ * The parts of a tag. Chinese is written in two ways, which the region decides
+ * where a tag names no script.
+ */
+function subtags(tag: string) {
+  const parts = tag.toLowerCase().split('-');
   if (parts[0] === 'zh' && parts[1] !== 'hans' && parts[1] !== 'hant') {
     parts.splice(1, 0, /^(tw|hk|mo)$/.test(parts[1]) ? 'hant' : 'hans');
   }
+  return parts;
+}
+
+/** The listed language tag that suits the user's language best. */
+export function matchLocale(available: readonly string[], language: string) {
+  // A listed "zh" names no script, and so suits both.
+  const byName = new Map(
+    available.map(tag => {
+      const name = tag.toLowerCase();
+      return [name === 'zh' ? name : subtags(name).join('-'), tag];
+    })
+  );
+  const parts = subtags(language);
   for (let length = parts.length; length; length--) {
     const found = byName.get(parts.slice(0, length).join('-'));
     if (found) {
@@ -51,9 +65,11 @@ export function matchLocale(available: readonly string[], language: string) {
   }
   // "pt" suits "pt-BR" better than another language does. Not across the two
   // Chinese scripts.
-  return parts[0] === 'zh'
-    ? undefined
-    : available.find(tag => tag.toLowerCase().split('-')[0] === parts[0]);
+  const script = parts[0] === 'zh' ? 2 : 1;
+  const wanted = parts.slice(0, script).join('-');
+  return available.find(
+    tag => subtags(tag).slice(0, script).join('-') === wanted
+  );
 }
 
 /** The texts of one revision of a plugin, in the language in use. */

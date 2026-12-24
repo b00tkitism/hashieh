@@ -35,6 +35,35 @@ test('a language tag picks the closest texts', async () => {
   assert.equal(matchLocale(['zh-Hans'], 'zh-TW'), undefined);
 });
 
+test('a tag that names a Chinese region stands for its script', async () => {
+  const { matchLocale } = await loadModule('../src/i18n.ts');
+  for (const [available, language, tag] of [
+    [['en', 'zh-CN'], 'zh-Hans', 'zh-CN'],
+    [['en', 'zh-CN'], 'zh', 'zh-CN'],
+    [['en', 'zh-CN'], 'zh-SG', 'zh-CN'],
+    [['en', 'zh-TW'], 'zh-Hant', 'zh-TW'],
+    [['en', 'zh-TW'], 'zh-HK', 'zh-TW'],
+    [['en', 'zh-HK'], 'zh-Hant-TW', 'zh-HK'],
+    [['en', 'zh-Hans-CN'], 'zh-Hans', 'zh-Hans-CN'],
+    [['en', 'zh-CN', 'zh-TW'], 'zh-Hant', 'zh-TW'],
+    [['en', 'zh-Hant', 'zh-TW'], 'zh-TW', 'zh-TW'],
+    [['en', 'zh-TW', 'zh-Hant'], 'zh-HK', 'zh-Hant'],
+    [['en', 'zh-CN', 'zh-Hans'], 'zh-Hans', 'zh-Hans'],
+    [['en', 'zh-CN'], 'zh-TW', undefined],
+    [['en', 'zh-CN'], 'zh-Hant', undefined],
+    [['en', 'zh-TW'], 'zh-Hans', undefined],
+    // Without a region a tag stands for Chinese of either script.
+    [['en', 'zh'], 'zh-Hant', 'zh'],
+    [['en', 'zh'], 'zh-CN', 'zh'],
+  ]) {
+    assert.equal(
+      matchLocale(available, language),
+      tag,
+      `${language} of ${available}`
+    );
+  }
+});
+
 test('texts fall back to the first language, then to the key', async () => {
   const { Translations, parseMessages } = await loadModule('../src/i18n.ts');
   const files = {
