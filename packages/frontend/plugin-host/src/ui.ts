@@ -90,7 +90,13 @@ function rememberFocus() {
     return start &&
       element?.contains(start) &&
       !parent?.closest('[data-v-root]')
-      ? range?.cloneRange()
+      ? {
+          range: range.cloneRange(),
+          // A range does not know at which end the user was.
+          reverse:
+            selection?.focusNode === start &&
+            selection.focusOffset === range.startOffset,
+        }
       : undefined;
   };
   let saved = selected();
@@ -103,7 +109,7 @@ function rememberFocus() {
     /** Call before the panel closes, which can already move the selection. */
     prepare() {
       // It may have been set on purpose while the panel was open.
-      const range = selected() ? undefined : saved;
+      const text = selected() ? undefined : saved;
       return () => {
         // A cell of a database goes away when something else is selected.
         const target = element?.isConnected ? element : editor;
@@ -128,10 +134,13 @@ function rememberFocus() {
           // As if the pointer came back to it.
           active.dispatchEvent(new Event('pointerenter'));
         }
-        if (range && target.isContentEditable) {
-          const selection = document.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
+        if (text && target.isContentEditable) {
+          const { startContainer, startOffset, endContainer, endOffset } =
+            text.range;
+          const start = [startContainer, startOffset] as const;
+          const end = [endContainer, endOffset] as const;
+          const [anchor, focus] = text.reverse ? [end, start] : [start, end];
+          document.getSelection()?.setBaseAndExtent(...anchor, ...focus);
         }
       };
     },

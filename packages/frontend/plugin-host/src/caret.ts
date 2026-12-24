@@ -206,6 +206,7 @@ export class KeptSelection {
   private readonly text;
   private readonly cell;
   private readonly at;
+  private readonly reverse;
 
   constructor(private readonly editor: EditorHost) {
     const { range, selection } = editor.std;
@@ -223,6 +224,7 @@ export class KeptSelection {
         : element.closest<InlineRootElement>('[data-v-root]')?.inlineEditor;
     // What the cell knows lags behind the keys.
     this.at = (native && this.cell?.toInlineRange(native)) || undefined;
+    this.reverse = range.isReversed;
   }
 
   get isInText() {
@@ -261,7 +263,7 @@ export class KeptSelection {
       range.syncTextSelectionToRange(text);
     } else if (cell && at && drawn) {
       cell.setInlineRange(at);
-      range.set(drawn);
+      range.set(drawn, this.reverse);
     } else {
       document.getSelection()?.removeAllRanges();
     }
@@ -340,7 +342,7 @@ export class KeptSelection {
         const drawn = cell.toDomRange(at);
         editor.focus({ preventScroll: true });
         if (drawn) {
-          range.set(drawn);
+          range.set(drawn, this.reverse);
         }
       } else {
         // By now it has also put the caret at the place of the paste, and

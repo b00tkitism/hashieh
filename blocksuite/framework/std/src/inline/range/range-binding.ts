@@ -15,6 +15,7 @@ import {
   isRangeSyncExcludedTarget,
 } from './active.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
+import { isSelectionReversed } from './native-selection.js';
 import type { RangeManager } from './range-manager.js';
 type End = {
   yText: Y.Text;
@@ -292,13 +293,7 @@ export class RangeBinding {
     );
     if (inlineEditor?.isComposing) return;
 
-    const isRangeReversed =
-      !!selection.anchorNode &&
-      !!selection.focusNode &&
-      (selection.anchorNode === selection.focusNode
-        ? selection.anchorOffset > selection.focusOffset
-        : selection.anchorNode.compareDocumentPosition(selection.focusNode) ===
-          Node.DOCUMENT_POSITION_PRECEDING);
+    const isRangeReversed = isSelectionReversed(selection);
     const textSelection = this.rangeManager?.rangeToTextSelection(
       range,
       isRangeReversed
@@ -484,7 +479,7 @@ export class RangeBinding {
     }
     const range = this.rangeManager.textSelectionToRange(text);
     if (!range) return;
-    this.rangeManager.set(range);
+    this.rangeManager.set(range, text.reverse);
     this._prevTextSelection = {
       selection: text,
       path: this._computePath(text.blockId),

@@ -24,7 +24,7 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
 
   private _renderVersion = 0;
 
-  private readonly _syncRemoteInlineRange = (keepsFocus: boolean) => {
+  private readonly _syncRemoteInlineRange = () => {
     const inlineRange = this.editor.inlineRange$.peek();
     if (!inlineRange) return;
 
@@ -56,10 +56,7 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
     };
     if (!this.editor.isValidInlineRange(newInlineRange)) return;
 
-    if (!keepsFocus) {
-      this.editor.setInlineRange(newInlineRange);
-      return;
-    }
+    // It is shown when the text has been drawn.
     this.editor.rangeService.keepInlineRange(newInlineRange);
   };
 
@@ -193,7 +190,7 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
           this._pendingRemoteInlineRangeSync = false;
           // The selection of a note already moves with the text.
           if (!inlineRangeProviderOverride) {
-            this._syncRemoteInlineRange(keepsFocus);
+            this._syncRemoteInlineRange();
           }
         }
         this._rendering = false;

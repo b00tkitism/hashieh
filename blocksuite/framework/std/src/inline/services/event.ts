@@ -11,6 +11,7 @@ import type { EditorHost } from '../../view/index.js';
 import { INLINE_ROOT_ATTR } from '../consts.js';
 import type { InlineEditor } from '../inline-editor.js';
 import { isFocusOutside, isTypingOutside } from '../range/active.js';
+import { isSelectionReversed } from '../range/native-selection.js';
 import type { InlineRange } from '../types.js';
 import {
   growOverTokens,
@@ -673,6 +674,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       }
     }
 
+    this.editor.rangeService.isReversed = isSelectionReversed(selection);
     const inlineRange = this.editor.toInlineRange(selection.getRangeAt(0));
     if (!isMaybeInlineRangeEqual(previousInlineRange, inlineRange)) {
       this.editor.rangeService.lockSyncInlineRange();

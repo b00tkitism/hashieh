@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 
 import type { VLine } from '../components/v-line.js';
 import type { InlineEditor } from '../inline-editor.js';
+import { selectRange } from '../range/native-selection.js';
 import type { InlineRange, TextPoint } from '../types.js';
 import { isInEmbedGap } from '../utils/embed.js';
 import { isMaybeInlineRangeEqual } from '../utils/inline-range.js';
@@ -17,6 +18,9 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
   private _lastEndRelativePosition: Y.RelativePosition | null = null;
 
   private _lastStartRelativePosition: Y.RelativePosition | null = null;
+
+  /** Whether the user selected the range from its end to its start. */
+  isReversed = false;
 
   focusEnd = (): void => {
     this.editor.setInlineRange({
@@ -259,6 +263,7 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
         if (editor.inlineRangeProviderOverride) return;
         // A sync that waits for the text to be drawn would miss the lock.
         if (this._syncInlineRangeLock) return;
+        this.isReversed = false;
 
         if (this.editor.renderService.rendering) {
           const subscription = editor.slots.renderComplete.subscribe(() => {
@@ -316,8 +321,7 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
         try {
           const newRange = this.toDomRange(inlineRange);
           if (newRange) {
-            selection.removeAllRanges();
-            selection.addRange(newRange);
+            selectRange(newRange, this.isReversed);
             this.editor.rootElement.focus();
 
             this.editor.slots.inlineRangeSync.next(newRange);

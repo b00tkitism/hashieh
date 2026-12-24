@@ -5,6 +5,7 @@ import { BLOCK_ID_ATTR } from '../../view/index.js';
 import { INLINE_ROOT_ATTR } from '../consts.js';
 import type { InlineRootElement } from '../inline-editor.js';
 import { RANGE_QUERY_EXCLUDE_ATTR, RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
+import { isSelectionReversed, selectRange } from './native-selection.js';
 import { RangeBinding } from './range-binding.js';
 
 /**
@@ -22,6 +23,12 @@ export class RangeManager extends LifeCycleWatcher {
     }
     if (selection.rangeCount === 0) return null;
     return selection.getRangeAt(0);
+  }
+
+  /** Whether the user selected `value` from its end to its start. */
+  get isReversed() {
+    const selection = document.getSelection();
+    return !!selection && isSelectionReversed(selection);
   }
 
   private _isRangeSyncExcluded(el: Element) {
@@ -188,11 +195,8 @@ export class RangeManager extends LifeCycleWatcher {
     });
   }
 
-  set(range: Range) {
-    const selection = document.getSelection();
-    if (!selection) return;
-    selection.removeAllRanges();
-    selection.addRange(range);
+  set(range: Range, reverse = false) {
+    selectRange(range, reverse);
   }
 
   syncRangeToTextSelection(range: Range, isRangeReversed: boolean) {
@@ -214,7 +218,7 @@ export class RangeManager extends LifeCycleWatcher {
   syncTextSelectionToRange(selection: TextSelection) {
     const range = this.textSelectionToRange(selection);
     if (range) {
-      this.set(range);
+      this.set(range, selection.reverse);
     } else {
       this.clear();
     }
