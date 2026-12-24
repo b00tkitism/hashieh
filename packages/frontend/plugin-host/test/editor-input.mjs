@@ -2171,6 +2171,109 @@ await check('a button keeps the focus while a cell changes', async page => {
   assert.equal((await cellTexts(page, table))[0], 'A A A one cell!');
 });
 
+await check('a click after a panel puts the caret there', async page => {
+  await single(page);
+  const table = await page.evaluate(() => addTable('a'));
+  const cell = page.locator('affine-table-cell rich-text').first();
+  const other = line(page, 'left', 1);
+  for (const [from, to, expected] of [
+    [line(page, 'left'), other, ['first line', 'second line!', 'one cell']],
+    [other, cell, ['first line', 'second line!', 'one cell!']],
+    [cell, other, ['first line', 'second line!!', 'one cell!']],
+  ]) {
+    await from.click();
+    await page.keyboard.press('Home');
+    await settle(page);
+    // The popover stays open. The click alone takes the focus from its field.
+    await typeInPanel(page);
+    await page.evaluate(() =>
+      remote('a', 0, block => block.get('prop:text').insert(0, 'NEW '))
+    );
+    await settle(page);
+    const box = await to.boundingBox();
+    await page.mouse.click(box.x + box.width - 2, box.y + box.height / 2);
+    await settle(page);
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await settle(page);
+    await page.evaluate(() => {
+      panel.dispose();
+      remote('a', 0, block => block.get('prop:text').delete(0, 4));
+    });
+    await settle(page);
+    assert.deepEqual(
+      [...(await texts(page)), (await cellTexts(page, table))[0]],
+      expected
+    );
+  }
+  // Dragging selects from where the pointer went down.
+  await typeInPanel(page);
+  const start = await pointIn(page, 1, 0);
+  const end = await pointIn(page, 1, 6);
+  await page.mouse.move(...start);
+  await page.mouse.down();
+  await page.mouse.move(...end, { steps: 4 });
+  await page.mouse.up();
+  await settle(page);
+  const [index, offset, length] = await caret(page);
+  assert.equal(index, 1);
+  assert.ok(offset <= 1 && length >= 5, `${offset}, ${length}`);
+});
+
+await check('a plugin can select the old offset after a change', async page => {
+  await single(page);
+  await select(page, 'left', 0, 5, 0);
+  await page.evaluate(async () => {
+    const doc = await ctx.docs.get(ctx.workspaces.current, 'a');
+    const { workspace } = ctx.selection.get();
+    const id = blocks.a[0];
+    doc.transact(() => doc.replaceText(id, 0, 0, 'NEW '));
+    ctx.selection.set({ workspace, doc: 'a', id, offset: 5, length: 0 });
+    window.now = ctx.selection.get().offset;
+  });
+  assert.equal(await page.evaluate(() => now), 5);
+  await settle(page);
+  assert.deepEqual(await caret(page), [0, 5, 0]);
+  await page.keyboard.type('!');
+  await settle(page);
+  assert.equal((await texts(page))[0], 'NEW f!irst line');
+});
+
+await check('text on a canvas gets the caret back', async page => {
+  await page.evaluate(async () => {
+    addNote('a');
+    activate('a');
+    await start();
+    await openEditor('a', 'left', 'edgeless');
+  });
+  const text = line(page, 'left');
+  await text.waitFor();
+  const box = await text.boundingBox();
+  const at = [box.x + 20, box.y + box.height / 2];
+  // First the note is selected, then its text is edited.
+  await page.mouse.click(...at);
+  await settle(page);
+  await page.mouse.dblclick(...at);
+  await settle(page);
+  await page.mouse.click(...at);
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight');
+  await settle(page);
+  assert.deepEqual(await caret(page), [0, 5, 0]);
+  for (const open of [
+    page => openButtons(page, 'dialog'),
+    page => openButtons(page, 'popover'),
+    page => typeInPanel(page, 'dialog'),
+    page => typeInPanel(page, 'popover'),
+  ]) {
+    await open(page);
+    await peerWrites(page, 0, 'A ');
+    await settle(page);
+    await goOn(page, 'dispose');
+  }
+  assert.equal((await texts(page))[0], 'A A A A first!!!! line');
+});
+
 await check('a cell keeps its caret behind a dialog', async page => {
   await single(page);
   const table = await page.evaluate(() => addTable('a'));
