@@ -1454,3 +1454,33 @@ test('select, checkbox, date, password, tabs and progress controls', async t => 
     error => error.code === 'disposed'
   );
 });
+
+test('tabs that open on another tab do not run the first one', async () => {
+  const { document, ui, dispose } = await uiFixture();
+  const built = [];
+  const items = (disabled = []) =>
+    ['a', 'b', 'c'].map(id => ({
+      id,
+      label: id,
+      disabled: disabled.includes(id),
+      content: () => {
+        built.push(id);
+        return document.createElement('div');
+      },
+    }));
+  const tabs = ui.controls.tabs('T', items(), { selected: 'b' });
+  assert.equal(tabs.selected, 'b');
+  assert.deepEqual(built, ['b']);
+  // A tab that cannot open leaves the first one that can.
+  for (const [selected, disabled, open] of [
+    ['none', [], 'a'],
+    ['b', ['a', 'b'], 'c'],
+    ['b', ['a', 'b', 'c'], ''],
+  ]) {
+    built.length = 0;
+    const other = ui.controls.tabs('T', items(disabled), { selected });
+    assert.equal(other.selected, open);
+    assert.deepEqual(built, open ? [open] : []);
+  }
+  dispose();
+});

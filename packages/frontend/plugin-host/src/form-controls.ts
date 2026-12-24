@@ -240,7 +240,7 @@ export function formControls(lifetime: Lifetime) {
           invoke(() => settings.onChange?.(id), 'Change listener failed');
         }
       }
-      function set(tabs: Tab[]) {
+      function set(tabs: Tab[], wanted = selected) {
         if (
           !Array.isArray(tabs) ||
           !tabs.length ||
@@ -307,7 +307,7 @@ export function formControls(lifetime: Lifetime) {
           strip,
           order.map(entry => entry.button)
         );
-        if (!show(selected)) {
+        if (!show(wanted)) {
           const next = order.find(entry => !entry.tab.disabled);
           if (next) {
             show(next.tab.id);
@@ -349,10 +349,7 @@ export function formControls(lifetime: Lifetime) {
           choose(open[next].tab.id);
         }
       };
-      set(tabs);
-      if (settings.selected !== undefined) {
-        show(settings.selected);
-      }
+      set(tabs, settings.selected);
       return Object.defineProperty(
         Object.assign(root, {
           select(id: string) {
