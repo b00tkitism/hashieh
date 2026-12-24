@@ -77,6 +77,7 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
       body.style.display = 'flex';
       body.style.flexDirection = 'column';
       body.style.overflow = 'hidden';
+      body.style.gap = '14px';
       const details = element('div');
       details.className = 'ext-ai-details';
       details.tabIndex = 0;
