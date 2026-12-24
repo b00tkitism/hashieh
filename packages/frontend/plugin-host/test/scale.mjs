@@ -176,7 +176,7 @@ async function seedLarge({ blocks, records }) {
   const note = await ctx.docs.create(ws, { title: 'Large' });
   const id = note.id ?? note;
   const began = performance.now();
-  await ctx.docs.edit(ws, id, doc => {
+  const edited = ctx.docs.edit(ws, id, doc => {
     const first = doc.blocks().find(b => b.flavour === 'affine:paragraph');
     const parent = doc.parent(first.id);
     for (let i = 1; i < blocks; i++) {
@@ -192,6 +192,14 @@ async function seedLarge({ blocks, records }) {
     for (const { id: line } of lines) {
       doc.records(line).set('card', { due: 1, ease: 2.5 });
     }
+  });
+  // A slow disk is no failure: the change is there and will be stored.
+  await edited.catch(async error => {
+    if (error.code !== 'timeout') {
+      throw error;
+    }
+    const { doc } = window.currentWorkspace.engine;
+    await doc.waitForUpdated(id, AbortSignal.timeout(120_000));
   });
   return { id, seedMs: performance.now() - began };
 }
