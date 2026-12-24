@@ -1,6 +1,6 @@
 # BetterAFFiNE builds
 
-The fork starts with three commits: host and workspace registration, integration seams, distribution. Later published fixes are added after them, and history is never rewritten. V12 targets AFFiNE `168c75c38729bb73abfbfbdeee5a1148ff34b978` (0.27.5). SDK 1.0.0, the test kit and all seven stable plugins build independently in the `extensions` checkout.
+The fork starts with three commits: host and workspace registration, integration seams, distribution. Later published fixes are added after them, and history is never rewritten. A move to a new AFFiNE starts a new branch, again with three commits. V12 targets AFFiNE `168c75c38729bb73abfbfbdeee5a1148ff34b978` (0.27.5). SDK 1.0.0, the test kit and all seven stable plugins build independently in the `extensions` checkout.
 
 V12 ships with the renderer host and zero plugins. Set `AFFINE_ENABLE_PLUGINS=false` for a build without plugin execution. Previous catalog and Node build flags have no effect. Desktop packages omit the utility process, plugin protocol and local installer.
 
@@ -13,17 +13,79 @@ for the same catalog on the marketplace server. After reload, return to Plugins
 and choose **Install** under **Available from server** for each plugin you want.
 Remove a catalog plugin from its details and reinstall it under **Add plugin**.
 
-## Rehearse an upgrade
+## Move to a new AFFiNE
 
-From the root of a clean, full checkout on the release branch, use Python 3.10+:
+The published branch stays as it is. You get a new branch `ext-upgrade-<name>`, and nothing is pushed or deployed. You need Python 3.10, Git 2.40 and a full clone of the fork, with the release branch checked out and nothing uncommitted.
 
-```sh
-python3 -B packages/frontend/plugin-host/upgrade.py
-```
+1. **Look first.** This names everything that needs a decision, and the commits of both sides behind it. It changes nothing.
 
-This resolves upstream `canary` to a commit and replays every fork commit, in order, in a temporary local clone. It finds the current upstream base from the commit that added the host, so later fixes do not move it. It lists paths changed on both sides, verifies the boundaries of the first three commits, checks the diff and prints a JSON report. Review the overlap, including automatically merged files. Two conflicts are resolved automatically: disjoint numeric version and branding lines in the Xcode project, and the generated translation percentages, which are recalculated from the merged translation files. Any other unresolved conflict stops the command and reports the affected stage and paths. The original checkout stays on its current commit.
+   ```sh
+   python3 -B packages/frontend/plugin-host/upgrade.py --look
+   ```
 
-Use `refs/tags/<name>` to test a specific release, pass the reported commit ID to repeat the run, or use `--current-base` to check the release on the upstream commit it already uses. Append `--branch ext-upgrade-review` to retain the result on a fresh local branch. Run the checks below in a worktree of that branch. Pushing the reviewed branch to the personal fork runs the **Extension host** workflow. Each scheduled or manually targeted run builds the same pinned upstream tree across all jobs. GitHub only schedules workflows on the default branch and requires a workflow on that branch to enable manual dispatch. The upgrade tool never pushes or deploys.
+   Without a name, the target is the newest `canary`. For a release add `refs/tags/<name>`, for a certain commit its full ID.
+
+2. **Move.** Use the commit ID that step 1 printed after `to AFFiNE`, so that all later steps mean the same AFFiNE.
+
+   ```sh
+   python3 -B packages/frontend/plugin-host/upgrade.py <commit ID> --branch ext-upgrade-review
+   ```
+
+   If it ends with a line that starts with `{"release"`, go to step 4. Earlier decisions were used by themselves.
+
+3. **Decide, if it asks.** The command keeps a folder with the merged files, and prints its path, what to do in it and the command that goes on. That command saves the decisions in `packages/frontend/plugin-host/upgrades/`. Commit that folder on the release branch, so that the nightly check knows the decisions too.
+
+   - A **file with conflict markers** needs one text that does what both sides want.
+   - A **saved change that no longer fits** is printed with the lines that it removed and added. The file shows no markers for it, so write it in by hand if it is still needed.
+   - **Our change is gone** means that AFFiNE now has the same text. If AFFiNE does the same as we did, name the file with `--drop <file>`.
+   - **Changed limits and rules** are values of AFFiNE that our server code uses. Check that ours still fits. Running the command says that it does.
+
+4. **Read** the files listed under `Changed on both sides and merged by git`. Git joined their lines, but it does not know whether they still work together.
+
+5. **Set up a folder for the checks.**
+
+   ```sh
+   git worktree add ../affine-review ext-upgrade-review
+   cd ../affine-review
+   yarn install --immutable
+   ```
+
+   The installation also builds the templates and the database client. If you copy `node_modules` instead, run `node build-edgeless.mjs && node build-stickers.mjs` in `packages/frontend/templates` and `prisma generate` in `packages/backend/server` yourself. Without them, the type check reports missing files and wrong types.
+
+6. **Check the apps.** Run everything under [Local checks](#local-checks) here, with `../affine-review` in place of `../affine`.
+
+7. **Check the server.** Run everything under [Server checks](#server-checks) here. The GitHub workflow of the fork does not do this.
+
+8. **Correct what fails.** Commit the corrections on `ext-upgrade-review`. Then save them from the release branch, or the next run starts without them:
+
+   ```sh
+   python3 -B packages/frontend/plugin-host/upgrade.py <commit ID> --result ext-upgrade-review --branch ext-upgrade-review-2
+   ```
+
+   This gives a new branch with the corrections inside its three commits. Repeat the checks that failed.
+
+9. **Ready to push.** Push the last branch to the personal fork. This starts the **Extension host** workflow. When it passes, this branch is the new release branch, and the next move starts from it. That move removes the decisions that are no longer needed.
+
+10. **Before the server is updated, back up its database and files.** An AFFiNE update can delete tables, and then the old server cannot start without the backup. See [Going back](#going-back).
+
+### How it works
+
+The tool finds AFFiNE's commit below the fork from the commit that added the host. It merges the whole change of the fork once, so a file conflicts at most once, however many commits changed it. The result is three commits: the host, with `yarn.lock` and the workspace list, the seams in AFFiNE's code, and the distribution. Every file is in exactly one of them. The same input gives the same commit IDs on every machine.
+
+These need no person: version and branding lines in the Xcode project, the translation percentages, which are counted again, and a new `PARSER_VERSION` of AFFiNE.
+
+It stops if the numbers of the two parsers could be mixed up, if a change of ours disappears without being named, if a limit that our Rust code uses changed, or if conflict markers are left. For limits it compares constants, and functions that our code names by their path, in AFFiNE's Rust code. It cannot notice a changed rule that our code only copies, such as the accepted form of a file key. The checks of the server have to show that.
+
+A saved decision is a small patch in `upgrades/<AFFiNE commit>/<path of the file>.patch`. It contains both sides of the conflict, so it only fits exactly the same one. If AFFiNE changes the place again, the tool asks again. Text above the patch explains it; `--note` writes it there.
+
+`--current-base` checks the fork on the AFFiNE that it already uses. The workflow does this for each push, and moves to the newest `canary` every night. If a person has to decide, the job **upstream** fails and names the files in an annotation, which people without an account can read as well. GitHub only runs the schedule of the default branch.
+
+### Going back
+
+The server remembers which files each document uses, together with the number of the parser that found them. It deletes unused files only on the word of its own number. AFFiNE counts 1, 2, 3. Ours is `1,000,000 × plugin number + AFFiNE's number`, for example 1,000,003, so the two never share one.
+
+- **From V11 (number 3) to this version:** all documents are read again before anything is deleted.
+- **From this version back to V11, or to AFFiNE itself:** they are read again there too. But those servers do not know the references of plugins, and delete files that only plugins use once they are older than 30 days. Restore the backup of the files together with that of the database.
 
 ## Local checks
 
@@ -67,6 +129,37 @@ xvfb-run -a node packages/frontend/plugin-host/test/e2e.mjs --desktop
 ```
 
 Build the native library **before** the main process. The bundler copies the platform binding. The fixture uses a temporary profile, verifies local plugins are ignored, then exercises the HTTPS installation flow and document, blob, command and settings APIs. For packaging, use the release native build, `yarn workspace @affine/electron generate-assets` and `yarn workspace @affine/electron package`. The icon sources are reproducible with `python3 tools/extensions/icons.py` and Pillow.
+
+## Server checks
+
+These need Docker, and Rust in the version of `rust-toolchain.toml`. Run them as an ordinary user, because one test relies on a folder without write permission. The two containers are only for the tests.
+
+```sh
+docker run -d --name affine-check-db -p 127.0.0.1:5432:5432 -e POSTGRES_USER=affine -e POSTGRES_PASSWORD=affine pgvector/pgvector:pg16
+docker run -d --name affine-check-redis -p 127.0.0.1:6379:6379 redis:7-alpine
+export INVALIDATION_REDIS_URL=redis://localhost:6379/ REDIS_SERVER_HOST=localhost
+echo '{"indexer":{"enabled":true,"provider":{"type":"embedded","endpoint":""}}}' > packages/backend/server/config.json
+
+# The server's own module
+docker exec affine-check-db createdb -U affine rust
+export DATABASE_URL=postgresql://affine:affine@localhost:5432/rust
+yarn workspace @affine/server prisma migrate deploy
+cargo clippy -p affine_server_native --all-targets --all-features -- -D warnings
+cargo test -p affine_server_native -- --test-threads=1
+cargo test -p affine_server_native blob_ -- --ignored --test-threads=1
+
+# The server
+export DATABASE_URL=postgresql://affine:affine@localhost:5432/affine
+yarn workspace @affine/server prisma migrate deploy
+yarn workspace @affine/server-native build:debug
+export NODE_OPTIONS="--import=$PWD/tools/cli/register.js"
+cd packages/backend/server
+yarn ava --concurrency 1 --serial --timeout=400s src/__tests__/models/copilot-session.spec.ts src/__tests__/sync/gateway.spec.ts src/__tests__/copilot/{plugin-*,message-withdrawal.*,runtime-boundaries.*,conversation-host.*,capability-runtime.*,request-signal.*}
+
+docker rm -fv affine-check-db affine-check-redis
+```
+
+`blob_cleanup_projection_keeps_plugin_files_until_released` is the test that no file of a plugin is deleted. Give `yarn ava` the server tests that AFFiNE changed, too: `git diff --name-only <old commit> <new commit> -- packages/backend/server | grep -E '(spec|e2e)\.ts$'` lists them. The move prints both commits. To start a self-hosted server from this code, build its native module with `AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY`. Without it, every workspace is read-only.
 
 ## Catalog and proxy
 
@@ -119,17 +212,10 @@ Staging includes `AFFiNE-LICENSE.txt` and `AFFiNE-NATIVE-LICENSE.txt`. Before pr
 
 For distribution, configure a fork-owned HTTPS `BETTERAFFINE_UPDATE_URL` at build time for the `betteraffine-<buildType>` feed. Automatic updates are off by default. Windows Squirrel requires `BETTERAFFINE_ICON_URL` and a fork-owned signer. For `sign-windows`, set `BETTERAFFINE_CERT_THUMBPRINT` to a certificate in the current user's store, and `BETTERAFFINE_TIMESTAMP_URL` to an HTTPS timestamp service. Run it before making the installers and again with `--installers`. Set `BETTERAFFINE_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID` for macOS signing and notarization. Never commit signing material.
 
-## Upgrade
+## SDK and workflow
 
 Keep the tree clean. The **Extension host** workflow on `b00tkitism/hashieh` checks the pinned SDK commit from `b00tkitism/hashieh-extensions` and verifies that no plugins are bundled in the native copies. Other forks opt in by setting `EXTENSIONS_REPOSITORY` in Actions to their SDK repository's `owner/name`. Set `EXTENSIONS_REF` to select a different revision.
 
-Use [Rehearse an upgrade](#rehearse-an-upgrade) to pin the target and create a local candidate. For example:
+To move to a new AFFiNE, follow [Move to a new AFFiNE](#move-to-a-new-affine). Check the SDK with `npm run upgrade -- ../affine-review`. Only after reviewing differences, use `--write` to regenerate the declarations or `--bump` to update internals engine ranges too. Stable plugins keep their SDK version across AFFiNE upgrades.
 
-```sh
-python3 -B packages/frontend/plugin-host/upgrade.py canary --branch ext-upgrade-review
-git worktree add ../affine-review ext-upgrade-review
-```
-
-In the new worktree run the local checks above. Point the SDK check at it with `npm run upgrade -- ../affine-review`. Only after reviewing differences, use `--write` to regenerate the declarations or `--bump` to update internals engine ranges too. Stable plugins keep their SDK version across AFFiNE upgrades. Add further fixes as new commits after the published ones. The report lists each source commit, so check that the candidate has one commit for each above the reported target. A failed replay leaves the source checkout intact; resolve conflicts on a disposable branch before rerunning the suite.
-
-If the distribution commit conflicts in `App.xcodeproj/project.pbxproj`, preserve the incoming source list and marketing versions, then apply only the fork's team, app and share-extension identifiers. Check that the `App` and `ShareExtension` entitlements still reference the same group. Verify the resulting tree and run the host suite at each step.
+If `App.xcodeproj/project.pbxproj` needs a decision, preserve AFFiNE's source list and marketing versions, then apply only the fork's team, app and share-extension identifiers. Check that the `App` and `ShareExtension` entitlements still reference the same group.
