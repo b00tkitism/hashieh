@@ -233,9 +233,13 @@ async function run(mobile) {
     .boundingBox();
   const heading = await dialog.getByRole('heading').first().boundingBox();
   // Nothing shows through below the buttons, which stay in view.
-  const box = await dialog.boundingBox();
-  const footer = await dialog.locator('.ext-footer').boundingBox();
-  assert(Math.abs(box.y + box.height - footer.y - footer.height) <= 2);
+  // Both at one moment, as the dialog moves while it opens.
+  const below = await dialog.evaluate(
+    el =>
+      el.getBoundingClientRect().bottom -
+      el.querySelector('.ext-footer').getBoundingClientRect().bottom
+  );
+  assert(Math.abs(below) <= 2, `${below} pixels below the buttons`);
   assert(
     top.y > heading.y + heading.height,
     'The first plugin is scrolled away'
