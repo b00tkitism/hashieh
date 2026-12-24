@@ -87,18 +87,22 @@ export function permissionQuestion(manifest: Manifest, permission: Permission) {
   return describe(manifest, permission as Manifest['capabilities'][number]);
 }
 
+const serverAccess = (host: string) =>
+  host === '*' ? 'Servers that you allow' : `Server ${host}`;
+const toolAccess = ({
+  id,
+  kind,
+  network,
+}: Manifest['contributes']['aiTools'][number]) =>
+  `AI action ${id} (${kind}${network ? ', network' : ''})`;
+
 /** What a plugin may do, in a form to compare with another version. */
 export function requestedAccess(manifest: Manifest): string[] {
   return [
     ...manifest.capabilities,
     ...(manifest.optionalCapabilities ?? []).map(key => `${key} (optional)`),
-    ...(manifest.hosts ?? []).map(host =>
-      host === '*' ? 'Servers that you allow' : `Server ${host}`
-    ),
-    ...manifest.contributes.aiTools.map(
-      ({ id, kind, network }) =>
-        `AI action ${id} (${kind}${network ? ', network' : ''})`
-    ),
+    ...(manifest.hosts ?? []).map(serverAccess),
+    ...manifest.contributes.aiTools.map(toolAccess),
   ];
 }
 
@@ -121,8 +125,28 @@ export function newPermissions(previous: Manifest | undefined, next: Manifest) {
               permission: permissionDescription(optional),
             }),
           ]
-        : [access];
+        : [accessDescription(next, access)];
   });
+}
+
+/** A new server or AI action, for people. */
+function accessDescription(manifest: Manifest, access: string) {
+  const host = manifest.hosts?.find(host => serverAccess(host) === access);
+  if (host !== undefined) {
+    return host === '*'
+      ? I18n['com.affine.plugins.permission.other-servers']()
+      : I18n['com.affine.plugins.permission.new-server']({ server: host });
+  }
+  const tool = manifest.contributes.aiTools.find(
+    tool => toolAccess(tool) === access
+  );
+  if (!tool) {
+    return access;
+  }
+  const { id, kind } = tool;
+  return tool.network
+    ? I18n['com.affine.plugins.permission.new-ai-action-network']({ id, kind })
+    : I18n['com.affine.plugins.permission.new-ai-action']({ id, kind });
 }
 
 function requirements(manifest: Manifest) {

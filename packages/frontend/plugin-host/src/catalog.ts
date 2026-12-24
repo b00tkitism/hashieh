@@ -2,6 +2,7 @@ import { compare, valid } from 'semver';
 
 import { unlessCleaningFiles, whileUsingFiles } from './catalog-lock';
 import { errorText, PluginError } from './errors';
+import { currentLanguage, Translations } from './i18n';
 import { fileLimit, limits } from './limits';
 import {
   hostIssue,
@@ -714,8 +715,13 @@ async function readSource(
   const { settings } = definition.contributes;
   const checkedFirst = new Set([metadata, settings?.$ref, stylesheet]);
   // Packages also list files that the app never reads, such as licences.
+  const locales = new Set(Object.values(definition.locales ?? {}));
   const names = Object.keys(entry.files).filter(
-    file => checkedFirst.has(file) || isAsset(file) || file === renderer
+    file =>
+      checkedFirst.has(file) ||
+      locales.has(file) ||
+      isAsset(file) ||
+      file === renderer
   );
   const assets = new Map<string, Blob>();
   // Verified files that storage refused. Startup would download them again
@@ -840,8 +846,15 @@ async function readSource(
     return code;
   }
 
+  // Read with the manifest, which shows its names before any approval.
+  const translations = new Translations(definition.locales, async file =>
+    (await read(file, {})).text()
+  );
+  await translations.use(currentLanguage());
+
   const source: Source = {
     manifest: definition,
+    translations,
     hashes: new Set([approval, ...Object.values(entry.files)]),
     enabled: false,
     installed: false,

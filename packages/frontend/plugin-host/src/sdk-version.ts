@@ -74,4 +74,5 @@ export const features: ReadonlySet<string> = new Set([
   'theme-tokens',
   'virtual-list',
   'sortable',
+  'i18n',
 ]);

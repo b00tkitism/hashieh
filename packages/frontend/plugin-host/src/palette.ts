@@ -17,7 +17,7 @@ export function commandPalette(
   const all = () => registry()?.AffineCommandRegistry.getAll() ?? [];
   return {
     palette: (command, run, shortcuts) => {
-      const { id, title, icon, editor } = command;
+      const { id, icon, editor } = command;
       if (all().some(existing => existing.id === id)) {
         throw new PluginError('conflict', `Command collision: ${id}`);
       }
@@ -31,7 +31,8 @@ export function commandPalette(
             ? [{ title: command.label.title, binding: keys.binding }]
             : [];
         });
-      let shown = title;
+      // Read each time: a translated title follows the language.
+      let shown = command.title;
       const unregister = registry()?.registerAffineCommand({
         id,
         // The palette asks for this right after the condition below.
@@ -40,7 +41,7 @@ export function commandPalette(
         preconditionStrategy: () => {
           const target = editor && bridge();
           const offered = target && target.offer(id);
-          shown = (offered && offered.label) || title;
+          shown = (offered && offered.label) || command.title;
           return !target || !!offered;
         },
         run: () => {

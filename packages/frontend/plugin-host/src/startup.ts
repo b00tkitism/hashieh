@@ -16,6 +16,7 @@ import {
   whileUsingFiles,
 } from './catalog-lock';
 import { errorText, PluginError } from './errors';
+import { localise } from './i18n';
 import {
   hostIssue,
   identifier,
@@ -420,7 +421,10 @@ async function selectRevision(
     // Known even if its files are gone, so that it can still be switched off.
     current.previousApproval = approval;
     if (cached) {
-      current.previousManifest = cached.manifest as Manifest;
+      current.previousManifest = localise(
+        structuredClone(cached.manifest as Manifest),
+        cached.translations
+      );
       current.updateFrom = current.previousManifest.version;
     }
   }
@@ -468,7 +472,11 @@ async function selectRevision(
   };
   selected.alternate = {
     action: offer === 'update' ? 'Update' : 'Roll back',
-    manifest: alternate.manifest as Manifest,
+    manifest: localise(
+      structuredClone(alternate.manifest as Manifest),
+      alternate.translations
+    ),
+    translations: alternate.translations,
     approval: alternate.approval,
     hashes: alternate.hashes,
     publisher: alternate.publisher,

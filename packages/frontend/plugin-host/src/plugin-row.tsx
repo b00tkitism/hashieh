@@ -5,6 +5,7 @@ import { changelogText } from './changelog';
 import { errorText } from './errors';
 import { Glyph } from './glyph';
 import type { Host, PlannedChange } from './host';
+import { localiseSchema } from './i18n';
 import {
   changes,
   newPermissions,
@@ -41,6 +42,7 @@ type PluginRowProps = {
 };
 
 function Diagnostics({ entry }: { entry: Entry }) {
+  const t = useI18n();
   const [, refresh] = useState(0);
   const { running, queued, stalled, tasks } = entry.tasks.stats();
   const resources = Object.entries(entry.lifetime.resources()).sort(
@@ -55,10 +57,14 @@ function Diagnostics({ entry }: { entry: Entry }) {
         }
       }}
     >
-      <summary>Performance</summary>
+      <summary>{t['com.affine.plugins.performance.title']()}</summary>
       <p>
-        {entry.lifetime.subscriptions.length} subscriptions · {running} running
-        · {queued} queued · {stalled} not stopping
+        {t['com.affine.plugins.performance.summary']({
+          subscriptions: String(entry.lifetime.subscriptions.length),
+          running: String(running),
+          queued: String(queued),
+          stalled: String(stalled),
+        })}
       </p>
       {resources.length > 0 && (
         <p>
@@ -67,21 +73,28 @@ function Diagnostics({ entry }: { entry: Entry }) {
       )}
       {tasks.map(({ name, state, done, total }, index) => (
         <p key={index}>
-          {name}: {state === 'stalled' ? 'cancelled, not stopping' : state}
+          {name}: {t[`com.affine.plugins.performance.${state}`]()}
           {done !== undefined &&
-            ` · ${done}${total === undefined ? '' : ` of ${total}`}`}
+            ` · ${
+              total === undefined
+                ? done
+                : t['com.affine.plugins.performance.done-of']({
+                    done: String(done),
+                    total: String(total),
+                  })
+            }`}
         </p>
       ))}
       <table>
         <thead>
           <tr>
-            <th>Operation</th>
-            <th>Calls</th>
-            <th>Errors</th>
-            <th>Median</th>
-            <th>p95</th>
-            <th>Slowest</th>
-            <th>Blocked</th>
+            <th>{t['com.affine.plugins.performance.operation']()}</th>
+            <th>{t['com.affine.plugins.performance.calls']()}</th>
+            <th>{t['com.affine.plugins.performance.errors']()}</th>
+            <th>{t['com.affine.plugins.performance.median']()}</th>
+            <th>{t['com.affine.plugins.performance.p95']()}</th>
+            <th>{t['com.affine.plugins.performance.slowest']()}</th>
+            <th>{t['com.affine.plugins.performance.blocked']()}</th>
           </tr>
         </thead>
         <tbody>
@@ -98,7 +111,9 @@ function Diagnostics({ entry }: { entry: Entry }) {
           ))}
         </tbody>
       </table>
-      <button onClick={() => refresh(value => value + 1)}>Refresh</button>
+      <button onClick={() => refresh(value => value + 1)}>
+        {t['com.affine.plugins.performance.refresh']()}
+      </button>
       <button
         onClick={() => {
           const report = {
@@ -110,11 +125,11 @@ function Diagnostics({ entry }: { entry: Entry }) {
           };
           navigator.clipboard
             .writeText(JSON.stringify(report, null, 2))
-            .then(() => notify('Report copied'))
+            .then(() => notify(t['com.affine.plugins.performance.copied']()))
             .catch(error => notify(errorText(error)));
         }}
       >
-        Copy report
+        {t['com.affine.plugins.performance.copy']()}
       </button>
     </details>
   );
@@ -545,7 +560,10 @@ export function PluginRow({
           </p>
           <code>{manifest.id}</code>
           <p>
-            SDK {manifest.sdkVersion} · {manifest.platforms.join(', ')}
+            {t['com.affine.plugins.sdk-version']({
+              version: manifest.sdkVersion,
+            })}{' '}
+            · {manifest.platforms.join(', ')}
           </p>
           {changelog && (
             <div className="ext-diff">
@@ -582,7 +600,11 @@ export function PluginRow({
             </p>
           )}
           {optional.length > 0 && (
-            <p>Optional: {optional.map(name).join(', ')}</p>
+            <p>
+              {t['com.affine.plugins.optional']({
+                names: optional.map(name).join(', '),
+              })}
+            </p>
           )}
           {source.installed && <PluginProblems entry={entry} />}
           {source.installed && <Diagnostics entry={entry} />}
@@ -614,7 +636,7 @@ export function PluginRow({
               runtime={runtime}
               key={`${manifest.id}:${runtime.binding.workspaceRevision}`}
               id={manifest.id}
-              schema={source.schema}
+              schema={localiseSchema(source.schema, source.translations)}
             />
           )}
           {enabled && <PluginSlot id="settings" owner={manifest.id} />}

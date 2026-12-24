@@ -7,6 +7,7 @@ import { Window } from 'happy-dom';
 
 import { fixture, id, page as createPage } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
+import { i18n } from './ui-fixture.mjs';
 
 class AuthService {}
 class DefaultServerService {}
@@ -974,9 +975,7 @@ const loadReview = (window, client) =>
       HTMLElement: window.HTMLElement,
       localStorage: client.localStorage,
     },
-    {
-      '@affine/i18n': { I18n: { 'com.affine.plugins.close': () => 'Close' } },
-    }
+    { '@affine/i18n': i18n }
   );
 
 test('what one account confirmed as its own is not offered to the next', async t => {

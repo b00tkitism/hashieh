@@ -115,7 +115,9 @@ export function SafeModeSettings({ runtime }: { runtime: Host }) {
                 disabled={busy}
                 onClick={() => perform(() => runtime.changeRevision(id))}
               >
-                {source.alternate.action} to {source.alternate.manifest.version}
+                {t['com.affine.plugins.rollback-to']({
+                  version: source.alternate.manifest.version,
+                })}
               </button>
             )}
             {reason && <p role="alert">{reason}</p>}

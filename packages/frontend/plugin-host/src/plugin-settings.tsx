@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 
 import { errorText } from './errors';
 import { Glyph } from './glyph';
+import { localiseSchema } from './i18n';
 import { type Entry, hasUpdate, isEnabled } from './plugin';
 import { UnlistedPluginData } from './plugin-data';
 import { DeveloperMode, TrustedServer } from './plugin-install';
@@ -94,7 +95,10 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
             key={`${pluginId}:${runtime.binding.workspaceRevision}`}
             runtime={runtime}
             id={pluginId}
-            schema={entry.source.schema}
+            schema={localiseSchema(
+              entry.source.schema,
+              entry.source.translations
+            )}
           />
         )}
         <PluginSlot id="settings" owner={pluginId} />
@@ -245,11 +249,10 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
 
       {runtime.reviewSharedData && (
         <div className="ext-line">
-          <p>
-            Some plugin data on this device is from before accounts were kept
-            separate.
-          </p>
-          <button onClick={runtime.reviewSharedData}>Review</button>
+          <p>{t['com.affine.plugins.shared-data.notice']()}</p>
+          <button onClick={runtime.reviewSharedData}>
+            {t['com.affine.plugins.shared-data.review']()}
+          </button>
         </div>
       )}
       {runtime.server && installing && (

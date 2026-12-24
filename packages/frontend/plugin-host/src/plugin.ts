@@ -10,6 +10,7 @@ import type { createContext } from './context';
 import type { DatabaseExtensions } from './database-views';
 import type { ExtensionRegistry } from './extension-registry';
 import type { PermissionRequest } from './grants';
+import type { Translations } from './i18n';
 import type { Json } from './json';
 import type { Disposable, Lifetime } from './lifetime';
 import type { Manifest, Platform } from './manifest';
@@ -73,6 +74,8 @@ export type Source = {
   /** Only the approval is known. The manifest is a stand-in with its ID. */
   unread?: boolean;
   manifest: unknown;
+  /** The texts that its "%key%" strings and ctx.i18n.t read. */
+  translations?: Translations;
   base: string;
   schema?: Record<string, unknown>;
   css?: string;
@@ -111,6 +114,7 @@ export type Source = {
   alternate?: {
     action: 'Update' | 'Roll back';
     manifest: Manifest;
+    translations?: Translations;
     approval: string;
     hashes?: Source['hashes'];
     publisher?: Publisher;

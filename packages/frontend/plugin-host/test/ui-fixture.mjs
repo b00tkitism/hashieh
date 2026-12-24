@@ -15,6 +15,19 @@ const english = JSON.parse(
   readFileSync(new URL('../../i18n/src/resources/en.json', import.meta.url))
 );
 
+/** The English texts of the app, filled in as i18next does. */
+export const i18n = {
+  I18n: new Proxy(english, {
+    get:
+      (strings, key) =>
+      (values = {}) =>
+        (strings[key] ?? key).replaceAll(
+          /\{\{(\w+)\}\}/g,
+          (_, name) => values[name]
+        ),
+  }),
+};
+
 export async function uiFixture(nativeSave) {
   const window = new Window();
   const navigator = { language: 'en-US' };
@@ -40,18 +53,6 @@ export async function uiFixture(nativeSave) {
     cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
     getComputedStyle: window.getComputedStyle.bind(window),
     matchMedia: window.matchMedia.bind(window),
-  };
-  // The English texts of the app, filled in as i18next does.
-  const i18n = {
-    I18n: new Proxy(english, {
-      get:
-        (strings, key) =>
-        (values = {}) =>
-          (strings[key] ?? key).replaceAll(
-            /\{\{(\w+)\}\}/g,
-            (_, name) => values[name]
-          ),
-    }),
   };
   const [{ Lifetime }, { ui }, { platformUI, platformFiles }] =
     await Promise.all([

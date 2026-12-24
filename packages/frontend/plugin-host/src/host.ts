@@ -14,6 +14,7 @@ import { EditorInput } from './editor-input';
 import { errorText, parse, PluginError, storageError } from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import { Grants } from './grants';
+import { followLanguage, localise } from './i18n';
 import { copy, type Json } from './json';
 import { bounded, Lifetime, Signal } from './lifetime';
 import { dropLocal } from './local';
@@ -283,9 +284,21 @@ export class Host {
       this.fire('onWorkspace').catch(console.error);
     });
     this.binding.activeChanged.subscribe(this.update);
+    this.readLanguage = followLanguage(() => this.translations(), this.update);
     this.binding.selected.subscribe(() => {
       this.fire('onDoc').catch(console.error);
     });
+  }
+
+  /** Reads the texts of plugins again in the current language. */
+  private readonly readLanguage?: () => void;
+  private *translations() {
+    for (const entries of [this.entries, this.withdrawn]) {
+      for (const { source } of entries.values()) {
+        yield source.translations;
+        yield source.alternate?.translations;
+      }
+    }
   }
 
   update = () => {
@@ -521,7 +534,10 @@ export class Host {
     await this.guard.open();
     for (const source of sources) {
       try {
-        const manifest = manifestSchema.parse(source.manifest);
+        const manifest = localise(
+          manifestSchema.parse(source.manifest),
+          source.translations
+        );
         if (this.entries.has(manifest.id)) {
           throw new Error(`Duplicate plugin ${manifest.id}`);
         }
@@ -552,13 +568,16 @@ export class Host {
     for (const source of withdrawn) {
       const parsed = manifestSchema.safeParse(source.manifest);
       if (parsed.success && !this.entries.has(parsed.data.id)) {
-        const entry = this.createEntry(source, parsed.data);
+        const manifest = localise(parsed.data, source.translations);
+        const entry = this.createEntry(source, manifest);
         entry.status = 'disabled';
         this.withdrawn.set(parsed.data.id, entry);
       }
     }
     // The approvals were read before the other plugins were looked up.
     this.reconcile();
+    // The language can have changed since the catalog was read.
+    this.readLanguage?.();
     try {
       if (!this.options.managementOnly) {
         const budget = this.options.bootTimeout ?? bootTimeoutMs;
@@ -2360,7 +2379,10 @@ export class Host {
     let replaced: Entry | undefined;
     let active = false;
     await this.enqueue(async () => {
-      const manifest = manifestSchema.parse(source.manifest);
+      const manifest = localise(
+        manifestSchema.parse(source.manifest),
+        source.translations
+      );
       const { id } = manifest;
       const entry = this.entries.get(id);
       const editor = ({ contributes }: Manifest) =>

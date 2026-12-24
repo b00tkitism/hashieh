@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import type { Host } from './host';
 import { Lifetime } from './lifetime';
 import {
@@ -53,7 +55,8 @@ function present(
   const names = [...new Set([...found.device, ...found.records.keys()])].map(
     id => runtime.entries.get(id)?.manifest.name ?? id
   );
-  ui(lifetime).openPanel('Whose plugin data is this?', body => {
+  const title = I18n['com.affine.plugins.shared-data.title']();
+  ui(lifetime).openPanel(title, body => {
     const paragraph = (text: string) => {
       const element = document.createElement('p');
       element.textContent = text;
@@ -71,13 +74,16 @@ function present(
       return element;
     };
     const close = () => lifetime.dispose();
-    const separate = button('Keep separate', () => {
-      keepSharedDataSeparate(account.id);
-      close();
-    });
-    const move = button('Use for this account', () => {
+    const separate = button(
+      I18n['com.affine.plugins.shared-data.separate'](),
+      () => {
+        keepSharedDataSeparate(account.id);
+        close();
+      }
+    );
+    const move = button(I18n['com.affine.plugins.shared-data.use'](), () => {
       separate.disabled = move.disabled = true;
-      status.textContent = 'Moving plugin data…';
+      status.textContent = I18n['com.affine.plugins.shared-data.moving']();
       moveSharedData(found)
         .then(left => {
           runtime.reviewSharedData = undefined;
@@ -87,29 +93,36 @@ function present(
           }
           // Offering the rest at every start would never get anywhere.
           keepSharedDataSeparate(account.id);
-          status.textContent = `${left} saved values stayed separate, because this account already has its own. Everything else was moved.`;
-          footer.replaceChildren(button('Reload', reload));
+          status.textContent = I18n['com.affine.plugins.shared-data.left']({
+            total: String(left),
+          });
+          footer.replaceChildren(
+            button(I18n['com.affine.plugins.reload'](), reload)
+          );
         })
         .catch(error => {
           console.error('Could not move plugin data', error);
-          status.textContent =
-            'The data could not be moved. Nothing was lost. Try again.';
+          status.textContent = I18n['com.affine.plugins.shared-data.failed']();
           separate.disabled = move.disabled = false;
         });
     });
     move.className = 'ext-accept';
     footer.append(separate, move);
     body.append(
+      paragraph(I18n['com.affine.plugins.shared-data.why']()),
       paragraph(
-        'Plugins on this device used to share their settings and drafts between accounts. Each account now has its own.'
-      ),
-      paragraph(`Plugins with older data: ${names.join(', ')}`),
-      paragraph(
-        `Account: ${account.email ? `${account.label} (${account.email})` : account.label}`
+        I18n['com.affine.plugins.shared-data.plugins']({
+          names: names.join(', '),
+        })
       ),
       paragraph(
-        'Use the older data for this account only if it is yours. Other accounts can no longer choose it afterwards. If you keep it separate, it stays on this device and you can decide later in Settings → Plugins.'
+        I18n['com.affine.plugins.shared-data.account']({
+          account: account.email
+            ? `${account.label} (${account.email})`
+            : account.label,
+        })
       ),
+      paragraph(I18n['com.affine.plugins.shared-data.consequence']()),
       status,
       footer
     );

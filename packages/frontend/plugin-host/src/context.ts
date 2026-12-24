@@ -8,6 +8,7 @@ import { markdownViews } from './doc-convert';
 import { PluginError } from './errors';
 import { platformFiles } from './files';
 import type { Host } from './host';
+import { i18nAPI, Translations } from './i18n';
 import { noteOpener } from './input-shared';
 import type { Json } from './json';
 import { abortable } from './lifetime';
@@ -164,6 +165,7 @@ export function createContext(
       ? host.extensions.internals(entry)
       : undefined;
   return {
+    i18n: i18nAPI((entry.source.translations ??= new Translations()), lifetime),
     plugin: Object.freeze({
       id,
       version: manifest.version,
