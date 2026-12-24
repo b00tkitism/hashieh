@@ -104,7 +104,7 @@ function rememberInline(inline: InlineRootElement['inlineEditor'], at: Range) {
  * Remember a selection of the page. When the editor draws a line again, such a
  * range falls back to the start of the line.
  */
-function rememberRange(selected: Range) {
+function rememberRange(selected: Range, host: EditorHost | null) {
   const range = selected.cloneRange();
   const roots = [range.startContainer, range.endContainer].map(inlineRootOf);
   const inline = roots[0]?.inlineEditor;
@@ -121,16 +121,23 @@ function rememberRange(selected: Range) {
     range.endOffset,
     ...roots.map(root => root?.textContent),
   ];
-  const before = state();
-  return (host: EditorHost | null) => {
-    const now = state();
-    if (before.every((value, index) => value === now[index])) {
-      return range;
-    }
-    // The editor moves its own selection along with the text.
-    const selection = host?.std.selection.value.find(
+  // The editor moves its own selection along with the text.
+  const inEditor = () =>
+    host?.std.selection.value.find(
       (item): item is TextSelection => item.type === 'text'
     );
+  const before = state();
+  const selectedBefore = inEditor();
+  return () => {
+    const now = state();
+    const selection = inEditor();
+    // A plugin can also select something else while its panel is open.
+    if (
+      before.every((value, index) => value === now[index]) &&
+      (!selection || (selectedBefore && selection.equals(selectedBefore)))
+    ) {
+      return range;
+    }
     return selection && host?.std.range.textSelectionToRange(selection);
   };
 }
@@ -154,19 +161,29 @@ function rememberFocus() {
   };
   const remember = () => {
     const range = selected();
-    return range && rememberRange(range);
+    return (
+      range && rememberRange(range, element?.closest('editor-host') ?? null)
+    );
   };
   let saved = remember();
   return {
     element,
     /** The user can go on typing next to a popover. */
-    update() {
-      saved = remember() ?? saved;
+    update({ type, target }: Event) {
+      // A button in the panel leaves the selection of the page in the text,
+      // where it is wrong as soon as the line is drawn again.
+      const focused = type === 'focusout' ? target : document.activeElement;
+      if (focused instanceof Node && element?.contains(focused)) {
+        saved = remember() ?? saved;
+      }
     },
     /** Call before the panel closes, which can already move the selection. */
     prepare() {
-      // It may have been set on purpose while the panel was open.
-      const place = selected() ? undefined : saved;
+      const range = selected();
+      const inline = range && inlineRootOf(range.startContainer)?.inlineEditor;
+      // A cell or a title keeps its own selection right behind a button.
+      const place =
+        inline && !inline.inlineRangeProviderOverride ? undefined : saved;
       return () => {
         if (!(element instanceof HTMLElement) || !element.isConnected) {
           return;
@@ -177,7 +194,7 @@ function rememberFocus() {
           editor.dispatchEvent(new Event('pointerenter'));
         }
         if (place && element.isContentEditable) {
-          const range = place(element.closest('editor-host'));
+          const range = place();
           const selection = document.getSelection();
           selection?.removeAllRanges();
           if (range) {

@@ -1738,6 +1738,176 @@ await check(
   }
 );
 
+/** Open a panel without a field. The page keeps its selection behind it. */
+const openButtons = async (page, presentation, at = 0) => {
+  await page.evaluate(
+    ([presentation, at]) => {
+      if (presentation === 'confirm') {
+        ctx.ui.confirm('Sure?');
+        return;
+      }
+      window.panel = ctx.ui.openPanel(
+        'Buttons',
+        el => {
+          const button = document.createElement('button');
+          button.id = 'insert';
+          button.textContent = 'Insert';
+          button.onclick = async () => {
+            const doc = await ctx.docs.get(ctx.workspaces.current, 'a');
+            doc.transact(() => doc.replaceText(blocks.a[0], at, 0, 'XY'));
+          };
+          el.append(button);
+          return { dispose() {} };
+        },
+        { presentation }
+      );
+    },
+    [presentation, at]
+  );
+  await page.locator('.affine-ext-panel').waitFor();
+  await settle(page);
+};
+
+for (const presentation of ['confirm', 'dialog', 'fullscreen', 'popover']) {
+  await check(
+    `the selection follows its text behind buttons: ${presentation}`,
+    async page => {
+      await single(page);
+      // A caret, with nothing changed and with a change in front of it.
+      await select(page, 'left', 0, 5, 0);
+      await openButtons(page, presentation);
+      await goOn(page);
+      assert.equal((await texts(page))[0], 'first! line');
+      await openButtons(page, presentation);
+      await peerWrites(page, 0, 'NEW ');
+      await settle(page);
+      await peerWrites(page, 0, 'A ');
+      await settle(page);
+      await goOn(page);
+      assert.equal((await texts(page))[0], 'A NEW first!! line');
+      // A selected word.
+      await select(page, 'left', 0, 14, 4);
+      await openButtons(page, presentation);
+      await peerWrites(page, 0, 'NEW ');
+      await settle(page);
+      await goOn(page);
+      assert.equal((await texts(page))[0], 'NEW A NEW first!! !');
+    }
+  );
+}
+
+for (const presentation of ['dialog', 'fullscreen', 'popover']) {
+  await check(
+    `a button writes into the line of the caret: ${presentation}`,
+    async page => {
+      await single(page);
+      await select(page, 'left', 0, 5, 0);
+      const insertTwice = async at => {
+        await openButtons(page, presentation, at);
+        for (let i = 0; i < 2; i++) {
+          await page.locator('#insert').click();
+          await settle(page);
+        }
+        await goOn(page, 'dispose');
+      };
+      await insertTwice(5);
+      assert.equal((await texts(page))[0], 'firstXYXY! line');
+      await insertTwice(0);
+      assert.equal((await texts(page))[0], 'XYXYfirstXYXY!! line');
+    }
+  );
+}
+
+await check('a field used after a button keeps the caret', async page => {
+  await single(page);
+  await select(page, 'left', 0, 5, 0);
+  await openButtons(page, 'dialog');
+  await peerWrites(page, 0, 'NEW ');
+  await settle(page);
+  await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.id = 'field';
+    document.querySelector('#insert').after(field);
+  });
+  await page.locator('#field').click();
+  await page.keyboard.type('ab');
+  await peerWrites(page, 0, 'A ');
+  await settle(page);
+  await goOn(page);
+  assert.equal((await texts(page))[0], 'A NEW first! line');
+});
+
+await check(
+  'a line that changes as a dialog with buttons closes keeps the caret',
+  async page => {
+    await single(page);
+    await select(page, 'left', 0, 5, 0);
+    let expected = 'first line';
+    for (const first of ['edit', 'close']) {
+      await openButtons(page, 'dialog');
+      await page.evaluate(first => {
+        const edit = () =>
+          remote('a', 0, block => block.get('prop:text').insert(0, 'NEW '));
+        if (first === 'edit') edit();
+        panel.dispose();
+        if (first === 'close') edit();
+      }, first);
+      await settle(page);
+      await page.keyboard.type('!');
+      await settle(page);
+      expected = `NEW ${expected.replace(' line', '! line')}`;
+      assert.equal((await texts(page))[0], expected);
+    }
+  }
+);
+
+await check('a plugin can select other text behind its dialog', async page => {
+  await single(page);
+  await select(page, 'left', 0, 5, 0);
+  await openButtons(page, 'dialog');
+  await page.evaluate(() => {
+    const { selection } = document.querySelector('editor-host');
+    const [text] = selection.value;
+    selection.setGroup('note', [
+      selection.create(text.constructor, {
+        from: { blockId: blocks.a[0], index: 2, length: 0 },
+        to: null,
+      }),
+    ]);
+  });
+  await settle(page);
+  await goOn(page);
+  assert.equal((await texts(page))[0], 'fi!rst line');
+});
+
+await check('a cell keeps its caret behind a dialog', async page => {
+  await single(page);
+  const table = await page.evaluate(() => addTable('a'));
+  await page.locator('affine-table-cell rich-text').first().click();
+  await page.keyboard.press('End');
+  await settle(page);
+  await page.keyboard.press('ArrowLeft');
+  await settle(page);
+  await page.evaluate(table => blocks.a.push(table), table);
+  let expected = 'one cel|l';
+  for (const presentation of ['confirm', 'dialog', 'fullscreen', 'popover']) {
+    await openButtons(page, presentation);
+    await page.evaluate(() =>
+      remote('a', blocks.a.length - 1, block =>
+        block.get('prop:cells.r:c.text').insert(0, 'A ')
+      )
+    );
+    await settle(page);
+    await goOn(page);
+    expected = `A ${expected.replace('|', '!|')}`;
+    assert.equal(
+      (await cellTexts(page, table))[0],
+      expected.replace('|', ''),
+      presentation
+    );
+  }
+});
+
 await check('a slow paste moves the caret behind an open panel', async page => {
   await single(page);
   await slowPicture(page);
