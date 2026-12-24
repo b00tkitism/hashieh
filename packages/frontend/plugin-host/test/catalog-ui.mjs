@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { extname, resolve, sep } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
 
 import { chromium, devices, webkit } from 'playwright';
 
@@ -10,33 +15,62 @@ const origin = 'https://catalog.example.test';
 const address = origin + '/shared/plugins/';
 const metadata = 'affine-plugin.json';
 const main = 'dist/renderer.js';
-const files = {
-  [metadata]: JSON.stringify({
-    id,
-    name: 'Catalog fixture',
-    tier: 'stable',
-    version: '1.0.0',
-    main,
-    sdkVersion: '1.0.0',
-    platforms: ['web', 'mobile', 'android', 'desktop'],
-    activation: ['onStartup'],
-    capabilities: ['storage'],
-  }),
-  [main]: `export function activate(ctx) {
-    window.catalogFixture = { platform: ctx.env.platform, node: typeof ctx.node };
+/** The fixture in one version. `size` makes its renderer that long. */
+function release(version, { size = 0, ...changes } = {}) {
+  const files = {
+    [metadata]: JSON.stringify({
+      id,
+      name: 'Catalog fixture',
+      tier: 'stable',
+      version,
+      main,
+      sdkVersion: '1.0.0',
+      platforms: ['web', 'mobile', 'android', 'desktop'],
+      activation: ['onStartup'],
+      capabilities: ['storage'],
+      ...changes,
+    }),
+    [main]: `export function activate(ctx) {
+    window.catalogFixture = {
+      platform: ctx.env.platform,
+      node: typeof ctx.node,
+      version: ctx.plugin.version,
+    };
     ctx.onDispose(() => { delete window.catalogFixture; });
-  }`,
-};
-const entry = catalogEntry(id, files);
-const approval = savedApproval(origin + '/shared', entry);
+  }${' '.repeat(size)}`,
+  };
+  return { files, entry: catalogEntry(id, files) };
+}
+const first = release('1.0.0');
+
+/** Open the plugin settings, wherever the app started. */
+async function openSettings(page, platform) {
+  if (platform === 'desktop') {
+    await page.locator('editor-host v-line').first().waitFor();
+    await page.keyboard.press('Control+,');
+    await page.getByTestId('plugin-settings').first().click();
+  } else if (platform === 'web') {
+    await page.getByTestId('settings-modal-trigger').first().click();
+    await page.getByTestId('plugin-settings').first().click();
+  } else {
+    const home = page.getByTestId('settings-button');
+    const detail = page.getByTestId('detail-page-header-more-button');
+    await detail.or(home).filter({ visible: true }).first().waitFor();
+    if (await detail.isVisible()) {
+      await page.getByTestId('page-header-back').click();
+    }
+    await home.click();
+  }
+}
 
 export async function checkCatalog(page, platform, restoreSession) {
   const requests = [];
+  let current = first;
   const other = 'org.example.other';
   const incompatible = {
-    ...files,
+    ...first.files,
     [metadata]: JSON.stringify({
-      ...JSON.parse(files[metadata]),
+      ...JSON.parse(first.files[metadata]),
       id: other,
       name: 'Other client',
       platforms: [platform === 'desktop' ? 'web' : 'desktop'],
@@ -56,16 +90,16 @@ export async function checkCatalog(page, platform, restoreSession) {
     const headers = { 'Access-Control-Allow-Origin': '*' };
     if (path === 'index.json') {
       assert.equal(query, undefined);
-      return route.fulfill({ json: [entry, otherEntry], headers });
+      return route.fulfill({ json: [current.entry, otherEntry], headers });
     }
     if (path === `${other}/${metadata}`) {
       assert.equal(query, `sha256=${otherEntry.files[metadata]}`);
       return route.fulfill({ body: incompatible[metadata], headers });
     }
     const file = path.slice(id.length + 1);
-    assert(path.startsWith(id + '/') && Object.hasOwn(files, file));
-    assert.equal(query, `sha256=${entry.files[file]}`);
-    return route.fulfill({ body: files[file], headers });
+    assert(path.startsWith(id + '/') && Object.hasOwn(current.files, file));
+    assert.equal(query, `sha256=${current.entry.files[file]}`);
+    return route.fulfill({ body: current.files[file], headers });
   });
   const row = page.locator(`article[data-plugin="${id}"]`);
   const button = (name, scope = page) =>
@@ -78,24 +112,7 @@ export async function checkCatalog(page, platform, restoreSession) {
   const add = button('Add plugin');
   const input = page.getByLabel('HTTPS catalog URL');
   const save = button('Save and reload');
-  async function settings() {
-    if (platform === 'desktop') {
-      await page.locator('editor-host v-line').first().waitFor();
-      await page.keyboard.press('Control+,');
-      await page.getByTestId('plugin-settings').first().click();
-    } else if (platform === 'web') {
-      await page.getByTestId('settings-modal-trigger').first().click();
-      await page.getByTestId('plugin-settings').first().click();
-    } else {
-      const home = page.getByTestId('settings-button');
-      const detail = page.getByTestId('detail-page-header-more-button');
-      await detail.or(home).filter({ visible: true }).first().waitFor();
-      if (await detail.isVisible()) {
-        await page.getByTestId('page-header-back').click();
-      }
-      await home.click();
-    }
-  }
+  const settings = () => openSettings(page, platform);
   async function confirmAction(control, expected, accept = true) {
     const prompt = page.waitForEvent('dialog').then(async dialog => {
       const message = dialog.message();
@@ -106,8 +123,9 @@ export async function checkCatalog(page, platform, restoreSession) {
     await Promise.all([prompt, control.click()]);
   }
   /** Approving a plugin asks in a dialog of the host. */
-  async function review(control, accept = true) {
+  async function review(control, accept = true, { entry } = current) {
     await control.click();
+    const approval = savedApproval(origin + '/shared', entry);
     const dialog = page.locator('dialog').filter({ hasText: approval });
     await dialog.waitFor();
     const answer = dialog.locator(
@@ -121,13 +139,19 @@ export async function checkCatalog(page, platform, restoreSession) {
     await settings();
     await add.waitFor();
   }
-  async function active() {
+  async function active(version = '1.0.0') {
     await toggle.and(page.locator('[aria-checked="true"]')).waitFor();
     await page.waitForFunction(() => window.catalogFixture);
     assert.deepEqual(await page.evaluate(() => window.catalogFixture), {
       platform,
       node: 'undefined',
+      version,
     });
+  }
+  async function start() {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await settings();
+    await row.waitFor();
   }
   await settings();
   if (restoreSession) {
@@ -173,8 +197,7 @@ export async function checkCatalog(page, platform, restoreSession) {
   await page.getByText('1 of 1 enabled', { exact: true }).waitFor();
   assert.equal(requests.at(-1), `${id}/${main}`);
   offline = true;
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await settings();
+  await start();
   await active();
   assert.deepEqual(requests.slice(beforeApproval), [
     `${id}/${main}`,
@@ -197,6 +220,42 @@ export async function checkCatalog(page, platform, restoreSession) {
   await add.click();
   await review(button('Reinstall', row));
   await active();
+  // An update runs only after its approval, and the old version can stay.
+  current = release('1.1.0');
+  await start();
+  const paused = row.getByText('Version 1.0.0 is paused until you', {
+    exact: false,
+  });
+  await paused.waitFor();
+  assert.equal(await page.evaluate(() => window.catalogFixture), undefined);
+  await review(button('Update', row), false);
+  await paused.waitFor();
+  assert.equal(await page.evaluate(() => window.catalogFixture), undefined);
+  assert.equal(requests.at(-1), `${id}/${metadata}`);
+  await reload(() => button('Keep version 1.0.0', row).click());
+  await active();
+  await button('Catalog fixture details', row).click();
+  await reload(() => review(button('Update to 1.1.0', row)));
+  await active('1.1.0');
+  offline = true;
+  await start();
+  await active('1.1.0');
+  offline = false;
+  console.log(platform, 'update: paused, cancelled, kept, approved, offline');
+  await start();
+  await button('Catalog fixture details', row).click();
+  await reload(() => review(button('Roll back to 1.0.0', row), true, first));
+  await active();
+  await start();
+  await active();
+  // A version that cannot run here leaves the approved one alone.
+  current = release('2.0.0', { engines: { affine: '>=99' } });
+  await start();
+  await active();
+  await row.getByText(/Requires AFFiNE >=99/).waitFor();
+  assert.equal(await button('Update', row).count(), 0);
+  console.log(platform, 'rollback, and an update that cannot run here');
+  await add.click();
   const count = requests.length;
   await reload(() => button('Disconnect and reload').click());
   assert.equal(await row.count(), 0);
@@ -207,28 +266,226 @@ export async function checkCatalog(page, platform, restoreSession) {
   );
 }
 
+/** A catalog server on this computer that can be slow, silent or wrong. */
+async function faultyServer(folder) {
+  execFileSync(
+    'openssl',
+    (
+      'req -x509 -nodes -newkey rsa:2048 -days 2 -subj /CN=127.0.0.1 ' +
+      '-keyout key.pem -out cert.pem -addext subjectAltName=IP:127.0.0.1'
+    ).split(' '),
+    { cwd: folder, stdio: 'ignore' }
+  );
+  const state = { offered: first, faults: new Map(), requests: [] };
+  const answers = {
+    502: response => response.writeHead(502).end('Bad gateway'),
+    html: response =>
+      response
+        .writeHead(200, { 'Content-Type': 'text/html' })
+        .end('<!doctype html><title>Sign in</title>'),
+    // The headers and half of the bytes come, and then nothing more.
+    stall: (response, body) =>
+      response
+        .writeHead(200, { 'Content-Length': body.length })
+        .write(body.subarray(0, body.length / 2)),
+    async slow(response, body) {
+      response.writeHead(200, { 'Content-Length': body.length });
+      // 2 MiB take 8 seconds, longer than the host waits for an answer.
+      for (let at = 0; at < body.length; at += 65536) {
+        response.write(body.subarray(at, at + 65536));
+        await new Promise(done => setTimeout(done, 250));
+      }
+      response.end();
+    },
+  };
+  const server = createServer(
+    {
+      key: await readFile(join(folder, 'key.pem')),
+      cert: await readFile(join(folder, 'cert.pem')),
+    },
+    (request, response) => {
+      const path = request.url.split('?')[0].replace('/shared/plugins/', '');
+      const { entry, files } = state.offered;
+      const file = path.slice(id.length + 1);
+      const body = Buffer.from(
+        path === 'index.json' ? JSON.stringify([entry]) : (files[file] ?? '')
+      );
+      state.requests.push(path);
+      response.setHeader('Access-Control-Allow-Origin', '*');
+      response.setHeader('Cache-Control', 'no-store');
+      const fault = state.faults.get(path === 'index.json' ? path : file);
+      if (fault) {
+        void answers[fault](response, body);
+      } else {
+        response.writeHead(body.length ? 200 : 404).end(body);
+      }
+    }
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    state,
+    origin: `https://127.0.0.1:${server.address().port}/shared`,
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+/** Slow and broken answers of a server, and two windows of one profile. */
+async function checkFaults(page, other, platform) {
+  const folder = await mkdtemp(join(tmpdir(), 'catalog-ui-'));
+  const server = await faultyServer(folder);
+  const { state } = server;
+  const row = (window = page) => window.locator(`article[data-plugin="${id}"]`);
+  const button = (name, scope = row()) =>
+    scope.getByRole('button', { name, exact: true });
+  const toggle = window => row(window).getByRole('switch');
+  const running = async (version, window = page) =>
+    window.waitForFunction(
+      version => window.catalogFixture?.version === version,
+      version
+    );
+  const start = async (window = page) => {
+    await window.reload({ waitUntil: 'domcontentloaded' });
+    await openSettings(window, platform);
+    await row(window).waitFor();
+  };
+  const review = async control => {
+    await control.click();
+    await page.locator('dialog .ext-accept').click();
+  };
+  const updated = () =>
+    Promise.all([
+      page.waitForEvent('domcontentloaded'),
+      review(button('Update')),
+    ]);
+  try {
+    // A large file on a slow line takes its time, and arrives.
+    state.offered = release('1.0.0', { size: 2 * 1024 * 1024 });
+    state.faults.set(main, 'slow');
+    await page.getByRole('button', { name: 'Add plugin' }).click();
+    await page
+      .getByLabel('HTTPS catalog URL')
+      .fill(`${server.origin}/plugins/index.json`);
+    page.on('dialog', dialog => dialog.accept());
+    await Promise.all([
+      page.waitForEvent('domcontentloaded'),
+      page.getByRole('button', { name: 'Save and reload' }).click(),
+    ]);
+    await openSettings(page, platform);
+    // The approval was for the files of the other server.
+    const began = Date.now();
+    await updated();
+    await running('1.0.0');
+    const took = Date.now() - began;
+    assert(took > 7000, `The 2 MiB came in ${took} ms`);
+    state.faults.clear();
+    console.log(platform, `2 MiB on a slow line: installed in ${took} ms`);
+
+    // Whatever the server says about its catalog, the approved plugin starts.
+    for (const fault of ['502', 'html', 'stall']) {
+      state.faults.set('index.json', fault);
+      state.requests.length = 0;
+      const began = Date.now();
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await running('1.0.0');
+      const took = Date.now() - began;
+      assert(took < 20000, `${fault}: started after ${took} ms`);
+      assert.equal(state.requests.includes(`${id}/${main}`), false);
+      console.log(platform, `catalog with ${fault}: started in ${took} ms`);
+    }
+    state.faults.clear();
+
+    // An update that does not arrive leaves the version that runs approved.
+    state.offered = release('1.1.0', { size: 100_000 });
+    await start();
+    for (const fault of ['502', 'html', 'stall']) {
+      state.faults.set(main, fault);
+      await review(button('Update'));
+      const problem = page.getByText(/^Catalog fixture: ./);
+      await problem.waitFor();
+      console.log(platform, `update with ${fault}:`, await problem.innerText());
+      state.faults.clear();
+      await start();
+      await row()
+        .getByText(/Version 1\.0\.0 is paused/)
+        .waitFor();
+    }
+    await updated();
+    await running('1.1.0');
+
+    // Two windows of one profile: what one decides holds in the other.
+    await other.goto(page.url(), { waitUntil: 'domcontentloaded' });
+    await running('1.1.0', other);
+    await start();
+    await start(other);
+    await toggle(page).click();
+    await other.waitForFunction(() => !window.catalogFixture);
+    await toggle(other).and(other.locator('[aria-checked="false"]')).waitFor();
+    await review(toggle(page));
+    await running('1.1.0');
+    // An update stops the old version in the other window, until it reloads.
+    state.offered = release('1.2.0');
+    await start();
+    await updated();
+    await running('1.2.0');
+    await other
+      .getByText('Changed in another window and stopped here: Catalog fixture')
+      .waitFor();
+    await other.waitForFunction(() => !window.catalogFixture);
+    await Promise.all([
+      other.waitForEvent('domcontentloaded'),
+      row(other).getByRole('button', { name: 'Reload' }).click(),
+    ]);
+    await running('1.2.0', other);
+    console.log(platform, 'two windows: off, on again and updated');
+  } finally {
+    server.close();
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
 async function run() {
   const platform = process.argv.includes('--mobile') ? 'mobile' : 'web';
-  const root = resolve(import.meta.dirname, `../../apps/${platform}/dist`);
+  // --apps=<folder> tests the builds of another checkout.
+  const apps =
+    process.argv.find(arg => arg.startsWith('--apps='))?.slice(7) ??
+    resolve(import.meta.dirname, '../../apps');
+  const root = resolve(apps, platform, 'dist');
   const site = 'https://app.example.test';
   const engine = process.argv.includes('--webkit') ? webkit : chromium;
   const browser = await engine.launch();
   const errors = [];
   try {
-    const page = await browser.newPage(
-      platform === 'mobile'
+    const context = await browser.newContext({
+      ...(platform === 'mobile'
         ? devices[engine === webkit ? 'iPhone 14' : 'Pixel 5']
-        : { viewport: { width: 1440, height: 900 } }
+        : { viewport: { width: 1440, height: 900 } }),
+      ignoreHTTPSErrors: true,
+    });
+    if (engine === chromium) {
+      // Chromium asks before a web app may reach a server on this computer.
+      await context.grantPermissions(['local-network-access']);
+    }
+    context.setDefaultTimeout(45000);
+    context.on('page', page =>
+      page.on('pageerror', error => errors.push(error.message))
     );
-    page.setDefaultTimeout(45000);
-    page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(() => {
+    await context.addInitScript(() => {
+      if (location.protocol !== 'https:') {
+        return;
+      }
       localStorage.setItem('app_config', '{"onBoarding":false}');
       localStorage.setItem('disableSharedWorker', 'true');
     });
     let sessionAvailable = false;
-    await page.route(/^https?:/, async route => {
+    await context.route(/^https?:/, async route => {
       const url = new URL(route.request().url());
+      if (url.hostname === '127.0.0.1') {
+        return route.continue();
+      }
       if (url.origin !== site) {
         return route.abort();
       }
@@ -251,10 +508,18 @@ async function run() {
         .fulfill({ path: file })
         .catch(() => route.fulfill({ status: 404 }));
     });
+    const page = await context.newPage();
+    if (platform === 'mobile') {
+      // A notice lies over the settings button on a phone. Close it, as people
+      // do.
+      const close = page.locator('.affine-ext-toasts [aria-label="Close"]');
+      await page.addLocatorHandler(close, button => button.first().click());
+    }
     await page.goto(site, { waitUntil: 'domcontentloaded' });
     await checkCatalog(page, platform, () => {
       sessionAvailable = true;
     });
+    await checkFaults(page, await context.newPage(), platform);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
