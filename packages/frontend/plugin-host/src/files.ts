@@ -22,6 +22,13 @@ function fileName(name: string) {
   return clean;
 }
 
+/** The test kit also runs plugins without a page. */
+function needPage() {
+  if (typeof document === 'undefined') {
+    throw new PluginError('unavailable', 'Files need a page');
+  }
+}
+
 function chooseFiles(
   signal: AbortSignal,
   configure: (input: HTMLInputElement) => void
@@ -133,6 +140,7 @@ export function platformFiles(
         } = {}
       ) {
         lifetime.assertActive();
+        needPage();
         return chooseFiles(callSignals(lifetime, options.signal), input => {
           input.accept = options.accept?.join(',') ?? '';
           input.multiple = options.multiple ?? false;
@@ -140,6 +148,7 @@ export function platformFiles(
       },
       async pickDirectory(options: { signal?: AbortSignal } = {}) {
         lifetime.assertActive();
+        needPage();
         const signal = callSignals(lifetime, options.signal);
         if (nativeSave || !('webkitdirectory' in HTMLInputElement.prototype)) {
           return 'unsupported' as const;
@@ -179,6 +188,7 @@ export function platformFiles(
           }
           return result.saved ? ('saved' as const) : ('cancelled' as const);
         }
+        needPage();
         const link = document.createElement('a');
         link.download = filename;
         const url = URL.createObjectURL(data);
@@ -200,7 +210,9 @@ export function platformFiles(
         lifetime.assertActive();
         const suggestedName = fileName(name);
         const signal = callSignals(lifetime, options.signal);
-        const { showSaveFilePicker } = window as {
+        const { showSaveFilePicker } = (
+          typeof window === 'undefined' ? {} : window
+        ) as {
           showSaveFilePicker?: (options: {
             suggestedName: string;
           }) => Promise<FileSystemFileHandle>;
