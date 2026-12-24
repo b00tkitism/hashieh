@@ -444,4 +444,42 @@ describe('AI tool result image proxy', () => {
     }
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
+
+  test('a proposal follows the answer, outside a closed group of tools', async () => {
+    defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
+    plugins.bridge = {
+      ...plugins.none,
+      proposal: id => ({ id, status: 'pending' }),
+    } as PluginAIBridge;
+    const call = (toolCallId: string, result: unknown) => ({
+      type: 'tool-result' as const,
+      toolCallId,
+      toolName: 'frontend_invoke_plugin_tool' as const,
+      args: {},
+      result: { result },
+    });
+    const stream = document.createElement(
+      'chat-content-stream-objects'
+    ) as ChatContentStreamObjects;
+    stream.host = {} as never;
+    stream.state = 'finished';
+    stream.answer = [
+      call('first', {}),
+      call('second', { type: 'proposal', proposalId: 'proposal' }),
+      call('third', {}),
+      call('fourth', {}),
+      { type: 'text-delta', textDelta: 'A long answer' },
+    ] as never;
+    document.body.append(stream);
+    try {
+      await stream.updateComplete;
+      const proposal = stream.querySelector('.plugin-proposal')!;
+      expect(proposal.closest('details')).toBeNull();
+      expect(stream.querySelector('details')).not.toBeNull();
+      expect(proposal.nextElementSibling).toBeNull();
+      expect(stream.querySelectorAll('.plugin-proposal')).toHaveLength(1);
+    } finally {
+      stream.remove();
+    }
+  });
 });

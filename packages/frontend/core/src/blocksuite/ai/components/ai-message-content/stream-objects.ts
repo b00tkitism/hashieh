@@ -130,6 +130,18 @@ function toolFailed(value: StreamObject) {
   return !result || !!result.error || result.type === 'error';
 }
 
+function isProposal(value: StreamObject) {
+  if (
+    value.type !== 'tool-result' ||
+    value.toolName !== 'frontend_invoke_plugin_tool'
+  )
+    return false;
+  const proposal = object(object(value.result)?.result);
+  return (
+    proposal?.type === 'proposal' && typeof proposal.proposalId === 'string'
+  );
+}
+
 type StreamGroup =
   | { type: 'item'; item: StreamObject }
   | { type: 'tools'; items: ToolStreamObject[]; key: string };
@@ -884,12 +896,16 @@ export class ChatContentStreamObjects extends SignalWatcher(
   }
 
   protected override render() {
+    // Nothing happens before someone decides, so that is what they see last.
+    const proposals = this.answer.filter(isProposal);
+    const rest = this.answer.filter(item => !proposals.includes(item));
     return html`<div>
-      ${groupStreamObjects(this.answer).map(group =>
+      ${groupStreamObjects(rest).map(group =>
         group.type === 'tools'
           ? this.renderToolGroup(group)
           : this.renderStreamObject(group.item)
       )}
+      ${proposals.map(item => this.renderStreamObject(item))}
     </div>`;
   }
 }
