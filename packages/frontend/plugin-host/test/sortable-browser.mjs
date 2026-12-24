@@ -941,9 +941,16 @@ await check(
  * An editable note in each of two rows, saved on input. `window.data` is what
  * was stored of the first one.
  */
-const notes = (page, read, write, initial = '', shadow = false) =>
+const notes = (
+  page,
+  read,
+  write,
+  initial = '',
+  shadow = false,
+  { editable = 'true', space = 'pre-wrap', redraw = true } = {}
+) =>
   page.evaluate(
-    ([read, write, initial, shadow]) => {
+    ([read, write, initial, shadow, editable, space, redraw]) => {
       ui.openPanel('Notes', el => {
         const data = [initial, ''];
         window.data = data;
@@ -952,13 +959,13 @@ const notes = (page, read, write, initial = '', shadow = false) =>
           estimateSize: 60,
           render: index => {
             const note = document.createElement('div');
-            note.contentEditable = 'true';
-            note.style.cssText = 'white-space: pre-wrap; min-height: 2em';
+            note.contentEditable = editable;
+            note.style.cssText = `white-space: ${space}; min-height: 2em`;
             note[write] = data[index];
             note.dataset.k = 'note' + index;
             note.oninput = () => {
               data[index] = note[read];
-              list.update();
+              if (redraw) list.update();
             };
             return note;
           },
@@ -973,11 +980,11 @@ const notes = (page, read, write, initial = '', shadow = false) =>
         return { dispose() {} };
       });
     },
-    [read, write, initial, shadow]
+    [read, write, initial, shadow, editable, space, redraw]
   );
 const press = async (page, keys) => {
   for (const key of keys) {
-    if (/^((Shift\+)?Enter|Home|End|Arrow\w+)$/.test(key)) {
+    if (/^((Shift\+)?Enter|Backspace|Home|End|Arrow\w+)$/.test(key)) {
       await page.keyboard.press(key);
     } else {
       await page.keyboard.type(key);
@@ -1046,6 +1053,224 @@ for (const write of ['innerText', 'textContent']) {
     );
   });
 }
+
+// What the user types is stored as it is in a note that is not drawn again,
+// however the plugin keeps it and writes it back.
+const toMiddle = ['abcd', 'Home', 'ArrowRight', 'ArrowRight'];
+const edits = {
+  'Enter at the start of the first line': ['ab', 'Home', 'Enter', 'XY'],
+  'Enter at the start, taken back': ['ab', 'Home', 'Enter', 'Backspace', 'XY'],
+  'Enter twice at the start': ['ab', 'Home', 'Enter', 'Enter', 'XY'],
+  'the empty line above': ['ab', 'Home', 'Enter', 'ArrowUp', 'XY'],
+  'Enter in the middle of a line': [...toMiddle, 'Enter', 'XY'],
+  'Shift+Enter in the middle of a line': [...toMiddle, 'Shift+Enter', 'XY'],
+  'an empty line in between': ['ab', 'Enter', 'Enter', 'cd', 'ArrowUp', 'XY'],
+  'Enter at the end, taken back': ['ab', 'Enter', 'Backspace', 'XY'],
+};
+for (const [kept, read, write, editable, space] of [
+  ['markup', 'innerHTML', 'innerHTML', 'true', 'pre-wrap'],
+  ['markup, spaces folded', 'innerHTML', 'innerHTML', 'true', 'normal'],
+  ['lines', 'innerText', 'innerText', 'true', 'pre-wrap'],
+  ['plain text', 'innerText', 'innerText', 'plaintext-only', 'pre-wrap'],
+  [
+    'plain text, no style',
+    'innerText',
+    'innerText',
+    'plaintext-only',
+    'normal',
+  ],
+  ['characters', 'innerText', 'textContent', 'plaintext-only', 'pre-wrap'],
+]) {
+  await check(`a note kept as ${kept} is typed into alike`, async page => {
+    const wrong = [];
+    for (const [name, keys] of Object.entries(edits)) {
+      const results = [];
+      for (const redraw of [false, true]) {
+        await page.goto(`http://notes.test/${redraw}`);
+        await page.addScriptTag({ content: outputFiles[0].text });
+        await notes(page, read, write, '', false, { editable, space, redraw });
+        await page.locator('[data-k=note0]').click();
+        await press(page, keys);
+        // An engine may or may not keep a line break at the very end.
+        const result = (await page.evaluate(() => window.data[0]))
+          .replace(/<br>(?=(<\/div>)?$)/, '')
+          .replace(/\n+$/, '');
+        // `innerText` doubles an empty line of an engine's own markup, so a
+        // note that is read and written with it gains lines by itself.
+        results.push(
+          kept === 'lines'
+            ? result.replace(/\n+/g, '\n').replace(/^\n/, '')
+            : result
+        );
+      }
+      if (results[0] !== results[1]) {
+        wrong.push([name, ...results]);
+      }
+    }
+    assert.deepEqual(wrong, []);
+  });
+}
+
+/**
+ * A list of synced items with a field each. `window.items` is the data and
+ * `window.change(change)` changes it as another device would.
+ */
+const synced = (page, kind, ids = 'field', count = 4) =>
+  page.evaluate(
+    ([kind, ids, count]) => {
+      ui.openPanel('Synced', el => {
+        const item = id => ({ id, text: '' });
+        let items = ['a', 'b', 'c', 'd'].slice(0, count).map(item);
+        for (let i = 4; i < count; i++) items.push(item('i' + i));
+        const list = ui.controls.virtualList({
+          count: items.length,
+          estimateSize: 40,
+          render: index => {
+            const data = items[index];
+            const edit = kind === 'contenteditable';
+            const field = document.createElement(
+              edit ? 'div' : kind === 'textarea' ? 'textarea' : 'input'
+            );
+            if (edit) {
+              field.contentEditable = 'true';
+              field.textContent = data.text;
+            } else {
+              if (kind !== 'textarea') field.type = kind;
+              field.value = data.text;
+            }
+            field.oninput = () =>
+              (data.text = edit ? field.textContent : field.value);
+            field.dataset.k = data.id;
+            // Named by the host with an ID that is new each time.
+            const wrapped = ui.controls.formField('Text', field);
+            const row = document.createElement('div');
+            row.append(wrapped);
+            if (ids === 'field') field.id = 'text-' + data.id;
+            if (ids === 'row') row.id = 'item-' + data.id;
+            return row;
+          },
+        });
+        el.append(list);
+        window.items = () =>
+          Object.fromEntries(items.map(({ id, text }) => [id, text]));
+        window.change = change => {
+          if (change === 'insert') items.unshift(item('new'));
+          if (change === 'remove') items.shift();
+          if (change === 'rotate') items.push(items.shift());
+          if (change === 'many') {
+            items.unshift(
+              ...Array.from({ length: 50 }, (_, i) => item('many' + i))
+            );
+          }
+          if (change === 'drop-b') items = items.filter(i => i.id !== 'b');
+          if (change === 'replace-b') {
+            items = items.map(i => (i.id === 'b' ? item('z') : i));
+          }
+          list.update(items.length);
+        };
+        return { dispose() {} };
+      });
+    },
+    [kind, ids, count]
+  );
+const change = async (page, to) => {
+  await page.evaluate(to => window.change(to), to);
+  await page.waitForTimeout(50);
+};
+
+for (const kind of ['text', 'textarea', 'contenteditable', 'number']) {
+  for (const [name, to, ids] of [
+    ['an item is added above', 'insert', 'field'],
+    ['an item is removed above', 'remove', 'field'],
+    ['the items move round', 'rotate', 'row'],
+  ]) {
+    await check(`typing goes on in a ${kind} when ${name}`, async page => {
+      await synced(page, kind, ids);
+      await page.locator('[data-k=b]').click();
+      await page.keyboard.type('12');
+      await change(page, to);
+      assert.equal(await focusedKey(page), 'b');
+      await page.keyboard.type('34');
+      assert.equal((await page.evaluate(() => window.items())).b, '1234');
+    });
+  }
+}
+
+await check('typing follows an item that many are added above', async page => {
+  await synced(page, 'text');
+  await page.locator('[data-k=b]').click();
+  await page.keyboard.type('12');
+  await change(page, 'many');
+  await page.keyboard.type('34');
+  assert.equal((await page.evaluate(() => window.items())).b, '1234');
+});
+
+for (const [name, to, typed] of [
+  ['is removed', 'drop-b', '12'],
+  ['is replaced', 'replace-b', '12'],
+  ['is removed before a key', 'drop-b', ''],
+]) {
+  await check(`no key reaches another item when one ${name}`, async page => {
+    await synced(page, 'text');
+    await page.locator('[data-k=b]').click();
+    await page.keyboard.type(typed);
+    await change(page, to);
+    await page.keyboard.type('34');
+    const items = await page.evaluate(() => window.items());
+    assert.deepEqual(Object.values(items).filter(Boolean), []);
+    assert.equal(
+      await page.evaluate(() => document.activeElement.className),
+      'ext-virtual-row'
+    );
+  });
+}
+
+await check('IDs that are new each time do not move the focus', async page => {
+  await page.evaluate(() => {
+    ui.openPanel('Named by the host', el => {
+      const data = ['', ''];
+      window.data = data;
+      const list = ui.controls.virtualList({
+        count: 3,
+        estimateSize: 40,
+        render: index => {
+          const field = document.createElement('input');
+          // The last row adds items, and only it has an ID that stays.
+          if (index === 2) {
+            field.id = 'add-item';
+            return field;
+          }
+          field.value = data[index];
+          field.dataset.k = 'item' + index;
+          field.oninput = () => {
+            data[index] = field.value;
+            list.update();
+          };
+          return ui.controls.formField('Text', field);
+        },
+      });
+      el.append(list);
+      return { dispose() {} };
+    });
+  });
+  await page.locator('[data-k=item1]').click();
+  await page.keyboard.type('typed');
+  assert.equal(await focusedKey(page), 'item1');
+  assert.deepEqual(await page.evaluate(() => window.data), ['', 'typed']);
+});
+
+await check(
+  'without IDs of its own, the focus stays in the row at that place',
+  async page => {
+    await synced(page, 'text', 'none');
+    await page.locator('[data-k=b]').click();
+    await page.keyboard.type('12');
+    await change(page, 'insert');
+    assert.equal(await focusedKey(page), 'a');
+    await change(page, 'drop-b');
+    assert.equal(await focusedKey(page), 'a');
+  }
+);
 
 await browser.close();
 if (failures.length) {
