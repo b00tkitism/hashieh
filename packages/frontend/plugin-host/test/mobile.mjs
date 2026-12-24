@@ -158,12 +158,42 @@ try {
   const marked = page
     .locator('.affine-block-component:has(> .affine-ext-marker)')
     .first();
-  await expect(marked).toHaveCSS('padding-inline-end', '48px');
+  // A finger needs 44 pixels. No marker may cover the text or leave the screen.
+  const checkMarkers = async count => {
+    const buttons = marked.locator(':scope > .affine-ext-marker');
+    await expect(buttons).toHaveCount(count);
+    const { targets, end, width } = await marked.evaluate(block => {
+      const { paddingInlineEnd } = getComputedStyle(block);
+      return {
+        targets: [...block.querySelectorAll(':scope > .affine-ext-marker')]
+          .map(button => button.getBoundingClientRect())
+          .map(({ left, right, width, height }) => ({
+            left,
+            right,
+            width,
+            height,
+          }))
+          .sort((a, b) => a.left - b.left),
+        end: block.getBoundingClientRect().right - parseFloat(paddingInlineEnd),
+        width: document.documentElement.clientWidth,
+      };
+    });
+    const shown = JSON.stringify({ targets, end, width });
+    let free = end;
+    for (const { left, right, ...size } of targets) {
+      assert(size.width >= 44 && size.height >= 44, `Too small: ${shown}`);
+      assert(left >= free - 0.5, `Covered: ${shown}`);
+      free = right;
+    }
+    assert(free <= width + 0.5, `Outside of the screen: ${shown}`);
+    console.log(`${count} markers: ${shown}`);
+  };
+  await checkMarkers(2);
   await page.evaluate(() => markers.pop().dispose());
-  await expect(marked).toHaveCSS('padding-inline-end', '18px');
+  await checkMarkers(1);
   await page.evaluate(() => markers.pop().dispose());
   await expect(marked).toHaveCount(0);
-  console.log('Mobile marker padding tracks two, one and zero markers');
+  console.log('Mobile markers fit beside the text, for two, one and none');
   const toggle = page.getByTestId('readonly-toggle-button');
   await toggle.tap();
   await expect.poll(() => checkWrite(2)).toMatch(/Read-only document/);
