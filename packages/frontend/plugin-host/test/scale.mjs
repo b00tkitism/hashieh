@@ -297,6 +297,17 @@ async function measureLarge(id, { records }) {
   };
 }
 
+/** GitHub shows its log only to who is signed in, but this to everyone. */
+function annotate(text) {
+  if (process.env.GITHUB_ACTIONS) {
+    const line = text.slice(0, 3000).replaceAll('%', '%25');
+    console.log(`::error title=scale::${line.replaceAll('\n', '%0A')}`);
+  }
+}
+process.on('uncaughtExceptionMonitor', error =>
+  annotate(String(error?.stack ?? error))
+);
+
 const browser = await chromium.launch();
 const failures = [];
 const report = { cpu, notes: [], large: undefined };
@@ -488,4 +499,8 @@ try {
     );
   }
 }
-assert.deepEqual(failures, []);
+if (failures.length) {
+  console.error(failures.join('\n'));
+  annotate(failures.join('\n'));
+  process.exitCode = 1;
+}

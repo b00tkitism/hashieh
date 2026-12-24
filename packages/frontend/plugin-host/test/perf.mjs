@@ -317,14 +317,14 @@ async function idle(run) {
   };
 }
 
-async function currentWorkspace(page, not) {
+async function currentWorkspace(page, not, timeout = 60_000) {
   const handle = await page.waitForFunction(
     not => {
       const id = location.pathname.match(/^\/workspace\/([^/]+)/)?.[1];
       return id && id !== not && window.currentWorkspace?.id === id && id;
     },
     not,
-    { timeout: 60_000 }
+    { timeout }
   );
   return handle.jsonValue();
 }
@@ -344,12 +344,34 @@ async function memory(run) {
     .getByTestId('create-workspace-create-button')
     .click({ delay: 500 });
   const second = await currentWorkspace(page, first);
+  // AFFiNE's own view history and browser history follow each other (see
+  // workbench/view/browser-adapter.ts in core), so that now and then it takes
+  // the address back to the workspace before. Then the switch is asked again.
   const show = async id => {
-    await page.evaluate(id => {
-      history.pushState(null, '', `/workspace/${id}/all`);
-      dispatchEvent(new PopStateEvent('popstate'));
-    }, id);
-    await currentWorkspace(page, id === first ? second : first);
+    const before = id === first ? second : first;
+    for (let again = 0; ; again++) {
+      await page.evaluate(id => {
+        history.pushState(null, '', `/workspace/${id}/all`);
+        dispatchEvent(new PopStateEvent('popstate'));
+      }, id);
+      try {
+        await currentWorkspace(page, before, 10_000);
+        break;
+      } catch (error) {
+        if (error.name !== 'TimeoutError') {
+          throw error;
+        }
+        if (again === 3) {
+          throw new Error(
+            `Workspace ${id} did not show, also not after asking 3 more times`,
+            { cause: error }
+          );
+        }
+        console.log(
+          `Workspace ${id} did not show in 10 s, asking again (${again + 1}/3)`
+        );
+      }
+    }
     await delay(300);
   };
   // One round fills the caches that stay.
@@ -377,6 +399,17 @@ function summary(values) {
 const browser = await chromium.launch({
   args: ['--ignore-certificate-errors'],
 });
+/** GitHub shows its log only to who is signed in, but this to everyone. */
+function annotate(text) {
+  if (process.env.GITHUB_ACTIONS) {
+    const line = text.slice(0, 3000).replaceAll('%', '%25');
+    console.log(`::error title=perf::${line.replaceAll('\n', '%0A')}`);
+  }
+}
+process.on('uncaughtExceptionMonitor', error =>
+  annotate(String(error?.stack ?? error))
+);
+
 const report = { starts: {}, idle: {}, memory: {} };
 const samples = new Map();
 const failures = [];
@@ -530,5 +563,6 @@ if (process.env.AFFINE_PERF_REPORT) {
 }
 if (failures.length) {
   console.error(failures.join('\n'));
+  annotate(failures.join('\n'));
   process.exitCode = 1;
 }
