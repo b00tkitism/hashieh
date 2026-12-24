@@ -8,10 +8,15 @@ use super::{
 };
 use crate::runtime::plugin_blob_refs;
 
-// Raise this whenever the parser finds other references. Until a document is
-// parsed again, cleanup refuses to delete anything on the word of old results.
-// 4 adds plugin files. Upstream AFFiNE is at 3; when it moves on, stay above it.
-pub(super) const PARSER_VERSION: i32 = 4;
+// Cleanup deletes files on the word of results with exactly this number, and
+// parses a document again if its results have any other. So a number must never
+// mean two parsers. AFFiNE counts 1, 2, 3 and knows nothing about plugins; ours
+// has its number in the last six digits and that of plugin_blob_refs.rs before
+// them. The column is an INTEGER, which leaves room for 2,146 plugin versions.
+const AFFINE_PARSER_VERSION: i32 = 3;
+// Raise this whenever plugin_blob_refs.rs finds other references.
+const PLUGIN_PARSER_VERSION: i32 = 1;
+pub(super) const PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION * 1_000_000 + AFFINE_PARSER_VERSION;
 
 type ExtractedRef = doc_loader::BlobRef;
 

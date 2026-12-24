@@ -4,8 +4,9 @@
 //! download.
 //!
 //! The client writes the references: see `plugin-host/src/blob-refs.ts`. Change
-//! the format and the rules in both places, and raise `PARSER_VERSION` in
-//! `doc_blob_refs.rs` so that old results cannot authorize a deletion.
+//! the format and the rules in both places, and raise
+//! `PLUGIN_PARSER_VERSION` in `doc_blob_refs.rs` so that old results cannot
+//! authorize a deletion.
 
 use std::collections::BTreeSet;
 

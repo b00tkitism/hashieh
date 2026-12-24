@@ -800,24 +800,30 @@ mod tests {
     expected.sort();
     assert_eq!(sweep(&fixture).await?, expected);
 
-    // Results of the previous server version know nothing about plugins.
-    sqlx::query("UPDATE doc_blob_ref_projections SET parser_version=3 WHERE workspace_id=$1")
-      .bind(&fixture.workspace_id)
-      .execute(&fixture.pool)
-      .await?;
-    sqlx::query("UPDATE storage_reconciliation_checkpoints SET metadata='{\"parserVersion\":3}' WHERE scope=$1")
-      .bind(&fixture.workspace_id)
-      .execute(&fixture.pool)
-      .await?;
-    sqlx::query("DELETE FROM doc_blob_refs WHERE workspace_id=$1")
-      .bind(&fixture.workspace_id)
-      .execute(&fixture.pool)
-      .await?;
-    let old = fixture
-      .runtime
-      .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
-      .await?;
-    assert_eq!(old.deleted_objects, 0, "an old projection must not authorize deletion");
+    // Results of AFFiNE's own servers know nothing about plugins. V11 wrote 3,
+    // and AFFiNE's current number is the last six digits of ours.
+    for version in [3, 4, PARSER_VERSION % 1_000_000] {
+      assert_ne!(version, PARSER_VERSION, "AFFiNE itself uses this number");
+      sqlx::query("UPDATE doc_blob_ref_projections SET parser_version=$2 WHERE workspace_id=$1")
+        .bind(&fixture.workspace_id)
+        .bind(version)
+        .execute(&fixture.pool)
+        .await?;
+      sqlx::query("UPDATE storage_reconciliation_checkpoints SET metadata=$2 WHERE scope=$1")
+        .bind(&fixture.workspace_id)
+        .bind(serde_json::json!({ "parserVersion": version }))
+        .execute(&fixture.pool)
+        .await?;
+      sqlx::query("DELETE FROM doc_blob_refs WHERE workspace_id=$1")
+        .bind(&fixture.workspace_id)
+        .execute(&fixture.pool)
+        .await?;
+      let old = fixture
+        .runtime
+        .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
+        .await?;
+      assert_eq!(old.deleted_objects, 0, "version {version} must not authorize deletion");
+    }
 
     replace_snapshot(&fixture, &fixture.doc_id, &doc(false)).await?;
     replace_snapshot(&fixture, &fixture.workspace_id, &Doc::default()).await?;
