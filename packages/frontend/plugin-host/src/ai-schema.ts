@@ -36,7 +36,10 @@ export type AIToolSchema = BaseSchema &
 
 const forbidden = new Set(['__proto__', 'prototype', 'constructor']);
 
-/** Leaves out undefined properties, which TypeScript allows as optional ones. */
+/**
+ * Leaves out undefined properties, which TypeScript allows as optional ones.
+ * Besides the depth, only the bytes are limited, as authors are told.
+ */
 export function copyAIJson(
   input: unknown,
   maximumBytes: number,
@@ -53,19 +56,20 @@ export function copyAIJson(
     throw new AIError('invalid_request');
   }
   const seen = new Set<object>();
-  let nodes = 0;
-  let characters = 0;
-  const countCharacters = (length: number) => {
-    characters += length;
-    if (characters > maximumBytes) {
+  // Never more than the real size, but known before all of it is copied.
+  let bytes = 0;
+  const spend = (length: number) => {
+    bytes += length;
+    if (bytes > maximumBytes) {
       throw new AIError('limit_exceeded');
     }
   };
   const visit = (value: unknown, depth: number): AIJson => {
-    nodes++;
-    if (depth > maximumDepth || nodes > 4096) {
+    if (depth > maximumDepth) {
       throw new AIError('limit_exceeded');
     }
+    // The shortest value takes one byte.
+    spend(1);
     if (value === null || typeof value === 'boolean') {
       return value;
     }
@@ -73,7 +77,7 @@ export function copyAIJson(
       return value;
     }
     if (typeof value === 'string') {
-      countCharacters(value.length);
+      spend(value.length);
       return value;
     }
     if (!value || typeof value !== 'object' || seen.has(value)) {
@@ -95,7 +99,7 @@ export function copyAIJson(
       const descriptors = Object.getOwnPropertyDescriptors(value);
       if (Array.isArray(value)) {
         if (
-          value.length > 1024 ||
+          value.length > maximumBytes ||
           Object.keys(descriptors).length !== value.length + 1
         ) {
           throw new AIError('limit_exceeded');
@@ -111,11 +115,7 @@ export function copyAIJson(
         return result;
       }
       const result: { [key: string]: AIJson } = {};
-      const entries = Object.entries(descriptors);
-      if (entries.length > 128) {
-        throw new AIError('limit_exceeded');
-      }
-      for (const [key, descriptor] of entries) {
+      for (const [key, descriptor] of Object.entries(descriptors)) {
         if (
           forbidden.has(key) ||
           !descriptor.enumerable ||
@@ -126,7 +126,7 @@ export function copyAIJson(
         if (descriptor.value === undefined) {
           continue;
         }
-        countCharacters(key.length);
+        spend(key.length);
         result[key] = visit(descriptor.value, depth + 1);
       }
       return result;

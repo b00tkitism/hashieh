@@ -950,7 +950,7 @@ export class AITools {
         )
       );
       check();
-      const proposal = copyAIJson(prepared.value, aiToolLimits.outputBytes);
+      const proposal = copyAIJson(prepared.value, aiToolLimits.outputBytes, 32);
       prepared.commit();
       published = true;
       return proposal;

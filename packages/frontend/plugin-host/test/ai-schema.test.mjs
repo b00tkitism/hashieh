@@ -187,3 +187,15 @@ test('schema wrapper depth is separate from semantic nesting and value limits', 
   assert.throws(() => copyAIJson(value, 4096), { code: 'limit_exceeded' });
   assert.throws(() => copyAIJson(value, 4096, 33), { code: 'invalid_request' });
 });
+
+test('only the bytes of a value limit how many parts it has', () => {
+  const list = Array.from({ length: 20_000 }, () => 1);
+  const object = Object.fromEntries(list.map((value, i) => [`k${i}`, value]));
+  for (const value of [list, object, [list, [object]]]) {
+    const bytes = JSON.stringify(value).length;
+    assert.deepEqual(copyAIJson(value, bytes), value);
+    assert.throws(() => copyAIJson(value, bytes - 1), {
+      code: 'limit_exceeded',
+    });
+  }
+});

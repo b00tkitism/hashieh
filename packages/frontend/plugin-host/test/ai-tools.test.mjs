@@ -489,6 +489,22 @@ test('proposed edits remain inert and hidden until a trusted preview handler is 
   assert.deepEqual(state.doc.records('block').entries(), {});
 });
 
+test('a proposal can show blocks that lie deep in each other', async context => {
+  const state = await setup(context);
+  state.plugin.ai.registerTool({ ...tool(), kind: 'propose-edit' });
+  let before = { text: 'innermost' };
+  for (let level = 0; level < 10; level++) {
+    before = { text: `level ${level}`, children: [before] };
+  }
+  const value = { proposalId: 'preview', changes: [{ before }] };
+  state.runtime.ai.prepareProposal = () => ({
+    value,
+    commit() {},
+    dispose() {},
+  });
+  assert.deepEqual(await state.invoke(state.list()[0]), value);
+});
+
 test('AI action counts are bounded and disposal releases registration capacity', async context => {
   const state = await setup(context);
   const registrations = [];

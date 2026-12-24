@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { nativeCanvas, settled } from './native-fixture.mjs';
+import { Y } from './load-module.mjs';
+import { nativeCanvas, nativeNote, settled, sync } from './native-fixture.mjs';
 
 const shape = (text, x, more) => ({
   kind: 'shape',
@@ -639,3 +640,130 @@ test('what a plan changes counts for what goes with an element that it removes',
     { code: 'invalid_request' }
   );
 });
+
+test('a plan for a canvas can be as large as the documented limits say', async t => {
+  const note = await setup(t);
+  const shapes = note.draw(
+    ...Array.from({ length: 500 }, (_, i) => shape(`S${i}`, i * 200))
+  );
+  const lines = Array.from({ length: 1500 }, (_, i) => `Line ${i}`);
+  const { Text } = note.binding.editor();
+  const drawLines = ([text, ...others]) => {
+    const id = drawNote(note, text);
+    others.forEach(line =>
+      note.store.addBlock('affine:paragraph', { text: new Text(line) }, id)
+    );
+    return id;
+  };
+  const list = drawLines(lines);
+  const [pen, frame] = note.draw(
+    {
+      kind: 'brush',
+      points: Array.from({ length: 5000 }, (_, i) => [i, 3000 + (i % 7), 0.5]),
+    },
+    { kind: 'frame', bounds: [-50, -50, 100_200, 200], children: shapes }
+  );
+  await settled();
+
+  const changed = await note.ask(
+    ...shapes.map(id => update(id, 'shape', { text: 'New' }))
+  );
+  assert.equal(changed.preview.changes.length, 500);
+  assert.equal((await changed.apply()).status, 'applied');
+  assert(shapes.every(id => note.read(id).text === 'New'));
+
+  const added = await note.ask(
+    ...shapes.map((_, i) => ({
+      type: 'canvas.shape',
+      key: `key${i}`,
+      shape: 'rect',
+      bounds: [i * 200, 5000, 100, 100],
+      text: 'Added',
+    }))
+  );
+  assert.equal(added.preview.changes.length, 500);
+  added.controls.reject();
+
+  const many = await note.ask(...shapes.map(id => remove(id, 'shape')));
+  assert.equal(many.preview.changes.length, 500);
+  many.controls.reject();
+
+  // One operation can hold as much.
+  const removed = async (id, kind) => {
+    const { preview, controls } = await note.ask(remove(id, kind));
+    controls.reject();
+    return preview.changes[0].before;
+  };
+  const { children } = await removed(list, 'note');
+  assert.deepEqual(
+    children.map(({ text }) => text),
+    lines
+  );
+  assert.equal((await removed(pen, 'brush')).points.length, 5000);
+  const whole = await note.ask(remove(frame, 'frame', { contents: 'remove' }));
+  assert.equal(whole.preview.changes.length, 501);
+  assert.equal((await whole.apply()).status, 'applied');
+  assert.deepEqual(note.kinds('shape'), []);
+
+  // What is larger than the limit is still refused.
+  const [first, second] = [1, 2].map(() =>
+    drawLines(Array.from({ length: 60 }, () => 'x'.repeat(10_000)))
+  );
+  await settled();
+  await removed(first, 'note');
+  await assert.rejects(
+    note.ask(remove(first, 'note'), remove(second, 'note')),
+    { code: 'limit_exceeded' }
+  );
+});
+
+for (const isRemoved of [false, true]) {
+  test(`the Undo of a review gives a group its size back, and a connector that ${isRemoved ? 'went' : 'stayed'} its place`, async t => {
+    const note = await setup(t);
+    const [a, b, c] = note.draw(
+      shape('A', 0),
+      { ...shape('B', 0), bounds: [0, 1000, 100, 100] },
+      shape('C', 1000)
+    );
+    const [group] = note.draw({ kind: 'group', children: [a, b] });
+    const [line] = note.draw({
+      kind: 'connector',
+      source: { id: group },
+      target: { id: c },
+      label: 'Label',
+    });
+    await settled();
+    await settled();
+    const other = nativeNote(Y.encodeStateAsUpdate(note.store.spaceDoc));
+    t.after(() => other.dispose());
+    const state = ({ surface, data }) => ({
+      box: surface.getElementById(group).xywh,
+      path: surface.getElementById(line).xywh,
+      stored: data(),
+    });
+    const before = state(note);
+    assert.equal(before.box, '[0,0,100,1100]');
+    assert.deepEqual(state(other), before);
+    const prepared = await note.ask(
+      remove(b, 'shape'),
+      ...(isRemoved ? [remove(line, 'connector')] : [])
+    );
+    assert.equal((await prepared.apply()).status, 'applied');
+    await settled();
+    sync(note, other);
+    await settled();
+    for (const { surface } of [note, other]) {
+      assert.equal(surface.getElementById(group).xywh, '[0,0,100,100]');
+    }
+    await prepared.controls.undo();
+    await settled();
+    await settled();
+    assert.deepEqual(state(note), before);
+    // Also where all of it arrives at once.
+    sync(note, other);
+    await settled();
+    assert.deepEqual(state(other), before);
+    sync(note, other);
+    assert.deepEqual(note.data(), before.stored);
+  });
+}

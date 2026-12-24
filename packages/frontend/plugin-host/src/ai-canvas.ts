@@ -325,8 +325,8 @@ function prepareElements(
     changes.push({
       type: 'canvas.update',
       target: id,
-      before: copyAIJson(current, 262_144, 32),
-      after: copyAIJson(JSON.parse(JSON.stringify(merged)), 262_144, 32),
+      before: copyAIJson(current, 1_048_576, 32),
+      after: copyAIJson(JSON.parse(JSON.stringify(merged)), 1_048_576, 32),
     });
   }
   for (const id of doomed) {
