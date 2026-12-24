@@ -412,6 +412,21 @@ export class Store {
   }
 
   /**
+   * Execute a transaction that writes what follows from the note itself, such as
+   * a measured height. That is no step for Undo, and Redo stays possible.
+   *
+   * What follows from a step of the user becomes a part of it. What follows from
+   * Undo or Redo is taken back before the next one, or goes along with the next
+   * step of the user. What follows from another person's change is in no step,
+   * unless `isOfUser` says that it follows from what the user did.
+   *
+   * @category History
+   */
+  transactDerived(fn: () => void, isOfUser = false) {
+    this._history.transactDerived(fn, isOfUser);
+  }
+
+  /**
    * Force the following history to be captured into a new stack.
    *
    * @example

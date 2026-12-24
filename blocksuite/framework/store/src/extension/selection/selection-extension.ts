@@ -25,8 +25,7 @@ export class StoreSelectionExtension extends StoreExtension {
 
   private readonly _itemPopped = (event: { stackItem: StackItem }) => {
     const selection = event.stackItem.meta.get('selection-state');
-    // A field that goes a step back itself keeps the focus.
-    if (selection && !this.store.history.isStepWithin) {
+    if (selection) {
       this.set(selection as BaseSelection[]);
     }
   };

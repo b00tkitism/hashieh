@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 
+import type { BlockModel } from '../model/index.js';
 import type { Text } from '../reactive/index.js';
 import { TestWorkspace } from '../test/test-workspace.js';
 import {
@@ -427,112 +428,204 @@ test('Undo and Redo of keys are exact, and never touch what another person did',
   }
 }, 20_000);
 
-test('a field goes back only through steps inside of it', () => {
+/** A note whose `count` follows from its lines, like a height that a view measures. */
+function openMeasured() {
   const page = open(1);
-  const { store, ids, textOf, step } = page;
-  const [a, b] = ids();
-  const field = [store.getModelById(b)!.yBlock];
-  const { history } = store;
-  step(() => textOf(a)?.insert('1', 1));
-  step(() => textOf(b)?.insert('1', 1));
-  step(() => textOf(b)?.insert('2', 2));
-  history.stepWithin('undo', field);
-  expect(page.lines()).toEqual(['a1', 'b1', 'c', 'd']);
-  history.stepWithin('undo', field);
-  history.stepWithin('undo', field);
-  expect(page.lines()).toEqual(['a1', 'b', 'c', 'd']);
-  expect([store.canUndo, store.canRedo]).toEqual([true, true]);
-  history.stepWithin('redo', field);
-  history.stepWithin('redo', field);
-  history.stepWithin('redo', field);
-  expect(page.lines()).toEqual(['a1', 'b12', 'c', 'd']);
-  expect(store.canRedo).toBe(false);
+  const { store } = page;
+  const { props } = store.root as BlockModel<{ count: number }>;
+  const write = (count: number) =>
+    store.transactDerived(() => {
+      props.count = count;
+    });
+  const measure = () => {
+    const count = page.lines().join('').length;
+    if (props.count !== count) write(count);
+  };
+  measure();
+  store.resetHistory();
+  return {
+    ...page,
+    write,
+    measure,
+    height: () => props.count,
+    steps: () => {
+      const { undoStack, redoStack } = store.history.undoManager;
+      return [undoStack.length, redoStack.length];
+    },
+  };
+}
 
-  // It would lose itself with a step that added or removed a block.
-  step(() => store.addBlock('affine:paragraph', {}, page.note));
-  history.stepWithin('undo', [store.doc.yBlocks]);
-  expect(page.ids()).toHaveLength(5);
-
-  // All of it is in the history of the note.
-  for (let i = 0; i < 4; i++) {
-    store.undo();
-  }
-  expect(page.lines()).toEqual(names);
-});
-
-test('a step in a field without an effect does not lead to one outside of it', () => {
-  const page = open(1);
-  const { store, ids, textOf, step } = page;
-  const [a, b] = ids();
-  const field = [store.getModelById(b)!.yBlock];
-  step(() => textOf(b)?.insert('1', 1));
-  step(() => textOf(a)?.insert('1', 1));
-  step(() => textOf(b)?.insert('2', 2));
-  page.spaceDoc.transact(() => textOf(b)?.yText.delete(2, 1), 'plugin');
-  store.history.stepWithin('undo', field);
-  expect(page.lines()).toEqual(['a1', 'b1', 'c', 'd']);
-  expect(store.canUndo).toBe(true);
+test('what follows from a step goes with it, at any time', () => {
+  const { store, ids, textOf, step, measure, height, steps } = openMeasured();
+  const [a] = ids();
+  step(() => textOf(a)?.insert('123', 1));
+  measure();
+  expect([height(), steps()]).toEqual([7, [1, 0]]);
+  // The next step does not become a part of the last one.
+  step(() => textOf(a)?.insert('4', 4));
+  measure();
+  expect([height(), steps()]).toEqual([8, [2, 0]]);
   store.undo();
-  expect(page.lines()).toEqual(['a', 'b1', 'c', 'd']);
+  expect(height()).toBe(7);
+  store.undo();
+  expect([height(), steps()]).toEqual([4, [0, 2]]);
+  store.redo();
+  store.redo();
+  expect([height(), steps()]).toEqual([8, [2, 0]]);
 });
 
-test('a field and the page undo and redo the same steps, at random', () => {
-  // With a history of its own for the field, most rounds fail.
+test('what follows from Undo or Redo is no step and keeps Redo', () => {
+  const { store, ids, textOf, step, write, height, steps, data, spaceDoc } =
+    openMeasured();
+  const [a] = ids();
+  step(() => textOf(a)?.insert('123', 1));
+  const after = data();
+  store.undo();
+  // Like another font, which needs another height.
+  write(99);
+  expect([height(), steps()]).toEqual([99, [0, 1]]);
+  store.redo();
+  expect([data(), steps()]).toEqual([after, [1, 0]]);
+  write(98);
+  expect(steps()).toEqual([1, 0]);
+  store.undo();
+  // The note is as it was before the step.
+  expect([height(), steps()]).toEqual([4, [0, 1]]);
+
+  // Also in the same moment, while the listeners hear of Undo.
+  let isWriting = true;
+  const onChange = () => {
+    if (isWriting) {
+      isWriting = false;
+      write(97);
+    }
+  };
+  const blocks = spaceDoc.getMap('blocks');
+  store.redo();
+  blocks.observeDeep(onChange);
+  store.undo();
+  blocks.unobserveDeep(onChange);
+  expect([height(), steps()]).toEqual([97, [0, 1]]);
+  store.redo();
+  expect(steps()).toEqual([1, 0]);
+  expect(textOf(a)?.toString()).toBe('a123');
+});
+
+test('what follows from Undo is in the way of no other step', () => {
+  // A size that the user sets, and a view that rounds what it finds.
+  for (let round = 1; round <= 200; round++) {
+    let seed = round;
+    const random = (max: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % max;
+    };
+    const { store, step, write, height, steps, ids, textOf } = openMeasured();
+    const { props } = store.root as BlockModel<{ count: number }>;
+    const [line] = ids();
+    let sizes = [height()];
+    let place = 0;
+    const log: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const kind = random(9);
+      log.push(`${kind}`);
+      if (kind < 3) {
+        if (place) place--;
+        store.undo();
+      } else if (kind < 5) {
+        if (place < sizes.length - 1) place++;
+        store.redo();
+      } else if (kind < 7) {
+        write(Math.floor(height()) + random(9) / 10);
+      } else {
+        const size = kind === 7 ? 10 * (i + 1) : height();
+        step(() => {
+          if (kind === 7) props.count = size;
+          else textOf(line)?.insert('x', 0);
+        });
+        sizes = [...sizes.slice(0, ++place), size];
+      }
+      expect(Math.floor(height()), `${round}: ${log.join()}`).toBe(
+        Math.floor(sizes[place])
+      );
+      expect(steps()).toEqual([place, sizes.length - 1 - place]);
+    }
+  }
+}, 20_000);
+
+test('what follows from another person is in no step', () => {
+  const page = openMeasured();
+  const { store, ids, textOf, step, measure, height, steps } = page;
+  const [a, b] = ids();
+  const other = open(2, page.spaceDoc);
+  step(() => textOf(a)?.insert('1', 1));
+  measure();
+  step(() => textOf(a)?.insert('2', 2));
+  measure();
+  store.undo();
+  other.textOf(b)?.insert('other', 0);
+  sync(page, other);
+  measure();
+  expect([height(), steps()]).toEqual([10, [1, 1]]);
+  store.undo();
+  // Not the height before the change of the other person.
+  expect(height()).toBe(10);
+  expect(steps()).toEqual([0, 2]);
+
+  // What finishes a change of the user belongs to it all the same.
+  step(() => textOf(a)?.insert('1', 1));
+  other.textOf(b)?.insert('other', 0);
+  sync(page, other);
+  const [, , c] = ids();
+  store.transactDerived(() => textOf(c)?.clear(), true);
+  expect(steps()).toEqual([1, 0]);
+  store.undo();
+  expect(page.lines()).toEqual(['a', 'otherotherb', 'c', 'd']);
+  store.redo();
+  expect(page.lines()).toEqual(['a1', 'otherotherb', '', 'd']);
+});
+
+test('what follows from steps leaves them alone, at random', () => {
   for (let round = 1; round <= 60; round++) {
     let seed = round;
     const random = (max: number) => {
       seed = (seed * 48271) % 2147483647;
       return seed % max;
     };
-    const page = open(1);
-    const { store, ids, textOf, step } = page;
-    const { history } = store;
-    const { undoManager } = history;
-    /** What the note was before the step of each entry, and which line it changed. */
-    const steps = {
-      undo: [] as { data: unknown; line: string | null }[],
-      redo: [] as { data: unknown; line: string | null }[],
-    };
+    const page = openMeasured();
+    const { store, ids, textOf, step, data, measure, height, note } = page;
+    /** What the note was before the step of each entry. */
+    const states = { undo: [] as unknown[], redo: [] as unknown[] };
     for (let i = 0; i < 40; i++) {
       const all = ids();
       const id = all[random(all.length || 1)];
       const text = id && textOf(id);
-      const now = page.data();
+      const now = data();
       const kind = random(12);
-      if (text && kind < 5) {
-        const length = text.length;
-        step(() =>
-          length > 0 && random(2)
-            ? text.delete(random(length), 1)
-            : text.insert('xy', random(length + 1))
-        );
-        steps.undo.push({ data: now, line: id });
-        steps.redo = [];
-      } else if (id && kind < 6) {
-        step(() => store.deleteBlock(id));
-        steps.undo.push({ data: now, line: null });
-        steps.redo = [];
+      if (kind < 6) {
+        step(() => {
+          if (!text) store.addBlock('affine:paragraph', {}, note);
+          else if (kind === 5) store.deleteBlock(id);
+          else if (text.length > 0 && random(2)) text.delete(0, 1);
+          else text.insert('xy', random(text.length + 1));
+        });
+        states.undo.push(now);
+        states.redo = [];
       } else {
         const [what, back] =
           random(3) > 0
             ? (['undo', 'redo'] as const)
             : (['redo', 'undo'] as const);
-        const last = steps[what].at(-1);
-        const isField = !!id && random(2) === 0;
-        if (isField) {
-          history.stepWithin(what, [store.getModelById(id)!.yBlock]);
-        } else {
-          store[what]();
-        }
-        const goes = !!last && (!isField || last.line === id);
-        expect(page.data(), `round ${round}`).toEqual(goes ? last.data : now);
-        if (goes) {
-          steps[what].pop();
-          steps[back].push({ data: now, line: last.line });
-        }
+        store[what]();
+        const last = states[what].pop();
+        if (last) states[back].push(now);
+        expect(data(), `round ${round}`).toEqual(last ?? now);
       }
-      expect(undoManager.undoStack).toHaveLength(steps.undo.length);
-      expect(undoManager.redoStack).toHaveLength(steps.redo.length);
+      if (random(2)) store.captureSync();
+      measure();
+      expect(height()).toBe(page.lines().join('').length);
+      const { undoStack, redoStack } = store.history.undoManager;
+      expect(undoStack).toHaveLength(states.undo.length);
+      expect(redoStack).toHaveLength(states.redo.length);
     }
   }
 }, 20_000);
@@ -620,6 +713,75 @@ function play(seed: number, gc: boolean) {
   expect(left.data()).toEqual(right.data());
   return { states, steps, end: left.data() };
 }
+
+test('an empty text for an editor never takes the place of another one', () => {
+  for (let round = 0; round < 60; round++) {
+    let seed = round + 1;
+    const random = (count: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % count;
+    };
+    const page = open(1);
+    const { store, spaceDoc, step } = page;
+    const blocks = spaceDoc.getMap<Y.Map<Y.Text>>('blocks');
+    const cells = ['one', 'two'].map(key => {
+      const block = () => blocks.get(page.note)!;
+      return {
+        text: () => block().get(key),
+        set: (text: Y.Text) => block().set(key, text),
+        clear: () => block().delete(key),
+      };
+    });
+    // Whether a text is empty or missing makes no difference to the user.
+    const now = () => cells.map(({ text }) => text()?.toString() ?? '');
+    const edit = ({ text, set }: (typeof cells)[number]) => {
+      if (text()) return;
+      const empty = new Y.Text();
+      store.history.placeText(empty, () => set(empty));
+    };
+    const close = ({ text, clear }: (typeof cells)[number]) => {
+      const current = text();
+      if (current?.length === 0) store.transactDerived(clear, true);
+    };
+    let states = [now()];
+    let place = 0;
+    const log: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      const cell = cells[random(2)];
+      const what = random(8);
+      log.push(`${cells.indexOf(cell)}:${what}`);
+      if (what < 2 && place) {
+        place--;
+        store.undo();
+      } else if (what < 4 && place < states.length - 1) {
+        place++;
+        store.redo();
+      } else if (what === 4) {
+        edit(cell);
+      } else if (what === 5) {
+        close(cell);
+      } else {
+        const text = cell.text();
+        if (what === 7) {
+          if (!text?.length) continue;
+          step(random(2) ? cell.clear : () => text.delete(0, text.length));
+        } else {
+          edit(cell);
+          step(() =>
+            cell.text()!.insert(0, String.fromCharCode(97 + random(26)))
+          );
+        }
+        states = [...states.slice(0, ++place), now()];
+      }
+      const { undoStack, redoStack } = store.history.undoManager;
+      expect(now(), `${round} ${log.join(' ')}`).toEqual(states[place]);
+      expect(
+        [undoStack.length, redoStack.length],
+        `${round} ${log.join(' ')}`
+      ).toEqual([place, states.length - 1 - place]);
+    }
+  }
+}, 20_000);
 
 test('a step with nothing left to restore does not count as one to undo', () => {
   const page = open(1);
