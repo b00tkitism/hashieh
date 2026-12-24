@@ -114,6 +114,7 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
         border-radius: 8px;
         border: 1px solid ${unsafeCSSVarV2('button/innerBlackBorder')};
         padding: 4px 12px;
+        font-family: inherit;
         font-size: var(--affine-font-xs);
         font-style: normal;
         font-weight: 500;

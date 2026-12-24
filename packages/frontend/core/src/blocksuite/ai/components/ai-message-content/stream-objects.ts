@@ -175,6 +175,45 @@ export class ChatContentStreamObjects extends SignalWatcher(
       background-color: rgba(0, 0, 0, 0.05);
     }
 
+    .plugin-proposal {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      margin: 8px 0;
+      padding: 12px;
+      border: 0.5px solid var(--affine-border-color);
+      border-radius: 8px;
+    }
+
+    .plugin-proposal p {
+      margin: 0;
+    }
+
+    .plugin-proposal button {
+      min-height: 32px;
+      padding: 4px 12px;
+      border: none;
+      border-radius: 8px;
+      background: var(--affine-primary-color);
+      color: var(--affine-pure-white);
+      font: inherit;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .plugin-proposal button:focus-visible {
+      outline: 2px solid var(--affine-primary-color);
+      outline-offset: 2px;
+    }
+
+    @media (pointer: coarse) {
+      .plugin-proposal button {
+        min-height: 44px;
+      }
+    }
+
     .tool-group {
       margin: 8px 0;
       border: 0.5px solid var(--affine-border-color);
@@ -481,7 +520,7 @@ export class ChatContentStreamObjects extends SignalWatcher(
       const label = isAction
         ? I18n[`com.affine.plugins.ai.action.${status}`]()
         : I18n[`com.affine.plugins.ai.status.${status}`]();
-      return html`<div role="status" aria-live="polite">
+      return html`<div class="plugin-proposal" role="status" aria-live="polite">
         <p>${label}</p>
         ${
           state.status === 'pending'
