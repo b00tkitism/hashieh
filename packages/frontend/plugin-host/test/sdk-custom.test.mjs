@@ -35,6 +35,7 @@ test('custom block rename and type conversion retain the old wire schema across 
     contributions.addBlock(spec, { manifest });
     const store = {
       getMirrorId: () => null,
+      isEditable: () => true,
       updateBlock(id, props) {
         for (const [name, value] of Object.entries(props)) {
           data.get(id).set('prop:' + name, value);
@@ -129,6 +130,7 @@ test('a field the document lacks reads as its default and is never written unask
   const writes = [];
   const store = {
     getMirrorId: () => null,
+    isEditable: () => true,
     updateBlock: (id, patch) => writes.push(patch),
   };
   const api = blockAPI(
@@ -284,6 +286,8 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
     );
   const store = {
     readonly: false,
+    root: { id: 'note' },
+    isEditable: id => blocks.has(id),
     getModelsByFlavour: () => [{ id: 'note' }],
     // The rule of the real store, which new-blocks.test.mjs uses.
     getMirrorId(id) {
@@ -296,8 +300,9 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
     },
     schema: {
       get: () => undefined,
-      validate(...args) {
+      safeValidate(...args) {
         assert.deepEqual(args, ['affine:paragraph', 'affine:note', [flavour]]);
+        return true;
       },
     },
     addBlock(type, props, parent, index) {

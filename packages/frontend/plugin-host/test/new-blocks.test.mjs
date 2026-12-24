@@ -613,8 +613,7 @@ test('any mix of edits is the same in one transaction as in many', async t => {
   }
   // Most of them do something, and nothing fails for want of a model.
   assert(outcomes.done > rounds * 15, JSON.stringify(outcomes));
-  // The last one is the schema of the store.
-  const known = new Set(['done', 'invalid', 'stale', 'not_found', '9']);
+  const known = new Set(['done', 'invalid', 'stale', 'not_found']);
   assert.deepEqual(
     Object.keys(outcomes).filter(key => !known.has(key)),
     []
@@ -769,4 +768,410 @@ test('two devices that edit at the same time keep both', async t => {
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
   assert.deepEqual(right.data(), both);
   assert.deepEqual(modelsOf(right.store), modelsOf(left.store));
+});
+
+/** Give each device what the other one has. */
+function sync(...pages) {
+  const docs = pages.map(({ document }) => document.spaceDoc);
+  const updates = docs.map(doc => Y.encodeStateAsUpdate(doc));
+  docs.forEach(doc => updates.forEach(update => Y.applyUpdate(doc, update)));
+}
+
+/** Two devices with the same note. */
+async function openTwo(t, options) {
+  const left = await open(t, options);
+  const right = await open(t, {
+    ...options,
+    from: Y.encodeStateAsUpdate(left.document.spaceDoc),
+  });
+  let count = 0;
+  right.workspace.docCollection.idGenerator = () => `right${count++}`;
+  return [left, right];
+}
+
+/** How often the page shows each block, searched without any shortcut. */
+function shownIn({ store }) {
+  const blocks = store.spaceDoc.getMap('blocks');
+  const counts = new Map();
+  const visit = id => {
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+    if (counts.get(id) === 1) {
+      blocks
+        .get(id)
+        .get('sys:children')
+        .toArray()
+        .filter(child => store.getBlock(child))
+        .forEach(visit);
+    }
+  };
+  visit(store.root.id);
+  return counts;
+}
+
+/** All ways to put content beside or into a block. */
+const placings = ({ doc, find, note }, lost) => [
+  () => doc.moveBlock(find('one'), { after: lost }),
+  () => doc.moveBlock(find('one'), { before: lost }),
+  () => doc.moveBlock(find('one'), { parent: lost }),
+  () => doc.moveBlock(find('one'), lost),
+  () => doc.moveBlock(doc.insertBlock(note, line('x')), lost),
+  () => doc.insertBlock(lost, line('x')),
+  () => doc.insertCustomBlock(card('x'), lost),
+  () => doc.insertCustomBlock(card('x'), { after: lost, replaceEmpty: true }),
+  () => doc.insertCustomBlock(card('x'), { before: lost }),
+  () => doc.insertCustomBlock(card('x'), { parent: lost }),
+];
+
+for (const shown of [false, true]) {
+  const where = shown ? 'an open' : 'a closed';
+  test(`nothing goes beside or into what others deleted in ${where} note`, async t => {
+    const [left, right] = await openTwo(t, { shown });
+    const { doc, note } = left;
+    let p;
+    doc.transact(() => {
+      p = doc.insertBlock(note, line('p'));
+    });
+    sync(left, right);
+    const ids = {};
+    right.doc.transact(() => {
+      ids.x = right.doc.insertBlock(p, line('x', { children: [line('y')] }));
+      [ids.y] = right.doc.block(ids.x).children;
+      ids.card = right.doc.insertCustomBlock(card('card'), { parent: ids.x });
+      ids.rows = right.doc.insertBlock(note, {
+        flavour: 'affine:database',
+        props: { rows: [{ title: 'row' }] },
+      });
+    });
+    [ids.row] = right.doc.block(ids.rows).children;
+    // Another program can write this too.
+    right.document.spaceDoc
+      .getMap('blocks')
+      .get(note)
+      .get('sys:children')
+      .delete(3);
+    doc.transact(() => doc.deleteBlock(p));
+    sync(left, right);
+    for (const page of [left, right]) {
+      const { doc } = page;
+      const before = page.data();
+      const refuse = (fn, error = { code: 'not_found' }) => {
+        assert.throws(() => doc.transact(fn), error, String(fn));
+        assert.deepEqual(page.data(), before, String(fn));
+      };
+      assert(doc.block(ids.y));
+      const { card: own, ...others } = ids;
+      Object.values(others).forEach(id =>
+        placings(page, id).forEach(fn => refuse(fn))
+      );
+      // Nothing goes into this one, wherever it is.
+      placings(page, own).forEach(fn =>
+        refuse(fn, ({ code }) => ['not_found', 'invalid'].includes(code))
+      );
+      const db = doc.database(ids.rows);
+      refuse(() => db.insertRow({ title: 'x' }));
+      refuse(() => db.moveRow(ids.row));
+      refuse(() => doc.deleteBlock(ids.y));
+      refuse(() => doc.moveBlock(ids.y, note), { code: 'unavailable' });
+      refuse(() => doc.moveBlock(ids.x, note), { code: 'unavailable' });
+      assert.deepEqual(page.tree(), ['note', 'one', 'two']);
+      // What the same edit adds has a place, and gives one.
+      doc.transact(() => {
+        const a = doc.insertBlock(note, line('a'));
+        assert.throws(() => doc.moveBlock(a, { after: ids.y }), {
+          code: 'not_found',
+        });
+        doc.moveBlock(page.find('one'), { after: a });
+        doc.insertCustomBlock(card('new'), { parent: a });
+      });
+      assert.deepEqual(page.tree(), [
+        'note',
+        'two',
+        ['a', ['new', '[new]']],
+        'one',
+      ]);
+    }
+  });
+
+  test(`nothing goes into a ring of blocks in ${where} note`, async t => {
+    const [left, right] = await openTwo(t, { shown });
+    const [a, b] = ['one', 'two'].map(text => left.find(text));
+    left.doc.transact(() => left.doc.insertBlock(left.note, line('three')));
+    sync(left, right);
+    left.doc.transact(() => left.doc.moveBlock(a, b));
+    right.doc.transact(() => right.doc.moveBlock(b, a));
+    sync(left, right);
+    for (const { doc, data, find, note } of [left, right]) {
+      const before = data();
+      const three = find('three');
+      for (const fn of [
+        () => doc.moveBlock(three, { after: a }),
+        () => doc.moveBlock(three, b),
+        () => doc.insertBlock(a, line('x')),
+        () => doc.insertBlock(a, line('x'), b),
+        () => doc.insertCustomBlock(card('x'), { after: a }),
+        () => doc.insertCustomBlock(card('x'), { parent: b }),
+      ]) {
+        assert.throws(() => doc.transact(fn), { code: 'not_found' }, `${fn}`);
+        assert.deepEqual(data(), before);
+      }
+      assert.throws(() => doc.transact(() => doc.moveBlock(a, note)), {
+        code: 'unavailable',
+      });
+      assert.deepEqual(data(), before);
+    }
+  });
+
+  test(`a block that two devices moved is in one place after a move in ${where} note`, async t => {
+    const [left, right] = await openTwo(t, { shown });
+    const { doc, note } = left;
+    const ids = {};
+    doc.transact(() => {
+      ids.a = doc.insertBlock(note, line('a'));
+      ids.card = doc.insertCustomBlock(card('card'), { after: ids.a });
+      ids.rows = doc.insertBlock(note, {
+        flavour: 'affine:database',
+        props: { rows: [{ title: 'r' }, { title: 's' }, { title: 't' }] },
+      });
+    });
+    const [r, s, last] = doc.block(ids.rows).children;
+    sync(left, right);
+    const [one, two] = ['one', 'two'].map(left.find);
+    const moves = (doc, to) =>
+      doc.transact(() => {
+        doc.moveBlock(two, to);
+        doc.moveBlock(ids.card, { parent: to });
+      });
+    moves(left.doc, one);
+    moves(right.doc, ids.a);
+    left.doc.transact(() => left.doc.database(ids.rows).moveRow(r));
+    right.doc.transact(() => right.doc.database(ids.rows).moveRow(r, last));
+    sync(left, right);
+    const line2 = left.doc.parent(ids.card);
+    for (const id of [two, line2, r]) {
+      assert.equal(shownIn(left).get(id), 2);
+    }
+    // There is a way from the page to `one` that leads through `a`.
+    left.doc.transact(() => {
+      left.doc.moveBlock(two, note, one);
+      left.doc.moveBlock(ids.card, { after: two });
+      left.doc.database(ids.rows).moveRow(r, s);
+    });
+    for (const id of [two, line2, r]) {
+      assert.equal(shownIn(left).get(id), 1);
+    }
+    assert.deepEqual(left.tree(), [
+      'note',
+      'two',
+      ['card', '[card]'],
+      'one',
+      'a',
+      ['database', 'r', 's', 't'],
+    ]);
+    // Where it is already, the other place goes just as well.
+    right.doc.transact(() => {
+      right.doc.moveBlock(two, { parent: one }, undefined);
+      right.doc.database(ids.rows).moveRow(r);
+    });
+    assert.equal(shownIn(right).get(two), 1);
+    assert.equal(shownIn(right).get(r), 1);
+    modelsOf(left.store);
+    modelsOf(right.store);
+  });
+
+  test(`a block that cannot be read stays as it is in ${where} note`, async t => {
+    const page = await open(t, { shown });
+    const { doc, document, note, find } = page;
+    t.mock.method(console, 'error', () => {});
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(document.spaceDoc));
+    const blocks = other.getMap('blocks');
+    // Without `sys:id`.
+    const broken = (id, flavour, parent) => {
+      const block = new Y.Map([
+        ['sys:flavour', flavour],
+        ['sys:children', new Y.Array()],
+        ['prop:text', new Y.Text(id)],
+        ['prop:type', 'text'],
+        ['prop:target', ''],
+        ['prop:count', 0],
+      ]);
+      blocks.set(id, block);
+      blocks.get(parent).get('sys:children').push([id]);
+    };
+    broken('line', 'affine:paragraph', note);
+    broken('own', names.card, find('two'));
+    Y.applyUpdate(document.spaceDoc, Y.encodeStateAsUpdate(other));
+    other.destroy();
+    assert.equal(page.store.getBlock('line'), undefined);
+    const before = page.data();
+    const refuse = (fn, code) => {
+      assert.throws(() => doc.transact(fn), { code }, String(fn));
+      assert.deepEqual(page.data(), before, String(fn));
+    };
+    const unavailable = [
+      () => doc.updateBlock('line', { type: 'h1' }),
+      () => doc.moveBlock('line', note, find('one')),
+      () => doc.moveBlock('line', { before: find('one') }),
+      () => doc.moveBlock('own', { before: find('one') }),
+      () => doc.updateCustomBlock('own', { props: { count: 1 } }),
+      () => doc.updateCustomBlock('own', { text: 'new' }),
+    ];
+    unavailable.forEach(fn => refuse(fn, 'unavailable'));
+    // Nobody would see what is in there.
+    placings(page, 'line').forEach(fn => refuse(fn, 'not_found'));
+    doc.transact(() => {
+      const a = doc.insertBlock(note, line('a'));
+      doc.updateBlock(a, { type: 'h1' });
+      const during = page.data();
+      for (const fn of unavailable) {
+        assert.throws(fn, { code: 'unavailable' });
+      }
+      assert.deepEqual(page.data(), during);
+      doc.moveBlock(a, note, find('one'));
+      // It is still possible to remove it.
+      doc.deleteBlock('line');
+    });
+    assert.deepEqual(page.tree(), ['note', 'a', 'one', ['two', '[own]']]);
+  });
+
+  test(`a block takes the place of a blank line that it is beside in ${where} note`, async t => {
+    const page = await open(t, { shown });
+    const { doc, note, find } = page;
+    const [one, two] = ['one', 'two'].map(find);
+    const blank = more => doc.insertBlock(note, line('', more), two);
+    const replace = (id, at) =>
+      doc.transact(() => doc.moveBlock(id, { ...at, replaceEmpty: true }));
+    let a;
+    // Right after it, and right before it.
+    doc.transact(() => (a = blank()));
+    replace(two, { after: a });
+    assert.deepEqual(page.tree(), ['note', 'one', 'two']);
+    doc.transact(() => (a = blank()));
+    replace(one, { before: a });
+    assert.deepEqual(page.tree(), ['note', 'one', 'two']);
+    let own;
+    doc.transact(() => {
+      a = blank();
+      own = doc.insertCustomBlock(card('card'), a);
+    });
+    replace(own, { after: a });
+    assert.deepEqual(page.tree(), ['note', 'one', ['card', '[card]'], 'two']);
+    // It was not blank when it was asked for.
+    doc.transact(() => (a = blank({ children: [line('b')] })));
+    replace(find('b'), { after: a });
+    assert.deepEqual(page.tree(), [
+      'note',
+      'one',
+      ['card', '[card]'],
+      'paragraph',
+      'b',
+      'two',
+    ]);
+    // Nor is it beside itself.
+    replace(a, { after: a });
+    assert(doc.block(a));
+    modelsOf(page.store);
+  });
+}
+
+test('a custom block that does not fit is refused as invalid', async t => {
+  const page = await open(t);
+  const { doc, note } = page;
+  const before = page.data();
+  doc.transact(() => {
+    // The page holds notes, not lines.
+    assert.throws(
+      () => doc.insertCustomBlock(card('x'), { after: note }),
+      invalid
+    );
+    assert.deepEqual(page.data(), before);
+  });
+});
+
+test('what two devices place at random is on the page once', async t => {
+  let seed = 1;
+  const random = max => {
+    seed = (seed * 48271) % 2147483647;
+    return seed % max;
+  };
+  const pick = list => list[random(list.length)];
+  const rounds = Number(process.env.BA_ROUNDS ?? 20);
+  const outcomes = {};
+  let twice = 0;
+  let lost = 0;
+  for (let round = 1; round <= rounds; round++) {
+    seed = round;
+    const pages = await openTwo(t, { shown: !!(round % 2) });
+    for (let i = 0; i < 12; i++) {
+      for (const page of pages) {
+        for (let j = random(5); j >= 0; j--) {
+          const { doc, store } = page;
+          const ids = [...store.spaceDoc.getMap('blocks').keys()].sort();
+          const [id, other] = [pick(ids), pick(ids)];
+          const { flavour, children } = doc.block(id);
+          const child = children.length ? pick(children) : undefined;
+          const text = pick(['', 'text']);
+          const own = card(text, pick(['card', 'frame', 'box']));
+          const at = pick([
+            { before: other },
+            { after: other },
+            { after: other, replaceEmpty: true },
+            { parent: other },
+          ]);
+          const run = pick([
+            () => doc.insertBlock(id, line(text, { children: [line('x')] })),
+            () => doc.insertBlock(id, line(text), child),
+            () => doc.insertCustomBlock(own, at),
+            () => (doc.moveBlock(id, at), id),
+            () => (doc.moveBlock(id, at), id),
+            () => (doc.moveBlock(id, other), id),
+            () => (doc.moveBlock(id, other), id),
+            () => {
+              const rows = [{ title: 'r' }, { title: 's' }];
+              const block = { flavour: 'affine:database', props: { rows } };
+              return doc.insertBlock(id, block);
+            },
+            () => {
+              const db = doc.database(id);
+              return random(2)
+                ? db.insertRow({ title: text }, child)
+                : (db.moveRow(child, pick([undefined, ...children])), child);
+            },
+            () => void doc.deleteBlock(id, { recursive: true }),
+          ]);
+          const what = `round ${round}, step ${i}: ${run} ${flavour}`;
+          let placed;
+          let outcome = 'done';
+          try {
+            doc.transact(() => {
+              placed = run();
+            });
+          } catch (error) {
+            outcome = error.code ?? String(error);
+          }
+          outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+          if (placed !== undefined && outcome === 'done') {
+            const counts = shownIn(page);
+            assert.equal(counts.get(placed), 1, what);
+            assert.equal(counts.get(doc.parent(placed)) > 0, true, what);
+          }
+        }
+      }
+      sync(...pages);
+      const [left, right] = pages;
+      assert.deepEqual(left.data(), right.data());
+      const counts = shownIn(left);
+      twice += [...counts.values()].filter(count => count > 1).length;
+      lost += left.document.spaceDoc.getMap('blocks').size - counts.size;
+    }
+  }
+  t.diagnostic(JSON.stringify({ outcomes, twice, lost }));
+  // The devices did get in each other's way.
+  assert(twice && lost && outcomes.not_found);
+  const known = new Set(['done', 'invalid', 'stale', 'not_found']);
+  known.add('unavailable');
+  assert.deepEqual(
+    Object.keys(outcomes).filter(key => !known.has(key)),
+    []
+  );
 });

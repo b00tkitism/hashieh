@@ -90,7 +90,10 @@ export function blockAPI(
     container,
     position,
     place,
-    deleteBlank,
+    replaceBlank,
+    isReachable,
+    assertEditable,
+    move,
   } = access;
   const custom = customBlockAPI(access, contributions);
   const references = { ...known, types: contributions?.database };
@@ -136,6 +139,9 @@ export function blockAPI(
     }
     if (!parent(id)) {
       throw new PluginError('invalid', 'Cannot remove a root');
+    }
+    if (!isReachable(id)) {
+      throw new PluginError('not_found', `Block is not in the note: ${id}`);
     }
     const below = container(id);
     // The block itself is in there too, if that is another one.
@@ -245,6 +251,7 @@ export function blockAPI(
     updateBlock(id: string, patch: object) {
       const { store } = writable();
       const values = changedProps(flavourOf(id), patch, references);
+      assertEditable(id);
       if (flavourOf(id) === tableFlavour) {
         if (values.cells) {
           updateTable(get(id), rectangle(values.cells as string[][]), () =>
@@ -267,7 +274,7 @@ export function blockAPI(
         id
       ),
     moveBlock(id: string, at: string | Placement, before?: string) {
-      const { store } = writable();
+      writable();
       isOwn(id);
       const {
         parent: to,
@@ -276,30 +283,9 @@ export function blockAPI(
       } = typeof at === 'string'
         ? { ...position(at, before), blank: undefined }
         : place(at);
-      // A custom block moves together with the hidden paragraph around it.
-      const moved = store.getMirrorId(id) ?? id;
-      const next = children(to).at(index);
-      if (next === moved || (moved !== id && next === id)) {
-        return;
-      }
-      const seen = new Set([id, container(id)]);
-      for (
-        let ancestor: string | undefined = to;
-        ancestor;
-        ancestor = parent(ancestor)
-      ) {
-        if (seen.has(ancestor)) {
-          throw new PluginError('invalid', 'Cannot create a cycle');
-        }
-        seen.add(ancestor);
-      }
-      if (!parent(id)) {
-        throw new PluginError('unavailable', 'The block has no place');
-      }
-      assertFits(store, flavourOf(moved), flavourOf(to));
-      store.moveBlocks([id], to, next);
+      move(id, to, children(to).at(index));
       if (blank !== undefined && blank !== id) {
-        deleteBlank(blank, id);
+        replaceBlank(blank, id);
       }
     },
     deleteBlock,

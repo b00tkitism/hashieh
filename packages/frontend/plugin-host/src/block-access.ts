@@ -7,6 +7,7 @@ import {
 import * as Y from 'yjs';
 import { z } from 'zod';
 
+import { BlockTree } from './block-tree';
 import type { CanvasSource } from './canvas-model';
 import type { CanvasTools } from './canvas-native';
 import { parse, PluginError } from './errors';
@@ -93,16 +94,33 @@ export function blockAccess(
     }
     return list.toArray() as string[];
   };
+  const tree = () => BlockTree.of(blocks);
+  const isBelowPage = (id: string, accept?: (id: string) => boolean) => {
+    const page = tree().page ?? active()?.store.root?.id;
+    return page !== undefined && tree().isIn(id, page, accept);
+  };
+  /** Whether the page holds a block, which another device can have deleted. */
+  const isReachable = (id: string) => isBelowPage(id);
+  /** The same, if the store can also show what it holds. */
+  const isPlaced = (id: string) =>
+    isBelowPage(id, key => !!active()?.store.isEditable(key));
+  /** Nobody sees what is written beside or into a block without a place. */
+  const assertPlaced = (id: string) => {
+    if (!isPlaced(id)) {
+      throw new PluginError('not_found', `Block is not in the note: ${id}`);
+    }
+  };
+  const assertEditable = (id: string) => {
+    get(id);
+    if (!active()?.store.isEditable(id)) {
+      throw new PluginError('unavailable', `Block cannot be read: ${id}`);
+    }
+  };
   const parent = (id: string) => {
     guard();
     get(id);
-    for (const [key, block] of blocks) {
-      const list = block.get('sys:children');
-      if (list instanceof Y.Array && list.toArray().includes(id)) {
-        return key;
-      }
-    }
-    return undefined;
+    const all = tree().parentsOf(id);
+    return all.length > 1 ? (all.find(isReachable) ?? all[0]) : all[0];
   };
   const writable = () => {
     guard(true);
@@ -134,6 +152,7 @@ export function blockAccess(
     if (!parents.has(flavour)) {
       throw new PluginError('invalid', 'Unsupported parent');
     }
+    assertPlaced(to);
     const list = children(to);
     if (target === undefined) {
       return { parent: to, flavour, index: list.length };
@@ -144,7 +163,10 @@ export function blockAccess(
     }
     return { parent: to, flavour, index };
   };
-  /** Where a plugin wants a block. `blank` is an empty line to replace. */
+  /**
+   * Where a plugin wants a block. `blank` is an empty line to replace. What
+   * moves out of a line does not make it blank.
+   */
   const place = (at: string | Placement = {}) => {
     const { store } = writable();
     const {
@@ -156,12 +178,12 @@ export function blockAccess(
     const beside = before ?? after;
     if (beside === undefined) {
       const notes = store.getModelsByFlavour('affine:note') as NoteBlockModel[];
-      const known = notes.find(note => note.isPageBlock?.()) ?? notes[0];
+      const known = notes.filter(({ id }) => isReachable(id));
       const target =
         inside ??
-        known?.id ??
+        (known.find(note => note.isPageBlock?.()) ?? known[0])?.id ??
         [...blocks.keys()].find(
-          id => get(id).get('sys:flavour') === 'affine:note'
+          id => get(id).get('sys:flavour') === 'affine:note' && isReachable(id)
         );
       if (target === undefined) {
         throw new PluginError('not_found', 'No note in this document');
@@ -169,24 +191,54 @@ export function blockAccess(
       return { ...position(target), blank: undefined };
     }
     const anchor = store.getMirrorId(beside) ?? beside;
-    const holder = blocks.has(anchor) ? parent(anchor) : undefined;
+    const holder = isPlaced(anchor) ? parent(anchor) : undefined;
     if (holder === undefined) {
       throw new PluginError('not_found', 'Source block removed');
     }
     const index = children(holder).indexOf(anchor);
-    const isLine = get(anchor).get('sys:flavour') === 'affine:paragraph';
+    const isBlank =
+      get(anchor).get('sys:flavour') === 'affine:paragraph' &&
+      !text(anchor).length &&
+      !children(anchor).some(child => blocks.has(child));
     return {
       parent: holder,
       flavour: String(get(holder).get('sys:flavour')),
       index: before === undefined ? index + 1 : index,
-      blank: replaceEmpty && isLine ? anchor : undefined,
+      blank: replaceEmpty && isBlank ? anchor : undefined,
     };
   };
-  /** Block `newId` takes the place of this line, unless that is not blank. */
-  const deleteBlank = (id: string, newId: string) => {
+  /** Block `newId` takes the place of the line that `place` calls blank. */
+  const replaceBlank = (id: string, newId: string) =>
+    deleteReplacedBlocks({ store: writable().store, id }, newId);
+  /** Move a block before another one, or to the end. */
+  const move = (id: string, to: string, next?: string) => {
     const { store } = writable();
-    if (!text(id).length && !children(id).some(child => blocks.has(child))) {
-      deleteReplacedBlocks({ store, id }, newId);
+    // A custom block moves together with the hidden paragraph around it.
+    const moved = store.getMirrorId(id) ?? id;
+    assertEditable(id);
+    if (!isReachable(moved)) {
+      throw new PluginError('unavailable', 'The block has no place');
+    }
+    const isThere = next !== undefined && (next === moved || next === id);
+    if (!isThere) {
+      if ([id, container(id)].some(key => tree().isIn(to, key))) {
+        throw new PluginError('invalid', 'Cannot create a cycle');
+      }
+      const [flavour, at] = [moved, to].map(key =>
+        String(get(key).get('sys:flavour'))
+      );
+      // The store does not say when a block does not fit there.
+      if (!store.schema.safeValidate(flavour, at)) {
+        throw new PluginError('invalid', `${at} cannot contain ${flavour}`);
+      }
+      store.moveBlocks([id], to, next);
+    }
+    // Two devices that move a block at the same time leave it in both places.
+    const list = children(to);
+    const end = next === undefined ? list.length : list.indexOf(next);
+    const index = isThere ? end : end - 1;
+    if (list[index] === moved) {
+      tree().keepOnly(moved, to, index);
     }
   };
   return {
@@ -200,7 +252,11 @@ export function blockAccess(
     container,
     position,
     place,
-    deleteBlank,
+    replaceBlank,
+    isReachable,
+    assertPlaced,
+    assertEditable,
+    move,
   };
 }
 

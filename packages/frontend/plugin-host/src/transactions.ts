@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 
+import { BlockTree } from './block-tree';
 import { PluginError } from './errors';
 import { isTextRoot } from './shared-text';
 import { dropTransfers, transfersOf } from './transfers';
@@ -268,6 +269,7 @@ export function transact(
         writes.delete(transaction);
       }
       const touched = rollBack(transaction, since);
+      BlockTree.rolledBack(doc);
       running.failed.forEach(failed => failed());
       // Models can answer with writes of their own.
       writing.delete(doc);

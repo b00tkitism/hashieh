@@ -56,7 +56,16 @@ function formatsIn(content: Y.Text, start: number, length: number) {
 
 // Registered plugin blocks and inline fields. Native blocks use blocks.ts.
 export function customBlockAPI(
-  { blocks, guard, text, parent, writable, place, deleteBlank }: BlockAccess,
+  {
+    blocks,
+    guard,
+    text,
+    parent,
+    writable,
+    place,
+    replaceBlank,
+    assertEditable,
+  }: BlockAccess,
   contributions = new Contributions()
 ) {
   /**
@@ -182,7 +191,14 @@ export function customBlockAPI(
       const { parent, flavour, index, blank } = place(at);
       // Check both relationships before writing the portable parent, so that a
       // plugin can catch the error and go on.
-      store.schema.validate('affine:paragraph', flavour, [input.flavour]);
+      if (
+        !store.schema.safeValidate('affine:paragraph', flavour, [input.flavour])
+      ) {
+        throw new PluginError(
+          'invalid',
+          `${flavour} cannot contain ${input.flavour}`
+        );
+      }
       const spec = contributions.blocks.get(input.flavour);
       const child = {
         ...values,
@@ -196,7 +212,7 @@ export function customBlockAPI(
       );
       const id = store.addBlock(input.flavour, child, holder);
       if (blank !== undefined) {
-        deleteBlank(blank, id);
+        replaceBlank(blank, id);
       }
       return id;
     },
@@ -257,6 +273,7 @@ export function customBlockAPI(
           patch[field] = value;
         }
       }
+      assertEditable(id);
       const mirror = store.getMirrorId(id);
       if (Object.keys(patch).length) {
         store.updateBlock(id, patch);

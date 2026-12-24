@@ -202,7 +202,8 @@ export function databaseAPI(
   { access, deleteBlock, onDidChange, types }: DatabaseContext,
   database: string
 ) {
-  const { blocks, get, guard, writable, children, text } = access;
+  const { blocks, get, guard, writable, children, text, assertPlaced, move } =
+    access;
   const kind = (type: string) => kindOf(type, types);
 
   const block = () => {
@@ -545,6 +546,7 @@ export function databaseAPI(
       assertWritable();
       const { store, Text } = writable();
       block();
+      assertPlaced(database);
       if (before !== undefined) {
         assertRow(before);
       }
@@ -569,17 +571,16 @@ export function databaseAPI(
       return row;
     },
     moveRow(row: string, before?: string) {
-      const { store } = writable();
+      writable();
+      assertPlaced(database);
       assertRow(row);
       if (before !== undefined) {
         assertRow(before);
       }
       const ids = children(database);
       const at = before === undefined ? ids.length : ids.indexOf(before);
-      if (before === row || ids.indexOf(row) === at - 1) {
-        return;
-      }
-      store.moveBlocks([row], database, before);
+      const isThere = before !== row && ids[at - 1] === row;
+      move(row, database, isThere ? row : before);
     },
     /** With the blocks in it. */
     deleteRow(row: string) {
