@@ -6,7 +6,7 @@ import {
   getAndroidIMEBridge,
   isAndroidIME,
 } from '../../event/android-ime.js';
-import { TextSelection } from '../../selection/index.js';
+import { BlockSelection, TextSelection } from '../../selection/index.js';
 import type { EditorHost } from '../../view/index.js';
 import { INLINE_ROOT_ATTR } from '../consts.js';
 import type { InlineEditor } from '../inline-editor.js';
@@ -569,8 +569,17 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
   };
 
   private readonly _onKeyDown = (event: KeyboardEvent) => {
+    const { inlineRangeProviderOverride, rootElement } = this.editor;
     const inlineRange = this.editor.getInlineRange();
     if (!inlineRange) return;
+    // The key is for a field in the page, and this text only remembers its range.
+    if (
+      !inlineRangeProviderOverride &&
+      rootElement &&
+      isAwayFrom(rootElement)
+    ) {
+      return;
+    }
 
     this.editor.slots.keydown.next(event);
 
@@ -693,20 +702,25 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
   /** See the rule in `RangeBinding`, which does this for the text of blocks. */
   private readonly _onFocusIn = ({ target }: FocusEvent) => {
     const { rootElement } = this.editor;
-    if (!rootElement || !this.editor.getInlineRange()) return;
-    if (isAwayFrom(rootElement)) {
-      this._isAway = true;
-    } else if (this._isAway) {
-      this._isAway = false;
-      const host = rootElement.closest<EditorHost>('editor-host');
-      if (
-        target instanceof HTMLElement &&
-        target.contains(rootElement) &&
-        !target.matches(':active') &&
-        !host?.std.selection.find(TextSelection)
-      ) {
-        this.editor.syncInlineRange();
-      }
+    if (!rootElement) return;
+    const wasAway = this._isAway;
+    this._isAway = isAwayFrom(rootElement);
+    if (this._isAway || !wasAway || !this.editor.getInlineRange()) return;
+    if (!(target instanceof HTMLElement && target.contains(rootElement))) {
+      return;
+    }
+    const host = rootElement.closest<EditorHost>('editor-host');
+    const selection = host?.std.selection;
+    if (
+      target.matches(':active') ||
+      selection?.find(TextSelection) ||
+      selection?.find(BlockSelection)
+    ) {
+      // The user or the editor goes to another place, maybe beside this text.
+      // The page reports nothing if it had its selection there before.
+      requestAnimationFrame(this._onSelectionChange);
+    } else {
+      this.editor.syncInlineRange();
     }
   };
 
