@@ -4,15 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { Y } from './load-module.mjs';
-import {
-  card,
-  line,
-  modelsOf,
-  open,
-  openTwo,
-  shownIn,
-  sync,
-} from './note-fixture.mjs';
+import { card, line, open, openTwo, sync, whole } from './note-fixture.mjs';
 
 const lines = count => Array.from({ length: count }, (_, i) => `L${i}`);
 /** The order of the update decides which listeners run first. */
@@ -25,21 +17,6 @@ const send = (from, to) =>
     ),
     'nbstore-frontend'
   );
-
-/** The page lists every block once, and each of them exists. */
-function whole(page) {
-  const blocks = page.document.spaceDoc.getMap('blocks');
-  const listed = [...blocks.values()].flatMap(block =>
-    block.get('sys:children').toArray()
-  );
-  assert.deepEqual(
-    listed.filter(id => !blocks.has(id)),
-    []
-  );
-  assert.equal(new Set(listed).size, listed.length);
-  assert.equal(shownIn(page).size, blocks.size);
-  modelsOf(page.store);
-}
 
 const writes = {
   'deletes a block': ({ doc, find }) => doc.deleteBlock(find('L3')),

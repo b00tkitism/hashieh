@@ -234,3 +234,18 @@ export function shownIn({ store }) {
   visit(store.root.id);
   return counts;
 }
+
+/** The page lists every block once, and each of them exists. */
+export function whole(page) {
+  const blocks = page.document.spaceDoc.getMap('blocks');
+  const listed = [...blocks.values()].flatMap(block =>
+    block.get('sys:children').toArray()
+  );
+  assert.deepEqual(
+    listed.filter(id => !blocks.has(id)),
+    []
+  );
+  assert.equal(new Set(listed).size, listed.length);
+  assert.equal(shownIn(page).size, blocks.size);
+  modelsOf(page.store);
+}
