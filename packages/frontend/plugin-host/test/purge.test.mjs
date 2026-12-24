@@ -376,6 +376,33 @@ test('notes that cannot be checked or changed are named', async t => {
   assert(kept(await stored(page, notes.closed), id));
 });
 
+test('closed notes are read once the database is open, unless cancelled', async t => {
+  const { host, notes, engine } = await filled(t);
+  await host.enable(id, false);
+  const { storage } = engine;
+  const { getDoc } = storage;
+  let open;
+  const opened = new Promise(resolve => (open = resolve));
+  let isOpen = false;
+  t.mock.method(storage.connection, 'waitForConnected', () => opened);
+  t.mock.method(storage, 'getDoc', async note => {
+    if (!isOpen) {
+      throw new Error('Connection has not been established');
+    }
+    return getDoc.call(storage, note);
+  });
+  const cancel = new AbortController();
+  const cancelled = host.pluginData(id, { signal: cancel.signal });
+  const counting = host.pluginData(id, { signal });
+  cancel.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  isOpen = true;
+  open();
+  const { left, notes: found } = await counting;
+  assert.deepEqual(left, []);
+  assert.equal(found, Object.keys(notes).length - 1);
+});
+
 test('deleting stops when it is cancelled or the plugin is turned on', async t => {
   const { host, notes, ...page } = await filled(t);
   await host.enable(id, false);

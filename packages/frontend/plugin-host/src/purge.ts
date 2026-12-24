@@ -247,6 +247,7 @@ async function visit(
   workspace: Workspace,
   id: string,
   plugin: string,
+  ended: AbortSignal,
   approve?: () => Promise<boolean>
 ): Promise<Found | 'missing' | 'denied'> {
   // Permission can take a request, during which the note can open or close.
@@ -271,7 +272,10 @@ async function visit(
       }
     } else {
       const { storage } = workspace.engine.doc;
-      const record = await storage.getDoc(id);
+      const record = await abortable(
+        ended,
+        whenOpen(storage, storage => storage.getDoc(id))
+      );
       if (!record) {
         return 'missing';
       }
@@ -325,12 +329,6 @@ export async function pluginData(
     }
   };
   validate();
-  // Once for all notes. The user can still cancel.
-  await abortable(
-    ended,
-    whenOpen(workspace.engine.doc.storage, async () => {})
-  );
-  validate();
 
   const { rootYDoc, docCollection } = workspace;
   const { shared, settings } = inRoot(rootYDoc, plugin);
@@ -366,7 +364,13 @@ export async function pluginData(
         if (remove) {
           markPurged(workspace, id, plugin);
         }
-        data = await visit(workspace, id, plugin, remove ? approve : undefined);
+        data = await visit(
+          workspace,
+          id,
+          plugin,
+          ended,
+          remove ? approve : undefined
+        );
         if (remove && typeof data !== 'string') {
           markPurged(workspace, id, plugin);
         }
