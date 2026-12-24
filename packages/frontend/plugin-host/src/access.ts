@@ -10,6 +10,8 @@ import type { Access, Workspace, WorkspaceBinding } from './workspace';
 // one note only to those who listen and can read it, so for others this limits
 // how long an old answer lasts.
 const freshFor = 60_000;
+// The same when the user comes back to the window.
+const freshOnReturn = 10_000;
 const firstRetry = 1000;
 const slowestRetry = 30_000;
 
@@ -112,6 +114,7 @@ class AccessTracker {
       guard.roleChecked$.subscribe(this.roleChecked),
     ];
     globalThis.addEventListener?.('online', this.reconnected);
+    globalThis.addEventListener?.('focus', this.returned);
     this.request(undefined);
   }
 
@@ -216,6 +219,7 @@ class AccessTracker {
     clearTimeout(this.timer);
     clearTimeout(this.recheckTimer);
     globalThis.removeEventListener?.('online', this.reconnected);
+    globalThis.removeEventListener?.('focus', this.returned);
     for (const subscription of [
       ...this.subscriptions,
       ...this.notices.values(),
@@ -369,6 +373,14 @@ class AccessTracker {
     clearTimeout(this.timer);
     this.retryIn = firstRetry;
     this.retry();
+  };
+
+  // Someone else can have changed the rights while the user was there, and the
+  // server does not tell those who could not read the note.
+  private readonly returned = () => {
+    const isOld = (id: string | undefined) =>
+      Date.now() - (this.checked.get(id) ?? 0) >= freshOnReturn;
+    this.enqueue([undefined, ...this.watched.keys()].filter(isOld), held);
   };
 
   private readonly answered = (id: string | undefined) => {
@@ -655,6 +667,25 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
     return () => binding.access?.known(workspace, id).write === 'allowed';
   };
 
+  // The app asks about a note when it opens it, and not again. The guard passes
+  // on what is heard here, so the editor on screen follows a change as well.
+  let onScreen: { id: string; stop?: () => void } | undefined;
+  binding.activeChanged.subscribe(current => {
+    const id = current?.activeDocId;
+    if (current && !id && onScreen) {
+      // The app closes a note that may no longer be read. It opens again when
+      // the user gets the right back.
+      const known = binding.access?.known(binding.require(), onScreen.id);
+      if (known?.read === 'denied') {
+        return;
+      }
+    }
+    if (id !== onScreen?.id) {
+      onScreen?.stop?.();
+      onScreen = id ? { id, stop: binding.access?.watch(id) } : undefined;
+    }
+  });
+
   binding.opened.subscribe(() => {
     const workspace = binding.require();
     if (!fixed(workspace)) {
@@ -662,6 +693,8 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
     }
   });
   binding.closed.subscribe(() => {
+    onScreen?.stop?.();
+    onScreen = undefined;
     session?.tracker?.dispose();
     session = undefined;
   });

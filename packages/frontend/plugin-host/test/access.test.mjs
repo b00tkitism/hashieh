@@ -288,6 +288,40 @@ test('an ordinary member saves shared data wherever the server takes it', async 
   assert.equal(shared.get('key'), 1);
 });
 
+test('the note on screen follows its rights without a plugin', async t => {
+  const lab = await setup(t, { active: 'd' });
+  const { server, workspace } = lab;
+  const guard = workspace.scope.get(core.GuardService);
+  const may = () => guard.known('Doc_Update', 'd');
+  await eventually(() => assert(server.topics.has('doc.grants.changed:d')));
+  await eventually(() => assert.equal(may(), true));
+  server.docs.d = reader;
+  lab.announceDoc('d');
+  await eventually(() => assert.equal(may(), false));
+  server.docs.d = editor;
+  lab.announceDoc('d');
+  await eventually(() => assert.equal(may(), true));
+});
+
+test('coming back to the window asks again, but not each time', async t => {
+  const lab = await setup(t, { active: 'd' });
+  const { server, workspace } = lab;
+  const guard = workspace.scope.get(core.GuardService);
+  await eventually(() => assert.equal(guard.known('Doc_Update', 'd'), true));
+  await delay(20);
+  server.docs.d = reader;
+  server.calls.length = 0;
+  page.dispatchEvent(new Event('focus'));
+  await delay(20);
+  assert.equal(asked(lab, 'd'), 0);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 11_000);
+  page.dispatchEvent(new Event('focus'));
+  page.dispatchEvent(new Event('focus'));
+  await eventually(() => assert.equal(guard.known('Doc_Update', 'd'), false));
+  assert.equal(asked(lab, 'd'), 1);
+});
+
 test('the write gates close as soon as the new role arrives', async t => {
   const lab = await setup(t, { saved: owner });
   const { plugin, server, ws } = lab;
