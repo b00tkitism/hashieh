@@ -5,6 +5,7 @@ import {
   TextResizing,
 } from '@blocksuite/affine-model';
 import type { RichText } from '@blocksuite/affine-rich-text';
+import { FontLoaderService } from '@blocksuite/affine-shared/services';
 import { type BlockComponent, TextSelection } from '@blocksuite/std';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 import { beforeEach, expect, test, vi } from 'vitest';
@@ -23,6 +24,9 @@ beforeEach(async () => {
   const cleanup = await setupEditor('edgeless');
   edgeless = editor.std.view.getBlock(doc.root!.id)!;
   surface = getSurface(doc, editor).model;
+  // A font that arrives during a test changes every size.
+  const fonts = editor.std.get(FontLoaderService).ready.catch(() => {});
+  await Promise.race([fonts, wait(5000)]);
   return cleanup;
 });
 
