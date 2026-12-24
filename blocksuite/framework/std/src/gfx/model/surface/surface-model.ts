@@ -502,6 +502,18 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
         mount();
         this.elementAdded.next({ id: model.id, local: transaction.local });
       });
+      // A group can have learned of an element before the element was here.
+      const added = new Set(addedElements.map(({ model }) => model.id));
+      if (added.size) {
+        this._groupLikeModels.forEach(group => {
+          if (
+            group instanceof GfxGroupLikeElementModel &&
+            group.childIds.some(id => added.has(id))
+          ) {
+            group.refreshXYWH(transaction.local);
+          }
+        });
+      }
       deletedElements.forEach(announceRemoved);
     };
 
