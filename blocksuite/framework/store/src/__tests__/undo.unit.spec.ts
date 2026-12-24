@@ -36,11 +36,10 @@ function open(clientID: number, from?: Y.Doc) {
   if (!from) {
     const page = store.addBlock('affine:page');
     const note = store.addBlock('affine:note', {}, page);
-    names.forEach(name => addLine(name));
-    function addLine(name: string) {
+    names.forEach(name => {
       const id = store.addBlock('affine:paragraph', {}, note);
       textOf(id)?.insert(name, 0);
-    }
+    });
   }
   store.resetHistory();
   function textOf(id: string) {
@@ -262,6 +261,278 @@ test('Undo gives the state before each step, and Redo the one after it', () => {
     }
     while (stacks.redo() > 0) {
       go('redo', 'undo');
+    }
+  }
+}, 20_000);
+
+/** Two people with the same keys in a line. Both see each change at once. */
+function openKeys() {
+  const me = open(1);
+  const [id] = me.ids();
+  const keys = ({ spaceDoc }: Device) =>
+    spaceDoc.getMap<Y.Map<unknown>>('blocks').get(id);
+  keys(me)?.set('k', 'first');
+  me.store.resetHistory();
+  const other = open(2, me.spaceDoc);
+  const then = (fn: () => void) => () => {
+    fn();
+    sync(me, other);
+    expect(other.data()).toEqual(me.data());
+    const reopened = new Y.Doc();
+    Y.applyUpdate(reopened, Y.encodeStateAsUpdate(me.spaceDoc));
+    expect(reopened.getMap('blocks').toJSON()).toEqual(me.data());
+  };
+  return {
+    me,
+    other,
+    keys,
+    step: (fn: (map: Y.Map<unknown>) => void, device = me) =>
+      then(() => device.step(() => fn(keys(device)!)))(),
+    remove: then(() => me.step(() => me.store.deleteBlock(id))),
+    undo: then(me.store.undo),
+    redo: then(me.store.redo),
+    value: () => keys(me)?.get('k'),
+  };
+}
+
+test('all devices have the same values after a block came back', () => {
+  const { step, remove, undo, value, me } = openKeys();
+  step(map => {
+    map.set('k', 'short');
+    map.delete('k');
+  });
+  remove();
+  undo();
+  step(map => map.set('k', 'second'));
+  while (me.store.canUndo) {
+    undo();
+  }
+  expect(value()).toBe('first');
+});
+
+test('Undo brings back a removed key whose later value is in no step any more', () => {
+  const long = openKeys();
+  long.step(map => map.delete('k'));
+  long.step(map => map.set('k', 'back'));
+  long.undo();
+  long.step(map => map.set('else', 1));
+  long.undo();
+  long.undo();
+  expect(long.value()).toBe('first');
+
+  const short = openKeys();
+  short.step(map => map.delete('k'));
+  short.step(map => {
+    map.set('k', 'back');
+    map.delete('k');
+  });
+  short.undo();
+  expect(short.value()).toBe('first');
+});
+
+test('Undo of a key leaves what another person did to it', () => {
+  const change = (map: Y.Map<unknown>) => map.set('k', 'theirs');
+  const removal = (map: Y.Map<unknown>) => map.delete('k');
+  for (const [theirs, end] of [
+    [change, 'theirs'],
+    [removal, undefined],
+  ] as const) {
+    const plain = openKeys();
+    plain.step(map => map.set('k', 'mine'));
+    plain.step(theirs, plain.other);
+    plain.undo();
+    expect(plain.value()).toBe(end);
+
+    // Also if it came between steps that are in no history any more,
+    const long = openKeys();
+    long.step(map => map.delete('k'));
+    long.step(map => map.set('k', 'back'));
+    long.undo();
+    long.step(change, long.other);
+    long.step(theirs, long.other);
+    long.step(map => map.set('else', 1));
+    long.undo();
+    long.undo();
+    expect(long.value()).toBe(end);
+
+    // and if the line was deleted and restored since.
+    const copy = openKeys();
+    copy.step(map => map.set('k', 'mine'));
+    copy.remove();
+    copy.undo();
+    copy.step(theirs, copy.other);
+    copy.undo();
+    expect(copy.value()).toBe(end);
+  }
+});
+
+test('Undo and Redo of keys are exact, and never touch what another person did', () => {
+  // Without the app's patch, about every tenth round fails.
+  for (let round = 1; round <= 120; round++) {
+    let seed = round;
+    const random = (max: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % max;
+    };
+    const { me, other, keys, ...page } = openKeys();
+    const { undoManager } = me.store.history;
+    // The key that they changed last, and which I have not changed since.
+    const theirs = new Map<string, unknown>();
+    const before = { undo: [] as unknown[], redo: [] as unknown[] };
+    const isAlone = round % 2 === 0;
+    let value = 0;
+    const change = (device: Device) => (map: Y.Map<unknown>) => {
+      for (let i = random(2); i >= 0; i--) {
+        const key = random(2) ? 'k' : 'l';
+        const kind = random(3);
+        if (kind === 0 && !map.has(key)) continue;
+        if (kind > 0) map.set(key, value++);
+        if (kind < 2) map.delete(key);
+        if (device === other) theirs.set(key, map.get(key));
+        else theirs.delete(key);
+      }
+    };
+    for (let i = 0; i < 24; i++) {
+      const now = me.data();
+      const { length } = undoManager.undoStack;
+      const kind = random(12);
+      if (kind < 4 && keys(me)) {
+        page.step(change(me));
+        if (undoManager.undoStack.length > length) before.undo[length] = now;
+      } else if (kind < 5 && keys(me)) {
+        page.remove();
+        before.undo[length] = now;
+      } else if (kind < 7 && keys(me) && !isAlone) {
+        page.step(change(other), other);
+      } else {
+        const [what, back] =
+          kind < 10 ? (['undo', 'redo'] as const) : (['redo', 'undo'] as const);
+        const count = undoManager[`${what}Stack`].length;
+        const countBack = undoManager[`${back}Stack`].length;
+        page[what]();
+        const left = undoManager[`${what}Stack`].length;
+        if (isAlone) {
+          expect(me.data(), `round ${round}`).toEqual(
+            left < count ? before[what][left] : now
+          );
+        }
+        if (undoManager[`${back}Stack`].length > countBack) {
+          before[back][countBack] = now;
+        }
+        for (const [key, end] of keys(me) ? theirs : []) {
+          expect(keys(me)?.get(key), `round ${round}`).toBe(end);
+        }
+      }
+    }
+  }
+}, 20_000);
+
+test('a field goes back only through steps inside of it', () => {
+  const page = open(1);
+  const { store, ids, textOf, step } = page;
+  const [a, b] = ids();
+  const field = [store.getModelById(b)!.yBlock];
+  const { history } = store;
+  step(() => textOf(a)?.insert('1', 1));
+  step(() => textOf(b)?.insert('1', 1));
+  step(() => textOf(b)?.insert('2', 2));
+  history.stepWithin('undo', field);
+  expect(page.lines()).toEqual(['a1', 'b1', 'c', 'd']);
+  history.stepWithin('undo', field);
+  history.stepWithin('undo', field);
+  expect(page.lines()).toEqual(['a1', 'b', 'c', 'd']);
+  expect([store.canUndo, store.canRedo]).toEqual([true, true]);
+  history.stepWithin('redo', field);
+  history.stepWithin('redo', field);
+  history.stepWithin('redo', field);
+  expect(page.lines()).toEqual(['a1', 'b12', 'c', 'd']);
+  expect(store.canRedo).toBe(false);
+
+  // It would lose itself with a step that added or removed a block.
+  step(() => store.addBlock('affine:paragraph', {}, page.note));
+  history.stepWithin('undo', [store.doc.yBlocks]);
+  expect(page.ids()).toHaveLength(5);
+
+  // All of it is in the history of the note.
+  for (let i = 0; i < 4; i++) {
+    store.undo();
+  }
+  expect(page.lines()).toEqual(names);
+});
+
+test('a step in a field without an effect does not lead to one outside of it', () => {
+  const page = open(1);
+  const { store, ids, textOf, step } = page;
+  const [a, b] = ids();
+  const field = [store.getModelById(b)!.yBlock];
+  step(() => textOf(b)?.insert('1', 1));
+  step(() => textOf(a)?.insert('1', 1));
+  step(() => textOf(b)?.insert('2', 2));
+  page.spaceDoc.transact(() => textOf(b)?.yText.delete(2, 1), 'plugin');
+  store.history.stepWithin('undo', field);
+  expect(page.lines()).toEqual(['a1', 'b1', 'c', 'd']);
+  expect(store.canUndo).toBe(true);
+  store.undo();
+  expect(page.lines()).toEqual(['a', 'b1', 'c', 'd']);
+});
+
+test('a field and the page undo and redo the same steps, at random', () => {
+  // With a history of its own for the field, most rounds fail.
+  for (let round = 1; round <= 60; round++) {
+    let seed = round;
+    const random = (max: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % max;
+    };
+    const page = open(1);
+    const { store, ids, textOf, step } = page;
+    const { history } = store;
+    const { undoManager } = history;
+    /** What the note was before the step of each entry, and which line it changed. */
+    const steps = {
+      undo: [] as { data: unknown; line: string | null }[],
+      redo: [] as { data: unknown; line: string | null }[],
+    };
+    for (let i = 0; i < 40; i++) {
+      const all = ids();
+      const id = all[random(all.length || 1)];
+      const text = id && textOf(id);
+      const now = page.data();
+      const kind = random(12);
+      if (text && kind < 5) {
+        const length = text.length;
+        step(() =>
+          length > 0 && random(2)
+            ? text.delete(random(length), 1)
+            : text.insert('xy', random(length + 1))
+        );
+        steps.undo.push({ data: now, line: id });
+        steps.redo = [];
+      } else if (id && kind < 6) {
+        step(() => store.deleteBlock(id));
+        steps.undo.push({ data: now, line: null });
+        steps.redo = [];
+      } else {
+        const [what, back] =
+          random(3) > 0
+            ? (['undo', 'redo'] as const)
+            : (['redo', 'undo'] as const);
+        const last = steps[what].at(-1);
+        const isField = !!id && random(2) === 0;
+        if (isField) {
+          history.stepWithin(what, [store.getModelById(id)!.yBlock]);
+        } else {
+          store[what]();
+        }
+        const goes = !!last && (!isField || last.line === id);
+        expect(page.data(), `round ${round}`).toEqual(goes ? last.data : now);
+        if (goes) {
+          steps[what].pop();
+          steps[back].push({ data: now, line: last.line });
+        }
+      }
+      expect(undoManager.undoStack).toHaveLength(steps.undo.length);
+      expect(undoManager.redoStack).toHaveLength(steps.redo.length);
     }
   }
 }, 20_000);
