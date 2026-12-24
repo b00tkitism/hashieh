@@ -1163,3 +1163,18 @@ test('ensure never returns the ID of a note that was not made', async t => {
   assert.equal(await ctx.journals.ensure(ws, date), held);
   assert.equal(ctx.docs.list(ws).length, 1);
 });
+
+test('folders and collections are for every member, as in the sidebar', async t => {
+  const { ctx, ws, host } = await open(t);
+  host.binding.permission = async (_, action, target) =>
+    action === 'Doc_Update' && target === ws.id;
+  const folder = await ctx.folders.create(ws, { name: 'Projects' });
+  await ctx.folders.rename(ws, folder, 'Plans');
+  await ctx.collections.create(ws, { name: 'All' });
+  // Without the right to the workspace, the server would drop the change.
+  host.binding.permission = async () => false;
+  await assert.rejects(
+    ctx.folders.create(ws, { name: 'Lost' }),
+    code('permission_denied')
+  );
+});

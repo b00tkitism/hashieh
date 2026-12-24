@@ -57,6 +57,8 @@ async function setup(
     role: saved ?? member,
     docs,
     workspace: { Workspace_Properties_Update: true },
+    /** Rights to the workspace's own document, where shared data is. */
+    shared: editor,
     /** The user is no longer in the workspace. */
     removed: false,
     /** Notes that anyone may read, also from outside the workspace. */
@@ -146,7 +148,7 @@ async function setup(
   };
   const gql = ({ variables: { docId } }) =>
     respond(docId, () => {
-      const permissions = server.docs[docId];
+      const permissions = docId === 'w' ? server.shared : server.docs[docId];
       if (!permissions) refuse('DOC_ACTION_DENIED');
       return { workspace: { doc: { permissions } } };
     }).catch(({ name, message }) => {
@@ -246,6 +248,7 @@ test('a demoted owner cannot keep writing, and writes again once granted', async
 
   server.role = member;
   server.workspace = { Workspace_Properties_Update: false };
+  server.shared = reader;
   lab.announce();
   await eventually(() =>
     assert.throws(() => lab.write(doc), { code: 'read_only' })
@@ -258,10 +261,31 @@ test('a demoted owner cannot keep writing, and writes again once granted', async
 
   server.docs.d = editor;
   server.workspace = { Workspace_Properties_Update: true };
+  server.shared = editor;
   lab.announce();
   await eventually(() => assert.deepEqual(events, [false, true]));
   lab.write(doc);
   await eventually(() => plugin.storage.workspace.set('key', 2));
+});
+
+test('an ordinary member saves shared data wherever the server takes it', async t => {
+  const lab = await setup(t);
+  const { plugin, server } = lab;
+  const shared = plugin.storage.workspace;
+  const events = [];
+  shared.onDidChangeWritable(value => events.push(value));
+  // The server never lets members define properties. That is not about this.
+  server.workspace = { Workspace_Properties_Update: false };
+  await eventually(() => assert.deepEqual(events, [true]));
+  shared.set('key', 1);
+  assert.equal(lab.runtime.binding.canManageWorkspace, false);
+
+  // Whoever may only read the workspace's own document would lose the change.
+  server.shared = reader;
+  lab.announce();
+  await eventually(() => assert.deepEqual(events, [true, false]));
+  assert.throws(() => shared.set('key', 2), { code: 'read_only' });
+  assert.equal(shared.get('key'), 1);
 });
 
 test('the write gates close as soon as the new role arrives', async t => {

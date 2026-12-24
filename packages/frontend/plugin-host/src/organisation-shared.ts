@@ -1,6 +1,11 @@
 import type { CoreOrganisation } from './core-organisation';
 import type { DataContext } from './doc-handle';
-import { assertChangeable, authorize, services, whenSaved } from './doc-writes';
+import {
+  assertChangeable,
+  authorizeShared,
+  services,
+  whenSaved,
+} from './doc-writes';
 import { PluginError } from './errors';
 import { abortable, type Disposable } from './lifetime';
 import { callSignal, isDenied } from './read-permission';
@@ -78,7 +83,7 @@ export async function changeOrganisation<T>(
 ): Promise<T> {
   assertChangeable(context, context.binding.require(ws));
   const { core, workspace } = await readyOrganisation(context, ws);
-  await authorize(context, ws, 'Workspace_Properties_Update');
+  await authorizeShared(context, ws);
   const result = write(core, workspace);
   await whenSaved(
     context,

@@ -4,8 +4,11 @@ import type { Host } from './host';
 import { pluginsWithData } from './purge';
 import { openPluginData } from './purge-dialog';
 
+// It is gone for everyone in the workspace, so this is for owners and admins.
 const mayDelete = ({ binding }: Host) =>
-  !!binding.workspace && binding.canWriteWorkspace;
+  !!binding.workspace &&
+  binding.canWriteWorkspace &&
+  binding.canManageWorkspace;
 
 /** Offers to delete what a plugin that is off left in the workspace. */
 export function PluginDataButton({

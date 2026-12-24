@@ -267,6 +267,8 @@ export class WorkspaceBinding {
   /** Why that is so, if the app has said it. */
   readOnlyReason?: ReadonlyReason;
   canWriteWorkspace = true;
+  /** The account is an owner or admin, who may remove what others rely on. */
+  canManageWorkspace = true;
   docPermission?: (workspace: Workspace, id: string) => Promise<() => boolean>;
   docReadPermission?: (workspace: Workspace, id: string) => Promise<boolean>;
   /**
@@ -555,7 +557,7 @@ export class WorkspaceBinding {
       this.workspaceRevision++;
       // Cloud permission lookup is asynchronous. Close the write gate before
       // any onDidClose/onDidOpen subscriber can see the new workspace.
-      this.canWriteWorkspace =
+      this.canWriteWorkspace = this.canManageWorkspace =
         !workspace?.openOptions?.isSharedMode &&
         (!workspace?.flavour || workspace.flavour === 'local');
       this.activeDocId = undefined;

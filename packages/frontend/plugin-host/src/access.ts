@@ -261,9 +261,12 @@ class AccessTracker {
       return running.answer;
     }
     const { round } = this;
-    const request =
+    const request: Promise<unknown> =
       id === undefined
-        ? this.guard.can('Workspace_Properties_Update')
+        ? Promise.all([
+            this.guard.can('Workspace_Read'),
+            this.guard.can('Doc_Update', this.workspace.id),
+          ])
         : this.guard.can('Doc_Update', id);
     const answer = request.then(
       () => {
@@ -369,6 +372,11 @@ class AccessTracker {
   };
 
   private readonly answered = (id: string | undefined) => {
+    if (id === this.workspace.id) {
+      // This belongs to the question about the workspace.
+      this.changed();
+      return;
+    }
     this.settled(id);
     if (id === undefined) {
       this.compareRights();
@@ -525,7 +533,14 @@ class AccessTracker {
     if (this.binding.workspace !== this.workspace) {
       return;
     }
+    // Tags, folders and what plugins share are in the workspace's own document.
+    // The server treats it as a note with the ID of the workspace, so members
+    // may change it. "Workspace_Properties_Update" is something else: the app
+    // lets only admins define properties, and the server never asks for it.
     this.binding.canWriteWorkspace =
+      !this.isOutside() &&
+      this.guard.known('Doc_Update', this.workspace.id) === true;
+    this.binding.canManageWorkspace =
       this.guard.known('Workspace_Properties_Update') === true;
     this.binding.accessChanged.emit();
   }

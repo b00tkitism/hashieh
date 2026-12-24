@@ -338,3 +338,41 @@ test('values of another type are left out', async t => {
     assert.deepEqual(one.ctx.docs.meta(one.ws, [note])[0].properties, {});
   }
 });
+
+test('a member may tag notes, but not say which properties there are', async t => {
+  const { ctx, ws, host } = await openWorkspace(t);
+  const status = { name: 'Status', type: 'text', key: 'status' };
+  const known = await ctx.properties.create(ws, status);
+  const id = await ctx.docs.create(ws, { title: 'Plan' });
+  const asked = [];
+  // What the server and the app say to an ordinary member.
+  host.binding.permission = async (_, action, target) => {
+    asked.push([action, target]);
+    return action !== 'Workspace_Properties_Update';
+  };
+  const tag = await ctx.tags.create(ws, { name: 'Work' });
+  assert.deepEqual(asked, [['Doc_Update', ws.id]]);
+  await ctx.docs.updateMeta(ws, id, {
+    tags: { add: [tag] },
+    properties: { [known]: 'Done' },
+  });
+  // Using a property that an admin has made changes nothing.
+  assert.equal(await ctx.properties.create(ws, status), known);
+  const refused = { code: 'permission_denied', message: /owner or admin/ };
+  for (const change of [
+    () => ctx.properties.create(ws, { name: 'New', type: 'text' }),
+    () => ctx.properties.update(ws, known, { name: 'Other' }),
+    () => ctx.properties.remove(ws, known),
+  ]) {
+    await assert.rejects(change(), refused);
+  }
+
+  // Someone who may only read what notes share keeps the note as it is.
+  host.binding.permission = async (_, action, target) =>
+    action === 'Doc_Update' && target === id;
+  await assert.rejects(
+    ctx.docs.updateMeta(ws, id, { title: 'Lost' }),
+    code('permission_denied')
+  );
+  assert.equal(ctx.docs.meta(ws)[0].title, 'Plan');
+});

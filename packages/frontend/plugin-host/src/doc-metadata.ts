@@ -6,6 +6,8 @@ import type { DataContext } from './doc-handle';
 import {
   assertChangeable,
   authorize,
+  authorizeShared,
+  defineProperties,
   readyServices,
   services,
   whenSaved,
@@ -322,7 +324,11 @@ export function metadataAPI(context: DataContext) {
       const workspace = binding.require(ws);
       const note = title === undefined ? undefined : await openTitle(ws, id);
       try {
-        await authorize(context, ws, 'Doc_Update', id);
+        // The list of notes, with their titles and tags, is what notes share.
+        await Promise.all([
+          authorizeShared(context, ws),
+          authorize(context, ws, 'Doc_Update', id),
+        ]);
         note?.validate();
         if (!binding.hasDocument(id)) {
           throw new PluginError('not_found', `Unknown document ${id}`);
@@ -361,11 +367,12 @@ export function metadataAPI(context: DataContext) {
   /** For changes that are about the workspace and not about one note. */
   async function change<T>(
     ws: WorkspaceInfo,
-    write: (core: CoreDocuments) => T
+    write: (core: CoreDocuments) => T,
+    allow: () => Promise<void> = () => authorizeShared(context, ws)
   ): Promise<T> {
     assertChangeable(context, binding.require(ws));
     const core = await readyServices(context, ws);
-    await authorize(context, ws, 'Workspace_Properties_Update');
+    await allow();
     const workspace = binding.require(ws);
     const result = write(core);
     await whenSaved(context, workspace, []);
@@ -455,6 +462,9 @@ export function metadataAPI(context: DataContext) {
       ),
   };
 
+  const define = <T>(ws: WorkspaceInfo, write: (core: CoreDocuments) => T) =>
+    change(ws, write, () => authorize(context, ws, defineProperties));
+
   const properties = {
     async list(ws: WorkspaceInfo): Promise<Property[]> {
       return propertiesOf(await readyServices(context, ws));
@@ -464,17 +474,27 @@ export function metadataAPI(context: DataContext) {
       input: z.input<typeof newProperty>
     ): Promise<string> => {
       const { key, ...definition } = parse(newProperty, input);
-      return change(ws, core => {
-        const id = key && `${plugin}/${key}`;
+      const id = key && `${plugin}/${key}`;
+      const existing = (core: CoreDocuments) => {
         const known = propertiesOf(core).find(item => item.id === id);
+        if (known && known.type !== definition.type) {
+          throw new PluginError(
+            'conflict',
+            `The property ${key} has the type ${known.type}`
+          );
+        }
+        return known?.id;
+      };
+      assertChangeable(context, binding.require(ws));
+      // Everyone may use a property that an admin has made.
+      const found = existing(await readyServices(context, ws));
+      if (found) {
+        return found;
+      }
+      return define(ws, core => {
+        const known = existing(core);
         if (known) {
-          if (known.type !== definition.type) {
-            throw new PluginError(
-              'conflict',
-              `The property ${key} has the type ${known.type}`
-            );
-          }
-          return known.id;
+          return known;
         }
         // A removed property keeps its type, and the notes keep their values.
         const removed = id && core.storedType(id);
@@ -496,13 +516,13 @@ export function metadataAPI(context: DataContext) {
         newProperty.pick({ name: true, show: true }).partial().strict(),
         input
       );
-      await change(ws, core => {
+      await define(ws, core => {
         assertProperty(core, id);
         core.updateDefinition(id, values);
       });
     },
     async remove(ws: WorkspaceInfo, id: string) {
-      await change(ws, core => {
+      await define(ws, core => {
         assertProperty(core, id);
         core.removeDefinition(id);
       });
