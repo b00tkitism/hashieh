@@ -159,13 +159,24 @@ test('a reload waits for the last batch of every writer, for a limited time', as
     batch = undefined;
     return changes;
   });
-  let saved;
+  let stored = false;
+  const { transaction } = IDBDatabase.prototype;
+  t.mock.method(IDBDatabase.prototype, 'transaction', function (...args) {
+    const started = transaction.apply(this, args);
+    if (args[1] === 'readwrite') {
+      started.addEventListener('complete', () => (stored = true));
+    }
+    return started;
+  });
   location.reload.mock.mockImplementation(async () => {
+    // A write that is still running would be lost.
+    assert.ok(stored);
     const store = await local.open('notes');
-    saved = store.get('draft');
+    return store.get('draft');
   });
   await host.unsavedWork.reload();
-  await new Promise(resolve => setTimeout(resolve, 20));
+  // What the page would find after this reload.
+  const [{ result: saved }] = location.reload.mock.calls;
   assert.equal((await saved).value, 'last');
   // Storage that never answers must not keep the user here.
   t.mock.method(IDBFactory.prototype, 'open', () => ({}));
