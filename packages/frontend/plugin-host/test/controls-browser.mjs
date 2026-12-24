@@ -286,6 +286,51 @@ await check(
   }
 );
 
+await check(
+  'a search result count is on the page and heard once',
+  async page => {
+    await page.evaluate(() => {
+      const list = window.ui.controls.searchableList(
+        'Find a page',
+        Array.from({ length: 250 }, (_, i) => ({
+          label: `Page ${i}`,
+          onClick() {},
+        })),
+        'Nothing here'
+      );
+      window.ui.openPanel('Pages', el => {
+        el.append(list);
+        return { dispose() {} };
+      });
+    });
+    const input = page.getByRole('combobox');
+    // Only what screen readers know about.
+    const heard = text =>
+      page
+        .locator('.ext-picker [role=status] > :not([aria-hidden])')
+        .filter({ hasText: text })
+        .waitFor();
+    await input.fill('zzz');
+    await page.getByText('Nothing here').waitFor();
+    await heard('Nothing here');
+    // Two elements with this text would be an error here.
+    await page.getByText('Nothing here').waitFor();
+    await input.fill('page');
+    await heard('100 / 250');
+    for (let i = 0; i < 100; i++) {
+      await input.press('ArrowDown');
+    }
+    await heard('200 / 250');
+    await page.getByText('200 / 250').waitFor();
+    for (let i = 0; i < 100; i++) {
+      await input.press('ArrowDown');
+    }
+    const status = page.locator('.ext-picker [role=status]');
+    assert.equal(await status.textContent(), '');
+    assert.equal((await status.boundingBox())?.height ?? 0, 0);
+  }
+);
+
 await check('checkboxes, selects and tabs are drawn and usable', async page => {
   await page.evaluate(() => {
     const { controls } = ui;

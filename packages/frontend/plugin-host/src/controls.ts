@@ -216,14 +216,10 @@ export function nativeControls(lifetime: Lifetime) {
     input.setAttribute('aria-controls', list.id);
     const status = document.createElement('div');
     status.setAttribute('role', 'status');
-    status.setAttribute('aria-live', 'off');
-    // For screen readers. Chromium tells them of no new text in the frame in
-    // which the focus moves from an option back to the field.
-    const spoken = document.createElement('div');
-    spoken.className = 'ext-spoken';
-    spoken.setAttribute('aria-live', 'polite');
+    const note = document.createElement('span');
+    status.append(note);
     let speaking: ReturnType<typeof setTimeout> | undefined;
-    root.append(input, list, status, spoken);
+    root.append(input, list, status);
     let entries = flatten(actions);
     let matches = entries;
     let options: { key: string; el: HTMLElement }[] = [];
@@ -249,6 +245,24 @@ export function nativeControls(lifetime: Lifetime) {
         input.removeAttribute('aria-activedescendant');
       }
     }
+    /**
+     * Show the text at once, and to screen readers a little later. Chromium
+     * tells them of no new text in the frame in which the focus moves from an
+     * option back to the field.
+     */
+    function tell(text: string) {
+      if (note.textContent === text) {
+        return;
+      }
+      note.textContent = text;
+      clearTimeout(speaking);
+      if (root.isConnected) {
+        note.setAttribute('aria-hidden', 'true');
+        speaking = setTimeout(() => note.removeAttribute('aria-hidden'), 200);
+      } else {
+        note.removeAttribute('aria-hidden');
+      }
+    }
     /** Show what matches, at least as many rows as before. */
     function render(count = pageSize) {
       const query = input.value.trim().toLocaleLowerCase();
@@ -259,20 +273,18 @@ export function nativeControls(lifetime: Lifetime) {
       list.replaceChildren();
       options = [];
       active = -1;
-      // Also once without matches, to say so.
-      do {
-        more();
-      } while (list.childElementCount < Math.min(count, matches.length));
-      select(options.length ? 0 : -1);
-      if (root.isConnected) {
-        clearTimeout(speaking);
-        speaking = setTimeout(() => {
-          spoken.textContent = status.textContent;
-        }, 200);
+      while (list.childElementCount < Math.min(count, matches.length)) {
+        addPage();
       }
+      tellCount();
+      select(options.length ? 0 : -1);
     }
     // Render a page at a time. Reaching its end adds the next one.
     function more() {
+      addPage();
+      tellCount();
+    }
+    function addPage() {
       const from = list.childElementCount;
       for (const [offset, { action, shown }] of matches
         .slice(from, from + pageSize)
@@ -303,14 +315,18 @@ export function nativeControls(lifetime: Lifetime) {
         }
         list.append(item);
       }
+    }
+    function tellCount() {
       list.hidden = !list.childElementCount;
       input.setAttribute('aria-expanded', String(!list.hidden));
       const shown = list.childElementCount;
-      status.textContent = list.hidden
-        ? empty
-        : shown < matches.length
-          ? `${shown.toLocaleString()} / ${matches.length.toLocaleString()}`
-          : '';
+      tell(
+        list.hidden
+          ? empty
+          : shown < matches.length
+            ? `${shown.toLocaleString()} / ${matches.length.toLocaleString()}`
+            : ''
+      );
     }
     list.onscroll = () => {
       if (

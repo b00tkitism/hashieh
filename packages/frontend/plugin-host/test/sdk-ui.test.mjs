@@ -87,8 +87,11 @@ test('screen readers hear what a search found after the focus has moved', async 
   document.body.append(list);
   const input = list.querySelector('input');
   const status = list.querySelector('[role=status]');
-  const spoken = list.querySelector('[aria-live=polite]');
-  assert.equal(status.getAttribute('aria-live'), 'off');
+  const heard = () =>
+    [...status.children]
+      .filter(el => !el.matches('[aria-hidden=true]'))
+      .map(el => el.textContent)
+      .join('');
   input.focus();
   const type = value => {
     input.value = value;
@@ -97,17 +100,50 @@ test('screen readers hear what a search found after the focus has moved', async 
   const later = () => new Promise(done => setTimeout(done, 300));
   type('x');
   assert.equal(status.textContent, 'Nothing found');
-  assert.equal(spoken.textContent, '');
+  assert.equal(heard(), '');
+  // Tests and screen readers find the text once.
+  assert.equal(list.textContent.split('Nothing found').length, 2);
   await later();
-  assert.equal(spoken.textContent, 'Nothing found');
+  assert.equal(heard(), 'Nothing found');
+  assert.equal(list.textContent.split('Nothing found').length, 2);
+  // The same answer to the next letter is no news.
+  type('xy');
+  assert.equal(heard(), 'Nothing found');
   type('Op');
   await later();
-  assert.equal(spoken.textContent, '');
+  assert.equal(heard(), '');
   // A match that is back in time leaves nothing to say.
   type('x');
   type('');
   await later();
-  assert.equal(spoken.textContent, '');
+  assert.equal(heard(), '');
+
+  // Reaching the end of a page loads the next one, and says so as well.
+  const many = Array.from({ length: 250 }, (_, i) => ({
+    label: `Row ${i}`,
+    onClick() {},
+  }));
+  list.update(many);
+  await later();
+  assert.equal(heard(), '100 / 250');
+  const down = times => {
+    for (let i = 0; i < times; i++) {
+      input.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowDown' })
+      );
+    }
+  };
+  down(100);
+  assert.equal(status.textContent, '200 / 250');
+  assert.equal(heard(), '');
+  await later();
+  assert.equal(heard(), '200 / 250');
+  // New data with as many rows changes nothing.
+  list.update(many);
+  assert.equal(heard(), '200 / 250');
+  down(100);
+  await later();
+  assert.equal(status.textContent, '');
 });
 
 test('panel shortcuts, nested dismissals and pointer events stay inside the active panel', async t => {
