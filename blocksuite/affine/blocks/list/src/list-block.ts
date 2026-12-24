@@ -121,11 +121,15 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
         const order = this.model.props.order$.value;
         // old numbered list has no order
         if (type === 'numbered' && !Number.isInteger(order)) {
-          correctNumberedListsOrderToPrev(this.store, this.model, false);
+          this.store.transactDerived(() =>
+            correctNumberedListsOrderToPrev(this.store, this.model, false)
+          );
         }
         // if list is not numbered, order should be null
         if (type !== 'numbered' && order !== null) {
-          this.model.props.order = null;
+          this.store.transactDerived(() => {
+            this.model.props.order = null;
+          });
         }
       })
     );

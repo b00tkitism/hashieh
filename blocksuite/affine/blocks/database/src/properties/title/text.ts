@@ -17,7 +17,6 @@ import { html } from 'lit/static-html.js';
 import { EditorHostKey } from '../../context/host-context.js';
 import type { DatabaseBlockComponent } from '../../database-block.js';
 import { getSingleDocIdFromText } from '../../utils/title-doc.js';
-import { databaseUndoScope } from '../../utils/undo-scope.js';
 import { analyzeTextForUrlPaste, insertUrlTextSegments } from '../paste-url.js';
 import {
   headerAreaIconStyle,
@@ -259,7 +258,7 @@ export class HeaderAreaTextCell extends BaseCellRenderer<Text, string> {
       data-not-block-text
       .yText="${this.value}"
       .store="${this.host?.store}"
-      .undoScope="${() => databaseUndoScope(this)}"
+      .enter="${this.readonly ? undefined : () => this.selectCurrentCell(true)}"
       .inlineEventSource="${this.topContenteditableElement}"
       .attributesSchema="${this.inlineManager?.getSchema()}"
       .attributeRenderer="${this.inlineManager?.getRenderer()}"

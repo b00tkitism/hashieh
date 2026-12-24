@@ -1,5 +1,5 @@
 import { FrameBlockModel } from '@blocksuite/affine-model';
-import type { RichText } from '@blocksuite/affine-rich-text';
+import { type RichText, watchCanvasText } from '@blocksuite/affine-rich-text';
 import { Bound } from '@blocksuite/global/gfx';
 import { WithDisposable } from '@blocksuite/global/lit';
 import { type BlockComponent, ShadowlessElement } from '@blocksuite/std';
@@ -56,10 +56,12 @@ export class EdgelessFrameTitleEditor extends WithDisposable(
   private _unmount() {
     // dispose in advance to avoid execute `this.remove()` twice
     this.disposables.dispose();
-    this.selection.set({
-      elements: [],
-      editing: false,
-    });
+    if (this.selection.editing && this.selection.has(this.frameModel.id)) {
+      this.selection.set({
+        elements: [],
+        editing: false,
+      });
+    }
     this.remove();
   }
 
@@ -75,6 +77,14 @@ export class EdgelessFrameTitleEditor extends WithDisposable(
         if (!this.inlineEditor) return;
 
         this.inlineEditor.selectAll();
+        this.disposables.add(
+          watchCanvasText(
+            this.edgeless.std,
+            this.frameModel.id,
+            () => true,
+            () => this._unmount()
+          )
+        );
 
         this.inlineEditor.slots.renderComplete.subscribe(() => {
           this.requestUpdate();

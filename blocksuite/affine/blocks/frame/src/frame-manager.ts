@@ -344,7 +344,9 @@ export class EdgelessFrameManager extends GfxExtension {
 
             // Only add elements that aren't already grouped and have a valid frame
             if (!element.group && frame) {
-              this.addElementsToFrame(frame, [element]);
+              doc.transactDerived(() =>
+                this.addElementsToFrame(frame, [element])
+              );
             }
           });
         }
@@ -371,7 +373,8 @@ export class EdgelessFrameManager extends GfxExtension {
           ) {
             return;
           }
-          this.addElementsToFrame(frame, [payload.model]);
+          const { model } = payload;
+          doc.transactDerived(() => this.addElementsToFrame(frame, [model]));
         }
       })
     );

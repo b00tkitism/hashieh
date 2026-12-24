@@ -5,7 +5,11 @@ import {
 } from '@blocksuite/affine-block-surface';
 import type { ShapeElementModel } from '@blocksuite/affine-model';
 import { MindmapElementModel, TextResizing } from '@blocksuite/affine-model';
-import type { RichText } from '@blocksuite/affine-rich-text';
+import {
+  finishText,
+  type RichText,
+  watchCanvasText,
+} from '@blocksuite/affine-rich-text';
 import { ThemeProvider } from '@blocksuite/affine-shared/services';
 import { getSelectedRect } from '@blocksuite/affine-shared/utils';
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
@@ -68,8 +72,11 @@ export function mountShapeTextEditor(
   });
 
   if (!updatedElement.text) {
+    // The user has not changed anything yet.
     const text = new Y.Text();
-    crud.updateElement(updatedElement.id, { text });
+    edgeless.store.history.placeText(text, () =>
+      crud.updateElement(updatedElement.id, { text })
+    );
   }
 
   const shapeEditor = new EdgelessShapeTextEditor();
@@ -150,15 +157,36 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
     }
 
     const mindmap = this.element.group as MindmapElementModel;
-    const pop = mindmap.stashTree(mindmap.tree);
+    const { store } = this.std;
+    const { undoManager } = store.history;
+    let pop = mindmap.stashTree(mindmap.tree);
+    // The nodes are where Undo has put them.
+    const stashAgain = () => {
+      if (this._isClosed) return;
+      pop?.(false);
+      pop = mindmap.stashTree(mindmap.tree);
+    };
+    undoManager.on('stack-item-popped', stashAgain);
 
     this._disposables.add(() => {
-      mindmap.layout();
-      pop?.();
+      undoManager.off('stack-item-popped', stashAgain);
+      if (store.history.isRestoring) {
+        pop?.(false);
+        return;
+      }
+      store.transactDerived(() => {
+        mindmap.layout();
+        pop?.();
+      }, true);
     });
   }
 
-  private _unmount() {
+  private _isClosed = false;
+
+  private _unmount(hasText = true) {
+    if (this._isClosed) return;
+    this._isClosed = true;
+
     if (this._compositionUpdateRaf !== null) {
       cancelAnimationFrame(this._compositionUpdateRaf);
       this._compositionUpdateRaf = null;
@@ -167,24 +195,23 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
 
-    if (this.element.text) {
-      const text = this.element.text.toString();
-      const trimed = text.trim();
-      const len = trimed.length;
-      if (len === 0) {
-        this.element.text = undefined;
-      } else if (len < text.length) {
-        this.element.text = new Y.Text(trimed);
-      }
+    // Undo leads away from the text, and it is as it was.
+    const { element, std } = this;
+    if (hasText && !std.store.history.isRestoring && element.text) {
+      finishText(std.store, element.text, () => {
+        element.text = undefined;
+      });
     }
 
     this.element.textDisplay = true;
 
     this.remove();
-    this.selection.set({
-      elements: [],
-      editing: false,
-    });
+    if (this.selection.editing && this.selection.has(this.element.id)) {
+      this.selection.set({
+        elements: [],
+        editing: false,
+      });
+    }
   }
 
   private _scheduleElementWHUpdate(flush = false) {
@@ -231,6 +258,8 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
   }
 
   private _updateElementWH() {
+    // It only grows while the user types, but Undo makes it smaller.
+    this.richText.style.minHeight = `${this.element.h}px`;
     const bcr = this.richText.getBoundingClientRect();
     const [verticalPadding, horizontalPadding] = this.element.padding;
     const contentRect = this._getInlineEditorContentRect();
@@ -297,28 +326,28 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
         leftTopY
       );
 
-      this.crud.updateElement(this.element.id, {
-        xywh: new Bound(
-          modelLeftTopX,
-          modelLeftTopY,
-          textResizing === TextResizing.AUTO_WIDTH_AND_HEIGHT
-            ? containerWidth
-            : this.element.w,
-          containerHeight
-        ).serialize(),
+      this.std.store.transactDerived(() => {
+        this.crud.updateElement(this.element.id, {
+          xywh: new Bound(
+            modelLeftTopX,
+            modelLeftTopY,
+            textResizing === TextResizing.AUTO_WIDTH_AND_HEIGHT
+              ? containerWidth
+              : this.element.w,
+            containerHeight
+          ).serialize(),
+        });
+
+        if (this.isMindMapNode) {
+          const mindmap = this.element.group as MindmapElementModel;
+
+          mindmap.layout(mindmap.tree, { applyStyle: false });
+        }
       });
 
       if (this._lastXYWH !== this.element.xywh) {
         this.requestUpdate();
       }
-
-      if (this.isMindMapNode) {
-        const mindmap = this.element.group as MindmapElementModel;
-
-        mindmap.layout(mindmap.tree, { applyStyle: false });
-      }
-
-      this.richText.style.minHeight = `${containerHeight}px`;
     }
 
     this.selection.set({
@@ -336,6 +365,15 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
     const dispatcher = this.std.event;
 
     this.element.textDisplay = false;
+
+    this.disposables.add(
+      watchCanvasText(
+        this.std,
+        this.element.id,
+        () => !!this.element.text,
+        hasText => this._unmount(hasText)
+      )
+    );
 
     this.disposables.add(
       this.gfx.viewport.viewportUpdated.subscribe(() => {
@@ -527,7 +565,6 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
       <rich-text
         .yText=${this.element.text}
         .store=${this.std.store}
-        .undoScope=${() => [this.element.yMap]}
         .enableFormat=${false}
         .enableAutoScrollHorizontally=${autoWidth && !this.isMindMapNode}
         style=${inlineEditorStyle}

@@ -578,8 +578,10 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
           if (!this.store.doc.yBlocks.has(payload.id)) {
             const group = this.getGroup(payload.id);
             if (group) {
-              // oxlint-disable-next-line unicorn/prefer-dom-node-remove
-              group.removeChild(payload.model as GfxModel);
+              this.store.transactDerived(() =>
+                // oxlint-disable-next-line unicorn/prefer-dom-node-remove
+                group.removeChild(payload.model as GfxModel)
+              );
             }
           }
           this._parentGroupMap.delete(payload.id);
@@ -657,7 +659,7 @@ export class SurfaceBlockModel extends BlockModel<SurfaceBlockProps> {
         oldValues['childIds'] &&
         element.childIds.length === 0
       ) {
-        this.deleteElement(id);
+        this.store.transactDerived(() => this.deleteElement(id));
       }
     });
     this.deleted.subscribe(() => {

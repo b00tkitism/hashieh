@@ -43,7 +43,9 @@ export class HeightInitializationExtension extends LifeCycleWatcher {
               const resizeObserver = new ResizeObserver(() => {
                 const { x, y, w } = block.model.elementBound;
                 const h = calcSyncedDocFullHeight(block);
-                block.model.xywh$.value = `[${x},${y},${w},${h}]`;
+                block.model.store.transactDerived(() => {
+                  block.model.xywh$.value = `[${x},${y},${w},${h}]`;
+                });
 
                 resizeObserver.disconnect();
               });

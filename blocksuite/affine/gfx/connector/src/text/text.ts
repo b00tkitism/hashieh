@@ -47,11 +47,15 @@ export function mountConnectorLabelEditor(
       labelXYWH = bounds.toXYWH();
     }
 
-    edgeless.std.get(EdgelessCRUDIdentifier).updateElement(connector.id, {
-      text,
-      labelXYWH,
-      labelOffset: { ...labelOffset },
-    });
+    const crud = edgeless.std.get(EdgelessCRUDIdentifier);
+    // The user has not changed anything yet.
+    edgeless.store.history.placeText(text, () =>
+      crud.updateElement(connector.id, {
+        text,
+        labelXYWH,
+        labelOffset: { ...labelOffset },
+      })
+    );
   }
 
   const editor = new EdgelessConnectorLabelEditor();

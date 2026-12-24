@@ -269,7 +269,8 @@ export abstract class GfxPrimitiveElementModel<
     this.propsUpdated.complete();
   }
 
-  pop(prop: keyof Props | string) {
+  /** @param write Whether to keep the value, instead of the one in the note. */
+  pop(prop: keyof Props | string, write = true) {
     if (!this._stashed.has(prop)) {
       return;
     }
@@ -279,6 +280,7 @@ export abstract class GfxPrimitiveElementModel<
     // @ts-expect-error ignore
     delete this[prop];
 
+    if (!write) return;
     if (getFieldPropsSet(this).has(prop as string)) {
       if (!isEqual(value, this.yMap.get(prop as string))) {
         this.yMap.set(prop as string, value);

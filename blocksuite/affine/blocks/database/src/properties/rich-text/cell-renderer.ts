@@ -23,7 +23,6 @@ import { html } from 'lit/static-html.js';
 
 import { EditorHostKey } from '../../context/host-context.js';
 import type { DatabaseBlockComponent } from '../../database-block.js';
-import { databaseUndoScope } from '../../utils/undo-scope.js';
 import { analyzeTextForUrlPaste, insertUrlTextSegments } from '../paste-url.js';
 import {
   richTextCellStyle,
@@ -180,7 +179,16 @@ export class RichTextCell extends BaseCellRenderer<Text, string> {
 
   private readonly _initYText = (text?: string) => {
     const yText = new Text(text);
-    this.valueSetImmediate(yText);
+    // The user has not changed anything yet.
+    const write = () => this.valueSetImmediate(yText);
+    const history = this.host?.store.history;
+    if (!history) {
+      write();
+    } else if (text) {
+      history.transactDerived(write, true);
+    } else {
+      history.placeText(yText.yText, write);
+    }
   };
 
   private readonly _onSoftEnter = () => {
@@ -324,6 +332,14 @@ export class RichTextCell extends BaseCellRenderer<Text, string> {
     this.disposables.addFromEvent(this, 'keydown', selectAll);
     this.disposables.add(
       effect(() => {
+        // Undo has taken the text away.
+        if (this.isEditing$.value && !this.cell.value$.value) {
+          this.selectCurrentCell(false);
+        }
+      })
+    );
+    this.disposables.add(
+      effect(() => {
         const editor = this.inlineEditor$.value;
         if (editor) {
           const disposable = editor.slots.keydown.subscribe(
@@ -373,7 +389,7 @@ export class RichTextCell extends BaseCellRenderer<Text, string> {
       data-not-block-text
       .yText="${this.value}"
       .store="${this.host?.store}"
-      .undoScope="${() => databaseUndoScope(this)}"
+      .enter="${this.readonly ? undefined : () => this.selectCurrentCell(true)}"
       .inlineEventSource="${this.topContenteditableElement}"
       .attributesSchema="${this.inlineManager?.getSchema()}"
       .attributeRenderer="${this.inlineManager?.getRenderer()}"

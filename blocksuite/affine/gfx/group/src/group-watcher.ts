@@ -20,7 +20,7 @@ const groupRelationWatcher: SurfaceMiddleware = (
         props['childIds'] &&
         element.childIds.length === 0
       ) {
-        surface.deleteElement(id);
+        surface.store.transactDerived(() => surface.deleteElement(id));
       }
     }),
   ];

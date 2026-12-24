@@ -1,6 +1,6 @@
 import { DefaultTool } from '@blocksuite/affine-block-surface';
 import type { GroupElementModel } from '@blocksuite/affine-model';
-import type { RichText } from '@blocksuite/affine-rich-text';
+import { type RichText, watchCanvasText } from '@blocksuite/affine-rich-text';
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
 import { Bound } from '@blocksuite/global/gfx';
 import { WithDisposable } from '@blocksuite/global/lit';
@@ -72,10 +72,12 @@ export class EdgelessGroupTitleEditor extends WithDisposable(
     // dispose in advance to avoid execute `this.remove()` twice
     this.disposables.dispose();
     this.group.showTitle = true;
-    this.selection.set({
-      elements: [this.group.id],
-      editing: false,
-    });
+    if (this.selection.editing && this.selection.has(this.group.id)) {
+      this.selection.set({
+        elements: [this.group.id],
+        editing: false,
+      });
+    }
     this.remove();
   }
 
@@ -93,6 +95,14 @@ export class EdgelessGroupTitleEditor extends WithDisposable(
         this.inlineEditor.selectAll();
 
         this.group.showTitle = false;
+        this.disposables.add(
+          watchCanvasText(
+            this.std,
+            this.group.id,
+            () => true,
+            () => this._unmount()
+          )
+        );
 
         this.inlineEditor.slots.renderComplete.subscribe(() => {
           this.requestUpdate();

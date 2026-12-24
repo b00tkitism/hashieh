@@ -7,7 +7,7 @@ import {
   TextUtils,
 } from '@blocksuite/affine-block-surface';
 import { DefaultTheme, TextElementModel } from '@blocksuite/affine-model';
-import type { RichText } from '@blocksuite/affine-rich-text';
+import { type RichText, watchCanvasText } from '@blocksuite/affine-rich-text';
 import { ThemeProvider } from '@blocksuite/affine-shared/services';
 import { getSelectedRect } from '@blocksuite/affine-shared/utils';
 import { Bound, toRadian, Vec } from '@blocksuite/global/gfx';
@@ -214,9 +214,11 @@ export class EdgelessTextEditor extends WithDisposable(ShadowlessElement) {
         break;
     }
 
-    this.crud.updateElement(element.id, {
-      xywh: bound.serialize(),
-    });
+    const xywh = bound.serialize();
+    if (xywh === element.xywh) return;
+    this.std.store.transactDerived(() =>
+      this.crud.updateElement(element.id, { xywh })
+    );
   };
 
   get inlineEditor() {
@@ -272,15 +274,36 @@ export class EdgelessTextEditor extends WithDisposable(ShadowlessElement) {
         this.disposables.add(() => {
           element.display = true;
 
-          if (element.text.length === 0) {
-            this.crud.deleteElements([element]);
+          if (!this.gfx.getElementById(element.id)) return;
+          // Undo leads away from the text, and it is as it was.
+          const { isRestoring } = this.std.store.history;
+          if (!isRestoring && element.text.length === 0) {
+            this.std.store.transactDerived(
+              () => this.crud.deleteElements([element]),
+              true
+            );
           }
 
-          this.gfx.selection.set({
-            elements: [],
-            editing: false,
-          });
+          const { selection } = this.gfx;
+          if (selection.editing && selection.has(element.id)) {
+            selection.set({
+              elements: [],
+              editing: false,
+            });
+          }
         });
+        this.disposables.add(
+          watchCanvasText(
+            this.std,
+            element.id,
+            () => !!element.text,
+            () => {
+              // It loses the focus now.
+              this._keeping = true;
+              this.remove();
+            }
+          )
+        );
 
         if (!this.inlineEditorContainer) return;
         this.disposables.addFromEvent(
@@ -454,7 +477,6 @@ export class EdgelessTextEditor extends WithDisposable(ShadowlessElement) {
       <rich-text
         .yText=${text}
         .store=${this.std.store}
-        .undoScope=${() => [this.element.yMap]}
         .enableFormat=${false}
         .enableAutoScrollHorizontally=${false}
         style=${

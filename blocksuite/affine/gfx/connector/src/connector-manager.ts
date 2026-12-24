@@ -1266,7 +1266,9 @@ export class ConnectorPathGenerator extends PathGenerator {
         next.every(Number.isFinite) &&
         next.some((value, i) => !almostEqual(value, current[i]))
       ) {
-        model.labelXYWH = next;
+        model.surface.store.transactDerived(() => {
+          model.labelXYWH = next;
+        });
       }
     }
 

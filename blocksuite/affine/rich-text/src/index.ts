@@ -1,4 +1,5 @@
 export { type TextAlignConfig, textAlignConfigs } from './align';
+export { finishText, watchCanvasText } from './canvas-text';
 export { type TextConversionConfig, textConversionConfigs } from './conversion';
 export {
   asyncGetRichText,

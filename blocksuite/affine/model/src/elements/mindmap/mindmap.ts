@@ -114,7 +114,8 @@ function watchLayoutType(
   instance: MindmapElementModel,
   local: boolean
 ) {
-  if (!local) {
+  // Undo and Redo bring back what was collapsed.
+  if (!local || instance.surface.store.history.isRestoring) {
     return;
   }
 
@@ -140,7 +141,8 @@ function watchLayoutType(
 }
 
 function watchStyle(_: unknown, instance: MindmapElementModel, local: boolean) {
-  if (!local) return;
+  // Undo and Redo bring the looks of the nodes back as well.
+  if (!local || instance.surface.store.history.isRestoring) return;
   instance.layout();
 }
 
@@ -737,7 +739,8 @@ export class MindmapElementModel extends GfxGroupLikeElementModel<MindmapElement
     // should be implemented by the view
     // otherwise, it would be just an empty function
     if (this._layout) {
-      this._layout(_tree, _options);
+      // The places follow from the nodes.
+      this.surface.store.transactDerived(() => this._layout?.(_tree, _options));
     }
   }
 
@@ -783,7 +786,9 @@ export class MindmapElementModel extends GfxGroupLikeElementModel<MindmapElement
     });
 
     queueMicrotask(() => {
-      removedDescendants.forEach(id => surface.deleteElement(id));
+      surface.store.transactDerived(() =>
+        removedDescendants.forEach(id => surface.deleteElement(id))
+      );
     });
 
     // This transaction may not end
@@ -827,7 +832,7 @@ export class MindmapElementModel extends GfxGroupLikeElementModel<MindmapElement
   /**
    * Stash mind map node and its children's xywh property
    * @param node
-   * @returns a function that write back the stashed xywh into yjs
+   * @returns a function that writes the stashed xywh back into yjs, or drops it
    */
   stashTree(node: MindmapNode | string) {
     const mindNode = typeof node === 'string' ? this.getNode(node) : node;
@@ -853,12 +858,12 @@ export class MindmapElementModel extends GfxGroupLikeElementModel<MindmapElement
 
     traverse(mindNode);
 
-    return () => {
+    return (write = true) => {
       stashedNodeIds.forEach(id => {
         this._stashedNode.delete(id);
       });
       stashed.forEach(el => {
-        el.pop('xywh');
+        el.pop('xywh', write && this.surface.hasElementById(el.id));
       });
     };
   }

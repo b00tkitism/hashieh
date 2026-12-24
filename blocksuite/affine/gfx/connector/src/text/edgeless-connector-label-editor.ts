@@ -4,7 +4,11 @@ import {
 } from '@blocksuite/affine-block-surface';
 import { getLineHeight } from '@blocksuite/affine-gfx-text';
 import type { ConnectorElementModel } from '@blocksuite/affine-model';
-import type { RichText } from '@blocksuite/affine-rich-text';
+import {
+  finishText,
+  type RichText,
+  watchCanvasText,
+} from '@blocksuite/affine-rich-text';
 import { ThemeProvider } from '@blocksuite/affine-shared/services';
 import { almostEqual } from '@blocksuite/affine-shared/utils';
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
@@ -63,11 +67,15 @@ export function mountConnectorLabelEditor(
       labelXYWH = bounds.toXYWH();
     }
 
-    edgeless.std.get(EdgelessCRUDIdentifier).updateElement(connector.id, {
-      text,
-      labelXYWH,
-      labelOffset: { ...labelOffset },
-    });
+    const crud = edgeless.std.get(EdgelessCRUDIdentifier);
+    // The user has not changed anything yet.
+    edgeless.store.history.placeText(text, () =>
+      crud.updateElement(connector.id, {
+        text,
+        labelXYWH,
+        labelOffset: { ...labelOffset },
+      })
+    );
   }
 
   const editor = new EdgelessConnectorLabelEditor();
@@ -153,9 +161,9 @@ export class EdgelessConnectorLabelEditor extends WithDisposable(
       !connector.labelXYWH ||
       labelXYWH.some((p, i) => !almostEqual(p, connector.labelXYWH![i]))
     ) {
-      this.crud.updateElement(connector.id, {
-        labelXYWH,
-      });
+      this.std.store.transactDerived(() =>
+        this.crud.updateElement(connector.id, { labelXYWH })
+      );
     }
   };
 
@@ -189,6 +197,14 @@ export class EdgelessConnectorLabelEditor extends WithDisposable(
     this._resizeObserver.observe(this.richText);
 
     this.connector.stash('labelXYWH');
+    const { history } = std.store;
+    const { undoManager } = history;
+    // The label is where Undo has put it.
+    const stashAgain = () => {
+      connector.pop('labelXYWH', false);
+      connector.stash('labelXYWH');
+    };
+    undoManager.on('stack-item-popped', stashAgain);
 
     this.updateComplete
       .then(() => {
@@ -240,33 +256,46 @@ export class EdgelessConnectorLabelEditor extends WithDisposable(
         this.disposables.add(dispatcher.add('doubleClick', () => true));
 
         this.disposables.add(() => {
+          connector.labelEditing = false;
+          undoManager.off('stack-item-popped', stashAgain);
+          if (!this.gfx.getElementById(connector.id)) return;
+          // Undo leads away from the text, and it is as it was.
+          if (history.isRestoring) {
+            connector.pop('labelXYWH', false);
+            return;
+          }
+
+          std.store.transactDerived(() => connector.pop('labelXYWH'), true);
           if (connector.text) {
-            const text = connector.text.toString();
-            const trimed = text.trim();
-            const len = trimed.length;
-            if (len === 0) {
+            finishText(std.store, connector.text, () =>
               // reset
               this.crud.updateElement(connector.id, {
                 text: undefined,
                 labelXYWH: undefined,
                 labelOffset: undefined,
-              });
-            } else if (len < text.length) {
-              this.crud.updateElement(connector.id, {
-                // @TODO: trim in Y.Text?
-                text: new Y.Text(trimed),
-              });
-            }
+              })
+            );
           }
 
-          connector.labelEditing = false;
-          connector.pop('labelXYWH');
-
-          selection.set({
-            elements: [],
-            editing: false,
-          });
+          if (selection.editing && selection.has(connector.id)) {
+            selection.set({
+              elements: [],
+              editing: false,
+            });
+          }
         });
+        this.disposables.add(
+          watchCanvasText(
+            std,
+            connector.id,
+            () => !!connector.text,
+            () => {
+              // It loses the focus now.
+              this._keeping = true;
+              this.remove();
+            }
+          )
+        );
 
         if (!this.inlineEditorContainer) return;
 
@@ -357,7 +386,6 @@ export class EdgelessConnectorLabelEditor extends WithDisposable(
         <rich-text
           .yText=${connector.text}
           .store=${this.std.store}
-          .undoScope=${() => [connector.yMap]}
           .enableFormat=${false}
           style=${
             isEmpty
