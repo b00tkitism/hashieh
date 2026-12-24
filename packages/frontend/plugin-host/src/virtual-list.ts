@@ -32,18 +32,25 @@ type Row = {
 const spare = 4;
 /** How long after a press its last events can come, such as a double click. */
 const pressEnds = 500;
+/** How long after `refresh` Lit or React can take to change the row. */
+const refreshEnds = 500;
 /** WebKit scrolls to a control some frames after it got the focus. */
 const scrollEnds = 100;
 
 const valid = (count: unknown) =>
   Number.isSafeInteger(count) && (count as number) >= 0;
 const focus = (element: HTMLElement) => element.focus({ preventScroll: true });
-/** Whether the control that has the focus does not show, so that it loses it. */
-function isHidden(focused: Element | null) {
-  let shown = focused;
-  while (shown?.shadowRoot?.activeElement) {
-    shown = shown.shadowRoot.activeElement;
+/** The control that has the focus, also in a web component. */
+function controlOf(focused: Element | null) {
+  let control = focused;
+  while (control?.shadowRoot?.activeElement) {
+    control = control.shadowRoot.activeElement;
   }
+  return control;
+}
+/** Whether a control does not show or is removed, so that it loses the focus. */
+function isHidden(control: Element | null) {
+  let shown = control;
   // Without a box of its own, as a web component can be, it shows as its parent.
   while (shown && getComputedStyle(shown).display === 'contents') {
     shown = shown.parentElement;
@@ -106,6 +113,10 @@ export function virtualLists(lifetime: Lifetime) {
     let done = false;
     let scheduled = false;
     let refreshing = false;
+    /** The control that had the focus when its row was refreshed. */
+    let watched:
+      | { row: Row; control: Element | null; until: number }
+      | undefined;
 
     function estimate(index: number) {
       let size: unknown = estimateSize;
@@ -233,14 +244,36 @@ export function virtualLists(lifetime: Lifetime) {
         return;
       }
       const held = hasFocus(row);
+      const control = controlOf(focused());
       refreshing = true;
       row.stale = false;
       invoke(() => refresh(content, row.index), 'Row refresh failed');
       refreshing = false;
+      if (held && !catchFocus(row)) {
+        watched = { row, control, until: performance.now() + refreshEnds };
+        setTimeout(watch, 0, watched);
+      }
+    }
+    /** Focus the row if the control in it is gone or hidden, as when an edit ends. */
+    function catchFocus(row: Row) {
       const { activeElement, body } = document;
-      if (held && ((activeElement ?? body) === body || isHidden(focused()))) {
-        // The control is gone or hidden, as when an edit ends.
+      const lost =
+        (activeElement ?? body) === body || isHidden(controlOf(focused()));
+      if (lost) {
         focus(row.element);
+      }
+      return lost;
+    }
+    /** The same for a control that a library removes after `refresh`. */
+    function watch(own: typeof watched) {
+      if (!own || own !== watched) {
+        return;
+      }
+      if (isHidden(own.control)) {
+        watched = undefined;
+        catchFocus(own.row);
+      } else if (performance.now() < own.until) {
+        setTimeout(watch, 10, own);
       }
     }
 
@@ -368,6 +401,17 @@ export function virtualLists(lifetime: Lifetime) {
       (event as PointerEvent).pointerId ?? 'key';
     root.addEventListener('scroll', draw, { passive: true, signal });
     root.addEventListener('focusout', schedule, { signal });
+    root.addEventListener(
+      'blur',
+      () =>
+        // Chromium also sends it for a control that is being removed.
+        queueMicrotask(() => {
+          watch(watched);
+          // Else the user has left it, and no row may take the focus back.
+          watched = undefined;
+        }),
+      { capture: true, signal }
+    );
     for (const type of ['pointerdown', 'keydown']) {
       root.addEventListener(
         type,

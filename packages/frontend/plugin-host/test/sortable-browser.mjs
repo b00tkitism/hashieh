@@ -3,6 +3,7 @@
 // engine, where a finger can only be imitated with pointer events.
 import assert from 'node:assert/strict';
 
+import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright';
 
 import { script, styles } from './ui-bundle.mjs';
@@ -2057,6 +2058,147 @@ for (const key of ['Enter', 'Escape']) {
         await page.evaluate(() => document.activeElement.textContent),
         'bX'
       );
+    }
+  );
+}
+
+const { outputFiles: libraries } = await build({
+  stdin: {
+    contents: `
+      import { html, LitElement } from 'lit';
+      import { createElement } from 'react';
+      import { createRoot } from 'react-dom/client';
+      Object.assign(window, { html, LitElement, createElement, createRoot });
+    `,
+    resolveDir: import.meta.dirname,
+  },
+  bundle: true,
+  format: 'iife',
+  write: false,
+  define: { 'process.env.NODE_ENV': '"production"' },
+});
+/** Rows that a library draws, which it does after `refresh` has returned. */
+async function libraryRows(page, library) {
+  await page.addScriptTag({ content: libraries[0].text });
+  await page.evaluate(library => {
+    window.data = ['t0', 't1', 't2'];
+    window.editing = undefined;
+    window.edit = index => {
+      editing = index;
+      list.update();
+    };
+    const input = index => event => (data[index] = event.target.value);
+    customElements.define(
+      'x-row',
+      class extends LitElement {
+        static properties = { index: {}, text: {}, open: {} };
+        render() {
+          const { index, text, open } = this;
+          return open
+            ? html`<input .value=${text} @input=${input(index)} />`
+            : html`<button @click=${() => edit(index)}>${text}</button>`;
+        }
+      }
+    );
+    const roots = new WeakMap();
+    const show = (element, index) => {
+      const open = editing === index;
+      const text = data[index];
+      if (library === 'Lit') {
+        Object.assign(element, { index, text, open });
+      } else {
+        roots.get(element).render(
+          open
+            ? createElement('input', {
+                defaultValue: text,
+                onInput: input(index),
+              })
+            : createElement('button', { onClick: () => edit(index) }, text)
+        );
+      }
+    };
+    window.list = ui.controls.virtualList({
+      count: 3,
+      estimateSize: 40,
+      key: index => index,
+      render(index) {
+        const lit = library === 'Lit';
+        const element = document.createElement(lit ? 'x-row' : 'div');
+        if (!lit) roots.set(element, createRoot(element));
+        show(element, index);
+        return element;
+      },
+      refresh: show,
+    });
+    const outside = document.createElement('button');
+    outside.textContent = 'outside';
+    document.body.append(list, outside);
+    /** What has the focus, through web components, and in which row. */
+    window.active = () => {
+      let element = document.activeElement;
+      const row = element.closest('[role=listitem]')?.ariaPosInSet;
+      while (element.shadowRoot?.activeElement) {
+        element = element.shadowRoot.activeElement;
+      }
+      return [element.className || element.localName, row];
+    };
+  }, library);
+  await page.locator('[role=listitem] button').nth(1).click();
+  await page.locator('[role=listitem] input').focus();
+  await page.keyboard.press('End');
+  await page.keyboard.type('hello');
+}
+const active = page => page.evaluate(() => active());
+
+for (const library of ['Lit', 'React']) {
+  for (const [how, close] of Object.entries({
+    'at once': () => edit(),
+    // As once the text is saved.
+    'by a timer': () => setTimeout(edit, 20),
+  })) {
+    await check(
+      `the row gets the focus when ${library} closes its field, ${how}`,
+      async page => {
+        await libraryRows(page, library);
+        await page.evaluate(close => {
+          window.close = (0, eval)(close);
+          list.addEventListener('keydown', event => {
+            if (event.key === 'Enter' && editing !== undefined) window.close();
+          });
+        }, String(close));
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(150);
+        assert.deepEqual(await active(page), ['ext-virtual-row', '2']);
+        await page.keyboard.press('Tab');
+        assert.deepEqual(await active(page), ['button', '2']);
+        assert.equal(await page.evaluate(() => data[1]), 't1hello');
+      }
+    );
+  }
+  await check(
+    `no row takes the focus when ${library} closes a field that was left`,
+    async page => {
+      for (const to of ['the page', 'a button']) {
+        await page.goto('about:blank');
+        await page.goto('http://localhost/');
+        await page.addScriptTag({ content: script });
+        await libraryRows(page, library);
+        // It saves with `change`, and closes with `blur`.
+        await page.evaluate(() => {
+          list.addEventListener('focusout', () => edit());
+          for (const type of ['pointerdown', 'mousedown'])
+            document.addEventListener(type, () => list.update());
+        });
+        if (to === 'the page') await page.mouse.click(600, 600);
+        else await page.evaluate(() => list.nextSibling.focus());
+        await page.waitForTimeout(150);
+        assert.deepEqual(
+          await active(page),
+          [to === 'the page' ? 'body' : 'button', undefined],
+          to
+        );
+        assert.equal(await page.evaluate(() => data[1]), 't1hello');
+      }
     }
   );
 }
