@@ -167,6 +167,7 @@ export class EdgelessFrameTitleEditor extends WithDisposable(
     return html`<div class="frame-title-editor" style=${inlineEditorStyle}>
       <rich-text
         .yText=${this.frameModel.props.title.yText}
+        .store=${this.frameModel.store}
         .enableFormat=${false}
         .enableAutoScrollHorizontally=${false}
         style=${richTextStyle}

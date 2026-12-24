@@ -748,6 +748,7 @@ export class TableCell extends SignalWatcher(
         </div>
       </td>`;
     }
+    const table = this.closest<TableBlockComponent>('affine-table');
     return html`
       <td
         data-row-id=${this.row?.rowId}
@@ -778,6 +779,8 @@ export class TableCell extends SignalWatcher(
           .markdownMatches="${this.inlineManager?.markdownMatches}"
           .readonly="${this.readonly}"
           .enableClipboard="${true}"
+          .store="${table?.store}"
+          .undoScope="${table && (() => [table.model.yBlock])}"
           .verticalScrollContainerGetter="${() =>
             this.topContenteditableElement?.host
               ? getViewportElement(this.topContenteditableElement.host)

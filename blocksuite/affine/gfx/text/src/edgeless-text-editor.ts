@@ -453,6 +453,8 @@ export class EdgelessTextEditor extends WithDisposable(ShadowlessElement) {
     >
       <rich-text
         .yText=${text}
+        .store=${this.std.store}
+        .undoScope=${() => [this.element.yMap]}
         .enableFormat=${false}
         .enableAutoScrollHorizontally=${false}
         style=${

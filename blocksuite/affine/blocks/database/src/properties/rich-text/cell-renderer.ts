@@ -23,6 +23,7 @@ import { html } from 'lit/static-html.js';
 
 import { EditorHostKey } from '../../context/host-context.js';
 import type { DatabaseBlockComponent } from '../../database-block.js';
+import { databaseUndoScope } from '../../utils/undo-scope.js';
 import { analyzeTextForUrlPaste, insertUrlTextSegments } from '../paste-url.js';
 import {
   richTextCellStyle,
@@ -371,6 +372,8 @@ export class RichTextCell extends BaseCellRenderer<Text, string> {
       data-disable-ask-ai
       data-not-block-text
       .yText="${this.value}"
+      .store="${this.host?.store}"
+      .undoScope="${() => databaseUndoScope(this)}"
       .inlineEventSource="${this.topContenteditableElement}"
       .attributesSchema="${this.inlineManager?.getSchema()}"
       .attributeRenderer="${this.inlineManager?.getRenderer()}"

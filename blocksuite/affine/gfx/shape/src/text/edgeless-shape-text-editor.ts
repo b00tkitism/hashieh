@@ -526,6 +526,8 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
       </style>
       <rich-text
         .yText=${this.element.text}
+        .store=${this.std.store}
+        .undoScope=${() => [this.element.yMap]}
         .enableFormat=${false}
         .enableAutoScrollHorizontally=${autoWidth && !this.isMindMapNode}
         style=${inlineEditorStyle}

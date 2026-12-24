@@ -12,7 +12,7 @@ import {
   type InlineRangeProvider,
   type VLine,
 } from '@blocksuite/std/inline';
-import type { DeltaInsert } from '@blocksuite/store';
+import type { DeltaInsert, Store } from '@blocksuite/store';
 import { Text } from '@blocksuite/store';
 import { effect, signal } from '@preact/signals-core';
 import { css, html, type TemplateResult } from 'lit';
@@ -24,8 +24,9 @@ import { z } from 'zod';
 import { onVBeforeinput, onVCompositionEnd } from './hooks.js';
 import { getPrefixText } from './utils.js';
 
-interface RichTextStackItem {
-  meta: Map<'richtext-v-range', InlineRange | null>;
+interface RichTextStackEvent {
+  stackItem: { meta: Map<'richtext-v-range', InlineRange | null> };
+  changedParentTypes: Map<unknown, unknown>;
 }
 
 export class RichText extends WithDisposable(ShadowlessElement) {
@@ -123,23 +124,68 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     e.stopPropagation();
   };
 
-  private readonly _onStackItemAdded = (event: {
-    stackItem: RichTextStackItem;
-  }) => {
+  /** The field in which the user goes a step back or forward now. */
+  private static _stepping: RichText | null = null;
+
+  /** The caret can be known only after the first letter. */
+  private _isHere = false;
+
+  // Other texts can have the same history.
+  private readonly _onStackItemAdded = (event: RichTextStackEvent) => {
+    if (!event.changedParentTypes.has(this._yText)) return;
+    if (!this.readonly) this._isHere = true;
     const inlineRange = this.inlineEditor?.getInlineRange();
     if (inlineRange) {
       event.stackItem.meta.set('richtext-v-range', inlineRange);
     }
   };
 
-  private readonly _onStackItemPopped = (event: {
-    stackItem: RichTextStackItem;
-  }) => {
+  private readonly _onStackItemPopped = (event: RichTextStackEvent) => {
+    if (!event.changedParentTypes.has(this._yText)) return;
+    const { inlineEditor } = this;
+    if (this._sharedHistory) {
+      // An Undo of the page keeps the focus on the page.
+      const field = RichText._stepping;
+      if (!field) return;
+      if (field !== this) {
+        // The same text can be shown twice.
+        if (field._yText === this._yText) return;
+        this.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+      if (this.readonly) return;
+    }
     const inlineRange = event.stackItem.meta.get('richtext-v-range');
-    if (inlineRange && this.inlineEditor?.isValidInlineRange(inlineRange)) {
-      this.inlineEditor?.setInlineRange(inlineRange);
+    if (inlineRange && inlineEditor?.isValidInlineRange(inlineRange)) {
+      inlineEditor.setInlineRange(inlineRange);
+    } else if (this._sharedHistory && inlineEditor) {
+      // The step was made or undone from elsewhere, or the text is shorter now.
+      inlineEditor.setInlineRange({
+        index: inlineEditor.yTextLength,
+        length: 0,
+      });
     }
   };
+
+  /** The history of the note, if this text is in the note. */
+  private get _sharedHistory() {
+    const history = this.store?.history;
+    return history?.undoManager === this.undoManager ? history : null;
+  }
+
+  private _step(what: 'undo' | 'redo') {
+    const history = this._sharedHistory;
+    if (!history) {
+      this.undoManager[what]();
+      return;
+    }
+    if (this.readonly) return;
+    RichText._stepping = this;
+    try {
+      history.stepWithin(what, this.undoScope?.() ?? [this._yText]);
+    } finally {
+      RichText._stepping = null;
+    }
+  }
 
   private get _yText() {
     return this.yText instanceof Text ? this.yText.yText : this.yText;
@@ -244,6 +290,17 @@ export class RichText extends WithDisposable(ShadowlessElement) {
       );
     }
 
+    // What the user types here is a step of its own.
+    inlineEditor.disposables.add(
+      effect(() => {
+        const wasHere = this._isHere;
+        this._isHere = !!inlineEditor.inlineRange$.value;
+        if (this._isHere && !wasHere) {
+          this._sharedHistory?.undoManager.stopCapturing();
+        }
+      })
+    );
+
     // init auto scroll
     inlineEditor.disposables.add(
       effect(() => {
@@ -335,9 +392,18 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     }
 
     if (!this.undoManager) {
-      this.undoManager = new Y.UndoManager(this._yText, {
-        trackedOrigins: new Set([this._yText.doc.clientID]),
-      });
+      const shared = this.store?.history.undoManager;
+      this.undoManager =
+        shared?.doc === this._yText.doc
+          ? shared
+          : new Y.UndoManager(this._yText, {
+              trackedOrigins: new Set([this._yText.doc.clientID]),
+            });
+    }
+    if (this._sharedHistory) {
+      this.disposables.addFromEvent(this, 'focusin', () =>
+        this.undoManager.stopCapturing()
+      );
     }
 
     if (this.enableUndoRedo) {
@@ -345,11 +411,7 @@ export class RichText extends WithDisposable(ShadowlessElement) {
         // oxlint-disable-next-line sonarjs/no-collapsible-if
         if (e.ctrlKey || e.metaKey) {
           if (e.key === 'z' || e.key === 'Z') {
-            if (e.shiftKey) {
-              this.undoManager.redo();
-            } else {
-              this.undoManager.undo();
-            }
+            this._step(e.shiftKey ? 'redo' : 'undo');
             e.stopPropagation();
           }
         }
@@ -460,9 +522,19 @@ export class RichText extends WithDisposable(ShadowlessElement) {
   @property({ attribute: false })
   accessor readonly = false;
 
-  // rich-text will create a undoManager if it is not provided.
+  // The store of the note that the text is in. Then Ctrl+Z in this text is a step
+  // back in the history of the note, but not further than `undoScope`.
+  @property({ attribute: false })
+  accessor store: Store | undefined = undefined;
+
+  // rich-text will create a undoManager if neither it nor `store` is provided.
   @property({ attribute: false })
   accessor undoManager!: Y.UndoManager;
+
+  // What Ctrl+Z may change: the table or shape that the text is in. Only the text
+  // itself if it is not provided.
+  @property({ attribute: false })
+  accessor undoScope: (() => Y.AbstractType<any>[]) | undefined = undefined;
 
   @property({ attribute: false })
   accessor verticalScrollContainerGetter:

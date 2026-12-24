@@ -356,6 +356,8 @@ export class EdgelessConnectorLabelEditor extends WithDisposable(
       >
         <rich-text
           .yText=${connector.text}
+          .store=${this.std.store}
+          .undoScope=${() => [connector.yMap]}
           .enableFormat=${false}
           style=${
             isEmpty

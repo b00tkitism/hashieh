@@ -170,6 +170,7 @@ export class EdgelessGroupTitleEditor extends WithDisposable(
     });
     return html`<rich-text
       .yText=${this.group.title}
+      .store=${this.std.store}
       .enableFormat=${false}
       .enableAutoScrollHorizontally=${false}
       style=${inlineEditorStyle}
