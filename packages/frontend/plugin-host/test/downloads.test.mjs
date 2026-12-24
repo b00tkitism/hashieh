@@ -1220,10 +1220,11 @@ function versioned(version) {
 
 // Start a window and stop it once its catalog has arrived, but no manifests.
 // The result lets it finish.
-async function startWindow(device, start, respond = () => null) {
+async function startWindow(start, respond = () => null) {
   const arrived = Promise.withResolvers();
   const release = Promise.withResolvers();
-  device.respond = async url => {
+  // Only of this window: requests of another one can still arrive.
+  start.respond = async url => {
     if (!url.endsWith('index.json')) {
       arrived.resolve();
       await release.promise;
@@ -1268,7 +1269,6 @@ for (const [order, finishBoth] of Object.entries(orders)) {
         ? ['incomplete', 'complete']
         : ['complete', 'incomplete']) {
         windows[page] = await startWindow(
-          device,
           pages.pop(),
           page === 'incomplete' ? failing : undefined
         );
@@ -1294,9 +1294,9 @@ for (const [order, finishBoth] of Object.entries(orders)) {
     const device = createDevice(root);
     const pages = [await device.open(), await device.open()];
     device.publish(id, '1.0.0');
-    const older = await startWindow(device, pages[0]);
+    const older = await startWindow(pages[0]);
     device.publish(other, '1.0.0');
-    const newer = await startWindow(device, pages[1]);
+    const newer = await startWindow(pages[1]);
     device.respond = null;
     const [, { host }] = await finishBoth(older, newer);
     await host.enable(other, true);
@@ -1336,7 +1336,7 @@ test('the window that read the server last decides whether a catalog is withdraw
       await host.enable(id, true);
       assert.equal(host.entries.get(id).source.offlineReady, true);
     } else {
-      const finish = await startWindow(device, pages[0]);
+      const finish = await startWindow(pages[0]);
       await withdraw();
       device.respond = null;
       await finish();

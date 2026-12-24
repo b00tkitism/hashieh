@@ -71,7 +71,7 @@ export function createDevice(root, globals = {}, options = {}) {
     IDBKeyRange,
     localStorage,
     URL: TestURL,
-    async fetch(url, init) {
+    async fetch(url, init, window) {
       if (url === '/api/auth/session') {
         device.sessions++;
         const failure = await device.session?.();
@@ -81,7 +81,9 @@ export function createDevice(root, globals = {}, options = {}) {
         return Response.json({ user: { id: device.account } });
       }
       device.requests.push(url);
-      const response = await device.respond?.(url, init);
+      const response =
+        (await window?.respond?.(url, init)) ??
+        (await device.respond?.(url, init));
       if (response) {
         return response;
       }
@@ -120,10 +122,16 @@ export function createDevice(root, globals = {}, options = {}) {
   }
 
   // Bundling takes real time, so tests with a fake clock open the page first.
+  // `respond` of the result answers this window alone, before that of the device.
   device.open = async () => {
-    const api = await loadModule('../src/startup.ts', device.globals, mocks);
-    const { Host } = await loadModule('../src/host.ts', device.globals, mocks);
-    return () => start(api, Host);
+    const window = () => start(api, Host);
+    const globals = {
+      ...device.globals,
+      fetch: (url, init) => device.globals.fetch(url, init, window),
+    };
+    const api = await loadModule('../src/startup.ts', globals, mocks);
+    const { Host } = await loadModule('../src/host.ts', globals, mocks);
+    return window;
   };
   device.start = async () => (await device.open())();
 
