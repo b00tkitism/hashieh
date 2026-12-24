@@ -1774,7 +1774,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.error.off"](): string;
     /**
-      * `AI needs a key from an AI provider that works. Add or check one in Settings, under Integrations.`
+      * `AI needs a key from an AI provider that works. Add or check one in Settings, under Integrations: AI BYOK.`
       */
     ["com.affine.ai.error.noProvider"](): string;
     /**
@@ -1786,7 +1786,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.error.noProvider.local"](): string;
     /**
-      * `The AI provider does not accept the key. Check the key in Settings, under Integrations.`
+      * `The AI provider does not accept the key. Check the key in Settings, under Integrations: AI BYOK.`
       */
     ["com.affine.ai.error.key"](): string;
     /**
@@ -1810,7 +1810,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.error.unavailable"](): string;
     /**
-      * `The server cannot reach the AI provider. Try again. If this goes on, check the server's internet connection and the provider in Settings, under Integrations.`
+      * `The server cannot reach the AI provider. Try again. If this goes on, check the server's internet connection and the provider in Settings, under Integrations: AI BYOK.`
       */
     ["com.affine.ai.error.unreachable"](): string;
     /**
