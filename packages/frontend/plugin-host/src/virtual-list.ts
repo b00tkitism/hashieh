@@ -22,9 +22,23 @@ const spare = 4;
 /** Disabled ones too, so that the others keep their places. */
 const controls =
   'a[href],button,input,select,textarea,[tabindex],[contenteditable]';
+/** Fields whose caret can be neither read nor set. */
+const blind = [
+  'date',
+  'time',
+  'datetime-local',
+  'month',
+  'week',
+  'number',
+  'email',
+]
+  .map(type => `input[type=${type}]`)
+  .join();
 const valid = (count: unknown) =>
   Number.isSafeInteger(count) && (count as number) >= 0;
 
+/** Where the label is among the hints. */
+const labelHint = 2;
 /** What may tell a control from others like it. */
 const hints = (control: Element) => [
   control.id,
@@ -33,6 +47,49 @@ const hints = (control: Element) => [
   control.matches('a,button') &&
     (control.getAttribute('aria-label') || control.textContent),
 ];
+
+const focusIn = (node: Node) => (node.getRootNode() as Document).activeElement;
+
+/** The selection that sees into the shadow root that an element may be in. */
+const selectionAt = (element: Node) =>
+  (element.getRootNode() as Partial<Document>).getSelection?.() ??
+  getSelection();
+
+/** Where the selection in editable text starts and ends, in characters. */
+function textSelection(element: HTMLElement) {
+  const selection = element.isContentEditable ? selectionAt(element) : null;
+  const before = (node: Node | null, offset: number) => {
+    if (!node || !element.contains(node)) {
+      return undefined;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    range.setEnd(node, offset);
+    return range.toString().length;
+  };
+  const anchor =
+    selection && before(selection.anchorNode, selection.anchorOffset);
+  const focus = selection && before(selection.focusNode, selection.focusOffset);
+  return typeof anchor === 'number' && typeof focus === 'number'
+    ? ([anchor, focus] as const)
+    : undefined;
+}
+
+function selectText(element: HTMLElement, ends: readonly [number, number]) {
+  const point = (offset: number): [Node, number] => {
+    // 4: text nodes.
+    const texts = document.createTreeWalker(element, 4);
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      const { length } = node as Text;
+      if (offset <= length) {
+        return [node, offset];
+      }
+      offset -= length;
+    }
+    return [element, element.childNodes.length];
+  };
+  selectionAt(element)?.setBaseAndExtent(...point(ends[0]), ...point(ends[1]));
+}
 
 /**
  * Remember where in a row the focus is, to give it to the same control and
@@ -46,23 +103,34 @@ function holdFocus(row: HTMLElement, held: HTMLInputElement) {
         control.tagName === held.tagName &&
         control.getAttribute('type') === held.getAttribute('type')
     );
-  const place = alike(row).indexOf(held);
-  const known = place < 0 ? [] : hints(held);
+  const before = alike(row);
+  const place = before.indexOf(held);
+  // Only what told it apart from the others can find it again.
+  const known = (place < 0 ? [] : hints(held)).map(
+    (hint, kind) =>
+      before.filter(other => hints(other)[kind] === hint).length === 1 && hint
+  );
   const { selectionStart, selectionEnd, selectionDirection } = held;
+  const text = textSelection(held);
 
   return (next: HTMLElement) => {
     const found = place < 0 ? [] : alike(next);
     let control = found[place];
     // An ID or a name that is new with each drawing tells nothing.
     for (const [kind, hint] of known.entries()) {
-      const same = found.filter(other => hint && hints(other)[kind] === hint);
+      // With as many controls as before, the place says more than a label,
+      // which a button that is pressed may take from its neighbour.
+      if (!hint || (kind === labelHint && found.length === before.length)) {
+        continue;
+      }
+      const same = found.filter(other => hints(other)[kind] === hint);
       if (same.length === 1) {
         control = same[0];
         break;
       }
     }
     control?.focus({ preventScroll: true });
-    if (!control || !next.contains(document.activeElement)) {
+    if (!control || !next.contains(focusIn(next))) {
       next.focus({ preventScroll: true });
     } else if (typeof selectionStart === 'number') {
       control.setSelectionRange(
@@ -75,6 +143,8 @@ function holdFocus(row: HTMLElement, held: HTMLInputElement) {
       const { value } = control;
       control.value = '';
       control.value = value;
+    } else if (text) {
+      selectText(control, text);
     } else if (control.isContentEditable) {
       getSelection()?.selectAllChildren(control);
       getSelection()?.collapseToEnd();
@@ -117,6 +187,18 @@ export function virtualLists(lifetime: Lifetime) {
     let wanted: number | undefined;
     let scheduled = false;
     let done = false;
+    /** The control that had the focus last. */
+    let had: EventTarget | null = null;
+    /** The focus is on its way from a control to another one. */
+    let leaving = false;
+    let pressed = false;
+    let removing = false;
+    /** A redraw that waits until the focus has arrived. */
+    let waiting: { count: number; show?: number } | undefined;
+    /** A field that a new one cannot take over from, which the user types into. */
+    let typing: EventTarget | undefined;
+    /** Its row is not drawn anew while the user is at it. */
+    let stale = false;
 
     function estimate(index: number) {
       let size: unknown = estimateSize;
@@ -154,7 +236,11 @@ export function virtualLists(lifetime: Lifetime) {
       }
       rows.delete(index);
       observer?.unobserve(row);
+      // Some browsers report that a field loses the focus when it is removed.
+      const nested = removing;
+      removing = true;
       row.remove();
+      removing = nested;
       const element = row.firstElementChild as HTMLElement | null;
       if (element && options.release) {
         invoke(() => options.release?.(element, index), 'Row release failed');
@@ -192,7 +278,7 @@ export function virtualLists(lifetime: Lifetime) {
     }
     /** The row that has focus stays, wherever the list is scrolled. */
     function focused() {
-      const { activeElement } = document;
+      const activeElement = focusIn(root);
       for (const [index, row] of rows) {
         if (row.contains(activeElement)) {
           return index;
@@ -278,6 +364,82 @@ export function virtualLists(lifetime: Lifetime) {
     observer?.observe(root);
     root.addEventListener('scroll', draw, { passive: true });
 
+    function arrive() {
+      const redraw = waiting;
+      // Not under the pointer: a button that is replaced is not clicked.
+      if (!redraw || pressed) {
+        return;
+      }
+      leaving = false;
+      root.update(redraw.count);
+      if (redraw.show !== undefined) {
+        root.scrollToIndex(redraw.show);
+      }
+    }
+    const on = (type: string, listener: (event: Event) => void) =>
+      root.addEventListener(type, listener, true);
+    function left({ target }: Event) {
+      // Not where the focus stays, as on Enter.
+      if (
+        !removing &&
+        target !== root &&
+        target === had &&
+        target !== focusIn(root)
+      ) {
+        leaving = true;
+        setTimeout(() => (leaving = false));
+      }
+    }
+    on('focus', event => (had = event.target));
+    on('change', left);
+    on('blur', left);
+    on('focusout', ({ target }) => {
+      // The focus stays in the field while the whole window is left.
+      if (!removing && target !== focusIn(root)) {
+        typing = undefined;
+        if (stale) {
+          root.update();
+        }
+      }
+    });
+    on('keydown', event => {
+      const { key } = event as KeyboardEvent;
+      const field = event.target as Element;
+      if (key === 'Enter') {
+        typing = undefined;
+        setTimeout(() => stale && root.update());
+      } else if (
+        !/^(Tab|Escape|Shift|Control|Alt|Meta|CapsLock)$/.test(key) &&
+        (field.matches(blind) ||
+          // A browser that does not say where the caret is in a shadow root.
+          ((field as HTMLElement).isContentEditable &&
+            !textSelection(field as HTMLElement)))
+      ) {
+        typing = field;
+      }
+    });
+    // A new field would not have what an input method has composed so far.
+    on('compositionstart', event => (typing = event.target ?? undefined));
+    on('compositionend', () => {
+      typing = undefined;
+      setTimeout(() => stale && root.update());
+    });
+    on('pointerdown', () => {
+      // A picker or a stepper is not typing.
+      typing = undefined;
+      pressed = true;
+      const page = root.ownerDocument;
+      const up = () => {
+        pressed = false;
+        page.removeEventListener('pointerup', up, true);
+        page.removeEventListener('pointercancel', up, true);
+        // After the click.
+        setTimeout(arrive);
+      };
+      page.addEventListener('pointerup', up, true);
+      page.addEventListener('pointercancel', up, true);
+    });
+
     root.update = (next = count) => {
       if (done) {
         return;
@@ -286,11 +448,29 @@ export function virtualLists(lifetime: Lifetime) {
         throw new PluginError('invalid', 'The count must be a whole number');
       }
       const keep = focused();
+      // As the focus moves, no control has it to keep it in, and the one that
+      // is about to get it must not be removed.
+      if (keep === undefined && leaving) {
+        if (!waiting) {
+          setTimeout(arrive);
+        }
+        waiting = { ...waiting, count: next };
+        return;
+      }
+      waiting = undefined;
       const held = keep === undefined ? undefined : rows.get(keep);
+      // A new field of this kind would begin at its first part or with the
+      // caret at its end, and the next key would write there.
+      stale =
+        next === count &&
+        typing === focusIn(root) &&
+        !!held?.contains(typing as Node);
       const restore =
-        held && holdFocus(held, document.activeElement as HTMLInputElement);
+        held && !stale && holdFocus(held, focusIn(root) as HTMLInputElement);
       for (const index of rows.keys()) {
-        remove(index);
+        if (!stale || index !== keep) {
+          remove(index);
+        }
       }
       count = next;
       sizes = Array.from(
@@ -303,10 +483,17 @@ export function virtualLists(lifetime: Lifetime) {
         const index = Math.min(keep, count - 1);
         const row = rows.get(index) ?? add(index);
         row.style.top = `${tops[index]}px`;
-        restore?.(row);
+        if (restore) {
+          restore(row);
+        }
       }
     };
     root.scrollToIndex = index => {
+      // Once the rows that the plugin has asked for are there.
+      if (waiting) {
+        waiting.show = index;
+        return;
+      }
       if (done || !count) {
         return;
       }
@@ -315,6 +502,7 @@ export function virtualLists(lifetime: Lifetime) {
     };
     const release = lifetime.add(() => {
       done = true;
+      waiting = undefined;
       observer?.disconnect();
       root.removeEventListener('scroll', draw);
       for (const index of rows.keys()) {

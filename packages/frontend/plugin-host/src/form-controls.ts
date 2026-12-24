@@ -204,6 +204,9 @@ export function formControls(lifetime: Lifetime) {
       strip.setAttribute('role', 'tablist');
       strip.setAttribute('aria-label', label);
       root.append(strip);
+      // Not the document's, which names the host where the tabs are in a shadow
+      // root.
+      const active = () => (strip.getRootNode() as Document).activeElement;
       type Entry = {
         tab: Tab;
         button: HTMLButtonElement;
@@ -258,9 +261,7 @@ export function formControls(lifetime: Lifetime) {
           invalid('Each tab needs an ID of its own, a label and its content');
         }
         tabs.forEach(tab => checkIcon(tab.icon));
-        const focused = order.findIndex(
-          entry => entry.button === document.activeElement
-        );
+        const focused = order.findIndex(entry => entry.button === active());
         for (const [id, entry] of entries) {
           if (!tabs.some(tab => tab.id === id)) {
             entry.panel.remove();
@@ -313,7 +314,7 @@ export function formControls(lifetime: Lifetime) {
             show(next.tab.id);
           }
         }
-        if (focused >= 0 && !strip.contains(document.activeElement)) {
+        if (focused >= 0 && !strip.contains(active() ?? null)) {
           entries.get(selected)?.button.focus();
         }
       }
@@ -322,9 +323,7 @@ export function formControls(lifetime: Lifetime) {
           return;
         }
         const open = order.filter(entry => !entry.tab.disabled);
-        const index = open.findIndex(
-          entry => entry.button === document.activeElement
-        );
+        const index = open.findIndex(entry => entry.button === active());
         const rtl = getComputedStyle(root).direction === 'rtl';
         let next;
         switch (event.key) {

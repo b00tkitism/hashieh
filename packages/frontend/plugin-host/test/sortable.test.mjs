@@ -383,6 +383,49 @@ test('drawing the rows again keeps the focused control and its caret', async t =
   lifetime.dispose();
 });
 
+test('a button that takes the label of its neighbour keeps the focus', async t => {
+  const fixture = await uiFixture();
+  t.after(fixture.dispose);
+  const { document, ui, lifetime } = fixture;
+  let on = [false, false];
+  let extra = [];
+  const list = ui.controls.virtualList({
+    count: 1,
+    estimateSize: 40,
+    render: () => {
+      const row = document.createElement('div');
+      for (const label of [...on.map(set => (set ? 'On' : 'Off')), ...extra]) {
+        const element = document.createElement('button');
+        element.textContent = label;
+        row.append(element);
+      }
+      return row;
+    },
+  });
+  document.body.append(list);
+  const buttons = () => [...list.querySelectorAll('button')];
+  const press = (place, next, more = []) => {
+    buttons()[place].focus();
+    on = next;
+    extra = more;
+    list.update();
+    assert.equal(buttons().indexOf(document.activeElement), place);
+  };
+
+  press(0, [true, false]);
+  press(0, [false, false]);
+  // The two swap, as one choice of two does.
+  on = [false, true];
+  list.update();
+  press(0, [true, false]);
+  // Also where a button appears with it.
+  on = [false, false];
+  extra = [];
+  list.update();
+  press(0, [true, false], ['Clear']);
+  lifetime.dispose();
+});
+
 test('a move does not take the focus from where the user has gone', async t => {
   const { document, data, lists, item, key, draw } = await board(t);
   item('a').focus();

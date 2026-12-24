@@ -560,6 +560,276 @@ await check('typing goes on in a row that is drawn anew', async page => {
   assert.equal(await page.evaluate(() => data[1].text), 'heXYllo');
 });
 
+/**
+ * A list of rows of fields and a button, which saves as a plugin would and
+ * draws the list again. `window.data` is what was stored.
+ */
+const form = (page, fields, when, shadow = false) =>
+  page.evaluate(
+    ([fields, when, shadow]) => {
+      ui.openPanel('Form', el => {
+        const data = [0, 1].map(() => ({}));
+        window.data = data;
+        window.clicks = 0;
+        window.drawn = 0;
+        const list = ui.controls.virtualList({
+          count: 2,
+          estimateSize: 40,
+          render: index => {
+            window.drawn++;
+            const row = document.createElement('div');
+            for (const [key, type] of Object.entries(fields)) {
+              const edit = type === 'edit';
+              let field;
+              if (type === 'control') {
+                field = ui.controls.date(key, { value: data[index][key] });
+              } else {
+                field = document.createElement(edit ? 'div' : 'input');
+                if (edit) {
+                  field.contentEditable = 'true';
+                  field.textContent = data[index][key] ?? '';
+                } else {
+                  field.type = type;
+                  field.defaultValue = data[index][key] ?? '';
+                }
+              }
+              field.dataset.k = key + index;
+              const save = () => {
+                data[index][key] = edit ? field.textContent : field.value;
+                list.update();
+              };
+              if (when === 'later') {
+                field.onchange = async () => {
+                  await Promise.resolve();
+                  save();
+                };
+              } else {
+                field['on' + when] = save;
+              }
+              row.append(field);
+            }
+            const button = document.createElement('button');
+            button.textContent = 'Add';
+            button.dataset.k = 'add' + index;
+            button.onclick = () => window.clicks++;
+            row.append(button);
+            return row;
+          },
+        });
+        window.list = list;
+        if (shadow) {
+          const host = document.createElement('div');
+          host.attachShadow({ mode: 'open' }).append(list);
+          el.append(host);
+        } else {
+          el.append(list);
+        }
+        return { dispose() {} };
+      });
+    },
+    [fields, when, shadow]
+  );
+const focusedKey = page =>
+  page.evaluate(() => {
+    let element = document.activeElement;
+    while (element?.shadowRoot) element = element.shadowRoot.activeElement;
+    return element?.dataset.k ?? element?.tagName;
+  });
+const stored = page => page.evaluate(() => window.data[1]);
+
+for (const when of ['change', 'blur', 'later']) {
+  await check(`leaving a field that saves on ${when}`, async page => {
+    await form(page, { a: 'text', b: 'text', c: 'text' }, when);
+    await page.locator('[data-k=a1]').click();
+    await page.keyboard.type('one');
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(50);
+    assert.equal(await focusedKey(page), 'b1');
+    await page.keyboard.type('two');
+    await page.locator('[data-k=c1]').click();
+    await page.waitForTimeout(50);
+    assert.equal(await focusedKey(page), 'c1');
+    await page.keyboard.type('three');
+    // A button of the row is pressed for a while, and still clicked.
+    await page.locator('[data-k=add1]').click({ delay: 80 });
+    await page.waitForTimeout(50);
+    assert.equal(await page.evaluate(() => window.clicks), 1);
+    assert.deepEqual(await stored(page), { a: 'one', b: 'two', c: 'three' });
+  });
+}
+
+await check(
+  'a date that is typed in a row that saves on change',
+  async page => {
+    await form(page, { due: 'control', other: 'text' }, 'change');
+    await page.locator('[data-k=due1]').focus();
+    await page.keyboard.type('12242026');
+    // The engines order the parts of a date as the language does, and some
+    // have no parts to type into.
+    if (!isWebKit) {
+      assert.deepEqual(await stored(page), { due: '2026-12-24' });
+      // The row is drawn once the focus has left the field.
+      const before = await page.evaluate(() => window.drawn);
+      await page.locator('[data-k=other1]').focus();
+      await page.waitForTimeout(50);
+      assert((await page.evaluate(() => window.drawn)) > before);
+      assert.equal(await focusedKey(page), 'other1');
+      assert.equal(
+        await page.locator('[data-k=due1]').inputValue(),
+        '2026-12-24'
+      );
+    }
+  }
+);
+
+await check('a correction in the middle of a field', async page => {
+  await form(
+    page,
+    { email: 'email', number: 'number', edit: 'edit', text: 'text' },
+    'input'
+  );
+  for (const [key, first, second, third] of [
+    ['email', 'abcd', 'a78bcd', 'a78bcd'],
+    ['number', '1234', '178234', '178234'],
+    ['edit', 'abcd', 'a78bcd', 'a78bcd'],
+    ['text', 'abcd', 'a78bcd', 'a78bcd'],
+  ]) {
+    await page.locator(`[data-k=${key}1]`).focus();
+    await page.keyboard.type(first);
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.type(second.slice(1, 3));
+    assert.equal((await stored(page))[key], third, key);
+  }
+});
+
+await check('Enter in a number field draws its row', async page => {
+  await form(page, { n: 'number' }, 'change');
+  await page.locator('[data-k=n1]').focus();
+  await page.keyboard.type('42');
+  const before = await page.evaluate(() => window.drawn);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(50);
+  assert((await page.evaluate(() => window.drawn)) > before);
+  assert.equal(await focusedKey(page), 'n1');
+});
+
+await check('a list in a shadow root keeps the focus', async page => {
+  await form(page, { a: 'text', b: 'edit' }, 'input', true);
+  await page.locator('[data-k=a1]').click();
+  await page.keyboard.type('typed');
+  assert.equal(await focusedKey(page), 'a1');
+  await page.locator('[data-k=b1]').click();
+  await page.keyboard.type('abcd');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.type('78');
+  assert.deepEqual(await stored(page), { a: 'typed', b: 'a78bcd' });
+});
+
+await check('tabs in a shadow root keep the focus', async page => {
+  await page.evaluate(() => {
+    ui.openPanel('Tabs', el => {
+      const tabs = ids =>
+        ids.map(id => ({ id, label: id, content: () => new Text(id) }));
+      const bar = ui.controls.tabs('Views', tabs(['one', 'two']));
+      const host = document.createElement('div');
+      host.attachShadow({ mode: 'open' }).append(bar);
+      el.append(host);
+      window.again = () => bar.update(tabs(['two', 'one']));
+      return { dispose() {} };
+    });
+  });
+  await page.getByRole('tab', { name: 'one' }).click();
+  await page.evaluate(() => window.again());
+  assert.equal(
+    await page.evaluate(
+      () => document.activeElement.shadowRoot?.activeElement?.textContent
+    ),
+    'one'
+  );
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(
+    await page.evaluate(
+      () => document.activeElement.shadowRoot?.activeElement?.textContent
+    ),
+    'two'
+  );
+});
+
+await check('a row added on leaving a field can be shown', async page => {
+  await page.evaluate(() => {
+    ui.openPanel('Adding', el => {
+      const items = Array.from({ length: 100 }, (_, i) => `Item ${i}`);
+      const list = ui.controls.virtualList({
+        count: items.length,
+        estimateSize: 40,
+        render: index => {
+          const field = document.createElement('input');
+          field.value = items[index];
+          field.dataset.k = 'item' + index;
+          field.onchange = () => {
+            items.push('New');
+            list.update(items.length);
+            list.scrollToIndex(items.length - 1);
+          };
+          return field;
+        },
+      });
+      list.style.height = '200px';
+      el.append(list);
+      window.list = list;
+      return { dispose() {} };
+    });
+  });
+  await page.locator('[data-k=item0]').click();
+  await page.keyboard.type('x');
+  await page.keyboard.press('Tab');
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('[data-k=item100]').count(), 1);
+  assert.equal(await focusedKey(page), 'item1');
+});
+
+await check('a button of a row where a number is typed', async page => {
+  await form(page, { n: 'number' }, 'input');
+  await page.locator('[data-k=n1]').click();
+  await page.keyboard.type('5');
+  const before = await page.evaluate(() => window.drawn);
+  await page.locator('[data-k=add1]').click({ delay: 80 });
+  await page.waitForTimeout(50);
+  assert.equal(await page.evaluate(() => window.clicks), 1);
+  assert((await page.evaluate(() => window.drawn)) > before);
+});
+
+await check(
+  'an input method composes in a row that saves on input',
+  async page => {
+    // Only Chromium can be told to compose.
+    if (isWebKit) return;
+    await form(page, { a: 'text' }, 'input');
+    await page.locator('[data-k=a1]').click();
+    const ime = await page.context().newCDPSession(page);
+    const compose = text =>
+      ime.send('Input.imeSetComposition', {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    await compose('n');
+    await compose('ni');
+    const before = await page.evaluate(() => window.drawn);
+    await ime.send('Input.insertText', { text: '你' });
+    await page.waitForTimeout(50);
+    await compose('hao');
+    await ime.send('Input.insertText', { text: '好' });
+    await page.waitForTimeout(50);
+    assert.deepEqual(await stored(page), { a: '你好' });
+    // The row is drawn once a word is composed.
+    assert((await page.evaluate(() => window.drawn)) > before);
+    assert.equal(await focusedKey(page), 'a1');
+  }
+);
+
 await browser.close();
 if (failures.length) {
   console.log(failures.length, 'failed');
