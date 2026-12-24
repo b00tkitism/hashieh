@@ -6310,12 +6310,6 @@ export function useAFFiNEI18N(): {
         readonly version: string;
     }): string;
     /**
-      * `Update to {{version}}`
-      */
-    ["com.affine.plugins.update-to"](options: {
-        readonly version: string;
-    }): string;
-    /**
       * `Server {{server}}`
       */
     ["com.affine.plugins.permission.new-server"](options: {
