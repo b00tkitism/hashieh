@@ -311,15 +311,20 @@ export class PluginPreferences {
     return cache.get(workspace).values;
   }
 
-  /** A saved value of the wrong type reads as its default. */
-  settings(entry: Entry, workspace: boolean): Settings {
+  /** Without defaults. */
+  private saved(entry: Entry, workspace: boolean) {
     const settings = settingsIn(
       this.formats(entry, workspace),
       formatOf(entry),
       (values, format) => this.convert(entry, workspace, values, format)
     );
     // From a version that did not call them secret. The next save drops them.
-    secretNames(entry.source.schema).forEach(key => delete settings[key]);
+    return without(settings, secretNames(entry.source.schema)) as Settings;
+  }
+
+  /** A saved value of the wrong type reads as its default. */
+  settings(entry: Entry, workspace: boolean): Settings {
+    const settings = this.saved(entry, workspace);
     const { validate } = entry;
     if (validate && !validate(settings)) {
       const dropWrong = (from: Settings) => {
@@ -347,6 +352,7 @@ export class PluginPreferences {
     const { id } = entry.manifest;
     const format = formatOf(entry);
     const data = copy(values);
+    // Which fills in defaults.
     if (entry.validate && !entry.validate(data)) {
       throw new PluginError('invalid', describeErrors(entry.validate.errors));
     }
@@ -357,12 +363,18 @@ export class PluginPreferences {
     if (workspace && !this.mayShare(entry)) {
       throw new PluginError('missing_capability', 'Requires workspace.write');
     }
+    const given = copy(values);
+    const saved = this.saved(entry, workspace);
     const previous = this.settings(entry, workspace);
     // Never those that only have their default or a converted value.
     const changes = Object.fromEntries(
-      Object.keys({ ...previous, ...data })
-        .filter(key => stableText(previous[key]) !== stableText(data[key]))
-        .map(key => [key, data[key] as Json | undefined])
+      Object.keys({ ...previous, ...given })
+        .filter(key =>
+          Object.hasOwn(given, key)
+            ? stableText(previous[key]) !== stableText(data[key])
+            : Object.hasOwn(saved, key)
+        )
+        .map(key => [key, given[key] as Json | undefined])
     );
     if (workspace) {
       // The Yjs observer publishes changes for local and remote writes.

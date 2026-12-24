@@ -393,6 +393,22 @@ test('a required text that may not be empty has to be entered', async t_ => {
   assert.deepEqual(host.settings(id), { on: true, key: 'k' });
 });
 
+test('an empty field gives a setting its default back, also a later one', async t_ => {
+  const given = initial => ({
+    type: 'object',
+    properties: { size: { type: 'integer', default: initial } },
+  });
+  const host = await start({ given: given(5) });
+  await host.activate(id);
+  host.save(id, { size: 7 });
+  const form = await open(t_, host);
+  await form.type('size', '');
+  await form.save();
+  assert.deepEqual(form.notices, [texts['com.affine.plugins.settings-saved']]);
+  assert.deepEqual(host.settings(id), { size: 5 });
+  assert.deepEqual(host.preferences.device(id).entries().settings, {});
+});
+
 test('a secret can be cleared, and is not offered for the workspace', async t_ => {
   const optional = { ...schema, required: ['size'] };
   const host = await start({ given: optional });

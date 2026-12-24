@@ -783,6 +783,78 @@ test('a removed setting stays removed when another one changes elsewhere', async
   }
 });
 
+for (const scope of ['user', 'workspace'])
+  for (const settingsVersion of [1, 2])
+    test(`a cleared setting follows its default from then on (${scope}, format ${settingsVersion})`, async () => {
+      const shared = scope === 'workspace';
+      const doc = new Y.Doc();
+      const storage = memory();
+      const start = async (size, format = settingsVersion) => {
+        const settings = structuredClone(schema);
+        settings.properties.size.default = size;
+        settings.properties.font = {
+          type: 'object',
+          properties: {
+            face: { type: 'string' },
+            bold: { type: 'boolean', default: size > 12 },
+          },
+        };
+        const { host, ctx } = await open({
+          doc,
+          storage,
+          settings,
+          manifest: { version: `${format}.${size}.0`, settingsVersion: format },
+        });
+        const read = () => host.settings(id, shared);
+        return {
+          ctx,
+          read,
+          // What the form sends for an empty field.
+          clear(name) {
+            const { [name]: _, ...rest } = read();
+            host.save(id, rest, shared);
+          },
+        };
+      };
+      // In format 2, the user clears a value that comes from format 1.
+      const first = await start(12, 1);
+      first.ctx.settings.set('size', 20, scope);
+      const current = await start(12);
+      assert.equal(current.read().size, 20);
+      current.clear('size');
+      assert.equal(current.read().size, 12);
+      // Also one that was set to what is the default.
+      current.ctx.settings.set('color', 'blue', scope);
+      current.ctx.settings.set('color', 'red', scope);
+      current.clear('color');
+      // Nor is a default inside of a setting saved with the rest of it.
+      current.ctx.settings.set('font', { face: 'Inter' }, scope);
+      assert.deepEqual(current.read().font, { face: 'Inter', bold: false });
+      const later = await start(14);
+      assert.deepEqual(later.read(), {
+        color: 'red',
+        size: 14,
+        font: { face: 'Inter', bold: true },
+      });
+      // Clearing what nobody has set saves nothing.
+      const saved = () => [
+        doc.getMap('plugin-settings').toJSON(),
+        storage.getItem(`plugin:${id}:device`),
+      ];
+      const before = saved();
+      later.clear('size');
+      later.clear('color');
+      assert.deepEqual(saved(), before);
+      if (shared) {
+        const own = savedIn({ doc }, settingsVersion);
+        assert.deepEqual(own, {
+          size: undefined,
+          color: undefined,
+          font: { face: 'Inter' },
+        });
+      }
+    });
+
 test('settings of an app that saves them as one object are the first format', async () => {
   const doc = new Y.Doc();
   const map = doc.getMap('plugin-settings');
