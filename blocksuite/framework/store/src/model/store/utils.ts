@@ -1,7 +1,9 @@
+import * as Y from 'yjs';
 import type { z } from 'zod';
 
 import { SYS_KEYS } from '../../consts.js';
 import { isPureObject } from '../../reactive/index.js';
+import type { Schema } from '../../schema/index.js';
 import type { BlockModel } from '../block/block-model.js';
 import type { BlockProps, YBlock } from '../block/types.js';
 import type { BlockSchema } from '../block/zod.js';
@@ -52,4 +54,16 @@ export function syncBlockProps(
     // @ts-expect-error allow props
     model[key] = value;
   });
+}
+
+/** Whether a block has all that its model needs. */
+export function isComplete(schema: Schema, yBlock: YBlock) {
+  const [id, flavour] = [yBlock.get('sys:id'), yBlock.get('sys:flavour')];
+  return (
+    !!id &&
+    typeof id === 'string' &&
+    typeof flavour === 'string' &&
+    !!schema.resolve(flavour) &&
+    yBlock.get('sys:children') instanceof Y.Array
+  );
 }

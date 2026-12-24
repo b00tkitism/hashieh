@@ -29,7 +29,7 @@ import {
 import { DocCRUD } from './crud.js';
 import { StoreIdentifier } from './identifier.js';
 import { type Query, runQuery } from './query.js';
-import { syncBlockProps } from './utils.js';
+import { isComplete, syncBlockProps } from './utils.js';
 
 export type StoreOptions = {
   doc: Doc;
@@ -229,6 +229,9 @@ export class Store {
   });
 
   private readonly _schema: Schema;
+
+  /** Blocks that got no model, although this store was told of them. */
+  private readonly _unreadable = new WeakSet<YBlock>();
 
   /**
    * Get the id of the store.
@@ -697,6 +700,8 @@ export class Store {
         isLocal,
       });
     } catch (e) {
+      const yBlock = this._yBlocks.get(id);
+      if (yBlock) this._unreadable.add(yBlock);
       console.error('An error occurred while adding block:');
       console.error(e);
     }
@@ -1201,20 +1206,22 @@ export class Store {
   }
 
   /**
-   * Whether a block can be changed: it has a model, or the running transaction
-   * added it, so that it gets one at the end. A block without either cannot be
-   * read, for example since another device left out a part of it.
+   * Whether a block can be changed: it has a model, or gets one when Yjs tells
+   * this store of it. That is after the transaction that adds it, and after
+   * some listeners. Other blocks cannot be read, for example since another
+   * device left out a part of them.
    * @param id - The block's ID
    *
    * @category Block CRUD
    */
   isEditable(id: string) {
     if (this.hasBlock(id)) return true;
-    const item = this._yBlocks.get(id)?._item;
-    const running = this.spaceDoc._transaction;
-    if (!item || !running) return false;
-    const { client, clock } = item.id;
-    return clock >= (running.beforeState.get(client) ?? 0);
+    const yBlock = this._yBlocks.get(id);
+    return (
+      !!yBlock &&
+      !this._unreadable.has(yBlock) &&
+      isComplete(this.schema, yBlock)
+    );
   }
 
   /**

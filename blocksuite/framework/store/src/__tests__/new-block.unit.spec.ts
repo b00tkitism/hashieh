@@ -293,6 +293,73 @@ describe('a block in the transaction that adds it', () => {
     expect(doc.spaceDoc).toBe(store.spaceDoc);
   });
 
+  test('can be changed by a listener that hears of it first', () => {
+    const { doc, store, note, one } = open();
+    const { spaceDoc } = store;
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(spaceDoc));
+    const blocks = other.getMap<Y.Map<unknown>>('blocks');
+    const add = (id: string, flavour: string, more: [string, unknown][]) => {
+      const props: [string, unknown][] = [
+        ['sys:flavour', flavour],
+        ['sys:children', new Y.Array()],
+        ['prop:text', new Y.Text(id)],
+      ];
+      blocks.set(id, new Y.Map([...props, ...more]));
+      const list = blocks.get(note)!.get('sys:children') as Y.Array<string>;
+      list.push([id]);
+    };
+    other.transact(() => {
+      add('new', 'affine:paragraph', [['sys:id', 'new']]);
+      add('no-id', 'affine:paragraph', []);
+      add('no-schema', 'affine:missing', [['sys:id', 'no-schema']]);
+      add('no-list', 'affine:paragraph', [
+        ['sys:id', 'no-list'],
+        ['sys:children', 'x'],
+      ]);
+      other.getMap('data').set('key', 1);
+    });
+    const broken = ['no-id', 'no-schema'];
+    let run = 0;
+    // Yjs tells the listeners of blocks last.
+    spaceDoc.getMap('data').observe(() => {
+      run++;
+      expect(store.hasBlock('new')).toBe(false);
+      expect(store.isEditable('new')).toBe(true);
+      store.updateBlock('new', { type: 'h1' });
+      store.moveBlocks(['new'], note, one);
+      store.moveBlocks([one], 'new');
+      expect(store.isEditable('no-list')).toBe(false);
+      for (const id of broken) {
+        expect(store.isEditable(id)).toBe(false);
+        expect(() => store.updateBlock(id, { type: 'h1' })).toThrow();
+        expect(() => store.moveBlocks([one], id)).toThrow(/not found/);
+      }
+    });
+    // Nothing can be searched below a block without a list.
+    other.transact(() => {
+      const list = blocks.get(note)!.get('sys:children') as Y.Array<string>;
+      list.delete(list.length - 1);
+    });
+    Y.applyUpdate(spaceDoc, Y.encodeStateAsUpdate(other));
+    expect(run).toBe(1);
+    const props = store.getModelById('new')!.props as { type?: string };
+    expect(props.type).toBe('h1');
+    expect(store.getParent(one)?.id).toBe('new');
+    expect(logged).toHaveBeenCalled();
+    logged.mockClear();
+    // This store has given up on it, so nobody would see a change.
+    store.spaceDoc
+      .getMap<Y.Map<unknown>>('blocks')
+      .get('no-id')!
+      .set('sys:id', 'no-id');
+    expect(store.isEditable('no-id')).toBe(false);
+    const later = doc.getStore({ id: 'later', extensions });
+    later.load();
+    expect(later.isEditable('no-id')).toBe(true);
+    logged.mockClear();
+  });
+
   test('reaches listeners and other stores whole', () => {
     const { doc, store, note } = open();
     const other = doc.getStore({ id: 'other', extensions });
