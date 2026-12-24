@@ -55,6 +55,15 @@ test('a tag that names a Chinese region stands for its script', async () => {
     // Without a region a tag stands for Chinese of either script.
     [['en', 'zh'], 'zh-Hant', 'zh'],
     [['en', 'zh'], 'zh-CN', 'zh'],
+    // A plain "zh" comes after every tag that names the script.
+    [['en', 'zh', 'zh-TW'], 'zh-Hant', 'zh-TW'],
+    [['en', 'zh-TW', 'zh'], 'zh-Hant', 'zh-TW'],
+    [['en', 'zh', 'zh-HK'], 'zh-TW', 'zh-HK'],
+    [['en', 'zh', 'zh-Hant-TW'], 'zh-Hant', 'zh-Hant-TW'],
+    [['en', 'zh', 'zh-CN'], 'zh-Hans', 'zh-CN'],
+    [['en', 'zh', 'zh-TW'], 'zh-Hans', 'zh'],
+    [['en', 'zh', 'zh-CN'], 'zh-Hant', 'zh'],
+    [['en', 'zh-TW', 'zh'], 'zh', 'zh'],
   ]) {
     assert.equal(
       matchLocale(available, language),

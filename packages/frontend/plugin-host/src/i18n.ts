@@ -57,7 +57,12 @@ export function matchLocale(available: readonly string[], language: string) {
     })
   );
   const parts = subtags(language);
-  for (let length = parts.length; length; length--) {
+  const chinese = parts[0] === 'zh';
+  if (language.toLowerCase() === 'zh' && byName.has('zh')) {
+    return byName.get('zh');
+  }
+  // A plain "zh" comes after every tag that names the script.
+  for (let length = parts.length; length > (chinese ? 1 : 0); length--) {
     const found = byName.get(parts.slice(0, length).join('-'));
     if (found) {
       return found;
@@ -65,10 +70,14 @@ export function matchLocale(available: readonly string[], language: string) {
   }
   // "pt" suits "pt-BR" better than another language does. Not across the two
   // Chinese scripts.
-  const script = parts[0] === 'zh' ? 2 : 1;
+  const script = chinese ? 2 : 1;
   const wanted = parts.slice(0, script).join('-');
-  return available.find(
-    tag => subtags(tag).slice(0, script).join('-') === wanted
+  return (
+    available.find(
+      tag =>
+        !(chinese && tag.toLowerCase() === 'zh') &&
+        subtags(tag).slice(0, script).join('-') === wanted
+    ) ?? (chinese ? byName.get('zh') : undefined)
   );
 }
 
