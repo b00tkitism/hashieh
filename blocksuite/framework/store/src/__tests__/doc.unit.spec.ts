@@ -357,3 +357,20 @@ describe('move blocks', () => {
     expect(page.children.map(({ id }) => id)).toEqual(noteIds);
   });
 });
+
+test('a new block does not search the note for ancestors to show', () => {
+  const collection = new TestWorkspace(createTestOptions());
+  collection.meta.initialize();
+  const doc = collection.createDoc('home');
+  doc.load();
+  const store = doc.getStore({ extensions });
+  const page = store.addBlock('affine:page');
+  const note = store.addBlock('affine:note', {}, page);
+  const getParent = vi.spyOn(store, 'getParent');
+  store.addBlocks(
+    Array.from({ length: 50 }, () => ({ flavour: 'affine:paragraph' })),
+    note
+  );
+  expect(store.getModelById(note)?.children.length).toBe(50);
+  expect(getParent.mock.calls.length).toBeLessThan(50);
+});
