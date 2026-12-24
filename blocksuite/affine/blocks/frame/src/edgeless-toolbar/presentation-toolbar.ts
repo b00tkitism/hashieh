@@ -154,11 +154,30 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
   /** Whether this editor, and not one beside it, fills the screen. */
   private get _isFullScreen() {
     const { fullscreenElement } = document;
-    let node: Node | null = fullscreenElement && this.edgeless;
-    while (node && node !== fullscreenElement) {
-      node = node instanceof ShadowRoot ? node.host : node.parentNode;
+    return !!fullscreenElement && isInside(this.edgeless, fullscreenElement);
+  }
+
+  /**
+   * Call it for each change, as only the change tells whether the presentation
+   * was left. Something on a frame, such as a video, can fill the screen for a
+   * while, and the browser then leaves both at once.
+   */
+  private _followFullScreen() {
+    const { fullscreenElement } = document;
+    const { viewportElement } = this.edgeless.std.get(ViewportElementProvider);
+    const state = this._state;
+    const isFull = this._isFullScreen;
+    if (
+      isFull === state.isFull ||
+      (fullscreenElement &&
+        !isFull &&
+        (isInside(fullscreenElement, viewportElement) ||
+          isInside(fullscreenElement, this.edgeless)))
+    ) {
+      return;
     }
-    return !!node;
+    state.isFull = isFull;
+    return isFull ? 'entered' : 'left';
   }
 
   get dense() {
@@ -367,6 +386,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             state.hasEnded = false;
             state.source = undefined;
             state.place = undefined;
+            state.isFull = this._isFullScreen;
           }
           const isAlreadyFullscreen = !!document.fullscreenElement;
 
@@ -466,7 +486,6 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
    */
   private _watchPause() {
     const { currentToolOption$ } = this.gfx.tool;
-    const isFull = this._isFullScreen;
     const state = this._state;
     const controller = new AbortController();
     state.pause?.abort();
@@ -488,7 +507,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     document.addEventListener(
       'fullscreenchange',
       () => {
-        if (isFull && !leaving && !this._isFullScreen) {
+        if (this._followFullScreen() === 'left' && !leaving) {
           controller.abort();
           this._leaveTool();
         }
@@ -510,31 +529,29 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       })
     );
 
-    let wasFull = this._isFullScreen;
     _disposables.addFromEvent(document, 'fullscreenchange', () => {
-      const isFull = this._isFullScreen;
-      const isOther = !isFull && !wasFull;
-      if (isOther) {
-        // Another editor beside it, for example.
+      const change = this._followFullScreen();
+      if (!change) {
         this.slots.fullScreenToggled.next();
         return;
       }
-      wasFull = isFull;
-      if (isFull) {
+      if (change === 'entered') {
         this._timer = setTimeout(() => {
           this._currentFrameIndex = this._cachedIndex;
         }, 400);
       } else {
         clearTimeout(this._timer);
-        if (
-          this.edgelessTool.toolType === PresentTool &&
-          this._fullScreenMode
-        ) {
+        if (this._isPresenting && this._fullScreenMode) {
           this._leaveTool();
         }
       }
 
-      setTimeout(() => this._moveToCurrentFrame(true), 400);
+      setTimeout(() => {
+        // Another presentation can have started, with a toolbar of its own.
+        if (this.isConnected || !this._isPresenting) {
+          this._moveToCurrentFrame(true);
+        }
+      }, 400);
       this.slots.fullScreenToggled.next();
     });
 
@@ -713,6 +730,8 @@ let leaving: Promise<void> | undefined;
 type PresentationState = {
   /** Whether the last presentation was ended, and not only paused. */
   hasEnded: boolean;
+  /** Whether the editor filled the screen after the last change. */
+  isFull?: boolean;
   /** Shows these frames in place of all, until another one starts. */
   source?: { frames(): FrameBlockModel[]; onEnd(): void };
   /** Where the next toolbar goes on. */
@@ -746,6 +765,14 @@ function findPlace({ ids, index }: Place, now: string[]) {
     }
   }
   return 0;
+}
+
+function isInside(inner: Node, outer: Node) {
+  let node: Node | null = inner;
+  while (node && node !== outer) {
+    node = node instanceof ShadowRoot ? node.host : node.parentNode;
+  }
+  return !!node;
 }
 
 function endPresentation(state: PresentationState) {
