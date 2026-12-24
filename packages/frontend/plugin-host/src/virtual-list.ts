@@ -117,6 +117,8 @@ export function virtualLists(lifetime: Lifetime) {
     let watched:
       | { row: Row; control: Element | null; until: number }
       | undefined;
+    /** While a mouse button or finger goes down, which can move the focus. */
+    let pressing = false;
 
     function estimate(index: number) {
       let size: unknown = estimateSize;
@@ -249,7 +251,7 @@ export function virtualLists(lifetime: Lifetime) {
       row.stale = false;
       invoke(() => refresh(content, row.index), 'Row refresh failed');
       refreshing = false;
-      if (held && !catchFocus(row)) {
+      if (held && !catchFocus(row) && !pressing) {
         watched = { row, control, until: performance.now() + refreshEnds };
         setTimeout(watch, 0, watched);
       }
@@ -412,6 +414,21 @@ export function virtualLists(lifetime: Lifetime) {
         }),
       { capture: true, signal }
     );
+    // The press itself says where the focus goes, also if it is to the page.
+    window.addEventListener(
+      'mousedown',
+      () => {
+        watched = undefined;
+        pressing = true;
+        setTimeout(() => (pressing = false));
+      },
+      { capture: true, passive: true, signal }
+    );
+    // A `click` can come before that timer, always so for a finger.
+    window.addEventListener('mouseup', () => (pressing = false), {
+      capture: true,
+      signal,
+    });
     for (const type of ['pointerdown', 'keydown']) {
       root.addEventListener(
         type,

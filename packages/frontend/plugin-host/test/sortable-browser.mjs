@@ -2077,7 +2077,7 @@ const { outputFiles: libraries } = await build({
   write: false,
   define: { 'process.env.NODE_ENV': '"production"' },
 });
-/** Rows that a library draws, which it does after `refresh` has returned. */
+/** Rows that are plain, or that a library draws after `refresh` has returned. */
 async function libraryRows(page, library) {
   await page.addScriptTag({ content: libraries[0].text });
   await page.evaluate(library => {
@@ -2106,6 +2106,17 @@ async function libraryRows(page, library) {
       const text = data[index];
       if (library === 'Lit') {
         Object.assign(element, { index, text, open });
+      } else if (library === 'DOM') {
+        if (open && element.querySelector('input')) return;
+        const control = document.createElement(open ? 'input' : 'button');
+        if (open) {
+          control.value = text;
+          control.oninput = input(index);
+        } else {
+          control.textContent = text;
+          control.onclick = () => edit(index);
+        }
+        element.replaceChildren(control);
       } else {
         roots.get(element).render(
           open
@@ -2124,7 +2135,7 @@ async function libraryRows(page, library) {
       render(index) {
         const lit = library === 'Lit';
         const element = document.createElement(lit ? 'x-row' : 'div');
-        if (!lit) roots.set(element, createRoot(element));
+        if (library === 'React') roots.set(element, createRoot(element));
         show(element, index);
         return element;
       },
@@ -2199,6 +2210,120 @@ for (const library of ['Lit', 'React']) {
         );
         assert.equal(await page.evaluate(() => data[1]), 't1hello');
       }
+    }
+  );
+}
+
+// The tap that WebKit imitates sends no mouse events, so nobody leaves the field.
+for (const way of isWebKit ? ['mouse'] : ['mouse', 'finger']) {
+  const finger = way === 'finger';
+  for (const library of ['DOM', 'Lit', 'React']) {
+    for (const type of ['change', 'pointerdown', 'mousedown']) {
+      await check(
+        `no row takes the focus when ${library} closes a field by ${type} on the page, by ${way}`,
+        async page => {
+          await libraryRows(page, library);
+          await page.evaluate(type => {
+            let from = document;
+            // No `change` comes out of the shadow root that Lit draws in.
+            if (type === 'change') {
+              from = document.activeElement;
+              from = from.shadowRoot?.activeElement ?? from;
+            }
+            from.addEventListener(type, () => edit());
+            // The field had the focus while its row was refreshed.
+            list.update();
+          }, type);
+          if (finger) await page.touchscreen.tap(600, 600);
+          else await page.mouse.click(600, 600);
+          await page.waitForTimeout(150);
+          assert.deepEqual(await active(page), ['body', undefined]);
+          assert.equal(await page.locator('[role=listitem] input').count(), 0);
+          assert.equal(await page.evaluate(() => data[1]), 't1hello');
+        },
+        { hasTouch: finger }
+      );
+    }
+    await check(
+      `the row gets the focus when a button outside has ${library} close the field, by ${way}`,
+      async page => {
+        await libraryRows(page, library);
+        await page.evaluate(() => {
+          const outside = list.nextSibling;
+          // As the buttons of a toolbar, it leaves the focus where it is.
+          outside.addEventListener('mousedown', event =>
+            event.preventDefault()
+          );
+          outside.addEventListener('click', () => edit());
+        });
+        const outside = page.getByText('outside');
+        await (finger ? outside.tap() : outside.click());
+        await page.waitForTimeout(150);
+        assert.deepEqual(await active(page), ['ext-virtual-row', '2']);
+      },
+      { hasTouch: finger }
+    );
+  }
+}
+
+for (const [then, expected] of Object.entries({
+  waits: 'a',
+  'clicks the page': undefined,
+  'confirms the move': 'a',
+})) {
+  await check(
+    `focus after a move that is drawn late, when the user ${then}`,
+    async page => {
+      await page.evaluate(ask => {
+        let ids = ['a', 'b', 'c'];
+        const list = document.createElement('ul');
+        const draw = () =>
+          list.replaceChildren(
+            ...ids.map(id => {
+              const item = document.createElement('li');
+              item.dataset.sortId = id;
+              item.textContent = id;
+              return item;
+            })
+          );
+        ui.sortable(list, {
+          items: 'li',
+          onMove(id, { before }) {
+            ids = ids.filter(other => other !== id);
+            ids.splice(before ? ids.indexOf(before) : ids.length, 0, id);
+            if (!ask) {
+              setTimeout(draw, 300);
+              return;
+            }
+            const dialog = document.createElement('dialog');
+            const yes = document.createElement('button');
+            yes.textContent = 'Yes';
+            yes.onclick = () => {
+              dialog.remove();
+              setTimeout(draw, 100);
+            };
+            dialog.append(yes);
+            document.body.append(dialog);
+            setTimeout(() => dialog.showModal());
+          },
+        });
+        draw();
+        document.body.append(list);
+      }, then === 'confirms the move');
+      await item(page, 'a').focus();
+      for (const key of [' ', 'ArrowDown', ' ']) await page.keyboard.press(key);
+      if (then === 'clicks the page') await page.mouse.click(600, 600);
+      if (then === 'confirms the move') await page.getByText('Yes').click();
+      await page.waitForTimeout(500);
+      assert.deepEqual(await page.locator('li').allTextContents(), [
+        'b',
+        'a',
+        'c',
+      ]);
+      assert.equal(
+        await page.evaluate(() => document.activeElement.dataset.sortId),
+        expected
+      );
     }
   );
 }

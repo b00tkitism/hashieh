@@ -829,6 +829,18 @@ export function sortables(lifetime: Lifetime) {
         });
       }
     });
+    // A press says itself where the focus goes, also if it is to the page. In a
+    // dialog over the list, it may be the one that confirms the move.
+    window.addEventListener(
+      'mousedown',
+      ({ target }) => {
+        const dialog = target instanceof Element && target.closest('dialog');
+        if (follow?.to === list && (!dialog || dialog.contains(container))) {
+          settle();
+        }
+      },
+      { capture: true, signal: end.signal }
+    );
     // Images and links would start a drag of the browser.
     listen('dragstart', event => {
       if (pressed(list, event.target)) {
