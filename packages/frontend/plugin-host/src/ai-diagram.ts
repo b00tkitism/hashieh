@@ -254,13 +254,16 @@ export function diagramPreview(diagram: AICanvasPreview) {
     const label = element('text', {
       fill: 'currentColor',
       'text-anchor': 'middle',
-      'dominant-baseline': 'middle',
       'font-size': size,
     });
     for (const [index, text] of lines.entries()) {
+      // Baselines, because browsers do not agree on the middle of a line.
       const line = element('tspan', {
         x: left + width / 2,
-        y: top + height / 2 + (index - (lines.length - 1) / 2) * size * 1.2,
+        y:
+          top +
+          height / 2 +
+          ((index - (lines.length - 1) / 2) * 1.2 + 0.35) * size,
       });
       line.textContent = text;
       label.append(line);
