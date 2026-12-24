@@ -60,6 +60,7 @@ export { workspaceMetadataKey } from './packages/frontend/core/src/modules/works
 export { WorkspaceRepositoryService } from './packages/frontend/core/src/modules/workspace/services/repo';
 export { WorkspaceService } from './packages/frontend/core/src/modules/workspace/services/workspace';
 export { documentServices } from './packages/frontend/plugin-host/src/core-documents';
+export { coreScopes, coreServices } from './packages/frontend/plugin-host/src/core-services';
 export { organisationServices } from './packages/frontend/plugin-host/src/core-organisation';
 export { coreUserData, userDataServices } from './packages/frontend/plugin-host/src/core-user-data';
 export { configureCommonModules } from './packages/frontend/core/src/modules';
