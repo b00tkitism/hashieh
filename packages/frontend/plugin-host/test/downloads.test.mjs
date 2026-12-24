@@ -1218,13 +1218,19 @@ function versioned(version) {
   return { 'assets/a.bin': `a ${version}`, 'assets/b.bin': `b ${version}` };
 }
 
+// Open a window that startWindow() can answer apart from others.
+async function openWindow(device) {
+  const window = {};
+  return { window, start: await device.open(window) };
+}
+
 // Start a window and stop it once its catalog has arrived, but no manifests.
 // The result lets it finish.
-async function startWindow(start, respond = () => null) {
+async function startWindow({ window, start }, respond = () => null) {
   const arrived = Promise.withResolvers();
   const release = Promise.withResolvers();
   // Only of this window: requests of another one can still arrive.
-  start.respond = async url => {
+  window.respond = async url => {
     if (!url.endsWith('index.json')) {
       arrived.resolve();
       await release.promise;
@@ -1259,7 +1265,7 @@ for (const [order, finishBoth] of Object.entries(orders)) {
       await (await device.start()).host.enable(id, true);
       device.publish(id, '2.0.0');
       device.publish(other, '1.0.0');
-      const pages = [await device.open(), await device.open()];
+      const pages = [await openWindow(device), await openWindow(device)];
       const failing = url =>
         url.includes(`${id}/affine-plugin.json`)
           ? new Response(null, { status: 503 })
@@ -1292,7 +1298,7 @@ for (const [order, finishBoth] of Object.entries(orders)) {
 
   test(`a window with an older catalog that ${order} never hides a new plugin offline`, async () => {
     const device = createDevice(root);
-    const pages = [await device.open(), await device.open()];
+    const pages = [await openWindow(device), await openWindow(device)];
     device.publish(id, '1.0.0');
     const older = await startWindow(pages[0]);
     device.publish(other, '1.0.0');
@@ -1316,10 +1322,10 @@ test('the window that read the server last decides whether a catalog is withdraw
   for (const restored of [true, false]) {
     const device = createDevice(root);
     device.publish(id, '1.0.0');
-    const pages = [await device.open(), await device.open()];
+    const pages = [await openWindow(device), await openWindow(device)];
     const withdraw = async () => {
       device.respond = gone;
-      await pages[1]();
+      await pages[1].start();
     };
     if (restored) {
       // The 404 is saved between this window's two reads of the saved catalog.
@@ -1332,7 +1338,7 @@ test('the window that read the server last decides whether a catalog is withdraw
         }
         return null;
       };
-      const { host } = await pages[0]();
+      const { host } = await pages[0].start();
       await host.enable(id, true);
       assert.equal(host.entries.get(id).source.offlineReady, true);
     } else {

@@ -107,6 +107,12 @@ export function createDevice(root, globals = {}, options = {}) {
     ...globals,
   };
 
+  // Not within open(): there, fetch() would keep each loaded page in memory.
+  function globalsOf(window) {
+    const fetch = (url, init) => device.globals.fetch(url, init, window);
+    return { ...device.globals, fetch };
+  }
+
   function records(mode, run) {
     return new Promise((resolve, reject) => {
       const request = indexedDB.open('affine-plugins-v1', 1);
@@ -122,16 +128,12 @@ export function createDevice(root, globals = {}, options = {}) {
   }
 
   // Bundling takes real time, so tests with a fake clock open the page first.
-  // `respond` of the result answers this window alone, before that of the device.
-  device.open = async () => {
-    const window = () => start(api, Host);
-    const globals = {
-      ...device.globals,
-      fetch: (url, init) => device.globals.fetch(url, init, window),
-    };
+  // Give `window` a `respond` that answers it alone, before that of the device.
+  device.open = async window => {
+    const globals = window ? globalsOf(window) : device.globals;
     const api = await loadModule('../src/startup.ts', globals, mocks);
     const { Host } = await loadModule('../src/host.ts', globals, mocks);
-    return window;
+    return () => start(api, Host);
   };
   device.start = async () => (await device.open())();
 
