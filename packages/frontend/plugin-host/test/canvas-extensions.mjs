@@ -838,8 +838,92 @@ await check(
     assert.notEqual(await page.evaluate(() => show.current), undefined);
     await page.evaluate(() => show.dispose());
     await ended('second');
+    // A video on the canvas can be in full screen above it.
+    await begin();
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.evaluate(async () => {
+      window.above = document.createElement('div');
+      document.fullscreenElement.append(above);
+      await above.requestFullscreen();
+      show.dispose();
+    });
+    await ended('below a video');
+    await begin();
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.evaluate(() => document.exitFullscreen());
+    await page.waitForFunction(() => show.current === undefined);
+    await ended('left by the browser');
+    // Moving the view before the browser is ready does not end it.
+    for (const readonly of [false, true]) {
+      await page.evaluate(readonly => {
+        stores.a.readonly = readonly;
+        const request = Element.prototype.requestFullscreen;
+        Element.prototype.requestFullscreen = async function (...options) {
+          Element.prototype.requestFullscreen = request;
+          await new Promise(resolve => setTimeout(resolve, 400));
+          return request.apply(this, options);
+        };
+      }, readonly);
+      await begin();
+      await page.keyboard.down('Space');
+      await page.waitForFunction(() => document.fullscreenElement);
+      await page.waitForTimeout(500);
+      assert.equal(await isFull(), true, 'moving the view');
+      await page.keyboard.up('Space');
+      await page.waitForTimeout(500);
+      assert.equal(await isFull(), true, 'after moving the view');
+      await page.evaluate(() => show.dispose());
+      await ended('after moving the view');
+    }
   }
 );
+
+await check('a presentation goes on where the view was moved', async page => {
+  await open(page);
+  await frames(page);
+  const at = () =>
+    page.evaluate(() => canvas.viewport().center.map(Math.round));
+  await page.evaluate(async () => {
+    window.seen = [];
+    window.show = await canvas.present({
+      frames: [frames3[2], frames3[0], frames3[1]],
+    });
+    show.onDidChange(id => seen.push(id ? frames3.indexOf(id) : 'end'));
+    show.next();
+  });
+  await page.waitForTimeout(1000);
+  assert.deepEqual(await at(), [200, 150]);
+  await page.keyboard.down('Space');
+  await page.waitForTimeout(200);
+  const { x, y } = await page.evaluate(() => {
+    const { left, top } = gfx.viewport;
+    return { x: left + 300, y: top + 300 };
+  });
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 40, y, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up('Space');
+  await page.waitForTimeout(700);
+  const moved = await at();
+  assert(moved[0] > 200, `The view stays where it was moved: ${moved}`);
+  assert.equal(await page.evaluate(() => frames3.indexOf(show.current)), 0);
+  await page.keyboard.press('ArrowRight');
+  await settle(page);
+  assert.equal(await page.evaluate(() => frames3.indexOf(show.current)), 1);
+  assert.equal(await page.evaluate(() => show.next()), false);
+  // Chosen while the hand tool has the canvas.
+  await page.keyboard.down('Space');
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => show.previous()), true);
+  assert.equal(await page.evaluate(() => show.previous()), true);
+  await page.keyboard.up('Space');
+  await page.waitForTimeout(700);
+  assert.equal(await page.evaluate(() => frames3.indexOf(show.current)), 2);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => seen.at(-1) === 'end');
+  assert.deepEqual(await page.evaluate(() => seen), [0, 1, 2, 'end']);
+});
 
 await check('a move of the view can be animated', async page => {
   await open(page);

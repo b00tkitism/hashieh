@@ -14,6 +14,7 @@ type Bar = HTMLElement & {
   _cachedIndex: number;
   _currentFrameIndex: number;
   updateComplete: Promise<unknown>;
+  requestUpdate(): void;
   _exitPresentation(): void;
 };
 const toolName = 'frameNavigator';
@@ -80,6 +81,10 @@ export async function present(
   const stops: (() => void)[] = [];
   let current: string | undefined;
   let bar: Bar | undefined;
+  /** Whether the bar shows our frames. */
+  let isOurs = false;
+  /** Chosen while the hand tool has the canvas, when there is no bar. */
+  let pending: number | undefined;
   let ended = false;
   const end = () => {
     if (ended) {
@@ -98,7 +103,8 @@ export async function present(
     const name = tool.currentToolName$.peek();
     end();
     if (name === toolName || name === 'pan') {
-      if (bar?.isConnected) {
+      if (bar) {
+        // Also without its place on the page, as it leaves full screen.
         bar._exitPresentation();
       } else {
         tool.setTool(toolNamed(gfx, 'default'));
@@ -112,7 +118,7 @@ export async function present(
   );
   const shown = navigatorFrameChanged.subscribe(frame => {
     // The bar shows its first frame before it knows ours.
-    if (bar && frame && frame.id !== current) {
+    if (isOurs && frame && frame.id !== current) {
       current = frame.id;
       changes.emit(current);
     }
@@ -148,6 +154,12 @@ export async function present(
   }
   const follow = tool.currentToolName$.subscribe(name => {
     if (name === toolName) {
+      if (isOurs && !bar?.isConnected) {
+        attach().catch(error => {
+          console.error(error);
+          stop();
+        });
+      }
       return;
     }
     queueMicrotask(() => {
@@ -177,18 +189,25 @@ export async function present(
   stops.push(() => back.remove());
 
   const show = (index: number) => {
-    if (bar) {
+    if (!bar?.isConnected) {
+      pending = index;
+    } else {
       // Entering full screen goes back to the cached one after a moment.
       bar._cachedIndex = index;
       bar._currentFrameIndex = index;
     }
   };
-  try {
+  /** AFFiNE makes a new bar each time that the hand tool gives way to it. */
+  const attach = async () => {
     const deadline = Date.now() + barTimeout;
     let found: Bar | null | undefined;
     while (!found) {
       await frameOf();
       signal?.throwIfAborted();
+      if (isOurs && (ended || tool.currentToolName$.peek() !== toolName)) {
+        // It ended, or the hand tool is back. Then this runs again.
+        return;
+      }
       guard();
       if (ended || Date.now() > deadline) {
         throw new PluginError('unavailable', 'The presentation did not start');
@@ -198,17 +217,28 @@ export async function present(
         'presentation-toolbar'
       );
     }
+    bar = found;
     await found.updateComplete;
     signal?.throwIfAborted();
     guard();
-    bar = found;
-    Object.defineProperty(bar, '_frames', {
+    Object.defineProperty(found, '_frames', {
       configurable: true,
       get: listed,
     });
-    current = listed()[first]?.id;
-    show(first);
-    await bar.updateComplete;
+    if (!isOurs) {
+      isOurs = true;
+      current = listed()[first]?.id;
+      pending ??= first;
+    }
+    if (pending !== undefined) {
+      show(pending);
+      pending = undefined;
+    }
+    found.requestUpdate();
+    await found.updateComplete;
+  };
+  try {
+    await attach();
   } catch (error) {
     stop();
     throw error;
@@ -223,7 +253,7 @@ export async function present(
   };
   const step = (by: number) => {
     const count = active()._frames.length;
-    const index = (bar as Bar)._currentFrameIndex + by;
+    const index = (pending ?? (bar as Bar)._currentFrameIndex) + by;
     if (index >= 0 && index < count) {
       show(index);
       return true;
