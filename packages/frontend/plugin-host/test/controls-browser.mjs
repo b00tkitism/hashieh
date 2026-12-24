@@ -2,60 +2,12 @@
 // sheets of AFFiNE: how they look in every place, and what the mouse, touch and
 // keyboard do with them. Add --webkit for the other engine.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 
-import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright';
 
+import { script, styles } from './ui-bundle.mjs';
+
 const isWebKit = process.argv.includes('--webkit');
-const { outputFiles } = await build({
-  stdin: {
-    contents: `
-      import { Lifetime } from './lifetime';
-      import { markerStyle } from './marker-style';
-      import { platformUI } from './platform-ui';
-      import { settingsStyle } from './settings-style';
-      import { ui } from './ui';
-      const lifetime = new Lifetime();
-      Object.assign(window, {
-        lifetime,
-        ui: { ...ui(lifetime), ...platformUI(lifetime) },
-        settingsStyle,
-        markerStyle,
-      });
-    `,
-    resolveDir: resolve(import.meta.dirname, '../src'),
-    loader: 'ts',
-  },
-  bundle: true,
-  format: 'iife',
-  write: false,
-  logLevel: 'error',
-  plugins: [
-    {
-      name: 'i18n',
-      setup(builder) {
-        builder.onResolve({ filter: /^@affine\/i18n$/ }, () => ({
-          path: 'i18n',
-          namespace: 'stub',
-        }));
-        builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-          contents: `export const I18n = new Proxy({}, {
-            get: (_, key) => values =>
-              [key.split('.').slice(2).join('.'), ...Object.values(values ?? {})].join(' '),
-          });`,
-        }));
-      },
-    },
-  ],
-});
-const styles = await Promise.all(
-  [
-    '../../../../node_modules/@toeverything/theme/dist/style.css',
-    '../../component/src/theme/global.css',
-  ].map(path => readFile(resolve(import.meta.dirname, path), 'utf8'))
-);
 const browser = await (isWebKit ? webkit : chromium).launch();
 const only = process.env.BA_ONLY ?? '';
 const failures = [];
@@ -83,7 +35,7 @@ async function check(name, run, options = {}) {
     for (const content of styles) {
       await page.addStyleTag({ content });
     }
-    await page.addScriptTag({ content: outputFiles[0].text });
+    await page.addScriptTag({ content: script });
     await run(page, context);
     assert.deepEqual(errors, []);
     console.log('ok', name);
@@ -522,6 +474,60 @@ await check('a panel mirrors in right-to-left text', async page => {
   );
   assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
 });
+
+for (const [name, viewport, width] of [
+  ['a window', { width: 1000, height: 800 }, 280],
+  ['a phone', { width: 320, height: 640 }, 160],
+]) {
+  await check(
+    `a long message has the width of its notice on ${name}`,
+    async page => {
+      const measure = (text, label, dir) =>
+        page.evaluate(
+          ([text, label, dir]) => {
+            document.documentElement.dir = dir;
+            const notice = ui.notify(text, { action: { label, run() {} } });
+            const box = selector => {
+              const { left, right, top, bottom, width } = document
+                .querySelector(selector)
+                .getBoundingClientRect();
+              return { left, right, top, bottom, width };
+            };
+            const boxes = {
+              toast: box('.ext-toast'),
+              text: box('.ext-toast-text'),
+              action: box('.ext-toast-action'),
+              close: box('.ext-toast > button'),
+            };
+            notice.dispose();
+            return boxes;
+          },
+          [text, label, dir]
+        );
+      const long =
+        'The import has stopped because two of the notes have the same title. ' +
+        'Rename one of them and start the import again.';
+      const label = 'Show both notes with this title';
+      for (const dir of ['ltr', 'rtl']) {
+        const { toast, text, action, close } = await measure(long, label, dir);
+        assert(text.width >= width, `${dir}: the text is ${text.width} wide`);
+        assert(action.top >= text.bottom - 1, `${dir}: the action is beside`);
+        // Close stays at the top, and nothing sticks out.
+        assert(close.top < text.top + 12);
+        for (const box of [text, action, close]) {
+          assert(box.left >= toast.left && box.right <= toast.right);
+          assert(box.bottom <= toast.bottom);
+        }
+        const short = await measure('Saved', 'Undo', dir);
+        assert(short.action.top < short.text.bottom, 'a short text');
+      }
+      // One that is longer than the notice is wide.
+      const { toast, action } = await measure(long, label.repeat(3), 'ltr');
+      assert(action.right <= toast.right && action.left >= toast.left);
+    },
+    { viewport }
+  );
+}
 
 await browser.close();
 console.log(failures.length ? `${failures.length} failed` : 'All passed');

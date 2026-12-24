@@ -83,8 +83,17 @@ const css = `
 .affine-ext-toasts [data-kind=warning] { --ext-kind: var(--affine-warning-color, #b77a00) }
 .affine-ext-toasts [data-kind=error] { --ext-kind: var(--affine-error-color, #d64545) }
 .affine-ext-toasts svg { flex: none; margin-block-start: 5px; color: var(--ext-kind) }
-.affine-ext-toasts .ext-toast-text {
+/* The action is beside a short text, and below one that needs the width. */
+.affine-ext-toasts .ext-toast-main {
   flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  column-gap: 10px;
+  min-width: 0;
+}
+.affine-ext-toasts .ext-toast-text {
+  flex: 1 1 auto;
   min-width: 0;
   max-height: 30dvh;
   padding-block: 3px;
@@ -108,7 +117,7 @@ const css = `
 }
 .affine-ext-toasts.affine-ext-toasts button:hover { background: var(--affine-v2-layer-background-hoverOverlay, #8882) }
 .affine-ext-toasts.affine-ext-toasts button:focus-visible { outline: 2px solid var(--affine-v2-button-primary, #1e96eb); outline-offset: -2px }
-.affine-ext-toasts .ext-toast-action { max-width: 50% }
+.affine-ext-toasts.affine-ext-toasts .ext-toast-action { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto; overflow-wrap: anywhere }
 @media (pointer: coarse), (max-width: 640px) {
   /* At the top, clear of the navigation, the keyboard and the buttons of a sheet. */
   .affine-ext-toasts.affine-ext-toasts {
@@ -400,16 +409,18 @@ export function notify(
     body.textContent = text;
     const dismiss = button('×', close);
     dismiss.setAttribute('aria-label', I18n['com.affine.plugins.close']());
-    toast.replaceChildren(icon, body);
+    const main = document.createElement('div');
+    main.className = 'ext-toast-main';
+    main.append(body);
     if (action) {
       const run = button(action.label, () => {
         close();
         invoke(() => action.run(), 'Notification action failed');
       });
       run.className = 'ext-toast-action';
-      toast.append(run);
+      main.append(run);
     }
-    toast.append(dismiss);
+    toast.replaceChildren(icon, main, dismiss);
   }
   function restart() {
     const { kind, action, durationMs } = current;
