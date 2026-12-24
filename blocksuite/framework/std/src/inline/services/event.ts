@@ -628,7 +628,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     if (!rootElement) return;
 
     const previousInlineRange = this.editor.getInlineRange();
-    if (this._isComposing) {
+    if (this._isComposing || this.editor.renderService.isWaitingForUser) {
       return;
     }
 

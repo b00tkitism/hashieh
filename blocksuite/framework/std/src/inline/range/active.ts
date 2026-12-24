@@ -42,16 +42,34 @@ export function shouldDeactivateEditorOnFocusOut(
   return true;
 }
 
+/** The document only knows the outermost element around a shadow root. */
+function getFocusedElement() {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+/**
+ * Whether a control outside of the editor around `root` has the focus, such as
+ * a button in a popover. The toolbars of the editor are not outside.
+ */
+export function isFocusOutside(root: HTMLElement) {
+  const active = getFocusedElement();
+  if (!active || active.contains(root)) return false;
+  const outermost = document.activeElement;
+  if (isRangeSyncExcludedTarget(outermost)) return false;
+  const host = outermost?.closest('editor-host');
+  return !host || host !== root.closest('editor-host');
+}
+
 /**
  * Whether the user types in a field that is not a part of `root`, which is a
  * line or an editor host, and does not contain it either.
  */
 export function isTypingOutside(root: HTMLElement | null) {
-  // The document only knows the outermost element around a shadow root.
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
+  const active = getFocusedElement();
   if (!(active instanceof HTMLElement)) return false;
   if (active.matches('input, textarea, iframe')) return true;
   const isInHost =

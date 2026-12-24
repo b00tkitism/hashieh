@@ -3,7 +3,10 @@
  */
 import { afterEach, describe, expect, test } from 'vitest';
 
-import { shouldDeactivateEditorOnFocusOut } from '../../inline/range/active.js';
+import {
+  isFocusOutside,
+  shouldDeactivateEditorOnFocusOut,
+} from '../../inline/range/active.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from '../../inline/range/consts.js';
 
 afterEach(() => {
@@ -62,5 +65,37 @@ describe('editor active helpers', () => {
     expect(shouldDeactivateEditorOnFocusOut(host, new EventTarget())).toBe(
       false
     );
+  });
+
+  test('knows when a control outside the editor has the focus', () => {
+    const add = (parent: Element | ShadowRoot, tag: string) => {
+      const element = document.createElement(tag);
+      element.tabIndex = -1;
+      parent.append(element);
+      return element;
+    };
+    const page = add(document.body, 'div');
+    const host = add(page, 'editor-host');
+    const line = add(host, 'div');
+    const toolbar = add(host, 'div').attachShadow({ mode: 'open' });
+    const excluded = add(document.body, 'div');
+    excluded.setAttribute(RANGE_SYNC_EXCLUDE_ATTR, 'true');
+    const panel = add(document.body, 'div').attachShadow({ mode: 'open' });
+    const otherHost = add(document.body, 'editor-host');
+
+    expect(isFocusOutside(line)).toBe(false);
+    for (const [element, expected] of [
+      [page, false],
+      [host, false],
+      [line, false],
+      [add(toolbar, 'button'), false],
+      [add(excluded, 'button'), false],
+      [add(document.body, 'button'), true],
+      [add(panel, 'button'), true],
+      [add(otherHost, 'button'), true],
+    ] as const) {
+      element.focus();
+      expect(isFocusOutside(line)).toBe(expected);
+    }
   });
 });

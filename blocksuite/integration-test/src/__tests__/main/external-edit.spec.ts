@@ -78,6 +78,36 @@ describe('the caret while a plugin edits the same paragraph', () => {
     expect(caret()).toEqual({ index: 8, length: 0 });
   });
 
+  test('a button outside keeps the focus unless the editor makes the change', async () => {
+    await select(8);
+    const button = document.createElement('button');
+    document.body.append(button);
+    try {
+      button.focus();
+      write(() => text().insert(0, 'Oh, '));
+      await wait(50);
+      expect(document.activeElement).toBe(button);
+      element()!.inlineEditor!.render();
+      await wait(50);
+      expect(document.activeElement).toBe(button);
+      // The user comes back with the keyboard, or a dialog returns the focus.
+      editor.host!.focus();
+      await wait(50);
+      expect(caret()).toEqual({ index: 12, length: 0 });
+      await userEvent.keyboard('X');
+      await wait(50);
+      expect(text().toString()).toBe('Oh, Hello woXrld');
+      button.focus();
+      // For example a menu that formats the text, and stays open.
+      doc.transact(() => text().format(0, 2, { bold: true }));
+      await wait(50);
+      expect(document.activeElement).not.toBe(button);
+      expect(caret()).toEqual({ index: 13, length: 0 });
+    } finally {
+      button.remove();
+    }
+  });
+
   test('a selection that the plugin sets right after its write wins', async () => {
     await select(8);
     write(() => text().insert(0, 'Oh, '));

@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 
 import type { VLine } from '../components/v-line.js';
 import type { InlineEditor } from '../inline-editor.js';
-import { isTypingOutside } from '../range/active.js';
+import { isFocusOutside, isTypingOutside } from '../range/active.js';
 import type { InlineRange } from '../types.js';
 import { deltaInsertsToChunks } from '../utils/delta-convert.js';
 
@@ -18,11 +18,14 @@ const externalEdit = 'blocksuite:external-edit';
 export class RenderService<TextAttributes extends BaseTextAttributes> {
   private _pendingRemoteInlineRangeSync = false;
 
+  /** The user changed the text, for example with a menu, and goes on in it. */
+  private _changedByUser = false;
+
   private _carriageReturnValidationCounter = 0;
 
   private _renderVersion = 0;
 
-  private readonly _syncRemoteInlineRange = () => {
+  private readonly _syncRemoteInlineRange = (keepsFocus: boolean) => {
     const inlineRange = this.editor.inlineRange$.peek();
     if (!inlineRange) return;
 
@@ -54,11 +57,39 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
     };
     if (!this.editor.isValidInlineRange(newInlineRange)) return;
 
-    if (!isTypingOutside(this.editor.rootElement)) {
+    if (!keepsFocus) {
       this.editor.setInlineRange(newInlineRange);
       return;
     }
     this.editor.rangeService.keepInlineRange(newInlineRange);
+  };
+
+  private _stopWaiting: (() => void) | null = null;
+  /** Until the user comes back, the page has a wrong selection in this line. */
+  get isWaitingForUser() {
+    return !!this._stopWaiting;
+  }
+
+  /**
+   * A line that is drawn again loses its place in the selection of the page.
+   * To set that would also move the focus, so wait until the user comes back.
+   */
+  private readonly _syncOnReturn = (rootElement: HTMLElement) => {
+    const host = rootElement.closest<HTMLElement>('editor-host');
+    if (!host || this._stopWaiting || !this.editor.inlineRange$.peek()) return;
+
+    const onFocus = ({ target }: FocusEvent) => {
+      if (!(target instanceof Node && host.contains(target))) return;
+      this._stopWaiting?.();
+      if (target.contains(rootElement) && this.editor.inlineRange$.peek()) {
+        this.editor.syncInlineRange();
+      }
+    };
+    document.addEventListener('focusin', onFocus);
+    this._stopWaiting = () => {
+      document.removeEventListener('focusin', onFocus);
+      this._stopWaiting = null;
+    };
   };
 
   private readonly _onYTextChange = (
@@ -81,6 +112,8 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
 
     if (!transaction.local || transaction.meta.has(externalEdit)) {
       this._pendingRemoteInlineRangeSync = true;
+    } else {
+      this._changedByUser = true;
     }
 
     this.render();
@@ -95,6 +128,7 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
       dispose: () => {
         yText.unobserve(this._onYTextChange);
         this._pendingRemoteInlineRangeSync = false;
+        this._stopWaiting?.();
       },
     });
   };
@@ -179,15 +213,22 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
       .waitForUpdate()
       .then(() => {
         if (renderVersion !== this._renderVersion) return;
+        // A line that is drawn again by itself must not take the focus out of a
+        // field or away from a button, which would then not get the next key.
+        const keepsFocus =
+          isTypingOutside(rootElement) ||
+          (!this._changedByUser && isFocusOutside(rootElement));
+        this._changedByUser = false;
         if (this._pendingRemoteInlineRangeSync) {
           this._pendingRemoteInlineRangeSync = false;
-          this._syncRemoteInlineRange();
+          this._syncRemoteInlineRange(keepsFocus);
         }
         this._rendering = false;
         this.editor.slots.renderComplete.next();
-        // Text can change by itself, which must not take the focus out of a field.
-        if (!isTypingOutside(this.editor.rootElement)) {
+        if (!keepsFocus) {
           this.editor.syncInlineRange();
+        } else if (rootElement.isConnected && isFocusOutside(rootElement)) {
+          this._syncOnReturn(rootElement);
         }
       })
       .catch(error => {

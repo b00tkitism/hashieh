@@ -2030,6 +2030,147 @@ await check(
   }
 );
 
+/** A button outside the note, with the focus. It runs the source of `press`. */
+const focusButton = async (page, place, press) => {
+  await page.evaluate(
+    ([place, press]) => {
+      const button = document.createElement('button');
+      button.id = 'press';
+      button.textContent = 'Press';
+      window.presses = 0;
+      const run = new Function('doc', press);
+      button.onclick = async () => {
+        window.presses++;
+        run(await ctx.docs.get(ctx.workspaces.current, 'a'));
+      };
+      if (place === 'sidebar') {
+        const aside = document.createElement('aside');
+        aside.append(button);
+        document.body.append(aside);
+        return;
+      }
+      window.panel = ctx.ui.openPanel(
+        'Button',
+        el => {
+          el.append(button);
+          return { dispose() {} };
+        },
+        { presentation: place }
+      );
+    },
+    [place, press]
+  );
+  await page.locator('#press').focus();
+  await settle(page);
+};
+const pressEnter = async (page, times) => {
+  for (let i = 1; i <= times; i++) {
+    await page.keyboard.press('Enter');
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'press');
+    assert.equal(await page.evaluate(() => window.presses), i);
+  }
+};
+
+for (const place of ['popover', 'dialog', 'sidebar']) {
+  await check(
+    `a button keeps the focus while it replaces text: ${place}`,
+    async page => {
+      await single(page);
+      await page.evaluate(() =>
+        remote('a', 1, block => {
+          const text = block.get('prop:text');
+          text.delete(0, text.length);
+          text.insert(0, 'cat one cat two cat three cat four');
+        })
+      );
+      await settle(page);
+      await select(page, 'left', 0, 3, 0);
+      // The first press only selects. The others replace, and select the next.
+      await focusButton(
+        page,
+        place,
+        `const id = blocks.a[1];
+        const { workspace } = ctx.selection.get();
+        if (window.presses > 1) {
+          const at = textOf('a')[1].indexOf('cat');
+          doc.transact(() => doc.replaceText(id, at, 3, 'dog'));
+        }
+        const offset = textOf('a')[1].indexOf('cat');
+        if (offset >= 0) {
+          ctx.selection.set({ workspace, doc: 'a', id, offset, length: 3 });
+        }`
+      );
+      await pressEnter(page, 4);
+      assert.deepEqual(await caret(page), [1, 26, 3]);
+      await page.keyboard.press('Enter');
+      await settle(page);
+      assert.deepEqual(await texts(page), [
+        'first line',
+        'dog one dog two dog three dog four',
+      ]);
+      if (place !== 'sidebar') {
+        await goOn(page, 'dispose');
+        assert.equal(
+          (await texts(page))[1],
+          'dog one dog two dog three dog! four'
+        );
+      }
+    }
+  );
+
+  await check(
+    `a button keeps the focus while the line of the caret changes: ${place}`,
+    async page => {
+      await single(page);
+      await select(page, 'left', 0, 5, 0);
+      await focusButton(
+        page,
+        place,
+        `doc.transact(() => doc.replaceText(blocks.a[0], 0, 0, 'X'));`
+      );
+      await pressEnter(page, 2);
+      assert.deepEqual(await caret(page), [0, 7, 0]);
+      // Another client writes there, and a plugin has the line drawn again.
+      await peerWrites(page, 0, 'NEW ');
+      await settle(page);
+      assert.deepEqual(await caret(page), [0, 11, 0]);
+      await page.evaluate(() => {
+        window.presses = 0;
+        document
+          .querySelector('affine-paragraph [data-v-root]')
+          .inlineEditor.render();
+      });
+      await settle(page);
+      await pressEnter(page, 1);
+      assert.deepEqual(await texts(page), ['XNEW XXfirst line', 'second line']);
+      if (place !== 'sidebar') {
+        await goOn(page, 'dispose');
+        assert.equal((await texts(page))[0], 'XNEW XXfirst! line');
+      }
+    }
+  );
+}
+
+await check('a button keeps the focus while a cell changes', async page => {
+  await single(page);
+  const table = await page.evaluate(() => addTable('a'));
+  await page.locator('affine-table-cell rich-text').first().click();
+  await page.keyboard.press('End');
+  await settle(page);
+  await page.evaluate(table => blocks.a.push(table), table);
+  await focusButton(
+    page,
+    'popover',
+    `remote('a', blocks.a.length - 1, block =>
+      block.get('prop:cells.r:c.text').insert(0, 'A ')
+    );`
+  );
+  await pressEnter(page, 3);
+  await goOn(page, 'dispose');
+  assert.equal((await cellTexts(page, table))[0], 'A A A one cell!');
+});
+
 await check('a cell keeps its caret behind a dialog', async page => {
   await single(page);
   const table = await page.evaluate(() => addTable('a'));
