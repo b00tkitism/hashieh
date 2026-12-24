@@ -68,6 +68,7 @@ export const features: ReadonlySet<string> = new Set([
   'semantic-search',
   'user-storage',
   'storage-transactions',
+  'storage-writable',
   'shared-text',
   'settings-formats',
   'controls',

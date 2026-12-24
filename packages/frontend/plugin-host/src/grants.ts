@@ -397,6 +397,17 @@ export class Grants {
     return answer;
   }
 
+  /** Calls back after what this plugin may do has changed. */
+  watch(entry: Entry, changed: () => void) {
+    // Later changes are compared with what is allowed now.
+    this.allowed(entry);
+    return this.changed.subscribe(change => {
+      if (change.entry === entry) {
+        changed();
+      }
+    });
+  }
+
   context(entry: Entry, check: () => void) {
     const { lifetime } = entry;
     return {

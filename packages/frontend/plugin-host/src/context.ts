@@ -78,6 +78,7 @@ export function createContext(
       ...(manifest.optionalCapabilities ?? []),
     ].includes('workspace.write'),
     () => host.grants.has(entry, 'workspace.write'),
+    changed => host.grants.watch(entry, changed),
     host.extensions.contributions.get(entry)
   );
   const actions = host.actions.context(
@@ -124,7 +125,9 @@ export function createContext(
           ),
       }
     ),
-    device: preferences.deviceStorage(id, lifetime, check),
+    device: preferences.deviceStorage(id, lifetime, check, changed =>
+      host.grants.watch(entry, changed)
+    ),
   };
   const network: NetworkOptions = {
     lifetime,

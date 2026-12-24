@@ -10,6 +10,7 @@ import type { DataContext } from './doc-handle';
 import { PluginError } from './errors';
 import { copy, type Json } from './json';
 import { assertSynchronous, invoke } from './lifetime';
+import { writableChanges } from './storage-writable';
 import { transact } from './transactions';
 
 /** Where a plugin's values are now. */
@@ -35,7 +36,7 @@ type Source = {
 
 /** Key-value storage in one shared map. Every key merges on its own. */
 export function syncedStorage(
-  { binding, id, lifetime, check }: DataContext,
+  { binding, id, lifetime, check, watchGrants }: DataContext,
   { name, prefix = '', current, watch, ...source }: Source
 ) {
   const open = (write: boolean) => {
@@ -102,14 +103,32 @@ export function syncedStorage(
     });
   };
 
+  const canWrite = () => {
+    try {
+      open(true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   return {
     get canWrite() {
-      try {
-        open(true);
-        return true;
-      } catch {
-        return false;
-      }
+      return canWrite();
+    },
+    onDidChangeWritable(fn: (writable: boolean) => void) {
+      check('storage');
+      return writableChanges(
+        lifetime,
+        `${kind}.writable`,
+        canWrite,
+        [
+          watch,
+          binding.accessChanged.subscribe,
+          ...(watchGrants ? [watchGrants] : []),
+        ],
+        fn
+      );
     },
     get: (key: string) => copy(open(false).map.get(stored(key))),
     entries: (): Record<string, Json> => {

@@ -19,6 +19,7 @@ export function dataAPI(
   check: (cap?: string) => void,
   writer: boolean,
   mayWrite: () => boolean,
+  watchGrants: DataContext['watchGrants'],
   contributions?: Contributions
 ) {
   const context: DataContext = {
@@ -28,6 +29,7 @@ export function dataAPI(
     check,
     writer,
     mayWrite,
+    watchGrants,
     contributions,
     authorizations: new WeakMap(),
     writers: new WeakMap(),

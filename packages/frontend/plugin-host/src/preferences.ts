@@ -21,6 +21,7 @@ import {
   without,
   writeShared,
 } from './shared-settings';
+import { type Watch, writableChanges } from './storage-writable';
 import type { WorkspaceBinding } from './workspace';
 
 export type Activation = {
@@ -507,7 +508,8 @@ export class PluginPreferences {
   deviceStorage(
     id: string,
     lifetime: Lifetime,
-    check: (capability: string) => void
+    check: (capability: string) => void,
+    watchGrants: Watch
   ) {
     const device = this.device(id);
     /** What the running transaction has changed. */
@@ -548,14 +550,27 @@ export class PluginPreferences {
       }
       return values;
     };
+    const canWrite = () => {
+      try {
+        check('storage');
+        return true;
+      } catch {
+        return false;
+      }
+    };
     return {
       get canWrite() {
-        try {
-          check('storage');
-          return true;
-        } catch {
-          return false;
-        }
+        return canWrite();
+      },
+      onDidChangeWritable: (fn: (writable: boolean) => void) => {
+        check('storage');
+        return writableChanges(
+          lifetime,
+          'event:storage.device.writable',
+          canWrite,
+          [watchGrants],
+          fn
+        );
       },
       entries: () => {
         check('storage');

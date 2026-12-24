@@ -41,6 +41,7 @@ import {
   type TextReplacement,
   textRoot,
 } from './shared-text';
+import type { Watch } from './storage-writable';
 import { updateText } from './text-diff';
 import {
   runningWrite,
@@ -58,6 +59,8 @@ export type DataContext = {
   writer: boolean;
   /** The plugin has workspace.write now. */
   mayWrite: () => boolean;
+  /** Calls back after what the plugin may do has changed. */
+  watchGrants?: Watch;
   contributions?: Contributions;
   /** Proves to other APIs that a handle came from this plugin and may write. */
   authorizations: WeakMap<object, (doc: Y.Doc, transaction: boolean) => void>;
