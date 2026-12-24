@@ -4,7 +4,8 @@
 //   Only an action of the user in the editor moves the focus or the caret.
 //   Whatever else happens, the focused element keeps the focus, and both ends of
 //   the selection stay between the same characters. When a surface closes, the
-//   focus returns to the text, and so does the selection.
+//   focus returns to the text, and so does the selection. The next Shift+Arrow
+//   moves the end at which the user was.
 //
 // The expected result comes from a model of the note, not from the editor.
 //
@@ -31,12 +32,17 @@ const selections = [
   'line:caret',
   'line:range',
   'line:lines',
+  // From the end to the start.
+  'line:back',
+  'line:back-lines',
   'line:block',
   'line:none',
   'table:caret',
   'table:range',
+  'table:back',
   'database:caret',
   'database:range',
+  'database:back',
   // What a plugin selects, and where the user was before.
   'line:plugin-same',
   'line:plugin-other',
@@ -52,6 +58,8 @@ const focuses = [
     ['field', 'shadow', 'frame', 'button'].map(kind => `${surface}:${kind}`)
   ),
   'nothing',
+  // Another tab or window.
+  'away',
 ];
 const edits = ['before', 'at', 'behind', 'after', 'replace'];
 const structures = ['remove', 'split-before', 'split-after', 'merge', 'join'];
@@ -63,7 +71,8 @@ const changes = [
     ['other', ...edits, ...structures].map(what => `${who}:${what}`)
   ),
 ];
-const keys = ['type', 'Enter', 'Backspace', 'undo'];
+// `extend` is Shift+ArrowLeft and then Backspace.
+const keys = ['type', 'Enter', 'Backspace', 'extend', 'undo'];
 const nexts = [
   ...keys,
   ...keys.map(key => `return+${key}`),
@@ -79,6 +88,16 @@ function impossible([selection, focus, change, next]) {
   const what = change.split(':')[1];
   if (focus === 'editor' && next.startsWith('return')) {
     return 'nothing has to return to the editor';
+  }
+  if (focus === 'away' && !next.startsWith('return')) {
+    return 'another window has the keys';
+  }
+  if (
+    next.endsWith('extend') &&
+    (['line:none', 'line:block'].includes(selection) ||
+      (focus === 'nothing' && next === 'extend'))
+  ) {
+    return 'only a selection in the text that has the focus can be extended';
   }
   if (isWebKit && inCell && focus === 'nothing') {
     return 'WebKit takes the selection away with the focus';
@@ -140,6 +159,13 @@ const at = 8;
 const from = target.indexOf(word);
 const to = from + word.length;
 
+/** A caret has no direction. */
+const withDirection = (from, to, back) => ({
+  from,
+  to,
+  back: back && String(from) !== String(to),
+});
+
 /** What is in the note and selected after the change and the key. */
 function expected([selection, focus, change, next]) {
   const [home, kind] = selection.split(':');
@@ -163,9 +189,10 @@ function expected([selection, focus, change, next]) {
         ? { block: own }
         : kind === 'caret'
           ? { from: [own, at], to: [own, at] }
-          : kind === 'lines'
+          : kind.endsWith('lines')
             ? { from: [own, at], to: [2, 5] }
             : { from: [own, from], to: [own, to] };
+  const isBack = kind.startsWith('back');
 
   // Both ends stay between the same characters. If those go, the end is where
   // they were. What is put exactly at a caret comes in front of it, as AFFiNE
@@ -211,7 +238,8 @@ function expected([selection, focus, change, next]) {
       selected:
         selected?.block !== undefined
           ? { block: ids.indexOf(selected.block) }
-          : selected && { from: point(selected.from), to: point(selected.to) },
+          : selected &&
+            withDirection(point(selected.from), point(selected.to), isBack),
     };
   };
   const start = state();
@@ -277,7 +305,35 @@ function expected([selection, focus, change, next]) {
       to: [id, start + text.length],
     };
   };
+  const extend = () => {
+    if (!selected?.from) {
+      return;
+    }
+    const ids = blocks.map(({ id }) => id);
+    const { from, to } = selected;
+    const anchor = isBack ? to : from;
+    let [id, index] = isBack ? from : to;
+    if (index > 0) {
+      index--;
+    } else if (typeof id !== 'string' || id === 'new') {
+      const above = blocks[ids.indexOf(id) - 1];
+      if (above) {
+        [id, index] = [above.id, above.text.length];
+      }
+    }
+    const focus = [id, index];
+    const order = ([id, index]) => ids.indexOf(id) * 1000 + index;
+    selected =
+      order(focus) < order(anchor)
+        ? { from: focus, to: anchor }
+        : { from: anchor, to: focus };
+  };
   const press = key => {
+    if (key === 'extend') {
+      extend();
+      press('Backspace');
+      return;
+    }
     if (key === 'undo') {
       // AFFiNE's cells only undo what was typed or pasted in them.
       if (!inCell || who !== 'plugin' || (focus === 'nothing' && !returns)) {
@@ -375,7 +431,8 @@ function expected([selection, focus, change, next]) {
 // The editor
 
 /** Runs in the page. */
-function install({ target, at, from, to }) {
+function install({ target, at, from, to, withDirection }) {
+  withDirection = new Function(`return ${withDirection}`)();
   let count = 0;
   let name;
   let app;
@@ -401,7 +458,7 @@ function install({ target, at, from, to }) {
       ? paragraph(blocks[name][place]).querySelector('[data-v-root]')
       : cellRoot(place);
   /** As the pointer does it: the page has the selection first. */
-  const selectIn = (first, start, last = first, end = start) => {
+  const selectIn = (first, start, last = first, end = start, back = false) => {
     const a = rootOf(first).inlineEditor.toDomRange({
       index: start,
       length: 0,
@@ -410,11 +467,12 @@ function install({ target, at, from, to }) {
     rootOf(first).closest('[contenteditable="true"]').focus({
       preventScroll: true,
     });
+    const [anchor, focus] = back ? [b, a] : [a, b];
     getSelection().setBaseAndExtent(
-      a.startContainer,
-      a.startOffset,
-      b.startContainer,
-      b.startOffset
+      anchor.startContainer,
+      anchor.startOffset,
+      focus.startContainer,
+      focus.startOffset
     );
   };
   const yCell = blocks => {
@@ -468,6 +526,8 @@ function install({ target, at, from, to }) {
       const place = {
         lines: [1, at, 2, 5],
         range: [1, from, 1, to],
+        back: [1, from, 1, to, true],
+        'back-lines': [1, at, 2, 5, true],
         'plugin-same': [1, 2],
         'plugin-other': [0, 2],
         'plugin-now': [0, 2],
@@ -492,8 +552,9 @@ function install({ target, at, from, to }) {
     const place = {
       caret: [at, at],
       range: [from, to],
+      back: [from, to],
     }[kind] ?? [2, 2];
-    selectIn(home, place[0], home, place[1]);
+    selectIn(home, place[0], home, place[1], kind === 'back');
     await quiet();
   };
   window.selectNothing = () => {
@@ -596,8 +657,31 @@ function install({ target, at, from, to }) {
     document.activeElement.blur();
     await quiet();
   };
+  /** What a page hears when the user goes to another tab. */
+  const switchTab = isBack => {
+    const { activeElement } = document;
+    const [name, bubbling] = isBack
+      ? ['focus', 'focusin']
+      : ['blur', 'focusout'];
+    if (isBack) window.dispatchEvent(new FocusEvent(name));
+    activeElement.dispatchEvent(new FocusEvent(name, { composed: true }));
+    activeElement.dispatchEvent(
+      new FocusEvent(bubbling, { bubbles: true, composed: true })
+    );
+    if (!isBack) window.dispatchEvent(new FocusEvent(name));
+  };
+  let isAway = false;
+  window.goAway = async () => {
+    control = undefined;
+    isAway = true;
+    switchTab(false);
+    await quiet();
+  };
   window.goBack = async () => {
-    if (window.panel) {
+    if (isAway) {
+      isAway = false;
+      switchTab(true);
+    } else if (window.panel) {
       panel.dispose();
     } else {
       // As the browser does it with Tab.
@@ -714,13 +798,14 @@ function install({ target, at, from, to }) {
     const block = selection.value.find(({ type }) => type === 'block');
     let selected = null;
     if (shown) {
-      const { from, to } = shown;
-      selected = {
-        from: point(from.blockId, from.index),
-        to: to
+      const { from, to, reverse } = shown;
+      selected = withDirection(
+        point(from.blockId, from.index),
+        to
           ? point(to.blockId, to.index + to.length)
           : point(from.blockId, from.index + from.length),
-      };
+        reverse
+      );
     } else if (block) {
       selected = { block: ids.indexOf(block.blockId) };
     }
@@ -744,10 +829,13 @@ function install({ target, at, from, to }) {
         const id = root.closest('affine-paragraph')?.dataset.blockId;
         return [id ? ids.indexOf(id) : ids.length - 1, index];
       };
-      page = {
-        from: pointOf(native.startContainer, native.startOffset),
-        to: pointOf(native.endContainer, native.endOffset),
-      };
+      const { focusNode, focusOffset } = getSelection();
+      page = withDirection(
+        pointOf(native.startContainer, native.startOffset),
+        pointOf(native.endContainer, native.endOffset),
+        focusNode === native.startContainer &&
+          focusOffset === native.startOffset
+      );
     }
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) {
@@ -775,8 +863,8 @@ function install({ target, at, from, to }) {
 }
 
 const sameSelection = (a, b) =>
-  JSON.stringify(a?.from ? [a.from, a.to] : (a?.block ?? null)) ===
-  JSON.stringify(b?.from ? [b.from, b.to] : (b?.block ?? null));
+  JSON.stringify(a?.from ? [a.from, a.to, a.back] : (a?.block ?? null)) ===
+  JSON.stringify(b?.from ? [b.from, b.to, b.back] : (b?.block ?? null));
 
 /** Null, or what is wrong. */
 async function run(page, row, slower = 0) {
@@ -814,6 +902,8 @@ async function run(page, row, slower = 0) {
   const [place, control] = focus.split(':');
   if (focus === 'nothing') {
     await page.evaluate(() => leave());
+  } else if (focus === 'away') {
+    await page.evaluate(() => goAway());
   } else if (focus !== 'editor') {
     await page.evaluate(
       ([place, kind]) => openSurface(place, kind),
@@ -884,7 +974,7 @@ async function run(page, row, slower = 0) {
     });
   }
   if (
-    focus === 'editor' &&
+    (focus === 'editor' || (focus === 'away' && !returnsNow)) &&
     !isCellGone &&
     !(isNow && isAnywhere) &&
     !model.changed.selected?.block &&
@@ -927,11 +1017,20 @@ async function run(page, row, slower = 0) {
     }
   }
   const { key } = model;
-  if (isCellGone || (isNow && isAnywhere)) {
+  if (
+    isCellGone ||
+    (isNow && isAnywhere) ||
+    // Where a line was removed, browsers look for a caret in the lines around.
+    (key === 'extend' && !model.changed.selected)
+  ) {
     return finishRow();
   }
   if (key === 'type') {
     await page.keyboard.type('!');
+  } else if (key === 'extend') {
+    await page.keyboard.press('Shift+ArrowLeft');
+    await quiet();
+    await page.keyboard.press('Backspace');
   } else {
     await page.keyboard.press(key === 'undo' ? `${mod}+z` : key);
   }
@@ -983,7 +1082,13 @@ const start = async page => {
     activate('first');
     await start();
   });
-  await page.evaluate(install, { target, at, from, to });
+  await page.evaluate(install, {
+    target,
+    at,
+    from,
+    to,
+    withDirection: String(withDirection),
+  });
 };
 const attempt = (page, row, slower) =>
   run(page, row, slower).catch(error => ({

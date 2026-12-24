@@ -2239,7 +2239,8 @@ await check('a plugin can select the old offset after a change', async page => {
   assert.equal((await texts(page))[0], 'NEW f!irst line');
 });
 
-await check('text on a canvas gets the caret back', async page => {
+/** Edit the text of a note on a canvas. */
+const openCanvasText = async page => {
   await page.evaluate(async () => {
     addNote('a');
     activate('a');
@@ -2250,12 +2251,15 @@ await check('text on a canvas gets the caret back', async page => {
   await text.waitFor();
   const box = await text.boundingBox();
   const at = [box.x + 20, box.y + box.height / 2];
-  // First the note is selected, then its text is edited.
   await page.mouse.click(...at);
   await settle(page);
   await page.mouse.dblclick(...at);
   await settle(page);
   await page.mouse.click(...at);
+};
+
+await check('text on a canvas gets the caret back', async page => {
+  await openCanvasText(page);
   await page.keyboard.press('Home');
   for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight');
   await settle(page);
@@ -2426,6 +2430,264 @@ for (const [name, edit, expected, index = 0] of [
     }
   );
 }
+
+/** Ways to leave the text and to come back, without a change of the selection. */
+const detours = {
+  // What a page hears then. Tests cannot switch the tab in every browser.
+  'another tab': page =>
+    page.evaluate(async () => {
+      const { activeElement } = document;
+      const hear = (target, name, bubbles) =>
+        target.dispatchEvent(
+          new FocusEvent(name, { bubbles, composed: bubbles })
+        );
+      hear(activeElement, 'blur', false);
+      hear(activeElement, 'focusout', true);
+      hear(window, 'blur', false);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      hear(window, 'focus', false);
+      hear(activeElement, 'focus', false);
+      hear(activeElement, 'focusin', true);
+    }),
+  'a button beside the page': page =>
+    page.evaluate(async () => {
+      const { activeElement } = document;
+      const button = document.createElement('button');
+      document.body.append(button);
+      button.focus();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      activeElement.focus({ preventScroll: true });
+      button.remove();
+    }),
+  'a panel with a field': async page => {
+    await typeInPanel(page);
+    await page.evaluate(() => panel.dispose());
+  },
+};
+const pressTimes = async (page, key, times) => {
+  for (let i = 0; i < times; i++) await page.keyboard.press(key);
+  await settle(page);
+};
+/** Extend the selection to the left by two characters, and delete it. */
+const extendAndDelete = async page => {
+  await settle(page);
+  await pressTimes(page, 'Shift+ArrowLeft', 2);
+  await page.keyboard.press('Backspace');
+  await settle(page);
+};
+const title = page => page.evaluate(() => stores.a.root.props.title.toString());
+
+for (const [name, detour] of Object.entries(detours)) {
+  await check(
+    `text selected backwards goes on from its start after ${name}`,
+    async page => {
+      await single(page);
+      await select(page, 'left', 0, 8, 0);
+      await pressTimes(page, 'Shift+ArrowLeft', 3);
+      await detour(page);
+      await extendAndDelete(page);
+      assert.deepEqual(await texts(page), ['firne', 'second line']);
+      await page.keyboard.type('st li');
+      await settle(page);
+      // Over two lines.
+      await select(page, 'left', 1, 4, 0);
+      await pressTimes(page, 'Shift+ArrowUp', 1);
+      const start = await page.evaluate(
+        () =>
+          document.querySelector('editor-host').selection.value[0].from.index
+      );
+      await detour(page);
+      await extendAndDelete(page);
+      assert.deepEqual(await lines(page), [
+        `${'first line'.slice(0, start - 2)}nd line`,
+      ]);
+    }
+  );
+
+  await check(
+    `a title selected backwards goes on from its start after ${name}`,
+    async page => {
+      await single(page);
+      await page.evaluate(() => stores.a.root.props.title.insert('bcdef', 1));
+      // The user comes from the text of the note.
+      await line(page, 'left').click();
+      await settle(page);
+      await page.locator('doc-title .inline-editor').click();
+      await page.keyboard.press('End');
+      await pressTimes(page, 'Shift+ArrowLeft', 2);
+      await detour(page);
+      await extendAndDelete(page);
+      assert.equal(await title(page), 'ab');
+    }
+  );
+
+  await check(
+    `text on a canvas selected backwards goes on after ${name}`,
+    async page => {
+      await openCanvasText(page);
+      await page.keyboard.press('Home');
+      await pressTimes(page, 'ArrowRight', 8);
+      await pressTimes(page, 'Shift+ArrowLeft', 3);
+      await detour(page);
+      await extendAndDelete(page);
+      assert.equal((await texts(page))[0], 'firne');
+    }
+  );
+
+  await check(
+    `a selection dragged upwards can be extended after ${name}`,
+    async page => {
+      await single(page);
+      const first = await line(page, 'left', 0).boundingBox();
+      const second = await line(page, 'left', 1).boundingBox();
+      await page.mouse.move(second.x + 45, second.y + second.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(first.x + 40, first.y + first.height / 2, {
+        steps: 8,
+      });
+      await page.mouse.up();
+      await settle(page);
+      const range = () =>
+        page.evaluate(() => {
+          const [{ from, to, reverse }] =
+            document.querySelector('editor-host').selection.value;
+          return { start: from.index, end: to?.length, reverse };
+        });
+      const dragged = await range();
+      assert.equal(dragged.reverse, true);
+      await detour(page);
+      await settle(page);
+      assert.deepEqual(await range(), dragged);
+      await page.keyboard.down('Shift');
+      await page.mouse.click(first.x + 8, first.y + first.height / 2);
+      await page.keyboard.up('Shift');
+      await settle(page);
+      const extended = await range();
+      assert.ok(extended.start < dragged.start);
+      assert.equal(extended.end, dragged.end);
+    }
+  );
+}
+
+await check('a caret keeps its column in another tab', async page => {
+  await page.evaluate(async () => {
+    addNote('a', ['a long first line', 'ab', 'another long line']);
+    activate('a');
+    await start();
+    await openEditor('a', 'left');
+  });
+  await select(page, 'left', 0, 12, 0);
+  const down = async detour => {
+    await line(page, 'left', 0).click();
+    await page.keyboard.press('Home');
+    await pressTimes(page, 'ArrowRight', 12);
+    await pressTimes(page, 'Shift+ArrowDown', 1);
+    await detour?.(page);
+    await pressTimes(page, 'Shift+ArrowDown', 1);
+    return page.evaluate(
+      () => document.querySelector('editor-host').selection.value[0].to
+    );
+  };
+  assert.deepEqual(await down(detours['another tab']), await down());
+});
+
+await check(
+  'other clients can write while the user selects upwards',
+  async page => {
+    await page.evaluate(async () => {
+      addNote('a', ['line 0', 'line 1', 'line 2', 'line 3', 'line 4']);
+      activate('a');
+      await start();
+      await openEditor('a', 'left');
+    });
+    await select(page, 'left', 4, 6, 0);
+    for (let i = 0; i < 4; i++) {
+      await pressTimes(page, 'Shift+ArrowUp', 1);
+      await peerWrites(page, 0, 'A ', 4);
+      await settle(page);
+    }
+    const selected = await page.evaluate(() => {
+      const [{ from, to, reverse }] =
+        document.querySelector('editor-host').selection.value;
+      return [from.blockId, to.blockId, reverse].map(value =>
+        typeof value === 'string' ? blocks.a.indexOf(value) : value
+      );
+    });
+    assert.deepEqual(selected, [0, 4, true]);
+    await page.keyboard.press('Backspace');
+    await settle(page);
+    assert.equal((await lines(page)).length, 1);
+  }
+);
+
+await check(
+  'other clients can write while the user selects a title backwards',
+  async page => {
+    await single(page);
+    await page.evaluate(() => stores.a.root.props.title.insert('bcdef', 1));
+    await page.locator('doc-title .inline-editor').click();
+    await page.keyboard.press('End');
+    for (let i = 0; i < 3; i++) {
+      await pressTimes(page, 'Shift+ArrowLeft', 1);
+      await page.evaluate(() =>
+        remote('a', 0, first => {
+          const root = [...first.parent.values()].find(
+            block => block.get('sys:flavour') === 'affine:page'
+          );
+          root.get('prop:title').insert(0, 'N');
+        })
+      );
+      await settle(page);
+    }
+    await page.keyboard.press('Backspace');
+    await settle(page);
+    assert.equal(await title(page), 'NNNabc');
+  }
+);
+
+await check(
+  'a cell selected backwards stays so after a late paste elsewhere',
+  async page => {
+    await single(page);
+    const table = await page.evaluate(() => addTable('a'));
+    await decideLater(page, { types: ['text/plain'] });
+    await page.evaluate(() => hold());
+    await select(page, 'left', 0, 5, 0);
+    await transfer(page, 'paste', { 'text/plain': '[P]' });
+    const cell = page.locator('affine-table-cell rich-text').first();
+    // The editor drops the caret of the first click after one in a line.
+    for (let i = 0; i < 2; i++) {
+      await cell.click();
+      await settle(page);
+    }
+    await page.keyboard.press('End');
+    await pressTimes(page, 'Shift+ArrowLeft', 2);
+    await release(page);
+    await waitForText(page, 0, 'first[P] line');
+    await extendAndDelete(page);
+    assert.equal((await cellTexts(page, table))[0], 'one ');
+  }
+);
+
+await check(
+  'other text selected backwards stays so behind a panel',
+  async page => {
+    await single(page);
+    await page.evaluate(() => {
+      const text = document.createElement('p');
+      text.id = 'other';
+      text.contentEditable = 'true';
+      text.textContent = 'abcdef';
+      document.body.append(text);
+      text.focus();
+      getSelection().setBaseAndExtent(text.firstChild, 5, text.firstChild, 4);
+    });
+    await typeInPanel(page);
+    await page.evaluate(() => panel.dispose());
+    await extendAndDelete(page);
+    assert.equal(await page.locator('#other').textContent(), 'abf');
+  }
+);
 
 await check('a declined paste leaves a selected block selected', async page => {
   await single(page);
