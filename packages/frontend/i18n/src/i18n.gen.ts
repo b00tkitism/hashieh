@@ -6220,6 +6220,51 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.selected-text"](): string;
     /**
+      * `sortable`
+      */
+    ["com.affine.plugins.sort.roledescription"](): string;
+    /**
+      * `Press Space to pick it up. Use the arrow keys to move it, Space to drop it and Escape to cancel.`
+      */
+    ["com.affine.plugins.sort.instructions"](): string;
+    /**
+      * `{{name}} picked up, item {{position}} of {{total}}.`
+      */
+    ["com.affine.plugins.sort.lifted"](options: Readonly<{
+        name: string;
+        position: string;
+        total: string;
+    }>): string;
+    /**
+      * `{{name}} at position {{position}} of {{total}}.`
+      */
+    ["com.affine.plugins.sort.moved"](options: Readonly<{
+        name: string;
+        position: string;
+        total: string;
+    }>): string;
+    /**
+      * `{{name}} at position {{position}} of {{total}} in {{list}}.`
+      */
+    ["com.affine.plugins.sort.moved-list"](options: Readonly<{
+        name: string;
+        position: string;
+        total: string;
+        list: string;
+    }>): string;
+    /**
+      * `{{name}} dropped.`
+      */
+    ["com.affine.plugins.sort.dropped"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Moving {{name}} cancelled.`
+      */
+    ["com.affine.plugins.sort.cancelled"](options: {
+        readonly name: string;
+    }): string;
+    /**
       * `Block actions`
       */
     ["com.affine.plugins.block-actions"](): string;
