@@ -1349,7 +1349,13 @@ export const PackageList = [
   {
     location: 'packages/frontend/plugin-host',
     name: '@affine-ext/host',
-    workspaceDependencies: ['blocksuite/affine/all', 'packages/common/infra'],
+    workspaceDependencies: [
+      'packages/frontend/i18n',
+      'blocksuite/framework/global',
+      'packages/common/infra',
+      'blocksuite/affine/all',
+      'blocksuite/framework/store',
+    ],
   },
   {
     location: 'packages/frontend/routes',
