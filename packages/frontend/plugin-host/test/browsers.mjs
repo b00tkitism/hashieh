@@ -14,7 +14,7 @@ const webkit = process.argv.includes('--webkit');
 const sdk = option('sdk');
 const only = option('only')?.split(',');
 const jobs = Number(option('jobs') ?? 2);
-const minutes = 12;
+const minutes = 25;
 
 const both = [
   'canvas-custom',

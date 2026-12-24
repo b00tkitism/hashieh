@@ -381,7 +381,13 @@ for (const early of [true, false]) {
     assert.equal(await context.secrets.get('tokens'), undefined);
 
     host.setDataAccount('alice');
-    await quiet();
+    // A busy machine takes longer for this than for nothing at all.
+    for (let i = 0; i < 100; i++) {
+      if ((await context.secrets.get('tokens')) === code) {
+        break;
+      }
+      await quiet();
+    }
     assert.deepEqual(results, [code]);
     assert.equal(await context.secrets.get('tokens'), code);
     host.setDataAccount('bob');
