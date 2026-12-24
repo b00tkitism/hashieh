@@ -1329,3 +1329,19 @@ test('actions ask the server, and offline its last answer stands', async t => {
   server.workspace.Workspace_CreateDoc = false;
   assert.equal(await may('Workspace_CreateDoc'), false);
 });
+
+test('a member may use a note at once that the server gets a moment later', async t => {
+  const { runtime, server } = await setup(t);
+  const { binding } = runtime;
+  const workspace = binding.require();
+  await eventually(() => assert.equal(binding.canWriteWorkspace, true));
+  const late = () => {
+    let left = 2;
+    server.reply = (name, answer) =>
+      name === 'd' && left-- > 0 ? refuse('DOC_NOT_FOUND') : answer();
+  };
+  late();
+  assert.equal(await binding.permission(workspace, 'Doc_Update', 'd'), true);
+  late();
+  assert.equal(await binding.docReadPermission(workspace, 'd'), true);
+});

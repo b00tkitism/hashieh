@@ -18,6 +18,25 @@ const slowestRetry = 30_000;
 const level = (allowed: boolean | undefined): Access =>
   allowed === undefined ? 'unknown' : allowed ? 'allowed' : 'denied';
 
+/**
+ * Ask about a note that can be so new that the server does not have it yet.
+ * Only members notice: for an owner or admin the app does not ask at all.
+ */
+async function onceArrived<T>(ask: () => Promise<T>) {
+  const end = Date.now() + patience;
+  for (let wait = 200; ; wait *= 2) {
+    try {
+      return await ask();
+    } catch (error) {
+      const { name } = Object(error) as { name?: unknown };
+      if (name !== 'DOC_NOT_FOUND' || Date.now() + wait >= end) {
+        throw error;
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
+}
+
 /** What to ask first. The server announced something about this one note. */
 const announced = 0;
 /** Something holds on to the answer, such as a handle that can write. */
@@ -145,7 +164,7 @@ class AccessTracker {
 
   /** Always asks, and rejects if there is no answer. */
   canRead(id: string) {
-    return this.guard.confirm('Doc_Read', id);
+    return onceArrived(() => this.guard.confirm('Doc_Read', id));
   }
 
   /** Without an answer, the last one stands. */
@@ -156,7 +175,9 @@ class AccessTracker {
       known(action: string, id?: string): boolean | undefined;
     };
     const { signal } = new AbortController();
-    const allowed = await answered(signal, () => guard.can(action, id));
+    const allowed = await answered(signal, () =>
+      onceArrived(() => guard.can(action, id))
+    );
     return allowed ?? guard.known(action, id);
   }
 
