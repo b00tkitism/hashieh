@@ -300,3 +300,108 @@ test('a list of ten thousand rows has elements for a few', async t => {
   );
   lifetime.dispose();
 });
+
+test('a move does not take the focus from where the user has gone', async t => {
+  const { document, data, lists, item, key, draw } = await board(t);
+  item('a').focus();
+  key(' ');
+  key('ArrowDown');
+  key(' ');
+  assert(document.activeElement === item('a'), 'the moved card lost the focus');
+  // The plugin draws once more, for example after it has saved.
+  draw();
+  await tick();
+  assert(document.activeElement === item('a'), 'the moved card lost the focus');
+  // The user goes to a field in the list, and the plugin draws a row.
+  const field = document.createElement('input');
+  lists.todo.append(field);
+  field.focus();
+  lists.todo.append(
+    Object.assign(document.createElement('li'), { textContent: 'New' })
+  );
+  await tick();
+  assert(document.activeElement === field, 'the field lost the focus');
+  // Nor to another card, or after the field is left.
+  draw();
+  lists.todo.append(field);
+  field.focus();
+  item('c').focus();
+  data.todo.push('e');
+  draw();
+  await tick();
+  assert(
+    document.activeElement !== item('a'),
+    'the focus went back to the card'
+  );
+});
+
+test('the focus follows a card whose element the plugin reuses', async t => {
+  const { window, document, ui } = await board(t);
+  const list = document.createElement('ul');
+  document.body.append(list);
+  const ids = ['x', 'y'];
+  // Drawn without keys: the elements stay and get other cards.
+  const draw = () =>
+    ids.forEach((id, index) => {
+      const item = list.children[index] ?? document.createElement('li');
+      if (!item.isConnected) {
+        list.append(item);
+      }
+      item.dataset.sortId = id;
+      item.textContent = id;
+    });
+  draw();
+  ui.sortable(list, {
+    items: 'li',
+    onMove() {
+      ids.reverse();
+      draw();
+    },
+  });
+  const [first, second] = list.children;
+  first.focus();
+  for (const key of [' ', 'ArrowDown', ' ']) {
+    first.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key, bubbles: true })
+    );
+  }
+  await tick();
+  assert(document.activeElement === second, 'the focus stayed on another card');
+});
+
+test('an item of a tree cannot be moved into itself', async t => {
+  const { window, document, ui } = await board(t);
+  const moves = [];
+  const list = (id, parent) => {
+    const list = document.createElement('ul');
+    parent.append(list);
+    list.id = id;
+    return list;
+  };
+  const node = (id, parent) => {
+    const item = document.createElement('li');
+    parent.append(item);
+    item.dataset.sortId = id;
+    return item;
+  };
+  const tree = list('tree', document.body);
+  const x = node('x', tree);
+  const children = list('x-children', x);
+  node('y', children);
+  node('z', tree);
+  for (const container of [tree, children]) {
+    ui.sortable(container, {
+      items: 'li',
+      group: 'tree',
+      onMove: (id, to) => moves.push([id, to]),
+    });
+  }
+  x.focus();
+  // Left and right go to another list, here only the one inside the item.
+  for (const key of [' ', 'ArrowRight', 'ArrowLeft', ' ']) {
+    x.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key, bubbles: true })
+    );
+  }
+  assert.deepEqual(moves, []);
+});

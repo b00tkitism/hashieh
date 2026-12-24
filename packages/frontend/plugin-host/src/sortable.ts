@@ -59,7 +59,13 @@ export function sortables(lifetime: Lifetime) {
   let drag: Drag | undefined;
   /** The item to focus once the plugin has drawn it where it now is. */
   let follow:
-    | { id: string; to: List; timer: ReturnType<typeof setTimeout> }
+    | {
+        id: string;
+        to: List;
+        /** What had the focus on the item, while the focus may follow it. */
+        held?: Element;
+        timer: ReturnType<typeof setTimeout>;
+      }
     | undefined;
   let help: HTMLElement | undefined;
   let live: HTMLElement | undefined;
@@ -101,6 +107,11 @@ export function sortables(lifetime: Lifetime) {
           ? -1
           : 1
       );
+  }
+  /** Where an item can go. Not into a list that it holds itself. */
+  function targets(from: List, id: string) {
+    const item = itemOf(from, id);
+    return group(from).filter(list => !item?.contains(list.container));
   }
   const rtl = (list: List) =>
     getComputedStyle(list.container).direction === 'rtl';
@@ -252,7 +263,15 @@ export function sortables(lifetime: Lifetime) {
       return;
     }
     settle();
-    follow = { id, to: list, timer: setTimeout(settle, 2000) };
+    const { activeElement } = document;
+    follow = {
+      id,
+      to: list,
+      held: itemOf(from, id)?.contains(activeElement)
+        ? (activeElement ?? undefined)
+        : undefined,
+      timer: setTimeout(settle, 2000),
+    };
     invoke(
       () =>
         list.options.onMove(id, {
@@ -275,13 +294,17 @@ export function sortables(lifetime: Lifetime) {
     const free =
       !activeElement ||
       activeElement === document.body ||
-      [...lists.values()].some(list =>
-        list.container.contains(activeElement)
-      ) ||
+      // The element that was the item, which the plugin may draw another in.
+      activeElement === follow.held ||
+      activeElement === handle ||
       activeElement.matches('dialog');
-    if (handle && free) {
+    if (!free) {
+      // The user has gone elsewhere, and is not to be taken back.
+      settle();
+    } else if (handle) {
       mark(follow.to);
       handle.focus();
+      follow.held = handle;
     }
   }
 
@@ -339,7 +362,7 @@ export function sortables(lifetime: Lifetime) {
     if (along.includes(key)) {
       index += key === along[0] ? -1 : 1;
     } else {
-      const all = group(list);
+      const all = targets(lifted.from, id);
       const at = all.indexOf(list) + (key === between[0] ? -1 : 1);
       if (!all[at]) {
         return;
@@ -432,7 +455,7 @@ export function sortables(lifetime: Lifetime) {
   /** Where the pointer is over the lists of the group. */
   function placeAt({ from, id, x, y }: Drag): Place | undefined {
     let best: { list: List; distance: number; area: number } | undefined;
-    for (const list of group(from)) {
+    for (const list of targets(from, id)) {
       const box = list.container.getBoundingClientRect();
       const dx = Math.max(box.left - x, 0, x - box.right);
       const dy = Math.max(box.top - y, 0, y - box.bottom);
@@ -520,7 +543,9 @@ export function sortables(lifetime: Lifetime) {
     const box = item.getBoundingClientRect();
     state.offset = { x: state.startX - box.left, y: state.startY - box.top };
     const preview = item.cloneNode(true) as HTMLElement;
-    for (const node of [preview, ...preview.querySelectorAll('[id]')]) {
+    // Without names, so that no list takes the copy, or what it holds, for items.
+    const named = preview.querySelectorAll('[id],[data-sort-id]');
+    for (const node of [preview, ...named]) {
       node.removeAttribute('id');
       delete (node as HTMLElement).dataset.sortId;
     }

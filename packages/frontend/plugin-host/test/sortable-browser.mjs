@@ -370,6 +370,91 @@ if (!isWebKit) {
   );
 }
 
+/** Columns that move, each holding cards that move. One group makes a tree. */
+const nested = (page, { tree = false } = {}) =>
+  page.evaluate(
+    ({ tree }) => {
+      window.moves = [];
+      const style = document.createElement('style');
+      style.textContent = `
+        ul { list-style: none; margin: 0; padding: 8px; display: flex; gap: 8px; border: 1px solid #ccc }
+        #columns { flex-direction: ${tree ? 'column' : 'row'} }
+        li > ul { flex-direction: column; min-height: 40px }
+        li { padding: 14px; min-width: 120px; border: 1px solid #888 }`;
+      document.head.append(style);
+      const add = (parent, tag, id) => {
+        const node = document.createElement(tag);
+        parent.append(node);
+        if (id) node.dataset.sortId = id;
+        return node;
+      };
+      const sortable = (list, group, orientation) =>
+        ui.sortable(list, {
+          items: 'li',
+          group,
+          orientation,
+          onMove: (id, to) => {
+            moves.push([id, to.container, to.before ?? null]);
+          },
+        });
+      const columns = add(document.body, 'ul');
+      columns.id = 'columns';
+      for (const name of ['one', 'two', 'three']) {
+        const column = add(columns, 'li', name);
+        add(column, 'span').textContent = name;
+        const cards = add(column, 'ul');
+        cards.id = `${name}-cards`;
+        for (const number of [1, 2]) {
+          add(cards, 'li', name + number).textContent = name + number;
+        }
+        sortable(cards, tree ? 'tree' : 'cards');
+      }
+      if (tree) sortable(columns, 'tree');
+      else sortable(columns, 'columns', 'horizontal');
+    },
+    { tree }
+  );
+
+await check('a column with cards that move moves as one item', async page => {
+  await nested(page);
+  const grip = await page.locator('[data-sort-id="one"] > span').boundingBox();
+  const last = await page.locator('[data-sort-id="three"]').boundingBox();
+  await page.mouse.move(grip.x + 4, grip.y + 4);
+  await page.mouse.down();
+  // Past the last column, and then over where the copy of its cards is.
+  await page.mouse.move(last.x + last.width - 4, last.y + 70, { steps: 8 });
+  await page.waitForTimeout(200);
+  const marks = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-ext-drop]')].map(node => [
+      node.dataset.sortId ?? node.textContent,
+      node.dataset.extDrop,
+      !!node.closest('.ext-sort-preview'),
+    ])
+  );
+  assert.deepEqual(marks, [['three', 'after', false]]);
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  assert.deepEqual(await page.evaluate(() => moves), [
+    ['one', 'columns', null],
+  ]);
+});
+
+await check('an item of a tree cannot be dropped into itself', async page => {
+  await nested(page, { tree: true });
+  const grip = await page.locator('[data-sort-id="one"] > span').boundingBox();
+  const child = await page.locator('[data-sort-id="one2"]').boundingBox();
+  await page.mouse.move(grip.x + 4, grip.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(child.x + 20, child.y + child.height - 4, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  const moves = await page.evaluate(() => moves);
+  assert(
+    moves.every(([, container]) => container !== 'one-cards'),
+    JSON.stringify(moves)
+  );
+});
+
 await check('a long list draws and measures only what shows', async page => {
   await page.evaluate(() => {
     ui.openPanel('Rows', el => {
