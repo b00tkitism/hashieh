@@ -2647,6 +2647,7 @@
   "error.COMMENT_ATTACHMENT_NOT_FOUND": "未找到评论附件。",
   "error.COMMENT_ATTACHMENT_QUOTA_EXCEEDED": "您已超出评论附件的大小限制。",
   "com.affine.plugins.ai.review": "查看更改",
+  "com.affine.plugins.ai.owner": "来自 {{name}} 的建议",
   "com.affine.plugins.ai.diagram": "图形预览",
   "com.affine.plugins.ai.diagram-note": "虚线边框的形状是已有的。",
   "com.affine.plugins.ai.before": "更改前",

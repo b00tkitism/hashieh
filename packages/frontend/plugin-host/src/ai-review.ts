@@ -85,7 +85,10 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
       details.style.overflow = 'auto';
       details.style.minHeight = '0';
       details.style.flex = '1 1 auto';
-      const owner = element('p', initial.owner.name);
+      const owner = element(
+        'p',
+        I18n['com.affine.plugins.ai.owner']({ name: initial.owner.name })
+      );
       owner.className = 'ext-ai-owner';
       const status = element('p');
       status.setAttribute('role', 'status');

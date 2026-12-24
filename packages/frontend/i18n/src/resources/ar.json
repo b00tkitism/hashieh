@@ -2666,6 +2666,7 @@
   "updated at": "آخر تحديث عند {{time}}",
   "upgradeBrowser": "يرجى الترقية إلى أحدث إصدار من Chrome للحصول على أفضل تجربة.",
   "com.affine.plugins.ai.review": "مراجعة التغييرات",
+  "com.affine.plugins.ai.owner": "اقتراح من {{name}}",
   "com.affine.plugins.ai.diagram": "صورة الرسم",
   "com.affine.plugins.ai.diagram-note": "الأشكال ذات الإطار المتقطع موجودة من قبل.",
   "com.affine.plugins.ai.before": "قبل",

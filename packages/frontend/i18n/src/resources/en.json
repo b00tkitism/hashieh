@@ -347,6 +347,7 @@
   "com.affine.ai.chat-panel.tool.plugin.listed": "Looked up your plugins",
   "com.affine.ai.chat-panel.tool.plugin.failed": "The plugin could not do this",
   "com.affine.plugins.ai.review": "Review changes",
+  "com.affine.plugins.ai.owner": "Suggested by {{name}}",
   "com.affine.plugins.ai.diagram": "Picture of the drawing",
   "com.affine.plugins.ai.diagram-note": "Shapes with a dashed outline are already there.",
   "com.affine.plugins.ai.before": "Before",

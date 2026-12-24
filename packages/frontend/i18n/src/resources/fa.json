@@ -2164,6 +2164,7 @@
   "error.COMMENT_ATTACHMENT_NOT_FOUND": "ضمیمه نظر یافت نشد.",
   "error.COMMENT_ATTACHMENT_QUOTA_EXCEEDED": "شما از حد مجاز سهمیه اندازه ضمیمه نظر عبور کرده‌اید.",
   "com.affine.plugins.ai.review": "بازبینی تغییرات",
+  "com.affine.plugins.ai.owner": "پیشنهاد {{name}}",
   "com.affine.plugins.ai.diagram": "تصویر نقاشی",
   "com.affine.plugins.ai.diagram-note": "شکل‌های خط‌چین از قبل وجود دارند.",
   "com.affine.plugins.ai.before": "پیش از تغییر",

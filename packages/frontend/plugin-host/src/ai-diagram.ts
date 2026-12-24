@@ -154,7 +154,8 @@ export function diagramPreview(diagram: AICanvasPreview) {
   svg.setAttribute('role', 'img');
   svg.setAttribute('aria-label', I18n['com.affine.plugins.ai.diagram']());
   svg.style.width = '100%';
-  svg.style.height = '280px';
+  svg.style.maxHeight = '280px';
+  svg.style.boxSizing = 'border-box';
   svg.style.border = '1px solid var(--ext-line)';
   svg.style.borderRadius = '10px';
   const element = <Key extends keyof SVGElementTagNameMap>(

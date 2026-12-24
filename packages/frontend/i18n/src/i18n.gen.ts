@@ -1481,6 +1481,12 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.review"](): string;
     /**
+      * `Suggested by {{name}}`
+      */
+    ["com.affine.plugins.ai.owner"](options: {
+        readonly name: string;
+    }): string;
+    /**
       * `Picture of the drawing`
       */
     ["com.affine.plugins.ai.diagram"](): string;
