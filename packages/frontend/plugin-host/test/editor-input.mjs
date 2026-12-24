@@ -2645,6 +2645,130 @@ await check(
   }
 );
 
+// Without plugins as well: a title and a cell must not think that they still
+// have the caret while the user is in other text of the page.
+const press = async (page, ...keys) => {
+  for (const key of keys) await pressTimes(page, key, 1);
+};
+const typeText = async (page, text) => {
+  await page.keyboard.type(text);
+  await settle(page);
+};
+const clickEnd = async (page, target) => {
+  await target.click();
+  await settle(page);
+  await press(page, 'End');
+};
+const titleText = page => page.locator('doc-title .inline-editor');
+const cellText = (page, index) =>
+  page.locator('affine-table-cell rich-text').nth(index);
+/** What AFFiNE's own keys and commands do to go to the end of a text. */
+const focusEndOf = async (page, target) => {
+  await target.evaluate(el => el.closest('rich-text').inlineEditor.focusEnd());
+  await settle(page);
+};
+
+for (const [name, keys, wanted] of [
+  ['ArrowUp', ['Home', 'ArrowUp'], ['Zabc', 'hey']],
+  ['ArrowUp from a selected block', ['Escape', 'ArrowUp'], ['Zabc', 'hey']],
+  ['Backspace', ['Home', 'Backspace'], ['abcZhey', 'first line']],
+]) {
+  await check(`${name} in the first line goes to the title`, async page => {
+    await single(page);
+    await clickEnd(page, titleText(page));
+    await typeText(page, 'bc');
+    await press(page, 'Enter');
+    await typeText(page, 'hey');
+    await press(page, ...keys);
+    await typeText(page, 'Z');
+    assert.deepEqual([await title(page), (await lines(page))[0]], wanted);
+  });
+}
+
+for (const [key, wanted] of [
+  ['Backspace', ['abcZ', 'first line']],
+  ['ArrowUp', ['Zabc', '']],
+]) {
+  await check(`${key} in a new line goes to the title`, async page => {
+    await single(page);
+    await clickEnd(page, titleText(page));
+    await typeText(page, 'bc');
+    await press(page, 'Enter', key);
+    await typeText(page, 'Z');
+    assert.deepEqual([await title(page), (await lines(page))[0]], wanted);
+  });
+}
+
+await check('Tab and Shift+Tab go from cell to cell and back', async page => {
+  await single(page);
+  const table = await page.evaluate(() => addTable('a'));
+  await clickEnd(page, cellText(page, 0));
+  await typeText(page, '1');
+  for (const [key, text] of [
+    ['Tab', '2'],
+    ['Shift+Tab', '3'],
+    ['Tab', '4'],
+  ]) {
+    await press(page, key);
+    await typeText(page, text);
+  }
+  assert.deepEqual(await cellTexts(page, table), [
+    'one cell13',
+    'other cell24',
+  ]);
+  // The user clicks beside the text of a cell.
+  const { x, y } = await page
+    .locator('affine-table-cell td')
+    .first()
+    .boundingBox();
+  await page.mouse.click(x + 3, y + 3);
+  await settle(page);
+  await typeText(page, '5');
+  assert.equal((await cellTexts(page, table))[0], 'one cell135');
+});
+
+await check('the caret goes back to a place it was at before', async page => {
+  await single(page);
+  const table = await page.evaluate(() => addTable('a'));
+  const places = {
+    title: titleText(page),
+    cell: cellText(page, 0),
+    other: cellText(page, 1),
+  };
+  const detours = {
+    ...places,
+    line: line(page, 'left'),
+    field: page.locator('#beside'),
+    button: page.locator('#button'),
+  };
+  await page.evaluate(() => {
+    const aside = document.createElement('aside');
+    aside.innerHTML = '<input id="beside"><button id="button">Press</button>';
+    aside.style.cssText = 'position:fixed;right:0;bottom:0';
+    document.body.append(aside);
+  });
+  const wanted = { title: 'a', cell: 'one cell', other: 'other cell' };
+  for (const [from, place] of Object.entries(places)) {
+    for (const [to, detour] of Object.entries(detours)) {
+      // A line takes the caret back from a cell that gets it by itself.
+      if (from === to || (from !== 'title' && to === 'line')) continue;
+      await clickEnd(page, place);
+      await detour.click();
+      await settle(page);
+      await focusEndOf(page, place);
+      await typeText(page, '!');
+      wanted[from] += '!';
+      const [cell, other] = await cellTexts(page, table);
+      assert.deepEqual(
+        { title: await title(page), cell, other },
+        wanted,
+        `from ${from} to ${to}`
+      );
+    }
+  }
+  assert.deepEqual(await texts(page), ['first line', 'second line']);
+});
+
 await check(
   'a cell selected backwards stays so after a late paste elsewhere',
   async page => {

@@ -43,6 +43,10 @@ const selections = [
   'database:caret',
   'database:range',
   'database:back',
+  // The title is outside of the editor of the note.
+  'title:caret',
+  'title:range',
+  'title:back',
   // What a plugin selects, and where the user was before.
   'line:plugin-same',
   'line:plugin-other',
@@ -113,6 +117,12 @@ function impossible([selection, focus, change, next]) {
     (what?.startsWith('split') || ['merge', 'join'].includes(what))
   ) {
     return 'a cell is neither split nor merged';
+  }
+  if (home === 'title' && what === 'remove') {
+    return 'a note always has its title';
+  }
+  if (home === 'title' && change === 'late-paste') {
+    return 'plugins do not get what is pasted into a title';
   }
   if (
     change === 'late-paste' &&
@@ -336,7 +346,12 @@ function expected([selection, focus, change, next]) {
     }
     if (key === 'undo') {
       // AFFiNE's cells only undo what was typed or pasted in them.
-      if (!inCell || who !== 'plugin' || (focus === 'nothing' && !returns)) {
+      if (
+        !inCell ||
+        home === 'title' ||
+        who !== 'plugin' ||
+        (focus === 'nothing' && !returns)
+      ) {
         before?.();
       }
       return;
@@ -378,6 +393,13 @@ function expected([selection, focus, change, next]) {
       }
       block.text = head;
       blocks.splice(blocks.indexOf(block) + 1, 0, { id: 'line', text: rest });
+      selected = { from: ['line', 0], to: ['line', 0] };
+      return;
+    }
+    if (key === 'Enter' && id === 'title') {
+      // AFFiNE moves selected text to the new line instead of deleting it.
+      blocks.unshift({ id: 'line', text: block.text.slice(start) });
+      block.text = head;
       selected = { from: ['line', 0], to: ['line', 0] };
       return;
     }
@@ -448,10 +470,12 @@ function install({ target, at, from, to, withDirection }) {
   const paragraph = id =>
     host().querySelector(`affine-paragraph[data-block-id="${id}"]`);
   const cellRoot = kind =>
-    host().querySelector(
-      kind === 'table'
-        ? 'affine-table-cell [data-v-root]'
-        : 'affine-database [data-v-root]'
+    app.querySelector(
+      {
+        table: 'affine-table-cell [data-v-root]',
+        database: 'affine-database [data-v-root]',
+        title: 'doc-title [data-v-root]',
+      }[kind]
     );
   const rootOf = place =>
     typeof place === 'number'
@@ -478,6 +502,9 @@ function install({ target, at, from, to, withDirection }) {
   const yCell = blocks => {
     const table = blocks.get(window.blocks[name].table);
     if (table) return table.get('prop:cells.r:c.text');
+    if (window.blocks[name].title) {
+      return blocks.get(window.blocks[name].title).get('prop:title');
+    }
     return blocks.get(window.blocks[name].row).get('prop:text');
   };
 
@@ -512,6 +539,10 @@ function install({ target, at, from, to, withDirection }) {
       const [row] = store().getModelById(id).children;
       row.text.replace(0, row.text.length, cellText);
       blocks[name].row = row.id;
+    } else if (home === 'title') {
+      const { id, props } = store().root;
+      props.title.replace(0, props.title.length, cellText);
+      blocks[name].title = id;
     }
     store().resetHistory();
     activate(name);
@@ -686,11 +717,11 @@ function install({ target, at, from, to, withDirection }) {
     } else {
       // As the browser does it with Tab.
       window.surface?.remove();
-      if (!host().contains(document.activeElement)) {
+      if (!app.contains(document.activeElement)) {
         before.focus({ preventScroll: true });
       }
       // A cell of a database goes away when something else is selected.
-      if (!host().contains(document.activeElement)) {
+      if (!app.contains(document.activeElement)) {
         host().focus({ preventScroll: true });
       }
     }
@@ -761,7 +792,7 @@ function install({ target, at, from, to, withDirection }) {
   const makeChange = async (who, what, home, inCell) => {
     const edit = blocks => {
       const { [name]: ids } = window.blocks;
-      const own = inCell ? (ids.table ?? ids.row) : ids[1];
+      const own = inCell ? (ids.table ?? ids.row ?? ids.title) : ids[1];
       const text = inCell ? yCell(blocks) : blocks.get(own).get('prop:text');
       edits[what](blocks, text, own);
     };
@@ -793,6 +824,10 @@ function install({ target, at, from, to, withDirection }) {
       }
       ids.push(id);
     }
+    if (blocks[name].title) {
+      texts.push(store.root.props.title.toString());
+      ids.push('title');
+    }
     const point = (id, index) => [ids.indexOf(id), index];
     const shown = selection.value.find(({ type }) => type === 'text');
     const block = selection.value.find(({ type }) => type === 'block');
@@ -811,13 +846,13 @@ function install({ target, at, from, to, withDirection }) {
     }
     // AFFiNE forgets a deleted block later.
     if (selected?.block === -1) selected = null;
-    const cell = ['table', 'database']
+    const cell = ['table', 'database', 'title']
       .map(kind => [kind, cellRoot(kind)?.inlineEditor])
       .find(([, inline]) => inline);
     const native = getSelection().rangeCount && getSelection().getRangeAt(0);
     // The page's own selection, where the next key goes.
     let page = null;
-    if (native && host().contains(native.startContainer)) {
+    if (native && app.contains(native.startContainer)) {
       const pointOf = (node, offset) => {
         const root = (node.nodeType === 1 ? node : node.parentElement).closest(
           '[data-v-root]'
@@ -826,7 +861,9 @@ function install({ target, at, from, to, withDirection }) {
         const range = document.createRange();
         range.setStart(node, offset);
         const index = root.inlineEditor.toInlineRange(range)?.index;
-        const id = root.closest('affine-paragraph')?.dataset.blockId;
+        const id = root.closest('doc-title')
+          ? 'title'
+          : root.closest('affine-paragraph')?.dataset.blockId;
         return [id ? ids.indexOf(id) : ids.length - 1, index];
       };
       const { focusNode, focusOffset } = getSelection();
@@ -853,7 +890,7 @@ function install({ target, at, from, to, withDirection }) {
           ? 'control'
           : active === document.body
             ? 'nothing'
-            : host().contains(active) || active?.contains(host())
+            : app.contains(active) || active?.contains(host())
               ? 'editor'
               : (active?.outerHTML.slice(0, 60) ?? 'none'),
       value: control?.value,
