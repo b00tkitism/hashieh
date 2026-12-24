@@ -6220,6 +6220,176 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.selected-text"](): string;
     /**
+      * `Performance`
+      */
+    ["com.affine.plugins.performance.title"](): string;
+    /**
+      * `{{subscriptions}} subscriptions · {{running}} running · {{queued}} queued · {{stalled}} not stopping`
+      */
+    ["com.affine.plugins.performance.summary"](options: Readonly<{
+        subscriptions: string;
+        running: string;
+        queued: string;
+        stalled: string;
+    }>): string;
+    /**
+      * `running`
+      */
+    ["com.affine.plugins.performance.running"](): string;
+    /**
+      * `queued`
+      */
+    ["com.affine.plugins.performance.queued"](): string;
+    /**
+      * `cancelled, not stopping`
+      */
+    ["com.affine.plugins.performance.stalled"](): string;
+    /**
+      * `{{done}} of {{total}}`
+      */
+    ["com.affine.plugins.performance.done-of"](options: Readonly<{
+        done: string;
+        total: string;
+    }>): string;
+    /**
+      * `Operation`
+      */
+    ["com.affine.plugins.performance.operation"](): string;
+    /**
+      * `Calls`
+      */
+    ["com.affine.plugins.performance.calls"](): string;
+    /**
+      * `Errors`
+      */
+    ["com.affine.plugins.performance.errors"](): string;
+    /**
+      * `Median`
+      */
+    ["com.affine.plugins.performance.median"](): string;
+    /**
+      * `95th percentile`
+      */
+    ["com.affine.plugins.performance.p95"](): string;
+    /**
+      * `Slowest`
+      */
+    ["com.affine.plugins.performance.slowest"](): string;
+    /**
+      * `Blocked`
+      */
+    ["com.affine.plugins.performance.blocked"](): string;
+    /**
+      * `Refresh`
+      */
+    ["com.affine.plugins.performance.refresh"](): string;
+    /**
+      * `Copy report`
+      */
+    ["com.affine.plugins.performance.copy"](): string;
+    /**
+      * `Report copied`
+      */
+    ["com.affine.plugins.performance.copied"](): string;
+    /**
+      * `SDK {{version}}`
+      */
+    ["com.affine.plugins.sdk-version"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Optional: {{names}}`
+      */
+    ["com.affine.plugins.optional"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Roll back to {{version}}`
+      */
+    ["com.affine.plugins.rollback-to"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Update to {{version}}`
+      */
+    ["com.affine.plugins.update-to"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Server {{server}}`
+      */
+    ["com.affine.plugins.permission.new-server"](options: {
+        readonly server: string;
+    }): string;
+    /**
+      * `AI action {{id}} ({{kind}})`
+      */
+    ["com.affine.plugins.permission.new-ai-action"](options: Readonly<{
+        id: string;
+        kind: string;
+    }>): string;
+    /**
+      * `AI action {{id}} ({{kind}}, uses the network)`
+      */
+    ["com.affine.plugins.permission.new-ai-action-network"](options: Readonly<{
+        id: string;
+        kind: string;
+    }>): string;
+    /**
+      * `Some plugin data on this device is from before accounts were kept separate.`
+      */
+    ["com.affine.plugins.shared-data.notice"](): string;
+    /**
+      * `Review`
+      */
+    ["com.affine.plugins.shared-data.review"](): string;
+    /**
+      * `Whose plugin data is this?`
+      */
+    ["com.affine.plugins.shared-data.title"](): string;
+    /**
+      * `Keep separate`
+      */
+    ["com.affine.plugins.shared-data.separate"](): string;
+    /**
+      * `Use for this account`
+      */
+    ["com.affine.plugins.shared-data.use"](): string;
+    /**
+      * `Moving plugin data…`
+      */
+    ["com.affine.plugins.shared-data.moving"](): string;
+    /**
+      * `{{total}} saved values stayed separate, because this account already has its own. Everything else was moved.`
+      */
+    ["com.affine.plugins.shared-data.left"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `The data could not be moved. Nothing was lost. Try again.`
+      */
+    ["com.affine.plugins.shared-data.failed"](): string;
+    /**
+      * `Plugins on this device used to share their settings and drafts between accounts. Each account now has its own.`
+      */
+    ["com.affine.plugins.shared-data.why"](): string;
+    /**
+      * `Plugins with older data: {{names}}`
+      */
+    ["com.affine.plugins.shared-data.plugins"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Account: {{account}}`
+      */
+    ["com.affine.plugins.shared-data.account"](options: {
+        readonly account: string;
+    }): string;
+    /**
+      * `Use the older data for this account only if it is yours. Other accounts can no longer choose it afterwards. If you keep it separate, it stays on this device and you can decide later in Settings → Plugins.`
+      */
+    ["com.affine.plugins.shared-data.consequence"](): string;
+    /**
       * `sortable`
       */
     ["com.affine.plugins.sort.roledescription"](): string;
