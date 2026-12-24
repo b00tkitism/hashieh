@@ -53,28 +53,14 @@ export class DatabaseCellContainer extends SignalWatcher(
     }
     const selectionView = this.selectionView;
     if (selectionView) {
-      const selection = selectionView.selection;
-      const shouldEnterEditMode =
-        editing && this.cell?.beforeEnterEditMode() !== false;
-      if (selection && this.isSelected(selection) && shouldEnterEditMode) {
-        selectionView.selection = TableViewAreaSelection.create({
-          groupKey: this.groupKey,
-          focus: {
-            rowIndex: this.rowIndex$.value,
-            columnIndex: this.columnIndex$.value,
-          },
-          isEditing: true,
-        });
-      } else {
-        selectionView.selection = TableViewAreaSelection.create({
-          groupKey: this.groupKey,
-          focus: {
-            rowIndex: this.rowIndex$.value,
-            columnIndex: this.columnIndex$.value,
-          },
-          isEditing: false,
-        });
-      }
+      selectionView.selection = TableViewAreaSelection.create({
+        groupKey: this.groupKey,
+        focus: {
+          rowIndex: this.rowIndex$.value,
+          columnIndex: this.columnIndex$.value,
+        },
+        isEditing: editing,
+      });
     }
   };
 
@@ -113,7 +99,15 @@ export class DatabaseCellContainer extends SignalWatcher(
     this.disposables.addFromEvent(this, 'contextmenu', this.contextMenu);
     this.disposables.addFromEvent(this.parentElement, 'click', () => {
       if (!this.isEditing$.value) {
-        this.selectCurrentCell(!this.column$.value?.readonly$.value);
+        // The first click selects the cell, the second one edits it.
+        const selection = this.selectionView?.selection;
+        const isSelected = !!selection && this.isSelected(selection);
+        const isEditing =
+          !this.view.readonly$.value &&
+          !this.column$.value?.readonly$.value &&
+          // A checkbox changes here, with the first click.
+          this.cell?.beforeEnterEditMode() !== false;
+        this.selectCurrentCell(isSelected && isEditing);
       }
     });
     this.disposables.addFromEvent(this.parentElement, 'mouseenter', () => {

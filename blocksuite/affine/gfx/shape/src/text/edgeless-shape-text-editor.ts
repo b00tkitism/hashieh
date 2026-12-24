@@ -27,7 +27,11 @@ import { consume } from '@lit/context';
 import { html, nothing } from 'lit';
 import { property, query } from 'lit/decorators.js';
 import { styleMap } from 'lit/directives/style-map.js';
+import debounce from 'lodash-es/debounce';
 import * as Y from 'yjs';
+
+/** Shorter than the pause that begins a new step, in ms. */
+const MIND_MAP_PAUSE = 300;
 
 function isShapeElement(element: unknown): element is ShapeElementModel {
   return (
@@ -151,6 +155,12 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
     });
   }
 
+  /**
+   * All nodes can move with each letter, so they are written once the user pauses.
+   * That is before the next step of the history begins.
+   */
+  private _writeMindMap: (() => void) | null = null;
+
   private _stashMindMapTree() {
     if (!this.isMindMapNode) {
       return;
@@ -168,7 +178,14 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
     };
     undoManager.on('stack-item-popped', stashAgain);
 
+    const write = debounce(() => {
+      store.transactDerived(() => pop?.());
+      pop = mindmap.stashTree(mindmap.tree);
+    }, MIND_MAP_PAUSE);
+    this._writeMindMap = write;
+
     this._disposables.add(() => {
+      write.cancel();
       undoManager.off('stack-item-popped', stashAgain);
       if (store.history.isRestoring) {
         pop?.(false);
@@ -344,6 +361,7 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
           mindmap.layout(mindmap.tree, { applyStyle: false });
         }
       });
+      this._writeMindMap?.();
 
       if (this._lastXYWH !== this.element.xywh) {
         this.requestUpdate();

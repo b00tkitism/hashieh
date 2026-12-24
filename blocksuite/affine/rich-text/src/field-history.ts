@@ -113,12 +113,19 @@ export class FieldHistory {
     const fields = [...this._fields].filter(
       field => field.isConnected && field.canEnter
     );
-    // The same text can be shown twice.
-    const show = (text: Y.Text) =>
-      active?.text === text
-        ? active
-        : fields.find(field => field.text === text);
-    const before = caret && show(caret.text);
+    if (active) fields.unshift(active);
+    // The same text can be shown twice, such as in a table and in its open row.
+    const find = (shows: (field: RichText) => boolean) => {
+      const found = fields.filter(shows);
+      let near: Element | null = active ?? document.activeElement;
+      while (near && found.length > 1) {
+        const field = found.find(field => near?.contains(field));
+        if (field) return field;
+        near = near.parentElement;
+      }
+      return found[0];
+    };
+    const before = caret && find(({ text }) => text === caret.text);
     if (before && changed.has(before.text)) return before;
     // The editor goes to its lines itself.
     const store = caret?.store ?? fields.find(field => field.store)?.store;
@@ -130,10 +137,7 @@ export class FieldHistory {
           changed.has(store.getModelById(selection.from.blockId)?.text?.yText)
       );
     if (isInLine) return;
-    return (
-      [active, ...fields].find(field => field && changed.has(field.text)) ??
-      before
-    );
+    return find(({ text }) => changed.has(text)) ?? before;
   }
 
   private _enter(field: RichText, range: InlineRange | null, step: object) {
@@ -147,8 +151,8 @@ export class FieldHistory {
           : { index: inlineEditor.yTextLength, length: 0 }
       );
     };
-    if (field.readonly) {
-      field.enter?.();
+    // The field gets to know only later that a cell has been opened or closed.
+    if (field.enter?.() || field.readonly) {
       // A cell puts the caret at its end first.
       requestAnimationFrame(put);
       return;

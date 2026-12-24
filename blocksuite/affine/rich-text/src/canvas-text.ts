@@ -62,8 +62,10 @@ export function watchCanvasText(
 
   return () => {
     subscriptions.forEach(subscription => subscription.unsubscribe());
-    // A toolbar can have closed it already, because nothing is selected.
-    if (std.store.history.isRestoring) {
+    // It can have lost the focus already, because something else is selected.
+    const { selection } = gfx;
+    const isLeft = !selection.editing || !selection.has(id);
+    if (std.store.history.isRestoring || isLeft) {
       queueMicrotask(() => focusPage(std.host));
     }
   };

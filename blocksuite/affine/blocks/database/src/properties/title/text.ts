@@ -258,7 +258,7 @@ export class HeaderAreaTextCell extends BaseCellRenderer<Text, string> {
       data-not-block-text
       .yText="${this.value}"
       .store="${this.host?.store}"
-      .enter="${this.readonly ? undefined : () => this.selectCurrentCell(true)}"
+      .enter="${this.readonly ? undefined : this.startEditing}"
       .inlineEventSource="${this.topContenteditableElement}"
       .attributesSchema="${this.inlineManager?.getSchema()}"
       .attributeRenderer="${this.inlineManager?.getRenderer()}"

@@ -196,22 +196,14 @@ export class EdgelessConnectorLabelEditor extends WithDisposable(
     });
     this._resizeObserver.observe(this.richText);
 
-    this.connector.stash('labelXYWH');
-    const { history } = std.store;
-    const { undoManager } = history;
-    // The label is where Undo has put it.
-    const stashAgain = () => {
-      connector.pop('labelXYWH', false);
-      connector.stash('labelXYWH');
-    };
-    undoManager.on('stack-item-popped', stashAgain);
-
     this.updateComplete
       .then(() => {
         if (!this.inlineEditor) return;
         this.inlineEditor.selectAll();
 
         this.inlineEditor.slots.renderComplete.subscribe(() => {
+          // Before the next step can begin.
+          this._updateLabelRect();
           this.requestUpdate();
         });
 
@@ -257,15 +249,10 @@ export class EdgelessConnectorLabelEditor extends WithDisposable(
 
         this.disposables.add(() => {
           connector.labelEditing = false;
-          undoManager.off('stack-item-popped', stashAgain);
           if (!this.gfx.getElementById(connector.id)) return;
           // Undo leads away from the text, and it is as it was.
-          if (history.isRestoring) {
-            connector.pop('labelXYWH', false);
-            return;
-          }
+          if (std.store.history.isRestoring) return;
 
-          std.store.transactDerived(() => connector.pop('labelXYWH'), true);
           if (connector.text) {
             finishText(std.store, connector.text, () =>
               // reset

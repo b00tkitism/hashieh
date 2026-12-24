@@ -387,7 +387,8 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     }
 
     if (this.enableUndoRedo) {
-      this.disposables.addFromEvent(this, 'keydown', this._onHistoryKey);
+      // First, because some cells keep all keys to themselves.
+      this.disposables.addFromEvent(this, 'keydown', this._onHistoryKey, true);
       this.disposables.add(FieldHistory.of(this.undoManager).add(this));
     }
 
@@ -486,9 +487,10 @@ export class RichText extends WithDisposable(ShadowlessElement) {
   @property({ attribute: false })
   accessor readonly = false;
 
-  // Lets the user type here, if that needs more than the focus.
+  // Lets the user type here, if that needs more than the focus. Returns whether
+  // that was not so before.
   @property({ attribute: false })
-  accessor enter: (() => void) | undefined = undefined;
+  accessor enter: (() => boolean) | undefined = undefined;
 
   // The store of the note that the text is in. Then its history is that of the
   // note, as for the lines of the note.

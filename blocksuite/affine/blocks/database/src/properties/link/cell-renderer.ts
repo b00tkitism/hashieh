@@ -38,7 +38,6 @@ export class LinkCell extends BaseCellRenderer<string, string> {
   private readonly _onEdit = (e: Event) => {
     e.stopPropagation();
     this.selectCurrentCell(true);
-    this.selectCurrentCell(true);
   };
 
   private readonly _focusEnd = () => {

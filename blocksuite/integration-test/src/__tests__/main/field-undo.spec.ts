@@ -3,30 +3,22 @@ import {
   EditorHostKey,
 } from '@blocksuite/affine-block-database';
 import { insertTableBlockCommand } from '@blocksuite/affine-block-table';
-import { mountConnectorLabelEditor } from '@blocksuite/affine-gfx-connector';
-import { mountGroupTitleEditor } from '@blocksuite/affine-gfx-group';
-import { mountShapeTextEditor } from '@blocksuite/affine-gfx-shape';
-import { mountTextElementEditor } from '@blocksuite/affine-gfx-text';
 import type {
-  ConnectorElementModel,
   DatabaseBlockModel,
   FrameBlockModel,
-  GroupElementModel,
   ShapeElementModel,
-  TextElementModel,
 } from '@blocksuite/affine-model';
 import type { RichText } from '@blocksuite/affine-rich-text';
-import { mountFrameTitleEditor } from '@blocksuite/affine-widget-frame-title';
 import { type BlockComponent, TextSelection } from '@blocksuite/std';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 import { Text } from '@blocksuite/store';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
-import * as Y from 'yjs';
 
 import type { TableBlockComponent } from '../../../../affine/blocks/table/src/table-block.js';
 import type { TableCell } from '../../../../affine/blocks/table/src/table-cell.js';
 import type { FrameCardTitleEditor } from '../../../../affine/fragments/frame-panel/src/card/frame-card-title-editor.js';
+import { canvasTexts, type Surface } from '../utils/canvas-texts.js';
 import { wait } from '../utils/common.js';
 import { addNote, getSurface } from '../utils/edgeless.js';
 import { setupEditor } from '../utils/setup.js';
@@ -242,78 +234,11 @@ test('Undo in the cells of a database goes on in the rest of the note', async ()
   await redo();
   await redo();
   expect(texts()).toEqual(['one', 'two']);
+  await vi.waitFor(() => expect(caret(fields()[1])).toBe(3));
   await press('!');
-  expect(texts()).toEqual(['one!', 'two']);
+  expect(texts()).toEqual(['one', 'two!']);
   await cleanup();
 });
-
-type Surface = ReturnType<typeof getSurface>['model'];
-
-/** A text on the canvas: its element, and how it is read and edited. */
-const canvasTexts = {
-  shape(surface: Surface, edgeless: BlockComponent) {
-    const id = surface.addElement({ type: 'shape', xywh: '[0,0,100,100]' });
-    const shape = surface.getElementById(id) as ShapeElementModel;
-    return {
-      id,
-      read: () => shape.text?.toString() ?? '',
-      open: () => mountShapeTextEditor(shape, edgeless),
-    };
-  },
-  frame(surface: Surface, edgeless: BlockComponent) {
-    const id = doc.addBlock(
-      'affine:frame',
-      { xywh: '[0,0,200,200]', title: new Text() },
-      surface.id
-    );
-    const frame = doc.getModelById(id) as FrameBlockModel;
-    return {
-      id,
-      read: () => frame.props.title.toString(),
-      open: () => mountFrameTitleEditor(frame, edgeless),
-    };
-  },
-  group(surface: Surface, edgeless: BlockComponent) {
-    const child = surface.addElement({ type: 'shape', xywh: '[0,0,50,50]' });
-    const id = surface.addElement({
-      type: 'group',
-      title: new Y.Text(),
-      children: { [child]: true },
-    });
-    const group = surface.getElementById(id) as GroupElementModel;
-    return {
-      id,
-      read: () => group.title.toString(),
-      open: () => mountGroupTitleEditor(group, edgeless),
-    };
-  },
-  connector(surface: Surface, edgeless: BlockComponent) {
-    const id = surface.addElement({
-      type: 'connector',
-      source: { position: [0, 0] },
-      target: { position: [300, 200] },
-    });
-    const connector = surface.getElementById(id) as ConnectorElementModel;
-    return {
-      id,
-      read: () => connector.text?.toString() ?? '',
-      open: () => mountConnectorLabelEditor(connector, edgeless),
-    };
-  },
-  text(surface: Surface, edgeless: BlockComponent) {
-    const id = surface.addElement({
-      type: 'text',
-      xywh: '[0,0,32,32]',
-      text: new Y.Text(),
-    });
-    const text = surface.getElementById(id) as TextElementModel;
-    return {
-      id,
-      read: () => text.text.toString(),
-      open: () => mountTextElementEditor(text, edgeless),
-    };
-  },
-};
 
 describe('Undo in the texts of the canvas', () => {
   let edgeless: BlockComponent;

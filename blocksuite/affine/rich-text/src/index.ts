@@ -12,5 +12,6 @@ export {
   onModelTextUpdated,
   selectTextModel,
 } from './dom';
+export { focusPage } from './field-history';
 export { RichText } from './rich-text';
 export * from './utils';
