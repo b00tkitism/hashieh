@@ -2,6 +2,7 @@ import { installControlStyle } from './control-style';
 import { nativeControls } from './controls';
 import { formControls } from './form-controls';
 import { formFields } from './form-field';
+import { currentLanguage } from './i18n';
 import { invoke, type Lifetime } from './lifetime';
 import { sortables } from './sortable';
 
@@ -35,7 +36,7 @@ export function platformUI(lifetime: Lifetime) {
           : matchMedia(media[0]).matches
             ? 'dark'
             : 'light',
-      locale: root.lang || navigator.language,
+      locale: currentLanguage(),
       direction: getComputedStyle(root).direction === 'rtl' ? 'rtl' : 'ltr',
       reducedMotion: matchMedia(media[1]).matches,
       coarsePointer: matchMedia(media[2]).matches,
