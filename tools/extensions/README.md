@@ -31,22 +31,25 @@ The published branch stays as it is. You get a new branch `ext-upgrade-<name>`, 
    python3 -B packages/frontend/plugin-host/upgrade.py <commit ID> --branch ext-upgrade-review
    ```
 
-   If it ends with a line that starts with `{"release"`, go to step 4. Earlier decisions were used by themselves.
+   If it ends with a line that starts with `{"release"`, go to step 4. Earlier decisions were used by themselves. Beside each file that they settled, the tool says what AFFiNE did to it.
 
 3. **Decide, if it asks.** The command keeps a folder with the merged files, and prints its path, what to do in it and the command that goes on. That command saves the decisions in `packages/frontend/plugin-host/upgrades/`. Commit that folder on the release branch, so that the nightly check knows the decisions too.
 
    - A **file with conflict markers** needs one text that does what both sides want.
+   - A **new file** has to be named with `git add` in that folder. Files that git does not know there, such as the backups of an editor, are refused.
    - A **saved change that no longer fits** is printed with the lines that it removed and added. The file shows no markers for it, so write it in by hand if it is still needed.
+   - A **saved change for another AFFiNE** was made for a commit that is not part of this one, for example because AFFiNE rewrote its history. If it fits, it is already in the file. Take it out if it is wrong here.
    - **Our change is gone** means that AFFiNE now has the same text. If AFFiNE does the same as we did, name the file with `--drop <file>`.
    - **Changed limits and rules** are values of AFFiNE that our server code uses. Check that ours still fits. Running the command says that it does.
 
 4. **Read** the files listed under `Changed on both sides and merged by git`. Git joined their lines, but it does not know whether they still work together.
 
-5. **Set up a folder for the checks.**
+5. **Set up a folder for the checks.** Use the Node version from `.nvmrc`. `corepack enable` once gives you the Yarn version of the repository.
 
    ```sh
    git worktree add ../affine-review ext-upgrade-review
    cd ../affine-review
+   corepack enable
    yarn install --immutable
    ```
 
@@ -59,10 +62,10 @@ The published branch stays as it is. You get a new branch `ext-upgrade-<name>`, 
 8. **Correct what fails.** Commit the corrections on `ext-upgrade-review`. Then save them from the release branch, or the next run starts without them:
 
    ```sh
-   python3 -B packages/frontend/plugin-host/upgrade.py <commit ID> --result ext-upgrade-review --branch ext-upgrade-review-2
+   python3 -B packages/frontend/plugin-host/upgrade.py --result ext-upgrade-review --branch ext-upgrade-review-2
    ```
 
-   This gives a new branch with the corrections inside its three commits. Repeat the checks that failed.
+   This gives a new branch with the corrections inside its three commits. Repeat the checks that failed. The tool takes the AFFiNE that the branch was made for. If the fork itself has changed since, it stops and says how to repeat the corrections on a new branch.
 
 9. **Ready to push.** Push the last branch to the personal fork. This starts the **Extension host** workflow. When it passes, this branch is the new release branch, and the next move starts from it. That move removes the decisions that are no longer needed.
 
@@ -74,22 +77,22 @@ The tool finds AFFiNE's commit below the fork from the commit that added the hos
 
 These need no person: version and branding lines in the Xcode project, the translation percentages, which are counted again, and a new `PARSER_VERSION` of AFFiNE.
 
-It stops if the numbers of the two parsers could be mixed up, if a change of ours disappears without being named, if a limit that our Rust code uses changed, or if conflict markers are left. For limits it compares constants, and functions that our code names by their path, in AFFiNE's Rust code. It cannot notice a changed rule that our code only copies, such as the accepted form of a file key. The checks of the server have to show that.
+It ends without an error only if every saved decision is in the result or is in AFFiNE by now, or if it has named the decision as not needed. It stops if the numbers of the two parsers could be mixed up, if a change of ours disappears without being named, if a limit that our Rust code uses changed, or if conflict markers are left. For limits it compares constants, and functions that our code names by their path, in AFFiNE's Rust code. It cannot notice a changed rule that our code only copies, such as the accepted form of a file key. The checks of the server have to show that.
 
-A saved decision is a small patch in `upgrades/<AFFiNE commit>/<path of the file>.patch`. It contains both sides of the conflict, so it only fits exactly the same one. If AFFiNE changes the place again, the tool asks again. Text above the patch explains it; `--note` writes it there.
+A saved decision is a small patch in `upgrades/<AFFiNE commit>/<path of the file>.patch`. It contains both sides of the conflict, so it only fits exactly the same one, and only in the same function or class. If AFFiNE changes the place again, or deletes the file, the tool asks again. For each file only the last decision counts; an older one never takes its place. Text above the patch explains it; `--note` writes it there.
 
 `--current-base` checks the fork on the AFFiNE that it already uses. The workflow does this for each push, and moves to the newest `canary` every night. If a person has to decide, the job **upstream** fails and names the files in an annotation, which people without an account can read as well. GitHub only runs the schedule of the default branch.
 
 ### Going back
 
-The server remembers which files each document uses, together with the number of the parser that found them. It deletes unused files only on the word of its own number. AFFiNE counts 1, 2, 3. Ours is `1,000,000 × plugin number + AFFiNE's number`, for example 1,000,003, so the two never share one.
+The server remembers which files each document uses, together with the number of the parser that found them. It deletes unused files only on the word of its own number. AFFiNE counts 1, 2, 3. Ours is `1,000,000 × plugin number + AFFiNE's number`, for example 2,000,003, so the two never share one.
 
 - **From V11 (number 3) to this version:** all documents are read again before anything is deleted.
 - **From this version back to V11, or to AFFiNE itself:** they are read again there too. But those servers do not know the references of plugins, and delete files that only plugins use once they are older than 30 days. Restore the backup of the files together with that of the database.
 
 ## Local checks
 
-Use the Node version from `.nvmrc`, Corepack and the checked-in Yarn version. Run from the fork root:
+Use the Node version from `.nvmrc`, and `corepack enable` for the checked-in Yarn version. Run `npm ci` in `../extensions` first. Then, from the fork root:
 
 ```sh
 yarn install --immutable
@@ -100,17 +103,19 @@ node packages/frontend/plugin-host/test/sdk-contract.mjs ../extensions
 npm --prefix ../extensions run test:host -- ../affine
 npm --prefix ../extensions run test:kit -- ../affine
 npm --prefix ../extensions run upgrade -- ../affine
-yarn playwright install chromium webkit
+yarn playwright install --with-deps chromium webkit
 PUBLIC_PATH=/ yarn affine @affine/web build
-npm --prefix ../extensions run test:native -- ../affine
-npm --prefix ../extensions run test:native -- ../affine --webkit
+CI=1 npm --prefix ../extensions run test:native -- ../affine
+CI=1 npm --prefix ../extensions run test:native -- ../affine --webkit
 node packages/frontend/plugin-host/test/e2e.mjs
 node packages/frontend/plugin-host/test/catalog-ui.mjs
 node packages/frontend/plugin-host/test/transfer.mjs
 node packages/frontend/plugin-host/test/local-suite.mjs
 ```
 
-The SDK commands assume sibling `affine` and `extensions` checkouts with dependencies installed. The SDK upgrade check is read-only by default. Review declaration drift and shared module identity before regenerating anything. The workflow pins the external SDK separately.
+`--with-deps` also installs the system libraries of the browsers and asks for your password. Without `CI=1`, the native check only uses packages that npm has in its cache, and fails on a new machine.
+
+The SDK commands assume sibling `affine` and `extensions` checkouts. The SDK upgrade check is read-only by default. Review declaration drift and shared module identity before regenerating anything. The workflow pins the external SDK separately.
 
 The last command serves the production bundle at an ephemeral loopback origin. It passes additional arguments to Playwright, e.g. `all-page.spec.ts` or `--workers=1`. The isolated web run allows 90 seconds per test, 20 seconds per action or assertion, and one retry. The normal upstream dev-server defaults stay unchanged. Set `AFFINE_SUITE_DIST` to test another app bundle. After building mobile web, use `node packages/frontend/plugin-host/test/local-suite.mjs --mobile --project="Mobile Chrome"`. Both runners avoid port 8080.
 
@@ -140,7 +145,8 @@ docker run -d --name affine-check-redis -p 127.0.0.1:6379:6379 redis:7-alpine
 export INVALIDATION_REDIS_URL=redis://localhost:6379/ REDIS_SERVER_HOST=localhost
 echo '{"indexer":{"enabled":true,"provider":{"type":"embedded","endpoint":""}}}' > packages/backend/server/config.json
 
-# The server's own module
+# The server's own module. The database needs a few seconds to start.
+until docker exec affine-check-db pg_isready -q -h 127.0.0.1; do sleep 1; done
 docker exec affine-check-db createdb -U affine rust
 export DATABASE_URL=postgresql://affine:affine@localhost:5432/rust
 yarn workspace @affine/server prisma migrate deploy

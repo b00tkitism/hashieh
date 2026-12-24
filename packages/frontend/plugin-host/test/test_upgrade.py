@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -11,7 +12,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+TOOL = str(Path(__file__).resolve().parents[1] / "upgrade.py")
+sys.path.insert(0, str(Path(TOOL).parent))
 from upgrade import (COUNTS, GENERATED, HOST, PARSER, PATCHES, PLUGIN_REFS, PROJECT, RESOURCES, RUST, SAVED,
                      NeedsPerson, annotate, check_parser_version, finish, fork_base, fork_series, git, go_on,
                      paths, raise_parser_version, rehearse, translation_counts)
@@ -80,6 +82,17 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(sorted(stopped.exception.files), sorted(files))
         folder, = self.kept.iterdir()
         return str(stopped.exception), folder
+
+    def correct(self, target, files, *others):
+        """Correct the result on a branch and save it, as the README says. Return the target."""
+        name = f"ext-upgrade-{len(git(self.repo, 'branch').splitlines())}"
+        rehearse(self.repo, target, name)
+        git(self.repo, "switch", name)
+        self.commit(files, *others)
+        git(self.repo, "switch", "source")
+        rehearse(self.repo, target, result=name)
+        self.release = self.commit({}, SAVED)
+        return target
 
     def show(self, branch, path):
         return git(self.repo, "show", branch + ":" + path)
@@ -154,7 +167,7 @@ class UpgradeTest(unittest.TestCase):
         go_on(self.repo, folder, (), None)
         rehearse(self.repo, clash)
         self.assertEqual(rehearse(self.repo, later)["saved"], report["saved"])
-        # An AFFiNE without that commit does not get the change that belongs to it.
+        # An AFFiNE without these commits has no such conflicts.
         self.assertEqual(rehearse(self.repo, self.upstream({"new": "new\n"}))["saved"], {})
 
         # Once the fork stands on the new AFFiNE, the next move removes the old decisions.
@@ -198,6 +211,130 @@ class UpgradeTest(unittest.TestCase):
         self.assertNotIn("<<<<<<<", (folder / "file").read_text())
         self.assertIn("      -b\n      +b fork\n", message)
         shutil.rmtree(folder)
+
+    def test_an_older_decision_never_replaces_the_last_one(self):
+        def text(one, two, last="line 19"):
+            return one + "\n" + "".join(f"line {number}\n" for number in range(19)) + last + "\n" + two + "\n"
+
+        self.grow({"file": text("one", "two")}, {"chat": "fork\n"})
+        first = self.correct(self.upstream({"up": "1\n"}), {"file": text("one fixed", "two")})
+        second = self.correct(self.upstream({"up": "2\n"}, first), {"file": text("one fixed", "two fixed")})
+        third = self.upstream({"file": text("one", "two", "new")}, second)
+        message, folder = self.stop(third, "file")
+        self.assertIn("fits only in part, and that part is done", message)
+        self.assertIn("      -two\n      +two fixed\n", message)
+        self.assertEqual((folder / "file").read_text(), text("one fixed", "two", "new"))
+        shutil.rmtree(folder)
+        # What AFFiNE has by now is not missing.
+        report = rehearse(self.repo, self.upstream({"file": text("one", "two fixed")}, second), "ext-upgrade-last")
+        self.assertEqual(report["saved"], {"file": second[:10]})
+        self.assertEqual(self.show("ext-upgrade-last", "file"), text("one fixed", "two fixed").rstrip())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rehearse(self.repo, first)["saved"], {"file": first[:10]})
+            self.assertEqual(rehearse(self.repo, self.upstream({"x": "x\n"}), look=True)["open"], ["file"])
+        self.assertIn("belongs to an AFFiNE that is not part of this one", out.getvalue())
+
+    def test_a_decision_for_a_history_that_affine_rewrote_is_asked_again(self):
+        self.correct(self.upstream({"up": "1\n"}), {"editor": "corrected\n"})
+        rewritten = self.upstream({"up": "1\n", "other": "2\n"})
+        message, folder = self.stop(rewritten, "editor")
+        self.assertIn("fits, and is done. Is it still right?", message)
+        go_on(self.repo, folder, (), None)
+        # The answer takes the place of the old decision.
+        self.release = self.commit({}, SAVED)
+        self.assertEqual(rehearse(self.repo, rewritten)["saved"], {"editor": rewritten[:10]})
+
+    def test_what_affine_did_to_a_file_is_always_said(self):
+        words = "".join(f"line {number}\n" for number in range(20))
+        names = ("deleted", "moved", "changed")
+        self.grow({name: words.replace("line", name) for name in names},
+                  {name: "fork\n" + words.replace("line", name) for name in names})
+        first = self.correct(self.upstream({"up": "1\n"}),
+                             {name: "fork\nfixed\n" + words.replace("line", name) for name in names})
+        changed = self.upstream({"changed": words.replace("line", "changed") + "new\n"}, first)
+        git(self.repo, "switch", "--detach", changed)
+        git(self.repo, "rm", "-q", "deleted")
+        git(self.repo, "mv", "moved", "renamed")
+        git(self.repo, "commit", "-m", "Delete and move")
+        target = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "switch", "source")
+        message, folder = self.stop(target, "deleted", "moved")
+        self.assertIn("deleted in AFFiNE and modified in fork", message)
+        self.assertIn("AFFiNE moved it to renamed", message)
+        fixed = "fork\nfixed\n" + words.replace("line", "moved")
+        (folder / "renamed").write_text(fixed)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            report = go_on(self.repo, folder, (), None, "ext-upgrade-said")
+        self.assertIn("changed: AFFiNE has changed it since. Read it too", out.getvalue())
+        self.assertRegex(out.getvalue(), "deleted: CONFLICT .*deleted in AFFiNE and modified in fork")
+        self.assertEqual(report["saved"].keys(), {*names, "renamed"})
+        self.assertEqual(self.show("ext-upgrade-said", "renamed"), fixed.rstrip())
+
+    def test_a_decision_stays_in_the_function_it_was_made_in(self):
+        def function(name, line):
+            return f"fn {name} {{\n  a\n  b\n  c\n  {line}\n  d\n  e\n  f\n}}\n"
+
+        self.grow({"file": function("ours", "LIMIT")}, {"chat": "fork\n"})
+        first = self.correct(self.upstream({"up": "1\n"}), {"file": function("ours", "LIMIT * 2")})
+        target = self.upstream({"file": function("ours", "BOUND") + function("other", "LIMIT")}, first)
+        message, folder = self.stop(target, "file")
+        self.assertIn("      -  LIMIT\n      +  LIMIT * 2\n", message)
+        self.assertNotIn("* 2", (folder / "file").read_text())
+        shutil.rmtree(folder)
+
+    def test_a_result_only_counts_for_what_it_was_made_of(self):
+        first = self.upstream({"up": "1\n"})
+        second = self.upstream({"up": "2\n", "security": "fix\n"}, first)
+        rehearse(self.repo, first, "ext-upgrade-first")
+        git(self.repo, "switch", "ext-upgrade-first")
+        self.commit({"editor": "corrected\n"})
+        git(self.repo, "switch", "source")
+        command = f"made for AFFiNE {first}.*\n  python3 .* {first} --result ext-upgrade-first"
+        with self.assertRaisesRegex(RuntimeError, command):
+            rehearse(self.repo, second, result="ext-upgrade-first")
+        self.assertFalse((self.repo / SAVED).exists())
+        # A saved decision is no change of the fork, but this is.
+        self.release = self.commit({SAVED + "x": "\n", "chat": "later fix\n"})
+        command = "would lose this:\n  chat\n(.*\n)+  git cherry-pick .{10}..ext-upgrade-first"
+        with self.assertRaisesRegex(RuntimeError, command):
+            rehearse(self.repo, first, result="ext-upgrade-first")
+        with self.assertRaisesRegex(RuntimeError, "exactly one commit"):
+            rehearse(self.repo, first, result=first)
+        with self.assertRaisesRegex(RuntimeError, "Commit the corrections to the fork itself"):
+            rehearse(self.repo, None, result="ext-upgrade-first")
+
+    def test_only_what_git_knows_is_taken_from_the_folder(self):
+        target = self.upstream({"editor": "upstream\n", ".gitignore": "ignored\n"})
+        _, folder = self.stop(target, "editor")
+        for name in ("editor", "editor.orig", "ignored", "run.sh"):
+            (folder / name).write_text("new\n")
+        (folder / "run.sh").chmod(0o755)
+        (folder / "chat").chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, "and delete the others:\neditor.orig\nignored\nrun.sh$"):
+            go_on(self.repo, folder, (), None)
+        (folder / "editor.orig").unlink()
+        git(folder, "add", "-f", "run.sh", "ignored")
+        report = go_on(self.repo, folder, (), None, "ext-upgrade-taken")
+        self.assertEqual(report["saved"].keys(), {"editor", "run.sh", "ignored", "chat"})
+        for name, mode in {"editor": "100644", "run.sh": "100755", "chat": "100755", "ignored": "100644"}.items():
+            self.assertTrue(git(self.repo, "ls-tree", "ext-upgrade-taken", name).startswith(mode), name)
+
+    def test_an_option_that_does_nothing_is_refused(self):
+        for options in (["--look", "--branch", "ext-upgrade-a"], ["--drop", "a"], ["--note", "a"],
+                        ["--look", "--result", "a"], ["--current-base", "--result", "a"], ["--continue", "a", "--look"],
+                        ["--continue", "a", "--result", "a"], ["--continue", "a", "--allow-divergent"]):
+            run = subprocess.run([sys.executable, "-B", TOOL, *options], capture_output=True, text=True)
+            self.assertEqual((run.returncode, "has no meaning" in run.stderr), (2, True), options)
+
+    def test_the_branch_can_be_named_later(self):
+        target = self.upstream({"editor": "upstream\n"})
+        _, folder = self.stop(target, "editor", branch="ext-upgrade-taken")
+        (folder / "editor").write_text("both\n")
+        git(self.repo, "branch", "ext-upgrade-taken")
+        with self.assertRaisesRegex(RuntimeError, "already exists"):
+            go_on(self.repo, folder, (), None)
+        self.assertFalse((self.repo / SAVED).exists())
+        self.assertEqual(go_on(self.repo, folder, (), None, "ext-upgrade-free")["branch"], "ext-upgrade-free")
 
     def test_files_that_one_side_deleted(self):
         self.grow({"taken": "a\n", "kept": "a\n", "edited": "a\n", "ours": "a\n"},
@@ -288,6 +425,22 @@ class UpgradeTest(unittest.TestCase):
         message, folder = self.stop(again)
         self.assertIn("-const MAX_BYTES: usize = 32;\n    +const MAX_BYTES: usize = 16;", message)
         shutil.rmtree(folder)
+
+    def test_a_result_does_not_sign_off_limits_unseen(self):
+        limit = "const MAX_THINGS: usize = %d;\n"
+        self.grow({RUST + "limits.rs": limit % 10}, {RUST + "ours.rs": "fn a() {}\n"})
+        target = self.upstream({RUST + "limits.rs": limit % 5})
+        rehearse(self.repo, target, "ext-upgrade-limits")
+        git(self.repo, "switch", "ext-upgrade-limits")
+        self.commit({RUST + "ours.rs": "fn a() { MAX_THINGS }\n"})
+        git(self.repo, "switch", "source")
+        with self.assertRaisesRegex(NeedsPerson, "(?s)-const MAX_THINGS: usize = 10;.*--continue"):
+            rehearse(self.repo, target, result="ext-upgrade-limits")
+        self.assertFalse((self.repo / SAVED).exists())
+        folder, = self.kept.iterdir()
+        go_on(self.repo, folder, (), None)
+        self.assertIn("MAX_THINGS: usize = 5", (self.repo / SAVED / target[:10] / "reviewed.txt").read_text())
+        rehearse(self.repo, target)
 
     def test_github_shows_the_files_to_everyone(self):
         with patch.dict("os.environ", GITHUB_ACTIONS="true"), contextlib.redirect_stdout(io.StringIO()) as out:
