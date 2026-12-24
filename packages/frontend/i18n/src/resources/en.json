@@ -1537,7 +1537,6 @@
   "com.affine.plugins.sdk-version": "SDK {{version}}",
   "com.affine.plugins.optional": "Optional: {{names}}",
   "com.affine.plugins.rollback-to": "Roll back to {{version}}",
-  "com.affine.plugins.update-to": "Update to {{version}}",
   "com.affine.plugins.permission.new-server": "Server {{server}}",
   "com.affine.plugins.permission.new-ai-action": "AI action {{id}} ({{kind}})",
   "com.affine.plugins.permission.new-ai-action-network": "AI action {{id}} ({{kind}}, uses the network)",

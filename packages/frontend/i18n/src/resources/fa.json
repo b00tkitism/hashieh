@@ -2484,7 +2484,6 @@
   "com.affine.plugins.sdk-version": "SDK {{version}}",
   "com.affine.plugins.optional": "اختیاری: {{names}}",
   "com.affine.plugins.rollback-to": "بازگشت به {{version}}",
-  "com.affine.plugins.update-to": "به‌روزرسانی به {{version}}",
   "com.affine.plugins.permission.new-server": "سرور {{server}}",
   "com.affine.plugins.permission.new-ai-action": "کنش هوش مصنوعی {{id}} ({{kind}})",
   "com.affine.plugins.permission.new-ai-action-network": "کنش هوش مصنوعی {{id}} ({{kind}}، از شبکه استفاده می‌کند)",

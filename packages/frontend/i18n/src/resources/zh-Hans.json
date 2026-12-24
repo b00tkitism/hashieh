@@ -2967,7 +2967,6 @@
   "com.affine.plugins.sdk-version": "SDK {{version}}",
   "com.affine.plugins.optional": "可选：{{names}}",
   "com.affine.plugins.rollback-to": "回退到 {{version}}",
-  "com.affine.plugins.update-to": "更新到 {{version}}",
   "com.affine.plugins.permission.new-server": "服务器 {{server}}",
   "com.affine.plugins.permission.new-ai-action": "AI 操作 {{id}}（{{kind}}）",
   "com.affine.plugins.permission.new-ai-action-network": "AI 操作 {{id}}（{{kind}}，使用网络）",

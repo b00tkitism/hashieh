@@ -2986,7 +2986,6 @@
   "com.affine.plugins.sdk-version": "SDK {{version}}",
   "com.affine.plugins.optional": "اختياري: {{names}}",
   "com.affine.plugins.rollback-to": "الرجوع إلى {{version}}",
-  "com.affine.plugins.update-to": "التحديث إلى {{version}}",
   "com.affine.plugins.permission.new-server": "الخادم {{server}}",
   "com.affine.plugins.permission.new-ai-action": "إجراء ذكاء اصطناعي {{id}} ({{kind}})",
   "com.affine.plugins.permission.new-ai-action-network": "إجراء ذكاء اصطناعي {{id}} ({{kind}}، يستخدم الشبكة)",
