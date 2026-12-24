@@ -4,7 +4,12 @@ import { PluginError, storageError } from './errors';
 import { copy, type Json, stableText } from './json';
 import { assertSynchronous, type Lifetime, Signal } from './lifetime';
 import type { AccountStorage, Entry, Options } from './plugin';
-import { describeErrors, secretNames, settingOf } from './settings-schema';
+import {
+  describeErrors,
+  emptySettings,
+  secretNames,
+  settingOf,
+} from './settings-schema';
 import {
   type Formats,
   isSettings,
@@ -317,14 +322,23 @@ export class PluginPreferences {
     secretNames(entry.source.schema).forEach(key => delete settings[key]);
     const { validate } = entry;
     if (validate && !validate(settings)) {
-      for (const error of validate.errors ?? []) {
-        const key = settingOf(error);
-        if (key !== undefined) {
-          delete settings[key];
+      const dropWrong = (from: Settings) => {
+        for (const error of validate.errors ?? []) {
+          const key = settingOf(error);
+          if (key !== undefined && Object.hasOwn(from, key)) {
+            delete settings[key];
+          }
         }
-      }
+      };
+      dropWrong(settings);
+      // Not in the form, which would save them as if the user had chosen them.
+      const { schema } = entry.source;
+      const empty = without(emptySettings(schema), Object.keys(settings));
+      Object.assign(settings, empty);
       // Fills in the defaults of what was just removed.
-      validate(settings);
+      if (!validate(settings)) {
+        dropWrong(empty);
+      }
     }
     return settings;
   }

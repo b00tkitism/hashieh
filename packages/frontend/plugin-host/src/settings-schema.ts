@@ -1,7 +1,12 @@
 import Ajv, { type ErrorObject } from 'ajv';
 
 type Schema = Record<string, unknown>;
-type Property = { type?: unknown; format?: unknown };
+type Property = {
+  type?: unknown;
+  format?: unknown;
+  enum?: unknown;
+  default?: unknown;
+};
 
 const propertiesOf = (schema: Schema | undefined) =>
   (schema?.properties ?? {}) as Record<string, Property>;
@@ -11,6 +16,33 @@ export const secretNames = (schema: Schema | undefined) =>
   Object.entries(propertiesOf(schema)).flatMap(([key, property]) =>
     property?.format === 'secret' ? [key] : []
   );
+
+/**
+ * Required settings without a default start as what the form shows for them:
+ * off, or an empty text. The others have to be chosen.
+ */
+export function emptySettings(schema: Schema | undefined) {
+  const required: unknown[] = Array.isArray(schema?.required)
+    ? schema.required
+    : [];
+  const empty: Record<string, false | ''> = {};
+  for (const [key, property] of Object.entries(propertiesOf(schema))) {
+    const { type, format, default: initial, enum: values } = property;
+    if (
+      required.includes(key) &&
+      initial === undefined &&
+      !values &&
+      !['color', 'date', 'secret'].includes(format as string)
+    ) {
+      if (type === 'boolean') {
+        empty[key] = false;
+      } else if (type === 'string') {
+        empty[key] = '';
+      }
+    }
+  }
+  return empty;
+}
 
 export function compileSettings(schema: Schema, canKeepSecrets: boolean) {
   if (schema.type !== 'object') {

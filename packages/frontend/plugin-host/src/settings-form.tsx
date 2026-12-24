@@ -332,24 +332,6 @@ export function SettingsForm({
   // have changed other settings between opening the form and pressing Save.
   function currentValues() {
     const values = runtime.settings(id, workspace);
-    for (const key of required) {
-      const field = fields[key];
-      if (
-        !field ||
-        field.enum ||
-        field.format === 'color' ||
-        field.format === 'date' ||
-        isSecret(key) ||
-        values[key] !== undefined
-      ) {
-        continue;
-      }
-      if (field.type === 'boolean') {
-        values[key] = false;
-      } else if (field.type === 'string') {
-        values[key] = '';
-      }
-    }
     for (const [key, { value }] of Object.entries(edits)) {
       if (value === undefined) {
         delete values[key];

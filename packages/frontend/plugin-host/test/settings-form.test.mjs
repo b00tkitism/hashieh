@@ -96,6 +96,7 @@ async function open(t_, host) {
   const element = document.createElement('div');
   document.body.append(element);
   const root = createRoot(element);
+  const { schema } = host.entries.get(id).source;
   await act(async () =>
     root.render(createElement(SettingsForm, { runtime: host, id, schema }))
   );
@@ -304,6 +305,92 @@ test('the form says when others have the settings of a newer version', async t_ 
   await form.save();
   assert.equal(host.settings(id, true).size, 3);
   assert.equal(saved.get(`${id}@2:size`), 7);
+});
+
+for (const settingsVersion of [1, 2])
+  for (const apart of [true, false])
+    test(`the form saves no setting that nobody touched (format ${settingsVersion}, ${apart ? 'apart' : 'in turns'})`, async t_ => {
+      const given = {
+        type: 'object',
+        required: ['strict', 'note'],
+        properties: {
+          strict: { type: 'boolean' },
+          note: { type: 'string' },
+          label: { type: 'string' },
+        },
+      };
+      const member = async (clientID, version) => {
+        const host = await start({ given, settingsVersion: version });
+        const ctx = await host.activate(id);
+        const rootYDoc = new Y.Doc();
+        // At a conflict the higher one wins.
+        rootYDoc.clientID = clientID;
+        host.binding.set({
+          id: 'shared',
+          rootYDoc,
+          docCollection: {
+            docs: new Map(),
+            slots: {
+              docListUpdated: { subscribe: () => ({ unsubscribe() {} }) },
+            },
+          },
+        });
+        t_.after(() => host.binding.set());
+        return { host, ctx, doc: rootYDoc };
+      };
+      const one = await member(2, settingsVersion);
+      const other = await member(1, 1);
+      const sync = () => {
+        Y.applyUpdate(one.doc, Y.encodeStateAsUpdate(other.doc));
+        Y.applyUpdate(other.doc, Y.encodeStateAsUpdate(one.doc));
+      };
+      const form = await open(t_, one.host);
+      await form.press(form.element.querySelector('label > input'));
+      await form.type('label', 'x');
+      await form.save();
+      assert.deepEqual(form.notices, [
+        texts['com.affine.plugins.settings-saved'],
+      ]);
+      assert.deepEqual(
+        [...one.doc.getMap('plugin-settings').keys()],
+        [`${id}@${settingsVersion}:label`]
+      );
+      // The plugin gets what the form shows, and can save as well.
+      assert.equal(one.ctx.settings.get('strict', 'workspace'), false);
+      assert.equal(one.ctx.settings.get('note', 'workspace'), '');
+      one.ctx.settings.set('label', 'y', 'workspace');
+      if (!apart) {
+        sync();
+      }
+      other.ctx.settings.set('strict', true, 'workspace');
+      other.ctx.settings.set('note', 'z', 'workspace');
+      sync();
+      assert.deepEqual(one.host.settings(id, true), {
+        strict: true,
+        note: 'z',
+        label: 'y',
+      });
+    });
+
+test('a required text that may not be empty has to be entered', async t_ => {
+  const host = await start({
+    given: {
+      type: 'object',
+      required: ['key', 'on'],
+      properties: {
+        key: { type: 'string', minLength: 1 },
+        on: { type: 'boolean', default: true },
+      },
+    },
+  });
+  await host.activate(id);
+  assert.deepEqual(host.settings(id), { on: true });
+  const form = await open(t_, host);
+  await form.save();
+  assert.match(form.problem('key'), /needs a value/);
+  await form.type('key', 'k');
+  await form.save();
+  assert.deepEqual(host.settings(id), { on: true, key: 'k' });
 });
 
 test('a secret can be cleared, and is not offered for the workspace', async t_ => {
