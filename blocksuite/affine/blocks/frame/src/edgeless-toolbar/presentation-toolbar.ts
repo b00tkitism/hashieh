@@ -167,15 +167,27 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     const { viewportElement } = this.edgeless.std.get(ViewportElementProvider);
     const state = this._state;
     const isFull = this._isFullScreen;
-    if (
-      isFull === state.isFull ||
-      (fullscreenElement &&
-        !isFull &&
-        (isInside(fullscreenElement, viewportElement) ||
-          isInside(fullscreenElement, this.edgeless)))
-    ) {
+    const hadPart = state.hasPart;
+    state.hasPart =
+      !!fullscreenElement &&
+      !isFull &&
+      (isInside(fullscreenElement, viewportElement) ||
+        isInside(fullscreenElement, this.edgeless));
+    if (hadPart && !state.hasPart && this._isPresenting) {
+      // It had the focus, and the editor does not get the keys back by itself.
+      this.edgeless.std.event.active = true;
+    }
+    if (state.hasPart || isFull === state.isFull) {
       return;
     }
+    // The size of the view follows a moment later.
+    const { run } = state;
+    setTimeout(() => {
+      // Another presentation can have started since.
+      if (state.run === run) {
+        state.toolbar?._moveToCurrentFrame(true);
+      }
+    }, 400);
     state.isFull = isFull;
     return isFull ? 'entered' : 'left';
   }
@@ -336,7 +348,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
   private get _state() {
     let state = states.get(this.edgeless);
     if (!state) {
-      const created: PresentationState = { hasEnded: true };
+      const created: PresentationState = { hasEnded: true, run: 0 };
       states.set(this.edgeless, created);
       // The editor can close during a pause.
       this.edgeless.disposables.add(() => created.pause?.abort());
@@ -362,6 +374,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     super.connectedCallback();
 
     const { _disposables } = this;
+    this._state.toolbar = this;
 
     _disposables.add(
       effect(() => {
@@ -387,6 +400,8 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             state.source = undefined;
             state.place = undefined;
             state.isFull = this._isFullScreen;
+            state.hasPart = false;
+            state.run++;
           }
           const isAlreadyFullscreen = !!document.fullscreenElement;
 
@@ -546,12 +561,6 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
         }
       }
 
-      setTimeout(() => {
-        // Another presentation can have started, with a toolbar of its own.
-        if (this.isConnected || !this._isPresenting) {
-          this._moveToCurrentFrame(true);
-        }
-      }, 400);
       this.slots.fullScreenToggled.next();
     });
 
@@ -732,6 +741,12 @@ type PresentationState = {
   hasEnded: boolean;
   /** Whether the editor filled the screen after the last change. */
   isFull?: boolean;
+  /** Whether something on a frame does. */
+  hasPart?: boolean;
+  /** Counts the presentations of this editor. */
+  run: number;
+  /** The newest one. During a pause it is off the page. */
+  toolbar?: PresentationToolbar;
   /** Shows these frames in place of all, until another one starts. */
   source?: { frames(): FrameBlockModel[]; onEnd(): void };
   /** Where the next toolbar goes on. */

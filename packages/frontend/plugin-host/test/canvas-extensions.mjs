@@ -1452,6 +1452,90 @@ await check(
   }
 );
 
+await check('a frame fits the screen after an early tap', async page => {
+  await open(page);
+  await frames(page);
+  await page.evaluate(() => {
+    const { requestFullscreen } = Element.prototype;
+    Element.prototype.requestFullscreen = async function (...args) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      return requestFullscreen.apply(this, args);
+    };
+  });
+  const zoom = () => page.evaluate(() => canvas.viewport().zoom);
+  const begin = () =>
+    page.evaluate(async () => {
+      window.show = await canvas.present({ frames: [frames3[1], frames3[2]] });
+    });
+  const isFull = () => page.waitForFunction(() => document.fullscreenElement);
+  const taps = {
+    none: isFull,
+    early: async () => {
+      await page.keyboard.down('Space');
+      await isFull();
+      await page.keyboard.up('Space');
+    },
+    space: async () => {
+      await isFull();
+      await page.waitForTimeout(100);
+      await page.keyboard.press('Space');
+    },
+    middle: async () => {
+      await isFull();
+      await page.waitForTimeout(100);
+      await page.mouse.click(400, 300, { button: 'middle' });
+    },
+  };
+  let right;
+  for (const [name, tap] of Object.entries(taps)) {
+    await begin();
+    await tap();
+    await page.waitForTimeout(1200);
+    right ??= await zoom();
+    assert.deepEqual([name, await zoom()], [name, right]);
+    await page.evaluate(() => show.dispose());
+    await page.waitForFunction(() => !document.fullscreenElement);
+    await page.waitForTimeout(600);
+  }
+});
+
+await check(
+  'the keys work again after an embed filled the screen',
+  async page => {
+    await open(page);
+    await frames(page);
+    await page.evaluate(() => {
+      const { x, y } = gfx.getElementById(frames3[0]).elementBound;
+      stores.a.addBlock(
+        'affine:embed-html',
+        { html: '<p>Hello</p>', xywh: `[${x + 60},${y + 60},200,120]` },
+        gfx.surface.id
+      );
+    });
+    await startShow(page, { frames: [0, 1, 2] });
+    const { x, y } = await page.evaluate(() => {
+      const embed = editor.querySelector(
+        'affine-embed-edgeless-html-block, affine-embed-html-block'
+      );
+      const { left, top, width, height } = embed.getBoundingClientRect();
+      return { x: left + width / 2, y: top + height / 2 };
+    });
+    const isPart = () =>
+      page.evaluate(() => !document.fullscreenElement.contains(gfx.std.host));
+    await page.mouse.dblclick(x, y);
+    await page.waitForTimeout(600);
+    assert.equal(await isPart(), true);
+    await leaveFull(page);
+    await page.waitForTimeout(600);
+    assert.equal(await isPart(), false);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(300);
+    assert.equal(await barText(page), '2 / 3');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => seen.at(-1) === 'end');
+  }
+);
+
 await check('a move of the view can be animated', async page => {
   await open(page);
   const move = () =>
