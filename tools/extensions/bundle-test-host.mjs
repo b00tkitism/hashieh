@@ -48,6 +48,7 @@ export {
 export { connectorWatcherExtension } from './blocksuite/affine/gfx/connector/src/connector-watcher';
 export { EdgelessCRUDExtension } from '@blocksuite/affine/blocks/surface';
 export { EditPropsStore } from '@blocksuite/affine/shared/services';
+export { BaseTool, ToolController } from '@blocksuite/affine/std/gfx';
 `;
 
 const appParts = `
