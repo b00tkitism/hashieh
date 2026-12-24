@@ -311,6 +311,72 @@ test('a slow language file does not hold startup, and its texts still arrive', a
   await wait(() => host.revision > revision);
 });
 
+test('a slow fallback file does not hold back the texts of the language', async t => {
+  const window = new Window();
+  t.after(() => window.close());
+  const { document } = window;
+  document.documentElement.lang = 'fa';
+  const device = createDevice(root, {
+    BUILD_CONFIG: {},
+    window,
+    document,
+    navigator: { language: 'fa', userAgent: '' },
+    MutationObserver: window.MutationObserver,
+  });
+  const files = {
+    'en.json': JSON.stringify({ name: 'Greeter', about: 'Greets' }),
+    'fa.json': JSON.stringify({ name: 'سلام‌گو' }),
+    'de.json': JSON.stringify({ name: 'Grüßer' }),
+  };
+  device.release(
+    id,
+    '1.0.0',
+    {
+      name: '%name%',
+      description: '%about%',
+      locales: { en: 'en.json', fa: 'fa.json', de: 'de.json' },
+    },
+    files
+  );
+  // The fallback and the language in use answer only when released.
+  const held = new Map();
+  device.respond = url => {
+    const file = ['en.json', 'fa.json'].find(name =>
+      new URL(url).pathname.endsWith('/' + name)
+    );
+    return (
+      file &&
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            held.set(file, () => {
+              controller.enqueue(new TextEncoder().encode(files[file]));
+              controller.close();
+            });
+          },
+        })
+      )
+    );
+  };
+  const open = await device.open();
+  const { host } = await open();
+  const { manifest } = host.entries.get(id);
+  let revision = host.revision;
+  held.get('fa.json')();
+  await wait(() => manifest.name === 'سلام‌گو');
+  await wait(() => host.revision > revision);
+  revision = host.revision;
+  document.documentElement.lang = 'de';
+  await wait(() => manifest.name === 'Grüßer');
+  await wait(() => host.revision > revision);
+  // What the language lacks still waits for the fallback.
+  assert.equal(manifest.description, '%about%');
+  revision = host.revision;
+  held.get('en.json')();
+  await wait(() => manifest.description === 'Greets');
+  await wait(() => host.revision > revision);
+});
+
 test('an installed plugin keeps every language for use offline', async t => {
   const window = new Window();
   t.after(() => window.close());

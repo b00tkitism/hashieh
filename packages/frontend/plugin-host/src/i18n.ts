@@ -91,21 +91,39 @@ export class Translations {
     return job;
   }
 
-  /** Read the texts of a language. Resolves to whether they changed. */
+  /**
+   * Read the texts of a language. Listeners hear of its own texts as soon as
+   * they are read. Resolves once the fallback is read too, to whether the texts
+   * changed.
+   */
   async use(language: string) {
     this.language = language;
     const tags = Object.keys(this.files);
     const chosen = matchLocale(tags, language);
     const before = this.loaded.size;
-    await Promise.all(
-      [...new Set([tags[0], chosen])]
-        .filter(tag => tag !== undefined)
-        .filter(tag => !this.loaded.has(tag))
-        .map(tag => this.load(tag))
-    );
+    const shown = this.shown;
+    const read = (tag: string | undefined) =>
+      tag === undefined || this.loaded.has(tag) ? undefined : this.load(tag);
+    const fallback = read(tags[0]);
+    // A slow fallback must not hold back the texts of the language itself.
+    await read(chosen);
+    if (chosen !== undefined && this.loaded.has(chosen)) {
+      this.show(language, chosen);
+    }
+    await fallback;
+    this.show(language, chosen);
     // A later change of language has taken over.
     if (this.language !== language) {
       return false;
+    }
+    const switched = shown !== undefined && shown !== this.shown;
+    return switched || this.loaded.size > before;
+  }
+
+  /** Use the texts that are read, unless the language has changed again. */
+  private show(language: string, chosen: string | undefined) {
+    if (this.language !== language) {
+      return;
     }
     this.chosen = chosen;
     const shown = language + '\n' + chosen;
@@ -116,7 +134,6 @@ export class Translations {
     if (switched || arrived) {
       this.changes.emit();
     }
-    return switched || this.loaded.size > before;
   }
 
   private message(key: string) {
@@ -305,13 +322,21 @@ export function followLanguage(
   ) {
     return;
   }
+  const followed = new WeakSet<Translations>();
   const change = () => {
     const language = currentLanguage();
     // One by one, so that a slow file of one plugin holds back no other.
     for (const translations of all()) {
+      if (!translations) {
+        continue;
+      }
+      // Each arrival is reported, also one while another file is still read.
+      if (!followed.has(translations)) {
+        followed.add(translations);
+        translations.onDidChange(changed);
+      }
       translations
-        ?.use(language)
-        .then(some => some && changed())
+        .use(language)
         .catch(error => logError('Cannot change the language', error));
     }
   };
