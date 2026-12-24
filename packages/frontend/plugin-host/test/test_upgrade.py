@@ -1,27 +1,42 @@
 """Use tiny local trees so failures cannot modify the real fork or require a network."""
 
+import contextlib
+import io
 import json
+import shutil
 import sys
 from pathlib import Path
+import tempfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from upgrade import (COUNTS, GENERATED, HOST, PATCHES, PROJECT, RESOURCES, git, rehearse, replay,
-                     translation_counts)
+from upgrade import (COUNTS, GENERATED, HOST, PARSER, PATCHES, PLUGIN_REFS, PROJECT, RESOURCES, RUST, SAVED,
+                     NeedsPerson, annotate, check_parser_version, finish, fork_base, fork_series, git, go_on,
+                     paths, raise_parser_version, rehearse, translation_counts)
 
 
 VERSION = "  MARKETING_VERSION = 1.0;\n"
 BRAND = "  PRODUCT_BUNDLE_IDENTIFIER = app.affine.pro;\n"
 FORK = "  PRODUCT_BUNDLE_IDENTIFIER = org.example.fork;\n"
+FORMULA = "const PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION * 1_000_000 + AFFINE_PARSER_VERSION;\n"
+NUMBERS = "const AFFINE_PARSER_VERSION: i32 = 3;\nconst PLUGIN_PARSER_VERSION: i32 = 1;\npub(super) " + FORMULA
 
 
 class UpgradeTest(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.repo = Path(temp.name)
+        self.repo = Path(temp.name) / "fork"
+        self.repo.mkdir()
+        # Folders that wait for a person belong to this test.
+        self.kept = Path(temp.name) / "kept"
+        self.kept.mkdir()
+        for replaced in (patch.object(tempfile, "tempdir", str(self.kept)),
+                         contextlib.redirect_stdout(io.StringIO())):
+            replaced.__enter__()
+            self.addCleanup(replaced.__exit__, None, None, None)
         git(self.repo, "init", "-b", "source")
         self.base = self.commit({PROJECT: VERSION + BRAND, "editor": "original\n"})
         self.commit({HOST + "package.json": "{}\n", "yarn.lock": "registered\n"})
@@ -31,22 +46,46 @@ class UpgradeTest(unittest.TestCase):
         self.release = self.commit({HOST + "src/fix.ts": "fix\n", "chat": "fix\n",
                                     ".github/workflow": "fix\n"})
 
-    def commit(self, files):
+    def commit(self, files, *others):
         for path, body in files.items():
             file = self.repo / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(body)
-        git(self.repo, "add", ".")
+        git(self.repo, "add", "--", *files, *others)
         git(self.repo, "commit", "-m", "Fixture")
         return git(self.repo, "rev-parse", "HEAD")
 
-    def upstream(self, edits):
-        git(self.repo, "switch", "--detach", self.base)
+    def upstream(self, edits, after=None):
+        git(self.repo, "switch", "--detach", after or self.base)
         target = self.commit(edits)
         git(self.repo, "switch", "source")
         return target
 
+    def grow(self, *steps):
+        """Replace the fork: the first files are AFFiNE's, the others are its commits."""
+        git(self.repo, "switch", "-c", "grown", self.base)
+        self.base = self.commit(steps[0])
+        first = [{HOST + "package.json": "{}\n"}, {HOST + "test/seams.test.mjs": "test\n"},
+                 {HOST + "test/shift.test.mjs": "test\n"}]
+        for files in first + list(steps[1:]):
+            self.release = self.commit(files)
+        git(self.repo, "branch", "-f", "source", "HEAD")
+        git(self.repo, "switch", "source")
+        git(self.repo, "branch", "-D", "grown")
+
+    def stop(self, target, *files, **options):
+        """Expect a stop for exactly these files. Return the message and the kept folder."""
+        with self.assertRaises(NeedsPerson) as stopped:
+            rehearse(self.repo, target, **options)
+        self.assertEqual(sorted(stopped.exception.files), sorted(files))
+        folder, = self.kept.iterdir()
+        return str(stopped.exception), folder
+
+    def show(self, branch, path):
+        return git(self.repo, "show", branch + ":" + path)
+
     def tearDown(self):
+        self.assertEqual(list(self.kept.iterdir()), [])
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.release)
         self.assertEqual(git(self.repo, "branch", "--show-current"), "source")
         self.assertFalse((self.repo / ".git/CHERRY_PICK_HEAD").exists())
@@ -62,38 +101,209 @@ class UpgradeTest(unittest.TestCase):
         target = self.upstream({PROJECT: next_version + BRAND})
         branch = "ext-upgrade-example"
         report = rehearse(self.repo, target, branch)
-        self.assertTrue(report["stages"][2]["reconciled_versions"])
-        self.assertEqual(git(self.repo, "show", branch + ":" + PROJECT),
-                         (next_version + FORK).rstrip())
-        self.assertEqual(git(self.repo, "rev-parse", branch + "~4"), target)
+        self.assertEqual(self.show(branch, PROJECT), (next_version + FORK).rstrip())
+        self.assertEqual(git(self.repo, "rev-parse", branch + "~3"), target)
+        self.assertEqual(rehearse(self.repo, target)["stages"], report["stages"])
         with self.assertRaisesRegex(RuntimeError, "already exists"):
             rehearse(self.repo, target, branch)
 
-    def test_conflicts_stop_at_affected_stage(self):
-        for stage, edits in [
-            ("host", {"yarn.lock": "collision\n"}),
-            ("seams", {"editor": "upstream\n"}),
-            ("distribution", {PROJECT: VERSION + BRAND.replace("app.", "next.")}),
-            ("distribution", {PROJECT: VERSION.replace("1.0", "variable") + BRAND}),
-            ("follow-up", {"chat": "upstream\n"}),
-        ]:
-            target = self.upstream(edits)
-            with self.assertRaisesRegex(RuntimeError, "Stopped at " + stage):
-                rehearse(self.repo, target, "ext-upgrade-stopped")
+    def test_every_conflict_is_named_at_once_with_the_commits_of_both_sides(self):
+        for project in (VERSION + BRAND.replace("app.", "next."), VERSION.replace("1.0", "variable") + BRAND):
+            target = self.upstream({"yarn.lock": "collision\n", "editor": "upstream\n", "chat": "upstream\n",
+                                    PROJECT: project})
+            files = ["yarn.lock", "editor", "chat", PROJECT]
+            message, folder = self.stop(target, *files, branch="ext-upgrade-stopped")
+            self.assertRegex(message, "(?s)editor \\(1 conflict\\)\n    AFFiNE  .{7,} Fixture\n    fork    .{7,} Fixture")
+            self.assertIn(f"--continue {folder}", message)
+            self.assertEqual((folder / "editor").read_text(),
+                             "<<<<<<< AFFiNE\nupstream\n||||||| before\noriginal\n=======\nhook\n>>>>>>> fork\n")
+            with self.assertRaisesRegex(RuntimeError, "still have conflict markers"):
+                go_on(self.repo, folder, (), None)
+            shutil.rmtree(folder)
             self.assertIsNone(git(self.repo, "show-ref", "--verify", "--quiet",
                                   "refs/heads/ext-upgrade-stopped", check=False))
+            self.assertEqual(sorted(rehearse(self.repo, target, look=True)["open"]), sorted(files))
+
+    def test_a_decision_is_saved_and_used_by_every_later_run(self):
+        words = "".join(f"line {number}\n" for number in range(40))
+        self.grow({"long": words + "end\n", "other": words}, {"long": words + "fork\n"})
+        target = self.upstream({"long": "new\n" + words + "upstream\n"})
+        _, folder = self.stop(target, "long", branch="ext-upgrade-decided")
+        joined = "new\n" + words + "upstream and fork\n"
+        (folder / "long").write_text(joined)
+        (folder / "other").write_text(words.replace("line 7\n", "adapted\n"))
+        report = go_on(self.repo, folder, (), "Both are needed.")
+        name = target[:10] + "/long.patch"
+        saved = (self.repo / SAVED / name).read_text()
+        self.assertTrue(saved.startswith("Both are needed.\n"))
+        self.assertLess(len(saved.splitlines()), 25)
+        # The decision travels with the result, and gives the same commit again.
+        self.assertEqual(self.show(report["branch"], "long"), joined.rstrip())
+        self.assertEqual(self.show(report["branch"], SAVED + name), saved.rstrip())
+        self.assertEqual(rehearse(self.repo, target)["stages"], report["stages"])
+        self.release = self.commit({"long": words.replace("line 20", "twenty") + "fork\n"})
+        self.assertEqual(rehearse(self.repo, target)["saved"], {"long": target[:10], "other": target[:10]})
+
+        # A later AFFiNE changes other lines. Only what is really new needs a person.
+        later = self.upstream({"other": "top\n" + words}, target)
+        self.assertEqual(rehearse(self.repo, later)["saved"], report["saved"])
+        clash = self.upstream({"other": words.replace("line 7", "seven")}, later)
+        message, folder = self.stop(clash, "other")
+        self.assertIn("no longer fits. Write it in by hand", message)
+        self.assertIn("      -line 7\n      +adapted\n", message)
+        go_on(self.repo, folder, (), None)
+        rehearse(self.repo, clash)
+        self.assertEqual(rehearse(self.repo, later)["saved"], report["saved"])
+        # An AFFiNE without that commit does not get the change that belongs to it.
+        self.assertEqual(rehearse(self.repo, self.upstream({"new": "new\n"}))["saved"], {})
+
+        # Once the fork stands on the new AFFiNE, the next move removes the old decisions.
+        self.release = self.commit({}, SAVED)
+        report = rehearse(self.repo, clash, "ext-upgrade-moved")
+        git(self.repo, "branch", "-f", "saved", "source")
+        git(self.repo, "switch", "-C", "source", "ext-upgrade-moved")
+        moved = self.release = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(fork_series(self.repo, moved)[0], clash)
+        self.assertEqual(rehearse(self.repo, None)["tree"], report["tree"])
+        self.assertTrue(any(self.repo.glob(SAVED + "*")))
+        report = rehearse(self.repo, self.upstream({"new": "new\n"}, clash), "ext-upgrade-next")
+        self.assertEqual(git(self.repo, "ls-tree", "-r", report["branch"], "--", SAVED), "")
+
+    def test_a_partly_known_conflict_leaves_only_the_new_part(self):
+        gap = "".join(f"line {number}\n" for number in range(20))
+        self.grow({"file": "a\n" + gap + "b\n"}, {"file": "a fork\n" + gap + "b fork\n"})
+        target = self.upstream({"file": "a new\n" + gap + "b\n"})
+        _, folder = self.stop(target, "file")
+        (folder / "file").write_text("a both\n" + gap + "b fork\n")
+        go_on(self.repo, folder, (), None)
+        later = self.upstream({"file": "a new\n" + gap + "b new\n"}, target)
+        message, folder = self.stop(later, "file")
+        self.assertIn("fits only in part, and that part is done", message)
+        self.assertNotIn("by hand", message)
+        text = (folder / "file").read_text()
+        self.assertTrue(text.startswith("a both\n" + gap + "<<<<<<< AFFiNE\nb new\n"))
+        (folder / "file").write_text("a both\n" + gap + "b both\n")
+        go_on(self.repo, folder, (), None)
+        rehearse(self.repo, later)
+
+    def test_a_missing_change_without_markers_is_shown(self):
+        gap = "".join(f"line {number}\n" for number in range(20))
+        self.grow({"file": "a\n" + gap + "b\n"}, {"file": "a fork\n" + gap + "b\n"})
+        target = self.upstream({"file": "a new\n" + gap + "b\n"})
+        _, folder = self.stop(target, "file")
+        (folder / "file").write_text("a new\n" + gap + "b fork\n")
+        go_on(self.repo, folder, (), None)
+        later = self.upstream({"file": "a new\n" + gap + "c\n"}, target)
+        message, folder = self.stop(later, "file")
+        self.assertNotIn("<<<<<<<", (folder / "file").read_text())
+        self.assertIn("      -b\n      +b fork\n", message)
+        shutil.rmtree(folder)
+
+    def test_files_that_one_side_deleted(self):
+        self.grow({"taken": "a\n", "kept": "a\n", "edited": "a\n", "ours": "a\n"},
+                  {"taken": "fork\n", "kept": "fork\n", "edited": "fork\n"})
+        git(self.repo, "switch", "--detach", self.base)
+        git(self.repo, "rm", "-q", "taken", "kept", "edited")
+        git(self.repo, "commit", "-m", "Delete")
+        target = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "switch", "source")
+        message, folder = self.stop(target, "taken", "kept", "edited", branch="ext-upgrade-deleted")
+        self.assertIn("taken deleted in AFFiNE and modified in fork", message)
+        (folder / "taken").unlink()
+        (folder / "edited").write_text("fork, moved\n")
+        with self.assertRaisesRegex(RuntimeError, "(?s)would be lost.*--drop <file>:\n  taken$"):
+            go_on(self.repo, folder, (), None)
+        with self.assertRaisesRegex(RuntimeError, "still there: kept"):
+            go_on(self.repo, folder, ("taken", "kept"), None)
+        report = go_on(self.repo, folder, ("taken",), None)
+        self.assertEqual(paths(self.repo, target, report["branch"]) & {"taken", "kept", "edited"}, {"kept", "edited"})
+        self.assertEqual(self.show(report["branch"], "edited"), "fork, moved")
+        rehearse(self.repo, target)
+
+    def test_corrections_on_the_result_are_saved_too(self):
+        target = self.upstream({"unrelated": "upstream\n"})
+        rehearse(self.repo, target, "ext-upgrade-review")
+        git(self.repo, "switch", "ext-upgrade-review")
+        self.commit({"unrelated": "adapted\n", "added": "new\n"})
+        git(self.repo, "switch", "source")
+        report = rehearse(self.repo, target, "ext-upgrade-corrected", result="ext-upgrade-review")
+        self.assertEqual(report["saved"], {"unrelated": target[:10], "added": target[:10]})
+        self.assertEqual(self.show("ext-upgrade-corrected", "added"), "new")
+        self.assertEqual(self.show("ext-upgrade-corrected", "unrelated"), "adapted")
+
+    def test_parser_versions_never_share_a_number(self):
+        upstream = "use a;\n\npub(super) const PARSER_VERSION: i32 = 3;\n\nfn b() {}\n"
+        fork = upstream.replace("pub(super) const PARSER_VERSION: i32 = 3;\n", "// Ours\n" + NUMBERS)
+        self.grow({PARSER: upstream}, {PARSER: fork, PLUGIN_REFS: "// refs\n"})
+        # AFFiNE's new number, and here also its new visibility, needs no person.
+        target = self.upstream({PARSER: upstream.replace("(super)", "(crate)").replace("= 3", "= 4")})
+        report = rehearse(self.repo, target, "ext-upgrade-raised")
+        self.assertEqual(self.show("ext-upgrade-raised", PARSER),
+                         fork.replace("(super)", "(crate)").replace("= 3", "= 4").rstrip())
+        self.assertEqual(report["saved"], {})
+        beside = "<<<<<<< AFFiNE\nx;\nconst PARSER_VERSION: i32 = 9;\ny;\n||||||| before\n" \
+                 "const PARSER_VERSION: i32 = 3;\n=======\n" + NUMBERS + ">>>>>>> fork\n"
+        self.assertEqual(raise_parser_version(beside.encode()).decode(),
+                         "x;\n" + NUMBERS.replace("= 3", "= 9").replace("pub(super) ", "") + "y;\n")
+
+        moved = self.upstream({PARSER: "use a;\n", RUST + "other.rs": "const PARSER_VERSION: i32 = 4;\n"})
+        _, folder = self.stop(moved, PARSER)
+        (folder / PARSER).write_text(fork)
+        with self.assertRaisesRegex(RuntimeError, "Cannot find AFFiNE's PARSER_VERSION"):
+            go_on(self.repo, folder, (), None)
+        shutil.rmtree(folder)
+        # Both sides counting on by one is how they came to share number 4.
+        for wrong in (upstream.replace("= 3", "= 4"), fork.replace("AFFINE_PARSER_VERSION: i32 = 3",
+                                                                   "AFFINE_PARSER_VERSION: i32 = 2")):
+            self.release = self.commit({PARSER: wrong})
+            with self.assertRaisesRegex(RuntimeError, "can delete files of plugins"):
+                rehearse(self.repo, None)
+
+    def test_real_parser_version_holds_the_number_of_affine(self):
+        root = Path(__file__).resolve().parents[4]
+        check_parser_version(root, fork_base(root, "HEAD"), git(root, "rev-parse", "HEAD^{tree}"))
+
+    def test_a_changed_limit_below_our_rust_code_needs_a_look(self):
+        lock = '[[package]]\nname = "doc-loader"\nversion = "%s"\n'
+        limits = "pub const MAX_BYTES: usize = 64;\npub(super) fn limits(root: bool) -> Limits {\n  if root {\n" \
+                 "    1\n  }\n}\nconst MAX_UNUSED: usize = 1;\n"
+        self.grow({RUST + "limits.rs": limits, RUST + "mod.rs": "use doc_loader::{A, MAX_REFS};\n",
+                   "Cargo.lock": lock % "1.0"},
+                  {RUST + "ours.rs": "use super::{\n  limits::limits,\n  MAX_BYTES,\n};\nfn a() { MAX_REFS }\n"})
+        moved = self.upstream({RUST + "limits.rs": "const MAX_UNUSED: usize = 2;\n",
+                               RUST + "new.rs": limits.replace("pub const", "const")})
+        rehearse(self.repo, moved)
+        target = self.upstream({RUST + "limits.rs": limits.replace("64", "32").replace("    1", "    2"),
+                                "Cargo.lock": lock % "2.0"})
+        message, folder = self.stop(target)
+        for text in ("MAX_BYTES\n    -const MAX_BYTES: usize = 64;\n    +const MAX_BYTES: usize = 32;",
+                     "limits\n       if root {\n    -    1\n    +    2",
+                     "-MAX_REFS of the crate doc-loader 1.0\n    +MAX_REFS of the crate doc-loader 2.0"):
+            self.assertIn(text, message)
+        self.assertNotIn("MAX_UNUSED", message)
+        go_on(self.repo, folder, (), None)
+        rehearse(self.repo, target)
+        self.assertIn("MAX_BYTES: usize = 32", (self.repo / SAVED / target[:10] / "reviewed.txt").read_text())
+        again = self.upstream({RUST + "limits.rs": limits.replace("64", "16")}, target)
+        message, folder = self.stop(again)
+        self.assertIn("-const MAX_BYTES: usize = 32;\n    +const MAX_BYTES: usize = 16;", message)
+        shutil.rmtree(folder)
+
+    def test_github_shows_the_files_to_everyone(self):
+        with patch.dict("os.environ", GITHUB_ACTIONS="true"), contextlib.redirect_stdout(io.StringIO()) as out:
+            annotate("2 files need a decision:\na\n100%")
+        self.assertEqual(out.getvalue(),
+                         "::error title=Moving to a new AFFiNE::2 files need a decision:%0Aa%0A100%25\n")
 
     def test_base_does_not_move_when_the_series_grows(self):
         for _ in range(3):
             report = rehearse(self.repo, None)
             self.assertEqual((report["base"], report["target"]), (self.base, self.base))
             self.assertEqual(report["tree"], git(self.repo, "rev-parse", "HEAD^{tree}"))
-            names = [stage["stage"] for stage in report["stages"]]
-            self.assertEqual(names[:3], ["host", "seams", "distribution"])
-            self.assertEqual(set(names[3:]), {"follow-up"})
-            self.assertEqual([stage["source"] for stage in report["stages"]],
-                             git(self.repo, "rev-list", "--reverse", self.base + "..HEAD").split())
-            self.release = self.commit({"later": str(len(names)), HOST + "src/later.ts": str(len(names))})
+            self.assertEqual([stage["stage"] for stage in report["stages"]], ["host", "seams", "distribution"])
+            count = int(git(self.repo, "rev-list", "--count", self.base + "..HEAD"))
+            self.assertEqual(report["commits"], count)
+            self.release = self.commit({"later": str(count), HOST + "src/later.ts": str(count)})
 
     def test_every_follow_up_reaches_the_candidate(self):
         target = self.upstream({"unrelated": "upstream\n"})
@@ -102,11 +312,33 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(report["base"], self.base)
         for path in (HOST + "package.json", HOST + "src/fix.ts", "chat", ".github/workflow", "unrelated"):
             self.assertIsNotNone(git(self.repo, "show", branch + ":" + path, check=False), path)
+        # Each file is in one layer, and the result can be moved again.
+        self.assertEqual([paths(self.repo, stage["commit"] + "^", stage["commit"]) for stage in report["stages"]], [
+            {HOST + "package.json", HOST + "src/fix.ts", "yarn.lock"},
+            {HOST + "test/seams.test.mjs", "editor", "chat"},
+            {HOST + "test/shift.test.mjs", PROJECT, ".github/workflow"}])
+        self.assertEqual(fork_series(self.repo, report["candidate"])[0], target)
 
-    def test_a_fix_that_upstream_already_has_stops_for_review(self):
+    def test_a_fix_that_upstream_already_has_must_be_named(self):
         target = self.upstream({"chat": "fix\n"})
-        with self.assertRaisesRegex(RuntimeError, "changed path set in follow-up"):
-            rehearse(self.repo, target)
+        message, folder = self.stop(target, "chat")
+        self.assertIn("Our change to these files is gone", message)
+        with self.assertRaisesRegex(RuntimeError, "--drop <file>:\n  chat$"):
+            go_on(self.repo, folder, (), None)
+        go_on(self.repo, folder, ("chat",), "AFFiNE fixed it too.")
+        self.assertIn("Our change: dropped", (self.repo / SAVED / target[:10] / "chat.patch").read_text())
+        rehearse(self.repo, target)
+
+    def test_a_file_that_upstream_renamed_keeps_our_change(self):
+        words = "".join(f"line {number}\n" for number in range(20))
+        self.grow({"old": words}, {"old": words + "fork\n"})
+        git(self.repo, "switch", "--detach", self.base)
+        git(self.repo, "mv", "old", "new")
+        git(self.repo, "commit", "-m", "Rename")
+        target = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "switch", "source")
+        rehearse(self.repo, target, "ext-upgrade-renamed")
+        self.assertEqual(self.show("ext-upgrade-renamed", "new"), words + "fork")
 
     def test_only_generated_translations_and_patches_may_end_lines_with_spaces(self):
         self.release = self.commit({GENERATED: "/**\n \n */\n",
@@ -146,17 +378,10 @@ class UpgradeTest(unittest.TestCase):
             return {**{RESOURCES + name + ".json": json.dumps(body) for name, body in resources.items()},
                     COUNTS: json.dumps(counts, indent=2) + "\n"}
 
-        git(self.repo, "switch", "-c", "translated", self.base)
         first = {"en": {"a": "a", "b": "b"}, "fr": {"a": "a"}, "fr-CA": {"b": "b"}}
-        self.base = self.commit(files(first, {"en": 100, "fr": 50, "fr-CA": 100}))
-        self.commit({HOST + "package.json": "{}\n"})
         fork = {**first, "en": {**first["en"], "c": "c"}}
-        self.commit({HOST + "test/seams.test.mjs": "test\n",
-                     **files(fork, {"en": 100, "fr": 34, "fr-CA": 67})})
-        self.commit({HOST + "test/shift.test.mjs": "test\n"})
-        git(self.repo, "branch", "-f", "source", "HEAD")
-        git(self.repo, "switch", "source")
-        self.release = git(self.repo, "rev-parse", "HEAD")
+        self.grow(files(first, {"en": 100, "fr": 50, "fr-CA": 100}),
+                  files(fork, {"en": 100, "fr": 34, "fr-CA": 67}))
         return self.upstream(files({**first, **edits.get("resources", {})}, edits["counts"])
                              | edits.get("files", {}))
 
@@ -164,16 +389,17 @@ class UpgradeTest(unittest.TestCase):
         target = self.translations({"resources": {"fr": {"a": "a", "b": "b"}},
                                     "counts": {"en": 100, "fr": 100, "fr-CA": 100}})
         branch = "ext-upgrade-counts"
-        report = rehearse(self.repo, target, branch)
-        self.assertTrue(report["stages"][1]["recalculated_counts"])
-        self.assertEqual(json.loads(git(self.repo, "show", branch + ":" + COUNTS)),
+        rehearse(self.repo, target, branch)
+        self.assertEqual(json.loads(self.show(branch, COUNTS)),
                          {"en": 100, "fr": 67, "fr-CA": 67})
 
     def test_a_conflict_beside_the_counts_still_stops(self):
         target = self.translations({"resources": {"en": {"a": "a", "b": "changed"}},
                                     "counts": {"en": 100, "fr": 51, "fr-CA": 100}})
-        with self.assertRaisesRegex(RuntimeError, "(?s)Stopped at seams .*en.json"):
-            rehearse(self.repo, target)
+        _, folder = self.stop(target, RESOURCES + "en.json", branch="ext-upgrade-words")
+        (folder / RESOURCES / "en.json").write_text(json.dumps({"a": "a", "b": "changed", "c": "c"}))
+        go_on(self.repo, folder, (), None)
+        self.assertEqual(json.loads(self.show("ext-upgrade-words", COUNTS)), {"en": 100, "fr": 34, "fr-CA": 67})
 
     def test_real_translation_counts_match_the_generator(self):
         root = Path(__file__).resolve().parents[4]
@@ -229,22 +455,22 @@ class UpgradeTest(unittest.TestCase):
         branch = "ext-upgrade-race"
 
         def reserve(*args):
-            report = replay(*args)
+            report = finish(*args)
             git(self.repo, "branch", branch, self.base)
             return report
 
-        with patch("upgrade.replay", reserve), self.assertRaisesRegex(RuntimeError, "exists"):
+        with patch("upgrade.finish", reserve), self.assertRaisesRegex(RuntimeError, "exists"):
             rehearse(self.repo, self.base, branch)
         self.assertEqual(git(self.repo, "rev-parse", branch), self.base)
 
     def test_source_edit_during_replay_stops_branch_creation(self):
         def edit(*args):
-            report = replay(*args)
+            report = finish(*args)
             (self.repo / "editor").write_text("new work\n")
             return report
 
         before = git(self.repo, "show-ref")
-        with patch("upgrade.replay", edit), self.assertRaisesRegex(RuntimeError, "Source changed"):
+        with patch("upgrade.finish", edit), self.assertRaisesRegex(RuntimeError, "Source changed"):
             rehearse(self.repo, self.base, "ext-upgrade-unsafe")
         self.assertEqual(git(self.repo, "show-ref"), before)
         self.assertEqual((self.repo / "editor").read_text(), "new work\n")

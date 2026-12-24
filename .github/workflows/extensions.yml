@@ -28,7 +28,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -B packages/frontend/plugin-host/test/test_upgrade.py
-      - name: Pin upstream and verify the host, seams and distribution
+      # If a person has to decide, upgrade.py names the files in an annotation.
+      # It uses the decisions saved in packages/frontend/plugin-host/upgrades.
+      - name: Pin upstream and move the host, seams and distribution to it
         id: replay
         if: github.event_name != 'pull_request'
         shell: bash
