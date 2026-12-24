@@ -3,7 +3,14 @@ import { signal } from '@preact/signals-core';
 
 import { TextSelection } from '../../selection/index.js';
 import type { BlockComponent } from '../../view/element/block-component.js';
+import type { EditorHost } from '../../view/index.js';
 import { isActiveInEditor } from './active.js';
+
+/**
+ * The editor that the user was in last. Two editors can show the same document,
+ * and they share its selection.
+ */
+const lastActive = new WeakMap<object, EditorHost>();
 
 export const getInlineRangeProvider: (
   element: BlockComponent
@@ -17,7 +24,7 @@ export const getInlineRangeProvider: (
   }
 
   const calculateInlineRange = (
-    range: Range,
+    range: Range | null,
     textSelection: TextSelection
   ): InlineRange | null => {
     const { from, to } = textSelection;
@@ -36,7 +43,7 @@ export const getInlineRangeProvider: (
       };
     }
 
-    if (!element.model.text) {
+    if (!range || !element.model.text) {
       return null;
     }
 
@@ -111,9 +118,17 @@ export const getInlineRangeProvider: (
         | undefined;
       if (!isActiveInEditor(editorHost)) {
         // The user can be in a cell now. The line must not take the caret back.
-        if (!textSelection) inlineRange$.value = null;
+        // But a plugin can select text behind its dialog, and only the line
+        // moves that selection when the text in front of it changes.
+        const last = lastActive.get(selectionManager);
+        const isElsewhere = last?.isConnected && last !== editorHost;
+        inlineRange$.value =
+          textSelection && !isElsewhere
+            ? calculateInlineRange(null, textSelection)
+            : null;
         return;
       }
+      lastActive.set(selectionManager, editorHost);
 
       const range = rangeManager.value;
       if (!range || !textSelection) {

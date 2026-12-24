@@ -1880,6 +1880,156 @@ await check('a plugin can select other text behind its dialog', async page => {
   assert.equal((await texts(page))[0], 'fi!rst line');
 });
 
+/**
+ * Select text from an open panel, as a dialog to find and replace does, or
+ * replace text, or both at once.
+ */
+const behind = (page, at, { select = true, text } = {}) =>
+  page.evaluate(
+    async ([[index, offset, length], select, text]) => {
+      const doc = await ctx.docs.get(ctx.workspaces.current, 'a');
+      const id = blocks.a[index];
+      if (select) {
+        const { workspace } = ctx.selection.get();
+        ctx.selection.set({ workspace, doc: 'a', id, offset, length });
+      }
+      if (text !== undefined) {
+        doc.transact(() => doc.replaceText(id, offset, length, text));
+      }
+    },
+    [at, select, text]
+  );
+
+for (const [name, open] of [
+  ['a dialog with buttons', page => openButtons(page, 'dialog')],
+  ['a popover with buttons', page => openButtons(page, 'popover')],
+  ['a dialog with a field', page => typeInPanel(page, 'dialog')],
+  ['a popover with a field', page => typeInPanel(page, 'popover')],
+]) {
+  await check(
+    `what a plugin selects behind ${name} follows its text`,
+    async page => {
+      await single(page);
+      const start = async () => {
+        for (const [index, text] of ['first line', 'second line'].entries()) {
+          await page.evaluate(
+            ([index, text]) =>
+              remote('a', index, block => {
+                const old = block.get('prop:text');
+                old.delete(0, old.length);
+                old.insert(0, text);
+              }),
+            [index, text]
+          );
+        }
+        await settle(page);
+        await select(page, 'left', 0, 3, 0);
+        await open(page);
+      };
+      // The user was in the first line. The plugin selects there or below.
+      for (const [index, word] of ['first', 'second'].entries()) {
+        const close = async (selected, expected) => {
+          await page.evaluate(() => panel.dispose());
+          await page
+            .locator('.affine-ext-panel')
+            .waitFor({ state: 'detached' });
+          await settle(page);
+          assert.deepEqual(await caret(page), [index, ...selected]);
+          await page.keyboard.type('!');
+          await settle(page);
+          const lines = ['first line', 'second line'];
+          lines[index] = expected;
+          assert.deepEqual(await texts(page), lines);
+        };
+        const first = [index, 0, word.length];
+        const second = [index, word.length + 1, 4];
+        // Replaced after a pause and at once, by less and by more text.
+        await start();
+        await behind(page, first);
+        await settle(page);
+        await behind(page, first, { select: false, text: '2nd' });
+        await settle(page);
+        await close([3, 0], '2nd! line');
+        await start();
+        await behind(page, second, { text: 'x' });
+        await settle(page);
+        await close([word.length + 2, 0], `${word} x!`);
+        await start();
+        await behind(page, first, { text: 'a longer one' });
+        await settle(page);
+        await close([12, 0], 'a longer one! line');
+        // Another client writes in front of it, twice.
+        await start();
+        await behind(page, second);
+        await settle(page);
+        for (const text of ['NEW ', 'A ']) {
+          await peerWrites(page, 0, text, index);
+          await settle(page);
+        }
+        await close([word.length + 7, 4], `A NEW ${word} !`);
+        // The change comes together with the end of the panel.
+        await start();
+        await behind(page, second);
+        await settle(page);
+        await page.evaluate(index => {
+          remote('a', index, block => block.get('prop:text').insert(0, 'NEW '));
+          panel.dispose();
+        }, index);
+        await close([word.length + 5, 4], `NEW ${word} !`);
+      }
+    }
+  );
+}
+
+await check(
+  'the line that a plugin left does not take the caret',
+  async page => {
+    await single(page);
+    await select(page, 'left', 0, 3, 0);
+    await openButtons(page, 'dialog');
+    await behind(page, [1, 7, 4]);
+    await settle(page);
+    await peerWrites(page, 0, 'NEW ');
+    await settle(page);
+    await goOn(page);
+    assert.deepEqual(await texts(page), ['NEW first line', 'second !']);
+  }
+);
+
+await check(
+  'a panel leaves the user in the same one of two views',
+  async page => {
+    await single(page);
+    await page.evaluate(() => openEditor('a', 'right'));
+    await line(page, 'right').waitFor();
+    await select(page, 'left', 0, 5, 0);
+    await select(page, 'right', 1, 6, 0);
+    const inPane = () =>
+      page.evaluate(
+        () =>
+          document.activeElement.closest('[data-pane]')?.dataset.pane ??
+          document.activeElement.tagName
+      );
+    assert.equal(await inPane(), 'right');
+    // The first view still had its old caret and took over.
+    await peerWrites(page, 0, 'NEW ');
+    await settle(page);
+    assert.deepEqual(await caret(page), [1, 6, 0]);
+    assert.equal(await inPane(), 'right');
+    for (const presentation of ['popover', 'dialog']) {
+      await openButtons(page, presentation);
+      await peerWrites(page, 0, 'NEW ', 1);
+      await settle(page);
+      await goOn(page, 'dispose');
+      assert.equal(await inPane(), 'right');
+    }
+    assert.deepEqual(await texts(page), [
+      'NEW first line',
+      'NEW NEW second!! line',
+    ]);
+  }
+);
+
 await check('a cell keeps its caret behind a dialog', async page => {
   await single(page);
   const table = await page.evaluate(() => addTable('a'));
