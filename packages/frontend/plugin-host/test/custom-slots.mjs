@@ -9,6 +9,7 @@ import {
   finish,
   isWebKit,
   mod,
+  runTask,
   settle,
   tree,
   undo,
@@ -809,7 +810,7 @@ await check('an archive and Markdown have the lines once', async page => {
   for (const text of ['head', 'one', 'two']) {
     assert.equal(markdown.split(text).length, 2, markdown);
   }
-  await page.evaluate(async () => importNote(await exportNote('zip')));
+  await runTask(page, async () => importNote(await exportNote('zip')));
   await settle(page);
   assert.deepEqual(await tree(page), callout);
   assert.equal((await shown(page))[1], '|head');

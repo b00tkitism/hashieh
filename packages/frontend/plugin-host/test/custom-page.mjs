@@ -86,6 +86,25 @@ export async function check(name, run) {
 
 export const mod = 'Control';
 export const settle = page => page.waitForTimeout(150);
+/**
+ * Run a longer task in the page. `page.evaluate` can lose the promise of one to
+ * the garbage collector ("Promise was collected"), and then reports a
+ * navigation, although the task goes on and ends.
+ */
+export async function runTask(page, task) {
+  await page.evaluate(`void (async () => {
+    window.task = {};
+    try {
+      await (${task})();
+      window.task.done = true;
+    } catch (error) {
+      window.task.error = String(error?.stack ?? error);
+    }
+  })()`);
+  await page.waitForFunction(() => window.task.done || window.task.error);
+  const error = await page.evaluate(() => window.task.error);
+  assert.equal(error, undefined);
+}
 export const tree = page => page.evaluate(() => tree());
 /** What the user can read in the note, without fields and hidden text. */
 export const visible = page =>
