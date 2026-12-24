@@ -1,4 +1,6 @@
+import type { PresentationToolbar } from '@blocksuite/affine/blocks/frame';
 import { EdgelessLegacySlotIdentifier } from '@blocksuite/affine/blocks/surface';
+import type { FrameBlockModel } from '@blocksuite/affine/model';
 import type { EditorHost } from '@blocksuite/affine/std';
 import type { GfxController } from '@blocksuite/affine/std/gfx';
 
@@ -7,23 +9,6 @@ import { toolNamed } from './canvas-tool';
 import { PluginError } from './errors';
 import { invoke, type Lifetime, Signal } from './lifetime';
 
-type Frame = { id: string };
-/** The parts of AFFiNE's own presentation bar that this uses. */
-type Bar = HTMLElement & {
-  /** What outlives a bar. */
-  readonly _state: {
-    hasEnded: boolean;
-    source?: { frames(): Frame[]; onEnd(): void };
-    place?: { ids: string[]; index: number; isChosen?: boolean };
-  };
-  readonly indexNow: number;
-  _cachedIndex: number;
-  _currentFrameIndex: number;
-  updateComplete: Promise<unknown>;
-  _exitPresentation(): void;
-  /** Leaves full screen if anything is in it. */
-  _toggleFullScreen(): void;
-};
 const toolName = 'frameNavigator';
 const barTimeout = 5000;
 
@@ -49,12 +34,15 @@ export async function present(
     gfx,
     guard,
     scope,
+    isStopped,
     frames: ordered,
   }: {
     editor: EditorHost;
     gfx: GfxController;
     guard: () => void;
     scope: Lifetime;
+    /** Whether the plugin no longer runs. */
+    isStopped: () => boolean;
     /** All frames in presentation order. */
     frames: () => string[];
   },
@@ -72,9 +60,9 @@ export async function present(
   if (unknown !== undefined) {
     throw new PluginError('not_found', `Unknown frame ${unknown}`);
   }
-  const listed = (): Frame[] =>
+  const listed = () =>
     (chosen ?? ordered())
-      .map(id => gfx.getElementById(id) as Frame | null)
+      .map(id => gfx.getElementById(id) as FrameBlockModel | null)
       .filter(frame => !!frame);
   const first = start ? listed().findIndex(({ id }) => id === start) : 0;
   if (!listed().length || first < 0) {
@@ -87,7 +75,7 @@ export async function present(
   /** AFFiNE makes a new bar each time that the hand tool gives way to it. */
   const barNow = () => {
     const toolbar = editor.querySelector('edgeless-toolbar-widget');
-    return (toolbar?.shadowRoot ?? toolbar)?.querySelector<Bar>(
+    return (toolbar?.shadowRoot ?? toolbar)?.querySelector<PresentationToolbar>(
       'presentation-toolbar'
     );
   };
@@ -95,11 +83,9 @@ export async function present(
   const changes = new Signal<string | undefined>();
   const stops: (() => void)[] = [];
   let current: string | undefined;
-  let bar: Bar | undefined;
+  let bar: PresentationToolbar | undefined;
   /** Whether the bar shows our frames. */
   let isOurs = false;
-  /** Whether the bar ends it, which then leaves full screen by itself. */
-  let isLeft = false;
   let ended = false;
   const end = () => {
     if (ended) {
@@ -110,16 +96,6 @@ export async function present(
     stops.forEach(stop => stop());
     registration.dispose();
     changes.emit(undefined);
-  };
-  /** Another tool ended it, and only the frames needed the full screen. */
-  const leaveScreen = (asked: Bar) => {
-    // If full screen is still on its way, the bar leaves it on arrival. It
-    // takes the hand tool for a pause, also when that was chosen for good.
-    asked._state.hasEnded = true;
-    const { fullscreenElement: full } = document;
-    if (full && (full.contains(editor) || editor.contains(full))) {
-      asked._toggleFullScreen();
-    }
   };
   const stop = () => {
     if (ended) {
@@ -192,8 +168,11 @@ export async function present(
         (holdsSpace || (options as { panning?: boolean })?.panning);
       if (toolType?.toolName !== toolName && !isPaused) {
         end();
-        if (asked && !isLeft) {
-          leaveScreen(asked);
+        if (asked) {
+          // Full screen stays, so that one can draw on the slide. The bar
+          // leaves one that comes only now, but takes the hand tool for a
+          // pause, also when that was chosen for good.
+          asked._state.hasEnded = true;
         }
       }
     });
@@ -222,7 +201,7 @@ export async function present(
       shownBar._currentFrameIndex = index;
     } else {
       // The next bar goes on from here.
-      (bar as Bar)._state.place = {
+      (bar as PresentationToolbar)._state.place = {
         ids: listed().map(({ id }) => id),
         index,
         isChosen: true,
@@ -231,7 +210,7 @@ export async function present(
   };
   const attach = async () => {
     const deadline = Date.now() + barTimeout;
-    let found: Bar | null | undefined;
+    let found: PresentationToolbar | null | undefined;
     while (!found) {
       await frameOf();
       signal?.throwIfAborted();
@@ -258,8 +237,6 @@ export async function present(
         return last;
       },
       onEnd: () => {
-        const name = tool.currentToolName$.peek();
-        isLeft = name === toolName || name === 'pan';
         // The bar can show other frames from here on.
         isOurs = false;
         // This can be in the middle of a change of the tool.
@@ -286,7 +263,7 @@ export async function present(
   };
   const step = (by: number) => {
     active();
-    const index = (barNow() ?? (bar as Bar)).indexNow + by;
+    const index = (barNow() ?? (bar as PresentationToolbar)).indexNow + by;
     if (index >= 0 && index < listed().length) {
       show(index);
       return true;
@@ -310,11 +287,13 @@ export async function present(
     },
     onDidChange(fn: (id?: string) => void) {
       active();
-      return scope.add(
-        changes.subscribe(id =>
-          invoke(() => fn(id), 'Presentation listener failed')
-        )
-      );
+      // Not a part of the scope, whose end this has to tell.
+      const dispose = changes.subscribe(id => {
+        if (!isStopped()) {
+          invoke(() => fn(id), 'Presentation listener failed');
+        }
+      });
+      return { dispose };
     },
     dispose: stop,
   };

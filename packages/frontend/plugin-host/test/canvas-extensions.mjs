@@ -821,12 +821,35 @@ await check(
       await shown;
     });
     await ended('abort');
-    await page.evaluate(() => {
-      const { setTool } = gfx.tool;
-      const { toolType } = gfx.tool.currentToolOption$.peek();
-      return canvas.present().then(() => setTool.call(gfx.tool, toolType));
+    // Another tool ends it too. Full screen that comes only after that is left,
+    // and one that is there stays, so that one can draw on the slide.
+    await page.evaluate(async () => {
+      const request = Element.prototype.requestFullscreen;
+      Element.prototype.requestFullscreen = async function (...options) {
+        Element.prototype.requestFullscreen = request;
+        await new Promise(resolve => (window.goOn = resolve));
+        return request.apply(this, options);
+      };
+      await canvas.present();
+      canvas.setTool('default');
+      setTimeout(goOn, 100);
     });
-    await ended('another tool');
+    await ended('another tool before full screen');
+    await begin();
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.waitForTimeout(100);
+    await page.evaluate(() => canvas.setTool('default'));
+    await page.waitForTimeout(1000);
+    assert.deepEqual(
+      await page.evaluate(() => [
+        show.current,
+        gfx.tool.currentToolName$.value,
+      ]),
+      [undefined, 'default']
+    );
+    assert.equal(await isFull(), true, 'another tool in full screen');
+    await page.evaluate(() => document.exitFullscreen());
+    await ended('left after another tool');
     // The next one starts while the browser still leaves full screen.
     await begin();
     await page.waitForFunction(() => document.fullscreenElement);
@@ -1159,10 +1182,9 @@ const startShow = async (page, options) => {
   await page.waitForTimeout(1000);
 };
 
-await check('another tool ends full screen as well', async page => {
+await check('one can draw on a slide in full screen', async page => {
   await open(page);
   await frames(page);
-  // The browser can take longer than the plugin, or not.
   await page.evaluate(() => {
     const { requestFullscreen } = Element.prototype;
     Element.prototype.requestFullscreen = async function (...options) {
@@ -1184,7 +1206,10 @@ await check('another tool ends full screen as well', async page => {
       window.presentTool = gfx.tool.currentToolOption$.peek().toolType;
       show.onDidChange(id => seen.push(id ?? 'end'));
     }, delay);
-  const full = () => page.waitForFunction(() => document.fullscreenElement);
+  const full = async () => {
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.waitForTimeout(100);
+  };
   for (const [key, name] of [
     ['v', 'default'],
     ['p', 'brush'],
@@ -1194,24 +1219,19 @@ await check('another tool ends full screen as well', async page => {
     await full();
     await page.keyboard.press(key);
     await page.waitForTimeout(1000);
+    assert.deepEqual([key, ...(await state())], [key, name, true, ['end']]);
+    assert.deepEqual([key, await viewAt(page)], [key, [200, 150]]);
+    await leaveFull(page);
+    await page.waitForTimeout(1000);
     assert.deepEqual([key, ...(await state())], [key, name, false, ['end']]);
+    // Nobody asked for a full screen that comes after the end.
     await begin(400);
     await page.keyboard.press(key);
     assert.equal((await state())[1], false, 'pressed before it is full');
     await page.waitForTimeout(1400);
     assert.deepEqual([key, ...(await state())], [key, name, false, ['end']]);
   }
-  // While the view is moved.
-  await begin(0);
-  await full();
-  await page.keyboard.down('Space');
-  await page.waitForTimeout(200);
-  await page.evaluate(() => canvas.setTool('default'));
-  await page.waitForTimeout(1000);
-  assert.deepEqual(await state(), ['default', false, ['end']]);
-  await page.keyboard.up('Space');
-  await page.waitForTimeout(700);
-  // The next one starts from the end of the last.
+  // The next one goes on in the same full screen, and leaves it.
   await begin(0);
   await full();
   await page.evaluate(() => {
@@ -1222,16 +1242,102 @@ await check('another tool ends full screen as well', async page => {
   await page.keyboard.press('v');
   await page.waitForTimeout(1500);
   assert.deepEqual((await state()).slice(0, 2), ['frameNavigator', true]);
-  assert.notEqual(await page.evaluate(() => next.current), undefined);
   await page.evaluate(() => next.dispose());
   await page.waitForTimeout(1000);
-  // Without a plugin, AFFiNE lets the user draw on the full screen.
+  assert.deepEqual((await state()).slice(0, 2), ['default', false]);
+  // AFFiNE's own does the same.
   await page.evaluate(() => gfx.tool.setTool(presentTool));
   await full();
-  await page.waitForTimeout(500);
   await page.keyboard.press('p');
   await page.waitForTimeout(1000);
   assert.deepEqual((await state()).slice(0, 2), ['brush', true]);
+  assert.deepEqual(await viewAt(page), [200, 150]);
+});
+
+await check('the full screen of something else stays', async page => {
+  await open(page);
+  await frames(page);
+  await page.evaluate(() => {
+    const { requestFullscreen } = Element.prototype;
+    const outside = document.createElement('div');
+    const inside = document.createElement('div');
+    document.body.append(outside);
+    gfx.std.host.append(inside);
+    window.parts = { outside, inside };
+    window.fill = name => requestFullscreen.call(parts[name]);
+    window.begin = async () => {
+      window.stop = new AbortController();
+      window.show = await canvas.present({ signal: stop.signal });
+    };
+    window.refuse = () => {
+      Element.prototype.requestFullscreen = () =>
+        Promise.reject(new TypeError('Refused'));
+    };
+  });
+  const ways = {
+    dispose: () => show.dispose(),
+    signal: () => stop.abort(),
+    bar: () => barOf()._exitPresentation(),
+  };
+  await page.evaluate(() => {
+    window.barOf = () => {
+      const toolbar = editor.querySelector('edgeless-toolbar-widget');
+      return (toolbar.shadowRoot ?? toolbar).querySelector(
+        'presentation-toolbar'
+      );
+    };
+  });
+  for (const isRefused of [false, true]) {
+    if (isRefused) await page.evaluate(() => refuse());
+    for (const part of isRefused ? ['outside', 'inside'] : ['outside']) {
+      for (const [name, end] of Object.entries(ways)) {
+        if (isRefused) await page.evaluate(() => begin());
+        await page.evaluate(part => fill(part), part);
+        await page.waitForTimeout(500);
+        if (!isRefused) await page.evaluate(() => begin());
+        await page.evaluate(end);
+        await page.waitForTimeout(700);
+        assert.deepEqual(
+          await page.evaluate(
+            part => [
+              gfx.tool.currentToolName$.value,
+              document.fullscreenElement === parts[part],
+            ],
+            part
+          ),
+          ['default', true],
+          `${isRefused} ${part} ${name}`
+        );
+        await leaveFull(page);
+        await page.waitForTimeout(500);
+      }
+    }
+  }
+});
+
+await check('a presentation stopped early leaves its slide', async page => {
+  await open(page);
+  await frames(page);
+  await page.evaluate(() => {
+    const { style } = document.querySelector('.pane');
+    style.cssText =
+      'position:fixed;left:40px;top:60px;width:400px;height:500px;overflow:hidden';
+  });
+  await page.waitForTimeout(500);
+  for (const wait of [0, 50, 100, 250]) {
+    await page.evaluate(async wait => {
+      const full = new Promise(resolve =>
+        document.addEventListener('fullscreenchange', resolve, { once: true })
+      );
+      window.show = await canvas.present();
+      await full;
+      await new Promise(resolve => setTimeout(resolve, wait));
+      show.dispose();
+    }, wait);
+    await page.waitForTimeout(1200);
+    const [x, y] = await viewAt(page);
+    assert(Math.hypot(x - 200, y - 150) <= 2, `${wait} ms: ${x}, ${y}`);
+  }
 });
 
 await check(
@@ -1272,7 +1378,6 @@ await check('a presentation that ended moves the view no more', async page => {
   await frames(page);
   const ways = {
     dispose: () => show.dispose(),
-    tool: () => canvas.setTool('default'),
     plugin: () => host.disable([...host.entries.values()][0]),
   };
   for (const [name, end] of Object.entries(ways)) {
@@ -1299,7 +1404,17 @@ for (const [when, isLeft] of [
   ['ends', true],
 ]) {
   for (const [what, close] of Object.entries({
-    note: () => editor.remove(),
+    note: () => {
+      editor.remove();
+      host.binding.view = () => undefined;
+      host.binding.viewChanged.emit();
+    },
+    // The editor of the page takes its place.
+    canvas: () => {
+      const { view } = host.binding;
+      host.binding.view = () => ({ ...view(), mode: 'page' });
+      host.binding.viewChanged.emit();
+    },
     plugin: () => host.disable([...host.entries.values()][0]),
   })) {
     await check(
@@ -1308,9 +1423,11 @@ for (const [when, isLeft] of [
         await open(page);
         await frames(page);
         // Without a list, the bar asks the canvas for all its frames.
-        await page.evaluate(
-          async () => void (window.show = await canvas.present())
-        );
+        await page.evaluate(async () => {
+          window.show = await canvas.present();
+          window.seen = [];
+          show.onDidChange(id => seen.push(id ?? 'end'));
+        });
         await page.waitForFunction(() => document.fullscreenElement);
         if (isLeft) {
           await page.waitForTimeout(600);
@@ -1323,8 +1440,10 @@ for (const [when, isLeft] of [
           await page.evaluate(() => [
             show.current,
             !!document.fullscreenElement,
+            seen,
           ]),
-          [undefined, false]
+          // A plugin that is off is not called.
+          [undefined, false, what === 'plugin' && !isLeft ? [] : ['end']]
         );
       }
     );

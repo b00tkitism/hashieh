@@ -329,7 +329,8 @@ function attach(
       const { present } = await import('./canvas-present');
       guard();
       const frames = () => content.elements('frame');
-      return present({ editor, gfx, guard, scope, frames }, parsed);
+      const isStopped = () => lifetime.disposed;
+      return present({ editor, gfx, guard, scope, isStopped, frames }, parsed);
     },
     selection() {
       guard();
