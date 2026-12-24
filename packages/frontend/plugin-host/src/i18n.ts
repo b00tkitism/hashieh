@@ -3,7 +3,7 @@
 // settings schema. Their text is shown as text, never as HTML, and none of it
 // reaches the sentences in which the host asks for consent, beyond the names
 // that the manifest always had.
-import { invoke, type Lifetime } from './lifetime';
+import { invoke, type Lifetime, Signal } from './lifetime';
 import type { Manifest } from './manifest';
 import { logError } from './plugin-errors';
 
@@ -62,8 +62,12 @@ export class Translations {
   language = currentLanguage();
   private chosen?: string;
   private readonly loaded = new Map<string, ReadonlyMap<string, string>>();
-  private readonly listeners = new Set<() => void>();
+  /** Reads under way, which every caller waits for. */
+  private readonly pending = new Map<string, Promise<void>>();
+  private readonly changes = new Signal<void>();
   private shown?: string;
+  /** How many languages had texts when the listeners were last called. */
+  private told = 0;
 
   constructor(
     /** Files by language tag. The first is the fallback. */
@@ -72,38 +76,47 @@ export class Translations {
       Promise.reject(new Error('No files'))
   ) {}
 
+  private load(tag: string) {
+    let job = this.pending.get(tag);
+    if (!job) {
+      job = Promise.resolve()
+        .then(() => this.read(this.files[tag]))
+        .then(text => void this.loaded.set(tag, parseMessages(text)))
+        .catch(error =>
+          logError(`Cannot read the translations in ${this.files[tag]}`, error)
+        )
+        .finally(() => this.pending.delete(tag));
+      this.pending.set(tag, job);
+    }
+    return job;
+  }
+
   /** Read the texts of a language. Resolves to whether they changed. */
   async use(language: string) {
     this.language = language;
     const tags = Object.keys(this.files);
     const chosen = matchLocale(tags, language);
-    let added = false;
-    for (const tag of [tags[0], chosen]) {
-      if (tag === undefined || this.loaded.has(tag)) {
-        continue;
-      }
-      try {
-        const messages = parseMessages(await this.read(this.files[tag]));
-        this.loaded.set(tag, messages);
-        added = true;
-      } catch (error) {
-        logError(`Cannot read the translations in ${this.files[tag]}`, error);
-      }
-    }
+    const before = this.loaded.size;
+    await Promise.all(
+      [...new Set([tags[0], chosen])]
+        .filter(tag => tag !== undefined)
+        .filter(tag => !this.loaded.has(tag))
+        .map(tag => this.load(tag))
+    );
     // A later change of language has taken over.
     if (this.language !== language) {
       return false;
     }
     this.chosen = chosen;
     const shown = language + '\n' + chosen;
-    const changed = added || (this.shown !== undefined && this.shown !== shown);
+    const switched = this.shown !== undefined && this.shown !== shown;
+    const arrived = this.loaded.size > this.told;
     this.shown = shown;
-    if (changed) {
-      for (const listener of this.listeners) {
-        listener();
-      }
+    this.told = this.loaded.size;
+    if (switched || arrived) {
+      this.changes.emit();
     }
-    return changed;
+    return switched || this.loaded.size > before;
   }
 
   private message(key: string) {
@@ -129,9 +142,8 @@ export class Translations {
   }
 
   onDidChange(listener: () => void) {
-    const own = () => listener();
-    this.listeners.add(own);
-    return { dispose: () => void this.listeners.delete(own) };
+    const stop = this.changes.subscribe(() => listener());
+    return { dispose: () => void stop() };
   }
 }
 
@@ -234,6 +246,15 @@ export function localiseSchema<T>(schema: T, translations?: Translations): T {
   }
   const text = (value: unknown, lines?: boolean) =>
     typeof value === 'string' ? shown(translations, value, 2000, lines) : value;
+  // Under these, the keys are names that the author chose, not keywords.
+  const names = new Set([
+    'properties',
+    'patternProperties',
+    '$defs',
+    'definitions',
+    'dependentSchemas',
+    'dependencies',
+  ]);
   const copy = (value: unknown, depth: number): unknown => {
     if (!value || typeof value !== 'object' || depth > 32) {
       return value;
@@ -253,8 +274,14 @@ export function localiseSchema<T>(schema: T, translations?: Translations): T {
           return [key, child.map(name => text(name))];
         }
         // These hold values that the plugin stores, not texts.
-        if (key === 'default' || key === 'enum' || key === 'const') {
+        if (['default', 'enum', 'const', 'examples'].includes(key)) {
           return [key, child];
+        }
+        if (names.has(key) && child && typeof child === 'object') {
+          const entries = Object.entries(child).map(
+            ([name, schema]) => [name, copy(schema, depth + 2)] as const
+          );
+          return [key, Object.fromEntries(entries)];
         }
         return [key, copy(child, depth + 1)];
       })
@@ -280,11 +307,13 @@ export function followLanguage(
   }
   const change = () => {
     const language = currentLanguage();
-    Promise.all(
-      [...all()].map(async translations => translations?.use(language))
-    )
-      .then(results => results.some(Boolean) && changed())
-      .catch(error => logError('Cannot change the language', error));
+    // One by one, so that a slow file of one plugin holds back no other.
+    for (const translations of all()) {
+      translations
+        ?.use(language)
+        .then(some => some && changed())
+        .catch(error => logError('Cannot change the language', error));
+    }
   };
   new MutationObserver(change).observe(document.documentElement, {
     attributeFilter: ['lang'],

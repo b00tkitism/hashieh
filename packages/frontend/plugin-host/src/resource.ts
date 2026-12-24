@@ -2,7 +2,7 @@ import { limits } from './limits';
 
 // Times are in milliseconds. A file may take `minimum` plus the time its size
 // needs at `bytesPerSecond`, as long as data keeps arriving.
-const downloadLimits = {
+export const downloadLimits = {
   response: 3_500,
   stall: 5_000,
   minimum: 60_000,

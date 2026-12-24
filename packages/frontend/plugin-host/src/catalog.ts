@@ -17,6 +17,7 @@ import {
   checked,
   digest,
   DownloadFailed,
+  downloadLimits,
   fileKey,
   offline,
   prune,
@@ -713,15 +714,20 @@ async function readSource(
     entry.signature
   );
   const { settings } = definition.contributes;
-  const checkedFirst = new Set([metadata, settings?.$ref, stylesheet]);
+  // Every language is verified and saved, so that the user can change to any
+  // of them without the server.
+  const locales = Object.values(definition.locales ?? {}).filter(file =>
+    Object.hasOwn(entry.files, file)
+  );
+  const checkedFirst = new Set([
+    metadata,
+    settings?.$ref,
+    stylesheet,
+    ...locales,
+  ]);
   // Packages also list files that the app never reads, such as licences.
-  const locales = new Set(Object.values(definition.locales ?? {}));
   const names = Object.keys(entry.files).filter(
-    file =>
-      checkedFirst.has(file) ||
-      locales.has(file) ||
-      isAsset(file) ||
-      file === renderer
+    file => checkedFirst.has(file) || isAsset(file) || file === renderer
   );
   const assets = new Map<string, Blob>();
   // Verified files that storage refused. Startup would download them again
@@ -850,7 +856,16 @@ async function readSource(
   const translations = new Translations(definition.locales, async file =>
     (await read(file, {})).text()
   );
-  await translations.use(currentLanguage());
+  // Startup waits for the texts no longer than for the manifest. A slower file
+  // is still read, and the host draws again when it arrives.
+  let waited: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    translations.use(currentLanguage()),
+    new Promise(resolve => {
+      waited = setTimeout(resolve, downloadLimits.response);
+    }),
+  ]);
+  clearTimeout(waited);
 
   const source: Source = {
     manifest: definition,

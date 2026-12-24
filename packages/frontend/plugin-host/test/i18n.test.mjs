@@ -227,3 +227,149 @@ test('ctx.i18n stops reporting when the plugin stops', async () => {
   await texts.use('en');
   assert.equal(changes, 1);
 });
+
+test('a language listener that subscribes again hears each change once', async () => {
+  const { Translations } = await loadModule('../src/i18n.ts');
+  const texts = new Translations({ en: 'en', fa: 'fa' }, async () => '{}');
+  let draws = 0;
+  let second = 0;
+  let subscription;
+  let other;
+  // A view that draws again, releasing its old listener first.
+  const draw = () => {
+    // Stops a delivery that would never end.
+    if (++draws > 50) {
+      return;
+    }
+    subscription?.dispose();
+    subscription = texts.onDidChange(draw);
+    // What an earlier listener releases is not called any more.
+    other?.dispose();
+    other = texts.onDidChange(() => second++);
+  };
+  draw();
+  await texts.use('en');
+  await texts.use('fa');
+  assert.deepEqual([draws, second], [3, 0]);
+});
+
+test('a slow language file does not hold startup, and its texts still arrive', async t => {
+  const window = new Window();
+  t.after(() => window.close());
+  const { document } = window;
+  document.documentElement.lang = 'fa';
+  const device = createDevice(root, {
+    BUILD_CONFIG: {},
+    window,
+    document,
+    navigator: { language: 'fa', userAgent: '' },
+    MutationObserver: window.MutationObserver,
+  });
+  const files = {
+    'en.json': JSON.stringify({ name: 'Greeter' }),
+    'fa.json': JSON.stringify({ name: 'سلام‌گو' }),
+  };
+  device.release(
+    id,
+    '1.0.0',
+    { name: '%name%', locales: { en: 'en.json', fa: 'fa.json' } },
+    files
+  );
+  // The server answers for each language file and then sends nothing.
+  const held = [];
+  device.respond = url => {
+    const file = Object.keys(files).find(name =>
+      new URL(url).pathname.endsWith('/' + name)
+    );
+    return (
+      file &&
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            held.push(() => {
+              controller.enqueue(new TextEncoder().encode(files[file]));
+              controller.close();
+            });
+          },
+        })
+      )
+    );
+  };
+  const open = await device.open();
+  const started = performance.now();
+  const { host } = await open();
+  const took = performance.now() - started;
+  // The limit of the manifest, once for both files, not the longer one of a
+  // download.
+  assert(took < 4_800, `startup took ${Math.round(took)} ms`);
+  assert.equal(held.length, 2);
+  const revision = host.revision;
+  for (const release of held) {
+    release();
+  }
+  await wait(() => host.entries.get(id).manifest.name === 'سلام‌گو');
+  await wait(() => host.revision > revision);
+});
+
+test('an installed plugin keeps every language for use offline', async t => {
+  const window = new Window();
+  t.after(() => window.close());
+  const { document } = window;
+  document.documentElement.lang = 'en';
+  const device = createDevice(root, {
+    BUILD_CONFIG: {},
+    window,
+    document,
+    navigator: { language: 'en', userAgent: '' },
+    MutationObserver: window.MutationObserver,
+  });
+  device.release(
+    id,
+    '1.0.0',
+    { name: '%name%', locales: { en: 'en.json', fa: 'fa.json' } },
+    {
+      'en.json': JSON.stringify({ name: 'Greeter' }),
+      'fa.json': JSON.stringify({ name: 'سلام‌گو' }),
+    }
+  );
+  await (await device.start()).host.enable(id, true);
+  await device.start();
+  device.respond = () => new Response(null, { status: 503 });
+  // The language is one that no start has used.
+  document.documentElement.lang = 'fa';
+  const { host } = await device.start();
+  assert.equal(host.entries.get(id).manifest.name, 'سلام‌گو');
+});
+
+test('settings may be named like the words of a schema', async () => {
+  const { Translations, localiseSchema } = await loadModule('../src/i18n.ts');
+  const texts = new Translations({ en: 'en' }, async () =>
+    JSON.stringify({ x: 'Text' })
+  );
+  await texts.use('en');
+  const names = [
+    'title',
+    'description',
+    'default',
+    'enum',
+    'const',
+    'enumNames',
+    'examples',
+    'properties',
+  ];
+  const setting = text => ({ type: 'string', title: text, default: '%x%' });
+  const settings = text =>
+    Object.fromEntries(names.map(name => [name, setting(text)]));
+  const schema = text => ({
+    type: 'object',
+    title: text,
+    properties: {
+      ...settings(text),
+      group: { type: 'object', properties: settings(text) },
+    },
+    $defs: settings(text),
+    // Values, which stay as written.
+    examples: [{ title: '%x%' }],
+  });
+  assert.deepEqual(localiseSchema(schema('%x%'), texts), schema('Text'));
+});
