@@ -10,7 +10,7 @@ import {
 import type { RichText } from '@blocksuite/affine-rich-text';
 import { FontLoaderService } from '@blocksuite/affine-shared/services';
 import { type BlockComponent, TextSelection } from '@blocksuite/std';
-import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
+import { GfxControllerIdentifier, type Viewport } from '@blocksuite/std/gfx';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import type * as Y from 'yjs';
@@ -317,6 +317,59 @@ test('the height goes with its step while a plugin writes elsewhere', async () =
   }
   doc.spaceDoc.off('afterTransaction', write);
 });
+
+const moves = {
+  setViewport(viewport: Viewport) {
+    viewport.setViewport(0.8, [100, 100]);
+  },
+  'the wheel'() {
+    editor.host!.dispatchEvent(
+      new WheelEvent('wheel', { deltaY: 60, bubbles: true, cancelable: true })
+    );
+  },
+};
+test.each(Object.keys(moves) as (keyof typeof moves)[])(
+  'a mind map is stored after %s moves the view and its node closes at once',
+  async kind => {
+    const { open } = more['node of a mind map'](surface, edgeless);
+    const other = surface.addElement({ type: 'shape', xywh: '[0,300,50,50]' });
+    await wait(100);
+    const nodes = surface
+      .getElementsByType('shape')
+      .filter(({ id }) => id !== other);
+    const expectStored = () => {
+      for (const { id, xywh, yMap } of nodes) {
+        const element = surface.getElementById(id)!;
+        expect(element.isStashed('xywh')).toBe(false);
+        expect(yMap.get('xywh')).toBe(xywh);
+      }
+    };
+    await openText(open);
+    await type(' some words');
+    await wait(400);
+    const { selection, viewport } = editor.std.get(GfxControllerIdentifier);
+    const { centerX, centerY } = viewport;
+    moves[kind](viewport);
+    expect([viewport.centerX, viewport.centerY]).not.toEqual([
+      centerX,
+      centerY,
+    ]);
+    if (kind === 'the wheel') find()!.inlineEditor!.rootElement!.blur();
+    selection.set({ elements: [other], editing: false });
+    await wait(400);
+    expect(find()).toBeNull();
+    expectStored();
+    expect(selection.editing).toBe(false);
+    expect(selection.has(other)).toBe(true);
+    const before = sizes();
+    await openText(open);
+    await type(' that go on and on');
+    await leave();
+    await wait(400);
+    expectStored();
+    expect(sizes()).not.toEqual(before);
+  }
+);
 
 test.each(Object.keys(canvasTexts) as (keyof typeof canvasTexts)[])(
   'the page has the keys when a program leaves a %s for something else',

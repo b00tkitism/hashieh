@@ -275,6 +275,10 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
   }
 
   private _updateElementWH() {
+    // The view can move just before the editor closes, and then there is nothing
+    // left to measure.
+    if (!this.isConnected) return;
+
     // It only grows while the user types, but Undo makes it smaller.
     this.richText.style.minHeight = `${this.element.h}px`;
     const bcr = this.richText.getBoundingClientRect();
