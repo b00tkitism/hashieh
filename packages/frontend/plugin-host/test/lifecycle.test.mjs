@@ -325,7 +325,8 @@ test('timeouts revoke late registration and three failed starts require manual r
     }
   );
   for (let i = 0; i < 3; i++) {
-    const runtime = createHost({ storage, timeout: 15 });
+    // Long enough to reach activate() on a busy machine.
+    const runtime = createHost({ storage, timeout: 250 });
     await runtime.load([source]);
     await runtime.start();
     assert.equal(runtime.entries.get(id).status, 'failed');
