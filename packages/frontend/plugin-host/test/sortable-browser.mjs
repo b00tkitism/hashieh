@@ -2418,6 +2418,140 @@ for (const [then, expected] of Object.entries({
   );
 }
 
+// The next key must never reach an item that the user has turned away from.
+for (const late of [0, 300]) {
+  for (const by of ['keyboard', 'mouse']) {
+    for (const [then, expected] of Object.entries({
+      'clicks a card of the other list': 'b',
+      'presses a card that is drawn again at once': 'b',
+      'goes to a card of the other list by key': 'b',
+      'clicks a card of a list inside a card': 'y',
+      'clicks a field beside the lists': 'body',
+      'clicks a field in a card': 'body',
+      'clicks a tool that keeps the focus': 'a',
+      // Before the move is drawn, a button may be there to confirm it.
+      'clicks a button beside the lists': late ? 'a' : 'body',
+    })) {
+      await check(
+        `focus after a move by ${by} drawn after ${late} ms, when the user ${then} and all is drawn again`,
+        async page => {
+          await page.evaluate(late => {
+            window.data = {
+              todo: ['c', 'b', 'a'],
+              done: ['d', 'e'],
+              in: ['y'],
+            };
+            window.moves = [];
+            window.deleted = [];
+            const view = document.createElement('div');
+            view.innerHTML =
+              '<style>li { padding: 12px; width: 200px }</style><div></div><ul id="todo"></ul><ul id="done"></ul><ul id="in"></ul>';
+            document.body.append(view);
+            const lists = {};
+            for (const id of ['in', 'todo', 'done'])
+              lists[id] = view.querySelector('#' + id);
+            window.draw = () => {
+              view.children[1].innerHTML =
+                '<input id="beside"><button>Button</button><span id="tool">Tool</span>';
+              view.querySelector('#tool').onmousedown = event =>
+                event.preventDefault();
+              for (const [name, list] of Object.entries(lists)) {
+                list.replaceChildren(
+                  ...data[name].map(id => {
+                    const card = document.createElement('li');
+                    card.dataset.sortId = id;
+                    card.append(id);
+                    card.onkeydown = event => {
+                      if (event.key === 'Delete' && event.target === card)
+                        deleted.push(id);
+                    };
+                    if (id === 'b')
+                      card.append(document.createElement('input'));
+                    if (id === 'd') card.append(lists.in);
+                    return card;
+                  })
+                );
+              }
+            };
+            draw();
+            for (const [name, list] of Object.entries(lists)) {
+              ui.sortable(list, {
+                items: 'li',
+                group: name === 'in' ? undefined : 'board',
+                onMove(id, to) {
+                  moves.push(id);
+                  for (const ids of Object.values(data)) {
+                    if (ids.includes(id)) ids.splice(ids.indexOf(id), 1);
+                  }
+                  const ids = data[to.container];
+                  ids.splice(
+                    to.before ? ids.indexOf(to.before) : ids.length,
+                    0,
+                    id
+                  );
+                  if (late) setTimeout(draw, late);
+                  else draw();
+                },
+              });
+            }
+          }, late);
+          if (by === 'keyboard') {
+            await item(page, 'a').focus();
+            for (const key of [' ', 'ArrowRight', ' '])
+              await page.keyboard.press(key);
+          } else {
+            const from = await middle(page, 'a');
+            const to = await middle(page, 'e');
+            await page.mouse.move(from.x, from.y);
+            await page.mouse.down();
+            await page.mouse.move(to.x, to.y - 4, { steps: 4 });
+            await page.mouse.up();
+            // A click right after the drop is taken for a part of the drag.
+            await page.waitForTimeout(60);
+          }
+          assert.deepEqual(await page.evaluate(() => moves), ['a']);
+          const type = then.includes('at once')
+            ? 'mousedown'
+            : then.includes('by key')
+              ? 'keyup'
+              : 'click';
+          await page.evaluate(
+            type => document.addEventListener(type, () => draw()),
+            type
+          );
+          const at = { position: { x: 5, y: 5 } };
+          if (type === 'keyup') {
+            await item(page, 'b').focus();
+            await page.keyboard.press('Shift');
+          } else if (then.includes('inside')) await item(page, 'y').click(at);
+          else if (then.includes('field beside'))
+            await page.locator('#beside').click();
+          else if (then.includes('field in'))
+            await item(page, 'b').locator('input').click();
+          else if (then.includes('tool')) await page.getByText('Tool').click();
+          else if (then.includes('button'))
+            await page.getByText('Button').click();
+          else await item(page, 'b').click(at);
+          await page.waitForTimeout(500);
+          const focus = await page.evaluate(
+            () =>
+              document.activeElement.dataset.sortId ??
+              document.activeElement.localName
+          );
+          for (const key of ['Delete', ' ', 'ArrowUp', ' '])
+            await page.keyboard.press(key);
+          const [deleted, moved] = await page.evaluate(() => [deleted, moves]);
+          const reached = new Set([...deleted, ...moved.slice(1)]);
+          assert.deepEqual(
+            [focus, ...reached],
+            expected === 'body' ? ['body'] : [expected, expected]
+          );
+        }
+      );
+    }
+  }
+}
+
 await browser.close();
 if (failures.length) {
   console.log(failures.length, 'failed');

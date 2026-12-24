@@ -32,8 +32,12 @@ const own =
   'a[href],button,input,select,textarea,summary,audio,video,[tabindex]';
 const interactive =
   'a[href],button,input,select,textarea,label,summary,audio,video,[contenteditable]:not([contenteditable="false"]),[data-no-drag]';
-/** What the user may press to confirm a move, which says nothing of the focus. */
-const asking = `${own},label,dialog,[role="dialog"],[role="alertdialog"]`;
+/** What the user types or chooses in. */
+const field =
+  'input:not([type="button"],[type="submit"]),textarea,select,[contenteditable]:not([contenteditable="false"])';
+/** What can ask the user to confirm a move: a dialog, or a button of any kind. */
+const dialog = 'dialog,[role="dialog"],[role="alertdialog"]';
+const button = 'button,a[href],[role="button"],[type="button"],[type="submit"]';
 /** How far a mouse moves before it drags, and a finger before it scrolls. */
 const slack = 4;
 const scrollSlack = 8;
@@ -66,7 +70,9 @@ export function sortables(lifetime: Lifetime) {
         to: List;
         /** What had the focus on the item, while the focus may follow it. */
         held?: Element;
-        timer: ReturnType<typeof setTimeout>;
+        /** During a press, before the browser has moved the focus. */
+        pressed?: boolean;
+        end: AbortController;
       }
     | undefined;
   let help: HTMLElement | undefined;
@@ -250,8 +256,36 @@ export function sortables(lifetime: Lifetime) {
     return next && idOf(next);
   }
   function settle() {
-    clearTimeout(follow?.timer);
+    follow?.end.abort();
     follow = undefined;
+  }
+  /**
+   * The user has turned to something else while the focus may follow a moved
+   * item. If that is an item, the focus stays with it instead. Only what may ask
+   * about the move leaves it to the moved item, and only until that is drawn.
+   * Reads the event at once, as the plugin may draw the list again after it.
+   */
+  function turn(event: Event, drawn: boolean): () => void {
+    const path = event
+      .composedPath()
+      .filter(at => at instanceof HTMLElement) as HTMLElement[];
+    const item = path.find(
+      at => idOf(at) && at.matches(listOf(at)?.options.items ?? ':not(*)')
+    );
+    const on = (selector: string) =>
+      path.some(
+        at =>
+          at.matches(selector) &&
+          ![...lists.keys()].some(list => at.contains(list))
+      );
+    if (item && !on(field)) {
+      const to = listOf(item) as List;
+      const held = handleOf(to, item) ?? undefined;
+      const next = { id: idOf(item), to, held };
+      return () => follow && Object.assign(follow, next);
+    }
+    const asks = on(dialog) || (on(button) && !on(field));
+    return asks && !drawn ? () => {} : settle;
   }
   /** Tell the plugin, unless the item stays where it is. */
   function commit(
@@ -266,14 +300,45 @@ export function sortables(lifetime: Lifetime) {
     }
     settle();
     const { activeElement } = document;
-    follow = {
+    const end = new AbortController();
+    const waits: NonNullable<typeof follow> = {
       id,
       to: list,
       held: itemOf(from, id)?.contains(activeElement)
         ? (activeElement ?? undefined)
         : undefined,
-      timer: setTimeout(settle, 2000),
+      end,
     };
+    follow = waits;
+    const timer = setTimeout(settle, 2000);
+    end.signal.addEventListener('abort', () => clearTimeout(timer));
+    const isDrawn = () => !!itemOf(list, id) && after(list, id) === before;
+    const listen = (name: string, handler: (event: Event) => void) =>
+      window.addEventListener(name, handler, {
+        capture: true,
+        passive: true,
+        signal: end.signal,
+      });
+    listen('focusin', event => {
+      if (!(event.target as Element).contains(waits.to.container)) {
+        turn(event, isDrawn())();
+      }
+    });
+    listen('mousedown', event => {
+      const act = turn(event, isDrawn());
+      waits.pressed = true;
+      // Once the browser has moved the focus, unless the press leaves it.
+      setTimeout(() => {
+        waits.pressed = false;
+        if (
+          follow === waits &&
+          !event.defaultPrevented &&
+          document.activeElement !== waits.held
+        ) {
+          act();
+        }
+      });
+    });
     invoke(
       () =>
         list.options.onMove(id, {
@@ -288,6 +353,10 @@ export function sortables(lifetime: Lifetime) {
   /** Focus the moved item, if the focus is not somewhere else by now. */
   function arrive() {
     if (!follow) {
+      return;
+    }
+    if (follow.pressed) {
+      setTimeout(arrive);
       return;
     }
     const item = itemOf(follow.to, follow.id);
@@ -380,20 +449,17 @@ export function sortables(lifetime: Lifetime) {
     announcePlace(lifted.name, lifted.from, lifted.to);
   }
 
-  function itemAt(list: List, target: EventTarget | null) {
-    const item =
-      target instanceof Element
-        ? target.closest<HTMLElement>(list.options.items)
-        : null;
-    return item && idOf(item) && listOf(item) === list ? item : undefined;
-  }
   /** The item whose handle an event comes from. */
   function pressed(list: List, target: EventTarget | null) {
-    const item = itemAt(list, target);
-    const handle = item && handleOf(list, item);
-    return item && handle?.contains(target as Node)
-      ? { item, handle }
-      : undefined;
+    if (!(target instanceof Element)) {
+      return undefined;
+    }
+    const item = target.closest<HTMLElement>(list.options.items);
+    if (!item || !idOf(item) || listOf(item) !== list) {
+      return undefined;
+    }
+    const handle = handleOf(list, item);
+    return handle?.contains(target) ? { item, handle } : undefined;
   }
 
   function onKeyDown(list: List, event: KeyboardEvent) {
@@ -834,40 +900,6 @@ export function sortables(lifetime: Lifetime) {
         });
       }
     });
-    window.addEventListener(
-      'mousedown',
-      event => {
-        const waits = follow;
-        const item = itemAt(list, event.target);
-        const asks = event
-          .composedPath()
-          .find(at => at instanceof Element && at.matches(asking));
-        if (
-          waits?.to !== list ||
-          (!item && asks && !(asks as Element).contains(container))
-        ) {
-          return;
-        }
-        const id = item && idOf(item);
-        const held = (item && handleOf(list, item)) ?? undefined;
-        // Once the browser has moved the focus, unless the press leaves it.
-        setTimeout(() => {
-          if (
-            follow !== waits ||
-            event.defaultPrevented ||
-            document.activeElement === waits.held
-          ) {
-            return;
-          }
-          if (id === undefined) {
-            settle();
-          } else {
-            Object.assign(waits, { id, held });
-          }
-        });
-      },
-      { capture: true, passive: true, signal: end.signal }
-    );
     // Images and links would start a drag of the browser.
     listen('dragstart', event => {
       if (pressed(list, event.target)) {
@@ -892,7 +924,7 @@ export function sortables(lifetime: Lifetime) {
           showPlace(lifted.id, lifted.to);
         }
       }
-      if (follow?.to === list) {
+      if (follow?.to === list || follow?.pressed) {
         arrive();
       }
     });
