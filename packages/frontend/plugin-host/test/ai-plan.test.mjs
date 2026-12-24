@@ -189,6 +189,31 @@ test('one note that changed stops the changes of all', async t => {
   assert.equal(page.reviews.length, count);
 });
 
+test('a note that changes while the dialog is open is named without an Apply', async t => {
+  const page = await setup(t, [
+    { title: 'First', blocks: [text('one')] },
+    { title: 'Second', blocks: [text('two')] },
+  ]);
+  const { ctx, ids, ws } = page;
+  const [[one], [two]] = await Promise.all(ids.map(page.read));
+  const { answer } = await page.ask({
+    summary: 'Both',
+    documents: [
+      { docId: ids[0], operations: [replace(one, 'one', '1')] },
+      { docId: ids[1], operations: [replace(two, 'two', '2')] },
+    ],
+  });
+  await ctx.docs.edit(ws, ids[1], doc => doc.setText(two.id, 'too'));
+  assert.deepEqual(await answer, {
+    status: 'stale',
+    results: [
+      { docId: ids[0], status: 'unchanged' },
+      { docId: ids[1], status: 'stale' },
+    ],
+    code: 'conflict',
+  });
+});
+
 test('losing the right to change the second note is reported for that note', async t => {
   const page = await setup(t, [
     { title: 'First', blocks: [text('one')] },

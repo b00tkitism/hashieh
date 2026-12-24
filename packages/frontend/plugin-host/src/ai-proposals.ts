@@ -286,7 +286,7 @@ export class AIProposals {
       this.assertCurrent(record, true);
     } catch (error) {
       if (!(safeAIError(error, 'stale_proposal').code in notices)) {
-        this.end(record);
+        this.end(record, error);
       }
     }
   }
@@ -296,6 +296,8 @@ export class AIProposals {
     const isExpired = Date.now() >= record.state.expiresAt;
     this.finish(record, isExpired ? 'expired' : 'stale', {
       results: refusedResults(record.pending?.edit?.docIds ?? [], error),
+      ...(error !== undefined &&
+        !isExpired && { code: safeAIError(error, 'stale_proposal').code }),
     });
   }
 
