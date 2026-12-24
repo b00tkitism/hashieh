@@ -2945,7 +2945,13 @@ const table = {
     'presses Tab',
     'presses Shift+Tab',
   ],
-  with: ['replaceChildren', 'Lit repeat', 'Lit without keys', 'React'],
+  with: [
+    'replaceChildren',
+    'Lit repeat',
+    'Lit without keys',
+    'React',
+    'React without keys',
+  ],
 };
 const cells = [];
 for (const by of table.by)
@@ -3088,13 +3094,14 @@ const tablePage = ({ drawn, library, by }) => {
         ).replaceChildren(...shown[name].map(card));
     },
     'Lit repeat': () => lit((ids, card) => repeat(ids, id => id, card)),
+    'React without keys': () => ways.React(false),
     'Lit without keys': () => lit((ids, card) => ids.map(card)),
-    React() {
+    React(keys = true) {
       root ??= createRoot(view);
-      const card = id =>
+      const card = (id, index) =>
         h(
           'li',
-          { key: id, 'data-sort-id': id },
+          { key: keys ? id : index, 'data-sort-id': id },
           grips ? h('b', { className: 'grip' }, '=') : null,
           id,
           id === 'd' ? h('ul', { id: 'in' }, shown.in.map(card)) : null

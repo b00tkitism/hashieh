@@ -92,7 +92,7 @@ test('items are moved with the keyboard, within a list and between lists', async
   assert.deepEqual(moves, [['a', { container: 'todo', before: 'c' }]]);
   assert.equal(said(), 'Card a dropped.');
   await tick();
-  assert.equal(document.activeElement, item('a'));
+  assert(document.activeElement === item('a'));
   assert.deepEqual(data.todo, ['b', 'a', 'c']);
   assert.deepEqual(outside, []);
 
@@ -104,7 +104,7 @@ test('items are moved with the keyboard, within a list and between lists', async
   key('Enter');
   await tick();
   assert.deepEqual(data.done, ['a', 'd']);
-  assert.equal(document.activeElement, item('a'));
+  assert(document.activeElement === item('a'));
   assert.equal(document.querySelector('[data-ext-drop]'), null);
 
   // Back again, right to left.
@@ -141,7 +141,7 @@ test('Escape and leaving cancel a move, and a removed item ends it', async t => 
   data.todo.push('e');
   draw();
   await tick();
-  assert.equal(document.activeElement, item('b'));
+  assert(document.activeElement === item('b'));
   assert.equal(item('a').dataset.extDrop, 'before');
 
   data.todo.splice(data.todo.indexOf('b'), 1);
@@ -208,6 +208,9 @@ test('a handle, a name and disposal', async t => {
   );
 
   handle.dispose();
+  // For a moment the plugin may register the list again.
+  assert(grip.hasAttribute('tabindex'));
+  await new Promise(resolve => setTimeout(resolve, 100));
   for (const name of [
     'tabindex',
     'role',
@@ -537,6 +540,7 @@ test('a move does not take the focus from where the user has gone', async t => {
   key(' ');
   key('ArrowDown');
   key(' ');
+  await tick();
   assert(document.activeElement === item('a'), 'the moved card lost the focus');
   // The plugin draws once more, for example after it has saved.
   draw();

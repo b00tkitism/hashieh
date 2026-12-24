@@ -309,13 +309,18 @@ export function ui(
       if (selection && dialog.contains(selection.anchorNode)) {
         selection.removeAllRanges();
       }
+      // A list may have taken the focus from an element that is another item now.
+      let given = false;
+      const onFocus = () => (given = true);
+      previous.element?.addEventListener('focus', onFocus);
       if (dialog.open) {
         dialog.close();
       }
       dialog.remove();
+      previous.element?.removeEventListener('focus', onFocus);
       const { activeElement } = document;
       if (
-        activeElement === document.body ||
+        (activeElement === document.body && !given) ||
         (focused && activeElement === previous.element)
       ) {
         restore();

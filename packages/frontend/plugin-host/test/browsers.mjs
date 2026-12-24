@@ -37,6 +37,7 @@ const both = [
   'panels',
   'recovery-browser',
   'sortable-browser',
+  'sortable-focus',
   'writer-browser',
 ];
 /** These say something about Chromium, or drive it by its own protocol. */
