@@ -920,6 +920,9 @@ function pressHarness() {
       timer = setInterval(apply, 3);
     }
   };
+  window.isPlaced = id =>
+    list.querySelector(`[data-id=${id}]`)?.parentElement.ariaPosInSet ===
+    String(items.findIndex(other => other.id === id) + 1);
   /** Leave the list, and give the items and what is shown. */
   window.endPress = async () => {
     clearInterval(timer);
@@ -964,7 +967,9 @@ async function runPress(page, { gesture, way, change, ...c }) {
   const mouse = (key, id = 'i3') => click(page, id, key);
   const want = { text: 'a', next: '', done: false, choice: 'x', doubles: 0 };
   // Until it no longer keeps the row that it was to show in its place.
-  await page.waitForTimeout(change === 'sort' ? 150 : 10);
+  if (change === 'sort') await page.waitForTimeout(150);
+  // Until the rows are where their items are now: no click may go to an old place.
+  await page.waitForFunction(() => isPlaced('i3'));
   if (gesture === 'submit' || gesture === 'save on blur') {
     await to('text');
     await press(page, ['End', 'X']);
@@ -1072,7 +1077,7 @@ async function worker() {
 }
 await Promise.all(
   Array.from(
-    { length: isWebKit ? 4 : option('full') !== undefined ? 24 : 8 },
+    { length: isWebKit ? 6 : option('full') !== undefined ? 24 : 8 },
     worker
   )
 );
