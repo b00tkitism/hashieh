@@ -481,7 +481,7 @@ async fn plugin_files_are_readable_only_through_the_doc_or_workspace_that_holds_
   let card = blocks.keys().next().unwrap().to_string();
   for (block, key) in [(card.as_str(), "for-card"), ("deleted", "for-deleted")] {
     page
-      .get_or_create_map(&format!("ext:$blobs:{block}"))
+      .get_or_create_map(format!("ext:$blobs:{block}"))
       .unwrap()
       .insert(format!("org.example.cards:{key}"), y_octo::Any::True)
       .unwrap();
