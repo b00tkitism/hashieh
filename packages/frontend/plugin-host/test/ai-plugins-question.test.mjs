@@ -241,6 +241,30 @@ for (const [place, docId] of [
   });
 }
 
+test('one plugin is found by its name, as a person says it', async () => {
+  const host = await withPlugins('doc');
+  const { describePlugins } = await loadModule('../src/ai-plugins.ts');
+  const names = plugin =>
+    describePlugins(host, { plugin }).plugins.map(({ name }) => name);
+  for (const asked of [
+    dependencyId,
+    'Cards',
+    'cards',
+    ' CARDS ',
+    'the Cards plugin',
+  ]) {
+    assert.deepEqual(names(asked), ['Cards'], asked);
+  }
+  assert.deepEqual(names('Graph'), ['Graph']);
+  for (const asked of ['Calendar', 'a', '...', 7]) {
+    assert.deepEqual(names(asked), [], asked);
+  }
+  assert.match(
+    describePlugins(host, { plugin: 'Calendar' }).note,
+    /no plugin with this name or ID.*names of all/
+  );
+});
+
 test('chat says it if there are no plugins', async t => {
   const tools = await openChat(t, {});
   assert.match(await ask(tools, 'What plugins do I have?'), /has none here/);

@@ -24,7 +24,8 @@ const descriptor: AIToolDescriptor = {
       plugin: {
         type: 'string',
         maxLength: 200,
-        description: 'The ID of one plugin, for all of its commands.',
+        description:
+          'The name or the ID of one plugin, for all of its commands.',
       },
     },
     required: [],
@@ -144,6 +145,37 @@ function describe(host: Host, entry: Entry, maximum: number) {
 const manage =
   'The user finds, installs and turns plugins on or off in Settings > Plugins.';
 
+/** As people write it: "excalidraw" for "Excalidraw drawings". */
+function findByName(entries: Entry[], wanted: unknown): Entry[] {
+  const exact = entries.filter(({ manifest }) => manifest.id === wanted);
+  if (exact.length || typeof wanted !== 'string') {
+    return exact;
+  }
+  const plain = (value: string) =>
+    value
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, '');
+  const word = plain(wanted);
+  if (!word) {
+    return [];
+  }
+  const matches = (test: (name: string) => boolean) =>
+    entries.filter(({ manifest: { id, name } }) =>
+      [name, id, id.split('.').at(-1) ?? ''].some(value => test(plain(value)))
+    );
+  const same = matches(name => name === word);
+  if (same.length) {
+    return same;
+  }
+  // "The flashcards plugin" too, but not every name with one letter of it.
+  return word.length < 3
+    ? []
+    : matches(
+        name => name.includes(word) || (name.length > 2 && word.includes(name))
+      );
+}
+
 /** What the tool answers. `isSafeMode` lists the plugins, but none runs. */
 export function describePlugins(
   host: Host | undefined,
@@ -156,7 +188,7 @@ export function describePlugins(
       note: 'Plugins are not available in this version or on this page, so the user has none here.',
     };
   }
-  const entries = [...host.entries.values(), ...host.withdrawn.values()];
+  let entries = [...host.entries.values(), ...host.withdrawn.values()];
   const wanted =
     input && typeof input === 'object' && 'plugin' in input
       ? input.plugin
@@ -174,18 +206,28 @@ export function describePlugins(
     .filter(Boolean)
     .join(' ');
   if (wanted !== undefined) {
-    const entry = entries.find(({ manifest }) => manifest.id === wanted);
-    return {
-      plugins: entry
-        ? [
-            {
-              ...describe(host, entry, pluginsLimits.commandsOfOne),
-              ...withdrawn(entry),
-            },
-          ]
-        : [],
-      note: entry ? note : `The user has no plugin with this ID. ${manage}`,
-    };
+    const found = findByName(entries, wanted);
+    if (found.length === 1) {
+      const [entry] = found;
+      return {
+        plugins: [
+          {
+            ...describe(host, entry, pluginsLimits.commandsOfOne),
+            ...withdrawn(entry),
+          },
+        ],
+        note,
+      };
+    }
+    // Several with a similar name are listed in short, as all are below.
+    if (found.length) {
+      entries = found;
+    } else {
+      return {
+        plugins: [],
+        note: `The user has no plugin with this name or ID. Call this again without a plugin for the names of all. ${manage}`,
+      };
+    }
   }
   let left = pluginsLimits.characters;
   const plugins = [];
