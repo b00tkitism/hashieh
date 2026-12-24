@@ -936,105 +936,90 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.draft-cancel"](): string;
     /**
-      * `Pending AI requests ({{count}})`
-      */
-    ["com.affine.ai.chat-panel.pending-title"](options: {
-        readonly count: string;
-    }): string;
-    /**
-      * `Review request`
-      */
-    ["com.affine.ai.chat-panel.pending-review"](): string;
-    /**
-      * `Only the request and sources shown here will be sent. Your current typed draft and selected sources will be kept. Nothing is sent until you confirm.`
-      */
-    ["com.affine.ai.chat-panel.pending-explanation"](): string;
-    /**
-      * `Send reviewed request`
+      * `Send again`
       */
     ["com.affine.ai.chat-panel.pending-send"](): string;
     /**
-      * `Discard request`
+      * `Delete`
       */
     ["com.affine.ai.chat-panel.pending-discard"](): string;
     /**
-      * `Discard this retained request? Your document and current draft will not change.`
+      * `Delete this question?`
       */
-    ["com.affine.ai.chat-panel.pending-discard-explanation"](): string;
+    ["com.affine.ai.chat-panel.pending-discard-title"](): string;
     /**
-      * `Export request`
+      * `You cannot get it back. Your docs do not change.`
       */
-    ["com.affine.ai.chat-panel.pending-export"](): string;
+    ["com.affine.ai.chat-panel.pending-discard-message"](): string;
+    /**
+      * `This question will be sent after the current answer.`
+      */
+    ["com.affine.ai.chat-panel.pending-waiting"](): string;
+    /**
+      * `This question did not get an answer.`
+      */
+    ["com.affine.ai.chat-panel.pending-unanswered"](): string;
+    /**
+      * `This question can no longer be sent. Copy its text if you still need it.`
+      */
+    ["com.affine.ai.chat-panel.pending-unsendable"](): string;
+    /**
+      * `This question was not sent, because a picture in it could not be read. Copy its text and ask again.`
+      */
+    ["com.affine.ai.chat-panel.pending-picture"](): string;
+    /**
+      * `Details`
+      */
+    ["com.affine.ai.chat-panel.pending-details"](): string;
+    /**
+      * `Asked about this text:`
+      */
+    ["com.affine.ai.chat-panel.pending-selection"](): string;
+    /**
+      * `Docs: {{docs}}. Files and pictures: {{files}}.`
+      */
+    ["com.affine.ai.chat-panel.pending-sources"](options: Readonly<{
+        docs: string;
+        files: string;
+    }>): string;
+    /**
+      * `Save as a file`
+      */
+    ["com.affine.ai.chat-panel.pending-save-file"](): string;
+    /**
+      * `Unsent message`
+      */
+    ["com.affine.ai.chat-panel.draft-file"](): string;
     /**
       * `Try again`
       */
     ["com.affine.ai.chat-panel.pending-retry"](): string;
     /**
-      * `The connection was lost while this request was being sent, so it may already be in the chat. Check its delivery before you send it again.`
+      * `This question may already have been answered. Look in the chat before you send it again.`
       */
     ["com.affine.ai.chat-panel.pending-uncertain"](): string;
     /**
-      * `This request is not in the chat yet. If no other tab is sending it now, you can send it again.`
-      */
-    ["com.affine.ai.chat-panel.pending-interrupted"](): string;
-    /**
-      * `Check delivery`
-      */
-    ["com.affine.ai.chat-panel.pending-check"](): string;
-    /**
-      * `That request had already reached the chat, so it was removed from this list.`
+      * `This question had already arrived. You find it in the chat.`
       */
     ["com.affine.ai.chat-panel.pending-delivered"](): string;
     /**
-      * `This server cannot confirm whether the request arrived. Look for it in the chat before you send it again. You can export or discard this copy.`
+      * `It is not known whether this question arrived. Look in the chat. If it is not there, ask it again.`
       */
     ["com.affine.ai.chat-panel.pending-unverifiable"](): string;
     /**
-      * `The request could not be completed. Try again to reload the inbox, and check the delivery status before you send anything twice. Your current draft was not replaced.`
+      * `That did not work. Nothing was lost. Check your internet connection, then try again.`
       */
     ["com.affine.ai.chat-panel.pending-operation-failed"](): string;
     /**
-      * `This AI request could not be saved. It is kept in this tab only. Open AI chat to save or export it before you reload.`
-      */
-    ["com.affine.ai.chat-panel.pending-save-failed"](): string;
-    /**
-      * `Preparing pending request…`
-      */
-    ["com.affine.ai.chat-panel.pending-busy"](): string;
-    /**
-      * `This AI request could not be kept, and nothing was sent. Your text is still where you typed it, so you can try again.`
+      * `Your question could not be sent. Your text is still where you typed it. Try again.`
       */
     ["com.affine.ai.chat-panel.pending-refused"](): string;
     /**
-      * `Saving request…`
-      */
-    ["com.affine.ai.chat-panel.pending-saving"](): string;
-    /**
-      * `Sending request…`
-      */
-    ["com.affine.ai.chat-panel.pending-sending"](): string;
-    /**
-      * `Not saved. Only this tab has this request, and reloading or closing the tab will lose it. Try again or export it.`
+      * `It is not saved on this device. Do not close this page before it is sent.`
       */
     ["com.affine.ai.chat-panel.pending-unsaved"](): string;
     /**
-      * `Not saved, because too many requests are already waiting for this document. Only this tab has this request. Send or discard another one and try again, or export it.`
-      */
-    ["com.affine.ai.chat-panel.pending-unsaved-full"](): string;
-    /**
-      * `This request is older than the delivery history kept on this device, so it can't be saved or sent safely. Only this tab has it. Export it to keep it.`
-      */
-    ["com.affine.ai.chat-panel.pending-unsaved-expired"](): string;
-    /**
-      * `A different version of this request is already saved. Only this tab has this version. Export it to keep it.`
-      */
-    ["com.affine.ai.chat-panel.pending-unsaved-conflict"](): string;
-    /**
-      * `An image in this request could not be read, so it was not saved. Only this tab has this request. Try again, or export the text and the images that can be read.`
-      */
-    ["com.affine.ai.chat-panel.pending-unsaved-source"](): string;
-    /**
-      * `Unsaved requests for other documents in this workspace: {{count}}. Open those documents to save or export them before you reload.`
+      * `Questions in other docs that were not sent: {{count}}. Open those docs before you close this page.`
       */
     ["com.affine.ai.chat-panel.pending-elsewhere"](options: {
         readonly count: string;
@@ -1056,7 +1041,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.unsaved-requests.discard"](): string;
     /**
-      * `Export this draft`
+      * `Save as a file`
       */
     ["com.affine.ai.chat-panel.draft-export-current"](): string;
     /**
@@ -1070,7 +1055,7 @@ export function useAFFiNEI18N(): {
         readonly names: string;
     }): string;
     /**
-      * `Import recovered draft`
+      * `Open from a file`
       */
     ["com.affine.ai.chat-panel.draft-import"](): string;
     /**
@@ -1466,21 +1451,21 @@ export function useAFFiNEI18N(): {
         readonly count: string;
     }): string;
     /**
-      * `Finding approved plugin actions`
+      * `Looking up what your plugins can do`
       */
     ["com.affine.ai.chat-panel.tool.plugin.discovering"](): string;
     /**
-      * `Found {{count}} approved plugin actions`
+      * `Looked up what your plugins can do ({{count}})`
       */
     ["com.affine.ai.chat-panel.tool.plugin.discovered"](options: {
         readonly count: string;
     }): string;
     /**
-      * `Running approved plugin action`
+      * `Using a plugin`
       */
     ["com.affine.ai.chat-panel.tool.plugin.running"](): string;
     /**
-      * `Plugin returned a result`
+      * `Used a plugin`
       */
     ["com.affine.ai.chat-panel.tool.plugin.returned"](): string;
     /**
@@ -1488,7 +1473,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.tool.plugin.listed"](): string;
     /**
-      * `Plugin action could not complete`
+      * `The plugin could not do this`
       */
     ["com.affine.ai.chat-panel.tool.plugin.failed"](): string;
     /**
@@ -1779,13 +1764,61 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.error.selectedSourcesLimitExceeded"](): string;
     /**
-      * `AI is turned off on this server. An administrator can turn it on in the admin panel, under AI.`
+      * `AI is turned off on this server. The person who runs the server can turn it on.`
       */
     ["com.affine.ai.error.off"](): string;
     /**
-      * `No AI model is available for this. Add an AI provider in the admin panel, under AI, or your own key in Settings, under Integrations.`
+      * `AI needs a key from an AI provider that works. Add or check one in Settings, under Integrations.`
       */
     ["com.affine.ai.error.noProvider"](): string;
+    /**
+      * `AI is not ready in this workspace yet. Ask the owner of the workspace to set it up.`
+      */
+    ["com.affine.ai.error.noProvider.member"](): string;
+    /**
+      * `AI is not set up for a workspace that is only on this device.`
+      */
+    ["com.affine.ai.error.noProvider.local"](): string;
+    /**
+      * `The AI provider does not accept the key. Check the key in Settings, under Integrations.`
+      */
+    ["com.affine.ai.error.key"](): string;
+    /**
+      * `AI does not work right now, because its key is not accepted. Ask the owner of the workspace to check it.`
+      */
+    ["com.affine.ai.error.key.member"](): string;
+    /**
+      * `The credit at the AI provider is used up. Add credit to your account there, then try again.`
+      */
+    ["com.affine.ai.error.credit"](): string;
+    /**
+      * `AI does not work right now, because its credit is used up. Ask the owner of the workspace to add more.`
+      */
+    ["com.affine.ai.error.credit.member"](): string;
+    /**
+      * `The AI provider gets too many questions at the moment. Wait a minute, then try again.`
+      */
+    ["com.affine.ai.error.limit"](): string;
+    /**
+      * `The AI provider has a problem right now. Wait a few minutes, then try again.`
+      */
+    ["com.affine.ai.error.unavailable"](): string;
+    /**
+      * `The server cannot reach the AI provider. Try again. If this goes on, check the server's internet connection and the provider in Settings, under Integrations.`
+      */
+    ["com.affine.ai.error.unreachable"](): string;
+    /**
+      * `AI cannot be reached right now. Wait a few minutes, then try again. If this goes on, tell the owner of the workspace.`
+      */
+    ["com.affine.ai.error.unreachable.member"](): string;
+    /**
+      * `The connection to the server was lost. Check your internet connection, then try again.`
+      */
+    ["com.affine.ai.error.connection"](): string;
+    /**
+      * `No answer came. Try again.`
+      */
+    ["com.affine.ai.error.timeout"](): string;
     /**
       * `Open AI settings`
       */

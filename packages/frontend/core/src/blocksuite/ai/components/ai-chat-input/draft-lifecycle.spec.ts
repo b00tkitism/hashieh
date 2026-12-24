@@ -113,6 +113,7 @@ async function setup(
     setDraft: vi.fn().mockResolvedValue(undefined),
     pending: {
       list: vi.fn().mockResolvedValue([]),
+      retained: vi.fn(() => []),
       watch: vi.fn(() => () => {}),
     },
   };

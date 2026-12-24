@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import { WithDisposable } from '@blocksuite/affine/global/lit';
 import type { EditorHost } from '@blocksuite/affine/std';
 import { baseTheme } from '@toeverything/theme';
@@ -6,7 +7,8 @@ import { property } from 'lit/decorators.js';
 import { choose } from 'lit/directives/choose.js';
 
 import { type AIItemGroupConfig } from '../../../../components/ai-item/types.js';
-import { AIErrorType } from '../../../../provider';
+import { aiErrorAdvice } from '../../../../messages/error';
+import { AIAppEvents, AIErrorType } from '../../../../provider';
 import type { AIPanelErrorConfig, CopyConfig } from '../../type.js';
 import { filterAIItemGroup } from '../../utils.js';
 
@@ -131,6 +133,7 @@ export class AIPanelError extends WithDisposable(LitElement) {
     if (
       errorType &&
       errorType !== AIErrorType.GeneralNetworkError &&
+      errorType !== AIErrorType.ProviderFailed &&
       errorType !== AIErrorType.RequestNotKept
     ) {
       return responseGroup;
@@ -191,6 +194,29 @@ export class AIPanelError extends WithDisposable(LitElement) {
       ],
       // default error handler
       () => {
+        const advice = aiErrorAdvice(this.config.error);
+        if (advice) {
+          const { text, settings } = advice;
+          return html`<div class="error-info" role="alert">${text}</div>
+            ${
+              settings
+                ? html`<div class="action-button-group">
+                    <button
+                      type="button"
+                      class="action-button"
+                      @click=${() => {
+                        AIAppEvents.requestAISettings.next({
+                          reason: settings,
+                        });
+                        this.config.cancel();
+                      }}
+                    >
+                      <span>${I18n['com.affine.ai.error.openSettings']()}</span>
+                    </button>
+                  </div>`
+                : nothing
+            }`;
+        }
         const tip = this.config.error?.message;
         const error = tip
           ? html`<span class="error-tip">

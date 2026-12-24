@@ -24,6 +24,8 @@ import {
 import { getCurrentStore } from '@toeverything/infra';
 
 import {
+  AIProviderFailedError,
+  type AIProviderFailure,
   AIUnavailableError,
   GeneralNetworkError,
   PaymentRequiredError,
@@ -58,6 +60,14 @@ function isAbortError(error: UserFriendlyError) {
   );
 }
 
+const PROVIDER_FAILURES: AIProviderFailure[] = [
+  'key',
+  'credit',
+  'limit',
+  'unavailable',
+  'unreachable',
+];
+
 function codeToError(error: UserFriendlyError) {
   if (error.name === 'COPILOT_SELECTED_SOURCES_PROCESSING') {
     return new SelectedSourcesProcessingError(error.message);
@@ -73,6 +83,18 @@ function codeToError(error: UserFriendlyError) {
   }
   if (error.name === 'NO_COPILOT_PROVIDER_AVAILABLE') {
     return new AIUnavailableError('no-provider', error.message);
+  }
+  if (error.name === 'COPILOT_PROVIDER_SIDE_ERROR') {
+    // The key of the server's own provider is not in the workspace.
+    const reason = PROVIDER_FAILURES.find(kind => kind === error.data?.kind);
+    if (reason) {
+      return new AIProviderFailedError(
+        error.data.provider === 'affine_cloud' &&
+          (reason === 'key' || reason === 'credit')
+          ? 'unavailable'
+          : reason
+      );
+    }
   }
   // The server has no error of its own for this.
   if (
@@ -90,7 +112,8 @@ function codeToError(error: UserFriendlyError) {
       return new GeneralNetworkError(
         error.code
           ? `${error.code}: ${error.message}\nIdentify: ${error.name}`
-          : error.message
+          : error.message,
+        error.isNetworkError()
       );
   }
 }

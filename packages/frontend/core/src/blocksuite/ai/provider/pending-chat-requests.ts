@@ -20,6 +20,7 @@ import type { AIRequestService } from '../runtime/request/service';
 import { extractSelectedContent } from '../utils/extract';
 import { AIAppEvents } from './ai-app-events';
 import type { AIChatParams } from './ai-provider';
+import { pendingActivity } from './pending-activity';
 
 export type PendingChatRetention = {
   /** Settles once this tab holds a detached copy. A rejection kept nothing. */
@@ -27,8 +28,6 @@ export type PendingChatRetention = {
   /** Settles once the request is saved. A captured request survives failure. */
   readonly saved: Promise<AIPendingIdentity>;
 };
-
-export type PendingChatFailure = 'unsaved' | 'refused';
 
 type Binding = {
   readonly drafts: AIDraftService;
@@ -100,7 +99,14 @@ async function capture(owner: Binding, request: AIChatParams) {
     throw new DOMException('Pending AI request owner changed', 'AbortError');
   }
   // Throws before the first await when this tab cannot hold another request.
-  const saving = inbox.retain(pendingRequest, payload);
+  pendingActivity.announce(pendingRequest.id, host);
+  let saving: Promise<void>;
+  try {
+    saving = inbox.retain(pendingRequest, payload);
+  } catch (error) {
+    pendingActivity.end(pendingRequest.id);
+    throw error;
+  }
   return { saved: saving.then(() => pendingRequest) };
 }
 
@@ -147,7 +153,7 @@ export function bindPendingChatRequests(
   drafts: AIDraftService,
   workspaceId: string,
   requestService: AIRequestService,
-  onFailure: (failure: PendingChatFailure) => void
+  onRefused: () => void
 ) {
   const owner: Binding = {
     drafts,
@@ -161,18 +167,14 @@ export function bindPendingChatRequests(
   const subscription = AIAppEvents.requestSendWithChat.subscribe(request => {
     if (!request || !current(owner)) return;
     const accountId = AIAppEvents.userInfo.value?.id ?? null;
-    const retention = retainPendingChatRequest(request);
-    const report = (failure: PendingChatFailure) => {
+    // It is also sent if it can only be kept in memory.
+    retainPendingChatRequest(request).captured.catch(() => {
       if (
         current(owner) &&
         (AIAppEvents.userInfo.value?.id ?? null) === accountId
       )
-        onFailure(failure);
-    };
-    retention.captured.then(
-      () => retention.saved.catch(() => report('unsaved')),
-      () => report('refused')
-    );
+        onRefused();
+    });
   });
   return () => {
     subscription.unsubscribe();

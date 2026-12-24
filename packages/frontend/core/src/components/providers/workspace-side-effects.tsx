@@ -5,6 +5,7 @@ import {
 } from '@affine/component/global-loading';
 import {
   AIAppEvents,
+  aiRole,
   createAIRequestService,
   setupAIProvider,
 } from '@affine/core/blocksuite/ai';
@@ -28,6 +29,7 @@ import {
 import { DocsService } from '@affine/core/modules/doc';
 import { EditorSettingService } from '@affine/core/modules/editor-setting';
 import { useRegisterNavigationCommands } from '@affine/core/modules/navigation/view/use-register-navigation-commands';
+import { WorkspacePermissionService } from '@affine/core/modules/permissions';
 import { QuickSearchContainer } from '@affine/core/modules/quicksearch';
 import { WorkbenchService } from '@affine/core/modules/workbench';
 import {
@@ -148,19 +150,21 @@ export const WorkspaceSideEffects = () => {
     UserFeatureService,
   });
   useEffect(() => {
-    const openSettings = async (reason: 'off' | 'no-provider') => {
+    const openSettings = async (reason: 'off' | 'provider') => {
+      if (reason === 'provider') {
+        workspaceDialogService.open('setting', {
+          activeTab: 'workspace:integrations',
+        });
+        return;
+      }
       const { userFeature } = userFeatureService;
       userFeature.revalidate();
       await userFeature.isRevalidating$.waitFor(loading => !loading);
       if (userFeature.isAdmin$.value) {
         const { baseUrl } = serverService.server;
         window.open(new URL('/admin/ai', baseUrl), '_blank', 'noopener');
-      } else if (reason === 'off') {
-        notify.warning({ title: t['com.affine.ai.error.askAdmin']() });
       } else {
-        workspaceDialogService.open('setting', {
-          activeTab: 'workspace:integrations',
-        });
+        notify.warning({ title: t['com.affine.ai.error.askAdmin']() });
       }
     };
     const subscription = AIAppEvents.requestAISettings.subscribe(
@@ -170,6 +174,13 @@ export const WorkspaceSideEffects = () => {
     );
     return () => subscription.unsubscribe();
   }, [serverService, t, userFeatureService, workspaceDialogService]);
+
+  const { permission } = useService(WorkspacePermissionService);
+  const isManager = useLiveData(permission.isOwnerOrAdmin$);
+  const isLocal = currentWorkspace.flavour === 'local';
+  useEffect(() => {
+    aiRole.value = isLocal ? 'local' : isManager ? 'manager' : 'member';
+  }, [isLocal, isManager]);
 
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);

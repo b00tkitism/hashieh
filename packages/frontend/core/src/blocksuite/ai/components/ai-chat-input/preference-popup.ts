@@ -15,6 +15,7 @@ import {
   ArrowDownSmallIcon,
   CloudWorkspaceIcon,
   DoneIcon,
+  FileIcon,
   LockIcon,
   ThinkingIcon,
 } from '@blocksuite/icons/lit';
@@ -118,6 +119,10 @@ export class ChatInputPreference extends SignalWatcher(
 
   @property({ attribute: false })
   accessor onAISubscribe!: () => Promise<void>;
+
+  /** Also needed when nothing is wrong, for a file from another device. */
+  @property({ attribute: false })
+  accessor onDraftFile: ((action: 'save' | 'open') => void) | undefined;
 
   private get model() {
     return this.aiModelService.models.value.find(
@@ -271,6 +276,29 @@ export class ChatInputPreference extends SignalWatcher(
       })
     );
 
+    const { onDraftFile } = this;
+    const draftItems = onDraftFile
+      ? [
+          menu.subMenu({
+            name: I18n['com.affine.ai.chat-panel.draft-file'](),
+            prefix: FileIcon(),
+            options: {
+              items: (['save', 'open'] as const).map(action =>
+                menu.action({
+                  name:
+                    action === 'save'
+                      ? I18n['com.affine.ai.chat-panel.draft-export-current']()
+                      : I18n['com.affine.ai.chat-panel.draft-import'](),
+                  select: () => {
+                    if (isCurrent()) onDraftFile(action);
+                  },
+                })
+              ),
+            },
+          }),
+        ]
+      : [];
+
     this.preferenceMenu?.close();
     let cleanup: (() => void) | undefined;
     let closed = false;
@@ -290,6 +318,7 @@ export class ChatInputPreference extends SignalWatcher(
           menu.group({
             items: [...searchItems],
           }),
+          ...(draftItems.length ? [menu.group({ items: draftItems })] : []),
         ],
         testId: 'chat-input-preference',
       },

@@ -524,21 +524,14 @@ export class ChatContentStreamObjects extends SignalWatcher(
           const descriptor = object(value);
           return {
             title:
-              typeof descriptor?.id === 'string'
-                ? descriptor.id.slice(0, 225)
-                : label,
-            content:
               typeof descriptor?.description === 'string'
                 ? descriptor.description.slice(0, 400)
-                : undefined,
+                : label,
           };
         })
       : [
           {
-            title:
-              typeof result.tool_id === 'string'
-                ? result.tool_id.slice(0, 225)
-                : label,
+            title: label,
             content: JSON.stringify(result.result ?? null, null, 2).slice(
               0,
               2000

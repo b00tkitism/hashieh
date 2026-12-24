@@ -74,6 +74,7 @@ import {
 import {
   type PendingBinding,
   PendingRequestsController,
+  pendingRequestStyles,
   type PendingSend,
 } from './pending-requests';
 import type { AIChatInputContext, AIReasoningConfig } from './type';
@@ -87,6 +88,7 @@ export class AIChatInput extends SignalWatcher(
   WithDisposable(ShadowlessElement)
 ) {
   static override styles = css`
+    ${pendingRequestStyles}
     .chat-draft-notice {
       padding: 8px;
       font-size: 13px;
@@ -711,15 +713,13 @@ export class AIChatInput extends SignalWatcher(
     if (send) {
       const binding = this.getPendingBinding();
       if (!binding) return;
-      // The inbox shows unsaved copies, so only a refused capture is reported.
+      // The controller sends what was kept. A refused capture kept nothing.
       retainPendingChatRequest(params).captured.then(
         () => {
           if (binding.isCurrent())
             AIAppEvents.requestSendWithChat.consume(params);
         },
-        () => {
-          if (binding.isCurrent()) this.pendingRequests.reportFailure();
-        }
+        () => {}
       );
       return;
     }
@@ -803,6 +803,29 @@ export class AIChatInput extends SignalWatcher(
       scope: runtime,
       host,
       isCurrent,
+      canSend: () => {
+        const { readiness, uiPolicy } = runtime.getSnapshot();
+        return (
+          readiness === 'ready' &&
+          uiPolicy.canSend &&
+          !this.isPreparing &&
+          !this.draftActionPending
+        );
+      },
+      isAnswering: () => !runtime.getSnapshot().uiPolicy.canSend,
+      open: sessionId => {
+        runtime.dispatch({ type: 'openSession', sessionId }).catch(() => {
+          console.warn('AI chat session could not be opened.');
+        });
+      },
+      confirmDelete: () =>
+        this.notificationService.confirm({
+          title: I18n['com.affine.ai.chat-panel.pending-discard-title'](),
+          message: I18n['com.affine.ai.chat-panel.pending-discard-message'](),
+          confirmText: I18n['com.affine.ai.chat-panel.pending-discard'](),
+          cancelText: I18n['com.affine.ai.chat-panel.draft-cancel'](),
+        }),
+      focus: () => this.textarea.focus(),
       withdraw: (message, signal) => runtime.withdrawMessage(message, signal),
       send: request => this.send(request.payload.input, undefined, request),
     };
@@ -1015,6 +1038,13 @@ export class AIChatInput extends SignalWatcher(
               >
                 ${I18n['com.affine.ai.chat-panel.draft-reload']()}
               </button>
+              <button
+                type="button"
+                ?disabled=${this.draftActionPending}
+                @click=${() => this.handleDraftAction('export-current')}
+              >
+                ${I18n['com.affine.ai.chat-panel.draft-export-current']()}
+              </button>
               ${issue === 'missing' ? html`<button type="button" ?disabled=${this.draftActionPending} @click=${() => this.handleDraftAction('remove-missing')}>${I18n['com.affine.ai.chat-panel.draft-remove-missing']()}</button>` : nothing}
             </div>`
           : nothing
@@ -1035,22 +1065,13 @@ export class AIChatInput extends SignalWatcher(
           : nothing
       }
       ${
-        draft
-          ? html`<div class="chat-draft-notice chat-draft-actions">
-              ${this.draftActionPending ? html`<span role="status">${I18n['com.affine.ai.chat-panel.draft-recovery-pending']()}</span><button type="button" @click=${this.cancelDraftAction}>${I18n['com.affine.ai.chat-panel.draft-recovery-cancel']()}</button>` : nothing}
-              <button
-                type="button"
-                ?disabled=${this.draftActionPending}
-                @click=${() => this.handleDraftAction('export-current')}
+        this.draftActionPending
+          ? html`<div class="chat-draft-notice">
+              <span role="status"
+                >${I18n['com.affine.ai.chat-panel.draft-recovery-pending']()}</span
               >
-                ${I18n['com.affine.ai.chat-panel.draft-export-current']()}
-              </button>
-              <button
-                type="button"
-                ?disabled=${this.draftActionPending || this.isPreparing}
-                @click=${() => this.handleDraftAction('import')}
-              >
-                ${I18n['com.affine.ai.chat-panel.draft-import']()}
+              <button type="button" @click=${this.cancelDraftAction}>
+                ${I18n['com.affine.ai.chat-panel.draft-recovery-cancel']()}
               </button>
             </div>`
           : nothing
@@ -1153,6 +1174,7 @@ export class AIChatInput extends SignalWatcher(
             .notificationService=${this.notificationService}
             .subscriptionService=${this.subscriptionService}
             .onAISubscribe=${this.onAISubscribe}
+            .onDraftFile=${draft ? this.onDraftFile : undefined}
           ></chat-input-preference>
           ${
             canStop
@@ -1577,6 +1599,9 @@ export class AIChatInput extends SignalWatcher(
     });
   };
 
+  private readonly onDraftFile = (action: 'save' | 'open') =>
+    this.handleDraftAction(action === 'save' ? 'export-current' : 'import');
+
   private readonly handleDraftAction = async (
     action:
       | 'save'
@@ -1857,7 +1882,7 @@ export class AIChatInput extends SignalWatcher(
         onAccepted: pending
           ? () => {
               activePendingRequest = runtime.captureRequest();
-              pending.onAccepted();
+              pending.onAccepted(runtime.captureQuestion());
             }
           : undefined,
         onCompleted,

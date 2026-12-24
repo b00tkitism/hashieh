@@ -13,6 +13,35 @@ import {
 import { CopilotClient, Endpoint, resolveError } from './copilot-client';
 
 describe('CopilotClient action streams', () => {
+  test.each([
+    ['server', 'key', 'key'],
+    ['server', 'credit', 'credit'],
+    ['affine_cloud', 'key', 'unavailable'],
+    ['affine_cloud', 'limit', 'limit'],
+  ])(
+    'a failed provider of the %s with %s is told as %s',
+    (provider, kind, reason) => {
+      expect(
+        resolveError({
+          status: 500,
+          type: 'INTERNAL_SERVER_ERROR',
+          name: 'COPILOT_PROVIDER_SIDE_ERROR',
+          message: 'private',
+          data: { provider, kind, message: 'status 401' },
+        })
+      ).toMatchObject({ type: 'ProviderFailed', reason });
+    }
+  );
+
+  test('a request without a connection is told apart from other failures', () => {
+    const failed = (name: string) =>
+      resolveError({ status: 504, type: name, name, message: 'failed' });
+    expect(failed('NETWORK_ERROR')).toMatchObject({ disconnected: true });
+    expect(failed('INTERNAL_SERVER_ERROR')).toMatchObject({
+      disconnected: false,
+    });
+  });
+
   test('missing message responses fail without exposing response data', async () => {
     for (const response of [
       undefined,

@@ -62,7 +62,10 @@ async function setup({
   /** Without a note, as on the page of the chat itself. */
   hasNote = true,
   workspaceTools = false,
+  delay = 0,
 } = {}) {
+  /** Of the server, which a test can change while it runs. */
+  const state = { supported, delay };
   const events = new Subject<unknown>();
   const changes = new Subject<void>();
   const blockUpdated = new Subject<void>();
@@ -93,14 +96,31 @@ async function setup({
   };
   const realtime = {
     subscribe: vi.fn(() => events),
-    request: vi.fn(async (op: string, input: Record<string, unknown>) => {
-      requests.push({ op, input });
-      if (op === 'copilot.delegated.capabilities') {
-        if (!supported) throw new Error('Unsupported request');
-        return { pluginTools: 1, ...(workspaceTools && { workspaceTools: 1 }) };
+    request: vi.fn(
+      async (
+        op: string,
+        input: Record<string, unknown>,
+        options?: { timeoutMs?: number }
+      ) => {
+        requests.push({ op, input });
+        if (op === 'copilot.delegated.capabilities') {
+          // As the real client: 10 seconds, unless the caller wants less.
+          const limit = options?.timeoutMs ?? 10_000;
+          if (state.delay) {
+            await new Promise(resolve =>
+              setTimeout(resolve, Math.min(state.delay, limit))
+            );
+          }
+          if (state.delay >= limit) throw new Error('timed out');
+          if (!state.supported) throw new Error('Unsupported request');
+          return {
+            pluginTools: 1,
+            ...(workspaceTools && { workspaceTools: 1 }),
+          };
+        }
+        return { ok: true };
       }
-      return { ok: true };
-    }),
+    ),
   };
   const host = new DelegatedEditorHost({
     realtime: realtime as never,
@@ -175,6 +195,7 @@ async function setup({
         : {},
   });
   return {
+    server: state,
     editSurface: () => {
       surfaceEditing = true;
       selectionChanged.next();
@@ -337,6 +358,22 @@ describe('delegated plugin tool integration', () => {
     expect((await setup()).upsert()).not.toHaveProperty('visible');
     const state = await setup({ workspaceTools: true });
     expect(state.upsert()).toMatchObject({ docId: 'doc', visible: true });
+  });
+
+  test('a slow line does not take the plugin tools away', async () => {
+    const starting = setup({ delay: 3_000 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await starting).upsert().capabilities).toHaveLength(6);
+  });
+
+  test('a check that fails later keeps what the server said before', async () => {
+    const { server, requests, upsert } = await setup();
+    server.supported = false;
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(
+      requests.filter(item => item.op.endsWith('.capabilities')).length
+    ).toBeGreaterThan(1);
+    expect(upsert().capabilities).toHaveLength(6);
   });
 
   test('older servers retain four existing reads and cache negotiation failure', async () => {

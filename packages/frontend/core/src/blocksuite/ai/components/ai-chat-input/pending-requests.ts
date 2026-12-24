@@ -7,9 +7,11 @@ import {
   type AIPendingFailure,
   type AIPendingSummary,
 } from '@affine/core/modules/ai-button/services/ai-pending-storage';
-import { I18n } from '@affine/i18n';
+import { I18n, i18nTime } from '@affine/i18n';
+import { unsafeCSSVarV2 } from '@blocksuite/affine/shared/theme';
 import { downloadBlob } from '@blocksuite/affine/shared/utils';
 import {
+  css,
   html,
   nothing,
   type ReactiveController,
@@ -17,31 +19,17 @@ import {
 } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 
+import { pendingActivity } from '../../provider/pending-activity';
 import type {
   AICreatedMessage,
   AIWithdrawOutcome,
 } from '../../runtime/request/copilot-client';
-import { reviewPendingRequest } from './pending-request-review';
-
-const FAILURE_KEYS = {
-  storage: 'com.affine.ai.chat-panel.pending-unsaved',
-  full: 'com.affine.ai.chat-panel.pending-unsaved-full',
-  expired: 'com.affine.ai.chat-panel.pending-unsaved-expired',
-  conflict: 'com.affine.ai.chat-panel.pending-unsaved-conflict',
-  source: 'com.affine.ai.chat-panel.pending-unsaved-source',
-} as const satisfies Record<AIPendingFailure, string>;
-
-/** These copies cannot be sent without risking a duplicate or a lost image. */
-const EXPORT_ONLY = new Set<AIPendingFailure | undefined>([
-  'expired',
-  'conflict',
-  'source',
-]);
 
 export type PendingSend = {
   payload: AIDraftState;
   signal: AbortSignal;
-  onAccepted: () => void;
+  /** The chat took the question. It shows it for as long as `isShown`. */
+  onAccepted: (isShown: () => boolean) => void;
   onBeforeStream: (message: AICreatedMessage) => Promise<void>;
   onDelivered: () => Promise<void>;
 };
@@ -51,22 +39,110 @@ export type PendingBinding = {
   scope: unknown;
   host: unknown;
   isCurrent: () => boolean;
+  canSend: () => boolean;
+  /** Whether the chat answers another question now. */
+  isAnswering: () => boolean;
   send: (request: PendingSend) => Promise<void>;
   withdraw: (
     message: AICreatedMessage,
     signal: AbortSignal
   ) => Promise<AIWithdrawOutcome>;
+  /** Shows the chat that has the question. */
+  open: (sessionId: string) => void;
+  confirmDelete: () => Promise<boolean>;
+  focus: () => void;
 };
 
 const DELIVERY_CHECK_MILLISECONDS = 15_000;
 
-type PendingAction = 'send' | 'check' | 'discard' | 'export';
+/** These copies cannot be sent without risking a duplicate or a lost image. */
+const UNSENDABLE = new Set<AIPendingFailure | undefined>([
+  'expired',
+  'conflict',
+  'source',
+]);
 
-/** Only a request that was handed over can already be in the chat. */
-function isSendable(item: AIPendingSummary) {
-  return !item.delivery && !EXPORT_ONLY.has(item.failure);
-}
+const isSendable = (item: AIPendingSummary) => !UNSENDABLE.has(item.failure);
 
+export const pendingRequestStyles = css`
+  .chat-pending {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 240px;
+    overflow-y: auto;
+    font-size: var(--affine-font-sm);
+    line-height: 22px;
+    color: ${unsafeCSSVarV2('text/primary')};
+    overflow-wrap: anywhere;
+  }
+  .chat-pending:not(:empty) {
+    margin-bottom: 8px;
+  }
+  .chat-pending p {
+    margin: 0;
+  }
+  .chat-pending-notice {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 12px;
+    border: 1px solid ${unsafeCSSVarV2('layer/insideBorder/border')};
+    border-radius: 8px;
+    background: ${unsafeCSSVarV2('layer/background/secondary')};
+  }
+  .chat-pending-words {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    white-space: pre-wrap;
+    font-weight: 500;
+  }
+  .chat-pending-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .chat-pending button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 4px 12px;
+    border: 1px solid ${unsafeCSSVarV2('button/innerBlackBorder')};
+    border-radius: 8px;
+    background: ${unsafeCSSVarV2('button/secondary')};
+    color: ${unsafeCSSVarV2('text/primary')};
+    font: inherit;
+    font-size: var(--affine-font-xs);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .chat-pending button:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .chat-pending :is(button, summary):focus-visible {
+    outline: 2px solid ${unsafeCSSVarV2('button/primary')};
+    outline-offset: 1px;
+  }
+  .chat-pending details {
+    font-size: var(--affine-font-xs);
+    color: ${unsafeCSSVarV2('text/secondary')};
+  }
+  .chat-pending summary {
+    width: fit-content;
+    cursor: pointer;
+  }
+  .chat-pending-full {
+    white-space: pre-wrap;
+  }
+`;
+
+/**
+ * Sends what a person asked from outside the chat. The question is stored
+ * before, and is only shown here when it could not be delivered.
+ */
 export class PendingRequestsController implements ReactiveController {
   private binding?: PendingBinding;
   private controller = new AbortController();
@@ -74,10 +150,13 @@ export class PendingRequestsController implements ReactiveController {
   private items: AIPendingSummary[] = [];
   private sequence = 0;
   private loading?: Promise<void>;
-  private busy = false;
-  private sending?: string;
+  private isSending = false;
+  /** Its buttons wait for the server or for a decision. */
+  private acting?: string;
   private failed = false;
   private outcome?: Exclude<AIWithdrawOutcome, 'withdrawn'>;
+  private foreignTimer?: ReturnType<typeof setTimeout>;
+  private readonly details = new Map<string, AIDraftState>();
 
   constructor(
     private readonly host: ReactiveControllerHost,
@@ -102,9 +181,27 @@ export class PendingRequestsController implements ReactiveController {
         this.host.requestUpdate();
         this.refresh(false).catch(() => this.reportFailure());
       };
-      this.unwatch = next.inbox.watch(refresh);
+      const unwatch = [
+        next.inbox.watch(refresh),
+        pendingActivity.watch(() => this.host.requestUpdate()),
+      ];
+      this.unwatch = () => unwatch.forEach(stop => stop());
       refresh();
     }
+  }
+
+  /** Runs after every change of the chat, which may be ready to send now. */
+  hostUpdated() {
+    const { binding } = this;
+    if (!binding?.isCurrent() || this.isSending) return;
+    const held = this.list().filter(item =>
+      pendingActivity.hold(item.id, this, binding.host)
+    );
+    for (const item of held)
+      if (!isSendable(item)) pendingActivity.end(item.id);
+    const next = held.find(isSendable);
+    if (next && binding.canSend())
+      this.send(binding, next.id).catch(() => this.reportFailure());
   }
 
   hostDisconnected() {
@@ -119,10 +216,13 @@ export class PendingRequestsController implements ReactiveController {
     this.controller = new AbortController();
     this.binding = undefined;
     this.items = [];
-    this.busy = false;
-    this.sending = undefined;
+    this.details.clear();
+    this.isSending = false;
+    this.acting = undefined;
     this.failed = false;
     this.outcome = undefined;
+    clearTimeout(this.foreignTimer);
+    pendingActivity.release(this);
   }
 
   reportFailure() {
@@ -167,84 +267,40 @@ export class PendingRequestsController implements ReactiveController {
     }
   }
 
-  /** Saves every copy held in memory, then reads the inbox again. */
-  private async retry() {
-    const binding = this.binding;
-    if (!binding?.isCurrent() || this.busy) return;
-    const { signal } = this.controller;
-    this.busy = true;
-    this.host.requestUpdate();
-    try {
-      for (const item of binding.inbox.retained())
-        await binding.inbox.save(item.id, signal).catch(() => {});
-    } finally {
-      if (this.binding === binding) {
-        this.busy = false;
-        this.host.requestUpdate();
-        await this.refresh();
-      }
-    }
+  private list() {
+    const retained = this.binding?.inbox.retained() ?? [];
+    const unsaved = new Set(retained.map(item => item.id));
+    return [
+      ...this.items.filter(item => !unsaved.has(item.id)),
+      ...retained,
+    ].sort((left, right) => left.createdAt - right.createdAt);
   }
 
-  private async act(item: AIPendingSummary, action: PendingAction) {
-    const binding = this.binding;
-    if (!binding?.isCurrent() || this.busy) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([
-      controller.signal,
-      this.controller.signal,
-      binding.inbox.signal,
-    ]);
+  private async send(binding: PendingBinding, id: string) {
+    const { inbox } = binding;
+    const signal = AbortSignal.any([this.controller.signal, inbox.signal]);
     const isCurrent = () =>
       this.binding === binding && binding.isCurrent() && !signal.aborted;
-    this.busy = true;
+    // Before anything that updates the host, and so looks for the next one.
+    this.isSending = true;
+    if (!pendingActivity.start(id, this)) {
+      this.isSending = false;
+      return;
+    }
     this.outcome = undefined;
-    this.host.requestUpdate();
     try {
-      if (action === 'check') {
-        if (item.delivery) await this.check(binding, item.id, item.delivery);
-        if (isCurrent()) this.failed = false;
-        return;
-      }
-      const request = await binding.inbox.read(item.id, signal);
-      if (!isCurrent()) return;
-      if (!request || request.revision !== item.revision)
-        throw new AIPendingConflictError();
-      if (action === 'export') {
-        const file = await exportDraftRecovery(request.payload, [], signal);
-        if (isCurrent())
-          await downloadBlob(file, 'affine-pending-ai-request.json');
-        return;
-      }
-      if (action === 'send' && !isSendable(request))
-        throw new AIPendingConflictError();
-      const owner = binding.inbox.owner;
-      const target = `${owner.baseUrl} · ${owner.accountId ?? I18n['com.affine.ai.chat-panel.draft-signed-out']()} · ${owner.workspaceId} · ${owner.docId ?? I18n['com.affine.ai.chat-panel.draft-workspace-chat']()}`;
-      if (
-        !(await reviewPendingRequest(
-          request.payload,
-          target,
-          action === 'discard',
-          signal
-        )) ||
-        !isCurrent()
-      )
-        return;
-      if (action === 'discard') {
-        await binding.inbox.discard(item.id, item.revision, signal);
-        return;
-      }
-      const claim = await binding.inbox.claim(item.id, item.revision, signal);
+      const request = await inbox.read(id, signal);
+      if (!request || request.delivery || !isCurrent()) return;
+      const claim = await inbox.claim(id, request.revision, signal);
       await this.deliver(binding, claim, request.payload, signal, isCurrent);
     } catch {
-      if (isCurrent()) this.reportFailure();
+      // It is still in the inbox, which shows it again.
     } finally {
-      controller.abort();
       // The old list can still offer a request that was just sent.
       if (this.binding === binding) await this.refresh(false);
+      pendingActivity.end(id);
       if (this.binding === binding) {
-        this.busy = false;
-        this.sending = undefined;
+        this.isSending = false;
         this.host.requestUpdate();
       }
     }
@@ -263,27 +319,28 @@ export class PendingRequestsController implements ReactiveController {
   ) {
     const { inbox } = binding;
     const { id } = claim;
-    let accepted = false;
     let delivered = false;
     let delivery: AICreatedMessage | undefined;
-    let returned: Promise<boolean> | undefined;
-    this.sending = id;
-    this.host.requestUpdate();
+    let returned: Promise<unknown> | undefined;
     try {
       if (!isCurrent()) return;
       await binding.send({
         payload,
         signal,
-        onAccepted: () => {
-          accepted = true;
-        },
+        onAccepted: isShown => pendingActivity.show(id, isShown),
         onBeforeStream: async message => {
-          if (await returned?.catch(() => false)) {
+          const waiting = returned;
+          returned = undefined;
+          if (
+            await waiting?.then(
+              () => true,
+              () => false
+            )
+          ) {
             const item = await inbox.read(id);
             if (!item) throw new AIPendingConflictError();
             claim = await inbox.claim(id, item.revision);
           }
-          returned = undefined;
           claim = await inbox.handOver(claim, message);
           delivery = message;
         },
@@ -292,18 +349,18 @@ export class PendingRequestsController implements ReactiveController {
           await inbox.acknowledge(claim);
         },
       });
-      if (!accepted) throw new Error('Pending request was not accepted');
     } finally {
       if (!delivered && inbox.isCurrent()) {
         returned = delivery
-          ? this.check(binding, id, delivery)
-          : inbox.releaseUnsent(claim).then(() => true);
-        await returned;
+          ? this.check(binding, id, delivery).then(outcome => {
+              if (outcome !== 'withdrawn') throw new AIPendingConflictError();
+            })
+          : inbox.releaseUnsent(claim);
+        await returned.catch(() => {});
       }
     }
   }
 
-  /** Returns whether the request is waiting in the inbox again. */
   private async check(
     binding: PendingBinding,
     id: string,
@@ -318,149 +375,234 @@ export class PendingRequestsController implements ReactiveController {
     );
     if (outcome !== 'unsupported')
       await binding.inbox.settle(id, delivery, outcome);
-    if (this.binding === binding && outcome !== 'withdrawn')
-      this.outcome = outcome;
-    return outcome === 'withdrawn';
+    return outcome;
   }
 
-  private renderStatus(item: AIPendingSummary) {
-    if (item.id === this.sending)
-      return html`<p role="status">
-        ${I18n['com.affine.ai.chat-panel.pending-sending']()}
-      </p>`;
-    const uncertain =
-      item.status === 'uncertain'
-        ? html`<p role="status">
-            ${
-              item.delivery
-                ? I18n['com.affine.ai.chat-panel.pending-uncertain']()
-                : I18n['com.affine.ai.chat-panel.pending-interrupted']()
-            }
-          </p>`
-        : nothing;
-    if (item.saved) return uncertain;
-    if (item.saving)
-      return html`${uncertain}
-        <p role="status">
-          ${I18n['com.affine.ai.chat-panel.pending-saving']()}
-        </p>`;
-    return html`${uncertain}
-      <p role="alert">${I18n[FAILURE_KEYS[item.failure ?? 'storage']]()}</p>`;
+  /** One action of a person at a time. */
+  private async act(
+    item: AIPendingSummary,
+    run: (binding: PendingBinding, signal: AbortSignal) => Promise<void>
+  ) {
+    const { binding } = this;
+    if (!binding?.isCurrent() || this.acting) return;
+    const signal = AbortSignal.any([
+      this.controller.signal,
+      binding.inbox.signal,
+    ]);
+    this.acting = item.id;
+    this.outcome = undefined;
+    this.host.requestUpdate();
+    try {
+      await run(binding, signal);
+      if (this.binding === binding) this.failed = false;
+    } catch {
+      if (this.binding === binding && !signal.aborted) this.reportFailure();
+    } finally {
+      if (this.binding === binding) {
+        await this.refresh(false);
+        this.acting = undefined;
+        this.host.requestUpdate();
+      }
+    }
   }
 
-  private renderItem(item: AIPendingSummary) {
-    const idle = !item.saving && item.id !== this.sending;
-    const action = (kind: PendingAction, label: string, visible: boolean) =>
-      visible
-        ? html`<button
-            type="button"
-            ?disabled=${this.busy}
-            @click=${() => this.act(item, kind)}
-          >
-            ${label}
-          </button>`
-        : nothing;
+  private readonly sendAgain = (item: AIPendingSummary) =>
+    this.act(item, async (binding, signal) => {
+      const { delivery, id } = item;
+      if (delivery) {
+        // Only the server knows. A question that arrived is never sent twice.
+        const outcome = await this.check(binding, id, delivery);
+        if (this.binding !== binding || signal.aborted) return;
+        if (outcome !== 'withdrawn') {
+          this.outcome = outcome;
+          if (outcome === 'accepted') binding.open(delivery.sessionId);
+          return;
+        }
+      }
+      pendingActivity.announce(id, binding.host);
+    });
+
+  private readonly remove = (item: AIPendingSummary) =>
+    this.act(item, async (binding, signal) => {
+      if (!(await binding.confirmDelete())) return;
+      signal.throwIfAborted();
+      // It may have been sent while the person decided.
+      if (pendingActivity.state(item.id) === 'sending') return;
+      await binding.inbox.discard(item.id, item.revision, signal);
+      pendingActivity.end(item.id);
+      binding.focus();
+    });
+
+  private readonly download = (item: AIPendingSummary) =>
+    this.act(item, async (binding, signal) => {
+      const request = await binding.inbox.read(item.id, signal);
+      if (!request) throw new AIPendingConflictError();
+      const file = await exportDraftRecovery(request.payload, [], signal);
+      signal.throwIfAborted();
+      await downloadBlob(file, 'ai-question.json');
+    });
+
+  private readonly showDetails = async (item: AIPendingSummary) => {
+    const { binding } = this;
+    if (!binding || this.details.has(item.id)) return;
+    const request = await binding.inbox
+      .read(item.id, this.controller.signal)
+      .catch(() => undefined);
+    if (!request || this.binding !== binding) return;
+    this.details.set(item.id, request.payload);
+    this.host.requestUpdate();
+  };
+
+  /** What the person needs to know, or undefined if it is on its way. */
+  private describe(item: AIPendingSummary) {
+    switch (pendingActivity.state(item.id)) {
+      case 'sending':
+        return;
+      case 'waiting':
+        return pendingActivity.isHeld(item.id, this) &&
+          this.binding?.isAnswering()
+          ? I18n['com.affine.ai.chat-panel.pending-waiting']()
+          : undefined;
+    }
+    if (pendingActivity.isShown(item.id)) return;
+    const foreign = pendingActivity.foreignFor(item);
+    if (foreign) {
+      clearTimeout(this.foreignTimer);
+      this.foreignTimer = setTimeout(() => this.host.requestUpdate(), foreign);
+      return;
+    }
+    if (item.failure === 'source')
+      return I18n['com.affine.ai.chat-panel.pending-picture']();
+    if (!isSendable(item))
+      return I18n['com.affine.ai.chat-panel.pending-unsendable']();
+    return item.delivery
+      ? I18n['com.affine.ai.chat-panel.pending-uncertain']()
+      : I18n['com.affine.ai.chat-panel.pending-unanswered']();
+  }
+
+  private renderDetails(item: AIPendingSummary) {
+    const payload = this.details.get(item.id);
+    const text = payload?.quote || payload?.markdown;
+    const files = item.images + item.attachments;
+    return html`<details @toggle=${() => this.showDetails(item)}>
+      <summary>${I18n['com.affine.ai.chat-panel.pending-details']()}</summary>
+      <p>${i18nTime(item.createdAt, { absolute: { accuracy: 'minute' } })}</p>
+      ${
+        payload
+          ? html`<p class="chat-pending-full" dir="auto">${payload.input}</p>`
+          : nothing
+      }
+      ${
+        text
+          ? html`<p>${I18n['com.affine.ai.chat-panel.pending-selection']()}</p>
+              <p class="chat-pending-full" dir="auto">${text}</p>`
+          : nothing
+      }
+      ${
+        files || item.documents
+          ? html`<p>
+              ${I18n['com.affine.ai.chat-panel.pending-sources']({
+                docs: String(item.documents),
+                files: String(files),
+              })}
+            </p>`
+          : nothing
+      }
+      <button
+        type="button"
+        ?disabled=${!!this.acting}
+        @click=${() => this.download(item)}
+      >
+        ${I18n['com.affine.ai.chat-panel.pending-save-file']()}
+      </button>
+    </details>`;
+  }
+
+  private renderItem(item: AIPendingSummary, sentence: string) {
+    const isWaiting = pendingActivity.state(item.id) === 'waiting';
+    const unsaved =
+      !item.saved && !item.saving && isSendable(item) && !isWaiting;
     return html`<div
+      class="chat-pending-notice"
       role="group"
-      aria-label=${item.input.slice(0, 120)}
+      aria-label=${sentence}
       data-pending-id=${item.id}
-      data-saved=${item.saved}
     >
-      <p dir="auto">${item.input.slice(0, 120)}</p>
-      ${this.renderStatus(item)}
-      ${action(
-        'send',
-        I18n['com.affine.ai.chat-panel.pending-review'](),
-        idle && isSendable(item)
-      )}
-      ${action(
-        'check',
-        I18n['com.affine.ai.chat-panel.pending-check'](),
-        idle && !!item.delivery
-      )}
-      ${action(
-        'discard',
-        I18n['com.affine.ai.chat-panel.pending-discard'](),
-        idle
-      )}
-      ${action(
-        'export',
-        I18n['com.affine.ai.chat-panel.pending-export'](),
-        true
-      )}
+      <p>${sentence}</p>
+      <p class="chat-pending-words" dir="auto">${item.input}</p>
+      ${
+        unsaved
+          ? html`<p>${I18n['com.affine.ai.chat-panel.pending-unsaved']()}</p>`
+          : nothing
+      }
+      <div class="chat-pending-actions">
+        ${
+          isSendable(item) && !isWaiting
+            ? html`<button
+                type="button"
+                data-testid="pending-send"
+                ?disabled=${!!this.acting}
+                @click=${() => this.sendAgain(item)}
+              >
+                ${I18n['com.affine.ai.chat-panel.pending-send']()}
+              </button>`
+            : nothing
+        }
+        <button
+          type="button"
+          data-testid="pending-delete"
+          ?disabled=${!!this.acting}
+          @click=${() => this.remove(item)}
+        >
+          ${I18n['com.affine.ai.chat-panel.pending-discard']()}
+        </button>
+      </div>
+      ${isWaiting ? nothing : this.renderDetails(item)}
     </div>`;
   }
 
   render() {
     const inbox = this.binding?.inbox;
     if (!inbox) return nothing;
-    const retained = inbox.retained();
-    const unsaved = new Set(retained.map(item => item.id));
-    const items = [
-      ...this.items.filter(item => !unsaved.has(item.id)),
-      ...retained,
-    ].sort((left, right) => left.createdAt - right.createdAt);
+    const items = this.list().flatMap(item => {
+      const sentence = this.describe(item);
+      return sentence ? [{ item, sentence }] : [];
+    });
     const elsewhere = inbox.retainedElsewhere();
-    const retryable = this.failed || retained.some(item => !item.saving);
-    if (!items.length && !retryable && !elsewhere && !this.outcome)
-      return nothing;
+    const notices = [
+      this.outcome &&
+        (this.outcome === 'accepted'
+          ? I18n['com.affine.ai.chat-panel.pending-delivered']()
+          : I18n['com.affine.ai.chat-panel.pending-unverifiable']()),
+      elsewhere &&
+        I18n['com.affine.ai.chat-panel.pending-elsewhere']({
+          count: String(elsewhere),
+        }),
+    ].filter(text => !!text);
+    // Always there, so that a screen reader reads out what appears in it.
     return html`<section
-      class="chat-draft-notice"
+      class="chat-pending"
+      aria-live="polite"
       data-testid="pending-ai-requests"
     >
-      ${
+      ${notices.map(text => html`<p class="chat-pending-notice">${text}</p>`)}${
         this.failed
-          ? html`<p role="alert">
-              ${I18n['com.affine.ai.chat-panel.pending-operation-failed']()}
-            </p>`
+          ? html`<div class="chat-pending-notice">
+              <p>
+                ${I18n['com.affine.ai.chat-panel.pending-operation-failed']()}
+              </p>
+              <div class="chat-pending-actions">
+                <button type="button" @click=${() => this.refresh()}>
+                  ${I18n['com.affine.ai.chat-panel.pending-retry']()}
+                </button>
+              </div>
+            </div>`
           : nothing
-      }
-      ${
-        this.outcome
-          ? html`<p role="status">
-              ${
-                this.outcome === 'accepted'
-                  ? I18n['com.affine.ai.chat-panel.pending-delivered']()
-                  : I18n['com.affine.ai.chat-panel.pending-unverifiable']()
-              }
-            </p>`
-          : nothing
-      }
-      ${
-        retryable
-          ? html`<button
-              type="button"
-              ?disabled=${this.busy}
-              @click=${() => this.retry()}
-            >
-              ${I18n['com.affine.ai.chat-panel.pending-retry']()}
-            </button>`
-          : nothing
-      }
-      ${
-        elsewhere
-          ? html`<p role="status">
-              ${I18n['com.affine.ai.chat-panel.pending-elsewhere']({
-                count: String(elsewhere),
-              })}
-            </p>`
-          : nothing
-      }
-      ${this.busy ? html`<p role="status">${I18n['com.affine.ai.chat-panel.pending-busy']()}</p>` : nothing}
-      ${
-        items.length
-          ? html`<details ?open=${retained.some(item => !item.saving)}>
-              <summary>
-                ${I18n['com.affine.ai.chat-panel.pending-title']({ count: String(items.length) })}
-              </summary>
-              ${repeat(
-                items,
-                item => item.id,
-                item => this.renderItem(item)
-              )}
-            </details>`
-          : nothing
-      }
+      }${repeat(
+        items,
+        ({ item }) => item.id,
+        ({ item, sentence }) => this.renderItem(item, sentence)
+      )}
     </section>`;
   }
 }

@@ -15,6 +15,7 @@ import { emptyDraftContext } from '../../../../modules/ai-button/services/ai-dra
 import { AIDraftStorage } from '../../../../modules/ai-button/services/ai-draft-storage';
 import { AIPendingStorage } from '../../../../modules/ai-button/services/ai-pending-storage';
 import { AIAppEvents } from '../../provider/ai-app-events';
+import { pendingActivity } from '../../provider/pending-activity';
 import {
   bindPendingChatRequests,
   retainPendingChatRequest,
@@ -170,6 +171,8 @@ async function setup() {
   input.captureSendContext = vi.fn();
   input.updateContext = vi.fn();
   input.onChatSuccess = vi.fn();
+  const confirm = vi.fn(async () => true);
+  input.notificationService = { confirm, toast: vi.fn() } as never;
   const source = {
     quote: 'selected quote',
     markdown: '**selected**',
@@ -203,6 +206,18 @@ async function setup() {
       expect(input.textarea.value).toBe('unrelated typed draft')
     );
   };
+  /** What a new page finds: the storage, and nothing of what this one did. */
+  const reload = async () => {
+    input.remove();
+    AIAppEvents.requestSendWithChat.next(null);
+    for (const { id } of [
+      ...draft.pending.retained(),
+      ...(await draft.pending.list()),
+    ])
+      pendingActivity.end(id);
+    await runtime.dispatch({ type: 'initialize' });
+    await mount();
+  };
   cleanups.push(() => {
     unbind();
     runtime.dispose();
@@ -221,6 +236,8 @@ async function setup() {
     source,
     publish,
     mount,
+    reload,
+    confirm,
     failure,
     storage,
     unbind,
@@ -235,17 +252,16 @@ function button(container: ParentNode, text: string) {
   return found!;
 }
 
-async function showReview(input: PendingInput) {
-  await vi.waitFor(() =>
-    expect(input.querySelector('[data-pending-id]')).not.toBeNull()
-  );
-  input.querySelector('details')!.open = true;
-  button(input, 'Review request').click();
-  await vi.waitFor(() =>
-    expect(document.querySelector('dialog')).not.toBeNull()
-  );
-  return document.querySelector('dialog')!;
+/** The question, once the person has to do something about it. */
+async function undelivered(input: PendingInput) {
+  await vi.waitFor(() => {
+    expect(input.querySelector('[data-testid=pending-send]')).not.toBeNull();
+    expect(button(input, 'Send again').disabled).toBe(false);
+  });
+  return input.querySelector<HTMLElement>('[data-pending-id]')!;
 }
+
+const isIdle = (input: PendingInput) => !input['pendingRequests']['isSending'];
 
 /** Fails at the IndexedDB boundary, leaving the typed draft's database usable. */
 function breakStorage(storage: AIPendingStorage) {
@@ -278,7 +294,7 @@ afterEach(async () => {
   databases.clear();
 });
 
-test('rapid external requests persist before the chat input mounts without sending or replacing the draft', async () => {
+test('questions asked before the chat opens are stored, then sent once each and in order', async () => {
   const { publish, draft, request, input, mount } = await setup();
   const first = publish('first request');
   const second = publish('second request');
@@ -287,56 +303,41 @@ test('rapid external requests persist before the chat input mounts without sendi
     'first request',
     'second request',
   ]);
+  expect(request.executeAction).not.toHaveBeenCalled();
+  await mount();
+  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
+  expect(
+    vi.mocked(request.executeAction).mock.calls.map(([, options]) => {
+      return (options as { input: string }).input;
+    })
+  ).toEqual(['first request', 'second request']);
   expect(await draft.getDraft()).toMatchObject({
     input: 'unrelated typed draft',
     docs: ['unrelated-doc'],
   });
-  await mount();
-  await vi.waitFor(() =>
-    expect(input.querySelectorAll('[data-pending-id]')).toHaveLength(2)
-  );
-  expect(request.executeAction).not.toHaveBeenCalled();
+  expect(input.querySelector('[data-pending-id]')).toBeNull();
   expect(input.updateContext).not.toHaveBeenCalled();
 });
 
-test('review cancellation is inert and shows every retained source as non-executable content', async () => {
-  const { publish, draft, request, input, mount, source } = await setup();
-  await mount();
-  await publish().saved;
-  const dialog = await showReview(input);
-  expect(dialog.querySelector('script,iframe')).toBeNull();
-  expect(
-    [...dialog.querySelectorAll('textarea')].map(field => field.value)
-  ).toEqual(
-    expect.arrayContaining([
-      'retained request',
-      source.quote,
-      source.markdown,
-      source.html,
-      JSON.stringify(source.docs, null, 2),
-      JSON.stringify(source.attachments, null, 2),
-    ])
-  );
-  expect(dialog.querySelectorAll('img')).toHaveLength(1);
-  button(dialog, 'Cancel').click();
-  await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
-  expect(await draft.pending.list()).toMatchObject([
-    { status: 'pending', revision: 1 },
-  ]);
-  expect(request.executeAction).not.toHaveBeenCalled();
-  expect(input.textarea.value).toBe('unrelated typed draft');
-});
-
-test('reviewed send uses isolated sources and acknowledges only answered messages', async () => {
+test('a question goes out at once with its own sources, and nothing of the draft', async () => {
   const { publish, draft, request, runtime, input, mount, source } =
     await setup();
   await mount();
   const composer = runtime.getSnapshot().composer;
-  await publish().saved;
-  const dialog = await showReview(input);
-  button(dialog, 'Send reviewed request').click();
-  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
-  expect(request.executeAction).toHaveBeenCalledOnce();
+  const seen: string[] = [];
+  const observer = new MutationObserver(() =>
+    seen.push(input.querySelector('.chat-pending')!.textContent!.trim())
+  );
+  observer.observe(input, { childList: true, subtree: true });
+  publish();
+  await vi.waitFor(async () => {
+    expect(request.executeAction).toHaveBeenCalledOnce();
+    expect(await draft.pending.list()).toEqual([]);
+    expect(isIdle(input)).toBe(true);
+  });
+  observer.disconnect();
+  // The person only ever sees the chat.
+  expect(seen.filter(text => text)).toEqual([]);
   expect(request.executeAction).toHaveBeenCalledWith(
     'chat',
     expect.objectContaining({
@@ -359,6 +360,81 @@ test('reviewed send uses isolated sources and acknowledges only answered message
     docs: ['unrelated-doc'],
   });
   expect(input.textarea.value).toBe('unrelated typed draft');
+});
+
+test('a question asked during an answer waits for its end, however long that takes', async () => {
+  const { publish, draft, request, input, mount, runtime } = await setup();
+  await mount();
+  const answering = Promise.withResolvers<void>();
+  vi.mocked(request.executeAction).mockImplementationOnce((async () =>
+    (async function* () {
+      yield 'long';
+      await answering.promise;
+    })()) as never);
+  const first = runtime.dispatch({ type: 'send', input: 'typed question' });
+  await vi.waitFor(() =>
+    expect(runtime.getSnapshot().status).toBe('transmitting')
+  );
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  const { captured } = publish();
+  await captured;
+  await vi.advanceTimersByTimeAsync(60_000);
+  vi.useRealTimers();
+  await vi.waitFor(() =>
+    expect(input.textContent).toContain('will be sent after the current answer')
+  );
+  expect(request.executeAction).toHaveBeenCalledOnce();
+  answering.resolve();
+  await first;
+  // The runtime tells the chat, which renders again.
+  input.requestUpdate();
+  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
+  expect(request.executeAction).toHaveBeenCalledTimes(2);
+});
+
+test('after a reload the question waits for the person, with their words and what it was about', async () => {
+  const { publish, draft, request, input, reload, source } = await setup();
+  await publish().saved;
+  await reload();
+  const item = await undelivered(input);
+  expect(item.textContent).toContain('This question did not get an answer.');
+  expect(item.querySelector('.chat-pending-words')!.textContent).toBe(
+    'retained request'
+  );
+  expect(actions(input)).toEqual(['Send again', 'Delete', 'Save as a file']);
+  expect(item.querySelector('details')!.open).toBe(false);
+  expect(request.executeAction).not.toHaveBeenCalled();
+  item.querySelector('details')!.dispatchEvent(new Event('toggle'));
+  await vi.waitFor(() => expect(item.textContent).toContain(source.quote));
+  expect(item.querySelector('script')).toBeNull();
+  expect(item.textContent).not.toMatch(/selected-doc|account-a|workspace-a/);
+  button(input, 'Send again').click();
+  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
+  expect(request.executeAction).toHaveBeenCalledOnce();
+});
+
+test('another tab does not offer a question that is on its way', async () => {
+  const { draft, input, mount } = await setup();
+  const enqueue = (id: string, age: number) =>
+    draft.pending.enqueue(
+      { id, createdAt: Date.now() - age },
+      {
+        ...emptyDraftContext(),
+        input: id,
+        quote: '',
+        markdown: '',
+        images: [],
+      }
+    );
+  await enqueue('fresh', 1_000);
+  await enqueue('old', 61_000);
+  await mount();
+  await undelivered(input);
+  expect(
+    [...input.querySelectorAll('[data-pending-id]')].map(
+      item => (item as HTMLElement).dataset.pendingId
+    )
+  ).toEqual(['old']);
 });
 
 type Loss =
@@ -423,22 +499,23 @@ const actions = (input: PendingInput) =>
   );
 
 test.each(['the request', 'the created message', 'the question'] as const)(
-  'losing %s returns the request to the inbox, and sending it again adds one message',
+  'after losing %s, chat offers Retry, and a reload offers the question once more',
   async loss => {
-    const { publish, draft, request, input, mount } = await setup();
+    const { publish, draft, request, input, mount, reload } = await setup();
     const server = serveMessages(request, loss);
     await mount();
-    await publish().saved;
-    button(await showReview(input), 'Send reviewed request').click();
+    publish();
     await vi.waitFor(async () => {
       expect(request.executeAction).toHaveBeenCalledOnce();
       expect(await draft.pending.list()).toMatchObject([{ status: 'pending' }]);
-      expect(input['pendingRequests']['busy']).toBe(false);
+      expect(isIdle(input)).toBe(true);
     });
     expect(server.chat).toEqual([]);
-    expect(input.textarea.value).toBe('unrelated typed draft');
-    await vi.waitFor(() => expect(actions(input)).toContain('Review request'));
-    button(await showReview(input), 'Send reviewed request').click();
+    // Chat shows the failed question itself.
+    expect(input.querySelector('[data-pending-id]')).toBeNull();
+    await reload();
+    await undelivered(input);
+    button(input, 'Send again').click();
     await vi.waitFor(async () =>
       expect(await draft.pending.list()).toEqual([])
     );
@@ -447,16 +524,17 @@ test.each(['the request', 'the created message', 'the question'] as const)(
   }
 );
 
-test('losing the first answer removes the request, and chat regenerates it in place', async () => {
+test('losing the first answer leaves the question to chat, which regenerates it in place', async () => {
   const { publish, draft, request, input, mount, runtime } = await setup();
   const server = serveMessages(request, 'the first answer');
   await mount();
-  await publish().saved;
-  button(await showReview(input), 'Send reviewed request').click();
-  await vi.waitFor(() =>
-    expect(input.textContent).toContain('had already reached the chat')
-  );
-  expect(await draft.pending.list()).toEqual([]);
+  publish();
+  await vi.waitFor(async () => {
+    expect(request.withdrawMessage).toHaveBeenCalledOnce();
+    expect(await draft.pending.list()).toEqual([]);
+    expect(isIdle(input)).toBe(true);
+  });
+  expect(input.querySelector('.chat-pending')!.textContent!.trim()).toBe('');
   await runtime.dispatch({ type: 'retry', messageId: '' });
   expect(server).toMatchObject({
     chat: ['message-1'],
@@ -466,91 +544,94 @@ test('losing the first answer removes the request, and chat regenerates it in pl
 });
 
 test.each([
-  ['the question', 'pending', 0],
-  ['the first answer', 'removed', 1],
+  ['the question', 'sent once', 2],
+  ['the first answer', 'shown in its chat', 1],
 ] as const)(
-  'after losing %s offline, a reload sends nothing and an explicit check leaves it %s',
-  async (loss, result, messages) => {
-    const { publish, draft, request, input, mount } = await setup();
+  'after losing %s offline, sending again asks the server first, and the question is %s',
+  async (loss, result, requests) => {
+    const { publish, draft, request, input, mount, reload } = await setup();
     const server = serveMessages(request, loss);
-    server.check = async () => {
+    const offline = async () => {
       throw new Error('offline');
     };
+    server.check = offline;
     await mount();
-    await publish().saved;
-    button(await showReview(input), 'Send reviewed request').click();
-    await vi.waitFor(() =>
-      expect(input.textContent).toContain('may already be in the chat')
+    publish();
+    await vi.waitFor(async () => {
+      expect(await draft.pending.list()).toMatchObject([
+        {
+          status: 'uncertain',
+          delivery: { sessionId: 'session-a', messageId: 'message-1' },
+        },
+      ]);
+      expect(isIdle(input)).toBe(true);
+    });
+    await reload();
+    expect((await undelivered(input)).textContent).toContain(
+      'may already have been answered'
     );
-    input.remove();
-    await mount();
+    button(input, 'Send again').click();
     await vi.waitFor(() =>
-      expect(actions(input)).toEqual([
-        'Check delivery',
-        'Discard request',
-        'Export request',
-      ])
-    );
-    expect(await draft.pending.list()).toMatchObject([
-      {
-        status: 'uncertain',
-        delivery: { sessionId: 'session-a', messageId: 'message-1' },
-      },
-    ]);
-    button(input, 'Check delivery').click();
-    await vi.waitFor(() =>
-      expect(input.textContent).toContain('could not be completed')
-    );
-    server.check = undefined;
-    await vi.waitFor(() =>
-      expect(button(input, 'Check delivery').hasAttribute('disabled')).toBe(
-        false
-      )
-    );
-    button(input, 'Check delivery').click();
-    await vi.waitFor(async () =>
-      expect(await draft.pending.list()).toMatchObject(
-        result === 'pending' ? [{ status: 'pending' }] : []
-      )
+      expect(input.textContent).toContain('That did not work')
     );
     expect(request.executeAction).toHaveBeenCalledOnce();
-    expect(server.chat).toHaveLength(messages);
+    server.check = undefined;
+    await undelivered(input);
+    button(input, 'Send again').click();
+    await vi.waitFor(async () =>
+      expect(await draft.pending.list()).toEqual([])
+    );
+    expect(request.executeAction).toHaveBeenCalledTimes(requests);
+    expect(server.chat).toHaveLength(1);
+    if (result === 'shown in its chat') {
+      expect(input.textContent).toContain('had already arrived');
+      expect(request.getSession).toHaveBeenCalledWith(
+        'workspace-a',
+        'session-a',
+        expect.anything()
+      );
+    }
   }
 );
 
-test('an older server never causes a second send, and the copy can still be removed', async () => {
-  const { publish, draft, request, input, mount } = await setup();
+test('an older server never causes a second send, and the question can still be deleted', async () => {
+  const { publish, draft, request, input, mount, reload, confirm } =
+    await setup();
   const server = serveMessages(request, 'the first answer');
   server.check = async () => 'unsupported';
   await mount();
-  await publish().saved;
-  button(await showReview(input), 'Send reviewed request').click();
+  publish();
+  await vi.waitFor(() => {
+    expect(request.withdrawMessage).toHaveBeenCalledOnce();
+    expect(isIdle(input)).toBe(true);
+  });
+  await reload();
+  await undelivered(input);
+  button(input, 'Send again').click();
   await vi.waitFor(() =>
-    expect(input.textContent).toContain('This server cannot confirm')
-  );
-  await vi.waitFor(() =>
-    expect(button(input, 'Discard request').hasAttribute('disabled')).toBe(
-      false
+    expect(input.textContent).toContain(
+      'It is not known whether this question arrived'
     )
   );
-  expect(actions(input)).not.toContain('Review request');
-  button(input, 'Discard request').click();
-  await vi.waitFor(() =>
-    expect(document.querySelector('dialog')).not.toBeNull()
-  );
-  button(document.querySelector('dialog')!, 'Discard request').click();
+  await undelivered(input);
+  confirm.mockResolvedValueOnce(false);
+  button(input, 'Delete').click();
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+  expect(await draft.pending.list()).toHaveLength(1);
+  await undelivered(input);
+  button(input, 'Delete').click();
   await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
   expect(server.chat).toEqual(['message-1']);
   expect(request.executeAction).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(input.textarea);
+  expect(await draft.getDraft()).toMatchObject({
+    input: 'unrelated typed draft',
+  });
 });
 
-test('a finished send never offers the request again from an outdated list', async () => {
+test('a finished send never offers the question again from an outdated list', async () => {
   const { publish, draft, request, input, mount } = await setup();
-  const server = serveMessages(request, 'the first answer');
-  server.check = async () => 'unsupported';
   await mount();
-  await publish().saved;
-  const review = await showReview(input);
   const { list } = draft.pending;
   vi.spyOn(draft.pending, 'list').mockImplementation(async signal => {
     const items = await list.call(draft.pending, signal);
@@ -559,21 +640,16 @@ test('a finished send never offers the request again from an outdated list', asy
   });
   const offered: boolean[] = [];
   const observer = new MutationObserver(() =>
-    offered.push(
-      !!input.textContent?.includes('This server cannot confirm') &&
-        actions(input).includes('Review request')
-    )
+    offered.push(actions(input).includes('Send again'))
   );
   observer.observe(input, { childList: true, subtree: true });
-  button(review, 'Send reviewed request').click();
+  publish();
   await vi.waitFor(() => {
-    expect(input.textContent).toContain('This server cannot confirm');
-    expect(button(input, 'Check delivery').hasAttribute('disabled')).toBe(
-      false
-    );
+    expect(request.executeAction).toHaveBeenCalledOnce();
+    expect(input['pendingRequests']['items']).toEqual([]);
+    expect(isIdle(input)).toBe(true);
   });
   observer.disconnect();
-  expect(offered.length).toBeGreaterThan(0);
   expect(offered).not.toContain(true);
 });
 
@@ -581,11 +657,11 @@ test('retrying from chat sends the request that went back to the inbox once', as
   const { publish, draft, request, input, mount, runtime } = await setup();
   const server = serveMessages(request, 'the question');
   await mount();
-  await publish().saved;
-  button(await showReview(input), 'Send reviewed request').click();
+  publish();
   await vi.waitFor(async () => {
     expect(request.executeAction).toHaveBeenCalledOnce();
     expect(await draft.pending.list()).toMatchObject([{ status: 'pending' }]);
+    expect(isIdle(input)).toBe(true);
   });
   await runtime.dispatch({ type: 'retry', messageId: '' });
   await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
@@ -598,11 +674,11 @@ test.each(['discarded', 'sent'] as const)(
     const { publish, draft, request, input, mount, runtime } = await setup();
     const server = serveMessages(request, 'the question');
     await mount();
-    await publish().saved;
-    button(await showReview(input), 'Send reviewed request').click();
+    publish();
     await vi.waitFor(async () => {
       expect(request.executeAction).toHaveBeenCalledOnce();
       expect(await draft.pending.list()).toMatchObject([{ status: 'pending' }]);
+      expect(isIdle(input)).toBe(true);
     });
     const [item] = await draft.pending.list();
     if (outcome === 'discarded')
@@ -634,10 +710,6 @@ test('another tab can take over an interrupted attempt, and only its message rea
   }) as never);
   await mount();
   const { identity } = publish();
-  await vi.waitFor(async () =>
-    expect(await draft.pending.list()).toHaveLength(1)
-  );
-  button(await showReview(input), 'Send reviewed request').click();
   await vi.waitFor(() => expect(request.executeAction).toHaveBeenCalledOnce());
   const { owner } = draft.pending;
   const { signal: lifetime } = new AbortController();
@@ -646,14 +718,14 @@ test('another tab can take over an interrupted attempt, and only its message rea
   const claim = await storage.handOver(owner, other, message, lifetime);
   server.chat.push(message.messageId);
   creating.resolve();
-  await vi.waitFor(() => expect(input['pendingRequests']['busy']).toBe(false));
+  await vi.waitFor(() => expect(isIdle(input)).toBe(true));
   expect(server).toMatchObject({ chat: ['other-tab'], answers: 0 });
   await storage.acknowledge(owner, claim, lifetime);
   expect(await draft.pending.list()).toEqual([]);
 });
 
 test('stopping before the answer starts returns the request to the inbox', async () => {
-  const { publish, draft, request, input, mount, runtime } = await setup();
+  const { publish, draft, request, mount, runtime } = await setup();
   serveMessages(request);
   const reached = Promise.withResolvers<void>();
   vi.mocked(request.executeAction).mockImplementation((async (
@@ -673,8 +745,7 @@ test('stopping before the answer starts returns the request to the inbox', async
       yield* [];
     })()) as never);
   await mount();
-  await publish().saved;
-  button(await showReview(input), 'Send reviewed request').click();
+  publish();
   await reached.promise;
   // The message is recorded before the server can act on it.
   expect(await draft.pending.list()).toMatchObject([
@@ -687,53 +758,36 @@ test('stopping before the answer starts returns the request to the inbox', async
   expect(request.withdrawMessage).toHaveBeenCalledOnce();
 });
 
-test('a busy input releases an unaccepted claim and retains the original request', async () => {
+test('closing the chat before it could send leaves the question for the next one', async () => {
   const { publish, draft, request, input, mount } = await setup();
   await mount();
-  await publish().saved;
-  const dialog = await showReview(input);
   input['isPreparing'] = true;
-  button(dialog, 'Send reviewed request').click();
-  await vi.waitFor(async () =>
-    expect(await draft.pending.list()).toMatchObject([
-      { status: 'pending', revision: 3 },
-    ])
-  );
-  expect(request.executeAction).not.toHaveBeenCalled();
-  expect(input.textContent).toContain('The request could not be completed');
-});
-
-test('disconnecting during review cancels it and leaves the unclaimed request intact', async () => {
-  const { publish, draft, request, input, mount } = await setup();
-  await mount();
   await publish().saved;
-  await showReview(input);
-  input.remove();
-  await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
-  expect(await draft.pending.list()).toMatchObject([
-    { status: 'pending', revision: 1 },
-  ]);
+  await input.updateComplete;
   expect(request.executeAction).not.toHaveBeenCalled();
+  input.remove();
+  input['isPreparing'] = false;
+  await mount();
+  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
+  expect(request.executeAction).toHaveBeenCalledOnce();
 });
 
-test('discard requires separate review and keeps the current draft unchanged', async () => {
-  const { publish, draft, request, input, mount } = await setup();
+test('a question that no chat took is not sent by itself later', async () => {
+  const { publish, request, input, mount } = await setup();
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  const late = publish('late');
+  await late.captured;
+  await vi.advanceTimersByTimeAsync(30_001);
+  vi.useRealTimers();
+  expect(pendingActivity.state(late.identity.id)).toBeUndefined();
+  await late.saved;
   await mount();
-  const retained = publish();
-  await retained.saved;
-  await vi.waitFor(() =>
-    expect(input.querySelector('[data-pending-id]')).not.toBeNull()
-  );
-  button(input, 'Discard request').click();
-  await vi.waitFor(() =>
-    expect(document.querySelector('dialog')).not.toBeNull()
-  );
-  button(document.querySelector('dialog')!, 'Discard request').click();
-  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
-  expect(request.executeAction).not.toHaveBeenCalled();
-  expect(await draft.getDraft()).toMatchObject({
-    input: 'unrelated typed draft',
-  });
+  await vi.waitFor(() => expect(input.textContent).toContain('late'));
+  expect(
+    vi
+      .mocked(request.executeAction)
+      .mock.calls.map(([, options]) => (options as { input: string }).input)
+  ).not.toContain('late');
 });
 
 test('an account transition keeps a captured request for its original owner only', async () => {
@@ -784,82 +838,42 @@ test('captured requests survive provider handoff within the same account', async
   ]);
 });
 
-test.each(['30 seconds', 'a newer request', 'closing the chat'] as const)(
-  'a failed first save is still recoverable after %s',
-  async reason => {
-    const {
-      publish,
-      draft,
-      input,
-      mount,
-      source,
-      request,
-      storage,
-      failure,
-      runtime,
-    } = await setup();
-    await mount();
-    const composer = runtime.getSnapshot().composer;
-    const repair = breakStorage(storage);
-    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
-    const original = publish('original request');
-    await expect(original.saved).rejects.toThrow('storage is full');
-    await original.captured;
-    expect(failure).toHaveBeenCalledWith('unsaved');
-    if (reason === '30 seconds') await vi.advanceTimersByTimeAsync(30_001);
-    else if (reason === 'a newer request')
-      await expect(publish('newer request').saved).rejects.toThrow();
-    vi.useRealTimers();
-    if (reason === 'closing the chat') {
-      input.remove();
-      await mount();
-    }
-    expect(AIAppEvents.requestSendWithChat.value).not.toBe(original.published);
-    await vi.waitFor(() =>
-      expect(input.textContent).toContain('Only this tab has this request')
-    );
-    expect(unloadIsBlocked()).toBe(true);
-    repair();
-    button(input, 'Try again').click();
-    await vi.waitFor(async () =>
-      expect(
-        (await draft.pending.list()).filter(
-          item => item.id === original.identity.id
-        )
-      ).toMatchObject([
-        { ...original.identity, revision: 1, saved: true, status: 'pending' },
-      ])
-    );
-    await vi.waitFor(() => expect(draft.pending.retained()).toEqual([]));
-    expect(unloadIsBlocked()).toBe(false);
-    const saved = await draft.pending.read(original.identity.id);
-    expect(await saved!.payload.images[0].text()).toBe('image');
-    expect(saved!.payload).toMatchObject({
-      input: 'original request',
-      quote: source.quote,
-      docs: source.docs,
-      attachments: source.attachments,
-      html: source.html,
-    });
-    expect(request.executeAction).not.toHaveBeenCalled();
-    expect(runtime.getSnapshot().composer).toEqual(composer);
-    expect(input.textarea.value).toBe('unrelated typed draft');
-    expect(await draft.getDraft()).toMatchObject({
-      input: 'unrelated typed draft',
-      docs: ['unrelated-doc'],
-    });
-  }
-);
-
-test('an unsaved request can be reviewed and sent once while storage is unavailable', async () => {
-  const { publish, draft, request, input, mount, storage, source } =
+test('a question that could not be saved stays in this page, and the person is told so', async () => {
+  const { publish, draft, input, mount, request, storage, source } =
     await setup();
+  const repair = breakStorage(storage);
+  const original = publish('original request');
+  await expect(original.saved).rejects.toThrow('storage is full');
+  pendingActivity.end(original.identity.id);
+  await mount();
+  expect((await undelivered(input)).textContent).toContain(
+    'Do not close this page before it is sent'
+  );
+  expect(unloadIsBlocked()).toBe(true);
+  repair();
+  await draft.pending.save(original.identity.id);
+  await vi.waitFor(() =>
+    expect(input.textContent).not.toContain('Do not close this page')
+  );
+  expect(unloadIsBlocked()).toBe(false);
+  const saved = await draft.pending.read(original.identity.id);
+  expect(await saved!.payload.images[0].text()).toBe('image');
+  expect(saved!.payload).toMatchObject({
+    input: 'original request',
+    quote: source.quote,
+    docs: source.docs,
+    attachments: source.attachments,
+    html: source.html,
+  });
+  expect(request.executeAction).not.toHaveBeenCalled();
+});
+
+test('a question is sent once while storage is unavailable', async () => {
+  const { publish, draft, request, mount, storage, source } = await setup();
   await mount();
   const repair = breakStorage(storage);
   const original = publish();
   await expect(original.saved).rejects.toThrow('storage is full');
-  const dialog = await showReview(input);
-  button(dialog, 'Send reviewed request').click();
   await vi.waitFor(() => expect(request.executeAction).toHaveBeenCalledOnce());
   expect(request.executeAction).toHaveBeenCalledWith(
     'chat',
@@ -887,49 +901,37 @@ test('an unsaved request can be reviewed and sent once while storage is unavaila
   expect(request.executeAction).toHaveBeenCalledOnce();
 });
 
-test('an unknown delivery held in memory is never sent again, and can be saved and checked', async () => {
-  const { publish, draft, request, input, mount, storage } = await setup();
+test('an unknown delivery held in memory is only sent again after the server was asked', async () => {
+  const { publish, draft, request, input, mount, storage, runtime } =
+    await setup();
   const server = serveMessages(request, 'the question');
   server.check = async () => {
     throw new Error('offline');
   };
   await mount();
-  const repair = breakStorage(storage);
+  breakStorage(storage);
   const original = publish();
   await expect(original.saved).rejects.toThrow('storage is full');
-  button(await showReview(input), 'Send reviewed request').click();
-  await vi.waitFor(() =>
-    expect(input.textContent).toContain('may already be in the chat')
-  );
-  expect(draft.pending.retained()).toMatchObject([
-    { ...original.identity, status: 'uncertain', saved: false },
-  ]);
-  expect(actions(input)).toEqual([
-    'Check delivery',
-    'Discard request',
-    'Export request',
-  ]);
+  await vi.waitFor(() => {
+    expect(draft.pending.retained()).toMatchObject([
+      { ...original.identity, status: 'uncertain', saved: false },
+    ]);
+    expect(isIdle(input)).toBe(true);
+  });
   expect(unloadIsBlocked()).toBe(true);
-  repair();
-  await vi.waitFor(() =>
-    expect(button(input, 'Try again').hasAttribute('disabled')).toBe(false)
+  // Another conversation, so that chat no longer shows the question.
+  await runtime.dispatch({ type: 'initialize' });
+  input.requestUpdate();
+  expect((await undelivered(input)).textContent).toContain(
+    'may already have been answered'
   );
-  button(input, 'Try again').click();
-  await vi.waitFor(async () =>
-    expect(await draft.pending.list()).toMatchObject([
-      { ...original.identity, status: 'uncertain', saved: true },
-    ])
-  );
-  await vi.waitFor(() => expect(draft.pending.retained()).toEqual([]));
   server.check = undefined;
-  await vi.waitFor(() =>
-    expect(button(input, 'Check delivery').hasAttribute('disabled')).toBe(false)
-  );
-  button(input, 'Check delivery').click();
-  await vi.waitFor(async () =>
-    expect(await draft.pending.list()).toMatchObject([{ status: 'pending' }])
-  );
-  expect(request.executeAction).toHaveBeenCalledOnce();
+  button(input, 'Send again').click();
+  await vi.waitFor(() => expect(draft.pending.retained()).toEqual([]));
+  expect(request.withdrawMessage).toHaveBeenCalledTimes(2);
+  expect(server.chat).toEqual(['message-2']);
+  expect(server.answers).toBe(1);
+  expect(unloadIsBlocked()).toBe(false);
 });
 
 test('a copy saved while it is being sent is still acknowledged exactly once', async () => {
@@ -949,9 +951,8 @@ test('a copy saved while it is being sent is still acknowledged exactly once', a
   const repair = breakStorage(storage);
   const original = publish();
   await expect(original.saved).rejects.toThrow('storage is full');
-  button(await showReview(input), 'Send reviewed request').click();
   await vi.waitFor(() => expect(request.executeAction).toHaveBeenCalledOnce());
-  expect(input.textContent).toContain('Sending request');
+  expect(input.querySelector('[data-pending-id]')).toBeNull();
   repair();
   await draft.pending.save(original.identity.id);
   expect(await draft.pending.list()).toMatchObject([{ status: 'uncertain' }]);
@@ -1003,33 +1004,4 @@ test('provider replacement cannot bypass the shared preparation limit', async ()
     'full'
   );
   expect(reading).toHaveBeenCalledTimes(16);
-});
-
-test('an image preview failure releases earlier object URLs and leaves the request pending', async () => {
-  const { source, publish, input, mount, draft, request } = await setup();
-  source.images.push(
-    new File(['other'], 'other.png', { type: 'image/png', lastModified: 1 })
-  );
-  await mount();
-  await publish().saved;
-  const create = URL.createObjectURL.bind(URL);
-  vi.spyOn(URL, 'createObjectURL')
-    .mockImplementationOnce(create)
-    .mockImplementationOnce(() => {
-      throw new Error('preview unavailable');
-    });
-  const revoke = vi.spyOn(URL, 'revokeObjectURL');
-  await vi.waitFor(() =>
-    expect(input.querySelector('[data-pending-id]')).not.toBeNull()
-  );
-  button(input, 'Review request').click();
-  await vi.waitFor(() =>
-    expect(input.textContent).toContain('The request could not be completed')
-  );
-  expect(revoke).toHaveBeenCalledOnce();
-  expect(document.querySelector('dialog')).toBeNull();
-  expect(await draft.pending.list()).toMatchObject([
-    { status: 'pending', revision: 1 },
-  ]);
-  expect(request.executeAction).not.toHaveBeenCalled();
 });

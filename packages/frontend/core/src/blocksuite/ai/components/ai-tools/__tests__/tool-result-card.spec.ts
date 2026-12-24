@@ -211,12 +211,14 @@ describe('AI tool result image proxy', () => {
         I18n['com.affine.ai.chat-panel.tool.plugin.discovered']({ count: '10' })
       );
       expect(cards[0].results).toHaveLength(4);
-      expect(cards[0].results[0].content).toHaveLength(400);
+      // What each one does, in words. Its ID says nothing to a person.
+      expect(cards[0].results[0].title).toHaveLength(400);
       expect(cards[1].name).toBe(
         I18n['com.affine.ai.chat-panel.tool.plugin.returned']()
       );
       expect(cards[1].results[0].content).toHaveLength(2000);
       expect(stream.textContent).toContain(payload);
+      expect(stream.textContent).not.toContain('example.plugin:');
       expect(stream.querySelector('img')).toBeNull();
       expect(
         stream.querySelectorAll('[role="status"][aria-live="polite"]')

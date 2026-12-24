@@ -429,18 +429,23 @@ export class DelegatedEditorHost {
       this.pluginSupport.account !== identity.account ||
       this.pluginSupport.expiresAt <= Date.now()
     ) {
-      let enabled = false;
-      let workspace = false;
+      const known =
+        this.pluginSupport?.account === identity.account
+          ? this.pluginSupport
+          : undefined;
+      let enabled = known?.enabled ?? false;
+      let workspace = known?.workspace ?? false;
       try {
+        // An older server refuses at once. A slow line is not a refusal.
         const result = await this.options.realtime.request(
           'copilot.delegated.capabilities',
           {},
-          { timeoutMs: 1_000, signal: this.lifetimeAbort.signal }
+          { signal: this.lifetimeAbort.signal }
         );
         enabled = result.pluginTools === 1;
         workspace = enabled && result.workspaceTools === 1;
       } catch {
-        enabled = false;
+        // Keeps what the server said before.
       }
       this.pluginSupport = {
         account: identity.account,

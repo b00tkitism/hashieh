@@ -1,6 +1,9 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
-import { SentSourcesChangedError } from '../../provider/error';
+import {
+  RequestTimeoutError,
+  SentSourcesChangedError,
+} from '../../provider/error';
 import type { AIRequestService } from '../request';
 import type {
   AICreatedMessage,
@@ -11,6 +14,7 @@ import type {
   AIChatSendOptions,
   AIChatSourcePlan,
 } from './actions';
+import { answering } from './answering';
 import type { AIChatSessionStrategy } from './session-strategy';
 import {
   type AIChatMessage,
@@ -23,6 +27,8 @@ import {
   createInitialComposerState,
   sessionToTab,
 } from './state';
+
+const ANSWER_POLL = 2_000;
 
 type RuntimeOptions = {
   request: AIRequestService;
@@ -718,6 +724,12 @@ export class AIChatRuntime {
     return question?.isDelivered ? undefined : question;
   }
 
+  /** Tells for how long the chat shows this question with its own Retry. */
+  captureQuestion() {
+    const prepared = this.getRetrySend()?.prepared;
+    return () => !!prepared && this.getRetrySend()?.prepared === prepared;
+  }
+
   /** The sources of the unanswered question, if they came from the composer. */
   getComposerQuestion() {
     const { isolated, sourceCheck } = this.getRetrySend()?.prepared ?? {};
@@ -728,7 +740,50 @@ export class AIChatRuntime {
   private markQuestionSaved(seq: number) {
     if (seq !== this.requestSeq) return;
     this.isQuestionSaved = true;
+    const { activeSessionId } = this.snapshot;
+    if (activeSessionId) answering.start(activeSessionId);
     this.commit({});
+  }
+
+  private markAnswerEnded() {
+    const { activeSessionId } = this.snapshot;
+    if (activeSessionId) answering.end(activeSessionId);
+  }
+
+  /** Waits for the answer to a question that an earlier page asked. */
+  private async followAnswer(sessionId: string) {
+    if (
+      this.snapshot.messages.at(-1)?.role !== 'user' ||
+      !answering.left(sessionId)
+    )
+      return;
+    const { seq, signal } = this.beginRequest();
+    if (signal.aborted) return;
+    this.commit({
+      status: 'loading',
+      messages: [
+        ...this.snapshot.messages,
+        this.createMessage('assistant', ''),
+      ],
+    });
+    while (answering.left(sessionId)) {
+      await new Promise(resolve => setTimeout(resolve, ANSWER_POLL));
+      if (seq !== this.requestSeq) return;
+      // Without a connection it asks again.
+      const session = await this.options.request
+        .getSession(this.snapshot.scope.workspaceId, sessionId, signal)
+        .catch(() => undefined);
+      if (seq !== this.requestSeq) return;
+      if (session?.messages?.at(-1)?.role === 'assistant') {
+        this.markAnswerEnded();
+        this.openSessionObject(session);
+        return;
+      }
+    }
+    this.commit({
+      status: 'error',
+      error: new RequestTimeoutError('The answer did not arrive.'),
+    });
   }
 
   /** The same array until it changes, because this runs for every chunk. */
@@ -961,6 +1016,7 @@ export class AIChatRuntime {
       }
       if (seq !== this.requestSeq) return;
       confirmDelivery();
+      this.markAnswerEnded();
       this.retrySend = undefined;
       this.commit({
         status: 'success',
@@ -980,6 +1036,7 @@ export class AIChatRuntime {
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
+      this.markAnswerEnded();
       if (isRequested && retryState.message)
         retryState.message = { ...retryState.message, failure: resolved };
       if (!prepared.isolated)
@@ -1127,6 +1184,7 @@ export class AIChatRuntime {
         this.commit({ status: 'transmitting' });
       }
       if (seq === this.requestSeq) {
+        this.markAnswerEnded();
         this.retrySend = undefined;
         this.commit({
           status: 'success',
@@ -1149,6 +1207,7 @@ export class AIChatRuntime {
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
+      this.markAnswerEnded();
       if (isRequested && question?.message)
         question.message = { ...question.message, failure: resolved };
       this.commit({ status: 'error', error: resolved });
@@ -1182,6 +1241,7 @@ export class AIChatRuntime {
       this.snapshot.status === 'loading' ||
       this.snapshot.status === 'transmitting'
     ) {
+      this.markAnswerEnded();
       this.commit({
         readiness: 'ready',
         status:
@@ -1476,6 +1536,11 @@ export class AIChatRuntime {
         ? this.snapshot.messages
         : ((result.session.messages ?? []) as AIChatMessage[]).slice(),
     });
+    if (!preserveMessages) {
+      this.followAnswer(result.session.sessionId).catch(() =>
+        console.warn('AI chat answer could not be followed.')
+      );
+    }
   }
 
   private async closeTab(tabId: string) {

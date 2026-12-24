@@ -8,6 +8,7 @@ export enum AIErrorType {
   Unauthorized = 'Unauthorized',
   RequestTimeout = 'RequestTimeout',
   AIUnavailable = 'AIUnavailable',
+  ProviderFailed = 'ProviderFailed',
   SelectedSourcesProcessing = 'SelectedSourcesProcessing',
   SelectedSourcesFailed = 'SelectedSourcesFailed',
   SelectedSourcesUnavailable = 'SelectedSourcesUnavailable',
@@ -37,7 +38,11 @@ export class PaymentRequiredError extends BaseAIError {
 export class GeneralNetworkError extends BaseAIError {
   readonly type = AIErrorType.GeneralNetworkError;
 
-  constructor(message: string = 'Network error') {
+  constructor(
+    message: string = 'Network error',
+    /** The server could not be reached, or the line broke. */
+    readonly disconnected = false
+  ) {
     super(message);
   }
 }
@@ -51,6 +56,22 @@ export class AIUnavailableError extends BaseAIError {
     message: string
   ) {
     super(message);
+  }
+}
+
+/** What the server says about a provider that did not answer. */
+export type AIProviderFailure =
+  | 'key'
+  | 'credit'
+  | 'limit'
+  | 'unavailable'
+  | 'unreachable';
+
+export class AIProviderFailedError extends BaseAIError {
+  readonly type = AIErrorType.ProviderFailed;
+
+  constructor(readonly reason: AIProviderFailure) {
+    super('AI provider failed');
   }
 }
 
@@ -119,6 +140,7 @@ export type AIError =
   | GeneralNetworkError
   | RequestTimeoutError
   | AIUnavailableError
+  | AIProviderFailedError
   | SelectedSourcesProcessingError
   | SelectedSourcesFailedError
   | SelectedSourcesUnavailableError

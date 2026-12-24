@@ -87,7 +87,10 @@ export async function* toTextStream(
       }
     } catch {}
     finish(
-      new GeneralNetworkError('AI response was interrupted before completion.')
+      new GeneralNetworkError(
+        'AI response was interrupted before completion.',
+        true
+      )
     );
   };
   const abort = () => {

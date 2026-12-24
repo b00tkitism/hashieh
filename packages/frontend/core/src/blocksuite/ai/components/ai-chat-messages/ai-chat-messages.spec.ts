@@ -2,12 +2,22 @@
  * @vitest-environment happy-dom
  */
 import { render } from 'lit';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from 'vitest';
 
 import { ChatMessageUser } from '../../chat-panel/message/user';
 import { AIChatErrorRenderer, AIErrorWrapper } from '../../messages/error';
-import { AIAppEvents } from '../../provider/ai-app-events';
+import { AIAppEvents, aiRole } from '../../provider/ai-app-events';
 import {
+  type AIError,
+  AIProviderFailedError,
   AIUnavailableError,
   GeneralNetworkError,
   RequestTimeoutError,
@@ -64,47 +74,92 @@ describe('AIChatMessages scrolling', () => {
     }
   );
 
-  test.each([
-    ['off', 'turned off on this server'],
-    ['no-provider', 'Add an AI provider'],
-  ] as const)(
-    'AI that is %s says so, with the way to the settings',
-    async (reason, expected) => {
+  describe('a failure says what a person can do', () => {
+    const show = async (error: AIError, role: typeof aiRole.value) => {
       if (!customElements.get('ai-error-wrapper'))
         customElements.define('ai-error-wrapper', AIErrorWrapper);
       const target = document.createElement('div');
       document.body.append(target);
+      onTestFinished(() => {
+        aiRole.value = 'member';
+        target.remove();
+      });
+      aiRole.value = role;
+      const retry = vi.fn();
+      render(AIChatErrorRenderer(error, undefined, retry), target);
+      const wrapper = target.querySelector<AIErrorWrapper>('ai-error-wrapper')!;
+      await wrapper.updateComplete;
+      const buttons = [...wrapper.shadowRoot!.querySelectorAll('button')];
+      return {
+        retry,
+        text: wrapper.shadowRoot!.querySelector('[role=alert]')!.textContent,
+        buttons: Object.fromEntries(
+          buttons.map(button => [button.textContent!.trim(), button])
+        ),
+      };
+    };
+
+    test.each([
+      [new AIUnavailableError('no-provider', 'private'), 'manager', 'Settings'],
+      [new AIProviderFailedError('key'), 'manager', 'Check the key'],
+    ] as const)(
+      'who can add a key gets to the right place and can try again',
+      async (error, role, expected) => {
+        const opened = vi.fn();
+        const subscription = AIAppEvents.requestAISettings.subscribe(opened);
+        onTestFinished(() => subscription.unsubscribe());
+        const { text, buttons, retry } = await show(error, role);
+        expect(text).toContain(expected);
+        expect(text).not.toMatch(/admin panel|private/);
+        buttons['Open AI settings'].click();
+        expect(opened).toHaveBeenCalledExactlyOnceWith({ reason: 'provider' });
+        expect(retry).not.toHaveBeenCalled();
+        buttons.Retry.click();
+        expect(retry).toHaveBeenCalledOnce();
+      }
+    );
+
+    test.each([
+      [new AIUnavailableError('no-provider', 'private'), 'Ask the owner'],
+      [new AIProviderFailedError('key'), 'Ask the owner'],
+      [new AIProviderFailedError('credit'), 'Ask the owner'],
+      [new AIProviderFailedError('unreachable'), 'tell the owner'],
+      [new AIProviderFailedError('limit'), 'Wait a minute'],
+      [new AIProviderFailedError('unavailable'), 'Wait a few minutes'],
+      [new GeneralNetworkError('private', true), 'internet connection'],
+    ] as const)(
+      'a member is not sent to settings: %o',
+      async (error, expected) => {
+        const { text, buttons, retry } = await show(error, 'member');
+        expect(text).toContain(expected);
+        expect(text).not.toContain('Settings');
+        expect(Object.keys(buttons)).toEqual(['Retry']);
+        buttons.Retry.click();
+        expect(retry).toHaveBeenCalledOnce();
+      }
+    );
+
+    test('nobody can add a key to a workspace on this device', async () => {
+      const { text } = await show(
+        new AIUnavailableError('no-provider', 'private'),
+        'local'
+      );
+      expect(text).toContain('only on this device');
+    });
+
+    test('AI that is off opens the settings of the server', async () => {
       const opened = vi.fn();
       const subscription = AIAppEvents.requestAISettings.subscribe(opened);
-      const retry = vi.fn();
-      try {
-        render(
-          AIChatErrorRenderer(
-            new AIUnavailableError(reason, 'private'),
-            undefined,
-            retry
-          ),
-          target
-        );
-        const wrapper =
-          target.querySelector<AIErrorWrapper>('ai-error-wrapper')!;
-        await wrapper.updateComplete;
-        const content = wrapper.shadowRoot!;
-        expect(content.textContent).toContain(expected);
-        expect(content.textContent).not.toContain('private');
-        content
-          .querySelector<HTMLButtonElement>(
-            '[data-testid="ai-error-action-button"]'
-          )!
-          .click();
-        expect(opened).toHaveBeenCalledExactlyOnceWith({ reason });
-        expect(retry).not.toHaveBeenCalled();
-      } finally {
-        subscription.unsubscribe();
-        target.remove();
-      }
-    }
-  );
+      onTestFinished(() => subscription.unsubscribe());
+      const { text, buttons } = await show(
+        new AIUnavailableError('off', 'private'),
+        'member'
+      );
+      expect(text).toContain('turned off on this server');
+      buttons['Open AI settings'].click();
+      expect(opened).toHaveBeenCalledExactlyOnceWith({ reason: 'off' });
+    });
+  });
 
   test('a question whose sources changed on the server is offered as a new message', async () => {
     if (!customElements.get('ai-error-wrapper'))
