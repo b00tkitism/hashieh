@@ -25,7 +25,7 @@ import { copy, type Json } from './json';
 import type { Disposable } from './lifetime';
 import type { deliver } from './observe';
 import { updateText } from './text-diff';
-import { writesDirectly } from './transactions';
+import { wholeWrites, writesDirectly } from './transactions';
 
 export const databaseFlavour = 'affine:database';
 // AFFiNE shows the first line of a row as this column, even without a column.
@@ -666,5 +666,5 @@ export function databaseAPI(
   };
   guard();
   block();
-  return api;
+  return wholeWrites(blocks.doc, api);
 }

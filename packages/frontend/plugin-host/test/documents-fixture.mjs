@@ -61,6 +61,15 @@ export const app = await loadModule(
   }
 );
 
+// The host and the notes share one copy of the store, as they do in the app.
+const store = '@blocksuite/affine/store';
+const { Host } = await loadModule(
+  '../src/host.ts',
+  {},
+  { [store]: app.modules[store] },
+  { define: { BUILD_CONFIG: 'globalThis.testBuild' } }
+);
+
 /** The store that the app keeps in a worker. */
 function openStore(t, name) {
   const { port1, port2 } = new MessageChannel();
@@ -152,7 +161,7 @@ export async function openWorkspace(
   }
   docCollection.meta.initialize();
 
-  const host = createHost({ modules, databases, ...hostOptions });
+  const host = createHost({ modules, databases, ...hostOptions }, Host);
   host.binding.documents = app.documentServices();
   host.binding.permission = async () => true;
   host.binding.docPermission = async () => () => true;

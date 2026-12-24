@@ -42,7 +42,11 @@ import {
   textRoot,
 } from './shared-text';
 import { updateText } from './text-diff';
-import { runningWrite, type TransactOptions } from './transactions';
+import {
+  runningWrite,
+  type TransactOptions,
+  wholeWrites,
+} from './transactions';
 import type { DocState, WorkspaceBinding } from './workspace';
 
 export type DataContext = {
@@ -575,17 +579,19 @@ export function documentHandle(
         binding.documents?.(workspace).touch(docId);
       }
     },
-    setText(blockId: string, text: string) {
-      guard(true);
-      if (typeof text !== 'string') {
-        throw new PluginError('invalid', 'Expected text');
-      }
-      const content = blocks.get(blockId)?.get('prop:text');
-      if (!(content instanceof Y.Text)) {
-        throw new PluginError('invalid', 'Block has no text');
-      }
-      updateText(content, text);
-    },
+    ...wholeWrites(doc, {
+      setText(blockId: string, text: string) {
+        guard(true);
+        if (typeof text !== 'string') {
+          throw new PluginError('invalid', 'Expected text');
+        }
+        const content = blocks.get(blockId)?.get('prop:text');
+        if (!(content instanceof Y.Text)) {
+          throw new PluginError('invalid', 'Block has no text');
+        }
+        updateText(content, text);
+      },
+    }),
     sharedText(blockId: string, key: string) {
       guard();
       const name = textRoot(id, blockId, key);
@@ -597,7 +603,7 @@ export function documentHandle(
         }
         return text();
       };
-      return {
+      return wholeWrites(doc, {
         get value() {
           guard();
           // Reading a root that does not exist would create it.
@@ -642,7 +648,7 @@ export function documentHandle(
           target.observe(changed);
           return scoped(() => target.unobserve(changed), kind);
         },
-      };
+      });
     },
     records(blockId: string) {
       guard();
@@ -651,7 +657,7 @@ export function documentHandle(
         guard();
         return recordMaps(doc, namespace, blockId) as Y.Map<Json>[];
       };
-      return {
+      return wholeWrites(doc, {
         keys: () => [...new Set(maps().flatMap(map => [...map.keys()]))],
         get: (key: string) =>
           copy(
@@ -680,7 +686,7 @@ export function documentHandle(
             saved.forEach(map => map.delete(key));
           }
         },
-      };
+      });
     },
   };
   // For the plugin as a whole, also once this handle is disposed.

@@ -9,6 +9,7 @@ import type { Contributions } from './contributions';
 import { PluginError, stored } from './errors';
 import { invoke, type Lifetime } from './lifetime';
 import { readBlob } from './platform-call';
+import { wholeWrites } from './transactions';
 
 export type Image = {
   caption: string;
@@ -93,7 +94,7 @@ export function canvasContent({
     removeDoomed: _remove,
     ...elements
   } = canvasElements(source, guard, write, editor, contributions);
-  return {
+  return wholeWrites(store.spaceDoc, {
     ...elements,
     onDidChangeElements(fn: (event: ElementsChange) => void) {
       guard();
@@ -149,7 +150,7 @@ export function canvasContent({
       images.check(id);
       elements.removeElements(doc, [id], options);
     },
-  };
+  });
 }
 export type CanvasContent = ReturnType<typeof canvasContent>;
 

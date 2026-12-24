@@ -1,7 +1,8 @@
+import { keepPositionsRight, transferHooks } from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 
 import { BlockTree } from './block-tree';
-import { PluginError } from './errors';
+import { errorText, PluginError } from './errors';
 import { isTextRoot } from './shared-text';
 import { dropTransfers, transfersOf } from './transfers';
 
@@ -38,6 +39,8 @@ type Running = {
   undoable: boolean;
   /** Something wrote into blocks without their models. */
   isDirect: boolean;
+  /** Why it cannot succeed, whatever the plugin still does. */
+  broken?: PluginError;
   finish: ((changed: boolean) => void)[];
   failed: (() => void)[];
 };
@@ -240,6 +243,7 @@ export function transact(
       'Change listeners started too many transactions. Do not answer your own changes, and group writes'
     );
   }
+  keepPositionsRight(doc);
   doc.transact(transaction => {
     // The app can also be in the middle of a transaction of its own.
     const own = transaction.origin === id && !writes.has(transaction);
@@ -257,6 +261,9 @@ export function transact(
     writing.set(doc, running);
     try {
       fn();
+      if (running.broken) {
+        throw running.broken;
+      }
       const changed = transaction.changed.size > 0;
       running.finish.forEach(finish => finish(changed));
       if (running.isDirect) {
@@ -280,6 +287,62 @@ export function transact(
       writing.delete(doc);
     }
   }, id);
+}
+
+// Otherwise a method of the store would return as if it had done its work.
+transferHooks.writeFailed.add((doc, error) => {
+  if (writing.has(doc)) {
+    throw error;
+  }
+});
+
+/** Grows with everything that a transaction does. */
+function extentOf({ doc, deleteSet }: Y.Transaction) {
+  let extent = Y.getState(doc.store, doc.clientID);
+  deleteSet.clients.forEach(({ length }) => (extent += length));
+  return extent;
+}
+
+/**
+ * The methods of a plugin's handle, with its errors for all that the app or Yjs
+ * cannot do. If a method was already writing when it failed, a part of its work
+ * is in the note. Then the whole write of `transact` fails at its end, even if
+ * the plugin catches the error and goes on.
+ */
+export function wholeWrites<T extends object>(doc: Y.Doc | null, api: T): T {
+  const wrap =
+    (method: (...args: unknown[]) => unknown) =>
+    (...args: unknown[]) => {
+      const running = doc && writing.get(doc);
+      const transaction = doc?._transaction;
+      if (!running || !transaction) {
+        return method(...args);
+      }
+      const before = extentOf(transaction);
+      try {
+        return method(...args);
+      } catch (error) {
+        const failure =
+          error instanceof PluginError
+            ? error
+            : new PluginError(
+                'unavailable',
+                `The app could not do this: ${errorText(error)}`,
+                { cause: error }
+              );
+        if (extentOf(transaction) !== before) {
+          running.broken ??= failure;
+        }
+        throw failure;
+      }
+    };
+  const methods = Object.getOwnPropertyDescriptors(api);
+  for (const property of Object.values<PropertyDescriptor>(methods)) {
+    if (typeof property.value === 'function') {
+      property.value = wrap(property.value);
+    }
+  }
+  return Object.defineProperties({}, methods) as T;
 }
 
 /**

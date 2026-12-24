@@ -22,6 +22,7 @@ import { parse, PluginError } from './errors';
 import type { TextRun } from './read-blocks';
 import { rectangle, tableFlavour, updateTable } from './tables';
 import { formatAt } from './text-diff';
+import { wholeWrites } from './transactions';
 
 const marks = z
   .object({
@@ -154,7 +155,7 @@ export function blockAPI(
     }
     store.deleteBlock(id);
   };
-  return {
+  return wholeWrites(blocks.doc, {
     ...custom,
     parent,
     // Validate the entire batch before touching Yjs, so that a plugin can
@@ -289,5 +290,5 @@ export function blockAPI(
       }
     },
     deleteBlock,
-  };
+  });
 }
