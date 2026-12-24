@@ -552,6 +552,27 @@ test('what follows from Undo is in the way of no other step', () => {
   }
 }, 20_000);
 
+test('what follows from a step goes with it while a program writes something else', () => {
+  const page = openMeasured();
+  const { store, spaceDoc, ids, textOf, step, measure, height, steps } = page;
+  const [a] = ids();
+  const other = spaceDoc.getMap<Y.Map<unknown>>('blocks').get(page.note)!;
+  let count = 0;
+  const program = () =>
+    spaceDoc.transact(() => other.set('count', ++count), 'program');
+  step(() => textOf(a)?.insert('123', 1));
+  program();
+  measure();
+  expect([height(), steps()]).toEqual([7, [1, 0]]);
+  store.undo();
+  program();
+  measure();
+  expect([height(), steps()]).toEqual([4, [0, 1]]);
+  store.redo();
+  expect([height(), steps()]).toEqual([7, [1, 0]]);
+  expect(other.get('count')).toBe(2);
+});
+
 test('what follows from another person is in no step', () => {
   const page = openMeasured();
   const { store, ids, textOf, step, measure, height, steps } = page;
@@ -782,6 +803,75 @@ test('an empty text for an editor never takes the place of another one', () => {
     }
   }
 }, 20_000);
+
+// Found at random. The editor closes and removes the empty text, and opens again.
+test.each([
+  'erase undo redo close type undo undo',
+  'erase type undo close type undo undo redo redo',
+  'erase type undo close redo undo close type undo undo',
+  'erase type erase undo undo close redo undo close type undo undo',
+  'erase type erase close undo undo close type undo undo redo redo',
+])('Undo restores a text that another one took the place of: %s', actions => {
+  for (const isDeleted of [true, false]) {
+    const { store, spaceDoc, step, note } = open(1);
+    const block = spaceDoc
+      .getMap<Y.Map<Y.Text | undefined>>('blocks')
+      .get(note)!;
+    const text = () => block.get('cell');
+    const now = () => text()?.toString() ?? '';
+    const edit = () => {
+      if (text()) return;
+      const empty = new Y.Text();
+      store.history.placeText(empty, () => block.set('cell', empty));
+    };
+    edit();
+    step(() => text()?.insert(0, 'old'));
+    store.resetHistory();
+    let states = ['old'];
+    let place = 0;
+    for (const action of actions.split(' ')) {
+      if (action === 'undo') {
+        place--;
+        store.undo();
+      } else if (action === 'redo') {
+        place++;
+        store.redo();
+      } else if (action === 'close') {
+        store.transactDerived(() => {
+          if (isDeleted) block.delete('cell');
+          else block.set('cell', undefined);
+        }, true);
+      } else {
+        edit();
+        step(() => {
+          if (action === 'type') text()?.insert(0, 'new');
+          else text()?.delete(0, text()!.length);
+        });
+        states = [...states.slice(0, ++place), now()];
+      }
+      expect(now(), action).toBe(states[place]);
+    }
+  }
+});
+
+test('what follows from Undo stays out of the steps before a text for an editor', () => {
+  const page = openMeasured();
+  const { store, spaceDoc, step, write, height } = page;
+  const { props } = store.root as BlockModel<{ count: number }>;
+  const block = spaceDoc.getMap<Y.Map<Y.Text>>('blocks').get(page.note)!;
+  const before = height();
+  step(() => (props.count = 50));
+  step(() => (props.count = 60));
+  store.undo();
+  write(51);
+  const empty = new Y.Text();
+  store.history.placeText(empty, () => block.set('cell', empty));
+  step(() => empty.insert(0, 'new'));
+  store.undo();
+  expect([height(), page.steps()]).toEqual([50, [1, 1]]);
+  store.undo();
+  expect([height(), page.steps()]).toEqual([before, [0, 2]]);
+});
 
 test('a step with nothing left to restore does not count as one to undo', () => {
   const page = open(1);

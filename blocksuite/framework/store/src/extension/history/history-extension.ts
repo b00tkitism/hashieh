@@ -18,15 +18,14 @@ type Change = Pick<HistoryEntry, 'insertions' | 'deletions'>;
  */
 type DerivedStep = 'cause' | 'last' | Y.Text;
 
-/** Whether all it writes is who changed a block, and when. */
-function isAboutChange({ changed }: Y.Transaction) {
-  return [...changed.values()].every(keys =>
-    [...keys].every(key => key?.startsWith('prop:meta:'))
-  );
-}
-
 /** The key in `stackItem.meta` for what is taken back before Undo or Redo. */
 export const derivedStep = 'derived-step';
+
+/**
+ * The key in `stackItem.meta` for the text that Undo has to restore before the
+ * letters in it, because Yjs restores what is older first.
+ */
+const firstPart = Symbol('first-part');
 
 function createEntry(): HistoryEntry {
   return {
@@ -34,6 +33,25 @@ function createEntry(): HistoryEntry {
     deletions: Y.createDeleteSet(),
     meta: new Map([[derivedStep, true]]),
   };
+}
+
+/** Whether `entry` made `item`, or a value that `item` is the restored copy of. */
+function hasMade(
+  entry: HistoryEntry,
+  item: Y.Item,
+  transaction: Y.Transaction
+) {
+  const { store } = transaction.doc;
+  let isMade = false;
+  Y.iterateDeletedStructs(transaction, entry.insertions, struct => {
+    let copy = struct instanceof Y.Item ? struct : null;
+    // Only the values of a key matter here, and each of them is one item.
+    while (copy && copy !== item && copy.parentSub === item.parentSub) {
+      copy = copy.redone && Y.getItem(store, copy.redone);
+    }
+    isMade ||= copy === item;
+  });
+  return isMade;
 }
 
 export class HistoryExtension extends StoreExtension {
@@ -60,7 +78,7 @@ export class HistoryExtension extends StoreExtension {
   /** The empty texts of `placeText` since the last Undo or Redo. */
   private _placed: { text: Y.Text; change: Change }[] = [];
 
-  /** Who made the last change. Without a value it is not in the history. */
+  /** Who made the last change. Without a value it was another person. */
   private _cause: 'user' | 'history' | null = null;
 
   /** Whether Undo or Redo changes the note now. */
@@ -136,22 +154,54 @@ export class HistoryExtension extends StoreExtension {
     const entry = this._captured;
     this._captured = null;
     if (!entry) {
-      if (!transaction.local || !isAboutChange(transaction)) this._cause = null;
+      // A program here can write something else after each step.
+      if (!transaction.local) this._cause = null;
       return;
     }
     this._cause = this.isRestoring ? 'history' : 'user';
     if (this._cause === 'user') {
       const before = this._history.undoStack.at(-2);
-      if (before) {
-        this._placed.forEach(({ change }) =>
-          this._include(before, change, transaction)
-        );
-      }
+      if (before) this._includePlaced(before, transaction);
       if (this._followed) this._include(entry, this._followed, transaction);
     }
     this._followed = null;
     this._placed = [];
   };
+
+  /** The texts for an editor were there before the user typed, so after `before`. */
+  private _includePlaced(before: HistoryEntry, transaction: Y.Transaction) {
+    if (!this._placed.length) return;
+    const first = createEntry();
+    const include = (change: Change) => {
+      this._include(before, change, transaction);
+      this._include(first, change, transaction);
+    };
+    const changes = this._placed.map(({ change }) => change);
+    changes.forEach(include);
+    // They can replace a text that was removed for being empty. Undo restores the
+    // letters of that one only together with it.
+    if (this._followed) changes.push(this._followed);
+    const inserted = Y.mergeDeleteSets(changes.map(c => c.insertions));
+    const deleted = Y.mergeDeleteSets(changes.map(c => c.deletions));
+    this._placed.forEach(({ text }) => {
+      let old = text._item?.left;
+      for (; old && Y.isDeleted(deleted, old.id); old = old.left) {
+        const only = Y.createDeleteSet();
+        const { client, clock } = old.id;
+        only.clients.set(client, [{ clock, len: old.length }]);
+        const none = Y.createDeleteSet();
+        if (
+          Y.isDeleted(inserted, old.id) ||
+          hasMade(before, old, transaction)
+        ) {
+          include({ insertions: only, deletions: none });
+        } else {
+          include({ insertions: none, deletions: only });
+          before.meta.set(firstPart, first);
+        }
+      }
+    });
+  }
 
   private _includeDerived(transaction: Y.Transaction, step: DerivedStep) {
     if (step === 'cause' && !this._cause) return;
@@ -201,8 +251,6 @@ export class HistoryExtension extends StoreExtension {
 
   /** Leave only what the steps know, before one of them is undone or repeated. */
   private _takeBackDerived() {
-    const history = this._history;
-    const { undoStack, redoStack } = history;
     const changes: Change[] = this._placed
       // Another person has written into it meanwhile.
       .filter(({ text }) => !text._start)
@@ -214,11 +262,21 @@ export class HistoryExtension extends StoreExtension {
     const entry = createEntry();
     entry.insertions = Y.mergeDeleteSets(changes.map(c => c.insertions));
     entry.deletions = Y.mergeDeleteSets(changes.map(c => c.deletions));
+    this._undoAlone(entry);
+  }
+
+  /** Undo an entry that is in no stack. Returns the one that repeats it. */
+  private _undoAlone(entry: HistoryEntry) {
+    const history = this._history;
+    const { undoStack, redoStack } = history;
     history.undoStack = [entry];
     // Only for Yjs to look up what the steps have removed.
-    history.redoStack = [...undoStack, ...redoStack];
+    const known = (history.redoStack = [...undoStack, ...redoStack]);
     try {
       history.undo();
+      return known.length > undoStack.length + redoStack.length
+        ? known.at(-1)
+        : undefined;
     } finally {
       history.undoStack = undoStack;
       history.redoStack = redoStack;
@@ -229,8 +287,19 @@ export class HistoryExtension extends StoreExtension {
   // Yjs has no event for an Undo that found nothing left to restore, but the
   // step is gone from the history.
   undo() {
+    const { undoStack, redoStack } = this._history;
     if (this._history.canUndo()) this._takeBackDerived();
+    const first = undoStack.at(-1)?.meta.get(firstPart);
+    const repeat = first && this._undoAlone(first);
     this._history.undo();
+    const entry = redoStack.at(-1);
+    if (repeat && entry) {
+      entry.insertions = Y.mergeDeleteSets([
+        entry.insertions,
+        repeat.insertions,
+      ]);
+      entry.deletions = Y.mergeDeleteSets([entry.deletions, repeat.deletions]);
+    }
     this._updateCanUndoRedoSignals();
   }
 
