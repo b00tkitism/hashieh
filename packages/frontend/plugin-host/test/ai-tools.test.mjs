@@ -369,6 +369,44 @@ test('model invocation cannot dispatch commands, read settings, call dependencie
   assert.deepEqual(await state.invoke(state.list()[0]), { query: 'hello' });
 });
 
+test('a tool that starts meanwhile does not take the answer of another plugin away', async context => {
+  const other = 'org.example.other';
+  const held = Promise.withResolvers();
+  let calls = 0;
+  const state = await setup(context, undefined, {
+    manifest: { optionalDependencies: { [other]: '^1' } },
+    others: [
+      fixture(
+        other,
+        {},
+        {
+          activate: () => ({
+            save() {
+              calls++;
+              return held.promise;
+            },
+          }),
+        }
+      ),
+    ],
+  });
+  await state.runtime.activate(other);
+  const answer = state.plugin.plugins.call(other, 'save');
+  const release = Promise.withResolvers();
+  state.plugin.ai.registerTool(
+    tool(async input => {
+      held.resolve('saved');
+      await release.promise;
+      return input;
+    })
+  );
+  const tooling = state.invoke(state.list()[0]);
+  assert.equal(await answer, 'saved');
+  assert.equal(calls, 1);
+  release.resolve();
+  assert.deepEqual(await tooling, { query: 'hello' });
+});
+
 test('a late handler takes only its own tool away, until it ends', async context => {
   const state = await setup(context);
   const started = Promise.withResolvers();

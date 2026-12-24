@@ -23,7 +23,7 @@ import type { PluginPreferences } from './preferences';
 import { schedules } from './schedule';
 import { features, type SdkVersion } from './sdk-version';
 import { searchAPI } from './search-api';
-import { services } from './services';
+import { executeFor, services } from './services';
 import { checkName } from './timings';
 import { ui } from './ui';
 import { offerUnsavedChanges } from './unsaved-work';
@@ -85,7 +85,8 @@ export function createContext(
     key => host.ownsCommand(entry, key),
     host.binding,
     lifetime,
-    check
+    check,
+    () => host.nativeCommands()
   );
   const { run, runScheduled } = entry.tasks.context(lifetime);
   const search = searchAPI(host, entry, options, check);
@@ -266,7 +267,7 @@ export function createContext(
       },
       execute: (key: string, ...args: unknown[]) => {
         checkInteractive();
-        return host.execute(key, ...args);
+        return executeFor(host, entry, key, args);
       },
     },
     secrets,

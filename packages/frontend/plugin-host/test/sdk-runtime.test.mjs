@@ -71,7 +71,7 @@ test('optional services are passive, detached and revoked across reactivation', 
   assert.throws(() => plugins.status('unknown.plugin'), /Undeclared/);
   const events = [];
   const observer = plugins.onDidChange(dependencyId, value =>
-    events.push(value.status)
+    events.push(value.reason ?? value.status)
   );
   await runtime.activate(dependencyId);
   const input = { data: 2 };
@@ -88,12 +88,17 @@ test('optional services are passive, detached and revoked across reactivation', 
   assert.equal(signal.aborted, false);
   await runtime.enable(dependencyId, true);
   await runtime.activate(dependencyId);
-  held.resolve(5);
   await assert.rejects(pending, /disposed/);
+  held.resolve(5);
   observer.dispose();
   await runtime.removeCatalogPlugin(dependencyId);
   assert.equal(plugins.status(dependencyId).status, 'missing');
-  assert.deepEqual(events, ['available', 'inactive', 'available']);
+  assert.deepEqual(events, [
+    'available',
+    'disabled',
+    'not-started',
+    'available',
+  ]);
   assert.equal(signal.aborted, false);
 });
 

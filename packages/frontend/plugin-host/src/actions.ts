@@ -261,7 +261,8 @@ export class Actions {
     owns: (id: string) => boolean,
     binding: WorkspaceBinding,
     lifetime: Lifetime,
-    check: () => void
+    check: () => void,
+    native: () => { id: string; title: string }[]
   ) {
     const own = (id: string) => {
       check();
@@ -331,13 +332,22 @@ export class Actions {
             ? copy(this.forTargets(copy(at), surface))
             : [];
         },
-        has: (id: string) => {
+        has: (id: string, { includeApp }: { includeApp?: boolean } = {}) => {
           check();
-          return this.has(id);
+          return (
+            this.has(id) || (!!includeApp && native().some(at => at.id === id))
+          );
         },
-        list: () => {
+        list: ({ includeApp }: { includeApp?: boolean } = {}): (Command & {
+          app?: true;
+        })[] => {
           check();
-          return this.list();
+          return includeApp
+            ? [
+                ...this.list(),
+                ...native().map(at => ({ ...at, app: true as const })),
+              ]
+            : this.list();
         },
         present: (id: string, fn: Presenter) => {
           if (!own(id).editor || this.presenters.has(id)) {

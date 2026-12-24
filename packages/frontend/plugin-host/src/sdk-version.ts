@@ -75,4 +75,5 @@ export const features: ReadonlySet<string> = new Set([
   'virtual-list',
   'sortable',
   'i18n',
+  'plugin-services',
 ]);

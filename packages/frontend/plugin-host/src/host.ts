@@ -45,6 +45,7 @@ import { pluginData, type PurgeOptions } from './purge';
 import { rememberRevoked, rememberWithdrawn, revokedIssue } from './revisions';
 import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
+import { PluginEvents } from './services';
 import { compileSettings } from './settings-schema';
 import { Shortcuts } from './shortcuts';
 import { publisherStorageKey } from './signature';
@@ -191,6 +192,9 @@ export class Host {
   private readonly keptOut = new Map<Entry, string>();
   private readonly commands = new Map<string, Entry>();
   private readonly handlers = new Map<string, Handler>();
+  /** What a starting plugin waits for, besides the plugins it requires. */
+  private readonly waits = new Set<{ from: Entry; to: Entry }>();
+  readonly pluginEvents = new PluginEvents();
   private readonly preferences: PluginPreferences;
   private transitions = Promise.resolve();
   private maintenance?: AbortController;
@@ -1327,15 +1331,93 @@ export class Host {
   execute = async (id: string, ...args: unknown[]) => {
     const owner = this.commands.get(id);
     if (!owner) {
-      if (this.options.execute) {
-        return this.options.execute(id);
-      }
+      return this.executeNative(id, args);
+    }
+    await this.startOwner(id, () => this.activate(owner.manifest.id));
+    return this.runHandler(owner, id, args);
+  };
+
+  commandOwner(id: string) {
+    return this.commands.get(id);
+  }
+
+  /** Commands of the app itself. Those of plugins are in `actions`. */
+  nativeCommands() {
+    const commands = this.options.nativeCommands?.() ?? [];
+    return commands.filter(({ id }) => !this.commands.has(id));
+  }
+
+  executeNative(id: string, args: unknown[]) {
+    const { execute, nativeCommands } = this.options;
+    if (
+      !execute ||
+      (nativeCommands && !this.nativeCommands().some(item => item.id === id))
+    ) {
       throw new PluginError('not_found', `Unknown command: ${id}`);
     }
+    if (args.length) {
+      throw new PluginError(
+        'invalid',
+        `${id} belongs to the app and takes no arguments`
+      );
+    }
+    return execute(id);
+  }
+
+  /**
+   * Start what a plugin has asked for. A plugin that is starting itself must
+   * not wait for something that waits for it: both would time out.
+   */
+  activateFor(caller: Entry, target: Entry, what: string): Promise<unknown> {
+    const { id } = target.manifest;
+    if (!this.isStarting(caller) || target.status === 'active') {
+      return this.activate(id);
+    }
+    if (this.waitsFor(target, caller)) {
+      throw new PluginError(
+        'unavailable',
+        `${what} unavailable until activation finishes. activate() of ${caller.manifest.id} must not wait for it.`,
+        { provider: id }
+      );
+    }
+    const wait = { from: caller, to: target };
+    this.waits.add(wait);
+    return this.activate(id).finally(() => this.waits.delete(wait));
+  }
+
+  private isStarting({ status, pending }: Entry) {
+    return status === 'configured' && !!pending;
+  }
+
+  private waitsFor(entry: Entry, target: Entry, seen = new Set<Entry>()) {
+    if (entry === target) {
+      return true;
+    }
+    if (entry.status === 'active' || seen.has(entry)) {
+      return false;
+    }
+    seen.add(entry);
+    const next = Object.keys(entry.manifest.dependencies).flatMap(
+      id => this.entries.get(id) ?? []
+    );
+    for (const { from, to } of this.waits) {
+      if (from === entry) {
+        next.push(to);
+      }
+    }
+    return next.some((item): boolean => this.waitsFor(item, target, seen));
+  }
+
+  /** Start the owner of a command. If `start` throws, nothing else starts. */
+  async startOwner(id: string, start: () => Promise<unknown>) {
+    const started = start();
     // Direct plugin execution bypasses the app's command registry. Activation
     // is shared with the registry notification when invoked via the palette.
     void this.fire('onCommand:' + id).catch(console.error);
-    await this.activate(owner.manifest.id);
+    await started;
+  }
+
+  async runHandler(owner: Entry, id: string, args: unknown[]) {
     const handler = this.handlers.get(id);
     if (!handler) {
       throw new PluginError('unavailable', `No handler for ${id}`);
@@ -1344,7 +1426,7 @@ export class Host {
       handler(...args)
     );
     return run();
-  };
+  }
 
   /**
    * Installing downloads and checks every file before other windows are locked

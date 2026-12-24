@@ -19,7 +19,7 @@ export type PluginErrorCode =
   | 'unavailable'
   | 'invalid';
 
-type Details = { retryAfterMs?: number; cause?: unknown };
+type Details = { retryAfterMs?: number; provider?: string; cause?: unknown };
 
 // The public meaning of each code is documented in the SDK's errors.d.ts.
 // Plugins branch on the code, so changing one is a breaking change; the
@@ -27,11 +27,13 @@ type Details = { retryAfterMs?: number; cause?: unknown };
 export class PluginError extends Error {
   override readonly name: 'PluginError' | 'AIError' = 'PluginError';
   readonly retryAfterMs?: number;
+  /** The plugin that a call was for, if the call itself failed. */
+  readonly provider?: string;
 
   constructor(
     readonly code: PluginErrorCode | AIErrorCode,
     message: string,
-    { retryAfterMs, cause }: Details = {}
+    { retryAfterMs, provider, cause }: Details = {}
   ) {
     // A browser's own error can have no text, as Chromium's for a full disk.
     // People would see an empty status.
@@ -43,6 +45,7 @@ export class PluginError extends Error {
       cause === undefined ? undefined : { cause }
     );
     this.retryAfterMs = retryAfterMs;
+    this.provider = provider;
   }
 }
 

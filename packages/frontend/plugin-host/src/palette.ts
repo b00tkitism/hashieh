@@ -98,5 +98,7 @@ export function commandPalette(
       }
       return command.run();
     },
-  } satisfies Pick<Options, 'palette' | 'execute'>;
+    nativeCommands: () =>
+      all().map(({ id, label }) => ({ id, title: label.title })),
+  } satisfies Pick<Options, 'palette' | 'execute' | 'nativeCommands'>;
 }

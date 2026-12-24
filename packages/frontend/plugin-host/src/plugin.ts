@@ -264,7 +264,10 @@ export type Options = {
     run: (...args: unknown[]) => Promise<void>,
     shortcuts: Shortcuts
   ) => () => void;
+  /** Runs a command of the app itself. */
   execute?: (id: string) => unknown;
+  /** Every command in the app's registry, also those of plugins. */
+  nativeCommands?: () => { id: string; title: string }[];
   /** Undefined when the service does not exist in the current scope. */
   service?: (id: GeneralIdentifier<unknown>) => unknown;
   search?: (
