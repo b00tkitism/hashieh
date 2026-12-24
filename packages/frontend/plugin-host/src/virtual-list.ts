@@ -38,6 +38,7 @@ const inputs = (...types: string[]) =>
 const plain = `a,button,summary,${inputs('checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'image')},[tabindex]:not(input,select,textarea,iframe,[contenteditable])`;
 /** The same, except while their picker may be open. */
 const pickers = `select,${inputs('color', 'file')}`;
+const boxes = inputs('checkbox', 'radio');
 
 const valid = (count: unknown) =>
   Number.isSafeInteger(count) && (count as number) >= 0;
@@ -131,7 +132,7 @@ export function virtualLists(lifetime: Lifetime) {
     let updated = false;
     /** An event is under way that may move the focus. */
     let moving = false;
-    /** The row that a pointer or the space bar is down on. */
+    /** The row that a pointer or the space bar is down on, until the click. */
     let pressed: Row | undefined;
     /** The picker that the user may have open. */
     let opened: Element | undefined;
@@ -172,9 +173,10 @@ export function virtualLists(lifetime: Lifetime) {
      * done. So the caret, what an input method composes, the browser's undo and
      * an open picker need no care, and nobody has to guess where they were.
      *
-     * The user is busy in a row while a pointer is down on it, and while the
-     * focus is in it, unless that is on a plain control. Those must show at
-     * once what pressing them has done, and `handOver` finds them again.
+     * The user is busy in a row from when a pointer goes down on it until the
+     * click, and while the focus is in it, unless that is on a plain control.
+     * Those must show at once what pressing them has done, and `handOver` finds
+     * them again.
      *
      * With `refresh`, the plugin changes the rows and none is replaced. That
      * waits only for the pointer: WebKit loses the click when a text changes.
@@ -286,7 +288,13 @@ export function virtualLists(lifetime: Lifetime) {
       const content = element.firstElementChild as HTMLElement | null;
       if (refresh && content) {
         row.stale = false;
+        const held = holds(row);
         invoke(() => refresh(content, index), 'Row refresh failed');
+        const { activeElement, body } = document;
+        if (held && (activeElement ?? body) === body) {
+          // The plugin took the control away, as when an edit ends.
+          focus(element);
+        }
         return;
       }
       const give = holds(row) ? handOver(element) : undefined;
@@ -464,9 +472,23 @@ export function virtualLists(lifetime: Lifetime) {
       opened = control.matches(pickers) ? control : undefined;
     });
     on(root, ['change'], () => (opened = undefined));
+    // The press has arrived. What its listeners change is drawn at once, so that
+    // they find it, and a panel that they open knows the control to go back to.
+    on(root, ['click', 'auxclick', 'contextmenu', 'change'], event => {
+      const target = (event.composedPath()[0] as Element).closest(
+        `label,${controls}`
+      );
+      const isBox = target?.matches(boxes);
+      // A label still has to click its control, and a box to report its change.
+      const goesOn = isBox || (target as HTMLLabelElement | null)?.control;
+      if (event.type === 'change' ? isBox : event.type !== 'click' || !goesOn) {
+        pressed = undefined;
+        moving = false;
+      }
+    });
     on(window, ['pointerup', 'pointercancel', 'keyup', 'blur'], event => {
       if (pressed && (event.type !== 'blur' || event.target === window)) {
-        // After the click.
+        // Where no click follows.
         setTimeout(() => {
           pressed = undefined;
           catchUp();

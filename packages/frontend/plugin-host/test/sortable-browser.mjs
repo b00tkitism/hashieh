@@ -1331,6 +1331,232 @@ await check('an open list of choices stays until one is chosen', async page => {
   );
 });
 
+/** Items whose control turns into a field when it is pressed. */
+const pressToEdit = (page, control, mode) =>
+  page.evaluate(
+    ({ control, mode }) => {
+      window.items = ['a', 'b', 'c'].map(id => ({ id, text: id }));
+      window.editing = undefined;
+      const make = ({ id, text }) => {
+        if (editing === id) {
+          const field = document.createElement('input');
+          field.value = text;
+          field.oninput = () =>
+            (items.find(item => item.id === id).text = field.value);
+          return field;
+        }
+        const edit = () => {
+          window.editing = id;
+          list.update();
+          // Throws where the row is not drawn yet.
+          list.querySelector('input:not([type])').focus();
+        };
+        if (control === 'button' || control === 'menu') {
+          const button = document.createElement('button');
+          button.textContent = text;
+          button[control === 'menu' ? 'oncontextmenu' : 'onclick'] = edit;
+          return button;
+        }
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = control === 'radio' ? 'radio' : 'checkbox';
+        box.style.cssText = 'appearance: auto; width: 20px; height: 20px';
+        box.onchange = edit;
+        const name = document.createElement('span');
+        name.textContent = text;
+        label.append(box, name);
+        return label;
+      };
+      const render = index => {
+        const row = document.createElement('div');
+        row.style.height = '44px';
+        row.append(make(items[index]));
+        return row;
+      };
+      const list = ui.controls.virtualList({
+        count: 3,
+        estimateSize: 44,
+        render,
+        ...(mode !== 'index' && { key: index => items[index].id }),
+        ...(mode === 'refresh' && {
+          refresh: (row, index) => row.replaceChildren(make(items[index])),
+        }),
+      });
+      window.list = list;
+      // Not in a panel, which Escape closes.
+      document.body.append(list);
+    },
+    { control, mode }
+  );
+const second = '.ext-virtual-row:nth-child(2)';
+for (const [control, target, ways] of [
+  ['button', 'button', ['mouse', 'finger', 'Enter', 'Space']],
+  ['checkbox', 'input', ['mouse', 'finger', 'Space']],
+  ['radio', 'input', ['mouse', 'finger', 'Space']],
+  // The label passes its click on to the box.
+  ['label', 'span', ['mouse', 'finger']],
+  ['menu', 'button', ['right button']],
+]) {
+  for (const way of ways) {
+    for (const mode of ['index', 'key', 'refresh']) {
+      if (isWebKit && way === 'finger') {
+        continue;
+      }
+      await check(
+        `update() from a press draws before it returns: ${control} ${way} ${mode}`,
+        async page => {
+          await pressToEdit(page, control, mode);
+          const pressed = page.locator(`${second} ${target}`);
+          if (way === 'finger') {
+            await pressed.tap();
+          } else if (way === 'mouse' || way === 'right button') {
+            await pressed.click({ button: way === 'mouse' ? 'left' : 'right' });
+          } else {
+            await pressed.focus();
+            await page.keyboard.press(way);
+          }
+          await page.waitForTimeout(30);
+          await page.keyboard.press('End');
+          await page.keyboard.type('X');
+          assert.deepEqual(
+            await page.evaluate(() => items.map(item => item.text)),
+            ['a', 'bX', 'c']
+          );
+        },
+        { hasTouch: way === 'finger' }
+      );
+    }
+  }
+}
+
+for (const way of ['mouse', 'Enter', 'Space']) {
+  await check(
+    `a panel opened after update() gives the focus back to the row: ${way}`,
+    async page => {
+      await page.evaluate(() => {
+        const list = ui.controls.virtualList({
+          count: 3,
+          estimateSize: 44,
+          render: index => {
+            const button = document.createElement('button');
+            button.textContent = 'Open ' + index;
+            button.onclick = () => {
+              list.update();
+              ui.openPanel('Details', () => ({ dispose() {} }));
+            };
+            return button;
+          },
+        });
+        document.body.append(list);
+      });
+      const button = page.locator(`${second} button`);
+      if (way === 'mouse') {
+        await button.click();
+      } else {
+        await button.focus();
+        await page.keyboard.press(way);
+      }
+      await page.waitForTimeout(50);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(50);
+      assert.equal(
+        await page.evaluate(() =>
+          document.activeElement
+            .closest('.ext-virtual-row')
+            ?.getAttribute('aria-posinset')
+        ),
+        '2'
+      );
+    }
+  );
+}
+
+await check(
+  'a click that draws the rows does not lose the change of a box',
+  async page => {
+    await page.evaluate(() => {
+      window.done = [false, false, false];
+      const list = ui.controls.virtualList({
+        count: 3,
+        estimateSize: 44,
+        render: index => {
+          const label = document.createElement('label');
+          const box = document.createElement('input');
+          box.type = 'checkbox';
+          box.style.cssText = 'appearance: auto; width: 20px; height: 20px';
+          box.checked = done[index];
+          box.onchange = () => (done[index] = box.checked);
+          const name = document.createElement('span');
+          name.textContent = 'Item ' + index;
+          label.append(box, name);
+          // As a list does that marks the row that was clicked last.
+          label.onclick = () => list.update();
+          return label;
+        },
+      });
+      document.body.append(list);
+    });
+    await page.locator(`${second} span`).click();
+    await page.waitForTimeout(30);
+    await page.locator('.ext-virtual-row:nth-child(3) input').click();
+    await page.waitForTimeout(30);
+    assert.deepEqual(await page.evaluate(() => done), [false, true, true]);
+    assert.deepEqual(
+      await page.evaluate(() =>
+        [...document.querySelectorAll('.ext-virtual input')].map(
+          box => box.checked
+        )
+      ),
+      [false, true, true]
+    );
+  }
+);
+
+for (const key of ['Enter', 'Escape']) {
+  for (const mode of ['index', 'key', 'refresh']) {
+    await check(
+      `${key} can close the field of a row, which gets the focus: ${mode}`,
+      async page => {
+        await pressToEdit(page, 'button', mode);
+        await page.evaluate(
+          ({ key, mode }) => {
+            list.addEventListener('keydown', event => {
+              if (event.key !== key || !editing) return;
+              window.editing = undefined;
+              // The way that the documentation of update() gives. With
+              // refresh, the plugin takes the field away itself.
+              if (mode !== 'refresh') {
+                event.target.closest('[role=listitem]').focus();
+              }
+              list.update();
+              window.open = list.querySelectorAll('input').length;
+            });
+          },
+          { key, mode }
+        );
+        await page.locator(`${second} button`).click();
+        await page.keyboard.press('End');
+        await page.keyboard.type('X');
+        await page.keyboard.press(key);
+        assert.equal(await page.evaluate(() => window.open), 0);
+        assert.deepEqual(
+          await page.evaluate(() => [
+            document.activeElement.className,
+            document.activeElement.textContent,
+          ]),
+          ['ext-virtual-row', 'bX']
+        );
+        // The next stop of Tab is the button in its stead.
+        await page.keyboard.press('Tab');
+        assert.equal(
+          await page.evaluate(() => document.activeElement.textContent),
+          'bX'
+        );
+      }
+    );
+  }
+}
+
 await browser.close();
 if (failures.length) {
   console.log(failures.length, 'failed');
