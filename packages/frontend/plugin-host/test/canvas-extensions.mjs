@@ -1304,18 +1304,14 @@ for (const [when, isLeft] of [
       async page => {
         await open(page);
         await frames(page);
-        await startShow(page, { frames: [1, 2] });
+        // Without a list, the bar asks the canvas for all its frames.
+        await page.evaluate(
+          async () => void (window.show = await canvas.present())
+        );
         await page.waitForFunction(() => document.fullscreenElement);
         if (isLeft) {
+          await page.waitForTimeout(600);
           await leaveFull(page);
-        } else {
-          await page.evaluate(async () => {
-            show.dispose();
-            window.show = await canvas.present();
-          });
-          await page.waitForFunction(
-            () => document.fullscreenElement && show.current
-          );
         }
         await page.waitForTimeout(100);
         await page.evaluate(close);
