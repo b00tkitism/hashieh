@@ -89,3 +89,29 @@ test('the settings of plugins write no English of their own', () => {
     );
   assert.deepEqual(found, []);
 });
+
+test('the plugin settings are translated for Persian, Arabic and Chinese', () => {
+  const read = language =>
+    JSON.parse(
+      readFileSync(
+        new URL(`../../i18n/src/resources/${language}.json`, import.meta.url)
+      )
+    );
+  const english = read('en');
+  const keys = Object.keys(english).filter(key =>
+    key.startsWith('com.affine.plugins.')
+  );
+  const holes = text => (text.match(/\{\{[^}]*\}\}/g) ?? []).toSorted();
+  for (const language of ['fa', 'ar', 'zh-Hans']) {
+    const texts = read(language);
+    assert.deepEqual(
+      keys.filter(
+        key =>
+          !texts[key] ||
+          String(holes(texts[key])) !== String(holes(english[key]))
+      ),
+      [],
+      language
+    );
+  }
+});
