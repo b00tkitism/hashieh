@@ -102,7 +102,6 @@ jobs:
           path: ${{ runner.temp }}/host-web.log
           if-no-files-found: ignore
           retention-days: 7
-      - run: node packages/frontend/plugin-host/test/catalog-ui.mjs
       - run: node packages/frontend/plugin-host/test/transfer.mjs
       # Fails if 7 plugins cost more than the limits in the script.
       - name: Measure what enabled plugins cost at start, idle and in memory
@@ -115,6 +114,20 @@ jobs:
         with:
           name: plugin-perf
           path: ${{ runner.temp }}/plugin-perf.json
+          if-no-files-found: ignore
+          retention-days: 30
+      # Fails if reading 10,000 notes, or editing one with 10,000 blocks, costs
+      # more than the limits in the script.
+      - name: Measure plugins on large workspaces
+        env:
+          AFFINE_SCALE_REPORT: ${{ runner.temp }}/plugin-scale.json
+        run: node packages/frontend/plugin-host/test/scale.mjs
+      - name: Retain the measurements of large workspaces
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: plugin-scale
+          path: ${{ runner.temp }}/plugin-scale.json
           if-no-files-found: ignore
           retention-days: 30
       - name: Install Linux build dependencies
@@ -184,7 +197,7 @@ jobs:
     env:
       NODE_OPTIONS: --max-old-space-size=12288
       PUBLIC_PATH: /
-      EXTENSIONS_REPO: ${{ vars.EXTENSIONS_REPOSITORY || (github.repository == 'b00tkitism/hashieh' && 'b00tkitism/hashieh-extensions') || '' }}
+      EXTENSIONS_REPO: &sdk-repo ${{ vars.EXTENSIONS_REPOSITORY || (github.repository == 'b00tkitism/hashieh' && 'b00tkitism/hashieh-extensions') || '' }}
     steps:
       - *checkout
       - *rehearse
@@ -195,7 +208,8 @@ jobs:
       - run: yarn typecheck
       - run: yarn workspace @affine-ext/host typecheck
       - *install-browsers
-      - uses: actions/checkout@v7
+      - &checkout-sdk
+        uses: actions/checkout@v7
         if: env.EXTENSIONS_REPO != ''
         with:
           repository: ${{ env.EXTENSIONS_REPO }}
@@ -211,6 +225,7 @@ jobs:
           npm run test:host -- ..
           npm run test:kit -- ..
           npm run test:kit:packed -- ..
+          npm run --if-present test:interop -- .. --kit
           npm run --if-present test:cli -- ..
           npm run test:ai -- ..
           npm run upgrade -- ..
@@ -253,6 +268,45 @@ jobs:
             test ! -e "$app/affine-plugins"
             test -z "$(find "$app" -name affine-plugin.json -print -quit)"
           done
+  plugin-browsers:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      PUBLIC_PATH: /
+      EXTENSIONS_REPO: *sdk-repo
+      ENGINE: ${{ matrix.engine == 'webkit' && '--webkit' || '' }}
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - *install-browsers
+      - *checkout-sdk
+      - if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions ci
+      - name: Run the browser tests of the plugin host
+        run: |
+          sdk=()
+          if [[ -n "$EXTENSIONS_REPO" ]]; then
+            sdk=("--sdk=$PWD/extensions")
+          fi
+          node packages/frontend/plugin-host/test/browsers.mjs $ENGINE "${sdk[@]}"
+      - run: yarn affine @affine/web build
+      - run: node packages/frontend/plugin-host/test/catalog-ui.mjs $ENGINE
+      - run: node packages/frontend/plugin-host/test/views.mjs $ENGINE
+      - name: Break a provider while its real consumers run
+        if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions run --if-present test:interop -- .. --browser $ENGINE
+      - name: Run every demo of the showcase
+        if: env.EXTENSIONS_REPO != '' && matrix.engine == 'chromium'
+        run: node extensions/test/integration/showcase.mjs .
   web-regressions:
     needs: upstream
     runs-on: ubuntu-24.04
