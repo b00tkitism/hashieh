@@ -671,4 +671,83 @@ await check('its text can be edited in place', async page => {
   );
 });
 
+await check(
+  'a reviewed plan changes or removes it as one element',
+  async page => {
+    await setup(page);
+    await open(page);
+    const id = await insert(page);
+    await settle(page);
+    const { block } = await page.evaluate(() => canvas.element(el));
+    const ask = (...operations) =>
+      page.evaluate(async operations => {
+        host.binding.docPermission = async () => () => true;
+        window.review = undefined;
+        const answer = ctx.ai.review({
+          summary: 'Change it',
+          documents: [{ docId: 'note', operations }],
+        });
+        const early = answer.then(
+          ({ status }) => status,
+          error => error.code
+        );
+        while (!window.review) {
+          const next = new Promise(resolve => setTimeout(resolve, 10));
+          const outcome = await Promise.race([early, next]);
+          if (outcome) {
+            return { outcome };
+          }
+        }
+        await review.controls.confirm();
+        return { outcome: await early, changes: review.preview.changes };
+      }, operations);
+    const expected = { flavour };
+    const update = {
+      type: 'canvas.update',
+      id,
+      expected: { kind: 'custom' },
+      patch: {
+        kind: 'custom',
+        bounds: [100, 100, 300, 200],
+        props: { name: 'Renamed' },
+      },
+    };
+    const line = await page.evaluate(() => doc.block(el).children[0]);
+    const retext = {
+      type: 'text.replace',
+      blockId: line,
+      start: 0,
+      expected: 'Class',
+      replacement: 'Type',
+    };
+    const removal = { type: 'canvas.remove', id, expected: { kind: 'custom' } };
+    for (const plan of [
+      [retext, update],
+      [
+        {
+          type: 'block.insert',
+          at: { parent: id },
+          blocks: [{ flavour: 'affine:paragraph', text: 'line' }],
+        },
+        update,
+      ],
+      [{ type: 'block.delete', blockId: block, expected }, update],
+      [retext, removal],
+      [{ type: 'block.delete', blockId: block, expected }, removal],
+    ]) {
+      assert.deepEqual(await ask(...plan), { outcome: 'invalid_request' });
+    }
+    assert.equal((await ask(update)).outcome, 'applied');
+    await settle(page);
+    const { bounds, props } = await page.evaluate(() => canvas.element(el));
+    assert.deepEqual(bounds, [100, 100, 300, 200]);
+    assert.equal(props.name, 'Renamed');
+    const { outcome, changes } = await ask(removal);
+    assert.equal(outcome, 'applied');
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].before.props.name, 'Renamed');
+    assert.equal(await page.evaluate(() => canvas.element(el)), undefined);
+  }
+);
+
 await finish();

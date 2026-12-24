@@ -474,7 +474,8 @@ export async function prepareDocument(
       return false;
     };
     let operationAt = '';
-    const placed: { place: string; parent: string }[] = [];
+    /** Blocks that the plan builds on, so that they have to stay. */
+    const used: { place: string; id: string }[] = [];
     /** Where something goes, as long as what it goes beside stays there. */
     const place = (at?: Place) => {
       const find = () => access.place(at);
@@ -483,7 +484,7 @@ export async function prepareDocument(
       const to =
         (anchor && at && !('parent' in at) && moved.get(listed(anchor))) ||
         parent;
-      placed.push({ place: operationAt, parent: to });
+      used.push({ place: operationAt, id: to });
       assertUnlocked(anchor ?? parent);
       targets.push(() => {
         assertUnlocked(anchor ?? parent);
@@ -535,6 +536,7 @@ export async function prepareDocument(
         throw new AIError('invalid_request');
       }
       assertUnlocked(blockId);
+      used.push({ place: operationAt, id: blockId });
       const known = texts.get(blockId);
       const before = known?.before ?? content.toString();
       const end = start + expected.length;
@@ -610,6 +612,7 @@ export async function prepareDocument(
           const { blockId, expected, patch } = operation;
           const block = target(blockId, expected);
           once(blockId);
+          used.push({ place: operationAt, id: blockId });
           const values = changedProps(block.flavour, patch, references);
           const keys = Object.keys(patch);
           const pick = (from: Record<string, unknown>) =>
@@ -756,13 +759,6 @@ export async function prepareDocument(
       deleted.flatMap(id => [id, listed(id), access.container(id)])
     );
     deletions.forEach(describe => describe());
-    const lost = placed.find(({ parent }) => isInside(parent, gone));
-    if (lost) {
-      throw new AIError(
-        'invalid_request',
-        `At ${lost.place}. The plan deletes the block around it.`
-      );
-    }
 
     const source = (): CanvasSource | undefined => {
       const view = binding.view?.();
@@ -796,11 +792,48 @@ export async function prepareDocument(
     let canvas: ReturnType<typeof prepareAICanvas>;
     try {
       canvas = prepareAICanvas(
-        { handle, source, tools, rules },
+        {
+          handle,
+          source,
+          tools,
+          rules,
+          isEdited: id =>
+            [...structural, ...used.map(({ id }) => id)].some(block => {
+              for (let at = block; at !== id;) {
+                const next = access.parent(at);
+                if (!next) {
+                  return false;
+                }
+                at = next;
+              }
+              return true;
+            }),
+          removedBlock(id) {
+            const block = handle.block(id);
+            if (!block) {
+              return undefined;
+            }
+            watch(id, block => tree(block));
+            return tree(block, moved) as Record<string, unknown>;
+          },
+        },
         operations.filter(isCanvas)
       );
     } catch (error) {
       throw editError(error, 'a canvas operation');
+    }
+    // A note of the canvas goes with its blocks too.
+    const removed = new Set(canvas?.removed);
+    if (deleted.some(id => isInside(id, removed))) {
+      throw new AIError('invalid_request', 'A deleted block is named twice.');
+    }
+    removed.forEach(id => gone.add(id));
+    const lost = gone.size && used.find(({ id }) => isInside(id, gone));
+    if (lost) {
+      throw new AIError(
+        'invalid_request',
+        `At ${lost.place}. The plan deletes this block or the one around it.`
+      );
     }
 
     const preview: AIDocumentPreview = {
@@ -866,6 +899,10 @@ export async function prepareDocument(
       write() {
         let written: ReturnType<typeof recordWrite>;
         try {
+          // Something can have answered a write of the plan to another note.
+          if (isChanged) {
+            checkAll();
+          }
           written = recordWrite(handle, doc, () => {
             const edits = [...texts.values()].flatMap(({ edits }) => edits);
             if (edits.length) {

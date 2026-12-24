@@ -84,12 +84,13 @@ export function canvasContent({
   contributions,
 }: ContentOptions) {
   const store: Store = source.doc;
-  // Those that only check are for the host.
+  // Those that check, or that rely on a check, are for the host.
   const {
     images,
     checkUpdate: _update,
     checkChildren: _children,
     doomedBy: _doomed,
+    removeDoomed: _remove,
     ...elements
   } = canvasElements(source, guard, write, editor, contributions);
   return {

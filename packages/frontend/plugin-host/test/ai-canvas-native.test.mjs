@@ -11,6 +11,19 @@ const shape = (text, x, more) => ({
   ...more,
 });
 
+const update = (id, kind, patch) => ({
+  type: 'canvas.update',
+  id,
+  expected: { kind },
+  patch: { kind, ...patch },
+});
+const remove = (id, kind, more) => ({
+  type: 'canvas.remove',
+  id,
+  expected: { kind },
+  ...more,
+});
+
 async function setup(t) {
   const reviews = [];
   const note = await nativeCanvas(t, undefined, {
@@ -229,12 +242,6 @@ test('a change that the canvas would refuse is refused before the user sees it',
     { kind: 'group', children: [inGroup, other] }
   );
   await settled();
-  const update = (id, kind, patch) => ({
-    type: 'canvas.update',
-    id,
-    expected: { kind },
-    patch: { kind, ...patch },
-  });
   const drawn = {
     type: 'canvas.shape',
     key: 'new',
@@ -326,12 +333,6 @@ test('elements that go together can be removed, whichever of them allows it', as
     { kind: 'group', children: [single] }
   );
   await settled();
-  const remove = (id, kind, more) => ({
-    type: 'canvas.remove',
-    id,
-    expected: { kind },
-    ...more,
-  });
   const pair = await note.ask(
     remove(a, 'shape'),
     remove(line, 'connector', { connectors: 'remove' })
@@ -354,4 +355,287 @@ test('elements that go together can be removed, whichever of them allows it', as
   assert.equal((await last.apply()).status, 'applied');
   await settled();
   assert.equal(note.read(group), undefined);
+});
+
+const linesOf = (note, holder) =>
+  note.doc.block(holder).children.map(id => note.doc.block(id).text);
+const drawNote = (note, text, x = 1000) =>
+  note.draw({ kind: 'note', bounds: [x, 0, 400, 200], text })[0];
+
+test('the text of a canvas note is in the review of its removal, and an edit of it ends the review', async t => {
+  const note = await setup(t);
+  const id = drawNote(note, 'canvas text');
+  const [group] = note.draw({
+    kind: 'group',
+    children: [id, ...note.draw(shape('Beside', 1500))],
+  });
+  await settled();
+  const [line] = note.doc.block(id).children;
+  // Below another block, where no list of the note changes.
+  const { Text } = note.binding.editor();
+  const nested = note.store.addBlock(
+    'affine:paragraph',
+    { text: new Text('below') },
+    line
+  );
+  const words = note.store.spaceDoc
+    .getMap('blocks')
+    .get(nested)
+    .get('prop:text');
+  await settled();
+  for (const operation of [remove(id, 'note'), remove(group, 'group')]) {
+    const prepared = await note.ask(operation);
+    const { before } = prepared.preview.changes.find(
+      ({ target }) => target === id
+    );
+    assert.equal(before.kind, 'note');
+    assert.deepEqual(
+      before.children.map(({ text, children }) => [
+        text,
+        children.map(child => child.text),
+      ]),
+      [['canvas text', ['below']]]
+    );
+    words.insert(0, 'new ');
+    await settled();
+    assert.equal((await prepared.apply()).status, 'stale');
+    assert.ok(note.read(id));
+    words.delete(0, 4);
+    await settled();
+  }
+  const last = await note.ask(remove(group, 'group'));
+  assert.equal((await last.apply()).status, 'applied');
+  assert.equal(note.read(id), undefined);
+});
+
+test('the review also shows what other blocks of the canvas hold', async t => {
+  const note = await setup(t);
+  const { store } = note;
+  const id = store.addBlock(
+    'affine:edgeless-text',
+    { xywh: '[2000,0,100,50]' },
+    note.surface.id
+  );
+  const line = store.addBlock(
+    'affine:paragraph',
+    { text: new (note.binding.editor().Text)('free text') },
+    id
+  );
+  await settled();
+  const prepared = await note.ask(remove(id, 'unsupported'));
+  assert.deepEqual(
+    prepared.preview.changes[0].before.children.map(({ text }) => text),
+    ['free text']
+  );
+  store.spaceDoc.getMap('blocks').get(line).get('prop:text').insert(0, 'more ');
+  assert.equal((await prepared.apply()).status, 'stale');
+});
+
+test('a plan can change the blocks of a canvas note together with the note', async t => {
+  const note = await setup(t);
+  const id = drawNote(note, 'canvas text');
+  await settled();
+  const element = note.read(id);
+  const insert = {
+    type: 'block.insert',
+    at: { parent: id },
+    blocks: [{ flavour: 'affine:paragraph', text: 'NEW' }],
+  };
+  const grown = await note.ask(insert, {
+    type: 'canvas.update',
+    id,
+    expected: { kind: 'note' },
+    // As a plugin sends back what it has read.
+    patch: { ...element, bounds: [1000, 0, 400, 300] },
+  });
+  assert.equal((await grown.apply()).status, 'applied');
+  assert.deepEqual(note.read(id).bounds, [1000, 0, 400, 300]);
+  assert.deepEqual(linesOf(note, id), ['canvas text', 'NEW']);
+  await settled();
+
+  const steps = note.history.undoStack.length;
+  note.history.stopCapturing();
+  const target = drawNote(note, 'Target', 2000);
+  await settled();
+  const [text, added] = note.doc.block(id).children;
+  const moved = await note.ask(
+    {
+      type: 'block.move',
+      blockId: text,
+      expected: { text: 'canvas text' },
+      to: { parent: target },
+    },
+    remove(id, 'note')
+  );
+  const { before } = moved.preview.changes.find(
+    ({ type }) => type === 'canvas.remove'
+  );
+  assert.deepEqual(
+    before.children.map(child => child.text),
+    ['NEW']
+  );
+  assert.equal((await moved.apply()).status, 'applied');
+  await settled();
+  assert.equal(note.read(id), undefined);
+  assert.equal(note.doc.block(added), undefined);
+  assert.deepEqual(linesOf(note, target), ['Target', 'canvas text']);
+  assert.ok(note.history.undoStack.length > steps);
+  note.history.undo();
+  assert.deepEqual(linesOf(note, id), ['canvas text', 'NEW']);
+});
+
+test('nothing can be put or changed in a canvas note that the plan removes', async t => {
+  const note = await setup(t);
+  const id = drawNote(note, 'canvas text');
+  const [group] = note.draw({
+    kind: 'group',
+    children: [id, ...note.draw(shape('Beside', 1500))],
+  });
+  const other = drawNote(note, 'other', 3000);
+  await settled();
+  const [line] = note.doc.block(id).children;
+  const [away] = note.doc.block(other).children;
+  const cases = {
+    'a new block': {
+      type: 'block.insert',
+      at: { parent: id },
+      blocks: [{ flavour: 'affine:paragraph', text: 'NEW' }],
+    },
+    'a new block beside another': {
+      type: 'block.insert',
+      at: { after: line },
+      blocks: [{ flavour: 'affine:paragraph', text: 'NEW' }],
+    },
+    'a moved block': {
+      type: 'block.move',
+      blockId: away,
+      expected: { text: 'other' },
+      to: { parent: id },
+    },
+    'an edited text': {
+      type: 'text.replace',
+      blockId: line,
+      start: 0,
+      expected: 'canvas',
+      replacement: 'new',
+    },
+    'a changed block': {
+      type: 'block.update',
+      blockId: line,
+      expected: { text: 'canvas text' },
+      patch: { type: 'h1' },
+    },
+    'a deleted block': {
+      type: 'block.delete',
+      blockId: line,
+      expected: { text: 'canvas text' },
+    },
+  };
+  for (const [name, operation] of Object.entries(cases)) {
+    for (const removal of [remove(id, 'note'), remove(group, 'group')]) {
+      const outcome = await note.ask(operation, removal).then(
+        ({ status }) => status ?? 'shown',
+        error => error.code
+      );
+      assert.equal(outcome, 'invalid_request', name);
+    }
+  }
+});
+
+for (const kind of ['frame', 'group']) {
+  test(`a ${kind} with the note of the page can be removed with all it holds, which the review shows`, async t => {
+    const note = await setup(t);
+    const [page] = note.kinds('note');
+    const [line] = note.doc.block(page).children;
+    note.store.spaceDoc
+      .getMap('blocks')
+      .get(line)
+      .get('prop:text')
+      .insert(0, 'PAGE TEXT');
+    const [single] = note.draw(shape('Beside', 0));
+    const [holder] = note.draw({
+      kind,
+      children: [page, single],
+      ...(kind === 'frame' && {
+        title: 'Frame',
+        bounds: [-100, -2100, 800, 2400],
+      }),
+    });
+    await settled();
+    // By itself, the note has to stay.
+    await assert.rejects(note.ask(remove(page, 'note')), {
+      code: 'invalid_request',
+    });
+    const prepared = await note.ask(
+      remove(holder, kind, kind === 'frame' ? { contents: 'remove' } : {})
+    );
+    const { changes } = prepared.preview;
+    assert.deepEqual(
+      changes.map(({ target }) => target).sort(),
+      [holder, page, single].sort()
+    );
+    assert.deepEqual(
+      changes
+        .find(({ target }) => target === page)
+        .before.children.map(({ text }) => text),
+      ['PAGE TEXT']
+    );
+    assert.equal((await prepared.apply()).status, 'applied');
+    assert.deepEqual(
+      [holder, page, single].map(id => note.read(id)),
+      [undefined, undefined, undefined]
+    );
+  });
+}
+
+test('what a plan changes counts for what goes with an element that it removes', async t => {
+  const note = await setup(t);
+  const [a, b, c, d, e] = note.draw(
+    ...['A', 'B', 'C', 'D', 'E'].map((name, i) => shape(name, i * 300))
+  );
+  const [line, group] = note.draw(
+    { kind: 'connector', source: { id: a }, target: { id: b } },
+    { kind: 'group', children: [d] }
+  );
+  await settled();
+  for (const [options, from, to] of [
+    [{}, b, c],
+    [{ connectors: 'remove' }, c, e],
+  ]) {
+    const prepared = await note.ask(
+      update(line, 'connector', { target: { id: to } }),
+      remove(from, 'shape', options)
+    );
+    assert.deepEqual(
+      prepared.preview.changes.map(({ type, target }) => [type, target]),
+      [
+        ['canvas.update', line],
+        ['canvas.remove', from],
+      ]
+    );
+    assert.equal((await prepared.apply()).status, 'applied');
+    assert.equal(note.read(from), undefined);
+    assert.equal(note.read(line).target.id, to);
+    await settled();
+  }
+  // A group that gets another element does not end with its old one.
+  const refilled = await note.ask(
+    update(group, 'group', { children: [a] }),
+    remove(d, 'shape')
+  );
+  assert.deepEqual(
+    refilled.preview.changes.map(({ target }) => target),
+    [group, d]
+  );
+  assert.equal((await refilled.apply()).status, 'applied');
+  await settled();
+  assert.deepEqual(note.read(group).children, [a]);
+  // One that goes anyway cannot be changed as well.
+  await assert.rejects(
+    note.ask(
+      update(line, 'connector', { label: 'x' }),
+      remove(e, 'shape', { connectors: 'remove' })
+    ),
+    { code: 'invalid_request' }
+  );
 });

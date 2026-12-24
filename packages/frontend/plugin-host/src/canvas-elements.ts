@@ -752,8 +752,29 @@ export function canvasElements(
       .find(
         note => blocks.get(note)?.get('prop:displayMode') !== 'edgeless'
       ) === id;
-  /** All that goes with these elements. Throws if one of it has to stay. */
-  function doomedBy(requested: ReadonlyMap<string, Removal>) {
+  /**
+   * All that goes with these elements. Throws if one of it has to stay.
+   * `patches` are changes that will be written before the removal.
+   */
+  function doomedBy(
+    requested: ReadonlyMap<string, Removal>,
+    patches?: ReadonlyMap<string, Patch>
+  ) {
+    const membersAfter = (id: string) => {
+      const patch = patches?.get(id);
+      return (patch?.kind === 'group' && patch.children) || childIds(id);
+    };
+    const isDetached = (edge: string, id: string) => {
+      const patch = patches?.get(edge);
+      const current = patch && element(edge);
+      return (
+        patch?.kind === 'connector' &&
+        current?.kind === 'connector' &&
+        ![patch.source ?? current.source, patch.target ?? current.target].some(
+          end => 'id' in end && end.id === id
+        )
+      );
+    };
     const doomed = new Map<string, Removal>();
     const visit = (id: string, options: Removal, named: boolean) => {
       if (doomed.has(id)) {
@@ -795,12 +816,12 @@ export function canvasElements(
       if (
         holder &&
         primitiveModel(holder)?.type === 'group' &&
-        childIds(holder).every(child => doomed.has(child))
+        membersAfter(holder).every(child => doomed.has(child))
       ) {
         doomed.set(holder, options);
       }
       for (const edge of layout.connectors(id)) {
-        if (doomed.has(edge)) {
+        if (doomed.has(edge) || isDetached(edge, id)) {
           continue;
         }
         if (options.connectors !== 'remove') {
@@ -826,6 +847,10 @@ export function canvasElements(
     const doomed = doomedBy(
       new Map(parse(ids, elements).map(id => [id, how] as const))
     );
+    removeDoomed(doomed);
+  }
+  /** Removes just these, which `doomedBy` has found. */
+  function removeDoomed(doomed: ReadonlySet<string>) {
     for (const id of doomed) {
       if (block(id, 'affine:frame')) {
         const outer = layout.around(id, doomed);
@@ -1426,6 +1451,7 @@ export function canvasElements(
     checkUpdate,
     checkChildren,
     doomedBy,
+    removeDoomed,
     removeElements,
     removeElement(doc: object, id: string, options?: Removal) {
       removeElements(doc, [id], options);

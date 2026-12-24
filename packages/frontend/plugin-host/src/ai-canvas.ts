@@ -125,8 +125,15 @@ export type AICanvasTarget = {
   /** What the methods of the canvas check, without writing anything. */
   rules(): Pick<
     ReturnType<typeof canvasElements>,
-    'checkUpdate' | 'checkChildren' | 'doomedBy'
+    'checkUpdate' | 'checkChildren' | 'doomedBy' | 'removeDoomed'
   >;
+  /** Whether other operations of the plan change the blocks of an element. */
+  isEdited(id: string): boolean;
+  /**
+   * What a block holds that goes with the canvas, without what the plan moves
+   * out of it. From then on, a change of it ends the proposal.
+   */
+  removedBlock(id: string): Record<string, unknown> | undefined;
 };
 type Removal = z.infer<typeof canvasRemove>;
 
@@ -147,7 +154,7 @@ const idOf = (end?: object) =>
 
 /** Changes of elements that exist, and frames around new ones. */
 function prepareElements(
-  { handle, rules }: AICanvasTarget,
+  { handle, rules, isEdited, removedBlock }: AICanvasTarget,
   operations: AICanvasOperation[],
   newIds: ReadonlyMap<string, string>,
   /** Elements that new connectors join. */
@@ -180,6 +187,65 @@ function prepareElements(
   if (new Set(targets).size < targets.length) {
     throw new AIError('invalid_request', 'An element is named twice.');
   }
+  const patches = updates.map(({ id, expected, patch }) => {
+    const current = read(id);
+    assertUnchanged(current, expected);
+    const ends = Object.fromEntries(
+      (['source', 'target'] as const).flatMap(name => {
+        const end = patch[name] as { key?: unknown } | undefined;
+        if (typeof end?.key !== 'string') {
+          return [];
+        }
+        const { key, ...rest } = end as { key: string };
+        const found = newIds.get(key);
+        if (!found) {
+          throw new AIError('invalid_request', 'A connector names no shape.');
+        }
+        return [[name, { ...rest, id: found }]];
+      })
+    );
+    const given: Patch = parse(patchSchema, { ...patch, ...ends });
+    const before = current as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...before };
+    // Only what differs. Other steps of the plan can change the rest first,
+    // such as the blocks of a note.
+    const checked: Record<string, unknown> = { kind: given.kind };
+    for (const [name, value] of Object.entries(given)) {
+      if (value === undefined) {
+        continue;
+      }
+      const old = before[name];
+      const next =
+        ['style', 'props'].includes(name) && old && typeof old === 'object'
+          ? { ...old, ...(value as object) }
+          : value;
+      if (same(next, old)) {
+        continue;
+      }
+      checked[name] = value;
+      if (!['locked', 'parent'].includes(name)) {
+        merged[name] = next;
+      }
+    }
+    if (given.kind !== current.kind || same(merged, current)) {
+      throw new AIError('invalid_request', 'An update changes nothing.');
+    }
+    // Its blocks are the element. With another line, it is a note.
+    if (current.kind === 'custom' && isEdited(id)) {
+      throw new AIError(
+        'invalid_request',
+        'Change an element of a plugin with canvas.update alone.'
+      );
+    }
+    return {
+      id,
+      current,
+      merged,
+      patch: checked as Patch,
+      added: Object.keys(ends),
+    };
+  });
+  const patchOf = new Map(patches.map(({ id, patch }) => [id, patch]));
   for (const { id, expected } of removals) {
     assertUnchanged(read(id), expected);
   }
@@ -192,7 +258,8 @@ function prepareElements(
                 id,
                 { connectors, contents },
               ])
-            )
+            ),
+            patchOf
           ),
         ]
       : [];
@@ -206,7 +273,7 @@ function prepareElements(
       );
     }
   };
-  assertStays(joined);
+  assertStays([...joined, ...patchOf.keys()]);
   // A frame can hold the ones before it.
   const keys = new Set(newIds.keys());
   for (const { key, title = '', bounds, children, fill } of frames) {
@@ -253,49 +320,15 @@ function prepareElements(
     const free = Object.fromEntries(added.map(name => [name, { at: [0, 0] }]));
     planned(() => rules().checkUpdate(id, { ...patch, ...free } as Patch));
   };
-  const patches = updates.map(({ id, expected, patch }) => {
-    const current = read(id);
-    assertUnchanged(current, expected);
-    const ends = Object.fromEntries(
-      (['source', 'target'] as const).flatMap(name => {
-        const end = patch[name] as { key?: unknown } | undefined;
-        if (typeof end?.key !== 'string') {
-          return [];
-        }
-        const { key, ...rest } = end as { key: string };
-        const found = newIds.get(key);
-        if (!found) {
-          throw new AIError('invalid_request', 'A connector names no shape.');
-        }
-        return [[name, { ...rest, id: found }]];
-      })
-    );
-    const checked: Patch = parse(patchSchema, { ...patch, ...ends });
-    const merged: Record<string, unknown> = { ...current };
-    for (const [name, value] of Object.entries(checked)) {
-      if (['locked', 'parent'].includes(name) || value === undefined) {
-        continue;
-      }
-      const before = merged[name];
-      merged[name] =
-        ['style', 'props'].includes(name) &&
-        before &&
-        typeof before === 'object'
-          ? { ...before, ...(value as object) }
-          : value;
-    }
-    if (checked.kind !== current.kind || same(merged, current)) {
-      throw new AIError('invalid_request', 'An update changes nothing.');
-    }
-    checkUpdate(id, checked, Object.keys(ends));
+  for (const { id, current, merged, patch, added } of patches) {
+    checkUpdate(id, patch, added);
     changes.push({
       type: 'canvas.update',
       target: id,
       before: copyAIJson(current, 262_144, 32),
       after: copyAIJson(JSON.parse(JSON.stringify(merged)), 262_144, 32),
     });
-    return { id, patch: checked };
-  });
+  }
   for (const id of doomed) {
     const element = known.get(id) ?? canvas.element(id);
     if (element) {
@@ -306,15 +339,30 @@ function prepareElements(
     if (holder && known.get(holder)?.kind === 'mindmap') {
       continue;
     }
+    // A note lists the IDs of its blocks, and other blocks of the editor only
+    // have a type. The user has to see the text that goes.
+    const block = element?.kind === 'frame' ? undefined : removedBlock(id);
+    const { children } = block ?? {};
     changes.push({
       type: 'canvas.remove',
       target: id,
-      before: copyAIJson(element ?? null, 262_144, 32),
+      before: copyAIJson(
+        element
+          ? {
+              ...element,
+              ...(element.kind === 'unsupported' ? block : {}),
+              ...(children ? { children } : {}),
+            }
+          : (block ?? null),
+        1_048_576,
+        32
+      ),
       after: null,
     });
   }
   return {
     changes,
+    doomed,
     check() {
       for (const [id, element] of known) {
         if (!same(canvas.element(id), element)) {
@@ -348,13 +396,9 @@ function prepareElements(
       for (const { id, patch } of patches) {
         canvas.updateElement(handle, id, patch);
       }
-      // Together, so that they can hold or join each other. These are all that
-      // go, and the user has seen them.
+      // These are all that go, and the user has seen them.
       if (doomed.length) {
-        canvas.removeElements(handle, doomed, {
-          connectors: 'remove',
-          contents: 'keep',
-        });
+        rules().removeDoomed(new Set(doomed));
       }
     },
   };
@@ -554,9 +598,18 @@ export function prepareAICanvas(
   return {
     ...(operations.length ? { preview } : {}),
     changes,
+    /** The IDs of all elements that go. */
+    removed: existing.doomed,
     check: () => void check(),
+    /**
+     * Call `check` before the first change of the plan. It would fail here,
+     * after the plan has changed the blocks of a note.
+     */
     commit() {
-      const now = check();
+      const now = resolve();
+      if (!now) {
+        throw new AIError('conflict');
+      }
       for (const item of prepared) elements.set(item.id, item.data);
       if (prepared.length) {
         // The editor would do this after the transaction, as another Undo step.

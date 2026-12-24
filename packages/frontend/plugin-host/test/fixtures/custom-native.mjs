@@ -128,6 +128,12 @@ const newHost = () =>
       setItem: (key, value) => saved.set(key, value),
       removeItem: key => saved.delete(key),
     },
+    aiEdits: () => {},
+    // A test answers instead of the user.
+    aiReview: (_, preview, controls) => {
+      window.review = { preview, controls };
+      return { dispose() {} };
+    },
   });
 globalThis.__AFFINE_EXT__ = { modules };
 effects();

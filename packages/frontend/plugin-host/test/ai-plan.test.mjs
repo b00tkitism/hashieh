@@ -632,6 +632,44 @@ test('a note that cannot be written after all leaves none of the others changed'
   assert.deepEqual([title, favorite], ['First', false]);
 });
 
+test('what the app writes between the notes of a plan is not deleted unseen', async t => {
+  const page = await setup(t, [
+    { title: 'First', blocks: [text('one')] },
+    { title: 'Second', blocks: [text('two'), text('three')] },
+  ]);
+  const { ids, host } = page;
+  const [[one], [two]] = await Promise.all(ids.map(page.read));
+  const { answer, review } = await page.ask({
+    summary: 'Both',
+    documents: [
+      { docId: ids[0], operations: [replace(one, 'one', '1')] },
+      {
+        docId: ids[1],
+        operations: [
+          {
+            type: 'block.delete',
+            blockId: two.id,
+            expected: { text: 'two' },
+          },
+        ],
+      },
+    ],
+  });
+  const content = id =>
+    host.binding.workspace.docCollection.docs.get(id).spaceDoc;
+  content(ids[0]).once('update', () => {
+    content(ids[1])
+      .getMap('blocks')
+      .get(two.id)
+      .get('prop:text')
+      .insert(0, 'not ');
+  });
+  await review.controls.confirm();
+  assert.equal((await answer).status, 'stale');
+  assert.deepEqual(await page.lines(ids[0]), ['one']);
+  assert.deepEqual(await page.lines(ids[1]), ['not two', 'three']);
+});
+
 test('two requests in the same moment open one dialog', async t => {
   const page = await setup(t, [
     { title: 'Note', blocks: [text('one'), text('two')] },
