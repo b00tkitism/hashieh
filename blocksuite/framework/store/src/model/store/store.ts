@@ -15,8 +15,10 @@ import {
 } from '../../extension/index.js';
 import { DocIdentifier } from '../../extension/workspace/doc.js';
 import { Schema } from '../../schema/index.js';
+import { transferHooks } from '../../transfer-hooks.js';
 import type { TransformerMiddleware } from '../../transformer/middleware.js';
 import { Transformer } from '../../transformer/transformer.js';
+import { keepPositionsRight } from '../../yjs/positions.js';
 import {
   Block,
   type BlockModel,
@@ -373,11 +375,13 @@ export class Store {
    */
   transact(fn: () => void, shouldTransact: boolean = this._shouldTransact) {
     const spaceDoc = this._doc.spaceDoc;
+    keepPositionsRight(spaceDoc);
     spaceDoc.transact(
       () => {
         try {
           fn();
         } catch (e) {
+          transferHooks.writeFailed.forEach(fn => fn(spaceDoc, e));
           console.error(
             `An error occurred while Y.doc ${spaceDoc.guid} transacting:`
           );
@@ -600,6 +604,7 @@ export class Store {
       this._query = query;
     }
 
+    keepPositionsRight(this.spaceDoc);
     this._yBlocks.observeDeep(this._handleYEvents);
     this._yBlocks.forEach((_, id) => {
       this._handleYBlockAdd(id, false);

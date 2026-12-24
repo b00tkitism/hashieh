@@ -26,6 +26,9 @@ export const transferHooks = {
   afterRebuild: new Set<
     (doc: Doc, id: string, snapshot: BlockSnapshot) => void
   >(),
+  // A store could not finish a write. It only logs that, and what was done
+  // already stays. Throw the error to let the caller of the store know.
+  writeFailed: new Set<(doc: Doc, error: unknown) => void>(),
   snapshots: new Set<TransformerMiddleware>(),
   // Older importers can display an ordinary document when an archive
   // contains metadata they cannot restore.

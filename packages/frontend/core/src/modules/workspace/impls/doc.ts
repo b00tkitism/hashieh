@@ -4,6 +4,7 @@ import {
   type Doc,
   type ExtensionType,
   type GetStoreOptions,
+  keepPositionsRight,
   StoreContainer,
   Text,
   type YBlock,
@@ -45,6 +46,7 @@ export class DocImpl implements Doc {
 
     const spaceDoc = new Y.Doc({ guid: this.id });
     spaceDoc.clientID = this.rootDoc.clientID;
+    keepPositionsRight(spaceDoc);
     this._loaded = false;
 
     return spaceDoc;
