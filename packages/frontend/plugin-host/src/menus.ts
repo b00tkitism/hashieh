@@ -1,6 +1,7 @@
 // The items of ctx.ui.controls menus, toolbars and lists, and the menus that
 // open from them. Items are updated in place, so the focus stays where it is.
 import { PluginError } from './errors';
+import { giveFocusBack } from './give-focus';
 import { isApple, shortcutLabel, split, systemKeybinding } from './keybindings';
 import { type Disposable, invoke, type Lifetime } from './lifetime';
 import { randomId } from './random-id';
@@ -300,7 +301,7 @@ export function popupMenu(
     if (open) {
       open.dispose();
       if (restore && anchor.isConnected) {
-        anchor.focus();
+        giveFocusBack(anchor);
       }
     }
   }

@@ -1361,7 +1361,11 @@ add(
       board.li('a').focus = function (options) {
         focus.call(this, options);
       };
+      window.item = board.li('a');
     });
+    await focus('b');
+    assert(await run(() => Object.hasOwn(item, 'focus')));
+    await focus('a');
     return where();
   },
   () => 'a'
@@ -1429,37 +1433,262 @@ for (const type of ['focus', 'focusin'])
     },
     () => 'b'
   );
-// A list in a note: a panel that closes gives its focus to the item, not to the
-// editor, although the item is drawn again as it gets the focus.
+// The host gives the focus back itself when what it opened closes. That is not
+// the plugin's wish for the item that the element shows by then.
+const opens = ['a panel', 'ui.confirm', 'a popover'];
+const openIn = async ({ run }, what) => {
+  await run(what => {
+    window.open = async () => {
+      if (what === 'ui.confirm') return ui.confirm('Sure?');
+      const panel = ui.openPanel(
+        'Card',
+        element => {
+          const ok = document.createElement('button');
+          ok.id = 'ok';
+          ok.onclick = () => panel.close();
+          element.append(ok);
+        },
+        what === 'a popover' ? { presentation: 'popover', focus: true } : {}
+      );
+    };
+  }, what);
+};
+const shut = async ({ page, wait, where }, what) => {
+  await page.locator(what === 'ui.confirm' ? '.ext-accept' : '#ok').waitFor();
+  await page.keyboard.press('Enter');
+  await wait(100);
+  return where();
+};
+for (const what of opens)
+  for (const change of [
+    'puts it first',
+    'draws a new item',
+    'draws the end first',
+    'draws without the first one',
+  ])
+    add(
+      `${what} closes, and the plugin ${change} as the item gets the focus`,
+      all,
+      { focusable: true },
+      async tools => {
+        const { focus, run } = tools;
+        await openIn(tools, what);
+        await focus('b');
+        await run(change => {
+          void open();
+          board.list('todo').addEventListener(
+            'focus',
+            () => {
+              const { todo } = board.data;
+              const id = board.reach();
+              if (change === 'puts it first') {
+                if (todo[0] === id) return;
+                board.data.todo = [id, ...todo.filter(other => other !== id)];
+              } else if (board.selected) return;
+              else if (change === 'draws a new item') todo.unshift('new');
+              else if (change === 'draws the end first') todo.reverse();
+              else todo.shift();
+              board.selected = true;
+              board.draw();
+            },
+            true
+          );
+        }, change);
+        return shut(tools, what);
+      },
+      () => 'b'
+    );
+for (const what of [...opens, 'a menu', 'a message'])
+  add(
+    `one button goes to another item while ${what} is open`,
+    all,
+    { inner: true },
+    async tools => {
+      const { run, page, wait, where } = tools;
+      if (opens.includes(what)) await openIn(tools, what);
+      await run(what => {
+        const button =
+          what === 'a menu'
+            ? ui.controls.menu('More', [{ label: 'One', onClick() {} }])
+            : document.createElement('button');
+        button.id = 'shared';
+        board.at = 'b';
+        board.li('b').append(button);
+        button.focus();
+        if (what === 'a menu') button.click();
+        else if (what === 'a message')
+          ui.notify('Done', { action: { label: 'Undo', run() {} } });
+        else void open();
+      }, what);
+      const inside = opens.includes(what)
+        ? page.locator(what === 'ui.confirm' ? '.ext-accept' : '#ok')
+        : page.locator(
+            what === 'a menu' ? '.ext-menu button' : '.ext-toast-action'
+          );
+      await inside.waitFor();
+      if (what === 'a message') await inside.focus();
+      await run(() => {
+        board.at = null;
+        board.li('c').append(document.querySelector('#shared'));
+      });
+      if (opens.includes(what)) return shut(tools, what);
+      await page.keyboard.press(what === 'a menu' ? 'Escape' : 'Enter');
+      await wait(100);
+      return where();
+    },
+    () => null
+  );
+for (const what of opens) {
+  add(
+    `${what} over a drawing in an item`,
+    all,
+    { inner: true },
+    async tools => {
+      const { run } = tools;
+      await openIn(tools, what);
+      await run(() => {
+        const svg = document.createElementNS(
+          'http://www.w3.org/2000/svg',
+          'svg'
+        );
+        svg.setAttribute('tabindex', '0');
+        board.at = 'b';
+        board.li('b').append(svg);
+        svg.focus();
+        void open();
+        board.data.todo.reverse();
+        board.draw();
+      });
+      return shut(tools, what);
+    },
+    way => (kept.includes(way) && what !== 'a popover' ? 'b' : null)
+  );
+  add(
+    `${what} over a field that passes the focus on to what is inside`,
+    all,
+    { inner: true },
+    async tools => {
+      const { run } = tools;
+      await openIn(tools, what);
+      await run(() => {
+        customElements.define(
+          'x-field',
+          class extends HTMLElement {
+            text = document.createElement('input');
+            constructor() {
+              super();
+              this.attachShadow({ mode: 'open' }).append(this.text);
+            }
+            focus(options) {
+              this.text.focus(options);
+            }
+          }
+        );
+        const field = document.createElement('x-field');
+        board.at = 'b';
+        board.li('b').append(field);
+        field.focus();
+        void open();
+      });
+      const id = await shut(tools, what);
+      await tools.page.keyboard.type('hi');
+      const text = () => document.querySelector('x-field').text.value;
+      assert.equal(await run(text), 'hi');
+      return id;
+    },
+    () => 'b'
+  );
+}
+
 add(
-  'a panel over a list in a note, which is drawn as it gets the focus',
+  'the user answers a message, and the list changes meanwhile',
   all,
   { focusable: true },
-  async ({ focus, run, page, where }) => {
-    await run(askIn, ['panel', 'close']);
+  async ({ focus, run, page, wait, where }) => {
+    await focus('b');
     await run(() => {
-      const host = document.createElement('editor-host');
-      host.tabIndex = -1;
-      const view = board.list('todo').parentElement;
-      view.before(host);
-      host.append(view);
+      ui.notify('Done', { action: { label: 'Undo', run() {} } });
     });
-    await focus('a');
+    const undo = page.locator('.ext-toast-action');
+    await undo.waitFor();
+    await undo.focus();
     await run(() => {
-      void ask();
-      let drawn = false;
-      board.on = event => {
-        if (event.type !== 'focus' || drawn) return;
-        drawn = true;
-        board.draw();
-      };
+      board.data.todo.unshift('new');
+      board.draw();
     });
-    await page.locator('#ok').waitFor();
     await page.keyboard.press('Enter');
+    await wait(100);
     return where();
   },
-  () => 'a'
+  way => (way === plain ? null : 'b')
 );
+for (const by of ['Escape', 'Close'])
+  for (const part of [undefined, 'input'])
+    add(
+      `a panel with a list asks before it closes by ${by}, and stays without the item${part ? ' of the field' : ''}`,
+      all,
+      { focusable: true, inner: true },
+      async ({ focus, run, page, wait }) => {
+        await run(() => {
+          const view = board.list('todo').parentElement;
+          const panel = ui.openPanel('List', element => element.append(view));
+          panel.onBeforeClose(async () => !(await ui.confirm('Stay?')));
+        });
+        await wait(150);
+        // The field has a name of its own.
+        if (part)
+          await run(() => (board.li('b').querySelector('input').id = 'own'));
+        await focus('b', part);
+        if (by === 'Escape') await page.keyboard.press('Escape');
+        else
+          await page
+            .locator('dialog')
+            .getByRole('button', { name: 'close' })
+            .click();
+        await page.locator('.ext-accept').waitFor();
+        await run(() => {
+          board.at = null;
+          board.without('b');
+          board.draw();
+        });
+        await page.keyboard.press('Enter');
+        await wait(100);
+        return run(() => board.reach());
+      },
+      () => null,
+      'elsewhere'
+    );
+// A list in a note: a panel that closes gives its focus to the item, not to the
+// editor, although the item is drawn again as it gets the focus.
+for (const what of opens)
+  add(
+    `${what} over a list in a note, which is drawn as it gets the focus`,
+    all,
+    { focusable: true },
+    async tools => {
+      const { focus, run } = tools;
+      await openIn(tools, what);
+      await run(() => {
+        const host = document.createElement('editor-host');
+        host.tabIndex = -1;
+        const view = board.list('todo').parentElement;
+        view.before(host);
+        host.append(view);
+      });
+      await focus('a');
+      await run(() => {
+        void open();
+        let drawn = false;
+        board.on = event => {
+          if (event.type !== 'focus' || drawn) return;
+          drawn = true;
+          board.draw();
+        };
+      });
+      return shut(tools, what);
+    },
+    () => 'a'
+  );
 
 // A redraw between a press and the focus that it brings.
 for (const event of ['pointerdown', 'mousedown', 'mouseup', 'click'])

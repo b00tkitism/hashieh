@@ -1,6 +1,7 @@
 import { I18n } from '@affine/i18n';
 
 import { PluginError } from './errors';
+import { giveFocusBack } from './give-focus';
 import { type Disposable, invoke } from './lifetime';
 
 const icons = {
@@ -338,7 +339,7 @@ export function notify(
     const focused = toast.contains(document.activeElement);
     toast.remove();
     if (focused && cameFrom instanceof HTMLElement && cameFrom.isConnected) {
-      cameFrom.focus({ preventScroll: true });
+      giveFocusBack(cameFrom, { preventScroll: true });
     }
     settle();
     closed?.();

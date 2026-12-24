@@ -2,6 +2,7 @@ import { I18n } from '@affine/i18n';
 
 import { installControlStyle } from './control-style';
 import { PluginError } from './errors';
+import { giveFocusBack } from './give-focus';
 import {
   assertSynchronous,
   type Disposable,
@@ -110,13 +111,23 @@ function rememberFocus() {
     prepare() {
       // It may have been set on purpose while the panel was open.
       const text = selected() ? undefined : saved;
-      return () => {
+      return function restore() {
         // A cell of a database goes away when something else is selected.
         const target = element?.isConnected ? element : editor;
         if (!(target instanceof HTMLElement) || !target.isConnected) {
           return;
         }
-        target.focus({ preventScroll: true });
+        giveFocusBack(target, { preventScroll: true });
+        if (!target.isConnected) {
+          // It went away with that. A list may have drawn it again, and is
+          // asked first.
+          queueMicrotask(() => {
+            if (document.activeElement === document.body) {
+              restore();
+            }
+          });
+          return;
+        }
         // In the text of a note, browsers would type at its start then.
         const isNothingSelected =
           !!target.querySelector('[data-block-id]') &&
@@ -345,18 +356,30 @@ export function ui(
     };
     // Pressing Close or the backdrop takes the focus from the field in use.
     let used: HTMLElement | undefined;
+    let usedIn: string | undefined;
+    // Without keys, a list can show another item in the same element later.
+    const namesOf = (element: HTMLElement) => {
+      const names = [];
+      for (let at: HTMLElement | null = element; at; at = at.parentElement) {
+        names.push(at.dataset.sortId ?? at.id);
+      }
+      return names.join();
+    };
     body.addEventListener('focusin', event => {
       used = event.target as HTMLElement;
+      usedIn = namesOf(used);
     });
     function stay(asked = false) {
       const { activeElement: now } = document;
       if (
-        now === dialog ||
-        now === close ||
-        // The page keeps the focus next to a popover that only refused.
-        ((asked || !popover) && now === document.body)
+        used &&
+        usedIn === namesOf(used) &&
+        (now === dialog ||
+          now === close ||
+          // The page keeps the focus next to a popover that only refused.
+          ((asked || !popover) && now === document.body))
       ) {
-        used?.focus({ preventScroll: true });
+        giveFocusBack(used, { preventScroll: true });
       }
       layer.refused = document.activeElement ?? document.body;
     }

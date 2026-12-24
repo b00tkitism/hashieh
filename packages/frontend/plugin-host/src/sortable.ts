@@ -5,6 +5,7 @@ import { I18n } from '@affine/i18n';
 
 import { installControlStyle } from './control-style';
 import { PluginError } from './errors';
+import { isGivingFocus } from './give-focus';
 import { type Disposable, invoke, type Lifetime } from './lifetime';
 import { randomId } from './random-id';
 
@@ -125,7 +126,7 @@ export function sortables(lifetime: Lifetime) {
   /** How often the focus was brought back since the page last had a turn. */
   let returns = 0;
   /** The element whose blur() and focus() are heard. */
-  let watched: HTMLElement | undefined;
+  let watched: { element: HTMLElement; own: object } | undefined;
   let help: HTMLElement | undefined;
   let live: HTMLElement | undefined;
 
@@ -352,6 +353,7 @@ export function sortables(lifetime: Lifetime) {
         if (
           spot &&
           item &&
+          !isGivingFocus() &&
           (item !== spot.item || (hasFocus(element) && idOf(item) !== spot.id))
         ) {
           go(spotOf(element));
@@ -367,14 +369,19 @@ export function sortables(lifetime: Lifetime) {
         writable: true,
       });
     }
-    watched = element;
+    watched = { element, own };
   }
   function unwatch(element: HTMLElement) {
-    if (watched === element) {
-      Reflect.deleteProperty(element, 'blur');
-      Reflect.deleteProperty(element, 'focus');
-      watched = undefined;
+    if (watched?.element !== element) {
+      return;
     }
+    for (const [name, value] of Object.entries(watched.own)) {
+      // The plugin may have set its own since.
+      if (Reflect.get(element, name) === value) {
+        Reflect.deleteProperty(element, name);
+      }
+    }
+    watched = undefined;
   }
   function spotOf(element: HTMLElement): Spot | undefined {
     const at = itemAt(element);
@@ -484,10 +491,17 @@ export function sortables(lifetime: Lifetime) {
         }
         return;
       }
+      if (!next.element.isConnected) {
+        // The plugin drew it again as it got the focus: this is called once more.
+        return;
+      }
     }
     go(move && !turned ? { ...last, lost: true } : undefined);
     if (hasFocus(element)) {
-      HTMLElement.prototype.blur.call(element);
+      // Its own method can do something else. A drawing has another one.
+      const { prototype } =
+        element instanceof HTMLElement ? HTMLElement : SVGElement;
+      prototype.blur.call(element);
     }
   }
 
