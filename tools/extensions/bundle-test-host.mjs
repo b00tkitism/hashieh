@@ -30,7 +30,11 @@ export { sdkVersion } from './src/sdk-version';
 export { canvasTools } from './src/canvas-native';
 export { EditorBridge } from './src/editor';
 export { MountPoint } from './src/mount';
-export { withHandle } from './src/view-registry';
+export {
+  readViewPath,
+  viewTab,
+  withHandle,
+} from './src/view-registry';
 export { Signal } from './src/lifetime';
 `;
 
