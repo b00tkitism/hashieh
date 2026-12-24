@@ -84,7 +84,9 @@ function rememberFocus() {
     const selection = document.getSelection();
     const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
     const start = range?.startContainer;
-    const parent = start instanceof Element ? start : start?.parentElement;
+    // A text has no `closest`.
+    const parent =
+      start && 'closest' in start ? (start as Element) : start?.parentElement;
     return start &&
       element?.contains(start) &&
       !parent?.closest('[data-v-root]')
