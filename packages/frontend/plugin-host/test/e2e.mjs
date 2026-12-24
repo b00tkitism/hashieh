@@ -355,7 +355,11 @@ async function reloadWithSessionChange(page, nextAccount) {
   // at the actual configure/activate boundary, independent of plugin count.
   const session = '**/api/auth/session';
   const afterConfigure = async route => {
-    if (await page.evaluate(() => window.probeHooks?.has('configure'))) {
+    // The page before the reload can still ask, and is gone before it answers.
+    const configured = await page
+      .evaluate(() => window.probeHooks?.has('configure'))
+      .catch(() => false);
+    if (configured) {
       account = nextAccount;
       await page.unroute(session, afterConfigure);
     }
