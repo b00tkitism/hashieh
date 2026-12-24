@@ -51,7 +51,7 @@ import {
   CopilotRuntimeEventConsumer,
 } from './copilot-runtime-event-consumer';
 import { AttachmentAdmissionHost } from './hosts/attachment-admission';
-import { mapNativeSemanticError } from './native-errors';
+import { mapAnswerError, mapNativeSemanticError } from './native-errors';
 import {
   buildCanonicalNativeRequest,
   buildCanonicalNativeStructuredRequest,
@@ -310,6 +310,7 @@ export class CapabilityRuntime {
     }
   ) {
     const runId = randomUUID();
+    let refusal: unknown;
     const rawStream = this.backend.streamCopilot<
       LlmToolLoopStreamEvent | CopilotRuntimeEvent
     >(
@@ -326,14 +327,18 @@ export class CapabilityRuntime {
       },
       async requestJson => {
         const toolRequest = JSON.parse(requestJson) as LlmToolCallbackRequest;
-        return JSON.stringify(
-          await executeToolCall(toolSet, toolRequest, {
-            signal: options.signal,
-            messages,
-            runId,
-            toolCallId: toolRequest.callId,
-          })
-        );
+        const result = await executeToolCall(toolSet, toolRequest, {
+          signal: options.signal,
+          messages,
+          runId,
+          toolCallId: toolRequest.callId,
+        });
+        // The result would go to the model with another paid request.
+        await this.tools.assertAccess(options).catch(error => {
+          refusal = error;
+          throw error;
+        });
+        return JSON.stringify(result);
       },
       {
         maxSteps,
@@ -343,16 +348,20 @@ export class CapabilityRuntime {
     const runtimeEvents = this.events;
     const eventContext = this.eventContext(options);
     async function* productEvents() {
+      let source: string | undefined;
       for await (const event of rawStream) {
         if ('route' in event) {
+          source = event.route.source;
           await runtimeEvents.consume([event], eventContext);
         } else if (event.type === 'error') {
-          throw mapNativeSemanticError(
+          if (refusal) throw refusal;
+          throw mapAnswerError(
             new Error(
               typeof event.message === 'string'
                 ? event.message
                 : 'native runtime stream error'
-            )
+            ),
+            source
           );
         } else {
           yield event;

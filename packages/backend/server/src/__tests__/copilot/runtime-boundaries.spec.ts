@@ -11,6 +11,7 @@ import { firstValueFrom, toArray } from 'rxjs';
 
 import {
   AccessDenied,
+  ActionForbidden,
   type Config,
   CopilotPromptInvalid,
   type EventBus,
@@ -738,6 +739,66 @@ test('canvas reads expose top-level and frame-owned canvas blocks', async t => {
   t.deepEqual(reads, ['doc-1', 'doc-1', 'doc-1', 'doc-1']);
 });
 
+test('a failed AI action tells the app the reason without the text of the provider', t => {
+  const failed = (cause: Error) =>
+    projectActionEventToChatEvent('message-1', {
+      type: 'error',
+      actionId: 'mindmap.generate',
+      actionVersion: 'v1',
+      status: 'failed',
+      errorCode: 'action_bridge_stream_error',
+      errorMessage: cause.message,
+      runId: 'run-1',
+      cause,
+    });
+  const refused = failed(
+    new Error('upstream returned status 401: Your key sk-secret is invalid')
+  );
+  t.like(refused, {
+    type: 'error',
+    data: { name: 'COPILOT_PROVIDER_SIDE_ERROR', data: { kind: 'key' } },
+  });
+  t.like(
+    failed(mapNativeSemanticError(new Error('no_compatible_target')) as Error),
+    { data: { name: 'NO_COPILOT_PROVIDER_AVAILABLE' } }
+  );
+  for (const event of [refused, failed(new Error('sk-secret'))]) {
+    t.notRegex(JSON.stringify(event), /secret/);
+  }
+});
+
+test('a member who left the workspace may take no further AI step', async t => {
+  const checked: unknown[] = [];
+  let member = true;
+  const access = {
+    sessionCollection: async (scope: unknown) => {
+      checked.push(scope);
+      if (!member) throw new ActionForbidden();
+    },
+  } as unknown as CopilotAccessService;
+  const [config, ac, docs, writer, models, prompts, search, artifacts, host] =
+    Array.from({ length: 9 }, () => ({}) as never);
+  const runtime = new ToolRuntime(
+    config,
+    ac,
+    docs,
+    writer,
+    models,
+    prompts,
+    search,
+    artifacts,
+    host,
+    access
+  );
+  const options = { user: 'user', workspace: 'workspace' };
+  await runtime.assertAccess(options);
+  member = false;
+  await t.throwsAsync(runtime.assertAccess(options), {
+    instanceOf: ActionForbidden,
+  });
+  t.deepEqual(checked[0], { userId: 'user', workspaceId: 'workspace' });
+});
+
 test('plugin tools require a live lease, validated arguments and existing reading controls', async t => {
   let available = false;
   const calls: unknown[][] = [];
@@ -757,7 +818,8 @@ test('plugin tools require a live lease, validated arguments and existing readin
     {} as PromptRuntime,
     {} as DocumentRetrievalService,
     {} as ArtifactRetrievalService,
-    delegated
+    delegated,
+    {} as CopilotAccessService
   );
   const options = {
     user: 'user',

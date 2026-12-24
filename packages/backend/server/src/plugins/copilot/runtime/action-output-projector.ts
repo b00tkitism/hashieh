@@ -1,6 +1,8 @@
+import { UserFriendlyError } from '../../../base';
 import type { Turn } from '../core';
 import type { ChatSession } from '../session';
 import type { ActionRuntimeBridgeEvent } from './action-runtime-bridge';
+import { mapAnswerError } from './native-errors';
 
 type ProjectedAssistantTurn = {
   content: string;
@@ -184,8 +186,18 @@ export function projectActionEventToChatEvent(
         id: messageId,
         data: data.attachment ?? data,
       };
-    case 'error':
-      return { type: 'error', id: messageId, data };
+    case 'error': {
+      const { cause, errorMessage: _private, ...event } = data;
+      const failure = mapAnswerError(cause);
+      return {
+        type: 'error',
+        id: messageId,
+        data:
+          failure instanceof UserFriendlyError
+            ? { ...event, ...failure.toJSON() }
+            : event,
+      };
+    }
     default:
       return { type: 'event', id: messageId, data };
   }

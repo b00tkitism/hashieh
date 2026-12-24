@@ -52,7 +52,7 @@ import {
   ActionStreamHost,
   projectActionEventToChatEvent,
 } from './runtime/hosts/action-stream-host';
-import { isRouteUnavailable } from './runtime/native-errors';
+import { isRateLimited, isRouteUnavailable } from './runtime/native-errors';
 import {
   PLUGIN_CHAT_INPUT_CHARS,
   type PluginChatChunk,
@@ -137,11 +137,7 @@ export class CopilotController implements BeforeApplicationShutdown {
   }
 
   private pluginError(error: unknown): Observable<ChatEvent> {
-    // The provider's own refusal is known only by the text of the native error.
-    const isRateLimited =
-      error instanceof Error &&
-      /^(?:\[[^\]]*\] )?upstream returned status 429\b/.test(error.message);
-    const status = isRateLimited
+    const status = isRateLimited(error)
       ? 429
       : isRouteUnavailable(error)
         ? 501

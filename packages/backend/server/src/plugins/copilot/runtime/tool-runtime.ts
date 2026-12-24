@@ -5,6 +5,7 @@ import { Config } from '../../../base';
 import { DocReader, DocWriter } from '../../../core/doc';
 import { PermissionAccess } from '../../../core/permission';
 import { Models } from '../../../models';
+import { CopilotAccessService } from '../access';
 import { DelegatedEditorService } from '../delegated/service';
 import {
   type CopilotChatOptions,
@@ -61,8 +62,18 @@ export class ToolRuntime {
     private readonly promptRuntime: Pick<PromptRuntime, 'runText'>,
     private readonly retrieval: DocumentRetrievalService,
     private readonly artifactRetrieval: ArtifactRetrievalService,
-    private readonly delegated: DelegatedEditorService
+    private readonly delegated: DelegatedEditorService,
+    private readonly access: CopilotAccessService
   ) {}
+
+  /** Rejects once the user may no longer use AI in the workspace. */
+  async assertAccess({ user, workspace }: NonNullable<CopilotChatOptions>) {
+    if (!user || !workspace) return;
+    await this.access.sessionCollection({
+      userId: user,
+      workspaceId: workspace,
+    });
+  }
 
   async getTools(
     options: CopilotChatOptions,

@@ -4,7 +4,12 @@ import ava from 'ava';
 import Sinon from 'sinon';
 import { z } from 'zod';
 
-import { type Config, CopilotQuotaExceeded } from '../../base';
+import {
+  ActionForbidden,
+  type Config,
+  CopilotProviderSideError,
+  CopilotQuotaExceeded,
+} from '../../base';
 import type { BackendRuntimeProvider } from '../../core/backend-runtime';
 import type { DocReader } from '../../core/doc';
 import { StorageRuntimeProvider } from '../../core/storage-runtime';
@@ -37,7 +42,9 @@ function runtimeFixture(
   limits: CopilotGenerationLimits = {
     maxOutputTokens: null,
     maxToolSteps: 20,
-  }
+  },
+  /** One entry per round: whether the user may still use AI after its tool. */
+  toolRounds: boolean[] = []
 ) {
   const calls: Array<{
     slot: string;
@@ -45,6 +52,8 @@ function runtimeFixture(
     targetOverride?: { profileId: string; modelId: string };
   }> = [];
   const streamLimits: number[] = [];
+  const modelRequests: number[] = [];
+  const access = [...toolRounds];
   const backend = {
     copilotEnabled: () => enabled,
     executeCopilot: async (input: {
@@ -86,7 +95,7 @@ function runtimeFixture(
         request: unknown;
         targetOverride?: { profileId: string; modelId: string };
       },
-      _callback: unknown,
+      callback: (request: string) => Promise<string>,
       options: { maxSteps: number }
     ) => {
       calls.push(input);
@@ -95,6 +104,22 @@ function runtimeFixture(
         if (streamError) {
           yield { type: 'error', message: streamError };
           return;
+        }
+        // As the native loop: a tool that rejects ends it.
+        for (const [index] of toolRounds.entries()) {
+          modelRequests.push(index);
+          try {
+            await callback(
+              JSON.stringify({
+                callId: `call-${index}`,
+                name: 'none',
+                args: {},
+              })
+            );
+          } catch (error) {
+            yield { type: 'error', message: String(error) };
+            return;
+          }
         }
         yield { type: 'message_start', model: 'opaque/model' };
         yield { type: 'text_delta', text: 'hello' };
@@ -113,7 +138,12 @@ function runtimeFixture(
   const conversation = {
     hasQuota: async () => true,
   } as unknown as ConversationPolicy;
-  const tools = { getTools: async () => ({}) } as unknown as ToolRuntime;
+  const tools = {
+    getTools: async () => ({}),
+    assertAccess: async () => {
+      if (!access.shift()) throw new ActionForbidden();
+    },
+  } as unknown as ToolRuntime;
   const consumer = {
     consume: async () => {},
   } as unknown as CopilotRuntimeEventConsumer;
@@ -135,6 +165,7 @@ function runtimeFixture(
   return {
     calls,
     streamLimits,
+    modelRequests,
     storageRuntime,
     storage,
     materializer,
@@ -151,6 +182,44 @@ function runtimeFixture(
       } as unknown as Config
     ),
   };
+}
+
+test('a user who lost access costs no further model request', async assertion => {
+  const { runtime, modelRequests } = runtimeFixture(
+    undefined,
+    true,
+    undefined,
+    [true, false, true, true]
+  );
+  await assertion.throwsAsync(
+    collect(
+      runtime.streamObject({}, [{ role: 'user', content: 'hello' }], {
+        user: 'user',
+        workspace: 'workspace',
+      })
+    ),
+    { instanceOf: ActionForbidden }
+  );
+  assertion.deepEqual(modelRequests, [0, 1]);
+});
+
+for (const [message, kind] of [
+  ['upstream returned status 401: Your key sk-secret is invalid', 'key'],
+  ['upstream returned status 402: private text', 'credit'],
+  ['upstream returned status 429: private text', 'limit'],
+  ['upstream returned status 503: private text', 'unavailable'],
+  ['http transport error: private host', 'unreachable'],
+  ['http timeout error: private host', 'unreachable'],
+]) {
+  test(`the app learns why the provider failed and nothing else: ${message.slice(0, 28)} ${kind}`, async assertion => {
+    const { runtime } = runtimeFixture(message);
+    const error = await assertion.throwsAsync<CopilotProviderSideError>(
+      collect(runtime.streamObject({}, [{ role: 'user', content: 'hello' }]))
+    );
+    assertion.true(error instanceof CopilotProviderSideError);
+    assertion.is(error.data.kind, kind);
+    assertion.notRegex(JSON.stringify(error.toJSON()), /private|secret/);
+  });
 }
 
 test('generation limits validate finite positive token and bounded tool-step caps', assertion => {
