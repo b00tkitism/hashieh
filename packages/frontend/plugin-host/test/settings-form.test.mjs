@@ -409,6 +409,20 @@ test('an empty field gives a setting its default back, also a later one', async 
   assert.deepEqual(host.preferences.device(id).entries().settings, {});
 });
 
+test('an emptied text is saved as an empty text, which the user may mean', async t_ => {
+  const greeting = { type: 'string', default: 'Hi' };
+  const host = await start({
+    given: { type: 'object', properties: { greeting } },
+  });
+  await host.activate(id);
+  host.save(id, { greeting: 'Hello' });
+  const form = await open(t_, host);
+  await form.type('greeting', '');
+  await form.save();
+  assert.deepEqual(form.notices, [texts['com.affine.plugins.settings-saved']]);
+  assert.deepEqual(host.settings(id), { greeting: '' });
+});
+
 test('a secret can be cleared, and is not offered for the workspace', async t_ => {
   const optional = { ...schema, required: ['size'] };
   const host = await start({ given: optional });

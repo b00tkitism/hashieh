@@ -583,6 +583,94 @@ test('an older version after a rollback goes on with its own settings', async ()
   }
 });
 
+for (const scope of ['user', 'workspace'])
+  test(`a third format reads what was changed in both older ones (${scope})`, async () => {
+    const shared = scope === 'workspace';
+    const doc = new Y.Doc();
+    const storage = memory();
+    const names = ['a', 'b', 'c', 'd'];
+    const start = async (settingsVersion, migrateSettings, numbers = []) => {
+      const settings = texts(...names);
+      for (const name of numbers) {
+        settings.properties[name] = { type: 'number', default: 0 };
+      }
+      const { host } = await open({
+        doc,
+        storage,
+        settings,
+        manifest: { version: `${settingsVersion}.0.0`, settingsVersion },
+        plugin: { migrateSettings },
+      });
+      const read = () => host.settings(id, shared);
+      return {
+        host,
+        read,
+        save: values => host.save(id, { ...read(), ...values }, shared),
+        clear(name) {
+          const { [name]: _, ...rest } = read();
+          host.save(id, rest, shared);
+        },
+      };
+    };
+    (await start(1)).save({ a: 1, b: 1, c: 1 });
+    const second = await start(2);
+    second.save({ a: 2 });
+    assert.deepEqual(second.read(), { a: 2, b: 1, c: 1 });
+    for (const migrateSettings of [undefined, values => values]) {
+      const third = await start(3, migrateSettings);
+      assert.deepEqual(third.read(), { a: 2, b: 1, c: 1 });
+    }
+
+    // Each is converted from its own format, and only what is saved there.
+    const calls = [];
+    const third = await start(3, (values, from) => {
+      calls.push([from, values]);
+      return Object.fromEntries(
+        Object.entries(values).map(([name, value]) => [name, value * 10 + from])
+      );
+    });
+    assert.deepEqual(third.read(), { a: 22, b: 11, c: 11 });
+    third.read();
+    assert.deepEqual(
+      calls.sort(([one], [two]) => one - two),
+      [
+        [1, { a: 1, b: 1, c: 1 }],
+        [2, { a: 2 }],
+      ]
+    );
+
+    // One that fails is used as it is, and does not touch the other.
+    const failing = await start(3, (values, from) => {
+      if (from === 2) {
+        throw new Error('Cannot convert');
+      }
+      return { ...values, d: 'converted' };
+    });
+    const expected = { a: 2, b: 1, c: 1, d: 'converted' };
+    assert.deepEqual(failing.read(), expected);
+    failing.read();
+    const { records } = failing.host.entries.get(id).problems;
+    assert.equal(records.length, 1);
+    assert.equal(records[0].count ?? 1, 1);
+
+    // A value that the schema rejects does not hide an older one that it takes.
+    second.save({ b: 'text' });
+    const strict = await start(3, undefined, ['a', 'b']);
+    assert.deepEqual(strict.read(), { a: 2, b: 1, c: 1 });
+
+    // One that was cleared hides it, also if the setting needs a value.
+    second.clear('b');
+    assert.deepEqual(second.read(), { a: 2, c: 1 });
+    assert.deepEqual((await start(3)).read(), { a: 2, c: 1 });
+    const typed = await start(3, undefined, ['a', 'b']);
+    assert.deepEqual(typed.read(), { a: 2, b: 0, c: 1 });
+    typed.save({ c: 3 });
+    typed.clear('a');
+    assert.deepEqual(typed.read(), { a: 0, b: 0, c: 3 });
+    assert.deepEqual(second.read(), { a: 2, c: 1 });
+    assert.deepEqual((await start(1)).read(), { a: 1, b: 1, c: 1 });
+  });
+
 test('a conversion that fails leaves workspace settings as they are', async () => {
   const older = texts('size', 'k');
   const newer = texts('size', 'k');
@@ -621,7 +709,7 @@ test('nothing keeps a value of a setting that has become a secret', async () => 
   }
 });
 
-test('members with three versions and two formats follow a short model', async () => {
+test('three members with four versions and three formats follow a short model', async () => {
   let seed = 7;
   const random = limit => {
     seed = (seed * 48271) % 2147483647;
@@ -630,13 +718,19 @@ test('members with three versions and two formats follow a short model', async (
   const names = [
     ['size', 'hide', 'a', 'b'],
     ['size', 'show', 'a', 'b'],
+    ['size', 'show', 'title', 'b'],
   ];
-  const convert = ({ size, hide, ...rest }) => ({
-    ...rest,
-    ...(size === undefined ? {} : { size: size * 1000 }),
-    ...(hide === undefined ? {} : { show: !hide }),
-  });
-  const versions = ['1.0.0', '1.1.0', '2.0.0'];
+  const steps = [
+    ({ size, hide, ...rest }) => ({
+      ...rest,
+      ...(size === undefined ? {} : { size: size * 1000 }),
+      ...(hide === undefined ? {} : { show: !hide }),
+    }),
+    ({ a, ...rest }) => ({ ...rest, ...(a === undefined ? {} : { title: a }) }),
+  ];
+  const convertTo = format => (values, from) =>
+    steps.slice(from - 1, format - 1).reduce((all, step) => step(all), values);
+  const versions = ['1.0.0', '1.1.0', '2.0.0', '3.0.0'];
   const start = async (doc, version) => {
     const format = Number(version[0]);
     const settings = texts(...names[format - 1]);
@@ -645,7 +739,7 @@ test('members with three versions and two formats follow a short model', async (
       doc,
       settings,
       manifest: { version, settingsVersion: format },
-      plugin: { migrateSettings: convert },
+      plugin: { migrateSettings: convertTo(format) },
     });
     return Object.assign(member, { format });
   };
@@ -656,7 +750,7 @@ test('members with three versions and two formats follow a short model', async (
     // What each member knows: the last change of each setting, by format and
     // name, and the numbers of all changes that it has seen.
     const members = [];
-    for (const [index, version] of versions.entries()) {
+    for (const [index, version] of ['1.0.0', '2.0.0', '3.0.0'].entries()) {
       const doc = new Y.Doc();
       doc.clientID = 1 + index + 10 * random(9);
       members.push(
@@ -674,18 +768,25 @@ test('members with three versions and two formats follow a short model', async (
           .map(({ name, value }) => [name, value])
       );
     const expected = member => {
-      const own = valuesOf(member, member.format);
-      const older = JSON.parse(JSON.stringify(valuesOf(member, 1)));
-      const values = member.format === 1 ? own : { ...convert(older), ...own };
+      let values = {};
+      for (let from = 1; from <= member.format; from++) {
+        const saved = valuesOf(member, from);
+        const kept = JSON.parse(JSON.stringify(saved));
+        for (const name of Object.keys(saved)) {
+          if (!(name in kept)) {
+            values[name] = undefined;
+          }
+        }
+        values = { ...values, ...convertTo(member.format)(kept, from) };
+      }
       const present = JSON.parse(JSON.stringify(values));
       return { b: 'default', ...present };
     };
     const check = member => {
       assert.deepEqual(settingsOf(member), expected(member), `run ${run}`);
-      const hasNewer = Object.keys(valuesOf(member, 2)).length > 0;
       assert.equal(
         member.host.hasNewerSettings(id),
-        member.format === 1 && hasNewer
+        [...member.known.values()].some(({ format }) => format > member.format)
       );
     };
     const meet = (a, b) => {
@@ -724,7 +825,7 @@ test('members with three versions and two formats follow a short model', async (
         member.online = !member.online;
       } else if (action === 2) {
         // An update or a rollback.
-        Object.assign(member, await start(member.doc, versions[random(3)]));
+        Object.assign(member, await start(member.doc, versions[random(4)]));
       } else {
         const name = names[format - 1][random(4)];
         const before = expected(member)[name];
@@ -761,7 +862,7 @@ test('members with three versions and two formats follow a short model', async (
     const [first] = members;
     const device = await start(
       fromServer(...members.map(({ doc }) => doc)),
-      versions[random(3)]
+      versions[random(4)]
     );
     check(Object.assign(device, { known: first.known }));
     noProblems(...members, device);

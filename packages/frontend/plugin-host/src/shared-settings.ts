@@ -7,32 +7,48 @@ export type Settings = Record<string, Json>;
 export const isSettings = (value: unknown): value is Settings =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
-/**
- * What users changed in each format, the `settingsVersion` of a manifest.
- * Undefined stands for a setting that they removed.
- */
-export type Formats = Map<number, Record<string, Json | undefined>>;
+/** What users changed. Undefined stands for a setting that they removed. */
+type Changes = Record<string, Json | undefined>;
+
+/** The changes in each format, the `settingsVersion` of a manifest. */
+export type Formats = Map<number, Changes>;
 
 /** JSON has no undefined, so a copy lacks what is removed. */
-const present = (values: Record<string, Json | undefined>) =>
-  copy(values) as Settings;
+const present = (values: Changes) => copy(values) as Settings;
 
 /**
- * The settings in one format. What nobody has changed there comes from the
- * newest older format, converted as a whole.
+ * What counts in one format, the newest first: the changes there, then those in
+ * each older format, converted by themselves. A removed setting stays in the
+ * list, because it hides the older ones.
  */
 export function settingsIn(
   formats: Formats,
   format: number,
   convert: (values: Settings, from: number) => Settings
-): Settings {
-  const from = Math.max(...[...formats.keys()].filter(item => item < format));
-  const older = formats.get(from);
-  return present({
-    ...(older && convert(present(older), from)),
-    ...formats.get(format),
-  });
+): Changes[] {
+  return [...formats]
+    .filter(([from]) => from <= format)
+    .sort(([one], [two]) => two - one)
+    .map(([from, changes]) => {
+      const removed = Object.entries(changes).filter(
+        ([, value]) => value === undefined
+      );
+      const kept = present(changes);
+      return {
+        ...Object.fromEntries(removed),
+        ...(from === format ? kept : convert(kept, from)),
+      };
+    });
 }
+
+/** One object of all, in which the first change of each setting counts. */
+export const joined = (newestFirst: Changes[]) =>
+  present(
+    newestFirst.reduceRight<Changes>(
+      (older, changes) => ({ ...older, ...changes }),
+      {}
+    )
+  );
 
 // The map `plugin-settings` in the root document has a key for each setting that
 // somebody has changed in a format, `<id>@<format>:<name>`. Yjs merges each key

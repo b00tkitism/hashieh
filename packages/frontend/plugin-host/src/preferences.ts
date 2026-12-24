@@ -13,6 +13,7 @@ import {
 import {
   type Formats,
   isSettings,
+  joined,
   observeShared,
   readShared,
   type Settings,
@@ -96,10 +97,10 @@ export class PluginPreferences {
     local: boolean;
   }>();
 
-  /** The last conversion, for the user and for the workspace. */
+  /** The last conversion of each format, for the user and for the workspace. */
   private readonly converted = new WeakMap<
     Entry,
-    Map<boolean, { from: string; values: Settings }>
+    Map<string, { from: string; values: Settings }>
   >();
 
   /** Whether the plugin has workspace.write now. */
@@ -291,10 +292,11 @@ export class PluginPreferences {
     }
     const cache = this.converted.get(entry) ?? new Map();
     this.converted.set(entry, cache);
-    const from = JSON.stringify([format, values]);
-    if (cache.get(workspace)?.from !== from) {
+    const key = `${workspace}:${format}`;
+    const from = JSON.stringify(values);
+    if (cache.get(key)?.from !== from) {
       // Before the call, so that a broken one runs and is reported once.
-      cache.set(workspace, { from, values });
+      cache.set(key, { from, values });
       try {
         const converted: unknown = convert(copy(values), format);
         if (!isSettings(converted) || typeof converted.then === 'function') {
@@ -303,47 +305,61 @@ export class PluginPreferences {
             'migrateSettings must return an object of settings'
           );
         }
-        cache.set(workspace, { from, values: copy(converted) });
+        cache.set(key, { from, values: copy(converted) });
       } catch (error) {
         entry.problems.report('migrateSettings', error);
       }
     }
-    return cache.get(workspace).values;
+    return cache.get(key).values;
   }
 
-  /** Without defaults. */
+  /** Without defaults, see settingsIn. */
   private saved(entry: Entry, workspace: boolean) {
-    const settings = settingsIn(
+    const changes = settingsIn(
       this.formats(entry, workspace),
       formatOf(entry),
       (values, format) => this.convert(entry, workspace, values, format)
     );
     // From a version that did not call them secret. The next save drops them.
-    return without(settings, secretNames(entry.source.schema)) as Settings;
+    const secrets = secretNames(entry.source.schema);
+    return changes.map(item => without(item, secrets));
   }
 
-  /** A saved value of the wrong type reads as its default. */
+  /** A saved value of the wrong type reads as an older one or the default. */
   settings(entry: Entry, workspace: boolean): Settings {
-    const settings = this.saved(entry, workspace);
+    const saved = this.saved(entry, workspace);
     const { validate } = entry;
-    if (validate && !validate(settings)) {
-      const dropWrong = (from: Settings) => {
-        for (const error of validate.errors ?? []) {
-          const key = settingOf(error);
-          if (key !== undefined && Object.hasOwn(from, key)) {
-            delete settings[key];
-          }
+    let settings = joined(saved);
+    if (!validate) {
+      return settings;
+    }
+    /** Takes away the newest value of each. Whether there was one. */
+    const dropWrong = (from: Record<string, unknown>[]) => {
+      let dropped = false;
+      for (const key of new Set((validate.errors ?? []).map(settingOf))) {
+        if (key === undefined) {
+          continue;
         }
-      };
-      dropWrong(settings);
+        const newest = from.find(item => Object.hasOwn(item, key));
+        if (newest?.[key] !== undefined) {
+          delete newest[key];
+          dropped = true;
+        }
+      }
+      return dropped;
+    };
+    // Validation fills in the defaults.
+    while (!validate(settings) && dropWrong(saved)) {
+      settings = joined(saved);
+    }
+    if (validate.errors) {
       // Not in the form, which would save them as if the user had chosen them.
       const { schema } = entry.source;
       const empty = without(emptySettings(schema), Object.keys(settings));
-      Object.assign(settings, empty);
-      // Fills in the defaults of what was just removed.
-      if (!validate(settings)) {
-        dropWrong(empty);
+      if (!validate({ ...settings, ...empty })) {
+        dropWrong([empty]);
       }
+      Object.assign(settings, empty);
     }
     return settings;
   }
@@ -364,7 +380,7 @@ export class PluginPreferences {
       throw new PluginError('missing_capability', 'Requires workspace.write');
     }
     const given = copy(values);
-    const saved = this.saved(entry, workspace);
+    const saved = joined(this.saved(entry, workspace));
     const previous = this.settings(entry, workspace);
     // Never those that only have their default or a converted value.
     const changes = Object.fromEntries(
