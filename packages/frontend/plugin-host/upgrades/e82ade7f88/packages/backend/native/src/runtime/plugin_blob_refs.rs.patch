@@ -1,0 +1,167 @@
+AFFiNE moved its limits and reads each document once (#16124). The references of
+plugins come from the document that is already read, under the same limits.
+AFFiNE now also accepts hexadecimal file keys. Without them here, the server
+deletes such a file if a plugin only names it.
+
+diff --git a/packages/backend/native/src/runtime/plugin_blob_refs.rs b/packages/backend/native/src/runtime/plugin_blob_refs.rs
+index 55f98c9eb7..61275933ff 100644
+--- a/packages/backend/native/src/runtime/plugin_blob_refs.rs
++++ b/packages/backend/native/src/runtime/plugin_blob_refs.rs
+@@ -13,7 +13,11 @@ use std::collections::BTreeSet;
+ use affine_doc_loader::BlobRef;
+ use y_octo::{ReadAny, ReadDoc, ReadMap, ReadValue};
+ 
+-use super::{BlobRefProjectionError, MAX_SOURCE_BINARY_BYTES};
++use super::{
++  BlobRefProjectionError,
++  object_storage::types::is_sha256_hex,
++  storage_runtime::doc_blob_refs::{MAX_SOURCE_BINARY_BYTES, blob_source_limits},
++};
+ 
+ // Followed by the block ID. Keys are `<plugin id>$<entry>:<blob key>`. One
+ // plugin can have several entries for a file, and any of them keeps it.
+@@ -23,25 +27,18 @@ const SETTINGS: &str = "plugin-settings";
+ const MAX_REFS: usize = 10_000;
+ const MAX_KEY_BYTES: usize = 1_024;
+ 
+-/// The files plugins need in one document. Fails if the document cannot be read
++/// The files plugins need in one document. The caller must have read it
+ /// completely, so that a gap never looks like a missing reference.
+-pub(in crate::runtime) fn document_blob_refs(blob: Vec<u8>) -> Result<Vec<BlobRef>, BlobRefProjectionError> {
+-  check_size(&blob)?;
+-  let doc = ReadDoc::from_full_update_v1(blob).map_err(|error| match error {
+-    y_octo::ReadError::ResourceLimit(_) => BlobRefProjectionError::Unsupported,
+-    y_octo::ReadError::IncompleteSnapshot(_) => BlobRefProjectionError::PendingDependency,
+-    y_octo::ReadError::InvalidUpdate(_) => BlobRefProjectionError::InvalidBinary,
+-  })?;
+-  within_limit(collect(&doc))
++pub(in crate::runtime) fn document_blob_refs(doc: &ReadDoc) -> Result<Vec<BlobRef>, BlobRefProjectionError> {
++  within_limit(collect(doc))
+ }
+ 
+ /// The files plugins need for the workspace as a whole. Old workspaces can have
+ /// a permanently incomplete root document, which only matters here if the
+ /// missing part could belong to a plugin.
+-pub(in crate::runtime) fn workspace_blob_refs(blob: Vec<u8>) -> Result<Vec<BlobRef>, BlobRefProjectionError> {
+-  check_size(&blob)?;
++pub(in crate::runtime) fn workspace_blob_refs(blob: &[u8]) -> Result<Vec<BlobRef>, BlobRefProjectionError> {
+   // Update V1 stores root names as plain UTF-8. Most workspaces stop here.
+-  if !mentions_plugins(&blob) {
++  if !mentions_plugins(blob) {
+     return Ok(Vec::new());
+   }
+   let doc = read_workspace(blob)?;
+@@ -53,14 +50,16 @@ pub(in crate::runtime) fn workspace_blob_refs(blob: Vec<u8>) -> Result<Vec<BlobR
+ 
+ /// The files plugins need, for readers of the document. A failure here must not
+ /// take away the images of the document, so it only leaves out plugin files.
+-pub(in crate::runtime) fn readable_blob_keys(blob: Vec<u8>, workspace_root: bool) -> Vec<Box<str>> {
+-  if check_size(&blob).is_err() || (workspace_root && !mentions_plugins(&blob)) {
+-    return Vec::new();
+-  }
+-  let doc = if workspace_root {
++pub(in crate::runtime) fn readable_blob_keys(blob: &[u8], workspace_root: bool) -> Vec<Box<str>> {
++  let doc = if !workspace_root {
++    if blob.len() as i64 > MAX_SOURCE_BINARY_BYTES {
++      return Vec::new();
++    }
++    ReadDoc::from_full_update_v1_with_limits(blob, blob_source_limits(false)).ok()
++  } else if mentions_plugins(blob) {
+     read_workspace(blob).ok()
+   } else {
+-    ReadDoc::from_full_update_v1(blob).ok()
++    None
+   };
+   let Some(doc) = doc else {
+     return Vec::new();
+@@ -72,13 +71,6 @@ pub(in crate::runtime) fn readable_blob_keys(blob: Vec<u8>, workspace_root: bool
+   keys.into_iter().take(MAX_REFS).collect()
+ }
+ 
+-fn check_size(blob: &[u8]) -> Result<(), BlobRefProjectionError> {
+-  if blob.len() > MAX_SOURCE_BINARY_BYTES {
+-    return Err(BlobRefProjectionError::SourceTooLarge);
+-  }
+-  Ok(())
+-}
+-
+ fn within_limit(refs: Vec<BlobRef>) -> Result<Vec<BlobRef>, BlobRefProjectionError> {
+   if refs.len() > MAX_REFS {
+     return Err(BlobRefProjectionError::RefCountTooLarge);
+@@ -90,12 +82,14 @@ fn mentions_plugins(blob: &[u8]) -> bool {
+   blob.windows(7).any(|bytes| bytes == b"plugin:" || bytes == b"plugin-")
+ }
+ 
+-fn read_workspace(blob: Vec<u8>) -> Result<ReadDoc, BlobRefProjectionError> {
+-  ReadDoc::from_update_v1_with_limits(blob, crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS).map_err(|error| {
+-    match error {
+-      y_octo::ReadError::ResourceLimit(_) => BlobRefProjectionError::Unsupported,
+-      _ => BlobRefProjectionError::InvalidBinary,
+-    }
++fn read_workspace(blob: &[u8]) -> Result<ReadDoc, BlobRefProjectionError> {
++  let limits = blob_source_limits(true);
++  if blob.len() > limits.max_input_bytes {
++    return Err(BlobRefProjectionError::SourceTooLarge);
++  }
++  ReadDoc::from_update_v1_with_limits(blob, limits).map_err(|error| match error {
++    y_octo::ReadError::ResourceLimit(_) => BlobRefProjectionError::Unsupported,
++    _ => BlobRefProjectionError::InvalidBinary,
+   })
+ }
+ 
+@@ -163,15 +157,17 @@ fn collect(doc: &ReadDoc) -> Vec<BlobRef> {
+     .collect()
+ }
+ 
+-/// The padded URL-safe SHA-256 that clients use as the key of a file. Nothing
+-/// checks whether the file exists: it can arrive after the document.
++/// The padded URL-safe SHA-256 that clients use as the key of a file, or the
++/// hexadecimal one that the server also accepts. Nothing checks whether the file
++/// exists: it can arrive after the document.
+ fn is_file_key(text: &str) -> bool {
+-  text.len() == 44
+-    && text.strip_suffix('=').is_some_and(|digest| {
+-      digest
+-        .bytes()
+-        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+-    })
++  is_sha256_hex(text)
++    || text.len() == 44
++      && text.strip_suffix('=').is_some_and(|digest| {
++        digest
++          .bytes()
++          .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
++      })
+ }
+ 
+ fn visit_map(map: ReadMap<'_>, found: &mut impl FnMut(&str)) {
+@@ -209,6 +205,11 @@ mod tests {
+ 
+   use super::*;
+ 
++  fn refs_of(doc: &Doc) -> Vec<BlobRef> {
++    let doc = ReadDoc::from_full_update_v1(doc.encode_update_v1().unwrap()).unwrap();
++    document_blob_refs(&doc).unwrap()
++  }
++
+   #[test]
+   fn every_entry_of_a_hold_keeps_the_file() {
+     let doc = Doc::default();
+@@ -224,7 +225,7 @@ mod tests {
+     ] {
+       held.insert(name.into(), Any::True).unwrap();
+     }
+-    let refs = document_blob_refs(doc.encode_update_v1().unwrap()).unwrap();
++    let refs = refs_of(&doc);
+     let keys: Vec<_> = refs.iter().map(|reference| reference.blob_key.as_str()).collect();
+     assert_eq!(keys, ["archived", "lasting", "merged", "step"]);
+   }
+@@ -237,7 +238,7 @@ mod tests {
+     for index in 0..=MAX_REFS {
+       records.insert(index.to_string(), Any::String(key.clone())).unwrap();
+     }
+-    let refs = document_blob_refs(doc.encode_update_v1().unwrap()).unwrap();
++    let refs = refs_of(&doc);
+     assert_eq!(refs.len(), 1);
+     assert_eq!(refs[0].blob_key, key);
+   }

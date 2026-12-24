@@ -1,0 +1,33 @@
+Both sides add a test at the same place. Both are kept.
+
+diff --git a/packages/backend/server/src/__tests__/models/copilot-session.spec.ts b/packages/backend/server/src/__tests__/models/copilot-session.spec.ts
+index dd8901fb74..8cede47a1f 100644
+--- a/packages/backend/server/src/__tests__/models/copilot-session.spec.ts
++++ b/packages/backend/server/src/__tests__/models/copilot-session.spec.ts
+@@ -1697,7 +1697,6 @@ test('should exclude BYOK provider usage from copilot quota cost', async t => {
+   t.is(await copilotSession.countUserMessages(user.id), 1);
+ });
+ 
+-<<<<<<< AFFiNE
+ test('countUserMessages sums null/empty promptAction including soft-deleted sessions and returns 0 when empty', async t => {
+   const { copilotSession, db } = t.context;
+ 
+@@ -1739,8 +1738,8 @@ test('countUserMessages sums null/empty promptAction including soft-deleted sess
+   });
+ 
+   t.is(await copilotSession.countUserMessages(user.id), 14);
+-||||||| before
+-=======
++});
++
+ test('ephemeral sessions are claimed once, swept after an hour and still metered', async t => {
+   const { copilotSession, db, models } = t.context;
+   const hour = 60 * 60 * 1000;
+@@ -1857,7 +1856,6 @@ test('ephemeral sessions are claimed once, swept after an hour and still metered
+     userId: user.id,
+   });
+   t.false(await copilotSession.claimEphemeral(unused.sessionId, user.id));
+->>>>>>> fork
+ });
+ 
+ test('should get sessions for title generation correctly', async t => {

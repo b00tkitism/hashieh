@@ -1,0 +1,40 @@
+A file that a plugin names by its hexadecimal key must stay, see
+plugin_blob_refs.rs.
+
+diff --git a/packages/backend/native/src/runtime/storage_runtime/blob_cleanup.rs b/packages/backend/native/src/runtime/storage_runtime/blob_cleanup.rs
+index 63f30abb5e..5a2ae9de95 100644
+--- a/packages/backend/native/src/runtime/storage_runtime/blob_cleanup.rs
++++ b/packages/backend/native/src/runtime/storage_runtime/blob_cleanup.rs
+@@ -1204,9 +1204,10 @@ mod tests {
+     let names = ["block", "named", "nested", "prop", "record", "shared", "value"];
+     let keys = names.map(file_key);
+     let [block, named, nested, prop, record, shared, value] = keys.each_ref().map(String::as_str);
++    let hex = "Ab01".repeat(16);
+     let workspace = "short-key";
+     let orphan = "orphan-key";
+-    for key in keys.iter().map(String::as_str).chain([workspace, orphan]) {
++    for key in keys.iter().map(String::as_str).chain([hex.as_str(), workspace, orphan]) {
+       sqlx::query("INSERT INTO blobs (workspace_id,key,size,mime,status) VALUES ($1,$2,10,'image/png','completed')")
+         .bind(&fixture.workspace_id)
+         .bind(key)
+@@ -1229,7 +1230,10 @@ mod tests {
+     root_map(
+       &root,
+       "plugin:org.example.cards",
+-      &[("files", Any::Array(vec![Any::String(value.to_string())]))],
++      &[(
++        "files",
++        Any::Array(vec![Any::String(value.to_string()), Any::String(hex.clone())]),
++      )],
+     );
+     replace_snapshot(&fixture, &fixture.workspace_id, &root).await?;
+ 
+@@ -1271,7 +1275,7 @@ mod tests {
+     replace_snapshot(&fixture, &fixture.doc_id, &doc(true)).await?;
+ 
+     let mut expected = names.map(file_key).to_vec();
+-    expected.push(workspace.to_string());
++    expected.extend([hex.clone(), workspace.to_string()]);
+     expected.sort();
+     assert_eq!(sweep(&fixture).await?, expected);
+ 

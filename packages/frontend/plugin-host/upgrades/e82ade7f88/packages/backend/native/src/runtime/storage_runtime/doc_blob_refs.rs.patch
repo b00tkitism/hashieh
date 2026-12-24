@@ -1,0 +1,202 @@
+AFFiNE rewrote this file (#16124). References of plugins are added in
+extract_refs, so they also count for the page history. AFFINE_PARSER_VERSION
+takes AFFiNE's new number, 4.
+
+diff --git a/packages/backend/native/src/runtime/storage_runtime/doc_blob_refs.rs b/packages/backend/native/src/runtime/storage_runtime/doc_blob_refs.rs
+index 55fa32956e..350a267fd3 100644
+--- a/packages/backend/native/src/runtime/storage_runtime/doc_blob_refs.rs
++++ b/packages/backend/native/src/runtime/storage_runtime/doc_blob_refs.rs
+@@ -2,36 +2,29 @@ use std::{
+   collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+   sync::Arc,
+ };
+-use crate::runtime::plugin_blob_refs;
+ 
+-<<<<<<< AFFiNE
+ use affine_doc_loader::{
+   BlobRef as ExtractedRef,
+   blob_refs::{BlobRefProjectionError, MAX_SOURCE_UPDATES},
+ };
+ use chrono::{DateTime, Utc};
+ use sqlx::{Connection, FromRow, PgConnection, PgPool, Postgres, pool::PoolConnection};
+-||||||| before
+-pub(super) const PARSER_VERSION: i32 = 3;
+-=======
++
++use super::{
++  RuntimeDocBlobRefsResult, RuntimeError, RuntimeResult, StorageOperation, StorageRuntime, load_current_doc_bounded_in,
++  load_workspace_doc_states_in, lock_current_doc_read, merge_current_doc_with_limits, napi_error,
++};
++use crate::runtime::{HEAVY_PARSE_SEMAPHORE, collect_parse_memory, plugin_blob_refs};
++
+ // Cleanup deletes files on the word of results with exactly this number, and
+ // parses a document again if its results have any other. So a number must never
+ // mean two parsers. AFFiNE counts 1, 2, 3 and knows nothing about plugins; ours
+ // has its number in the last six digits and that of plugin_blob_refs.rs before
+ // them. The column is an INTEGER, which leaves room for 2,146 plugin versions.
+-const AFFINE_PARSER_VERSION: i32 = 3;
++const AFFINE_PARSER_VERSION: i32 = 4;
+ // Raise this whenever plugin_blob_refs.rs finds other references.
+ const PLUGIN_PARSER_VERSION: i32 = 1;
+-pub(super) const PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION * 1_000_000 + AFFINE_PARSER_VERSION;
+->>>>>>> fork
+-
+-use super::{
+-  RuntimeDocBlobRefsResult, RuntimeError, RuntimeResult, StorageOperation, StorageRuntime, load_current_doc_bounded_in,
+-  load_workspace_doc_states_in, lock_current_doc_read, merge_current_doc_with_limits, napi_error,
+-};
+-use crate::runtime::{HEAVY_PARSE_SEMAPHORE, collect_parse_memory};
+-
+-pub(in crate::runtime) const PARSER_VERSION: i32 = 4;
++pub(in crate::runtime) const PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION * 1_000_000 + AFFINE_PARSER_VERSION;
+ pub(super) const CHECKPOINT_KIND: &str = "doc_blob_refs_v4";
+ pub(in crate::runtime) const MAX_SOURCE_BINARY_BYTES: i64 = 64 * 1024 * 1024;
+ pub(in crate::runtime) fn blob_source_limits(workspace_root: bool) -> y_octo::ReadLimits {
+@@ -523,18 +516,16 @@ fn extract_refs(blob: Vec<u8>, workspace_root: bool) -> Result<Vec<ExtractedRef>
+   let bytes = blob.len();
+   let refs = (|| {
+     if workspace_root {
+-      return crate::runtime::extract_workspace_avatar_keys_with_limits(blob, crate::doc::LEGACY_ROOT_READ_LIMITS).map(
+-        |keys| {
+-          keys
+-            .into_iter()
+-            .map(|key| ExtractedRef {
+-              blob_key: key.into_string(),
+-              block_id: "meta".to_string(),
+-              flavour: "workspace:avatar".to_string(),
+-            })
+-            .collect()
+-        },
+-      );
++      let plugins = plugin_blob_refs::workspace_blob_refs(&blob);
++      let avatar =
++        crate::runtime::extract_workspace_avatar_keys_with_limits(blob, crate::doc::LEGACY_ROOT_READ_LIMITS)?;
++      let mut refs = plugins?;
++      refs.extend(avatar.into_iter().map(|key| ExtractedRef {
++        blob_key: key.into_string(),
++        block_id: "meta".to_string(),
++        flavour: "workspace:avatar".to_string(),
++      }));
++      return Ok(refs);
+     }
+     let doc = decode_blob_doc(blob)?;
+     let mut refs = Vec::new();
+@@ -580,6 +571,7 @@ fn extract_refs(blob: Vec<u8>, workspace_root: bool) -> Result<Vec<ExtractedRef>
+         }
+       }
+     }
++    refs.extend(plugin_blob_refs::document_blob_refs(&doc)?);
+     Ok(refs)
+   })();
+   collect_parse_memory(bytes);
+@@ -1043,7 +1035,6 @@ async fn rebuild_locked(
+         &blocks,
+         failure,
+       )
+-<<<<<<< AFFiNE
+       .await?
+       else {
+         stats.pending_docs = 1;
+@@ -1054,102 +1045,6 @@ async fn rebuild_locked(
+       blocks.clear();
+       completed_bytes = 0;
+       if failure.is_some() {
+-||||||| before
+-      .await?;
+-      stats.result.failed_docs = 1;
+-      return Ok(stats);
+-    }
+-  };
+-  if expected_source_revision.is_some_and(|expected| {
+-    current
+-      .as_ref()
+-      .is_none_or(|doc| doc.updated_at.timestamp_millis() != expected)
+-  }) {
+-    stats.pending_docs = 1;
+-    return Ok(stats);
+-  }
+-  let mut refs = Vec::new();
+-  let is_workspace_root = doc_id == workspace_id;
+-  for blob in current.into_iter().map(|doc| doc.blob).chain(histories) {
+-    let extracted = if is_workspace_root {
+-      crate::runtime::extract_workspace_avatar_keys(blob).map(|keys| {
+-        keys
+-          .into_iter()
+-          .map(|key| ExtractedRef {
+-            blob_key: key.into_string(),
+-            block_id: "meta".to_string(),
+-            flavour: "workspace:avatar".to_string(),
+-          })
+-          .collect()
+-      })
+-    } else {
+-      super::extract_blob_refs(blob)
+-    };
+-    match extracted {
+-      Ok(extracted) => refs.extend(extracted),
+-      Err(error) => {
+-        let code = super::blob_ref_projection_error_code(error);
+-        upsert_projection_state(
+-          connection,
+-          workspace_id,
+-          doc_id,
+-          Some(revision),
+-          &source_fingerprint,
+-          Some(code),
+-        )
+-        .await?;
+-=======
+-      .await?;
+-      stats.result.failed_docs = 1;
+-      return Ok(stats);
+-    }
+-  };
+-  if expected_source_revision.is_some_and(|expected| {
+-    current
+-      .as_ref()
+-      .is_none_or(|doc| doc.updated_at.timestamp_millis() != expected)
+-  }) {
+-    stats.pending_docs = 1;
+-    return Ok(stats);
+-  }
+-  let mut refs = Vec::new();
+-  let is_workspace_root = doc_id == workspace_id;
+-  for blob in current.into_iter().map(|doc| doc.blob).chain(histories) {
+-    let (native, plugins) = if is_workspace_root {
+-      let avatar = crate::runtime::extract_workspace_avatar_keys(blob.clone()).map(|keys| {
+-        keys
+-          .into_iter()
+-          .map(|key| ExtractedRef {
+-            blob_key: key.into_string(),
+-            block_id: "meta".to_string(),
+-            flavour: "workspace:avatar".to_string(),
+-          })
+-          .collect::<Vec<_>>()
+-      });
+-      (avatar, plugin_blob_refs::workspace_blob_refs(blob))
+-    } else {
+-      (
+-        super::extract_blob_refs(blob.clone()),
+-        plugin_blob_refs::document_blob_refs(blob),
+-      )
+-    };
+-    match native.and_then(|native| Ok((native, plugins?))) {
+-      Ok((native, plugins)) => {
+-        refs.extend(native);
+-        refs.extend(plugins);
+-      }
+-      Err(error) => {
+-        let code = super::blob_ref_projection_error_code(error);
+-        upsert_projection_state(
+-          connection,
+-          workspace_id,
+-          doc_id,
+-          Some(revision),
+-          &source_fingerprint,
+-          Some(code),
+-        )
+-        .await?;
+->>>>>>> fork
+         stats.result.failed_docs = 1;
+         return Ok(stats);
+       }

@@ -1,0 +1,63 @@
+AFFiNE reads the keys with limits (#16124). The keys of plugin files are added
+to them, so that readers of a document can load those files.
+
+diff --git a/packages/backend/native/src/runtime/backend_runtime/blob_access/cache.rs b/packages/backend/native/src/runtime/backend_runtime/blob_access/cache.rs
+index a72f4534e8..78aee93627 100644
+--- a/packages/backend/native/src/runtime/backend_runtime/blob_access/cache.rs
++++ b/packages/backend/native/src/runtime/backend_runtime/blob_access/cache.rs
+@@ -9,17 +9,10 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+ 
+ use super::{SourceIdentity, blocking, types::LoadedSource};
+ use crate::runtime::{
+-<<<<<<< AFFiNE
+   RuntimeError, RuntimeResult,
+   backend_runtime::permission::PermissionTelemetry,
++  plugin_blob_refs::readable_blob_keys,
+   storage_runtime::doc_blob_refs::{blob_source_limits, live_blob_keys},
+-||||||| before
+-  RuntimeError, RuntimeResult, backend_runtime::permission::PermissionTelemetry, blob_ref_projection_error_code,
+-  extract_workspace_avatar_keys,
+-=======
+-  RuntimeError, RuntimeResult, backend_runtime::permission::PermissionTelemetry, blob_ref_projection_error_code,
+-  extract_workspace_avatar_keys, plugin_blob_refs::readable_blob_keys,
+->>>>>>> fork
+ };
+ 
+ const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
+@@ -161,33 +154,16 @@ impl BlobRefCache {
+       return Err(RuntimeError::invalid_state("blob_ref_parse_unavailable"));
+     };
+     let workspace_root = identity.is_workspace_root();
+-<<<<<<< AFFiNE
+-    let parsed = blocking::spawn(permit, move || live_blob_keys(blob, workspace_root)).await;
+-||||||| before
+     let parsed = blocking::spawn(permit, move || {
+-      if workspace_root {
+-        extract_workspace_avatar_keys(blob)
+-      } else {
+-        live_blob_keys(blob, false)
+-      }
+-    })
+-    .await;
+-=======
+-    let parsed = blocking::spawn(permit, move || {
+-      let native = if workspace_root {
+-        extract_workspace_avatar_keys(blob.clone())
+-      } else {
+-        live_blob_keys(blob.clone(), false)
+-      };
+-      native.map(|mut keys| {
+-        keys.extend(readable_blob_keys(blob, workspace_root));
++      let plugins = readable_blob_keys(&blob, workspace_root);
++      live_blob_keys(blob, workspace_root).map(|mut keys| {
++        keys.extend(plugins);
+         keys.sort();
+         keys.dedup();
+         keys
+       })
+     })
+     .await;
+->>>>>>> fork
+     let keys = match parsed {
+       Ok(Ok(keys)) => Arc::<[Box<str>]>::from(keys),
+       Ok(Err(reason)) => {

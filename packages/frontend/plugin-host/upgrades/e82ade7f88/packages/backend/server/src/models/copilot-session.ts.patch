@@ -1,0 +1,49 @@
+AFFiNE sums the costs of messages in the database (#16115). Its filter must
+include the sessions of plugins, or their requests do not count.
+
+diff --git a/packages/backend/server/src/models/copilot-session.ts b/packages/backend/server/src/models/copilot-session.ts
+index f130ba96b0..9428331aca 100644
+--- a/packages/backend/server/src/models/copilot-session.ts
++++ b/packages/backend/server/src/models/copilot-session.ts
+@@ -1265,29 +1265,6 @@ export class CopilotSessionModel extends BaseModel {
+ 
+   @Transactional()
+   async countUserMessages(userId: string): Promise<number> {
+-<<<<<<< AFFiNE
+-||||||| before
+-    const sessions = await this.db.aiSession.findMany({
+-      where: { userId },
+-      select: { messageCost: true, promptAction: true },
+-    });
+-    const regularMessageCost = sessions
+-      .filter(({ promptAction }) => !promptAction)
+-      .map(({ messageCost }) => messageCost)
+-      .reduce((prev, cost) => prev + cost, 0);
+-=======
+-    const sessions = await this.db.aiSession.findMany({
+-      where: { userId },
+-      select: { messageCost: true, promptAction: true },
+-    });
+-    const regularMessageCost = sessions
+-      .filter(
+-        ({ promptAction }) =>
+-          !promptAction || EPHEMERAL_SESSION_ACTIONS.includes(promptAction)
+-      )
+-      .map(({ messageCost }) => messageCost)
+-      .reduce((prev, cost) => prev + cost, 0);
+->>>>>>> fork
+     const [
+       regularSessionAggregate,
+       actionRunCost,
+@@ -1298,7 +1275,10 @@ export class CopilotSessionModel extends BaseModel {
+       this.db.aiSession.aggregate({
+         where: {
+           userId,
+-          OR: [{ promptAction: null }, { promptAction: '' }],
++          OR: [
++            { promptAction: null },
++            { promptAction: { in: ['', ...EPHEMERAL_SESSION_ACTIONS] } },
++          ],
+         },
+         _sum: {
+           messageCost: true,
