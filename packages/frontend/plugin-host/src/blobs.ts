@@ -19,7 +19,7 @@ import { PluginError, stored } from './errors';
 import { copy } from './json';
 import { abortable } from './lifetime';
 import { readBlob } from './platform-call';
-import { callSignal, isDenied } from './read-permission';
+import { callSignal, isDenied, whenOpen } from './read-permission';
 import { runningWrite } from './transactions';
 import type { BlobState, Workspace, WorkspaceInfo } from './workspace';
 
@@ -273,7 +273,9 @@ export function workspaceBlobs(
     }
     const { document } = bound;
     if (!document.loaded) {
-      const record = await workspace.engine.doc.storage.getDoc(docId);
+      const record = await whenOpen(workspace.engine.doc.storage, storage =>
+        storage.getDoc(docId)
+      );
       signal.throwIfAborted();
       if (!bound.isOpen()) {
         return [];
@@ -335,7 +337,12 @@ export function workspaceBlobs(
       result.some(({ size, mime }) => size === undefined || mime === undefined)
     ) {
       const { storage } = workspace.engine.blob;
-      const local = storage ? await abortable(signal, storage.list()) : [];
+      const local = storage
+        ? await abortable(
+            signal,
+            whenOpen(storage, storage => storage.list())
+          )
+        : [];
       const known = new Map(local.map(item => [item.key, item]));
       for (const file of result) {
         file.size ??= known.get(file.key)?.size;
@@ -377,7 +384,17 @@ export function workspaceBlobs(
       check('storage');
       check('workspace.write');
       const workspace = binding.writable();
-      const items = await workspace.engine.blob.storage?.list();
+      const { storage } = workspace.engine.blob;
+      const items = await during(
+        workspace,
+        undefined,
+        async signal =>
+          storage &&
+          abortable(
+            signal,
+            whenOpen(storage, storage => storage.list())
+          )
+      );
       check('workspace.write');
       if (binding.writable() !== workspace) {
         throw new PluginError('closed', 'Closed workspace');

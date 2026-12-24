@@ -528,11 +528,25 @@ const app = await loadModule(
   { plugins: [noEditor], target: 'es2022' }
 );
 
-test('orphaned records are removed with the real store behind a worker', async t => {
+/** Browsers can take a while to open a database. */
+class SlowStorage extends app.IndexedDBDocStorage {
+  constructor(options) {
+    super(options);
+    const { connection } = this;
+    const connect = connection.doConnect;
+    connection.doConnect = async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return connect.apply(connection, args);
+    };
+  }
+}
+
+/** The store that the app keeps in a worker. */
+function openStore(t, name) {
   const { port1, port2 } = new MessageChannel();
-  const options = { id: 'orphans', flavour: 'local', type: 'workspace' };
+  const options = { id: name, flavour: 'local', type: 'workspace' };
   const consumer = new app.StoreConsumer(
-    [app.IndexedDBDocStorage, app.IndexedDBDocSyncStorage],
+    [SlowStorage, app.IndexedDBDocSyncStorage],
     {
       local: {
         doc: { name: 'IndexedDBDocStorage', opts: options },
@@ -544,12 +558,130 @@ test('orphaned records are removed with the real store behind a worker', async t
   consumer.bindConsumer(new app.OpConsumer(port1));
   const { docFrontend } = new app.StoreClient(new app.OpClient(port2));
   docFrontend.start();
-  t.after(async () => {
-    docFrontend.stop();
-    await consumer.destroy();
-    port1.close();
-    port2.close();
-  });
+  let ended;
+  const close = () =>
+    (ended ??= (async () => {
+      docFrontend.stop();
+      await consumer.destroy();
+      port1.close();
+      port2.close();
+    })());
+  t.after(close);
+  return { docFrontend, close };
+}
+
+/** A plugin that listens from its start in this workspace. */
+async function listening(t, space) {
+  const host = createHost();
+  const events = [];
+  host.binding.set(space.ws);
+  t.after(() => host.binding.set());
+  const activate = ctx => {
+    ctx.docs.onDidChange(space.ws, event => events.push(event));
+    return ctx;
+  };
+  await host.load([fixture(id, {}, { activate })]);
+  await host.start();
+  return { host, ctx: await host.activate(id), events };
+}
+
+test('a plugin that starts before the database is open misses nothing', async t => {
+  const written = new Y.Doc();
+  const push = async ({ storage }) => {
+    await storage.connection.waitForConnected();
+    await storage.pushDocUpdate({
+      docId: 'closed',
+      bin: Y.encodeStateAsUpdate(written),
+    });
+  };
+  block(written, 'a', 'one');
+  const before = openStore(t, 'early');
+  await push(before.docFrontend);
+  // Stores of one page share their connection while it is open.
+  await before.close();
+
+  const space = workspace('early');
+  space.add('closed', false);
+  const { ctx, host, events } = await listening(t, space);
+  host.binding.set();
+  // From here on the database is still opening.
+  const { docFrontend } = openStore(t, 'early');
+  space.ws.engine.doc = docFrontend;
+  host.binding.set(space.ws);
+  ctx.docs.onDidChange(space.ws, event => events.push(event));
+  const [blocks, versions] = await Promise.all([
+    ctx.docs.readBlocks(space.ws, 'closed'),
+    ctx.docs.versions(space.ws),
+  ]);
+  assert.deepEqual(
+    blocks.map(({ id }) => id),
+    ['a']
+  );
+  assert.deepEqual(Object.keys(versions), ['closed']);
+  assert.deepEqual(events, []);
+
+  block(written, 'b', 'two');
+  await push(docFrontend);
+  for (let i = 0; i < 200 && !events.length; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(
+    events.map(({ docId, kind }) => [docId, kind]),
+    [['closed', 'content']]
+  );
+});
+
+test('waiting for the database ends with the workspace, and listens once', async t => {
+  const space = workspace();
+  space.add('closed', false);
+  let open;
+  space.ws.engine.doc.storage.connection = {
+    waitForConnected: () => new Promise(resolve => (open = resolve)),
+  };
+  const { ctx, host, events } = await listening(t, space);
+  ctx.docs.onDidChange(space.ws, () => {});
+  space.edit(() => space.add('more', false));
+  assert.equal(space.updates.size, 0);
+  open();
+  await settle();
+  assert.equal(space.updates.size, 1);
+  events.length = 0;
+  space.stored('closed');
+  assert.equal(events.length, 1);
+
+  host.binding.set();
+  host.binding.set(space.ws);
+  ctx.docs.onDidChange(space.ws, () => {});
+  host.binding.set();
+  open();
+  await settle();
+  assert.equal(space.updates.size, 0);
+  assert.equal(space.deletes.size, 0);
+});
+
+test('a database that did not open is asked again', async t => {
+  const space = workspace();
+  space.add('closed', false);
+  let failed = false;
+  space.ws.engine.doc.storage.connection = {
+    async waitForConnected() {
+      if (!failed) {
+        failed = true;
+        throw new Error('No answer');
+      }
+    },
+  };
+  t.mock.method(console, 'error', () => {});
+  await listening(t, space);
+  await settle();
+  assert.equal(space.updates.size, 0);
+  space.edit(() => space.add('more', false));
+  await settle();
+  assert.equal(space.updates.size, 1);
+});
+
+test('orphaned records are removed with the real store behind a worker', async t => {
+  const { docFrontend } = openStore(t, 'orphans');
   const space = workspace();
   const spaceDoc = new Y.Doc({ guid: 'live' });
   space.add('live').spaceDoc = spaceDoc;

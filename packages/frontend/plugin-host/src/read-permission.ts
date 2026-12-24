@@ -1,6 +1,11 @@
 import { PluginError } from './errors';
 import { abortable, type Lifetime } from './lifetime';
-import type { Workspace, WorkspaceBinding, WorkspaceInfo } from './workspace';
+import type {
+  LocalStorage,
+  Workspace,
+  WorkspaceBinding,
+  WorkspaceInfo,
+} from './workspace';
 
 /** How long a plugin waits for a permission, in milliseconds. */
 export const patience = 5000;
@@ -38,6 +43,15 @@ export function callSignal(
   const signals = [binding.session, lifetime.signal];
   if (external) signals.push(external);
   return AbortSignal.any(signals);
+}
+
+/** Read what this device has stored, once its database is open. */
+export async function whenOpen<S extends LocalStorage, T>(
+  storage: S,
+  read: (storage: S) => Promise<T>
+) {
+  await storage.connection?.waitForConnected();
+  return read(storage);
 }
 
 /** Whether the server refused this note. An unknown answer is no refusal. */

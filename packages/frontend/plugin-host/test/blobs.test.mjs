@@ -173,6 +173,37 @@ test('put holds a file for a closed document, and list finds it unopened', async
   assert.ok(key);
 });
 
+test('files are listed once the databases of this device are open', async t => {
+  const { ctx, workspace } = await setup(t);
+  const { blobs } = ctx.storage;
+  const key = await blobs.put(file());
+  blobs.retain('unknown', 'workspace');
+  const { doc, blob } = workspace.engine;
+  const opens = [];
+  for (const [storage, method] of [
+    [doc.storage, 'getDoc'],
+    [blob.storage, 'list'],
+  ]) {
+    const read = storage[method];
+    storage[method] = async () => {
+      throw new Error('Connection has not been established');
+    };
+    const opened = new Promise(resolve =>
+      opens.push(() => {
+        storage[method] = read;
+        resolve();
+      })
+    );
+    storage.connection = { waitForConnected: () => opened };
+  }
+  const lists = Promise.all([blobs.list(), blobs.listLocal()]);
+  opens.forEach(open => open());
+  assert.deepEqual(
+    (await lists).map(files => files.map(({ key }) => key)),
+    [['unknown'], [key]]
+  );
+});
+
 test('references need write access, a known place and a valid key', async t => {
   const { ctx, runtime, workspace, files } = await setup(t);
   const { blobs } = ctx.storage;

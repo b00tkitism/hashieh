@@ -14,6 +14,7 @@ import {
   callSignal,
   isDenied,
   patience,
+  whenOpen,
 } from './read-permission';
 import { recordMaps } from './records';
 import { textEntries } from './shared-text';
@@ -211,7 +212,9 @@ export async function withNote<T>(
   };
   if (!document.loaded) {
     binding.watchStorage(workspace);
-    const record = await ask(storage.getDoc(docId));
+    const record = await ask(
+      whenOpen(storage, storage => storage.getDoc(docId))
+    );
     // An editor may have opened during the storage read. Prefer its
     // current state, including edits that have not been flushed yet.
     if (!document.loaded) {
@@ -312,8 +315,11 @@ export async function readVersions(
   const { storage } = workspace.engine.doc;
   const clocks = await abortable(
     signal,
-    (async (): Promise<Record<string, Date>> =>
-      (await storage.getDocTimestamps?.()) ?? {})()
+    whenOpen(
+      storage,
+      async (storage): Promise<Record<string, Date>> =>
+        (await storage.getDocTimestamps?.()) ?? {}
+    )
   );
   const versions: Record<string, string> = {};
   for (const [id, timestamp] of Object.entries(clocks)) {

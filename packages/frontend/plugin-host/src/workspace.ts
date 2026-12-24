@@ -94,6 +94,12 @@ type DocMeta = {
 };
 type Listed = { document: WorkspaceDocument; trashed: boolean; label: string };
 
+/** What this device has stored. */
+export type LocalStorage = {
+  /** The workspace opens first. Until this has, reading and listening fail. */
+  connection?: { waitForConnected(): Promise<void> };
+};
+
 export type Workspace = {
   id: string;
   flavour?: string;
@@ -137,7 +143,7 @@ export type Workspace = {
         options?: { delivered?: boolean }
       ): Promise<void>;
       waitForUpdated?(id: string, signal?: AbortSignal): Promise<void>;
-      storage: {
+      storage: LocalStorage & {
         getDoc(
           id: string
         ): Promise<{ bin: Uint8Array; timestamp?: Date } | null>;
@@ -161,7 +167,7 @@ export type Workspace = {
       };
     };
     blob: {
-      storage: {
+      storage: LocalStorage & {
         list(): Promise<{ key: string; size: number; mime: string }[]>;
       };
       upload?(key: string, force?: boolean): Promise<boolean>;
@@ -461,13 +467,34 @@ export class WorkspaceBinding {
         });
       }
     };
-    observation.add(
-      storage.subscribeDocUpdate(({ docId }, origin) => updated(docId, origin))
-    );
-    if (storage.subscribeDocDelete) {
-      observation.add(storage.subscribeDocDelete(id => updated(id)));
-    }
+    const { connection } = storage;
+    const listen = () => {
+      if (observation.disposed) {
+        return;
+      }
+      observation.add(
+        storage.subscribeDocUpdate(({ docId }, origin) =>
+          updated(docId, origin)
+        )
+      );
+      if (storage.subscribeDocDelete) {
+        observation.add(storage.subscribeDocDelete(id => updated(id)));
+      }
+    };
     this.storage = 'watched';
+    if (!connection) {
+      listen();
+      return;
+    }
+    connection
+      .waitForConnected()
+      .then(listen)
+      .catch(error => {
+        if (!observation.disposed) {
+          this.storage = 'wanted';
+          console.error('Changes of closed notes are not followed', error);
+        }
+      });
   }
 
   private metadata: 'unused' | 'watched' = 'unused';

@@ -8,8 +8,9 @@ import {
   refOwner,
   releaseBlob,
 } from './blob-refs';
+import { abortable } from './lifetime';
 import { identifier } from './manifest';
-import { isDenied } from './read-permission';
+import { isDenied, whenOpen } from './read-permission';
 import { recordBlock, recordNamespace, removedSuffix } from './records';
 import { readShared, settingsKeys } from './shared-settings';
 import { clearText, parseTextRoot } from './shared-text';
@@ -323,6 +324,12 @@ export async function pluginData(
       binding.writable();
     }
   };
+  validate();
+  // Once for all notes. The user can still cancel.
+  await abortable(
+    ended,
+    whenOpen(workspace.engine.doc.storage, async () => {})
+  );
   validate();
 
   const { rootYDoc, docCollection } = workspace;
