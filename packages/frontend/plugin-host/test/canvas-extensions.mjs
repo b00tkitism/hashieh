@@ -1941,4 +1941,47 @@ await check('a move of the view can be animated', async page => {
   assert.deepEqual(await move(), [300]);
 });
 
+await check(
+  'a picture that a plugin opens keeps the double click for itself',
+  async page => {
+    await open(page);
+    const image = await page.evaluate(() => {
+      const id = edit(doc =>
+        canvas.insertImage(doc, {
+          sourceId: 'not-here',
+          caption: 'Board',
+          size: 1,
+          bounds: [-200, -150, 400, 300],
+        })
+      );
+      window.opened = [];
+      window.previews = 0;
+      canvas.onActivate(id => {
+        opened.push(id);
+        return window.takes;
+      }, 'affine:image');
+      return id;
+    });
+    // The app's own preview listens on the picture itself.
+    await page
+      .locator('affine-edgeless-image')
+      .evaluate(picture =>
+        picture.addEventListener('dblclick', () => previews++)
+      );
+    const at = await client(page, [90, 70]);
+    const twice = async takes => {
+      await page.evaluate(takes => {
+        window.takes = takes;
+        opened.length = previews = 0;
+      }, takes);
+      await page.mouse.dblclick(...at);
+      return page.evaluate(() => [opened, previews]);
+    };
+    assert.deepEqual(await twice(undefined), [[image, image], 1]);
+    assert.deepEqual(await twice(true), [[image, image], 0]);
+    // The next picture can be an ordinary one.
+    assert.deepEqual(await twice(false), [[image, image], 1]);
+  }
+);
+
 await finish(isWebKit);

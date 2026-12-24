@@ -53,16 +53,28 @@ export function imageSnapshot(block?: Y.Map<unknown>) {
 }
 
 // Only report an unmodified primary tap with the selection tool. Never
-// intercept the editor's pan, selection, resize, drag or text gestures.
-function taps(root: Root, callback: (id: string) => void, flavour?: string) {
+// intercept the editor's pan, selection, resize, drag or text gestures. If the
+// callback returns true, the app does not get the double click of these taps:
+// it would open its own preview on top of what the plugin opens.
+function taps(root: Root, callback: (id: string) => unknown, flavour?: string) {
   const controller = new AbortController();
   const options = { signal: controller.signal, capture: true, passive: true };
   let down:
     | { x: number; y: number; pointer: number; id: string; time: number }
     | undefined;
+  let takenAt = -Infinity;
   const reset = () => {
     down = undefined;
   };
+  root.addEventListener(
+    'dblclick',
+    event => {
+      if (event.timeStamp - takenAt < 1000) {
+        event.stopPropagation();
+      }
+    },
+    options
+  );
   root.addEventListener(
     'pointerdown',
     event => {
@@ -128,7 +140,12 @@ function taps(root: Root, callback: (id: string) => void, flavour?: string) {
         !event.metaKey &&
         !event.altKey
       ) {
-        invoke(() => callback(press.id), 'Canvas action failed');
+        invoke(() => {
+          takenAt = -Infinity;
+          if (callback(press.id) === true) {
+            takenAt = event.timeStamp;
+          }
+        }, 'Canvas action failed');
       }
     },
     options
@@ -355,7 +372,7 @@ function attach(
       });
       return scope.add(() => sub.unsubscribe());
     },
-    onActivate(fn: (id: string) => void, flavour?: string) {
+    onActivate(fn: (id: string) => unknown, flavour?: string) {
       guard();
       return scope.add(
         taps(
@@ -364,6 +381,7 @@ function attach(
             if (current()) {
               return fn(id);
             }
+            return undefined;
           },
           flavour
         )
