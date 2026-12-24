@@ -8,7 +8,9 @@ export type VirtualListOptions = {
   label?: string;
   count: number;
   estimateSize: number | ((index: number) => number);
+  key?(index: number): string | number;
   render(index: number): HTMLElement;
+  refresh?(element: HTMLElement, index: number): unknown;
   release?(element: HTMLElement, index: number): unknown;
 };
 export type VirtualList = HTMLDivElement & {
@@ -17,286 +19,69 @@ export type VirtualList = HTMLDivElement & {
   dispose(): void;
 };
 
+type Row = {
+  element: HTMLElement;
+  index: number;
+  key: unknown;
+  /** Drawn before the last update. */
+  stale: boolean;
+};
+
 /** Rows that are drawn before and after those that show. */
 const spare = 4;
-/** How far a row is looked for that rows were added or removed above. */
-const farthest = 100;
 /** Disabled ones too, so that the others keep their places. */
 const controls =
   'a[href],button,input,select,textarea,[tabindex],[contenteditable]';
-/** Fields whose caret can be neither read nor set. */
-const blind = [
-  'date',
-  'time',
-  'datetime-local',
-  'month',
-  'week',
-  'number',
-  'email',
-]
-  .map(type => `input[type=${type}]`)
-  .join();
+const inputs = (...types: string[]) =>
+  types.map(type => `input[type=${type}]`).join();
+/** Controls that hold nothing of the user's: a new one is as good. */
+const plain = `a,button,summary,${inputs('checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'image')},[tabindex]:not(input,select,textarea,iframe,[contenteditable])`;
+/** The same, except while their picker may be open. */
+const pickers = `select,${inputs('color', 'file')}`;
+
 const valid = (count: unknown) =>
   Number.isSafeInteger(count) && (count as number) >= 0;
-
-/** Where the label is among the hints. */
-const labelHint = 2;
-/** What may tell a control from others like it. */
-const hints = (control: Element) => [
-  control.id,
-  control.getAttribute('name'),
-  // Not of a field, whose content is what the user types into it.
-  control.matches('a,button') &&
-    (control.getAttribute('aria-label') || control.textContent),
-];
-
-/** The elements of a row with an ID. Not those of a drawing, as in an icon. */
-const identified = (row: Element) =>
-  [...row.querySelectorAll('[id]')].filter(
-    element => element instanceof HTMLElement && !!element.id
-  );
-const builtAs = (row: Element) =>
-  identified(row)
-    .map(element => element.tagName)
-    .join();
-
 const focusIn = (node: Node) => (node.getRootNode() as Document).activeElement;
-
-/** The selection that sees into the shadow root that an element may be in. */
-const selectionAt = (element: Node) =>
-  (element.getRootNode() as Partial<Document>).getSelection?.() ??
-  getSelection();
-
-/** Elements that start a line of their own. */
-const block = /^(div|p|li|h[1-6]|blockquote|pre)$/;
+const focus = (element: HTMLElement) => element.focus({ preventScroll: true });
 
 /**
- * A place in editable text: the characters before it, and the lines started
- * since the last of them. A new line character, a line break and a block
- * element start a line alike, so that the place is found again in content that
- * the plugin has written another way. Where a character comes next at the start
- * of a line, the place is before it, however many lines the new content has.
+ * Give the focus from a plain control of a row to the same one in the row that
+ * is drawn in its stead: the one with its `id` or `name`, or else the one at
+ * its place among the same kinds of controls. Where neither is there, the row
+ * has the focus, so that the next key does not act on another control.
  */
-type Place = readonly [characters: number, lines: number, leads: boolean];
-
-/** Every place where the caret can be in editable content, in order. */
-function places(
-  element: HTMLElement,
-  visit: (
-    node: Node,
-    offset: number,
-    characters: number,
-    lines: number,
-    /** A character of the same text comes next. */
-    leads: boolean
-  ) => void
-) {
-  let characters = 0;
-  let started = 0;
-  /** The line has content, so the start or end of a block ends it. */
-  let open = false;
-  /** After a break that ends a line with content but starts none to see. */
-  let after = 0;
-  const here = (node: Node, offset: number, leads = false) =>
-    visit(node, offset, characters, started + after, leads);
-  const content = () => {
-    characters++;
-    started = 0;
-    open = true;
-  };
-  const boundary = () => {
-    after = 0;
-    if (open) {
-      started++;
-      open = false;
-    }
-  };
-  /** A break at the end of its block only holds the line open. */
-  const lineBreak = (last: boolean) => {
-    if (last) {
-      after = open ? 1 : 0;
-      open = true;
-    } else {
-      started++;
-      open = false;
-    }
-  };
-  /** `last` says that nothing follows the node in its block. */
-  const walk = (node: Node, last: boolean) => {
-    if (node.nodeType === 3) {
-      const { data } = node as Text;
-      for (let offset = 0; offset < data.length; offset++) {
-        const isBreak = data[offset] === '\n';
-        here(node, offset, !isBreak);
-        if (isBreak) {
-          lineBreak(last && offset === data.length - 1);
-        } else {
-          content();
-        }
-      }
-      here(node, data.length);
-    } else if (node.nodeName === 'BR') {
-      lineBreak(last);
-    } else if (node.nodeName === 'IMG') {
-      content();
-    } else if (node.nodeType === 1) {
-      const own = block.test((node as Element).localName) && node !== element;
-      const children = [...node.childNodes];
-      // Not comments, or the empty texts that editing leaves behind.
-      const end = children.findLastIndex(
-        child => child.nodeType === 1 || !!(child as Text).data
+function handOver(from: HTMLElement) {
+  const held = focusIn(from) as Element;
+  const kind = (control: Element) =>
+    control.localName + control.getAttribute('type');
+  const before = [...from.querySelectorAll(controls)];
+  return (to: HTMLElement) => {
+    const after = [...to.querySelectorAll<HTMLElement>(controls)];
+    const only = (all: Element[], attribute: string) => {
+      const value = held.getAttribute(attribute);
+      const same = all.filter(
+        control =>
+          value &&
+          control.getAttribute(attribute) === value &&
+          kind(control) === kind(held)
       );
-      if (own) {
-        boundary();
-      }
-      for (const [index, child] of children.entries()) {
-        here(node, index);
-        if (child.nodeType !== 8) {
-          walk(child, index >= end && (own || last));
-        }
-      }
-      here(node, children.length);
-      if (own) {
-        boundary();
-      }
+      return same.length === 1 ? (same[0] as HTMLElement) : undefined;
+    };
+    const marked = (attribute: string) =>
+      only(before, attribute) && only(after, attribute);
+    const place = after[before.indexOf(held)];
+    const control =
+      marked('id') ??
+      marked('name') ??
+      (place?.getAttribute('name') === held.getAttribute('name') &&
+      before.map(kind).join() === after.map(kind).join()
+        ? place
+        : undefined);
+    if (control) {
+      focus(control);
     }
-  };
-  walk(element, true);
-}
-
-/** Where the selection in editable text starts and ends. */
-function textSelection(element: HTMLElement) {
-  const selection = element.isContentEditable ? selectionAt(element) : null;
-  const at = (node: Node | null, offset: number) => {
-    if (!node || !element.contains(node)) {
-      return undefined;
-    }
-    // The places at a line break or an image are those in its parent.
-    if (node.nodeName === 'BR' || node.nodeName === 'IMG') {
-      const parent = node.parentNode as Node;
-      offset = [...parent.childNodes].indexOf(node as ChildNode);
-      node = parent;
-    }
-    let found: Place | undefined;
-    places(element, (other, index, characters, lines, leads) => {
-      if (other === node && index === offset) {
-        found = [characters, lines, false];
-      }
-      // Not at the end of a text, where the caret stays. The character that
-      // comes next is found at the place or after it.
-      if (
-        leads &&
-        found?.[0] === characters &&
-        found[1] === lines &&
-        (!characters || lines > 0)
-      ) {
-        found = [characters, lines, true];
-      }
-    });
-    return found;
-  };
-  const anchor = selection && at(selection.anchorNode, selection.anchorOffset);
-  const focus = selection && at(selection.focusNode, selection.focusOffset);
-  return anchor && focus ? ([anchor, focus] as const) : undefined;
-}
-
-function selectText(element: HTMLElement, ends: readonly [Place, Place]) {
-  const beforeBreak = ([node, offset]: [Node, number]) =>
-    node.childNodes[offset]?.nodeName === 'BR';
-  const point = ([characters, started, leading]: Place): [Node, number] => {
-    /** A point at the place itself. In a text where one is. */
-    let exact: [Node, number] | undefined;
-    /** For content that has changed: the last points before the place. */
-    let text: [Node, number] | undefined;
-    let other: [Node, number] = [element, 0];
-    let before: [Node, number] | undefined;
-    places(element, (node, offset, c, lines, leads) => {
-      const next: [Node, number] = [node, offset];
-      if (leading && leads && c === characters) {
-        before = next;
-      }
-      const inText = node.nodeType === 3;
-      // Not from the end of one text to the start of the next. Else before the
-      // line break of an empty line, or as deep in it as can be.
-      const better =
-        !exact ||
-        (exact[0].nodeType !== 3 &&
-          (inText ||
-            (!beforeBreak(exact) &&
-              (beforeBreak(next) ||
-                (exact[0] !== node && exact[0].contains(node))))));
-      if (c < characters || (c === characters && lines < started)) {
-        if (inText) {
-          text = next;
-        } else {
-          other = next;
-        }
-      } else if (c === characters && lines === started && better) {
-        exact = next;
-      }
-    });
-    return before ?? exact ?? text ?? other;
-  };
-  selectionAt(element)?.setBaseAndExtent(...point(ends[0]), ...point(ends[1]));
-}
-
-/**
- * Remember where in a row the focus is, to give it to the same control and
- * place of the caret in the row that is drawn in its stead. Never to another
- * control, which the next key would then act on.
- */
-function holdFocus(row: HTMLElement, held: HTMLInputElement) {
-  const alike = (from: HTMLElement) =>
-    [...from.querySelectorAll<HTMLInputElement>(controls)].filter(
-      control =>
-        control.tagName === held.tagName &&
-        control.getAttribute('type') === held.getAttribute('type')
-    );
-  const before = alike(row);
-  const place = before.indexOf(held);
-  // Only what told it apart from the others can find it again.
-  const known = (place < 0 ? [] : hints(held)).map(
-    (hint, kind) =>
-      before.filter(other => hints(other)[kind] === hint).length === 1 && hint
-  );
-  const { selectionStart, selectionEnd, selectionDirection } = held;
-  const text = textSelection(held);
-
-  return (next: HTMLElement) => {
-    const found = place < 0 ? [] : alike(next);
-    let control = found[place];
-    // An ID or a name that is new with each drawing tells nothing.
-    for (const [kind, hint] of known.entries()) {
-      // With as many controls as before, the place says more than a label,
-      // which a button that is pressed may take from its neighbour.
-      if (!hint || (kind === labelHint && found.length === before.length)) {
-        continue;
-      }
-      const same = found.filter(other => hints(other)[kind] === hint);
-      if (same.length === 1) {
-        control = same[0];
-        break;
-      }
-    }
-    control?.focus({ preventScroll: true });
-    if (!control || !next.contains(focusIn(next))) {
-      next.focus({ preventScroll: true });
-    } else if (typeof selectionStart === 'number') {
-      control.setSelectionRange(
-        selectionStart,
-        selectionEnd,
-        selectionDirection ?? undefined
-      );
-    } else if (control.type === 'number' || control.type === 'email') {
-      // They have no selection to set. A new value puts the caret at its end.
-      const { value } = control;
-      control.value = '';
-      control.value = value;
-    } else if (text) {
-      selectText(control, text);
-    } else if (control.isContentEditable) {
-      getSelection()?.selectAllChildren(control);
-      getSelection()?.collapseToEnd();
+    if (!to.contains(focusIn(to))) {
+      focus(to);
     }
   };
 }
@@ -304,15 +89,19 @@ function holdFocus(row: HTMLElement, held: HTMLInputElement) {
 export function virtualLists(lifetime: Lifetime) {
   return function virtualList(options: VirtualListOptions): VirtualList {
     lifetime.assertActive();
-    const { estimateSize, render } = options ?? {};
+    const { estimateSize, key, refresh, render } = options ?? {};
+    const optional = (value: unknown) =>
+      value === undefined || typeof value === 'function';
     if (
       !valid(options?.count) ||
       typeof render !== 'function' ||
-      !(typeof estimateSize === 'function' || estimateSize > 0)
+      !(typeof estimateSize === 'function' || estimateSize > 0) ||
+      !optional(key) ||
+      !optional(refresh)
     ) {
       throw new PluginError(
         'invalid',
-        'A virtual list needs a count, a positive estimateSize and render'
+        'A virtual list needs a count, a positive estimateSize and render, and key and refresh must be functions'
       );
     }
     installControlStyle();
@@ -332,24 +121,20 @@ export function virtualLists(lifetime: Lifetime) {
     let sizes: number[] = [];
     /** Where each row starts, and after the last one where they end. */
     let tops = [0];
-    const rows = new Map<number, HTMLElement>();
+    const rows = new Map<number, Row>();
     let wanted: number | undefined;
-    let scheduled = false;
     let done = false;
-    /** The control that had the focus last. */
-    let had: EventTarget | null = null;
-    /** The focus is on its way from a control to another one. */
-    let leaving = false;
-    let pressed = false;
+    let scheduled = false;
+    let drawing = false;
     let removing = false;
-    /** A redraw that waits until the focus has arrived. */
-    let waiting: { count: number; show?: number } | undefined;
-    /** A field that a new one cannot take over from, which the user types into. */
-    let typing: EventTarget | undefined;
-    /** Its row is not drawn anew while the user is at it. */
-    let stale = false;
-    /** IDs that have been there again after their row was drawn anew. */
-    const lasting = new Set<string>();
+    /** The items may have moved since the rows were drawn. */
+    let updated = false;
+    /** An event is under way that may move the focus. */
+    let moving = false;
+    /** The row that a pointer or the space bar is down on. */
+    let pressed: Row | undefined;
+    /** The picker that the user may have open. */
+    let opened: Element | undefined;
 
     function estimate(index: number) {
       let size: unknown = estimateSize;
@@ -380,122 +165,163 @@ export function virtualLists(lifetime: Lifetime) {
       return low;
     }
 
-    function remove(index: number) {
-      const row = rows.get(index);
-      if (!row) {
-        return;
-      }
-      rows.delete(index);
-      observer?.unobserve(row);
-      // Some browsers report that a field loses the focus when it is removed.
-      const nested = removing;
-      removing = true;
-      row.remove();
-      removing = nested;
-      const element = row.firstElementChild as HTMLElement | null;
-      if (element && options.release) {
-        invoke(() => options.release?.(element, index), 'Row release failed');
-      }
-    }
-    function add(index: number) {
-      const row = document.createElement('div');
-      row.className = 'ext-virtual-row';
-      row.tabIndex = -1;
-      row.setAttribute('role', 'listitem');
-      row.setAttribute('aria-setsize', String(count));
-      row.setAttribute('aria-posinset', String(index + 1));
-      invoke(() => {
-        const element = render(index);
-        if (element instanceof Node) {
-          row.append(element);
-        }
-      }, 'Row render failed');
-      // In the order of the list, so that Tab goes through it in order, and
-      // without moving a row that has focus.
-      let next: number | undefined;
-      for (const other of rows.keys()) {
-        if (other > index && (next === undefined || other < next)) {
-          next = other;
-        }
-      }
-      if (next === undefined) {
-        list.append(row);
-      } else {
-        rows.get(next)?.before(row);
-      }
-      rows.set(index, row);
-      observer?.observe(row);
-      return row;
-    }
-    /** The row that has focus stays, wherever the list is scrolled. */
-    function focused() {
-      const activeElement = focusIn(root);
-      for (const [index, row] of rows) {
-        if (row.contains(activeElement)) {
-          return index;
-        }
-      }
-      return undefined;
+    const holds = ({ element }: Row) => element.contains(focusIn(root));
+    /**
+     * THE RULE: a row that the user is busy in is never replaced. It keeps its
+     * element, goes where its item goes, and is drawn anew once the user is
+     * done. So the caret, what an input method composes, the browser's undo and
+     * an open picker need no care, and nobody has to guess where they were.
+     *
+     * The user is busy in a row while a pointer is down on it, and while the
+     * focus is in it, unless that is on a plain control. Those must show at
+     * once what pressing them has done, and `handOver` finds them again.
+     *
+     * With `refresh`, the plugin changes the rows and none is replaced. That
+     * waits only for the pointer: WebKit loses the click when a text changes.
+     */
+    function busy(row: Row) {
+      const active = focusIn(root);
+      return (
+        row === pressed ||
+        (holds(row) &&
+          (active === opened ||
+            !active?.matches(`${plain},${pickers}`) ||
+            // It may have a field inside that cannot be seen from here.
+            active.localName.includes('-')))
+      );
     }
 
-    /** The IDs of the drawn rows, each with its row if only one has it. */
-    function identities() {
-      const owners = new Map<string, HTMLElement | null>();
-      for (const row of rows.values()) {
-        for (const { id } of identified(row)) {
-          owners.set(id, owners.has(id) && owners.get(id) !== row ? null : row);
-        }
+    const waits = (row: Row) => (refresh ? row === pressed : busy(row));
+
+    function remove(row: Row) {
+      const { element, index } = row;
+      if (rows.get(index) === row) {
+        rows.delete(index);
       }
-      return owners;
+      observer?.unobserve(element);
+      removing = true;
+      element.remove();
+      removing = false;
+      const content = element.firstElementChild as HTMLElement | null;
+      if (content && options.release) {
+        invoke(() => options.release?.(content, index), 'Row release failed');
+      }
     }
-    /**
-     * The IDs that other rows built like `row` have, each at the place where
-     * `row` has one of its own. Whether they stay tells whether those do.
-     */
-    function counterparts(
-      row: HTMLElement,
-      owners: Map<string, HTMLElement | null>
-    ) {
-      const own = identified(row).map(({ id }) => owners.get(id) === row);
-      const form = builtAs(row);
-      return [...rows.values()]
-        .filter(other => other !== row && builtAs(other) === form)
-        .flatMap(other =>
-          identified(other)
-            .filter(({ id }, place) => own[place] && owners.get(id) === other)
-            .map(({ id }) => id)
-        );
+    function keyOf(index: number) {
+      let value: unknown = index;
+      if (key) {
+        invoke(() => (value = key(index)), 'Row key failed');
+      }
+      return value;
     }
-    /** The nearest row to `from` that `matches`, drawn or not. */
-    function search(
-      matches: (row: HTMLElement) => boolean,
-      from: number,
-      reach: number,
-      skip?: number
-    ) {
+    function add(index: number, before: Node | null = null) {
+      const element = document.createElement('div');
+      element.className = 'ext-virtual-row';
+      element.tabIndex = -1;
+      element.setAttribute('role', 'listitem');
+      invoke(() => {
+        const content = render(index);
+        if (content instanceof Node) {
+          element.append(content);
+        }
+      }, 'Row render failed');
+      list.insertBefore(element, before);
+      const row = { element, index, key: keyOf(index), stale: false };
+      rows.set(index, row);
+      observer?.observe(element);
+      return row;
+    }
+
+    /** Where the item of a row is now. */
+    function find(row: Row) {
+      const reach = key && (holds(row) || busy(row)) ? count + row.index : 0;
       for (let step = 0; step <= reach; step++) {
-        for (const index of step ? [from - step, from + step] : [from]) {
-          if (index < 0 || index >= count || index === skip) {
-            continue;
-          }
-          const row = rows.get(index);
-          if (matches(row ?? add(index))) {
+        for (const index of [row.index - step, row.index + step]) {
+          if (index >= 0 && index < count && keyOf(index) === row.key) {
             return index;
-          }
-          if (!row) {
-            remove(index);
           }
         }
       }
       return undefined;
+    }
+    /** Bring the drawn rows to where their items are. */
+    function follow() {
+      const drawn = [...rows.values()];
+      const focused = drawn.find(holds);
+      const places = new Map(drawn.map(row => [row, find(row)]));
+      rows.clear();
+      for (const [row, index] of places) {
+        // Another row can be at the new place of the one with the focus.
+        if (
+          index === undefined ||
+          (row !== focused && focused && index === places.get(focused)) ||
+          rows.has(index)
+        ) {
+          remove(row);
+          continue;
+        }
+        const { element } = row;
+        const top = parseFloat(element.style.top);
+        if (
+          row === focused &&
+          index !== row.index &&
+          top < root.scrollTop + root.clientHeight &&
+          top + element.offsetHeight > root.scrollTop
+        ) {
+          // It stays before the eyes of the user.
+          root.scrollTop += tops[index] - top;
+        }
+        row.index = index;
+        row.stale = true;
+        rows.set(index, row);
+      }
+      if (focused && !holds(focused)) {
+        // The item is gone. No key may act on the one that took its place.
+        const index = Math.min(focused.index, count - 1);
+        focus(count ? (rows.get(index) ?? add(index)).element : root);
+      }
+    }
+    function renew(row: Row) {
+      const { element, index } = row;
+      const content = element.firstElementChild as HTMLElement | null;
+      if (refresh && content) {
+        row.stale = false;
+        invoke(() => refresh(content, index), 'Row refresh failed');
+        return;
+      }
+      const give = holds(row) ? handOver(element) : undefined;
+      const next = add(index, element);
+      remove(row);
+      give?.(next.element);
+    }
+    /** Put the elements in the order of the list, for Tab and screen readers. */
+    function arrange() {
+      let next = list.firstChild;
+      for (const row of [...rows.values()].sort((a, b) => a.index - b.index)) {
+        const { element, index } = row;
+        // One that is moved loses the focus or the click, so the others are.
+        while (next && next !== element && (holds(row) || row === pressed)) {
+          const other = next;
+          next = next.nextSibling;
+          list.append(other);
+        }
+        if (next === element) {
+          next = next.nextSibling;
+        } else {
+          list.insertBefore(element, next);
+        }
+        element.style.top = `${tops[index]}px`;
+        element.setAttribute('aria-setsize', String(count));
+        element.setAttribute('aria-posinset', String(index + 1));
+      }
     }
 
     /** Take the real height of the drawn rows. Returns whether one changed. */
     function measure() {
       let first: number | undefined;
       let above = 0;
-      for (const [index, row] of rows) {
-        const height = row.offsetHeight;
+      for (const [index, { element }] of rows) {
+        const height = element.offsetHeight;
         if (height && Math.abs(height - sizes[index]) > 0.5) {
           // What is above the view must not move what shows.
           if (tops[index + 1] <= root.scrollTop) {
@@ -513,12 +339,29 @@ export function virtualLists(lifetime: Lifetime) {
       return true;
     }
 
+    /**
+     * The focus has left a control and not arrived at the next. Nothing is
+     * drawn then: no control has the focus to tell which row must stay, and the
+     * one that is about to get it could be removed.
+     */
+    function underWay() {
+      const { activeElement, body } = document;
+      return moving && (activeElement ?? body) === body;
+    }
     function draw() {
       if (done) {
         return;
       }
-      for (let pass = 0; pass < 3; pass++) {
-        const keep = focused();
+      if (drawing || underWay()) {
+        schedule();
+        return;
+      }
+      drawing = true;
+      if (updated) {
+        updated = false;
+        follow();
+      }
+      for (let pass = 0, changed = true; pass < 3 && changed; pass++) {
         if (wanted !== undefined) {
           root.scrollTop = tops[wanted];
         }
@@ -526,31 +369,30 @@ export function virtualLists(lifetime: Lifetime) {
         const height = root.clientHeight || 600;
         const first = Math.max(0, at(root.scrollTop) - spare);
         const last = Math.min(count - 1, at(root.scrollTop + height) + spare);
-        for (const index of rows.keys()) {
-          if (index !== keep && (index < first || index > last)) {
-            remove(index);
+        for (const row of rows.values()) {
+          // The row that has focus stays, wherever the list is scrolled.
+          const kept = holds(row) || busy(row);
+          if (!kept && (row.index < first || row.index > last)) {
+            remove(row);
+          } else if (row.stale && !waits(row)) {
+            renew(row);
           }
         }
-        // Not one that a redraw which waits is about to take out.
-        const end = Math.min(last, (waiting?.count ?? count) - 1);
-        for (let index = first; index <= end; index++) {
+        for (let index = first; index <= last; index++) {
           if (!rows.has(index)) {
             add(index);
           }
         }
-        for (const [index, row] of rows) {
-          row.style.top = `${tops[index]}px`;
-        }
-        if (!measure()) {
-          break;
-        }
-        for (const [index, row] of rows) {
-          row.style.top = `${tops[index]}px`;
+        arrange();
+        changed = measure();
+        if (changed) {
+          arrange();
         }
       }
       if (root.clientHeight) {
         wanted = undefined;
       }
+      drawing = false;
     }
     function schedule() {
       if (!scheduled) {
@@ -569,113 +411,75 @@ export function virtualLists(lifetime: Lifetime) {
     observer?.observe(root);
     root.addEventListener('scroll', draw, { passive: true });
 
-    function arrive() {
-      const redraw = waiting;
-      // Not under the pointer: a button that is replaced is not clicked.
-      if (!redraw || pressed) {
-        return;
-      }
-      leaving = false;
-      root.update();
-    }
-    const on = (type: string, listener: (event: Event) => void) =>
-      root.addEventListener(type, listener, true);
-    function left({ target }: Event) {
-      // Not where the focus stays, as on Enter.
-      if (
-        !removing &&
-        target !== root &&
-        target === had &&
-        target !== focusIn(root)
-      ) {
-        leaving = true;
-        setTimeout(() => (leaving = false));
+    /** Draw the rows that had to wait for the user. */
+    function catchUp() {
+      if ([...rows.values()].some(row => row.stale && !waits(row))) {
+        draw();
       }
     }
-    on('focus', event => (had = event.target));
-    on('change', left);
-    on('blur', left);
-    on('focusout', ({ target }) => {
-      // The focus stays in the field while the whole window is left.
-      if (!removing && target !== focusIn(root)) {
-        typing = undefined;
-        if (stale) {
-          root.update();
+    const listening = new AbortController();
+    const on = (
+      target: EventTarget,
+      types: string[],
+      listener: (event: Event) => void
+    ) => {
+      for (const type of types) {
+        target.addEventListener(type, listener, {
+          capture: true,
+          passive: true,
+          signal: listening.signal,
+        });
+      }
+    };
+    // In the window too, as the focus can come from anywhere. What happens in a
+    // shadow root that the list is in is not always told outside.
+    for (const target of [window, root]) {
+      on(
+        target,
+        ['pointerdown', 'mousedown', 'keydown', 'change', 'blur', 'focusout'],
+        event => {
+          if (removing) {
+            // Some browsers report that a control loses the focus when it is
+            // removed. The user has not left it.
+            event.stopImmediatePropagation();
+          } else if (!moving) {
+            moving = true;
+            setTimeout(() => {
+              moving = false;
+              catchUp();
+            });
+          }
         }
-      }
-    });
-    on('keydown', event => {
-      const { key } = event as KeyboardEvent;
-      const field = event.target as HTMLElement;
-      // A browser that does not say where the caret is in a shadow root.
-      const unseen = field.isContentEditable && !textSelection(field);
-      if (key === 'Enter' && !unseen) {
-        typing = undefined;
-        setTimeout(() => stale && root.update());
-      } else if (
-        !/^(Tab|Escape|Shift|Control|Alt|Meta|CapsLock)$/.test(key) &&
-        (unseen || field.matches(blind))
+      );
+    }
+    on(root, ['pointerdown', 'keydown'], event => {
+      const target = event.target as Element;
+      if (
+        event.type === 'pointerdown' ||
+        (event as KeyboardEvent).key === ' '
       ) {
-        typing = field;
+        pressed = [...rows.values()].find(row => row.element.contains(target));
       }
+      const control = target.closest('label')?.control ?? target;
+      opened = control.matches(pickers) ? control : undefined;
     });
-    // A new field would not have what an input method has composed so far.
-    on('compositionstart', event => (typing = event.target ?? undefined));
-    on('compositionend', () => {
-      typing = undefined;
-      setTimeout(() => stale && root.update());
-    });
-    on('pointerdown', () => {
-      // A picker or a stepper is not typing.
-      typing = undefined;
-      pressed = true;
-      const page = root.ownerDocument;
-      const up = () => {
-        pressed = false;
-        page.removeEventListener('pointerup', up, true);
-        page.removeEventListener('pointercancel', up, true);
+    on(root, ['change'], () => (opened = undefined));
+    on(window, ['pointerup', 'pointercancel', 'keyup', 'blur'], event => {
+      if (pressed && (event.type !== 'blur' || event.target === window)) {
         // After the click.
-        setTimeout(arrive);
-      };
-      page.addEventListener('pointerup', up, true);
-      page.addEventListener('pointercancel', up, true);
+        setTimeout(() => {
+          pressed = undefined;
+          catchUp();
+        });
+      }
     });
 
-    // Without a count, the one that was asked for last.
-    root.update = (next = waiting?.count ?? count) => {
+    root.update = (next = count) => {
       if (done) {
         return;
       }
       if (!valid(next)) {
         throw new PluginError('invalid', 'The count must be a whole number');
-      }
-      const keep = focused();
-      // As the focus moves, no control has it to keep it in, and the one that
-      // is about to get it must not be removed.
-      if (keep === undefined && leaving) {
-        if (!waiting) {
-          setTimeout(arrive);
-        }
-        waiting = { ...waiting, count: next };
-        return;
-      }
-      const show = waiting?.show;
-      waiting = undefined;
-      const held = keep === undefined ? undefined : rows.get(keep);
-      const active = focusIn(root) as HTMLInputElement;
-      const before = count;
-      // What tells the item of the held row from the others.
-      const owners = held ? identities() : new Map<string, HTMLElement>();
-      const own = [...owners].flatMap(([id, row]) => (row === held ? id : []));
-      const peers = held ? counterparts(held, owners) : [];
-      // A new field of this kind would begin at its first part or with the
-      // caret at its end, and the next key would write there.
-      stale = next === count && typing === active && !!held?.contains(active);
-      let restore = held && !stale ? holdFocus(held, active) : undefined;
-      for (const index of rows.keys()) {
-        if (!stale || index !== keep) {
-          remove(index);
-        }
       }
       count = next;
       sizes = Array.from(
@@ -683,69 +487,27 @@ export function virtualLists(lifetime: Lifetime) {
         (_, index) => sizes[index] ?? estimate(index)
       );
       place(0);
+      updated = true;
       draw();
-      if (held && keep !== undefined && count) {
-        // Where the item is now, if rows were added or removed above it.
-        const found = own.length
-          ? search(
-              row => identified(row).some(({ id }) => own.includes(id)),
-              keep,
-              Math.min(Math.abs(count - before), farthest) + spare,
-              stale ? keep : undefined
-            )
-          : undefined;
-        if (stale && found !== undefined) {
-          // The field that is typed into is at another item now.
-          stale = false;
-          restore = holdFocus(held, active);
-          remove(keep);
-          draw();
-        }
-        const index = found ?? Math.min(keep, count - 1);
-        const row = rows.get(index) ?? add(index);
-        row.style.top = `${tops[index]}px`;
-        if (!stale) {
-          const now = identities();
-          // The next key must not act on another item than the one that is
-          // gone. IDs that are new with each drawing do not tell that.
-          const gone =
-            found === undefined &&
-            (peers.some(id => now.has(id)) || own.some(id => lasting.has(id)));
-          for (const id of owners.keys()) {
-            if (now.has(id)) {
-              lasting.add(id);
-            }
-          }
-          if (gone) {
-            row.focus({ preventScroll: true });
-          } else {
-            restore?.(row);
-          }
-        }
-      }
-      if (show !== undefined) {
-        root.scrollToIndex(show);
-      }
     };
     root.scrollToIndex = index => {
-      // Once the rows that the plugin has asked for are there.
-      if (waiting) {
-        waiting.show = index;
-        return;
+      if (underWay()) {
+        // WebKit scrolls to the control in the frame after it got the focus.
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => root.scrollToIndex(index))
+        );
+      } else if (!done && count) {
+        wanted = Math.max(0, Math.min(Math.trunc(index) || 0, count - 1));
+        draw();
       }
-      if (done || !count) {
-        return;
-      }
-      wanted = Math.max(0, Math.min(Math.trunc(index) || 0, count - 1));
-      draw();
     };
     const release = lifetime.add(() => {
       done = true;
-      waiting = undefined;
       observer?.disconnect();
+      listening.abort();
       root.removeEventListener('scroll', draw);
-      for (const index of rows.keys()) {
-        remove(index);
+      for (const row of rows.values()) {
+        remove(row);
       }
     }, 'virtual list');
     root.dispose = () => release.dispose();

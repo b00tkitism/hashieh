@@ -2,56 +2,12 @@
 // and keyboard, left to right and right to left. Add --webkit for the other
 // engine, where a finger can only be imitated with pointer events.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 
-import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright';
 
+import { script, styles } from './ui-bundle.mjs';
+
 const isWebKit = process.argv.includes('--webkit');
-const { outputFiles } = await build({
-  stdin: {
-    contents: `
-      import { Lifetime } from './lifetime';
-      import { platformUI } from './platform-ui';
-      import { ui } from './ui';
-      const lifetime = new Lifetime();
-      Object.assign(window, {
-        lifetime,
-        ui: { ...ui(lifetime), ...platformUI(lifetime) },
-      });
-    `,
-    resolveDir: resolve(import.meta.dirname, '../src'),
-    loader: 'ts',
-  },
-  bundle: true,
-  format: 'iife',
-  write: false,
-  logLevel: 'error',
-  plugins: [
-    {
-      name: 'i18n',
-      setup(builder) {
-        builder.onResolve({ filter: /^@affine\/i18n$/ }, () => ({
-          path: 'i18n',
-          namespace: 'stub',
-        }));
-        builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-          contents: `export const I18n = new Proxy({}, {
-            get: (_, key) => values =>
-              [key.split('.').slice(2).join('.'), ...Object.values(values ?? {})].join(' '),
-          });`,
-        }));
-      },
-    },
-  ],
-});
-const styles = await Promise.all(
-  [
-    '../../../../node_modules/@toeverything/theme/dist/style.css',
-    '../../component/src/theme/global.css',
-  ].map(path => readFile(resolve(import.meta.dirname, path), 'utf8'))
-);
 const browser = await (isWebKit ? webkit : chromium).launch();
 const only = process.env.BA_ONLY ?? '';
 const failures = [];
@@ -82,7 +38,7 @@ async function check(name, run, options = {}) {
     for (const content of styles) {
       await page.addStyleTag({ content });
     }
-    await page.addScriptTag({ content: outputFiles[0].text });
+    await page.addScriptTag({ content: script });
     await run(page, context);
     assert.deepEqual(errors, []);
     console.log('ok', name);
@@ -668,12 +624,16 @@ await check(
     // have no parts to type into.
     if (!isWebKit) {
       assert.deepEqual(await stored(page), { due: '2026-12-24' });
-      // The row is drawn once the focus has left the field.
+      // The row is drawn once the focus has left its fields.
       const before = await page.evaluate(() => window.drawn);
       await page.locator('[data-k=other1]').focus();
       await page.waitForTimeout(50);
-      assert((await page.evaluate(() => window.drawn)) > before);
+      assert.equal(await page.evaluate(() => window.drawn), before);
       assert.equal(await focusedKey(page), 'other1');
+      await page.locator('[data-k=add1]').focus();
+      await page.waitForTimeout(50);
+      assert((await page.evaluate(() => window.drawn)) > before);
+      assert.equal(await focusedKey(page), 'add1');
       assert.equal(
         await page.locator('[data-k=due1]').inputValue(),
         '2026-12-24'
@@ -703,7 +663,7 @@ await check('a correction in the middle of a field', async page => {
   }
 });
 
-await check('Enter in a number field draws its row', async page => {
+await check('Enter in a number field draws the list', async page => {
   await form(page, { n: 'number' }, 'change');
   await page.locator('[data-k=n1]').focus();
   await page.keyboard.type('42');
@@ -712,6 +672,9 @@ await check('Enter in a number field draws its row', async page => {
   await page.waitForTimeout(50);
   assert((await page.evaluate(() => window.drawn)) > before);
   assert.equal(await focusedKey(page), 'n1');
+  await page.keyboard.type('3');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await stored(page), { n: '423' });
 });
 
 await check('a list in a shadow root keeps the focus', async page => {
@@ -824,7 +787,7 @@ await check(
     await ime.send('Input.insertText', { text: '好' });
     await page.waitForTimeout(50);
     assert.deepEqual(await stored(page), { a: '你好' });
-    // The row is drawn once a word is composed.
+    // The other row is drawn all the while.
     assert((await page.evaluate(() => window.drawn)) > before);
     assert.equal(await focusedKey(page), 'a1');
   }
@@ -1087,7 +1050,7 @@ for (const [kept, read, write, editable, space] of [
       const results = [];
       for (const redraw of [false, true]) {
         await page.goto(`http://notes.test/${redraw}`);
-        await page.addScriptTag({ content: outputFiles[0].text });
+        await page.addScriptTag({ content: script });
         await notes(page, read, write, '', false, { editable, space, redraw });
         await page.locator('[data-k=note0]').click();
         await press(page, keys);
@@ -1115,9 +1078,9 @@ for (const [kept, read, write, editable, space] of [
  * A list of synced items with a field each. `window.items` is the data and
  * `window.change(change)` changes it as another device would.
  */
-const synced = (page, kind, ids = 'field', count = 4) =>
+const synced = (page, kind, keyed = true, count = 4) =>
   page.evaluate(
-    ([kind, ids, count]) => {
+    ([kind, keyed, count]) => {
       ui.openPanel('Synced', el => {
         const item = id => ({ id, text: '' });
         let items = ['a', 'b', 'c', 'd'].slice(0, count).map(item);
@@ -1145,10 +1108,9 @@ const synced = (page, kind, ids = 'field', count = 4) =>
             const wrapped = ui.controls.formField('Text', field);
             const row = document.createElement('div');
             row.append(wrapped);
-            if (ids === 'field') field.id = 'text-' + data.id;
-            if (ids === 'row') row.id = 'item-' + data.id;
             return row;
           },
+          ...(keyed && { key: index => items[index].id }),
         });
         el.append(list);
         window.items = () =>
@@ -1171,7 +1133,7 @@ const synced = (page, kind, ids = 'field', count = 4) =>
         return { dispose() {} };
       });
     },
-    [kind, ids, count]
+    [kind, keyed, count]
   );
 const change = async (page, to) => {
   await page.evaluate(to => window.change(to), to);
@@ -1179,13 +1141,13 @@ const change = async (page, to) => {
 };
 
 for (const kind of ['text', 'textarea', 'contenteditable', 'number']) {
-  for (const [name, to, ids] of [
-    ['an item is added above', 'insert', 'field'],
-    ['an item is removed above', 'remove', 'field'],
-    ['the items move round', 'rotate', 'row'],
+  for (const [name, to] of [
+    ['an item is added above', 'insert'],
+    ['an item is removed above', 'remove'],
+    ['the items move round', 'rotate'],
   ]) {
     await check(`typing goes on in a ${kind} when ${name}`, async page => {
-      await synced(page, kind, ids);
+      await synced(page, kind);
       await page.locator('[data-k=b]').click();
       await page.keyboard.type('12');
       await change(page, to);
@@ -1260,17 +1222,114 @@ await check('IDs that are new each time do not move the focus', async page => {
 });
 
 await check(
-  'without IDs of its own, the focus stays in the row at that place',
+  'without keys, the focus stays in the row at its place',
   async page => {
-    await synced(page, 'text', 'none');
+    await synced(page, 'text', false);
     await page.locator('[data-k=b]').click();
     await page.keyboard.type('12');
     await change(page, 'insert');
-    assert.equal(await focusedKey(page), 'a');
-    await change(page, 'drop-b');
-    assert.equal(await focusedKey(page), 'a');
+    const place = () =>
+      page.evaluate(() =>
+        document.activeElement
+          .closest('[role=listitem]')
+          .getAttribute('aria-posinset')
+      );
+    // The row that the user types in is not replaced.
+    assert.deepEqual([await focusedKey(page), await place()], ['b', '2']);
+    // It is drawn once the user has left it.
+    await page.locator('[data-k=d]').click();
+    await page.waitForTimeout(50);
+    assert.deepEqual([await focusedKey(page), await place()], ['d', '5']);
+    assert.deepEqual(
+      await page.evaluate(() =>
+        [...document.querySelectorAll('.ext-virtual input')].map(
+          input => input.dataset.k
+        )
+      ),
+      ['new', 'a', 'b', 'c', 'd']
+    );
   }
 );
+
+/** Two items that a timer draws again all the time. */
+const restless = page =>
+  page.evaluate(() => {
+    ui.openPanel('Restless', el => {
+      window.clicks = [];
+      const list = ui.controls.virtualList({
+        count: 2,
+        estimateSize: 60,
+        render: index => {
+          const row = document.createElement('div');
+          const button = document.createElement('button');
+          button.textContent = 'Press';
+          button.style.minHeight = '44px';
+          button.onclick = () => window.clicks.push(index);
+          const choice = document.createElement('select');
+          choice.add(new Option('One'));
+          choice.add(new Option('Two'));
+          row.append(button, choice);
+          return row;
+        },
+      });
+      el.append(list);
+      const timer = setInterval(() => list.update(), 2);
+      return { dispose: () => clearInterval(timer) };
+    });
+  });
+
+for (const hasTouch of isWebKit ? [false] : [false, true]) {
+  await check(
+    `a press by ${hasTouch ? 'finger' : 'mouse'} is not lost to a timer`,
+    async page => {
+      await restless(page);
+      for (const place of [1, 0, 1]) {
+        const { x, y } = await page.evaluate(place => {
+          const buttons = document.querySelectorAll('.ext-virtual button');
+          return buttons[place].getBoundingClientRect().toJSON();
+        }, place);
+        if (hasTouch) {
+          await page.touchscreen.tap(x + 9, y + 9);
+        } else {
+          await page.mouse.move(x + 9, y + 9);
+          await page.mouse.down();
+          await page.waitForTimeout(60);
+          await page.mouse.up();
+        }
+        await page.waitForTimeout(30);
+      }
+      assert.deepEqual(await page.evaluate(() => window.clicks), [1, 0, 1]);
+    },
+    { hasTouch }
+  );
+}
+
+await check('an open list of choices stays until one is chosen', async page => {
+  await restless(page);
+  // As the engine reports it. A real press opens a window of its own.
+  await page.evaluate(() => {
+    const select = document.querySelectorAll('.ext-virtual select')[1];
+    window.first = select;
+    select.focus();
+    for (const type of ['pointerdown', 'pointerup']) {
+      select.dispatchEvent(new PointerEvent(type, { bubbles: true }));
+    }
+  });
+  const isFirst = () =>
+    page.evaluate(() => document.activeElement === window.first);
+  await page.waitForTimeout(50);
+  assert(await isFirst(), 'replaced while it is open');
+  await page.evaluate(() => {
+    window.first.value = 'Two';
+    window.first.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForTimeout(50);
+  assert(!(await isFirst()), 'not drawn after the choice');
+  assert.equal(
+    await page.evaluate(() => document.activeElement.localName),
+    'select'
+  );
+});
 
 await browser.close();
 if (failures.length) {

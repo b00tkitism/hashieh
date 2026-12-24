@@ -323,6 +323,8 @@ test('drawing the rows again keeps the focused control and its caret', async t =
     const element = document.createElement('button');
     element.textContent = text;
     element.dataset.k = key;
+    // They move within the row.
+    element.name = key;
     return element;
   };
   const list = ui.controls.virtualList({
@@ -383,12 +385,86 @@ test('drawing the rows again keeps the focused control and its caret', async t =
   lifetime.dispose();
 });
 
+test('rows are changed in place, and keep their elements, with refresh', async t => {
+  const fixture = await uiFixture();
+  t.after(fixture.dispose);
+  const { document, ui, lifetime } = fixture;
+  let items = ['a', 'b', 'c'];
+  let version = 1;
+  const log = [];
+  const list = ui.controls.virtualList({
+    count: 3,
+    estimateSize: 40,
+    key: index => items[index],
+    render: index => {
+      log.push(`render ${items[index]}`);
+      const row = document.createElement('div');
+      row.append(
+        document.createElement('input'),
+        document.createElement('output')
+      );
+      return row;
+    },
+    refresh: (row, index) => {
+      log.push(`refresh ${items[index]}`);
+      row.querySelector('output').textContent = `${items[index]} ${version}`;
+    },
+    release: (_, index) => log.push(`release ${index}`),
+  });
+  document.body.append(list);
+  const take = () => log.splice(0);
+  assert.deepEqual(take(), ['render a', 'render b', 'render c']);
+  const field = list.querySelectorAll('input')[1];
+  field.focus();
+  version = 2;
+  list.update();
+  assert.deepEqual(take(), ['refresh a', 'refresh b', 'refresh c']);
+
+  // The row with the focus goes with its item. The others are at their index.
+  items = ['new', 'a', 'b', 'c'];
+  list.update(4);
+  assert(document.activeElement === field, 'the field was replaced');
+  const row = field.closest('[role=listitem]');
+  assert.deepEqual(
+    [row.getAttribute('aria-posinset'), row.getAttribute('aria-setsize')],
+    ['3', '4']
+  );
+  assert([...list.querySelectorAll('[role=listitem]')].indexOf(row) === 2);
+  assert(take().includes('refresh b'));
+
+  // Without its item it goes, and the row at its place has the focus.
+  items = ['new', 'a', 'c'];
+  list.update(3);
+  assert(!field.isConnected);
+  assert.equal(
+    document.activeElement.getAttribute('aria-posinset'),
+    '3',
+    document.activeElement.className
+  );
+  list.update(0);
+  assert(document.activeElement === list, 'the list has the focus');
+  for (const wrong of [{ key: 'id' }, { refresh: true }]) {
+    assert.throws(
+      () =>
+        ui.controls.virtualList({
+          count: 0,
+          estimateSize: 1,
+          render() {},
+          ...wrong,
+        }),
+      { code: 'invalid' }
+    );
+  }
+  lifetime.dispose();
+});
+
 test('a button that takes the label of its neighbour keeps the focus', async t => {
   const fixture = await uiFixture();
   t.after(fixture.dispose);
   const { document, ui, lifetime } = fixture;
   let on = [false, false];
   let extra = [];
+  let named = false;
   const list = ui.controls.virtualList({
     count: 1,
     estimateSize: 40,
@@ -397,6 +473,7 @@ test('a button that takes the label of its neighbour keeps the focus', async t =
       for (const label of [...on.map(set => (set ? 'On' : 'Off')), ...extra]) {
         const element = document.createElement('button');
         element.textContent = label;
+        element.name = named ? `choice-${row.childElementCount}` : '';
         row.append(element);
       }
       return row;
@@ -422,7 +499,17 @@ test('a button that takes the label of its neighbour keeps the focus', async t =
   on = [false, false];
   extra = [];
   list.update();
+  named = true;
+  list.update();
   press(0, [true, false], ['Clear']);
+  // Without names nothing says which of them it is now, so it is none.
+  named = false;
+  extra = [];
+  list.update();
+  buttons()[0].focus();
+  extra = ['Clear'];
+  list.update();
+  assert.equal(document.activeElement.className, 'ext-virtual-row');
   lifetime.dispose();
 });
 
