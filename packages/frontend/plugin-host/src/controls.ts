@@ -249,6 +249,7 @@ export function nativeControls(lifetime: Lifetime) {
         `${shown.label} ${shown.detail}`.toLocaleLowerCase().includes(query)
       );
       keys = keysOf(matches.map(({ shown }) => shown));
+      const focusMoves = active >= 0;
       list.replaceChildren();
       options = [];
       active = -1;
@@ -257,6 +258,15 @@ export function nativeControls(lifetime: Lifetime) {
         more();
       } while (list.childElementCount < Math.min(count, matches.length));
       select(options.length ? 0 : -1);
+      if (focusMoves && list.hidden) {
+        // The focus moves from the option to the field. Chromium tells screen
+        // readers of no other change in that frame, so show the text again.
+        setTimeout(() => {
+          if (list.hidden) {
+            status.textContent = empty;
+          }
+        }, 100);
+      }
     }
     // Render a page at a time. Reaching its end adds the next one.
     function more() {
