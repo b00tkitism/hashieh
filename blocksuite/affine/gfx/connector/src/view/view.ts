@@ -25,7 +25,7 @@ export class ConnectorElementView extends GfxElementModelView<ConnectorElementMo
 
   override onDragEnd = (context: DragEndContext) => {
     super.onDragEnd(context);
-    this.model.stash('labelXYWH');
+    this.model.pop('labelXYWH');
   };
 
   override onDragMove = (context: DragMoveContext) => {

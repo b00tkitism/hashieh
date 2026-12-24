@@ -296,6 +296,11 @@ export abstract class GfxPrimitiveElementModel<
     return result as SerializedElement;
   }
 
+  /** Whether changes of `prop` stay on this device until `pop`. */
+  isStashed(prop: keyof Props | string) {
+    return this._stashed.has(prop);
+  }
+
   stash(prop: keyof Props | string) {
     if (this._stashed.has(prop)) {
       return;

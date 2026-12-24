@@ -1,5 +1,8 @@
+import { mountConnectorLabelEditor } from '@blocksuite/affine-gfx-connector';
 import { mountShapeTextEditor } from '@blocksuite/affine-gfx-shape';
 import {
+  type ConnectorElementModel,
+  ConnectorMode,
   type MindmapElementModel,
   type ShapeElementModel,
   TextResizing,
@@ -24,9 +27,11 @@ beforeEach(async () => {
   const cleanup = await setupEditor('edgeless');
   edgeless = editor.std.view.getBlock(doc.root!.id)!;
   surface = getSurface(doc, editor).model;
-  // A font that arrives during a test changes every size.
-  const fonts = editor.std.get(FontLoaderService).ready.catch(() => {});
-  await Promise.race([fonts, wait(5000)]);
+  // A font that arrives during a test changes every size. They come from the
+  // internet, and it makes no difference if none of them arrives.
+  const { fontFaces } = editor.std.get(FontLoaderService);
+  const fonts = Promise.allSettled(fontFaces.map(({ loaded }) => loaded));
+  await Promise.race([fonts, wait(8000)]);
   return cleanup;
 });
 
@@ -182,6 +187,104 @@ test('a new label is on its connector after each Undo', async () => {
   await userEvent.keyboard('{Control>}z{/Control}');
   await wait(50);
   expectSizes(one);
+});
+
+/** Drag with the mouse, from and to places in the note. */
+const drag = async (from: [number, number], to: [number, number]) => {
+  const { viewport } = editor.std.get(GfxControllerIdentifier);
+  const host = editor.host!;
+  const fire = (type: string, [x, y]: number[], target: Element | Document) => {
+    const [viewX, viewY] = viewport.toViewCoord(x, y);
+    const { left, top } = viewport;
+    target.dispatchEvent(
+      new PointerEvent(type, {
+        clientX: viewX + left,
+        clientY: viewY + top,
+        bubbles: true,
+        isPrimary: true,
+        pointerId: 1,
+        buttons: type === 'pointerup' ? 0 : 1,
+      })
+    );
+  };
+  fire('pointerdown', from, host);
+  for (let part = 1; part <= 5; part++) {
+    const at = from.map((value, i) => value + ((to[i] - value) * part) / 5);
+    fire('pointermove', at, host);
+    await wait(30);
+  }
+  return async () => {
+    fire('pointerup', to, host);
+    await wait(100);
+  };
+};
+
+test('a label goes with a shape that the user drags in the same step', async () => {
+  const ends = ['[0,0,50,50]', '[400,0,50,50]'].map(xywh =>
+    surface.addElement({ type: 'shape', filled: true, xywh })
+  );
+  const id = surface.addElement({
+    type: 'connector',
+    source: { id: ends[0], position: [1, 0.5] },
+    target: { id: ends[1], position: [0, 0.5] },
+  });
+  const connector = surface.getElementById(id) as ConnectorElementModel;
+  await wait(100);
+  doc.resetHistory();
+  await openText(() => mountConnectorLabelEditor(connector, edgeless));
+  await type('Hello');
+  await leave();
+  const one = sizes();
+  await wait(550);
+
+  const drop = await drag([25, 25], [25, 325]);
+  // Shown, and in no step yet.
+  expect(connector.labelXYWH).not.toEqual(one[`${id} label`]);
+  expect(sizes()).toEqual(one);
+  await drop();
+  const two = sizes();
+  expect(two[`${id} label`][1]).toBeGreaterThan(one[`${id} label`][1] + 100);
+  expect(doc.history.undoManager.undoStack).toHaveLength(2);
+  for (let round = 0; round < 2; round++) {
+    doc.undo();
+    await wait(50);
+    expectSizes(one, 'undo');
+    doc.undo();
+    await wait(50);
+    doc.redo();
+    await wait(50);
+    expectSizes(one, 'redo');
+    doc.redo();
+    await wait(50);
+    expectSizes(two, 'redo');
+  }
+});
+
+test('the label of a line that the user has dragged is kept', async () => {
+  const id = surface.addElement({
+    type: 'connector',
+    mode: ConnectorMode.Straight,
+    source: { position: [0, 0] },
+    target: { position: [400, 0] },
+  });
+  const connector = surface.getElementById(id) as ConnectorElementModel;
+  await wait(100);
+  await openText(() => mountConnectorLabelEditor(connector, edgeless));
+  await type('Hello');
+  await leave();
+  const label = () => connector.yMap.get('labelXYWH') as number[];
+  const before = label();
+  const { selection } = editor.std.get(GfxControllerIdentifier);
+  selection.set({ elements: [id], editing: false });
+  await (
+    await drag([50, 0], [50, 200])
+  )();
+  expect(connector.source.position![1]).toBeGreaterThan(100);
+  expect(label()[1] - before[1]).toBeCloseTo(connector.source.position![1], 0);
+  await openText(() => mountConnectorLabelEditor(connector, edgeless));
+  await type(' and more');
+  await leave();
+  expect(label()[2]).toBeGreaterThan(before[2]);
 });
 
 test('the height goes with its step while a plugin writes elsewhere', async () => {

@@ -29,10 +29,12 @@ import {
   Vec,
 } from '@blocksuite/global/gfx';
 import { assertType } from '@blocksuite/global/utils';
-import type {
-  GfxController,
-  GfxLocalElementModel,
-  GfxModel,
+import {
+  type GfxController,
+  GfxGroupLikeElementModel,
+  type GfxLocalElementModel,
+  type GfxModel,
+  GfxPrimitiveElementModel,
 } from '@blocksuite/std/gfx';
 import { effect } from '@preact/signals-core';
 import last from 'lodash-es/last';
@@ -1219,6 +1221,28 @@ export class PathGenerator {
   }
 }
 
+/** The connectors whose label moves with an end that the user drags. */
+const draggedLabels = new WeakSet<ConnectorElementModel>();
+
+/** Whether an element, or one in it, is shown where the note does not have it. */
+function isShownElsewhere(
+  element: GfxModel | null | undefined,
+  seen = new Set<GfxModel>()
+): boolean {
+  if (!element || seen.has(element)) return false;
+  seen.add(element);
+  if (element instanceof GfxGroupLikeElementModel) {
+    return element.childElements.some(child => isShownElsewhere(child, seen));
+  }
+  if (element instanceof GfxPrimitiveElementModel) {
+    return (['xywh', 'rotate'] as const).some(
+      key => element.isStashed(key) && element.yMap.get(key) !== element[key]
+    );
+  }
+  const stored = element.yBlock.get('prop:xywh');
+  return stored !== undefined && stored !== element.xywh;
+}
+
 export class ConnectorPathGenerator extends PathGenerator {
   constructor(
     private readonly options: {
@@ -1262,13 +1286,26 @@ export class ConnectorPathGenerator extends PathGenerator {
       // This is shared data. Writing it again unchanged would clear Redo after
       // each Undo, and add an Undo step on devices that only watch. A value that
       // is not a number never equals itself, so it must not get into the note.
-      if (
+      const isMoved =
         next.every(Number.isFinite) &&
-        next.some((value, i) => !almostEqual(value, current[i]))
-      ) {
-        model.surface.store.transactDerived(() => {
+        next.some((value, i) => !almostEqual(value, current[i]));
+      const { store } = model.surface;
+      // While the user drags an end, only this device shows its place, and that
+      // of the label. The last step is still the one before.
+      const isDragged = [model.source, model.target].some(({ id }) =>
+        isShownElsewhere(id ? elementGetter?.(id) : null)
+      );
+      if (isDragged && isMoved && !model.isStashed('labelXYWH')) {
+        draggedLabels.add(model);
+        model.stash('labelXYWH');
+      }
+      if (isMoved) {
+        store.transactDerived(() => {
           model.labelXYWH = next;
         });
+      }
+      if (!isDragged && draggedLabels.delete(model)) {
+        store.transactDerived(() => model.pop('labelXYWH'));
       }
     }
 
