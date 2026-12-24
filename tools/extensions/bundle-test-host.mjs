@@ -29,6 +29,7 @@ export { PluginError } from './src/errors';
 export { sdkVersion } from './src/sdk-version';
 export { canvasTools } from './src/canvas-native';
 export { EditorBridge } from './src/editor';
+export { MountPoint } from './src/mount';
 `;
 
 // The editor's side of selections and canvases, without its views.
