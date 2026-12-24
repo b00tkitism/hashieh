@@ -1094,6 +1094,239 @@ for (const [kind, { names, set, convert }] of Object.entries(kinds))
               }
         });
 
+/**
+ * Someone with only an unrelated change comes back, and may have the last word
+ * on the object. Everyone must still see the same as the members who stayed.
+ */
+const comesBack = async (laptop, online, open, at) => {
+  const last = await open(20);
+  for (const { doc } of [...online, laptop]) {
+    Y.applyUpdate(last.doc, Y.encodeStateAsUpdate(doc));
+  }
+  const { m, ...values } = settingsOf(last);
+  assert.equal(m, 1, at);
+  assert.deepEqual(values, settingsOf(online.at(-1)), at);
+};
+const split = ({ a, b }) => ({ a, b });
+
+for (const [kind, { names, set, convert }] of Object.entries(kinds))
+  for (const version of ['1.0.0', '2.0.0'])
+    test(`an old change from elsewhere takes nothing back from ordinary text (${kind}, ${version})`, async () => {
+      const older = { type: 'object', properties: names() };
+      const open = (client, version = '2.0.0') =>
+        version === '1.0.0'
+          ? memberOf(client, version, older)
+          : memberOf(client, version, texts(...'abckm'), convert);
+      const footers = ['Draft', 'Internal use only', 'For the team'];
+      for (const length of [1, 20])
+        for (const every of [40, 5, 1])
+          for (const client of [2, 9]) {
+            const old = await open(3, '1.0.0');
+            const current = await open(5);
+            const laptop = await open(client, version);
+            const footer = index => `${footers[index % 3]} `.repeat(length);
+            set(old, 'Title', 'None');
+            sync(old, current, laptop);
+            change(laptop, 'm', 1);
+            change(current, 'a', 'Weekly meetings');
+            sync(old, current);
+            set(old, 'Planning', 'None');
+            sync(old, current);
+            for (let index = 0; index < 40; index++) {
+              set(old, 'Planning', footer(index));
+              sync(old, current);
+              if (index % every === 0) {
+                change(current, 'c', index);
+                sync(old, current);
+              }
+              const at = `${length} times, every ${every}, client ${client}, change ${index}`;
+              assert.deepEqual(
+                split(settingsOf(current)),
+                { a: 'Planning', b: footer(index) },
+                at
+              );
+              if (index % 4 === 3) {
+                await comesBack(laptop, [old, current], open, at);
+              }
+            }
+            noProblems(old, current, laptop);
+          }
+    });
+
+for (const [length, counts] of [
+  [1, [12, 20]],
+  [60, [5, 12]],
+  [500, [12]],
+  [3000, [5, 20]],
+])
+  test(`changes of other settings in between do not bring an old value back (${length} characters)`, async () => {
+    const text = value => value.repeat(length);
+    for (const count of counts)
+      for (const partCount of [2, 12]) {
+        const others = Array.from({ length: count }, (_, at) => `k${at}`);
+        const names = Object.keys(parts(partCount));
+        const older = texts(...others, 'm');
+        older.properties.colors = { type: 'object' };
+        const open = client =>
+          memberOf(
+            client,
+            '2.0.0',
+            texts(...names, ...others, 'm'),
+            splitColors
+          );
+        const old = await memberOf(3, '1.0.0', older);
+        const [current, laptop] = [await open(5), await open(9)];
+        const colors = Object.fromEntries(names.map(name => [name, text('o')]));
+        const paint = (name, value) => {
+          colors[name] = text(value);
+          change(old, 'colors', { ...colors });
+          sync(old, current);
+        };
+        paint('color0', 'n');
+        sync(old, current, laptop);
+        change(laptop, 'm', 1);
+        for (const name of names.slice(0, -1)) {
+          change(current, name, text('b'));
+          sync(old, current);
+          paint(name, 'r');
+        }
+        for (let index = 0; index < 30; index++) {
+          paint(names.at(-1), String.fromCharCode(65 + index));
+          change(current, others[index % count], index);
+          sync(old, current);
+          const at = `${count} settings, ${partCount} parts, change ${index}`;
+          const values = settingsOf(current);
+          for (const name of names) {
+            assert.equal(values[name], colors[name], at);
+          }
+          if (index % 4 === 3) {
+            await comesBack(laptop, [old, current], open, at);
+          }
+        }
+        noProblems(old, current, laptop);
+      }
+  });
+
+for (const length of [1, 60, 500])
+  test(`a change of a middle version does not come back in the newest one (${length} characters)`, async () => {
+    const text = value => value.repeat(length);
+    const toColors = ({ theme, ...rest }) => {
+      const [a, b] = theme.split('/');
+      return { ...rest, colors: { a, b } };
+    };
+    const open = client =>
+      memberOf(client, '3.0.0', texts(...'abkm'), (values, version) =>
+        splitColors(version === '1.0.0' ? toColors(values) : values)
+      );
+    for (const client of [2, 9]) {
+      const middle = texts(...'km');
+      middle.properties.colors = { type: 'object' };
+      const first = await memberOf(3, '1.0.0', texts('theme', 'k', 'm'));
+      const second = await memberOf(5, '2.0.0', middle, toColors);
+      const [third, laptop] = [await open(7), await open(client)];
+      const online = [first, second, third];
+      const write = (a, b) => {
+        change(first, 'theme', `${text(a)}/${text(b)}`);
+        sync(...online);
+      };
+      write('o', 'o');
+      change(third, 'k', 'first');
+      sync(...online, laptop);
+      change(laptop, 'm', 1);
+      write('r', 'o');
+      change(second, 'colors', { a: text('x'), b: text('o') });
+      sync(...online);
+      write('g', 'o');
+      change(second, 'colors', { a: text('g'), b: text('y') });
+      sync(...online);
+      for (let index = 0; index < 40; index++) {
+        const b = String.fromCharCode(65 + index);
+        write('g', b);
+        if (index % 4 === 0) {
+          change(third, 'k', index);
+          sync(...online);
+        }
+        const at = `client ${client}, change ${index}`;
+        const expected = { a: text('g'), b: text(b) };
+        assert.deepEqual(settingsOf(second).colors, expected, at);
+        assert.deepEqual(split(settingsOf(third)), expected, at);
+        await comesBack(laptop, online, open, at);
+      }
+      noProblems(...online, laptop);
+    }
+  });
+
+test('the history of a long text is short, and keeps characters whole', async () => {
+  const names = texts('colors', 'k', 'm');
+  const old = await memberOf(3, '1.0.0', names);
+  const { convert } = kinds.text;
+  const open = client => memberOf(client, '2.0.0', texts(...'abkm'), convert);
+  const [current, laptop] = [await open(5), await open(9)];
+  const long = 'word '.repeat(10_000);
+  // Both halves of the last one differ in turn from those before.
+  const faces = ['\u{1F600}', '\u{1F601}', '\u{1FA01}', '\u{1FA00}'];
+  const value = index => `${long}${faces[index % 4]}`;
+  change(old, 'colors', `${value(0)}/${long}`);
+  sync(old, current, laptop);
+  change(laptop, 'm', 1);
+  for (let index = 1; index < 30; index++) {
+    change(old, 'colors', `${value(index)}/${long}`);
+    change(current, 'k', index);
+    sync(old, current);
+    assert.equal(settingsOf(current).a, value(index));
+    await comesBack(laptop, [old, current], open, `change ${index}`);
+  }
+  const saved = old.doc.getMap('plugin-settings').get(`${id}@set:colors`);
+  assert.ok(saved.was.length > 3);
+  assert.ok(JSON.stringify(saved).length < 2.5 * 2 * long.length);
+  noProblems(old, current, laptop);
+});
+
+test('edits that an earlier build saved with whole values are read', async () => {
+  const doc = new Y.Doc();
+  const map = doc.getMap('plugin-settings');
+  const [first, last] = [
+    { a: 'o', b: 'o' },
+    { a: 'r', b: 'z' },
+  ];
+  map.set(id, { colors: first });
+  map.set(`${id}@version`, '1.0.0');
+  map.set(`${id}@object`, {
+    text: stableText({ colors: first }),
+    seen: {},
+    base: {},
+  });
+  const by = { version: '1.0.0', by: 3 };
+  map.set(`${id}@values:1.0.0`, { colors: last });
+  map.set(`${id}@set:a`, {
+    version: '2.0.0',
+    value: 'b',
+    at: 2,
+    by: 5,
+    was: [],
+  });
+  map.set(`${id}@set:colors`, {
+    ...by,
+    value: last,
+    at: 5,
+    was: [
+      { ...by, value: { a: 'r', b: 'o' }, from: { value: first }, at: 3 },
+      { ...by, value: { a: 'r', b: 'y' }, at: 4 },
+    ],
+  });
+  const current = await memberOf(9, '2.0.0', texts('a', 'b'), splitColors);
+  Y.applyUpdate(current.doc, Y.encodeStateAsUpdate(doc));
+  assert.deepEqual(settingsOf(current), last);
+  const older = texts();
+  older.properties.colors = { type: 'object' };
+  const old = await memberOf(4, '1.0.0', older);
+  sync(current, old);
+  change(old, 'colors', { a: 'r', b: 'x' });
+  sync(current, old);
+  assert.deepEqual(settingsOf(current), { a: 'r', b: 'x' });
+  noProblems(current, old);
+});
+
 for (const length of [1, 500])
   test(`two versions keep each part when only some members meet (${length} characters)`, async () => {
     let seed = 7;

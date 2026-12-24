@@ -8,7 +8,30 @@ export type Settings = Record<string, Json>;
 export const isSettings = (value: unknown): value is Settings =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
-export const same = (a: unknown, b: unknown) => stableText(a) === stableText(b);
+const isObject = (value: unknown): value is Settings =>
+  !!value && typeof value === 'object';
+
+const partOf = (value: unknown, name: string) =>
+  isObject(value) && Object.hasOwn(value, name) ? value[name] : undefined;
+
+/** The names of all parts that one of these objects or lists has. */
+const partsOf = (...values: unknown[]) => [
+  ...new Set(values.filter(isObject).flatMap(Object.keys)),
+];
+
+/** Whether both are the same JSON. A missing part is the same as undefined. */
+export function same(a: unknown, b: unknown): boolean {
+  if (a === b || !isObject(a) || !isObject(b)) {
+    return a === b;
+  }
+  const [first, second] = [a, b].map(
+    item => Array.isArray(item) && item.length
+  );
+  return (
+    first === second &&
+    partsOf(a, b).every(name => same(partOf(a, name), partOf(b, name)))
+  );
+}
 
 /** Older hosts did not save the version. */
 export const savedVersion = (version: unknown) =>
@@ -42,7 +65,7 @@ export type Step = {
 //   enough: the object of a member who has not seen that version can win, and
 //   only the version itself can convert what still older ones have changed.
 // Earlier builds saved `<id>@object` as text only, changes without `at`, and in
-// `was` only values.
+// `was` only values, or edits with whole values instead of a Difference.
 // A plugin ID has no "@", and hosts ignore what they do not know.
 type Edit = {
   version: string;
@@ -85,15 +108,18 @@ type State = {
   seen: Origin['seen'];
 };
 
-/** How many edits of a setting are kept: fewer if their values are long. */
-const isTooMuch = (edits: Edit[]) => {
-  const isLongerThan = (length: number) =>
-    JSON.stringify(edits).length > length;
-  return (
-    edits.length > 17 ||
-    (edits.length > 9 && isLongerThan(2000)) ||
-    (edits.length > 5 && isLongerThan(20_000))
-  );
+/** What to change in one value to get another: single parts, or all of it. */
+type Difference =
+  | { value?: Json }
+  | { parts: Record<string, Difference>; length?: number }
+  /** The text between what both have in common at the start and at the end. */
+  | { text: string; start: number; end: number };
+type SavedEdit = Omit<Edit, 'value' | 'from'> & {
+  value?: Json;
+  /** Instead of the value: how it differs from that of the next edit. */
+  like?: Difference;
+  /** `like` is how it differs from the value of this edit. */
+  from?: { value?: Json; like?: Difference };
 };
 
 const root = (doc: Y.Doc) => doc.getMap<unknown>('plugin-settings');
@@ -122,12 +148,98 @@ const placeOf = ({ since, at }: Edit) => since ?? at;
 const valueOf = (from: object, name = 'value'): { value?: Json } =>
   Object.hasOwn(from, name) ? { value: (from as Settings)[name] } : {};
 
-function editOf(saved: Settings): Edit {
+const asValue = (value: unknown): { value?: Json } =>
+  value === undefined ? {} : { value: value as Json };
+
+/** How many characters two texts have in common at the start and at the end. */
+function sameEnds(a: string, b: string) {
+  const length = Math.min(a.length, b.length);
+  const isSame = (from: (text: string) => number, size: number) =>
+    a.slice(from(a), from(a) + size) === b.slice(from(b), from(b) + size);
+  let [start, end] = [0, 0];
+  // A long text is much faster in blocks.
+  for (const size of [1024, 1]) {
+    while (start + size <= length && isSame(() => start, size)) {
+      start += size;
+    }
+  }
+  for (const size of [1024, 1]) {
+    const from = (text: string) => text.length - end - size;
+    while (start + end + size <= length && isSame(from, size)) {
+      end += size;
+    }
+  }
+  // Yjs cannot save one half of a character that has two.
+  return [
+    /[\uD800-\uDBFF]/.test(a[start - 1] ?? '') ? start - 1 : start,
+    end && /[\uDC00-\uDFFF]/.test(a.at(-end) ?? '') ? end - 1 : end,
+  ];
+}
+
+function differenceOf(value: unknown, other: unknown): Difference {
+  if (same(value, other)) {
+    return { parts: {} };
+  }
+  if (typeof value === 'string' && typeof other === 'string') {
+    const [start, end] = sameEnds(value, other);
+    return { text: other.slice(start, other.length - end), start, end };
+  }
+  const isList = Array.isArray(other);
+  if (!isObject(value) || !isObject(other) || Array.isArray(value) !== isList) {
+    return asValue(other);
+  }
+  const parts = partsOf(value, other)
+    .map(name => [name, partOf(value, name), partOf(other, name)] as const)
+    .filter(([, before, after]) => !same(before, after))
+    .map(([name, ...both]) => [name, differenceOf(...both)] as const);
+  return {
+    parts: Object.fromEntries(parts),
+    ...(isList && { length: other.length }),
+  };
+}
+
+/** The other value again. */
+function withDifference(value: unknown, difference: Settings): unknown {
+  const { parts, length, text, start, end } = difference;
+  if (typeof value === 'string' && typeof text === 'string') {
+    const last = value.length - Number(end);
+    return value.slice(0, Number(start)) + text + value.slice(last);
+  }
+  if (!isSettings(parts)) {
+    return valueOf(difference).value;
+  }
+  const changed = Object.entries(parts).filter(
+    (entry): entry is [string, Settings] => isSettings(entry[1])
+  );
+  if (!changed.length && (!Array.isArray(value) || value.length === length)) {
+    return value;
+  }
+  const result = new Map(isObject(value) ? Object.entries(value) : []);
+  for (const [name, item] of changed) {
+    const part = withDifference(partOf(value, name), item);
+    if (part === undefined) {
+      result.delete(name);
+    } else {
+      result.set(name, part as Json);
+    }
+  }
+  return typeof length === 'number'
+    ? Array.from({ length }, (_, index) => result.get(String(index)) ?? null)
+    : Object.fromEntries(result);
+}
+
+/** `next` is the value of the edit after this one. */
+function editOf(saved: Settings, next?: Json): Edit {
   const { version, from, at, since, by } = saved;
+  const read = (item: Settings, other?: Json) =>
+    isSettings(item.like)
+      ? asValue(withDifference(other, item.like))
+      : valueOf(item);
+  const { value } = read(saved, next);
   return {
     version: savedVersion(version),
-    ...valueOf(saved),
-    ...(isSettings(from) ? { from: valueOf(from) } : {}),
+    ...asValue(value),
+    ...(isSettings(from) ? { from: read(from, value) } : {}),
     at: Number(at) || 0,
     ...(Number(since) ? { since: Number(since) } : {}),
     by: Number(by) || 0,
@@ -139,10 +251,25 @@ function changeOf(saved: Settings): Change {
   const was = Array.isArray(saved.was) ? saved.was.filter(isSettings) : [];
   const last = was.at(-1);
   // An earlier build did not save when it had these values.
-  return last && !('version' in last)
-    ? { ...edit, from: valueOf(last), was: [] }
-    : { ...edit, was: was.map(editOf) };
+  if (last && !('version' in last)) {
+    return { ...edit, from: valueOf(last), was: [] };
+  }
+  const edits: Edit[] = [];
+  for (const item of was.reverse()) {
+    edits.unshift(editOf(item, (edits[0] ?? edit).value));
+  }
+  return { ...edit, was: edits };
 }
+
+/** The edits as they are saved, with only what differs from one to the next. */
+const packed = (edits: Edit[]): SavedEdit[] =>
+  edits.map(({ value, from, ...edit }, index) => ({
+    ...edit,
+    ...(index < edits.length - 1
+      ? { like: differenceOf(edits[index + 1].value, value) }
+      : asValue(value)),
+    ...(from && { from: { like: differenceOf(value, from.value) } }),
+  }));
 
 const editsOf = ({ was, ...last }: Change): Edit[] => [...was, last];
 
@@ -320,123 +447,298 @@ export function readShared(
   return { saved: copy(saved), steps };
 }
 
+/** A value before and after an edit. */
+type Pair = [from: unknown, value: unknown];
+/** How often each character that is no letter or digit is in a text. */
+type Counts = Map<string, Map<string, number>>;
+
+function countsOf(text: string, counts: Counts) {
+  let found = counts.get(text);
+  if (!found) {
+    found = new Map();
+    for (const [sign] of text.matchAll(/[^\p{L}\p{N}\p{M}]/gu)) {
+      found.set(sign, (found.get(sign) ?? 0) + 1);
+    }
+    counts.set(text, found);
+  }
+  return found;
+}
+
+/** Splits texts such as "a/b" or "1x2" if all have the same number of parts. */
+function splitAlike(texts: string[], counts: Counts) {
+  const all = texts.map(text => countsOf(text, counts));
+  // What separates parts is rarely a space, or a sign that words can have.
+  const rank = (sign: string) =>
+    /\s/.test(sign) ? 2 : /[-_.,'’]/.test(sign) ? 1 : 0;
+  const [first] = [...all[0]]
+    .filter(([sign, count]) => all.every(item => item.get(sign) === count))
+    .sort(([a, m], [b, n]) => rank(a) - rank(b) || m - n);
+  if (first) {
+    return first[1] > 100 ? undefined : texts.map(text => text.split(first[0]));
+  }
+  if (all.some(item => item.size) || texts.some(text => text.length > 1000)) {
+    return undefined;
+  }
+  const words = texts.map(text => text.match(/\p{N}+|[^\p{N}]+/gu) ?? []);
+  const [{ length }] = words;
+  return length > 1 && words.every(item => item.length === length)
+    ? words
+    : undefined;
+}
+
 /**
- * Joins edits that are too many, the oldest first. The later one then stands
- * for both, but counts from when the first did: a member who knew only the
- * first and replaced it must not lose that. Whoever changed something in the
- * meantime did not know the later one, so there either may win.
+ * Whether later edits change each part that this one changes, so that it no
+ * longer matters. Any part can be a setting of its own in a newer version. If
+ * the parts of two values may not correspond, then `isSure` makes that a no.
+ */
+function covers(
+  later: Pair[],
+  edit: Pair,
+  isSure: boolean,
+  counts: Counts
+): boolean {
+  if (same(...edit)) {
+    return true;
+  }
+  const changed = later.filter(pair => !same(...pair));
+  const isText = (value: unknown) => typeof value === 'string';
+  const texts = changed.filter(pair => pair.every(isText));
+  const objects = changed.filter(
+    ([from, value]) =>
+      isObject(from ?? value) &&
+      isObject(value ?? from) &&
+      Array.isArray(from ?? value) === Array.isArray(value ?? from)
+  );
+  if (texts.length + objects.length < changed.length) {
+    // All of the value was replaced.
+    return true;
+  }
+  if (objects.length) {
+    const lists = [edit, ...objects].flat().filter(Array.isArray);
+    const isAlike = new Set(lists.map(item => item.length)).size < 2;
+    const pick = (pair: Pair, name: string) =>
+      pair.map(value => partOf(value, name)) as Pair;
+    if (
+      (isAlike || !isSure) &&
+      partsOf(...edit).every(name => {
+        const part = pick(edit, name);
+        return (
+          same(...part) ||
+          covers(
+            objects.map(pair => pick(pair, name)),
+            part,
+            isSure,
+            counts
+          )
+        );
+      })
+    ) {
+      return true;
+    }
+  }
+  return (
+    !!texts.length && coversText(texts as string[][], edit, isSure, counts)
+  );
+}
+
+/** The texts without what all of them have in common at the start and the end. */
+function withoutEnds(texts: string[]) {
+  const ends = texts.slice(1).map(text => sameEnds(texts[0], text));
+  const start = Math.min(...ends.map(item => item[0]));
+  const shortest = Math.min(...texts.map(text => text.length));
+  const end = Math.min(shortest - start, ...ends.map(item => item[1]));
+  return texts.map(text => text.slice(start, text.length - end));
+}
+
+function coversText(
+  later: string[][],
+  edit: Pair,
+  isSure: boolean,
+  counts: Counts
+): boolean {
+  const isText = edit.map(value => typeof value === 'string');
+  const count = isText.filter(Boolean).length;
+  if (!count) {
+    return true;
+  }
+  const all = [...edit, ...later.flat()].filter(
+    value => typeof value === 'string'
+  );
+  // If there was no text before, then the edit is also about these ends.
+  const texts = count < 2 ? all : withoutEnds(all);
+  const own = texts.slice(0, count);
+  const split = splitAlike(texts, counts);
+  if (split) {
+    // Before the first edit there may be no text.
+    const mine = isText.map((is, index) =>
+      is ? split[Math.min(index, count - 1)] : undefined
+    );
+    const others = later.map((_, index) =>
+      split.slice(count + 2 * index, count + 2 * index + 2)
+    );
+    return split[0].every((_, index) =>
+      covers(
+        others.map(pair => pair.map(item => item[index]) as Pair),
+        mine.map(item => item?.[index]) as Pair,
+        isSure,
+        counts
+      )
+    );
+  }
+  if (later.length > 1) {
+    return later.some(pair => coversText([pair], edit, isSure, counts));
+  }
+  if (texts.every(text => !countsOf(text, counts).size)) {
+    return true;
+  }
+  if (isSure) {
+    return false;
+  }
+  // Whether it changes all from the first to the last different character.
+  const [start, end] = count < 2 ? [0, 0] : sameEnds(own[0], own[1]);
+  const [first, last] = sameEnds(texts[count], texts[count + 1]);
+  return first <= start && last <= end;
+}
+
+/**
+ * How many edits are kept if some are not needed: fewer if they are long. And
+ * how many at most, because all are saved with each change.
+ */
+function limitOf(edits: Edit[]) {
+  if (edits.length < 6) {
+    return 'none';
+  }
+  const { length } = JSON.stringify(packed(edits));
+  const value = JSON.stringify(edits.at(-1)?.value ?? null);
+  if (edits.length > 64 || length > 40_000 + 2 * value.length) {
+    return 'hard';
+  }
+  return edits.length > 17 ||
+    (edits.length > 9 && length > 2000) ||
+    length > 20_000
+    ? 'soft'
+    : 'none';
+}
+
+/**
+ * Leaves out edits that are too many. What counts for a newer version is the
+ * last edit of each part, and whether another version changed that part later.
+ * So these can go, the oldest first:
+ * - An edit of which later ones of the same version change every part.
+ * - One of two edits, if no other version changed anything between them. The
+ *   later one then stands for both, but counts from when the first did: a
+ *   member who knew only the first and replaced it must not lose that. Whoever
+ *   changed something in the meantime did not know the later one, so there
+ *   either may win. Not if the later one takes back a part of the first, unless
+ *   an earlier one in the row changed it. The first in a row stays if possible.
  *
- * Two are not joined if another version changed something between them, or if
- * the later one takes back a part of the first: that still replaces what a
- * newer version had set before, unless an earlier one in the row does. For the
- * same reason the first in a row stays if possible. And the last one that the
- * object has stays, to tell which are new. If none can be joined, the oldest
- * goes.
+ * The last edit that the object has stays, to tell which are new. Only if there
+ * are far too many can one go that may still count.
  */
 function shorten(edits: Edit[], all: Edit[][], seen?: string) {
   const result = [...edits];
-  // The last change of a setting by a version replaces those before it, so
-  // what counts between them does not matter.
-  const latest = all.flatMap(item =>
-    item.filter(
-      ({ version }, index) =>
-        !item.slice(index + 1).some(next => next.version === version)
-    )
-  );
-  while (isTooMuch(result)) {
+  const counts: Counts = new Map();
+  const pairOf = (index: number): Pair => [
+    (result[index].from ?? result[index - 1])?.value,
+    result[index].value,
+  ];
+
+  const leaveOut = (index: number) => {
+    const [edit, next] = result.slice(index);
+    result.splice(index, 2, {
+      ...next,
+      from: next.from ?? asValue(edit.value),
+    });
+  };
+
+  const leaveOutCovered = (isSure: boolean) => {
+    const pairs = result.map((_, index) => pairOf(index));
+    for (const [index, edit] of result.entries()) {
+      const later = pairs.filter(
+        (_, at) => at > index && result[at].version === edit.version
+      );
+      const pair = pairs[index];
+      if (
+        nameOf(edit) === seen ||
+        !later.length ||
+        !covers(later, pair, isSure, counts)
+      ) {
+        continue;
+      }
+      // The next edit of the same parts then starts where this one did. A newer
+      // version may see no difference between the values in the meantime.
+      const next = later.find(item => covers([item], pair, isSure, counts));
+      if (next && (index || edit.from)) {
+        const [from, value] = next;
+        const start = withDifference(from, differenceOf(edit.value, pair[0]));
+        const longer: Pair = [start, value];
+        if (
+          covers([next], longer, true, counts) &&
+          covers([longer], next, true, counts)
+        ) {
+          const at = pairs.indexOf(next);
+          result[at] = { ...result[at], from: asValue(start) };
+        }
+      }
+      leaveOut(index);
+      return true;
+    }
+    return false;
+  };
+
+  const join = (isSure: boolean) => {
     const follows = result.map((next, index) => {
       const edit = result[index - 1];
       return (
         edit?.version === next.version &&
-        !latest.some(
-          other =>
-            other.version !== next.version &&
-            placeOf(other) >= placeOf(edit) &&
-            placeOf(other) <= placeOf(next)
+        !all.some(item =>
+          item.some(
+            other =>
+              other.version !== next.version &&
+              placeOf(other) >= placeOf(edit) &&
+              placeOf(other) <= placeOf(next)
+          )
         )
       );
     });
-    const find = (isLost: (values: unknown[]) => boolean) => {
-      const canJoin = follows.map((is, index) => {
-        if (!is || nameOf(result[index - 1]) === seen) {
-          return false;
-        }
-        // All values since another version changed something.
-        const start = follows.lastIndexOf(false, index);
-        const first = result[start].from ?? result[start - 1];
-        const all = [first, ...result.slice(start, index + 1)];
-        return !isLost(all.map(item => item?.value));
-      });
-      const third = canJoin.findIndex((is, index) => is && follows[index - 1]);
-      return third < 0 ? canJoin.indexOf(true) : third;
-    };
-    const checks = [
-      (all: unknown[]) => takesBack(all.slice(-3)),
-      (all: unknown[]) => takesBack(all),
-    ];
-    if (!result.some(edit => nameOf(edit) === seen)) {
-      checks.push(all => takesBack(all, false));
+    const canJoin = follows.map((is, index) => {
+      if (!is || nameOf(result[index - 1]) === seen) {
+        return false;
+      }
+      const row = result
+        .map((_, at) => pairOf(at))
+        .slice(follows.lastIndexOf(false, index), index + 1);
+      const [edit, next] = row.splice(-2);
+      const others: Pair[] = [[edit[0], next[1]], ...row];
+      return [edit, next].every(pair => covers(others, pair, isSure, counts));
+    });
+    const third = canJoin.findIndex((is, index) => is && follows[index - 1]);
+    const at = third < 0 ? canJoin.indexOf(true) : third;
+    if (at < 0) {
+      return false;
     }
-    const found = checks.map(find).find(index => index > 0) ?? -1;
-    const at = Math.max(1, found);
     const [edit, { from: before, ...next }] = result.slice(at - 1);
-    if (found < 0) {
-      // Without the oldest one, the next only needs the value before.
-      result.splice(0, 2, { ...next, from: before ?? valueOf(edit) });
-    } else {
-      const from = edit.from ?? (at > 1 ? undefined : before);
-      const since = placeOf(edit);
-      result.splice(at - 1, 2, { ...next, ...(from && { from }), since });
+    const from = edit.from ?? (at > 1 ? undefined : before);
+    const since = placeOf(edit);
+    result.splice(at - 1, 2, { ...next, ...(from && { from }), since });
+    return true;
+  };
+
+  for (;;) {
+    const limit = limitOf(result);
+    if (limit === 'none') {
+      return result;
+    }
+    if (leaveOutCovered(true) || join(true) || join(false)) {
+      continue;
+    }
+    if (limit === 'soft') {
+      return result;
+    }
+    if (!leaveOutCovered(false)) {
+      leaveOut(0);
     }
   }
-  return result;
-}
-
-/** The words of a text and what is between them, or the parts of "1x2". */
-function partsOf(value: unknown) {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  const words = value.match(/[\p{N}\p{L}]+|[^\p{N}\p{L}]+/gu) ?? [];
-  return words.length > 1 ? words : (value.match(/\p{N}+|\p{L}+/gu) ?? []);
-}
-
-/**
- * Whether the last of these values takes back what the one before it changed in
- * a part, and no earlier one changed that part. The words of two texts may not
- * correspond, and then only `ifUnclear` or a text that returns is a yes.
- */
-function takesBack(values: unknown[], ifUnclear = true): boolean {
-  const last = values.slice(-3);
-  const [from, value, next] = last;
-  if (same(from, value) || same(value, next)) {
-    return false;
-  }
-  const parts = values.map(partsOf);
-  const [first, second] = parts.slice(-3) as Settings[];
-  if (last.every(item => typeof item === 'string')) {
-    const lists = parts.filter(Array.isArray);
-    if (new Set(lists.map(item => item.length)).size > 1) {
-      const isWord = last.every(item => !/[^\p{N}\p{L}]/u.test(item));
-      return (!isWord && ifUnclear) || same(from, next);
-    }
-  }
-  const isList = parts.slice(-3).every(Array.isArray);
-  const names = Object.keys({ ...first, ...second });
-  if (
-    (isList || parts.slice(-3).every(isSettings)) &&
-    (names.length > 1 || typeof from !== 'string')
-  ) {
-    return names.some(name =>
-      takesBack(
-        parts.map(item => (item as Settings | undefined)?.[name]),
-        ifUnclear
-      )
-    );
-  }
-  return (
-    same(from, next) && values.slice(0, -2).every(item => same(item, from))
-  );
 }
 
 /**
@@ -485,9 +787,10 @@ export function writeShared(
       };
       const kept = last && !secrets.includes(name) ? editsOf(last) : [];
       const was = shorten([...kept, edit], known, state.seen[name]);
+      const saved = packed(was);
       const change: Change = { ...edit, ...was.pop(), was };
       changes.set(name, change);
-      map.set(changedKey(id) + name, change);
+      map.set(changedKey(id) + name, { ...saved.pop(), was: saved });
     }
     const versions = new Set([...changes.values()].map(item => item.version));
     // This version cannot know what the values of a newer one mean.
