@@ -10,11 +10,15 @@ import { invoke, type Lifetime, Signal } from './lifetime';
 type Frame = { id: string };
 /** The parts of AFFiNE's own presentation bar that this uses. */
 type Bar = HTMLElement & {
-  readonly _frames: Frame[];
+  /** What outlives a bar. */
+  readonly _state: {
+    source?: { frames(): Frame[]; onEnd(): void };
+    place?: { ids: string[]; index: number; isChosen?: boolean };
+  };
+  readonly indexNow: number;
   _cachedIndex: number;
   _currentFrameIndex: number;
   updateComplete: Promise<unknown>;
-  requestUpdate(): void;
   _exitPresentation(): void;
 };
 const toolName = 'frameNavigator';
@@ -83,10 +87,6 @@ export async function present(
   let bar: Bar | undefined;
   /** Whether the bar shows our frames. */
   let isOurs = false;
-  /** Chosen while the hand tool has the canvas, when there is no bar. */
-  let pending: number | undefined;
-  /** Where the current frame was among ours when the hand tool came. */
-  let place = 0;
   let ended = false;
   const end = () => {
     if (ended) {
@@ -96,10 +96,6 @@ export async function present(
     current = undefined;
     stops.forEach(stop => stop());
     registration.dispose();
-    if (bar) {
-      // From here on, the bar is AFFiNE's own again.
-      Reflect.deleteProperty(bar, '_frames');
-    }
     changes.emit(undefined);
   };
   const stop = () => {
@@ -123,8 +119,8 @@ export async function present(
     EdgelessLegacySlotIdentifier
   );
   const shown = navigatorFrameChanged.subscribe(frame => {
-    // A new bar shows a frame of its own before it knows ours.
-    if (isOurs && bar?.isConnected && frame && frame.id !== current) {
+    // The bar shows its first frame before it knows ours.
+    if (isOurs && frame && frame.id !== current) {
       current = frame.id;
       changes.emit(current);
     }
@@ -160,15 +156,8 @@ export async function present(
   }
   const follow = tool.currentToolName$.subscribe(name => {
     if (name === toolName) {
-      if (isOurs && !bar?.isConnected) {
-        attach().catch(error => {
-          console.error(error);
-          stop();
-        });
-      }
       return;
     }
-    place = bar?._currentFrameIndex ?? place;
     queueMicrotask(() => {
       const { toolType, options } = tool.currentToolOption$.peek();
       const isPaused =
@@ -195,64 +184,55 @@ export async function present(
   document.body.append(back);
   stops.push(() => back.remove());
 
+  /** AFFiNE makes a new bar each time that the hand tool gives way to it. */
+  const barNow = () => {
+    const toolbar = editor.querySelector('edgeless-toolbar-widget');
+    return (toolbar?.shadowRoot ?? toolbar)?.querySelector<Bar>(
+      'presentation-toolbar'
+    );
+  };
   const show = (index: number) => {
-    if (!bar?.isConnected) {
-      pending = index;
-    } else {
+    const shownBar = tool.currentToolName$.peek() === toolName && barNow();
+    if (shownBar) {
       // Entering full screen goes back to the cached one after a moment.
-      bar._cachedIndex = index;
-      bar._currentFrameIndex = index;
+      shownBar._cachedIndex = index;
+      shownBar._currentFrameIndex = index;
+    } else {
+      // The next bar goes on from here.
+      (bar as Bar)._state.place = {
+        ids: listed().map(({ id }) => id),
+        index,
+        isChosen: true,
+      };
     }
   };
-  /** AFFiNE makes a new bar each time that the hand tool gives way to it. */
   const attach = async () => {
     const deadline = Date.now() + barTimeout;
     let found: Bar | null | undefined;
     while (!found) {
       await frameOf();
       signal?.throwIfAborted();
-      if (isOurs && (ended || tool.currentToolName$.peek() !== toolName)) {
-        // It ended, or the hand tool is back. Then this runs again.
-        return;
-      }
       guard();
       if (ended || Date.now() > deadline) {
         throw new PluginError('unavailable', 'The presentation did not start');
       }
-      const toolbar = editor.querySelector('edgeless-toolbar-widget');
-      found = (toolbar?.shadowRoot ?? toolbar)?.querySelector<Bar>(
-        'presentation-toolbar'
-      );
+      found = barNow();
     }
-    bar = found;
     await found.updateComplete;
     signal?.throwIfAborted();
     guard();
-    Object.defineProperty(found, '_frames', {
-      configurable: true,
-      get: listed,
-    });
-    const frames = listed();
-    if (!isOurs) {
-      isOurs = true;
-      current = frames[first]?.id;
-      pending ??= first;
-    } else if (pending === undefined) {
-      const index = frames.findIndex(({ id }) => id === current);
-      if (index < 0) {
-        // It was deleted meanwhile.
-        pending = Math.max(0, Math.min(place, frames.length - 1));
-      } else if (index !== found._currentFrameIndex) {
-        pending = index;
-      }
-      // Otherwise the view stays where the user moved it: the bar shows a frame
-      // anew also when it is told the same number.
+    bar = found;
+    if (ended) {
+      return;
     }
-    if (pending !== undefined) {
-      show(pending);
-      pending = undefined;
-    }
-    found.requestUpdate();
+    bar._state.source = {
+      frames: listed,
+      // The one that ends can be in the middle of a change of the tool.
+      onEnd: () => queueMicrotask(end),
+    };
+    isOurs = true;
+    current = listed()[first]?.id;
+    show(first);
     await found.updateComplete;
   };
   try {
@@ -267,12 +247,11 @@ export async function present(
       throw new PluginError('closed', 'The presentation has ended');
     }
     guard();
-    return bar as Bar;
   };
   const step = (by: number) => {
-    const count = active()._frames.length;
-    const index = (pending ?? (bar as Bar)._currentFrameIndex) + by;
-    if (index >= 0 && index < count) {
+    active();
+    const index = (barNow() ?? (bar as Bar)).indexNow + by;
+    if (index >= 0 && index < listed().length) {
       show(index);
       return true;
     }
@@ -286,7 +265,8 @@ export async function present(
     next: () => step(1),
     previous: () => step(-1),
     goTo(id: string) {
-      const index = active()._frames.findIndex(frame => frame.id === id);
+      active();
+      const index = listed().findIndex(frame => frame.id === id);
       if (index < 0) {
         throw new PluginError('not_found', 'Unknown frame');
       }

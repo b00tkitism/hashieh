@@ -1117,6 +1117,226 @@ await check(
   }
 );
 
+const barText = page =>
+  page.evaluate(() => {
+    const toolbar = editor.querySelector('edgeless-toolbar-widget');
+    return (toolbar.shadowRoot ?? toolbar)
+      .querySelector('presentation-toolbar')
+      .shadowRoot.querySelector('.edgeless-frame-navigator-count')
+      .textContent.trim();
+  });
+/** Leave full screen as Chromium does it for Escape. */
+const leaveFull = page => page.evaluate(() => document.exitFullscreen());
+const viewAt = page =>
+  page.evaluate(() => canvas.viewport().center.map(Math.round));
+/** Runs `during` while the space bar moves the view by some pixels. */
+const move = async (page, during, by = 40) => {
+  await page.keyboard.down('Space');
+  await page.waitForTimeout(200);
+  if (by) {
+    const { x, y } = await page.evaluate(() => {
+      const { left, top } = gfx.viewport;
+      return { x: left + 300, y: top + 300 };
+    });
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - by, y, { steps: 4 });
+    await page.mouse.up();
+  }
+  await during?.();
+  await page.keyboard.up('Space');
+  await page.waitForTimeout(700);
+};
+const startShow = async (page, options) => {
+  await page.evaluate(async ({ frames, start }) => {
+    window.seen = [];
+    window.show = await canvas.present({
+      frames: frames.map(i => frames3[i]),
+      start: start === undefined ? undefined : frames3[start],
+    });
+    show.onDidChange(id => seen.push(id ? frames3.indexOf(id) : 'end'));
+  }, options);
+  await page.waitForTimeout(1000);
+};
+
+await check('the view stays where a presentation ended', async page => {
+  await open(page);
+  await frames(page);
+  for (const [order, steps] of [
+    [[1, 2], 1],
+    [[2, 0, 1], 0],
+    [[2], 0],
+  ]) {
+    await startShow(page, { frames: order });
+    for (let i = 0; i < steps; i++) {
+      await page.keyboard.press('ArrowRight');
+    }
+    await page.waitForTimeout(500);
+    const before = await viewAt(page);
+    await leaveFull(page);
+    await page.waitForTimeout(1000);
+    assert.deepEqual([order, await viewAt(page)], [order, before]);
+    assert.equal(await page.evaluate(() => seen.at(-1)), 'end');
+  }
+  // An ordinary one shows all frames again, also in the same moment.
+  await startShow(page, { frames: [2] });
+  await page.evaluate(async () => {
+    window.presentTool = gfx.tool.currentToolOption$.peek().toolType;
+    show.dispose();
+    gfx.tool.setTool(presentTool);
+  });
+  await page.waitForTimeout(1000);
+  assert.equal(await barText(page), '1 / 3');
+});
+
+await check('a move keeps the place in any order of frames', async page => {
+  await open(page);
+  await frames(page);
+  const remove = index =>
+    page.evaluate(
+      index => stores.a.deleteBlock(stores.a.getModelById(frames3[index])),
+      index
+    );
+  // One that is shown twice.
+  await startShow(page, { frames: [0, 1, 0, 2] });
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press('ArrowRight');
+  }
+  await page.waitForTimeout(500);
+  const before = await viewAt(page);
+  await move(page);
+  const moved = await viewAt(page);
+  assert(moved[0] > before[0], `${moved} is right of ${before}`);
+  assert.equal(await barText(page), '3 / 4');
+  // One chosen during a move, with another one deleted in the same move.
+  await move(page, async () => {
+    await page.evaluate(() => show.goTo(frames3[2]));
+    await remove(1);
+    assert.equal(await page.evaluate(() => show.next()), false);
+  });
+  assert.equal(await barText(page), '3 / 3');
+  assert.deepEqual(await page.evaluate(() => seen), [1, 0, 2]);
+  await page.evaluate(() => show.dispose());
+});
+
+await check('a frame deleted during a move, without plugins', async page => {
+  await open(page);
+  await frames(page);
+  await page.evaluate(() => {
+    window.remove = index =>
+      stores.a.deleteBlock(stores.a.getModelById(frames3[index]));
+    window.centers = frames3.map(id => {
+      const { x, y, w, h } = gfx.getElementById(id).elementBound;
+      return [x + w / 2, y + h / 2].map(Math.round);
+    });
+  });
+  const centers = await page.evaluate(() => centers);
+  await startShow(page, { frames: [0] });
+  await page.evaluate(() => {
+    const { toolType } = gfx.tool.currentToolOption$.peek();
+    show.dispose();
+    gfx.tool.setTool(toolType);
+  });
+  await page.waitForTimeout(1000);
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(300);
+  // One before it: the same frame stays, where the user moved the view.
+  await move(page, () => page.evaluate(() => remove(0)));
+  assert.equal(await barText(page), '1 / 2');
+  assert((await viewAt(page))[0] > centers[1][0]);
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await viewAt(page), centers[2]);
+  // The last one.
+  await move(page, () => page.evaluate(() => remove(2)));
+  assert.equal(await barText(page), '1 / 1');
+  assert.deepEqual(await viewAt(page), centers[1]);
+});
+
+await check('a presentation ends if the key is never released', async page => {
+  {
+    await open(page);
+    await frames(page);
+    // What listens to full screen, without the ones that ended.
+    await page.evaluate(() => {
+      window.listening = new Set();
+      const { addEventListener, removeEventListener } = Document.prototype;
+      document.addEventListener = function (type, fn, options) {
+        if (type === 'fullscreenchange') {
+          listening.add(fn);
+          options?.signal?.addEventListener('abort', () =>
+            listening.delete(fn)
+          );
+        }
+        return addEventListener.call(this, type, fn, options);
+      };
+      document.removeEventListener = function (type, fn, options) {
+        listening.delete(fn);
+        return removeEventListener.call(this, type, fn, options);
+      };
+    });
+    const count = () => page.evaluate(() => listening.size);
+    const first = await count();
+    await startShow(page, { frames: [1, 2] });
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(200);
+    await leaveFull(page);
+    await page.waitForTimeout(500);
+    const name = () => page.evaluate(() => gfx.tool.currentToolName$.value);
+    assert.equal(await name(), 'default');
+    assert.deepEqual(await page.evaluate(() => seen), ['end']);
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(700);
+    assert.equal(await name(), 'default');
+    assert.equal(await count(), first);
+    // A read-only note ends with the hand tool, which is no pause.
+    await page.evaluate(() => (stores.a.readonly = true));
+    await page.evaluate(() =>
+      gfx.tool.setTool(gfx.tool.currentTool$.peek().constructor)
+    );
+    for (const isMoved of [false, true]) {
+      await startShow(page, { frames: [1, 2] });
+      if (isMoved) {
+        await page.keyboard.down('Space');
+        await page.waitForTimeout(200);
+      }
+      await leaveFull(page);
+      await page.waitForTimeout(500);
+      const state = [isMoved, await name(), await count()];
+      assert.deepEqual(state, [isMoved, 'pan', first]);
+      assert.deepEqual(await page.evaluate(() => seen), ['end']);
+      await page.keyboard.up('Space');
+      await page.waitForTimeout(500);
+    }
+  }
+});
+
+await check('full screen of another part ends no presentation', async page => {
+  await open(page);
+  await frames(page);
+  await page.evaluate(() => {
+    const { requestFullscreen } = Element.prototype;
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error('No'));
+    const other = document.createElement('div');
+    document.body.append(other);
+    window.enter = () => requestFullscreen.call(other);
+  });
+  await startShow(page, { frames: [1, 2] });
+  await page.keyboard.press('ArrowRight');
+  const around = async () => {
+    await page.evaluate(() => enter());
+    await page.waitForTimeout(200);
+    await leaveFull(page);
+    await page.waitForTimeout(600);
+  };
+  await around();
+  await move(page, around, 0);
+  assert.equal(await barText(page), '2 / 2');
+  assert.deepEqual(await page.evaluate(() => seen), [2]);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => seen.at(-1) === 'end');
+});
+
 await check('a move of the view can be animated', async page => {
   await open(page);
   const move = () =>
