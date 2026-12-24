@@ -213,7 +213,7 @@ jobs:
         if: env.EXTENSIONS_REPO != ''
         with:
           repository: ${{ env.EXTENSIONS_REPO }}
-          ref: ${{ vars.EXTENSIONS_REF || (env.EXTENSIONS_REPO == 'b00tkitism/hashieh-extensions' && 'bb49c714d055e61a4231794bd6cbbb0bbbb2bd23') || '' }}
+          ref: ${{ vars.EXTENSIONS_REF || (env.EXTENSIONS_REPO == 'b00tkitism/hashieh-extensions' && 'a924c50677f3c551200859ff5a61c8c197afedb6') || '' }}
           path: extensions
           persist-credentials: false
       - name: Check plugins against this exact build
