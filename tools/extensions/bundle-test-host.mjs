@@ -4,15 +4,17 @@
 //
 //   node tools/extensions/bundle-test-host.mjs <directory of the kit>/dist
 //
-// Two scripts come out, both CommonJS:
+// Three scripts come out, all CommonJS:
 // - platform.cjs holds what a page loads once: the store, the app's note
 //   collection and the shared modules of plugins. `deps` loads them on demand.
 // - host.cjs holds the extension host. The kit runs it once for every editor,
 //   with that editor's storage and network, and gives it `deps` to require.
+// - undo.cjs holds the app's UndoManager. The kit has the Yjs of npm, which lacks
+//   the repairs of Undo that the app has as a patch.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const checkoutOfThisFile = resolve(import.meta.dirname, '../..');
@@ -161,6 +163,43 @@ const buildConfig = {
   debug: false,
 };
 
+/**
+ * Everything that Yjs exports comes from the installed Yjs, so that the notes of
+ * the host, plugins and tests have one set of classes. The rest comes from the
+ * sources of the patched one.
+ */
+const patchedUndo = directory => ({
+  name: 'patched-undo',
+  setup(build) {
+    const read = name => readFile(join(directory, 'src', name), 'utf8');
+    build.onResolve({ filter: /\/internals\.js$/ }, () => ({
+      path: 'internals',
+      namespace: 'yjs',
+      sideEffects: false,
+    }));
+    build.onLoad({ filter: /.*/, namespace: 'yjs' }, async () => {
+      const [, list] = /export \{([^}]*)\}/.exec(await read('index.js'));
+      const names = list
+        .split(',')
+        .map(name => name.trim().split(' as ').reverse().join(' as '));
+      return {
+        contents: `export {${names}} from 'yjs';\n${await read('internals.js')}`,
+        resolveDir: join(directory, 'src'),
+      };
+    });
+    // Its functions make items, with the class beside them.
+    build.onLoad({ filter: /[\\/]structs[\\/]Item\.js$/ }, async () => {
+      const [before, after] = (await read('structs/Item.js')).split(
+        'export class Item '
+      );
+      return {
+        contents: `import { Item } from 'yjs';\n${before}class PatchedItem ${after}`,
+        resolveDir: join(directory, 'src/structs'),
+      };
+    });
+  },
+});
+
 export async function bundleTestHost(checkout = checkoutOfThisFile) {
   const root = resolve(checkout);
   const require = createRequire(join(root, 'package.json'));
@@ -285,16 +324,30 @@ export async function bundleTestHost(checkout = checkoutOfThisFile) {
     ],
   });
 
+  const hostRequire = createRequire(join(root, host, 'package.json'));
+  const yjsPackage = hostRequire.resolve('yjs/package.json');
+  const yjsDirectory = dirname(yjsPackage);
+  const undoBuild = await build({
+    ...common,
+    stdin: {
+      contents: `export { UndoManager } from './src/utils/UndoManager.js';`,
+      resolveDir: yjsDirectory,
+      sourcefile: 'test-undo.js',
+      loader: 'js',
+    },
+    external: ['yjs'],
+    plugins: [patchedUndo(yjsDirectory)],
+  });
+
   const scripts = {
     'platform.cjs': platformBuild.outputFiles[0].contents,
     'host.cjs': hostBuild.outputFiles[0].contents,
+    'undo.cjs': undoBuild.outputFiles[0].contents,
   };
   const { version } = JSON.parse(
     await readFile(join(root, 'package.json'), 'utf8')
   );
-  const { version: yjs } = createRequire(join(root, host, 'package.json'))(
-    'yjs/package.json'
-  );
+  const { version: yjs } = hostRequire(yjsPackage);
   return {
     scripts,
     info: {
