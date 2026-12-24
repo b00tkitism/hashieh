@@ -950,6 +950,45 @@ test('cleanup continues when the browser lost a record', async t => {
   }
 });
 
+// WebKit refuses to read any blob once the user leaves the page, while deletions
+// still go through.
+test('cleanup deletes nothing that it cannot read while the page closes', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const device = createDevice(root);
+  for (const version of ['1.0.0', '1.1.0']) {
+    device.publish(id, version);
+    await (await device.start()).host.enable(id, true);
+  }
+  const { pruneFiles } = await loadModule('../src/catalog.ts', device.globals);
+  const approvals = ['1.0.0', '1.1.0'].map(each => device.approval(id, each));
+  const before = await device.keys(root);
+  const refuse = async () => {
+    throw new TypeError('Load failed');
+  };
+  const reads = ['text', 'arrayBuffer'].map(name =>
+    t.mock.method(Blob.prototype, name, refuse)
+  );
+  reads.push(t.mock.method(Response.prototype, 'json', refuse));
+  await pruneFiles({
+    roots: new Set([root]),
+    approvals: new Set(approvals),
+    removed: new Set(),
+    unfinished: new Set(),
+  });
+  // A catalog that moved elsewhere leaves only the approvals to go by.
+  await pruneFiles({
+    roots: new Set(),
+    approvals: new Set(approvals),
+    removed: new Set(),
+    unfinished: new Set(),
+  });
+  reads.forEach(read => read.mock.restore());
+  assert.deepEqual(await device.keys(root), before);
+  device.respond = offline;
+  const { host } = await device.start();
+  assert.equal(host.entries.get(id).status, 'configured');
+});
+
 for (const [damage, record] of [
   ['damaged', new Blob(['?'])],
   ['unreadable', new Blob(['?'], { type: lost })],

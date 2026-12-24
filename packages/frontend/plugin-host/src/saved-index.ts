@@ -19,7 +19,7 @@ type Record = {
 export type SavedIndex = Record & {
   /** Differs for every save. Earlier hosts saved none. */
   id?: string;
-  /** The browser cannot return the record. It may have lost its contents. */
+  /** The browser cannot return the record or its text, for now or for good. */
   unreadable?: boolean;
 };
 
@@ -47,7 +47,7 @@ export async function savedIndex(
     const index = await offline(url, limit, saved);
     value = index instanceof Blob ? await index.text() : index;
   } catch {
-    return { id, fetched: 0 };
+    return { id, fetched: 0, unreadable: true };
   }
   return { id, value, fetched: fetched ?? 0, latest };
 }

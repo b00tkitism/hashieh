@@ -87,12 +87,22 @@ async function parseIndex(index: Blob): Promise<unknown[]> {
   if (isHTML(index)) {
     throw new MissingCatalog(`unexpected ${index.type}`);
   }
-  let entries: unknown;
-  try {
-    entries = JSON.parse(await index.text());
-  } catch {
+  const entries = parseJSON(await index.text().catch(() => ''));
+  if (entries === undefined) {
     throw new Error(`invalid JSON (${index.type || 'no content type'})`);
   }
+  return checkEntries(entries);
+}
+
+function parseJSON(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return;
+  }
+}
+
+function checkEntries(entries: unknown): unknown[] {
   if (!Array.isArray(entries)) {
     throw new Error('Expected plugin array');
   }
@@ -102,10 +112,14 @@ async function parseIndex(index: Blob): Promise<unknown[]> {
   return entries;
 }
 
+// Not through a Blob: reading one can fail while the page closes, and the
+// cleanup would take that for an empty catalog.
 function parseSaved(index: SavedIndex['value']) {
-  return typeof index === 'string'
-    ? parseIndex(new Blob([index])).catch(() => [])
-    : [];
+  try {
+    return typeof index === 'string' ? checkEntries(parseJSON(index)) : [];
+  } catch {
+    return [];
+  }
 }
 
 function releaseIssue(
@@ -279,17 +293,14 @@ function indexWriter(
     if (latest === undefined) {
       return;
     }
-    const entries = await parseSaved(latest);
+    const entries = parseSaved(latest);
     const incomplete = await findIncomplete(entries);
     const time = own ? fetched : current.fetched;
     if (!incomplete.size) {
       return { value: latest, fetched: time };
     }
     const previous = new Map(
-      (await parseSaved(current.value)).map(old => [
-        (old as CatalogEntry)?.id,
-        old,
-      ])
+      parseSaved(current.value).map(old => [(old as CatalogEntry)?.id, old])
     );
     const mixed = JSON.stringify(
       entries.map(listed => {
@@ -331,7 +342,7 @@ function indexWriter(
       manifests.clear();
       return true;
     }
-    return !!entry && lists(await parseSaved(saved), root, entry, client);
+    return !!entry && lists(parseSaved(saved), root, entry, client);
   };
 }
 
@@ -366,7 +377,7 @@ async function lists(
 /** The catalog of the last start. It works without the server. */
 async function readSavedCatalog(root: string, client?: Client) {
   const index = await savedIndex(indexURL(root), limits.index);
-  const entries = await parseSaved(index.value);
+  const entries = parseSaved(index.value);
   const list = new Map<string, CatalogEntry | undefined>();
   for (const value of entries) {
     const entry = readEntry(value);
@@ -1059,10 +1070,7 @@ export function pruneFiles(
         }
         continue;
       }
-      const entries = [
-        ...(await parseSaved(index.value)),
-        ...(await parseSaved(index.latest)),
-      ];
+      const entries = [...parseSaved(index.value), ...parseSaved(index.latest)];
       const releases = entries.flatMap(value => {
         const entry = readEntry(value);
         const others = Array.isArray(entry?.releases) ? entry.releases : [];
@@ -1092,11 +1100,25 @@ export function pruneFiles(
       if (approvals.has(approval)) {
         // A record that cannot be read must not stop the cleanup.
         const saved = await offline(key, limits.index).catch(() => undefined);
-        const entry =
-          saved instanceof Blob &&
-          readEntry(await new Response(saved).json().catch(() => undefined));
+        if (!(saved instanceof Blob)) {
+          continue;
+        }
+        const root = new URL('..', base).href;
+        const text = await saved.text().catch(() => undefined);
+        if (text === undefined) {
+          // WebKit reads no blob while the user leaves the page, but it still
+          // deletes. Any file of this plugin may be in use.
+          keep.add(indexURL(root));
+          for (const other of keys) {
+            if (other.startsWith(base)) {
+              keep.add(other);
+            }
+          }
+          continue;
+        }
+        const entry = readEntry(parseJSON(text));
         if (entry) {
-          retain(new URL('..', base).href, base, entry, approval);
+          retain(root, base, entry, approval);
         }
       }
     }
