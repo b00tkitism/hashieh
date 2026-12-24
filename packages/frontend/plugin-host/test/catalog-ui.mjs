@@ -432,6 +432,8 @@ async function checkFaults(page, other, platform) {
     await updated();
     await running('1.2.0');
     await other
+      // Screen readers get the same text from an element of its own.
+      .locator('.ext-toast-text')
       .getByText('Changed in another window and stopped here: Catalog fixture')
       .waitFor();
     await other.waitForFunction(() => !window.catalogFixture);
