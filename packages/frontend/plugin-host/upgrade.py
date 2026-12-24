@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 UPSTREAM = "https://github.com/toeverything/AFFiNE.git"
 HOST = "packages/frontend/plugin-host/"
 SAVED = HOST + "upgrades/"
+REVIEWED = "reviewed.txt"
 WORKSPACE = {"yarn.lock", "tools/utils/src/workspace.gen.ts"}
 PROJECT = "packages/frontend/apps/ios/App/App.xcodeproj/project.pbxproj"
 RESOURCES = "packages/frontend/i18n/src/resources/"
@@ -576,15 +577,17 @@ def definitions(repo, tree, names):
 
 
 def changed_definitions(repo, folders, base, target, tree):
-    """Name what AFFiNE changed below our Rust code since a person last looked."""
-    seen = next((commit for _, commit, place in folders if place == "inside"), base)
+    """Name what AFFiNE changed below our Rust code since a person last looked at it."""
     names = names_used(repo, target, tree)
-    old, new = definitions(repo, seen, names), definitions(repo, target, names)
-    changed = []
-    for name in sorted(old):
-        if old[name] != new.get(name):
-            changed.append("\n    ".join([name, *difference(old[name], new.get(name, "(gone)"))]))
-    return changed
+    old, new = definitions(repo, base, names), definitions(repo, target, names)
+    for folder, commit, place in reversed(folders):
+        if place == "inside" and (folder / REVIEWED).exists():
+            # Code of ours that is newer than this list can use other names.
+            then = definitions(repo, commit, names)
+            old.update((name, then.get(name, "(gone)"))
+                       for name in (folder / REVIEWED).read_text("utf-8").splitlines() if name in names)
+    return ["\n    ".join([name, *difference(old[name], new.get(name, "(gone)"))])
+            for name in sorted(old) if old[name] != new.get(name, "(gone)")]
 
 
 # One run
@@ -845,9 +848,10 @@ def remember(repo, source, move, final, drop, note):
                 (other / (path + ".patch")).unlink(missing_ok=True)
     if changed:
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "reviewed.txt").write_text(
-            "AFFiNE changed these since the last move. Our Rust code was checked against them.\n\n"
-            + "\n".join(changed) + "\n", "utf-8")
+        file = folder / REVIEWED
+        before = file.read_text("utf-8") if file.exists() else (
+            "AFFiNE changed these since the last move. Our Rust code was checked against them.\n\n")
+        file.write_text(before + "\n".join(changed) + "\n", "utf-8")
     print("Saved in", folder)
 
 

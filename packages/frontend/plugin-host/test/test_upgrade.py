@@ -427,9 +427,9 @@ class UpgradeTest(unittest.TestCase):
         shutil.rmtree(folder)
 
     def test_a_result_does_not_sign_off_limits_unseen(self):
-        limit = "const MAX_THINGS: usize = %d;\n"
-        self.grow({RUST + "limits.rs": limit % 10}, {RUST + "ours.rs": "fn a() {}\n"})
-        target = self.upstream({RUST + "limits.rs": limit % 5})
+        limit = "const MAX_THINGS: usize = %d;\nconst MAX_OTHERS: usize = %d;\n"
+        self.grow({RUST + "limits.rs": limit % (10, 10)}, {RUST + "ours.rs": "fn a() {}\n"})
+        target = self.upstream({RUST + "limits.rs": limit % (5, 5)})
         rehearse(self.repo, target, "ext-upgrade-limits")
         git(self.repo, "switch", "ext-upgrade-limits")
         self.commit({RUST + "ours.rs": "fn a() { MAX_THINGS }\n"})
@@ -439,8 +439,17 @@ class UpgradeTest(unittest.TestCase):
         self.assertFalse((self.repo / SAVED).exists())
         folder, = self.kept.iterdir()
         go_on(self.repo, folder, (), None)
-        self.assertIn("MAX_THINGS: usize = 5", (self.repo / SAVED / target[:10] / "reviewed.txt").read_text())
         rehearse(self.repo, target)
+        # New code of ours uses a limit that nobody has looked at.
+        self.release = self.commit({RUST + "new.rs": "fn b() { MAX_OTHERS }\n"}, SAVED)
+        with self.assertRaises(NeedsPerson) as stopped:
+            rehearse(self.repo, target)
+        self.assertIn("-const MAX_OTHERS: usize = 10;", str(stopped.exception))
+        self.assertNotIn("MAX_THINGS", str(stopped.exception))
+        folder, = self.kept.iterdir()
+        go_on(self.repo, folder, (), None)
+        reviewed = (self.repo / SAVED / target[:10] / "reviewed.txt").read_text()
+        self.assertRegex(reviewed, "(?s)MAX_THINGS: usize = 5.*MAX_OTHERS: usize = 5")
 
     def test_github_shows_the_files_to_everyone(self):
         with patch.dict("os.environ", GITHUB_ACTIONS="true"), contextlib.redirect_stdout(io.StringIO()) as out:
