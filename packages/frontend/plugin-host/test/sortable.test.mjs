@@ -397,8 +397,9 @@ test('an item of a tree cannot be moved into itself', async t => {
     });
   }
   x.focus();
-  // Left and right go to another list, here only the one inside the item.
-  for (const key of [' ', 'ArrowRight', 'ArrowLeft', ' ']) {
+  // Right goes to the next list, here only the one inside the item. A further
+  // Left would come back, and hide that it was entered.
+  for (const key of [' ', 'ArrowRight', ' ']) {
     x.dispatchEvent(
       new window.KeyboardEvent('keydown', { key, bubbles: true })
     );
