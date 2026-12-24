@@ -38,6 +38,18 @@ const scrollEnds = 100;
 const valid = (count: unknown) =>
   Number.isSafeInteger(count) && (count as number) >= 0;
 const focus = (element: HTMLElement) => element.focus({ preventScroll: true });
+/** Whether the control that has the focus does not show, so that it loses it. */
+function isHidden(focused: Element | null) {
+  let shown = focused;
+  while (shown?.shadowRoot?.activeElement) {
+    shown = shown.shadowRoot.activeElement;
+  }
+  // Without a box of its own, as a web component can be, it shows as its parent.
+  while (shown && getComputedStyle(shown).display === 'contents') {
+    shown = shown.parentElement;
+  }
+  return shown?.checkVisibility?.({ visibilityProperty: true }) === false;
+}
 const contentOf = ({ element }: Row) =>
   element.firstElementChild as HTMLElement | null;
 
@@ -226,11 +238,7 @@ export function virtualLists(lifetime: Lifetime) {
       invoke(() => refresh(content, row.index), 'Row refresh failed');
       refreshing = false;
       const { activeElement, body } = document;
-      if (
-        held &&
-        ((activeElement ?? body) === body ||
-          focused()?.checkVisibility?.() === false)
-      ) {
+      if (held && ((activeElement ?? body) === body || isHidden(focused()))) {
         // The control is gone or hidden, as when an edit ends.
         focus(row.element);
       }

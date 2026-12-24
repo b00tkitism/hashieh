@@ -1934,6 +1934,98 @@ await check(
   }
 );
 
+/** Rows whose field is a web component, which has no box of its own. */
+const componentRows = (page, how) =>
+  page.evaluate(how => {
+    const make = (mode, content) => {
+      const host = document.createElement('div');
+      const root = host.attachShadow({ mode });
+      root.innerHTML = '<style>:host { display: contents }</style>';
+      root.append(content);
+      return host;
+    };
+    window.data = ['', '', ''];
+    window.fields = [];
+    window.hide = () => {};
+    window.list = ui.controls.virtualList({
+      count: 3,
+      estimateSize: 40,
+      key: index => index,
+      render: index => {
+        const field = document.createElement('input');
+        field.oninput = () => {
+          data[index] = field.value;
+          list.update();
+        };
+        fields[index] = field;
+        const row = document.createElement('div');
+        let content = field;
+        if (how === 'slotted') {
+          content = make('open', document.createElement('slot'));
+          content.append(field);
+        } else {
+          content = make(how === 'closed' ? 'closed' : 'open', field);
+          if (how === 'nested') {
+            content = make('open', content);
+          }
+        }
+        row.append(content);
+        return row;
+      },
+      refresh: (row, index) => {
+        if (fields[index].value !== data[index]) {
+          fields[index].value = data[index];
+        }
+        if (index === 1) {
+          hide(row.firstElementChild, fields[index]);
+        }
+      },
+    });
+    document.body.append(list);
+  }, how);
+
+for (const how of ['open', 'closed', 'nested', 'slotted']) {
+  await check(
+    `typing goes on in a component without a box: ${how}`,
+    async page => {
+      await componentRows(page, how);
+      await page.evaluate(() => fields[1].focus());
+      await page.keyboard.type('hel');
+      // As by a timer or a sync.
+      await page.evaluate(() => list.update());
+      await page.keyboard.type('lo');
+      assert.deepEqual(await page.evaluate(() => data), ['', 'hello', '']);
+    }
+  );
+  for (const [what, hide] of Object.entries({
+    'the component': host => (host.style.display = 'none'),
+    'its row': host => (host.parentElement.style.display = 'none'),
+    // What a closed component does inside cannot be seen.
+    ...(how !== 'closed' && {
+      'the field in it': (_, field) => (field.style.display = 'none'),
+      'the field in it by visibility': (_, field) =>
+        (field.style.visibility = 'hidden'),
+    }),
+  })) {
+    await check(
+      `hiding ${what} gives the focus to the row: ${how}`,
+      async page => {
+        await componentRows(page, how);
+        await page.evaluate(hide => {
+          fields[1].focus();
+          window.hide = (0, eval)(hide);
+          list.update();
+        }, String(hide));
+        await page.waitForTimeout(50);
+        assert.equal(
+          await page.evaluate(() => document.activeElement.ariaPosInSet),
+          '2'
+        );
+      }
+    );
+  }
+}
+
 for (const key of ['Enter', 'Escape']) {
   await check(
     `with refresh, ${key} closes the field of a row, which gets the focus`,
