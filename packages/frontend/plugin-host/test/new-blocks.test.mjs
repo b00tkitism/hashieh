@@ -1072,6 +1072,126 @@ for (const shown of [false, true]) {
     assert(doc.block(a));
     modelsOf(page.store);
   });
+
+  test(`a failed edit in a transaction of the app leaves no trace in ${where} note`, async t => {
+    const page = await open(t, { shown });
+    const { doc, note, find } = page;
+    const [one, two] = ['one', 'two'].map(find);
+    // A listener, for example of the selection, can run at any moment.
+    const fail = () => {
+      for (const edit of [
+        () => doc.updateBlock('gone', { type: 'h1' }),
+        () => {
+          doc.moveBlock(two, one);
+          doc.insertBlock(one, line('x'));
+          doc.deleteBlock('gone');
+        },
+      ]) {
+        assert.throws(() => doc.transact(edit), { code: 'not_found' });
+      }
+    };
+    const add = text => {
+      const props = { text: new Y.Text(text) };
+      return page.store.addBlock('affine:paragraph', props, note, 1);
+    };
+    const ids = {};
+    assert.equal(doc.parent(one), note);
+    page.store.transact(() => {
+      ids.a = add('a');
+      fail();
+      ids.b = add('b');
+    });
+    assert.equal(doc.parent(ids.a), note);
+    assert.equal(doc.parent(ids.b), note);
+    doc.transact(() => {
+      doc.moveBlock(ids.a, { before: one });
+      doc.moveBlock(one, { after: ids.b });
+      doc.deleteBlock(ids.b);
+    });
+    assert.deepEqual(page.tree(), ['note', 'a', 'one', 'two']);
+    const { store } = page;
+    store.transact(() => {
+      store.moveBlocks([two], one);
+      store.deleteBlock(ids.a);
+      fail();
+      ids.c = add('c');
+      store.moveBlocks([ids.c], two);
+      fail();
+    });
+    assert.equal(doc.parent(two), one);
+    assert.equal(doc.parent(ids.c), two);
+    assert.throws(() => doc.transact(() => doc.moveBlock(one, ids.c)), invalid);
+    doc.transact(() => doc.moveBlock(ids.c, { after: one }));
+    assert.deepEqual(page.tree(), ['note', ['one', 'two'], 'c']);
+    modelsOf(page.store);
+  });
+
+  test(`a listener can edit what comes from another device in ${where} note`, async t => {
+    const [left, right] = await openTwo(t, { shown });
+    const { doc, note, find } = left;
+    const one = find('one');
+    const logged = t.mock.method(console, 'error', () => {});
+    let run = 0;
+    const watch = doc.watchRecords(one, ({ source }) => {
+      if (source === 'plugin') {
+        return;
+      }
+      const { a, card: own, gone, broken } = doc.records(one).get('ids');
+      doc.transact(() => {
+        doc.updateBlock(a, { type: 'h1' });
+        doc.setText(a, 'changed');
+        doc.insertBlock(a, line('in a'));
+        doc.updateCustomBlock(own, { props: { count: 1 } });
+        doc.moveBlock(own, { before: a });
+        doc.moveBlock(one, { after: a });
+        doc.deleteBlock(gone);
+        for (const edit of [
+          () => doc.updateBlock(broken, { type: 'h1' }),
+          () => doc.moveBlock(broken, note),
+        ]) {
+          assert.throws(edit, { code: 'unavailable' });
+        }
+        assert.throws(() => doc.moveBlock(one, broken), { code: 'not_found' });
+      });
+      run++;
+    });
+    t.after(() => watch.dispose());
+    right.doc.transact(() => {
+      const ids = { broken: 'broken' };
+      ids.a = right.doc.insertBlock(note, line('a'));
+      ids.card = right.doc.insertCustomBlock(card('card'), { after: ids.a });
+      ids.gone = right.doc.insertBlock(note, line('gone'));
+      // Without `sys:id`.
+      const blocks = right.document.spaceDoc.getMap('blocks');
+      const broken = [
+        ['sys:flavour', 'affine:paragraph'],
+        ['sys:children', new Y.Array()],
+        ['prop:text', new Y.Text('broken')],
+      ];
+      blocks.set('broken', new Y.Map(broken));
+      blocks.get(note).get('sys:children').push(['broken']);
+      right.doc.records(one).set('ids', ids);
+    });
+    sync(left, right);
+    assert.equal(run, 1);
+    sync(left, right);
+    assert.deepEqual(left.data(), right.data());
+    // Only the block that cannot be read is reported.
+    const errors = logged.mock.calls.map(call => String(call.arguments[0]));
+    assert(errors.some(error => /block id is not found/.test(error)));
+    assert(!errors.some(error => /listener|event/i.test(error)), `${errors}`);
+    for (const page of [left, right]) {
+      page.doc.transact(() => page.doc.deleteBlock('broken'));
+      assert.deepEqual(page.tree(), [
+        'note',
+        'two',
+        ['card', '[card]'],
+        ['changed', 'in a'],
+        'one',
+      ]);
+      modelsOf(page.store);
+    }
+  });
 }
 
 test('a custom block that does not fit is refused as invalid', async t => {

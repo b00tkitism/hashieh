@@ -29,11 +29,28 @@ function create(blocks, id, flavour, children = []) {
     ])
   );
 }
-function open(t) {
+function open(t, client) {
   const doc = new Y.Doc();
+  if (client) {
+    // Which of two edits comes first depends on it. Yjs takes a random one when
+    // an update arrives in the middle of an edit.
+    Object.defineProperty(doc, 'clientID', { get: () => client, set() {} });
+  }
   t.after(() => doc.destroy());
   const blocks = doc.getMap('blocks');
   return { doc, blocks, listOf: id => blocks.get(id).get('sys:children') };
+}
+
+/** What the other device has, also in the middle of an edit. */
+function receive({ doc, blocks }, other) {
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(other.doc));
+  // Yjs forgets its cached positions in lists only when the edit ends.
+  blocks.forEach(block => {
+    const list = block.get('sys:children');
+    if (list) {
+      list._searchMarker.length = 0;
+    }
+  });
 }
 
 /** The same answers, searched in the shared data. */
@@ -56,20 +73,18 @@ function check(blocks, tree, what) {
   assert.equal(tree.page, pages.at(-1)?.[0], what);
 }
 
-test('the tree follows every way to change a note', t => {
-  let seed = 7;
-  const random = max => {
+/** The same numbers in every run. */
+function numbers(seed) {
+  return max => {
     seed = (seed * 48271) % 2147483647;
     return seed % max;
   };
-  const pages = [open(t), open(t)];
-  // Which of two edits comes first depends on these.
-  pages.forEach(({ doc }, index) => (doc.clientID = index + 1));
-  const trees = pages.map(({ blocks }) => BlockTree.of(blocks));
-  assert.equal(BlockTree.of(pages[0].blocks), trees[0]);
-  const [undo] = pages.map(({ blocks }) => new Y.UndoManager(blocks));
+}
+
+/** Adds, moves and deletes blocks, and leaves some in odd places. */
+function changes(random) {
   let count = 0;
-  const change = ({ blocks, listOf }) => {
+  return ({ blocks, listOf }) => {
     const ids = [...blocks.keys()];
     const id = ids[random(ids.length)];
     const kind = random(8);
@@ -94,6 +109,15 @@ test('the tree follows every way to change a note', t => {
       blocks.get(id).set('sys:children', Y.Array.from(ids.slice(0, 2)));
     }
   };
+}
+
+test('the tree follows every way to change a note', t => {
+  const random = numbers(7);
+  const pages = [open(t, 1), open(t, 2)];
+  const trees = pages.map(({ blocks }) => BlockTree.of(blocks));
+  assert.equal(BlockTree.of(pages[0].blocks), trees[0]);
+  const [undo] = pages.map(({ blocks }) => new Y.UndoManager(blocks));
+  const change = changes(random);
   for (let i = 0; i < 400; i++) {
     const at = random(2);
     const { doc, blocks } = pages[at];
@@ -124,7 +148,7 @@ test('the tree follows every way to change a note', t => {
       doc.transact(() => {
         change(pages[at]);
         check(blocks, trees[at], `${what}, before the update`);
-        Y.applyUpdate(doc, Y.encodeStateAsUpdate(pages[1 - at].doc));
+        receive(pages[at], pages[1 - at]);
         check(blocks, trees[at], `${what}, after the update`);
         change(pages[at]);
         check(blocks, trees[at], `${what}, at the end`);
@@ -187,4 +211,81 @@ test('blocks that hold each other end no search', t => {
   tree.keepOnly('a', 'c', 2);
   assert.deepEqual(blocks.get('c').get('sys:children').toArray(), ['b', 'a']);
   assert.deepEqual(tree.parentsOf('a'), ['c']);
+});
+
+test('a failed write in a transaction of the app was never there', t => {
+  const rounds = Number(process.env.BA_ROUNDS ?? 300);
+  let unread = 0;
+  for (let round = 1; round <= rounds; round++) {
+    const random = numbers(round);
+    const change = changes(random);
+    const [page, other] = [open(t, 1), open(t, 2)];
+    const { doc, blocks } = page;
+    for (let i = random(10); i >= 0; i--) {
+      change(page);
+    }
+    receive(other, page);
+    // Nobody may have asked before, or not since the last change.
+    let tree = random(4) ? BlockTree.of(blocks) : undefined;
+    let isRead = true;
+    const read = what => {
+      tree ??= BlockTree.of(blocks);
+      check(blocks, tree, `round ${round}, ${what}`);
+      isRead = true;
+    };
+    const write = () => {
+      for (let i = random(4); i > 0; i--) {
+        change(page);
+        isRead = false;
+        if (!random(3)) {
+          read('writing');
+        }
+      }
+    };
+    const fail = () => {
+      unread += !isRead;
+      const before = blocks.toJSON();
+      assert.throws(
+        () =>
+          transact(doc, 'org.example.test', () => {
+            write();
+            throw new Error('Taken back');
+          }),
+        /Taken back/
+      );
+      assert.deepEqual(blocks.toJSON(), before);
+      isRead = false;
+    };
+    const update = () => {
+      change(other);
+      receive(page, other);
+      isRead = false;
+    };
+    // A listener writes while the app's transaction still reports, and the
+    // transactions of other listeners wait for their turn.
+    const answer = () => {
+      if (!random(3)) {
+        doc.transact(write);
+        fail();
+        doc.transact(write);
+      }
+    };
+    blocks.observeDeep(answer);
+    for (let i = 0; i < 4; i++) {
+      doc.transact(() => {
+        for (let j = random(6); j >= 0; j--) {
+          [write, fail, fail, update][random(4)]();
+          if (random(2)) {
+            read(`step ${i}.${j}`);
+          }
+        }
+      });
+      if (random(2)) {
+        read(`step ${i}`);
+      }
+    }
+    blocks.unobserveDeep(answer);
+    read('at the end');
+  }
+  assert(unread > rounds);
 });

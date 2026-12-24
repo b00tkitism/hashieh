@@ -37,11 +37,7 @@ export class BlockTree {
   /** A write has failed. What it did is gone, and Yjs tells nobody. */
   static rolledBack(doc: Y.Doc) {
     const blocks = doc.getMap<Y.Map<unknown>>('blocks');
-    const tree = trees.get(blocks);
-    tree?.running.forEach((state, transaction) => {
-      state.ids.forEach(id => tree.read(id));
-      tree.skip(transaction, state);
-    });
+    trees.get(blocks)?.rewind();
   }
 
   private readonly lists = new Map<string, readonly string[]>();
@@ -56,32 +52,40 @@ export class BlockTree {
     const { doc } = blocks;
     const begin = (transaction: Y.Transaction) => {
       const clocks = new Map(transaction.beforeState);
-      const state = { ids: new Set<string>(), clocks, deleted: new Map() };
-      this.running.set(transaction, state);
-      return state;
+      this.running.set(transaction, {
+        ids: new Set(),
+        clocks,
+        deleted: new Map(),
+      });
     };
     if (doc?._transaction) {
-      this.skip(doc._transaction, begin(doc._transaction));
+      // All that it has done is known, but can still be taken back.
+      begin(doc._transaction);
     }
     doc?.on('beforeTransaction', begin);
     // Before any listener can ask. Others can have written since it ended.
     doc?.on('beforeObserverCalls', transaction => {
-      this.update(transaction);
+      this.update();
       this.running.delete(transaction);
     });
   }
 
-  /** Everything up to now is known. */
-  private skip({ doc, deleteSet }: Y.Transaction, state: Running) {
-    state.clocks = new Map(
-      [...doc.store.clients].map(([client, structs]) => [
-        client,
-        endOf(structs),
-      ])
-    );
-    state.deleted = new Map(
-      [...deleteSet.clients].map(([client, { length }]) => [client, length])
-    );
+  // The app may have written earlier in the same transaction, and nobody may
+  // have asked since. So go back to where the failed write began, if it was read
+  // at all, and never forward: only `update` can say that something is known.
+  private rewind() {
+    for (const [transaction, { ids, clocks, deleted }] of this.running) {
+      const { doc, deleteSet } = transaction;
+      for (const [client, clock] of clocks) {
+        const structs = doc.store.clients.get(client);
+        clocks.set(client, structs ? Math.min(clock, endOf(structs)) : 0);
+      }
+      for (const [client, count] of deleted) {
+        const { length } = deleteSet.clients.get(client) ?? [];
+        deleted.set(client, Math.min(count, length ?? 0));
+      }
+      ids.forEach(id => this.read(id));
+    }
   }
 
   private count(child: string, parent: string, change: number) {
@@ -150,7 +154,7 @@ export class BlockTree {
 
   // Yjs says what has changed only when a transaction ends. A plugin can add
   // thousands of blocks in one, so look only at what is new since the last time.
-  private update(ended?: Y.Transaction) {
+  private update() {
     for (const [transaction, { ids, clocks, deleted }] of this.running) {
       const { clients } = transaction.doc.store;
       const fresh = new Set<string>();
@@ -176,8 +180,8 @@ export class BlockTree {
           clocks.set(client, to);
         }
       }
-      // Yjs has put them in another order when it ends.
-      const isSorted = transaction === ended;
+      // Yjs puts them in another order when it ends, and then sets this.
+      const isSorted = transaction.afterState.size > 0;
       for (const [client, items] of transaction.deleteSet.clients) {
         const from = isSorted ? 0 : (deleted.get(client) ?? 0);
         for (let at = from; at < items.length; at++) {
