@@ -830,6 +830,223 @@ await check(
   }
 );
 
+/**
+ * A list of items with a quantity field each, drawn again on leaving a field,
+ * with the new count: an item at zero is removed and more than ten splits in two.
+ * `window.asked` are the rows that were drawn although there is no item.
+ */
+const quantities = page =>
+  page.evaluate(() => {
+    ui.openPanel('Quantities', el => {
+      const items = ['na', 'nb', 'nc'].map(name => ({ name, n: '' }));
+      window.asked = [];
+      const list = ui.controls.virtualList({
+        count: items.length,
+        estimateSize: 40,
+        render: index => {
+          const row = document.createElement('div');
+          const item = items[index];
+          if (!item) {
+            window.asked.push(index);
+            return row;
+          }
+          const field = document.createElement('input');
+          field.type = 'number';
+          field.defaultValue = item.n;
+          field.dataset.k = item.name;
+          // For a live total.
+          field.oninput = () => {
+            item.n = field.value;
+            list.update();
+          };
+          field.onchange = () => {
+            if (field.value === '0') {
+              items.splice(index, 1);
+            } else {
+              items.push({ name: 'new', n: '' });
+            }
+            list.update(items.length);
+            if (field.value === '99') list.scrollToIndex(items.length - 1);
+          };
+          const star = document.createElement('button');
+          star.textContent = 'Star';
+          star.dataset.k = 'star' + item.name;
+          star.onclick = () => list.update();
+          row.append(field, star);
+          return row;
+        },
+      });
+      el.append(list);
+      window.list = list;
+      return { dispose() {} };
+    });
+  });
+const drawnRows = page =>
+  page.evaluate(() =>
+    [...window.list.querySelectorAll('input')].map(input => input.dataset.k)
+  );
+
+for (const [name, typed, leave, rows] of [
+  ['an added row, on a button', '5', 'starna', ['na', 'nb', 'nc', 'new']],
+  ['an added row, on Tab', '5', 'Tab', ['na', 'nb', 'nc', 'new']],
+  ['a removed row, on Tab', '0', 'Tab', ['nb', 'nc']],
+  ['a removed row, on a button', '0', 'starnb', ['nb', 'nc']],
+]) {
+  await check(`a second update keeps the new count of ${name}`, async page => {
+    await quantities(page);
+    await page.locator('[data-k=na]').click();
+    await page.keyboard.type(typed);
+    if (leave === 'Tab') {
+      await page.keyboard.press('Tab');
+    } else {
+      await page.locator(`[data-k=${leave}]`).click({ delay: 80 });
+    }
+    await page.waitForTimeout(100);
+    assert.deepEqual(await drawnRows(page), rows);
+    assert.deepEqual(await page.evaluate(() => window.asked), []);
+  });
+}
+
+await check('a row to show is not forgotten by a second update', async page => {
+  await quantities(page);
+  await page.evaluate(() => (window.list.style.height = '60px'));
+  await page.locator('[data-k=na]').click();
+  await page.keyboard.type('99');
+  await page.locator('[data-k=starna]').click({ delay: 80 });
+  await page.waitForTimeout(100);
+  assert(await page.evaluate(() => window.list.scrollTop > 0));
+});
+
+await check(
+  'a scroll before the delayed draw asks no removed row',
+  async page => {
+    await quantities(page);
+    await page.locator('[data-k=na]').click();
+    await page.keyboard.type('0');
+    await page.evaluate(() => {
+      const field = document.activeElement;
+      // As a scroll between leaving the field and the draw does.
+      field.addEventListener('change', () =>
+        window.list.dispatchEvent(new Event('scroll'))
+      );
+    });
+    await page.evaluate(() => (window.list.style.height = '30px'));
+    await page.locator('[data-k=starnb]').focus();
+    await page.waitForTimeout(100);
+    assert.deepEqual(await page.evaluate(() => window.asked), []);
+  }
+);
+
+/**
+ * An editable note in each of two rows, saved on input. `window.data` is what
+ * was stored of the first one.
+ */
+const notes = (page, read, write, initial = '', shadow = false) =>
+  page.evaluate(
+    ([read, write, initial, shadow]) => {
+      ui.openPanel('Notes', el => {
+        const data = [initial, ''];
+        window.data = data;
+        const list = ui.controls.virtualList({
+          count: 2,
+          estimateSize: 60,
+          render: index => {
+            const note = document.createElement('div');
+            note.contentEditable = 'true';
+            note.style.cssText = 'white-space: pre-wrap; min-height: 2em';
+            note[write] = data[index];
+            note.dataset.k = 'note' + index;
+            note.oninput = () => {
+              data[index] = note[read];
+              list.update();
+            };
+            return note;
+          },
+        });
+        if (shadow) {
+          const host = document.createElement('div');
+          host.attachShadow({ mode: 'open' }).append(list);
+          el.append(host);
+        } else {
+          el.append(list);
+        }
+        return { dispose() {} };
+      });
+    },
+    [read, write, initial, shadow]
+  );
+const press = async (page, keys) => {
+  for (const key of keys) {
+    if (/^((Shift\+)?Enter|Home|End|Arrow\w+)$/.test(key)) {
+      await page.keyboard.press(key);
+    } else {
+      await page.keyboard.type(key);
+    }
+    await page.waitForTimeout(20);
+  }
+};
+
+for (const [name, keys, html] of [
+  ['at the end', ['ab', 'Enter', 'cd'], 'ab<div>cd</div>'],
+  ['twice', ['a', 'Enter', 'Enter', 'b'], 'a<div><br></div><div>b</div>'],
+  [
+    'in the middle of a line',
+    ['abcd', 'Home', 'ArrowRight', 'ArrowRight', 'Enter', 'XY'],
+    'ab<div>XYcd</div>',
+  ],
+  [
+    'and back to the line before',
+    ['ab', 'Enter', 'cd', 'ArrowUp', 'End', 'ef'],
+    'abef<div>cd</div>',
+  ],
+]) {
+  await check(`Enter ${name} in an editable note starts a line`, async page => {
+    await notes(page, 'innerHTML', 'innerHTML');
+    await page.locator('[data-k=note0]').click();
+    await press(page, keys);
+    assert.equal(await page.evaluate(() => window.data[0]), html);
+  });
+}
+
+await check('a line break and a list item in an editable note', async page => {
+  await notes(page, 'innerHTML', 'innerHTML', '<ul><li>one</li></ul>');
+  await page.locator('[data-k=note0] li').click();
+  await press(page, ['End', 'Enter', 'two', 'Shift+Enter', 'three']);
+  assert.equal(
+    await page.evaluate(() => window.data[0]),
+    '<ul><li>one</li><li>two\nthree</li></ul>'
+  );
+});
+
+await check('Enter in an editable note in a shadow root', async page => {
+  await notes(page, 'innerHTML', 'innerHTML', '', true);
+  await page.locator('[data-k=note0]').click();
+  await press(page, [
+    'abcd',
+    'Home',
+    'ArrowRight',
+    'ArrowRight',
+    'Enter',
+    'XY',
+  ]);
+  await page.locator('[data-k=note1]').click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.evaluate(() => window.data[0]), 'ab<div>XYcd</div>');
+});
+
+// A plugin that keeps the text of the lines, not their markup.
+for (const write of ['innerText', 'textContent']) {
+  await check(`a new line goes on in a note set as ${write}`, async page => {
+    await notes(page, 'innerText', write);
+    await page.locator('[data-k=note0]').click();
+    await press(page, ['ab', 'Enter', 'cd']);
+    assert.deepEqual(
+      (await page.evaluate(() => window.data[0])).split('\n').filter(Boolean),
+      ['ab', 'cd']
+    );
+  });
+}
+
 await browser.close();
 if (failures.length) {
   console.log(failures.length, 'failed');

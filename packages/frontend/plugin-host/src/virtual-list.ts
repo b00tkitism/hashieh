@@ -55,38 +55,103 @@ const selectionAt = (element: Node) =>
   (element.getRootNode() as Partial<Document>).getSelection?.() ??
   getSelection();
 
-/** Where the selection in editable text starts and ends, in characters. */
+/** Elements that a new line starts in, or after for a line break. */
+const lineStart = /^(br|div|p|li|h[1-6]|blockquote|pre)$/;
+
+/**
+ * Editable content in order: its text nodes, and the places where a new line
+ * starts without a character for it.
+ */
+function* lines(node: Node): Generator<Text | [Node, number]> {
+  let index = 0;
+  for (const child of node.childNodes) {
+    index++;
+    if (child.nodeType === 3) {
+      yield child as Text;
+    } else if (child.nodeName === 'BR') {
+      yield [node, index];
+    } else if (child.nodeType === 1) {
+      if (lineStart.test((child as Element).localName)) {
+        yield [child, 0];
+      }
+      yield* lines(child);
+    }
+  }
+}
+
+/**
+ * A place in editable text: the characters before it, and the lines started
+ * since the last of them. Without these, the start of a line that Enter made
+ * is the same place as the end of the line before.
+ */
+type Place = readonly [characters: number, lines: number];
+
+/** Where the selection in editable text starts and ends. */
 function textSelection(element: HTMLElement) {
   const selection = element.isContentEditable ? selectionAt(element) : null;
-  const before = (node: Node | null, offset: number) => {
+  const before = (node: Node | null, offset: number): Place | undefined => {
     if (!node || !element.contains(node)) {
       return undefined;
     }
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    range.setEnd(node, offset);
-    return range.toString().length;
+    const caret = document.createRange();
+    caret.setStart(node, offset);
+    let characters = 0;
+    let started = 0;
+    for (const part of lines(element)) {
+      if (Array.isArray(part)) {
+        if (caret.comparePoint(...part) > 0) {
+          break;
+        }
+        started++;
+      } else {
+        if (caret.comparePoint(part, 0) >= 0) {
+          break;
+        }
+        const length = part === node ? offset : part.length;
+        if (length) {
+          characters += length;
+          started = 0;
+        }
+      }
+    }
+    return [characters, started];
   };
   const anchor =
     selection && before(selection.anchorNode, selection.anchorOffset);
   const focus = selection && before(selection.focusNode, selection.focusOffset);
-  return typeof anchor === 'number' && typeof focus === 'number'
-    ? ([anchor, focus] as const)
-    : undefined;
+  return anchor && focus ? ([anchor, focus] as const) : undefined;
 }
 
-function selectText(element: HTMLElement, ends: readonly [number, number]) {
-  const point = (offset: number): [Node, number] => {
-    // 4: text nodes.
-    const texts = document.createTreeWalker(element, 4);
-    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
-      const { length } = node as Text;
-      if (offset <= length) {
-        return [node, offset];
+function selectText(element: HTMLElement, ends: readonly [Place, Place]) {
+  const point = ([characters, started]: Place): [Node, number] => {
+    let found: [Node, number] = [element, 0];
+    for (const part of lines(element)) {
+      if (Array.isArray(part)) {
+        if (!characters) {
+          if (!started) {
+            break;
+          }
+          started--;
+        }
+        found = part;
+        continue;
       }
-      offset -= length;
+      let offset = Math.min(characters, part.length);
+      characters -= offset;
+      // Content that has its new lines as characters.
+      while (!characters && started && part.data[offset] === '\n') {
+        offset++;
+        started--;
+      }
+      // Not from the end of one text to the start of the next.
+      if (offset || found[0] === element) {
+        found = [part, offset];
+      }
+      if (offset < part.length) {
+        break;
+      }
     }
-    return [element, element.childNodes.length];
+    return found;
   };
   selectionAt(element)?.setBaseAndExtent(...point(ends[0]), ...point(ends[1]));
 }
@@ -328,7 +393,9 @@ export function virtualLists(lifetime: Lifetime) {
             remove(index);
           }
         }
-        for (let index = first; index <= last; index++) {
+        // Not one that a redraw which waits is about to take out.
+        const end = Math.min(last, (waiting?.count ?? count) - 1);
+        for (let index = first; index <= end; index++) {
           if (!rows.has(index)) {
             add(index);
           }
@@ -371,10 +438,7 @@ export function virtualLists(lifetime: Lifetime) {
         return;
       }
       leaving = false;
-      root.update(redraw.count);
-      if (redraw.show !== undefined) {
-        root.scrollToIndex(redraw.show);
-      }
+      root.update();
     }
     const on = (type: string, listener: (event: Event) => void) =>
       root.addEventListener(type, listener, true);
@@ -404,16 +468,15 @@ export function virtualLists(lifetime: Lifetime) {
     });
     on('keydown', event => {
       const { key } = event as KeyboardEvent;
-      const field = event.target as Element;
-      if (key === 'Enter') {
+      const field = event.target as HTMLElement;
+      // A browser that does not say where the caret is in a shadow root.
+      const unseen = field.isContentEditable && !textSelection(field);
+      if (key === 'Enter' && !unseen) {
         typing = undefined;
         setTimeout(() => stale && root.update());
       } else if (
         !/^(Tab|Escape|Shift|Control|Alt|Meta|CapsLock)$/.test(key) &&
-        (field.matches(blind) ||
-          // A browser that does not say where the caret is in a shadow root.
-          ((field as HTMLElement).isContentEditable &&
-            !textSelection(field as HTMLElement)))
+        (unseen || field.matches(blind))
       ) {
         typing = field;
       }
@@ -440,7 +503,8 @@ export function virtualLists(lifetime: Lifetime) {
       page.addEventListener('pointercancel', up, true);
     });
 
-    root.update = (next = count) => {
+    // Without a count, the one that was asked for last.
+    root.update = (next = waiting?.count ?? count) => {
       if (done) {
         return;
       }
@@ -457,6 +521,7 @@ export function virtualLists(lifetime: Lifetime) {
         waiting = { ...waiting, count: next };
         return;
       }
+      const show = waiting?.show;
       waiting = undefined;
       const held = keep === undefined ? undefined : rows.get(keep);
       // A new field of this kind would begin at its first part or with the
@@ -486,6 +551,9 @@ export function virtualLists(lifetime: Lifetime) {
         if (restore) {
           restore(row);
         }
+      }
+      if (show !== undefined) {
+        root.scrollToIndex(show);
       }
     };
     root.scrollToIndex = index => {
