@@ -618,6 +618,8 @@ test('a journal that conflicts with newer data is offered to the user', async t 
   window.dispatchEvent(new window.Event('pagehide'));
   await wait();
   stuck.mock.restore();
+  // The page stores it when it can, which takes longer on a busy machine.
+  await until(async () => (await journals(name)).length);
   await main.transact(
     main.database('local', id),
     'readwrite',
