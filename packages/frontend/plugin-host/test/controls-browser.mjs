@@ -512,6 +512,7 @@ for (const [name, viewport, width] of [
         const { toast, text, action, close } = await measure(long, label, dir);
         assert(text.width >= width, `${dir}: the text is ${text.width} wide`);
         assert(action.top >= text.bottom - 1, `${dir}: the action is beside`);
+        assert.equal(close.left < text.left, dir === 'rtl', `${dir}: mirrored`);
         // Close stays at the top, and nothing sticks out.
         assert(close.top < text.top + 12);
         for (const box of [text, action, close]) {

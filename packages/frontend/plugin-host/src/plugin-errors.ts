@@ -38,10 +38,13 @@ export function logError(message: string, error: unknown) {
  */
 export class ErrorLog {
   readonly records: ErrorRecord[] = [];
+  private readonly advice = new Set<string>();
 
   constructor(
     private readonly id: string,
-    private readonly version: string
+    private readonly version: string,
+    /** Loaded in developer mode. */
+    private readonly development = false
   ) {}
 
   /** An error can pass several places on its way. Only the first one counts. */
@@ -58,6 +61,14 @@ export class ErrorLog {
     }
     // Pass the object itself, so that the console can show and link its stack.
     console.error(`[${this.id} ${this.version}] ${phase} failed`, error);
+  }
+
+  /** Something for the author, who only looks at it in developer mode. */
+  advise(message: string) {
+    if (this.development && !this.advice.has(message)) {
+      this.advice.add(message);
+      console.warn(`[${this.id} ${this.version}] ${message}`);
+    }
   }
 
   /** Every record as text, for a bug report. */

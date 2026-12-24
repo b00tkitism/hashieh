@@ -592,6 +592,11 @@ const focusedKey = page =>
     return element?.dataset.k ?? element?.tagName;
   });
 const stored = page => page.evaluate(() => window.data[1]);
+/** Leave the list, and wait until the last press in it is over. */
+const leaveList = async page => {
+  await page.evaluate(() => document.activeElement.blur());
+  await page.waitForTimeout(600);
+};
 
 for (const when of ['change', 'blur', 'later']) {
   await check(`leaving a field that saves on ${when}`, async page => {
@@ -624,16 +629,19 @@ await check(
     // have no parts to type into.
     if (!isWebKit) {
       assert.deepEqual(await stored(page), { due: '2026-12-24' });
-      // The row is drawn once the focus has left its fields.
+      // The row is drawn once the focus and the last key have left it.
+      await page.waitForTimeout(600);
       const before = await page.evaluate(() => window.drawn);
-      await page.locator('[data-k=other1]').focus();
-      await page.waitForTimeout(50);
-      assert.equal(await page.evaluate(() => window.drawn), before);
-      assert.equal(await focusedKey(page), 'other1');
-      await page.locator('[data-k=add1]').focus();
+      for (const key of ['other1', 'add1']) {
+        await page.locator(`[data-k=${key}]`).focus();
+        await page.waitForTimeout(50);
+        assert.equal(await page.evaluate(() => window.drawn), before);
+        assert.equal(await focusedKey(page), key);
+      }
+      await page.locator('[data-k=add0]').focus();
       await page.waitForTimeout(50);
       assert((await page.evaluate(() => window.drawn)) > before);
-      assert.equal(await focusedKey(page), 'add1');
+      assert.equal(await focusedKey(page), 'add0');
       assert.equal(
         await page.locator('[data-k=due1]').inputValue(),
         '2026-12-24'
@@ -761,6 +769,7 @@ await check('a button of a row where a number is typed', async page => {
   await page.locator('[data-k=add1]').click({ delay: 80 });
   await page.waitForTimeout(50);
   assert.equal(await page.evaluate(() => window.clicks), 1);
+  await leaveList(page);
   assert((await page.evaluate(() => window.drawn)) > before);
 });
 
@@ -864,7 +873,8 @@ for (const [name, typed, leave, rows] of [
     } else {
       await page.locator(`[data-k=${leave}]`).click({ delay: 80 });
     }
-    await page.waitForTimeout(100);
+    // Without a key, the row that the user is in is not drawn anew yet.
+    await leaveList(page);
     assert.deepEqual(await drawnRows(page), rows);
     assert.deepEqual(await page.evaluate(() => window.asked), []);
   });
@@ -1238,7 +1248,7 @@ await check(
     assert.deepEqual([await focusedKey(page), await place()], ['b', '2']);
     // It is drawn once the user has left it.
     await page.locator('[data-k=d]').click();
-    await page.waitForTimeout(50);
+    await page.waitForTimeout(600);
     assert.deepEqual([await focusedKey(page), await place()], ['d', '5']);
     assert.deepEqual(
       await page.evaluate(() =>
@@ -1324,17 +1334,15 @@ await check('an open list of choices stays until one is chosen', async page => {
     window.first.dispatchEvent(new Event('change', { bubbles: true }));
   });
   await page.waitForTimeout(50);
-  assert(!(await isFirst()), 'not drawn after the choice');
-  assert.equal(
-    await page.evaluate(() => document.activeElement.localName),
-    'select'
-  );
+  assert(await isFirst(), 'replaced while the user is in it');
+  await leaveList(page);
+  assert(!(await page.evaluate(() => window.first.isConnected)));
 });
 
 /** Items whose control turns into a field when it is pressed. */
-const pressToEdit = (page, control, mode) =>
+const pressToEdit = (page, control, hasRefresh = true) =>
   page.evaluate(
-    ({ control, mode }) => {
+    ({ control, hasRefresh }) => {
       window.items = ['a', 'b', 'c'].map(id => ({ id, text: id }));
       window.editing = undefined;
       const make = ({ id, text }) => {
@@ -1348,8 +1356,8 @@ const pressToEdit = (page, control, mode) =>
         const edit = () => {
           window.editing = id;
           list.update();
-          // Throws where the row is not drawn yet.
-          list.querySelector('input:not([type])').focus();
+          // Without `refresh` the row is not drawn yet.
+          list.querySelector('input:not([type])')?.focus();
         };
         if (control === 'button' || control === 'menu') {
           const button = document.createElement('button');
@@ -1377,8 +1385,8 @@ const pressToEdit = (page, control, mode) =>
         count: 3,
         estimateSize: 44,
         render,
-        ...(mode !== 'index' && { key: index => items[index].id }),
-        ...(mode === 'refresh' && {
+        key: index => items[index].id,
+        ...(hasRefresh && {
           refresh: (row, index) => row.replaceChildren(make(items[index])),
         }),
       });
@@ -1386,7 +1394,7 @@ const pressToEdit = (page, control, mode) =>
       // Not in a panel, which Escape closes.
       document.body.append(list);
     },
-    { control, mode }
+    { control, hasRefresh }
   );
 const second = '.ext-virtual-row:nth-child(2)';
 for (const [control, target, ways] of [
@@ -1398,36 +1406,72 @@ for (const [control, target, ways] of [
   ['menu', 'button', ['right button']],
 ]) {
   for (const way of ways) {
-    for (const mode of ['index', 'key', 'refresh']) {
-      if (isWebKit && way === 'finger') {
-        continue;
-      }
-      await check(
-        `update() from a press draws before it returns: ${control} ${way} ${mode}`,
-        async page => {
-          await pressToEdit(page, control, mode);
-          const pressed = page.locator(`${second} ${target}`);
-          if (way === 'finger') {
-            await pressed.tap();
-          } else if (way === 'mouse' || way === 'right button') {
-            await pressed.click({ button: way === 'mouse' ? 'left' : 'right' });
-          } else {
-            await pressed.focus();
-            await page.keyboard.press(way);
-          }
-          await page.waitForTimeout(30);
-          await page.keyboard.press('End');
-          await page.keyboard.type('X');
-          assert.deepEqual(
-            await page.evaluate(() => items.map(item => item.text)),
-            ['a', 'bX', 'c']
-          );
-        },
-        { hasTouch: way === 'finger' }
-      );
+    if (isWebKit && way === 'finger') {
+      continue;
     }
+    await check(
+      `with refresh, a press opens a field at once: ${control} ${way}`,
+      async page => {
+        await pressToEdit(page, control);
+        const pressed = page.locator(`${second} ${target}`);
+        if (way === 'finger') {
+          await pressed.tap();
+        } else if (way === 'mouse' || way === 'right button') {
+          await pressed.click({ button: way === 'mouse' ? 'left' : 'right' });
+        } else {
+          await pressed.focus();
+          await page.keyboard.press(way);
+        }
+        await page.waitForTimeout(30);
+        await page.keyboard.press('End');
+        await page.keyboard.type('X');
+        assert.deepEqual(
+          await page.evaluate(() => items.map(item => item.text)),
+          ['a', 'bX', 'c']
+        );
+      },
+      { hasTouch: way === 'finger' }
+    );
   }
 }
+
+await check(
+  'without refresh, a row in use changes once it is left',
+  async page => {
+    await pressToEdit(page, 'button', false);
+    await page.evaluate(() => {
+      window.advice = [];
+      lifetime.advise = message => advice.push(message);
+    });
+    const fields = page.locator('.ext-virtual input');
+    await page.locator(`${second} button`).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(600);
+    assert.equal(await fields.count(), 0);
+    assert((await page.evaluate(() => advice[0])).includes('`refresh`'));
+    // The keyboard still acts on the row, and no key is lost.
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(600);
+    assert.equal(await page.locator(`${second} input`).count(), 1);
+    // The field in turn does not close while the user is in it.
+    await fields.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('X');
+    await page.evaluate(() => {
+      window.editing = undefined;
+      list.update();
+    });
+    await page.keyboard.type('Y');
+    assert.equal(await fields.inputValue(), 'bXY');
+    await leaveList(page);
+    assert.equal(await fields.count(), 0);
+    assert.deepEqual(await page.evaluate(() => items.map(item => item.text)), [
+      'a',
+      'bXY',
+      'c',
+    ]);
+  }
+);
 
 for (const way of ['mouse', 'Enter', 'Space']) {
   await check(
@@ -1512,49 +1556,417 @@ await check(
   }
 );
 
-for (const key of ['Enter', 'Escape']) {
+/** A list whose rows are drawn again by every click in them. */
+const marked = (page, body, options = '') =>
+  page.evaluate(
+    ([body, options]) => {
+      window.log = [];
+      window.last = undefined;
+      window.make = (name, set = {}, ...content) => {
+        const element = Object.assign(document.createElement(name), set);
+        element.append(...content);
+        return element;
+      };
+      window.box = (type, set) => {
+        const box = make('input', { type, ...set });
+        box.style.cssText = 'appearance: auto; width: 20px; height: 20px';
+        return box;
+      };
+      const content = new Function('index', body);
+      window.list = ui.controls.virtualList({
+        count: 3,
+        estimateSize: 60,
+        render: index => {
+          const row = make('div', {}, ...content(index));
+          row.style.height = '60px';
+          row.dataset.index = index;
+          row.onclick = () => {
+            window.last = index;
+            if (!window.quiet) list.update();
+          };
+          return row;
+        },
+        ...new Function(`return {${options}}`)(),
+      });
+      document.body.append(list);
+    },
+    [body, options]
+  );
+const act = async (page, control, way) => {
+  if (way === 'mouse') {
+    await control.click();
+  } else if (way === 'finger') {
+    await control.tap();
+  } else {
+    await control.focus();
+    await page.keyboard.press(way);
+  }
+  await page.waitForTimeout(40);
+};
+const log = page => page.evaluate(() => window.log);
+const marks = page =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('.ext-virtual input')].map(box => box.checked)
+  );
+
+for (const way of ['mouse', 'finger', 'Space', 'Enter']) {
   for (const mode of ['index', 'key', 'refresh']) {
+    if (isWebKit && way === 'finger') {
+      continue;
+    }
     await check(
-      `${key} can close the field of a row, which gets the focus: ${mode}`,
+      `a click that draws the rows does not lose the submit of a form: ${way} ${mode}`,
       async page => {
-        await pressToEdit(page, 'button', mode);
-        await page.evaluate(
-          ({ key, mode }) => {
-            list.addEventListener('keydown', event => {
-              if (event.key !== key || !editing) return;
-              window.editing = undefined;
-              // The way that the documentation of update() gives. With
-              // refresh, the plugin takes the field away itself.
-              if (mode !== 'refresh') {
-                event.target.closest('[role=listitem]').focus();
-              }
-              list.update();
-              window.open = list.querySelectorAll('input').length;
-            });
-          },
-          { key, mode }
+        await marked(
+          page,
+          `window.saved ??= ['a', 'b', 'c'];
+          window.typed ??= [...saved];
+          const field = make('input', { name: 'text', value: typed[index] });
+          // The keyboard leaves the field before it presses the button, and the
+          // row is drawn anew then. A pointer is still down on the row.
+          // So does a refresh, which writes what is stored.
+          if (${mode === 'refresh' || !['mouse', 'finger'].includes(way)}) {
+            field.oninput = () => (typed[index] = field.value);
+          }
+          const form = make('form', {
+            onsubmit: event => {
+              event.preventDefault();
+              saved[index] = typed[index] = new FormData(form).get('text');
+            },
+          }, field, make('button', { textContent: 'Save' }));
+          return [form];`,
+          {
+            index: '',
+            key: "key: index => 'k' + index",
+            refresh:
+              "refresh: (row, index) => (row.querySelector('input').value = typed[index])",
+          }[mode]
         );
-        await page.locator(`${second} button`).click();
+        await page.locator(`${second} input`).click();
         await page.keyboard.press('End');
         await page.keyboard.type('X');
-        await page.keyboard.press(key);
-        assert.equal(await page.evaluate(() => window.open), 0);
+        await act(page, page.locator(`${second} button`), way);
         assert.deepEqual(
           await page.evaluate(() => [
-            document.activeElement.className,
-            document.activeElement.textContent,
+            saved,
+            [...list.querySelectorAll('input')].map(field => field.value),
           ]),
-          ['ext-virtual-row', 'bX']
+          [
+            ['a', 'bX', 'c'],
+            ['a', 'bX', 'c'],
+          ]
         );
-        // The next stop of Tab is the button in its stead.
-        await page.keyboard.press('Tab');
-        assert.equal(
-          await page.evaluate(() => document.activeElement.textContent),
-          'bX'
+      },
+      { hasTouch: way === 'finger' }
+    );
+  }
+}
+
+for (const way of ['mouse', 'Space', 'Enter']) {
+  await check(
+    `a click that draws the rows does not lose what the browser does next: ${way}`,
+    async page => {
+      await marked(
+        page,
+        `const menu = make('div', { id: 'menu' + index, popover: 'auto' }, 'Menu');
+        menu.addEventListener('beforetoggle', event =>
+          log.push(event.newState + index));
+        const open = make('button', { className: 'open' }, 'Open');
+        open.setAttribute('popovertarget', menu.id);
+        const more = make('details', { open: window.more === index },
+          make('summary', {}, 'More'));
+        more.ontoggle = () => more.open && (window.more = index);
+        return [make('a', { href: '#at' + index }, 'Go'), open, menu, more,
+          make('form', { onreset: event => log.push('reset' + index) },
+            make('button', { type: 'reset' }, 'Reset'))];`
+      );
+      await act(page, page.locator(`${second} .open`), way);
+      assert.equal((await log(page))[0], 'open1');
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => (window.log = []));
+      await act(page, page.locator(`${second} [type=reset]`), way);
+      assert.deepEqual(await log(page), ['reset1']);
+      await act(page, page.locator(`${second} summary`), way);
+      assert.equal(await page.evaluate(() => window.more), 1);
+      if (way !== 'Space') {
+        await act(page, page.locator(`${second} a`), way);
+        assert.equal(await page.evaluate(() => location.hash), '#at1');
+      }
+    }
+  );
+}
+
+for (const mode of ['index', 'key', 'refresh']) {
+  await check(
+    `a double click reaches the list when each click draws the rows: ${mode}`,
+    async page => {
+      await marked(
+        page,
+        `return [make('span', {}, 'Item ' + index), ...(window.editing === index ? [make('input')] : [])];`,
+        {
+          index: '',
+          key: "key: index => 'k' + index",
+          refresh: `refresh: (row, index) => {
+            row.querySelector('input')?.remove();
+            if (window.editing === index) row.append(make('input'));
+          }`,
+        }[mode]
+      );
+      await page.evaluate(() => {
+        for (const target of [list, window]) {
+          target.addEventListener('dblclick', event => {
+            const row = event.target.closest('[data-index]');
+            const { top } = event.target.getBoundingClientRect();
+            log.push([row.dataset.index, top >= 60 && top < 120]);
+          });
+        }
+        list.addEventListener('dblclick', event => {
+          window.editing = +event.target.closest('[data-index]').dataset.index;
+          list.update();
+          list.querySelector('input')?.focus();
+        });
+      });
+      await page.locator(`${second} span`).dblclick();
+      assert.deepEqual(await log(page), [
+        ['1', true],
+        ['1', true],
+      ]);
+      if (mode !== 'refresh') return;
+      await page.keyboard.type('X');
+      assert.equal(await page.locator(`${second} input`).inputValue(), 'X');
+      assert.equal(await page.locator('.ext-virtual-row').count(), 3);
+    }
+  );
+}
+
+for (const whose of ['list', 'row']) {
+  for (const mode of ['index', 'key']) {
+    await check(
+      `a double click can make the text of a row editable: ${whose} ${mode}`,
+      async page => {
+        await marked(
+          page,
+          `window.texts ??= ['a', 'b', 'c'];
+          log.push('render');
+          const text = make('span', { oninput: () =>
+            (texts[index] = text.textContent) }, texts[index]);
+          text.style.cssText = 'display: inline-block; min-width: 80px';
+          const edit = ({ target }) => {
+            target.contentEditable = 'plaintext-only';
+            target.focus();
+            getSelection().selectAllChildren(target);
+          };
+          if ('${whose}' === 'row') text.ondblclick = edit;
+          else window.set ??= setTimeout(() => (list.ondblclick = edit));
+          return [text];`,
+          "release: () => log.push('release')," +
+            (mode === 'key' ? "key: index => 'k' + index" : '')
         );
+        await page.waitForTimeout(30);
+        await page.locator(`${second} span`).dblclick();
+        await page.waitForTimeout(40);
+        await page.keyboard.type('XY');
+        assert.deepEqual(await page.evaluate(() => texts), ['a', 'XY', 'c']);
+        assert.deepEqual(
+          await page.evaluate(() =>
+            [...list.querySelectorAll('[role=listitem]')].map(row => [
+              row.textContent,
+              row.ariaPosInSet,
+            ])
+          ),
+          [
+            ['a', '1'],
+            ['XY', '2'],
+            ['c', '3'],
+          ]
+        );
+        // Each row is released once, and those that show are not.
+        const count = async what =>
+          (await log(page)).filter(entry => entry === what).length;
+        assert.equal((await count('render')) - (await count('release')), 3);
+        await page.evaluate(() => list.dispose());
+        assert.equal(await count('render'), await count('release'));
       }
     );
   }
+}
+
+for (const type of ['checkbox', 'radio']) {
+  for (const passed of ['box', 'label']) {
+    for (const mode of ['index', 'refresh']) {
+      await check(
+        `a click on the row can be passed on: ${type} ${passed} ${mode}`,
+        async page => {
+          await marked(
+            page,
+            `window.done ??= [false, false, false];
+            const mark = box('${type}', { checked: done[index] });
+            // A refresh writes what is stored, so it must come after the change.
+            window.quiet = ${mode === 'refresh'};
+            mark.onchange = () => {
+              done[index] = mark.checked;
+              list.update();
+            };
+            const label = make('label', {}, mark);
+            return [label, make('span', { onclick: () =>
+              ${passed === 'box' ? 'mark' : 'label'}.click() }, 'Item ' + index)];`,
+            mode === 'refresh'
+              ? "refresh: (row, index) => (row.querySelector('input').checked = done[index])"
+              : ''
+          );
+          await act(page, page.locator(`${second} span`), 'mouse');
+          assert.deepEqual(await page.evaluate(() => done), [
+            false,
+            true,
+            false,
+          ]);
+          assert.deepEqual(await marks(page), [false, true, false]);
+        }
+      );
+    }
+  }
+}
+
+for (const way of ['ArrowRight', 'mouse']) {
+  await check(
+    `a click that draws the rows does not lose the choice in a row: ${way}`,
+    async page => {
+      await marked(
+        page,
+        `window.values ??= ['a', 'a', 'a'];
+        return ['a', 'b', 'c'].map(value => box('radio', {
+          name: 'g' + index, value, checked: values[index] === value,
+          onchange: () => (values[index] = value),
+        }));`
+      );
+      const at = way === 'mouse' ? 'b' : 'a';
+      await act(page, page.locator(`${second} [value=${at}]`), way);
+      assert.deepEqual(await page.evaluate(() => values), ['a', 'b', 'a']);
+      assert.equal(
+        (await marks(page)).map(Number).join(''),
+        '100' + '010' + '100'
+      );
+    }
+  );
+  await check(
+    `a click that draws the rows does not lose the choice of a row: ${way}`,
+    async page => {
+      await marked(
+        page,
+        `window.chosen ??= 0;
+        return [box('radio', { name: 'one', value: index,
+          checked: chosen === index,
+          onchange: () =>
+            (window.chosen = +list.querySelector(':checked').value) })];`
+      );
+      const at = way === 'mouse' ? second : '.ext-virtual-row:nth-child(1)';
+      await act(page, page.locator(`${at} input`), way);
+      assert.equal(await page.evaluate(() => chosen), 1);
+      assert.deepEqual(await marks(page), [false, true, false]);
+    }
+  );
+}
+
+for (const control of ['button', 'submit', 'checkbox']) {
+  await check(
+    `a click that a script sends as the focus moves does not lose the focus: ${control}`,
+    async page => {
+      await marked(
+        page,
+        `window.items ??= ['a', 'b', 'c'];
+        window.other ??= ['', '', ''];
+        const save = () => {
+          items[index] = field.value;
+          list.update();
+        };
+        const field = make('input', { className: 'field', value: items[index] });
+        const next = make('input', { className: 'next', value: other[index],
+          oninput: () => (other[index] = next.value) });
+        const passed = {
+          button: () => make('button', { type: 'button', onclick: save }, 'Save'),
+          submit: () => make('button', {}, 'Save'),
+          checkbox: () => box('checkbox', { onchange: save }),
+        }['${control}']();
+        field.onblur = () => field.value !== items[index] && passed.click();
+        return [make('form', { onsubmit: event => {
+          event.preventDefault();
+          save();
+        } }, field, next, passed)];`
+      );
+      await page.locator(`${second} .field`).click();
+      await page.keyboard.press('End');
+      await page.keyboard.type('X');
+      await page.keyboard.press('Tab');
+      await page.keyboard.type('hello');
+      assert.deepEqual(await page.evaluate(() => [items, other]), [
+        ['a', 'bX', 'c'],
+        ['', 'hello', ''],
+      ]);
+    }
+  );
+}
+
+await check(
+  'a field that refresh hides gives the focus to its row',
+  async page => {
+    await page.evaluate(() => {
+      window.open = true;
+      window.list = ui.controls.virtualList({
+        count: 2,
+        estimateSize: 40,
+        render: () => {
+          const row = document.createElement('div');
+          row.append(document.createElement('input'));
+          return row;
+        },
+        refresh: row => (row.firstElementChild.hidden = !open),
+      });
+      document.body.append(list);
+      list.querySelector('input').focus();
+      open = false;
+      list.update();
+    });
+    await page.waitForTimeout(50);
+    assert.equal(
+      await page.evaluate(() => document.activeElement.ariaPosInSet),
+      '1'
+    );
+  }
+);
+
+for (const key of ['Enter', 'Escape']) {
+  await check(
+    `with refresh, ${key} closes the field of a row, which gets the focus`,
+    async page => {
+      await pressToEdit(page, 'button');
+      await page.evaluate(key => {
+        list.addEventListener('keydown', event => {
+          if (event.key !== key || !editing) return;
+          window.editing = undefined;
+          list.update();
+          window.open = list.querySelectorAll('input').length;
+        });
+      }, key);
+      await page.locator(`${second} button`).click();
+      await page.keyboard.press('End');
+      await page.keyboard.type('X');
+      await page.keyboard.press(key);
+      assert.equal(await page.evaluate(() => window.open), 0);
+      assert.deepEqual(
+        await page.evaluate(() => [
+          document.activeElement.className,
+          document.activeElement.textContent,
+        ]),
+        ['ext-virtual-row', 'bX']
+      );
+      // The next stop of Tab is the button in its stead.
+      await page.keyboard.press('Tab');
+      assert.equal(
+        await page.evaluate(() => document.activeElement.textContent),
+        'bX'
+      );
+    }
+  );
 }
 
 await browser.close();

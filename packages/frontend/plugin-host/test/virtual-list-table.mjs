@@ -1,14 +1,17 @@
 // ctx.ui.controls.virtualList: every combination of where the focus is, how a
 // row is drawn, what changes, who calls update() and what the user does next,
-// against the one rule of src/virtual-list.ts:
+// against the rule of src/virtual-list.ts:
 //
-//   A row that the user is busy in keeps its element and goes where its item
-//   goes. A plain control is replaced by the one with its name, or at its place
-//   among the same controls. Where the item or the control is gone, the row has
-//   the focus. Once the user has left, every row shows its item.
+//   A row in use, which has the focus or is pressed, keeps its element and goes
+//   where its item goes. With `refresh` it is changed in place, and without it
+//   it stays as it is until the user has left it. Where the item is gone, the
+//   row at that place has the focus. Once left, every row shows its item.
 //
 // What must happen comes from a model of the list, and what a field makes of the
 // keys from the same keys in a list that is never drawn again.
+//
+// A second table has what a press leads to: the submit of a form, a double click,
+// the change of a box or a choice, and a field that saves as it is left.
 //
 // Usage: node test/virtual-list-table.mjs [--webkit] [--full] [--case=<name>]
 // Without --full it runs a sample with every three values together.
@@ -140,17 +143,23 @@ function sample() {
 
 /** Runs in the page. */
 function harness() {
+  // The host waits half a second for a double click. Here nobody is so slow.
+  const later = window.setTimeout.bind(window);
+  window.setTimeout = (run, delay, ...rest) =>
+    later(run, delay === 500 ? 100 : delay, ...rest);
   const frame = () => new Promise(done => requestAnimationFrame(done));
   const tick = () => new Promise(done => setTimeout(done));
   let outside;
   const end = document.createElement('button');
   end.textContent = 'End';
   document.body.append(end);
-  let list;
+  // One for both tables.
+  window.list = undefined;
   let timer;
   let main;
 
   window.start = (c, isReference, changed) => {
+    clearInterval(timer);
     list?.dispose();
     list?.remove();
     const items = Array.from({ length: 16 }, (_, i) => ({
@@ -298,11 +307,16 @@ function harness() {
       );
       row.dataset.id = item.id;
       const label = draw === 'labels' ? 'New ' : '';
-      star.textContent = label + 'Star';
+      // Only what differs, as the docs say: WebKit loses the click on a button
+      // whose text is written while it is pressed.
+      const name = (button, text) => {
+        if (button.textContent !== text) button.textContent = text;
+      };
+      name(star, label + 'Star');
       other.setAttribute('aria-label', label + 'Other');
       if (other.value !== item.other) other.value = item.other;
       if (!main) return;
-      if (main.localName === 'button') main.textContent = label + 'Main';
+      if (main.localName === 'button') name(main, label + 'Main');
       else if (main.type === 'checkbox') main.checked = item.done;
       else if (main.localName === 'div') {
         if (main.innerHTML !== item.main) main.innerHTML = item.main;
@@ -361,7 +375,6 @@ function harness() {
       });
     }
     end.after(outside, list);
-    window.list = list;
     main = list.querySelector('[data-id=i3] [data-k=main]');
     if (c.focus === 'outside') outside.focus();
     else if (c.focus !== 'nothing') main.focus();
@@ -415,6 +428,7 @@ function harness() {
     end.focus();
     await tick();
     list.update(items.length);
+    await new Promise(done => setTimeout(done, 120));
     await settle();
     const rows = [...list.querySelectorAll('.ext-virtual-row')];
     const wrong = [];
@@ -455,7 +469,7 @@ function harness() {
         Object.entries(want).some(([key, value]) => shown[key] !== value) ||
         Object.keys(shown).join() !== (order ?? Object.keys(want).join())
       ) {
-        wrong.push([place, content.dataset.id, shown, want]);
+        wrong.push([place, before, content.dataset.id, shown, want]);
       }
       before = place;
     }
@@ -557,46 +571,30 @@ const orders = {
 };
 const drawnAs = draw => orders[draw] ?? ['main', 'other', 'star'];
 
-/** Whether the control keeps its row as it is while it has the focus. */
-const holds = (c, focus) =>
-  focus.endsWith(' other') || (focus.endsWith(' main') && fields.has(c.focus));
-
 function afterChange(c, ids) {
   if (c.focus === 'nothing') return 'nothing';
-  if (c.focus === 'outside') {
-    return c.who.endsWith('-tab')
-      ? 'root'
-      : c.who.endsWith('-click')
-        ? 'i4 other'
-        : 'outside';
-  }
-  const at = c.who.endsWith('-tab')
-    ? 'i3 other'
-    : c.who.endsWith('-click')
-      ? 'i4 other'
-      : 'i3 main';
+  const at = c.who.endsWith('-click')
+    ? 'i4 other'
+    : c.focus === 'outside'
+      ? c.who.endsWith('-tab')
+        ? 'root'
+        : 'outside'
+      : c.who.endsWith('-tab')
+        ? 'i3 other'
+        : 'i3 main';
   const [id, key] = at.split(' ');
-  if (!ids.includes(id)) return 'row ' + ids[start.indexOf(id)];
-  return holds(c, at) || drawnAs(c.draw).includes(key) ? at : 'row ' + id;
+  return !key || ids.includes(id) ? at : 'row ' + ids[start.indexOf(id)];
 }
-/** Where the focus is on a button of the row that a field was in. */
-const landed = (c, from, id) =>
-  // Its row is drawn now. Without names nothing tells which button it is, if
-  // the row has other controls.
-  c.draw === 'gone' && c.mode !== 'refresh' && holds(c, from)
-    ? `row ${id}`
-    : `${id} star`;
 function afterTab(c, ids, focus) {
   if (focus === 'outside') return 'root';
-  if (focus === 'root') return `${ids[0]} ${drawnAs(c.draw)[0]}`;
+  const first = id => `${id} ${drawnAs(c.draw)[0]}`;
+  if (focus === 'root') return first(ids[0]);
   const [id, key] = focus.split(' ');
-  if (id === 'row') return `${key} ${drawnAs(c.draw)[0]}`;
-  // A row that is held has the controls that it had.
-  const wasHeld = holds(c, focus);
-  const keys = drawnAs(wasHeld ? 'same' : c.draw);
+  if (id === 'row') return first(key);
+  // A row in use has the controls that it had.
+  const keys = drawnAs('same');
   const next = keys[keys.indexOf(key) + 1];
-  if (!next) return `${ids[ids.indexOf(id) + 1]} ${drawnAs(c.draw)[0]}`;
-  return wasHeld && next === 'star' ? landed(c, focus, id) : `${id} ${next}`;
+  return next ? `${id} ${next}` : first(ids[ids.indexOf(id) + 1]);
 }
 
 const references = new Map();
@@ -649,10 +647,12 @@ async function run(page, c, clickFocuses) {
   };
   const isMain = focus === 'i3 main';
   const onField = isMain && fields.has(c.focus);
+  // What the user sees and changes is what was there before the update.
+  const asBefore = onField || (isMain && c.mode !== 'refresh');
 
   const before = await begin(page, c, false);
   same('focus', before.focus, focus);
-  if (onField) same('the field is kept', before.kept, true);
+  if (isMain) same('the control is kept', before.kept, true);
   same('seen', before.seen, true);
 
   // Click in the row with the focus.
@@ -669,12 +669,7 @@ async function run(page, c, clickFocuses) {
     const target = focus;
     if (c.next === 'Tab') focus = afterTab(c, ids, focus);
     if (c.next === 'click') {
-      focus =
-        clickFocuses && b && a !== 'row'
-          ? landed(c, focus, row)
-          : clickFocuses
-            ? `${row} star`
-            : `row ${row}`;
+      focus = clickFocuses ? `${row} star` : `row ${row}`;
     }
     same('focus after', after.focus, focus);
 
@@ -692,8 +687,9 @@ async function run(page, c, clickFocuses) {
         mine.main = changedTo(c);
         mine.done = !mine.done;
       }
-      if (isMain && onField) {
+      if (asBefore && c.focus !== 'button') {
         if (second.main !== first.main) mine.main = second.main;
+        if (second.done !== first.done) mine.done = second.done;
       } else if (isMain && c.next === 'typing' && c.focus === 'select') {
         mine.main = '7';
       } else if (isMain && c.next === 'typing' && c.focus === 'checkbox') {
@@ -736,13 +732,305 @@ async function run(page, c, clickFocuses) {
 }
 
 // ---------------------------------------------------------------------------
+// What a press leads to
+
+const gestures = {
+  submit: ['mouse', 'Enter', 'Space', 'Enter in the field'],
+  // Also where the list does not take the focus, as a toolbar does not.
+  'double click': ['mouse', 'mouse without focus'],
+  'box by its row': ['mouse', 'mouse without focus'],
+  box: ['mouse', 'mouse without focus', 'Space'],
+  choice: ['mouse', 'mouse without focus', 'ArrowRight'],
+  // The field clicks the button that saves, as the focus goes elsewhere.
+  'save on blur': ['Tab', 'mouse', 'mouse in another row'],
+};
+/** When the plugin calls update(). */
+const times = ['down', 'click', 'saved', 'timer'];
+const pressTable = [];
+for (const [gesture, ways] of Object.entries(gestures)) {
+  for (const way of ways) {
+    for (const mode of ['key', 'index', 'refresh']) {
+      for (const time of times) {
+        for (const change of mode === 'index' ? still : changes) {
+          if (
+            change !== 'scroll' &&
+            change !== 'twice' &&
+            change !== 'remove-this' &&
+            // The row goes away from under the pointer, as in any page.
+            !(
+              ['down', 'click', 'saved'].includes(time) &&
+              ['sort', 'remove-above'].includes(change)
+            ) &&
+            // `click` comes before `change`: a refresh in between writes what is
+            // stored, which is not yet what the user chose. See the docs.
+            !(
+              mode === 'refresh' &&
+              time === 'click' &&
+              /box|choice/.test(gesture)
+            )
+          ) {
+            pressTable.push({ gesture, way, mode, time, change });
+          }
+        }
+      }
+    }
+  }
+}
+
+/** Runs in the page. */
+function pressHarness() {
+  let timer;
+  window.startPress = ({ gesture, way, mode, time, change }) => {
+    clearInterval(timer);
+    list?.dispose();
+    list?.remove();
+    const item = id => ({
+      id,
+      text: 'a',
+      draft: 'a',
+      next: '',
+      done: false,
+      choice: 'x',
+      doubles: 0,
+    });
+    const items = Array.from({ length: 16 }, (_, i) => item('i' + i));
+    window.items = items;
+    window.lost = [];
+    const at = id => items.findIndex(other => other.id === id);
+    let applied = false;
+    const apply = () => {
+      if (!applied) {
+        applied = true;
+        if (change === 'this') items[at('i3')].note = 'New';
+        if (change === 'other') items[at('i4')].text = 'R';
+        if (change === 'other') items[at('i4')].draft = 'R';
+        if (change === 'add-above') items.unshift(item('new'));
+        if (change === 'add-below') items.splice(at('i5'), 0, item('new'));
+        if (change === 'remove-above') items.shift();
+        if (change === 'remove-below') items.splice(at('i5'), 1);
+        if (change === 'sort') items.reverse();
+      }
+      list.update(items.length);
+    };
+    const on = when => () => {
+      if (when === time) apply();
+    };
+    const make = (name, set = {}, ...content) => {
+      const element = Object.assign(document.createElement(name), set);
+      element.append(...content);
+      return element;
+    };
+    const fill = (row, index) => {
+      const own = items[index];
+      row.dataset.id = own.id;
+      const show = (key, name, value) => {
+        const element = row.querySelector(`[data-k=${key}]`);
+        if (element[name] !== value) element[name] = value;
+      };
+      show('text', 'value', own.draft);
+      show('next', 'value', own.next);
+      show('box', 'checked', own.done);
+      show('x', 'checked', own.choice === 'x');
+      show('y', 'checked', own.choice === 'y');
+      show('note', 'value', own.note ?? '');
+    };
+    list = ui.controls.virtualList({
+      count: items.length,
+      estimateSize: 40,
+      ...(mode !== 'index' && { key: index => items[index].id }),
+      ...(mode === 'refresh' && { refresh: fill }),
+      render(index) {
+        const { id } = items[index];
+        const save = set => () => {
+          const own = items.find(other => other.id === id);
+          if (own) set(own);
+          else lost.push(id);
+          on('saved')();
+        };
+        const control = (key, type, set) => {
+          const element = make('input', { type, ...set });
+          element.dataset.k = key;
+          element.style.cssText = `appearance: auto; width: ${type === 'text' ? 60 : 20}px`;
+          return element;
+        };
+        const text = control('text', 'text', {
+          oninput: () =>
+            (items.find(other => other.id === id).draft = text.value),
+          onblur: () => gesture === 'save on blur' && button.click(),
+        });
+        const next = control('next', 'text', {
+          oninput: () =>
+            (items.find(other => other.id === id).next = next.value),
+        });
+        const button = make('button', {}, 'Save');
+        button.dataset.k = 'save';
+        const form = make(
+          'form',
+          {
+            onsubmit: event => {
+              event.preventDefault();
+              save(own => (own.text = text.value))();
+            },
+          },
+          text,
+          next,
+          button
+        );
+        const box = control('box', 'checkbox', {
+          onchange: save(own => (own.done = box.checked)),
+        });
+        const choice = value =>
+          control(value, 'radio', {
+            name: 'choice-' + id,
+            onchange: save(own => (own.choice = value)),
+          });
+        const name = make('span', {}, 'Item');
+        name.dataset.k = 'name';
+        const note = make('output');
+        note.dataset.k = 'note';
+        const marks = [box, choice('x'), choice('y')];
+        const row = make('div', {}, form, ...marks, name, note);
+        form.style.display = 'inline';
+        row.style.height = '40px';
+        row.onpointerdown = row.onkeydown = on('down');
+        row.onclick = event => {
+          on('click')();
+          if (gesture === 'box by its row' && event.target === name)
+            box.click();
+        };
+        fill(row, index);
+        return row;
+      },
+    });
+    if (way === 'mouse without focus') {
+      list.onmousedown = event => event.preventDefault();
+    }
+    list.ondblclick = event => {
+      const id = event.target.closest('[data-id]')?.dataset.id;
+      const own = items.find(other => other.id === id);
+      if (own) own.doubles++;
+      else lost.push('dblclick');
+      on('saved')();
+    };
+    list.style.height = '320px';
+    document.body.append(list);
+    if (time === 'timer') {
+      apply();
+      list.scrollToIndex(at('i3') - 3);
+      timer = setInterval(apply, 3);
+    }
+  };
+  /** Leave the list, and give the items and what is shown. */
+  window.endPress = async () => {
+    clearInterval(timer);
+    document.activeElement.blur();
+    await new Promise(done => setTimeout(done, 120));
+    list.update(items.length);
+    await new Promise(done => setTimeout(done, 20));
+    return {
+      lost,
+      items: Object.fromEntries(
+        items.map(({ id, text, next, done, choice, doubles }) => [
+          id,
+          { text, next, done, choice, doubles },
+        ])
+      ),
+      wrong: [...list.querySelectorAll('[role=listitem]')]
+        .filter(row => {
+          const own = items[row.ariaPosInSet - 1];
+          const at = key => row.querySelector(`[data-k=${key}]`);
+          return !(
+            row.firstElementChild.dataset.id === own.id &&
+            at('text').value === own.draft &&
+            at('next').value === own.next &&
+            at('box').checked === own.done &&
+            at(own.choice).checked &&
+            at('note').value === (own.note ?? '')
+          );
+        })
+        .map(row => row.ariaPosInSet),
+    };
+  };
+}
+
+async function runPress(page, { gesture, way, change, ...c }) {
+  await page.evaluate(c => startPress(c), { gesture, way, change, ...c });
+  const to = (key, id = 'i3') =>
+    page.evaluate(
+      ([id, key]) =>
+        list.querySelector(`[data-id=${id}] [data-k=${key}]`).focus(),
+      [id, key]
+    );
+  const mouse = (key, id = 'i3') => click(page, id, key);
+  const want = { text: 'a', next: '', done: false, choice: 'x', doubles: 0 };
+  // Until it no longer keeps the row that it was to show in its place.
+  await page.waitForTimeout(change === 'sort' ? 150 : 10);
+  if (gesture === 'submit' || gesture === 'save on blur') {
+    await to('text');
+    await press(page, ['End', 'X']);
+    want.text = 'aX';
+  }
+  if (gesture === 'submit') {
+    if (way === 'mouse') await mouse('save');
+    else if (way === 'Enter in the field') await press(page, ['Enter']);
+    else {
+      await to('save');
+      await press(page, [way]);
+    }
+  } else if (gesture === 'save on blur') {
+    if (way === 'Tab') await press(page, ['Tab']);
+    else await mouse('next', way === 'mouse' ? 'i3' : 'i4');
+    await page.waitForTimeout(10);
+    await press(page, 'ok');
+    if (way !== 'mouse in another row') want.next = 'ok';
+  } else if (gesture === 'double click') {
+    await mouse('name');
+    await page.waitForTimeout(20);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    want.doubles = 1;
+  } else if (gesture === 'box by its row') {
+    await mouse('name');
+    want.done = true;
+  } else {
+    const [first, last] = gesture === 'box' ? ['box', 'box'] : ['x', 'y'];
+    if (way.startsWith('mouse')) await mouse(last);
+    else {
+      await to(first);
+      await press(page, [way]);
+    }
+    Object.assign(want, gesture === 'box' ? { done: true } : { choice: 'y' });
+  }
+  await page.waitForTimeout(10);
+  const { items, lost, wrong } = await page.evaluate(() => endPress());
+  const errors = [];
+  for (const [id, item] of Object.entries(items)) {
+    const other = {
+      text: id === 'i4' && change === 'other' ? 'R' : 'a',
+      next: id === 'i4' && way === 'mouse in another row' ? 'ok' : '',
+      done: false,
+      choice: 'x',
+      doubles: 0,
+    };
+    const expected = id === 'i3' ? want : other;
+    if (JSON.stringify(item) !== JSON.stringify(expected)) {
+      errors.push([id, item, expected]);
+    }
+  }
+  if (lost.length) errors.push(['lost', lost]);
+  if (wrong.length) errors.push(['rows once left', wrong]);
+  return errors;
+}
+
+// ---------------------------------------------------------------------------
 
 const single = option('case');
-const cases = single
-  ? table.filter(c => nameOf(c).includes(single))
-  : option('full') !== undefined
-    ? table
-    : sample();
+const chosen = all =>
+  single ? all.filter(c => nameOf(c).includes(single)) : all;
+const cases = [
+  ...chosen(pressTable),
+  ...(single || option('full') !== undefined ? chosen(table) : sample()),
+];
 const began = Date.now();
 const browser = await (isWebKit ? webkit : chromium).launch();
 const queue = cases.values();
@@ -763,7 +1051,7 @@ async function worker() {
   );
   await page.goto('http://localhost/');
   await page.addScriptTag({ content: script });
-  await page.evaluate(`(${harness})()`);
+  await page.evaluate(`(${harness})(); (${pressHarness})()`);
   // Some engines do not focus a button that is clicked.
   await page.evaluate(c => start(c, true), { focus: 'nothing', who: 'client' });
   await click(page, 'i3', 'star');
@@ -771,7 +1059,9 @@ async function worker() {
   for (const c of queue) {
     let errors;
     try {
-      errors = await run(page, c, clickFocuses);
+      errors = await (c.gesture
+        ? runPress(page, c)
+        : run(page, c, clickFocuses));
     } catch (error) {
       errors = [String(error).slice(0, 300)];
     }
@@ -795,14 +1085,14 @@ for (const [c, errors] of failures.slice(
   console.log('not ok', nameOf(c), JSON.stringify(errors).slice(0, 700));
 }
 if (failures.length) {
-  for (const key of ['focus', 'mode', 'draw', 'change', 'who', 'next']) {
+  for (const key of [...Object.keys(table[0]), 'gesture', 'way', 'time']) {
     const counts = {};
     for (const [c] of failures) counts[c[key]] = (counts[c[key]] ?? 0) + 1;
     console.log(key, JSON.stringify(counts));
   }
 }
 console.log(
-  `${cases.length} of ${table.length} cases, ${failures.length} failed,`,
+  `${cases.length} of ${table.length + pressTable.length} cases, ${failures.length} failed,`,
   `${Math.round((Date.now() - began) / 1000)} s`
 );
 assert.equal(failures.length, 0);

@@ -546,6 +546,24 @@ async function loadFromNotice(context) {
 
 const pause = () => new Promise(resolve => setTimeout(resolve, 40));
 
+test('advice for the author is given once, and in developer mode only', async t => {
+  const context = await setup();
+  context.dev.publish('2.0.0');
+  context.dev.publishOther('1.0.0');
+  await context.install();
+  await context.connect((await context.start()).host, () => [other]);
+  const { entry, host } = await context.start();
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (const { lifetime } of [entry, host.entries.get(other)]) {
+    lifetime.advise('Give the list `refresh`.');
+    lifetime.advise('Give the list `refresh`.');
+  }
+  assert.deepEqual(
+    warn.mock.calls.map(call => call.arguments),
+    [[`[${other} 1.0.0] Give the list \`refresh\`.`]]
+  );
+});
+
 test('an installed plugin that the user left out keeps running', async () => {
   const context = await setup();
   context.dev.publish('2.0.0');

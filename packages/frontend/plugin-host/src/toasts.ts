@@ -205,7 +205,6 @@ function createStack() {
       return;
     }
     parent.append(root);
-    root.dir = getComputedStyle(document.documentElement).direction || 'ltr';
     if (typeof root.showPopover === 'function') {
       root.popover = 'manual';
       root.showPopover();
@@ -221,6 +220,8 @@ function createStack() {
   }
   const observer = new MutationObserver(place);
   function show() {
+    // Each time, as it stays for a while and the user can change the language.
+    root.dir = getComputedStyle(document.documentElement).direction || 'ltr';
     place();
     if (!watching) {
       watching = true;

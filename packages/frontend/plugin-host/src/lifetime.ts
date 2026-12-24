@@ -84,6 +84,11 @@ export class Lifetime {
     }
   }
 
+  /** Tell the author once, in developer mode, how the plugin can do better. */
+  advise(message: string) {
+    this.errors?.advise(message);
+  }
+
   /**
    * Record how long the plugin's callback takes under the given name, and what
    * it throws. The caller still gets the error.

@@ -21,6 +21,7 @@ export type VirtualList = HTMLDivElement & {
 
 type Row = {
   element: HTMLElement;
+  /** Where its item is, or was if it is gone. */
   index: number;
   key: unknown;
   /** Drawn before the last update. */
@@ -29,64 +30,26 @@ type Row = {
 
 /** Rows that are drawn before and after those that show. */
 const spare = 4;
-/** Disabled ones too, so that the others keep their places. */
-const controls =
-  'a[href],button,input,select,textarea,[tabindex],[contenteditable]';
-const inputs = (...types: string[]) =>
-  types.map(type => `input[type=${type}]`).join();
-/** Controls that hold nothing of the user's: a new one is as good. */
-const plain = `a,button,summary,${inputs('checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'image')},[tabindex]:not(input,select,textarea,iframe,[contenteditable])`;
-/** The same, except while their picker may be open. */
-const pickers = `select,${inputs('color', 'file')}`;
-const boxes = inputs('checkbox', 'radio');
+/** How long after a press its last events can come, such as a double click. */
+const pressEnds = 500;
+/** WebKit scrolls to a control some frames after it got the focus. */
+const scrollEnds = 100;
 
 const valid = (count: unknown) =>
   Number.isSafeInteger(count) && (count as number) >= 0;
-const focusIn = (node: Node) => (node.getRootNode() as Document).activeElement;
 const focus = (element: HTMLElement) => element.focus({ preventScroll: true });
+const contentOf = ({ element }: Row) =>
+  element.firstElementChild as HTMLElement | null;
 
 /**
- * Give the focus from a plain control of a row to the same one in the row that
- * is drawn in its stead: the one with its `id` or `name`, or else the one at
- * its place among the same kinds of controls. Where neither is there, the row
- * has the focus, so that the next key does not act on another control.
+ * A row that is in use is never replaced: one that has the focus, or that a
+ * pointer or key is pressed on, until the events of that press are over. So the
+ * caret, an input method, undo, forms and double clicks work as in a plain page.
+ *
+ * `refresh` changes the drawn rows in place, before `update` returns. All else
+ * waits for a task of its own, when no event is under way that may move the
+ * focus: rows come, go and are drawn anew in `draw` only.
  */
-function handOver(from: HTMLElement) {
-  const held = focusIn(from) as Element;
-  const kind = (control: Element) =>
-    control.localName + control.getAttribute('type');
-  const before = [...from.querySelectorAll(controls)];
-  return (to: HTMLElement) => {
-    const after = [...to.querySelectorAll<HTMLElement>(controls)];
-    const only = (all: Element[], attribute: string) => {
-      const value = held.getAttribute(attribute);
-      const same = all.filter(
-        control =>
-          value &&
-          control.getAttribute(attribute) === value &&
-          kind(control) === kind(held)
-      );
-      return same.length === 1 ? (same[0] as HTMLElement) : undefined;
-    };
-    const marked = (attribute: string) =>
-      only(before, attribute) && only(after, attribute);
-    const place = after[before.indexOf(held)];
-    const control =
-      marked('id') ??
-      marked('name') ??
-      (place?.getAttribute('name') === held.getAttribute('name') &&
-      before.map(kind).join() === after.map(kind).join()
-        ? place
-        : undefined);
-    if (control) {
-      focus(control);
-    }
-    if (!to.contains(focusIn(to))) {
-      focus(to);
-    }
-  };
-}
-
 export function virtualLists(lifetime: Lifetime) {
   return function virtualList(options: VirtualListOptions): VirtualList {
     lifetime.assertActive();
@@ -123,19 +86,14 @@ export function virtualLists(lifetime: Lifetime) {
     /** Where each row starts, and after the last one where they end. */
     let tops = [0];
     const rows = new Map<number, Row>();
+    /** Rows whose item is gone, until the next draw. */
+    let gone: Row[] = [];
+    /** The row that each pointer, or the keyboard, is pressed on. */
+    const presses = new Map<unknown, { row: Row }>();
     let wanted: number | undefined;
     let done = false;
     let scheduled = false;
-    let drawing = false;
-    let removing = false;
-    /** The items may have moved since the rows were drawn. */
-    let updated = false;
-    /** An event is under way that may move the focus. */
-    let moving = false;
-    /** The row that a pointer or the space bar is down on, until the click. */
-    let pressed: Row | undefined;
-    /** The picker that the user may have open. */
-    let opened: Element | undefined;
+    let refreshing = false;
 
     function estimate(index: number) {
       let size: unknown = estimateSize;
@@ -166,49 +124,11 @@ export function virtualLists(lifetime: Lifetime) {
       return low;
     }
 
-    const holds = ({ element }: Row) => element.contains(focusIn(root));
-    /**
-     * THE RULE: a row that the user is busy in is never replaced. It keeps its
-     * element, goes where its item goes, and is drawn anew once the user is
-     * done. So the caret, what an input method composes, the browser's undo and
-     * an open picker need no care, and nobody has to guess where they were.
-     *
-     * The user is busy in a row from when a pointer goes down on it until the
-     * click, and while the focus is in it, unless that is on a plain control.
-     * Those must show at once what pressing them has done, and `handOver` finds
-     * them again.
-     *
-     * With `refresh`, the plugin changes the rows and none is replaced. That
-     * waits only for the pointer: WebKit loses the click when a text changes.
-     */
-    function busy(row: Row) {
-      const active = focusIn(root);
-      return (
-        row === pressed ||
-        (holds(row) &&
-          (active === opened ||
-            !active?.matches(`${plain},${pickers}`) ||
-            // It may have a field inside that cannot be seen from here.
-            active.localName.includes('-')))
-      );
-    }
+    const focused = () => (root.getRootNode() as Document).activeElement;
+    const hasFocus = ({ element }: Row) => element.contains(focused());
+    const inUse = (row: Row) =>
+      hasFocus(row) || [...presses.values()].some(press => press.row === row);
 
-    const waits = (row: Row) => (refresh ? row === pressed : busy(row));
-
-    function remove(row: Row) {
-      const { element, index } = row;
-      if (rows.get(index) === row) {
-        rows.delete(index);
-      }
-      observer?.unobserve(element);
-      removing = true;
-      element.remove();
-      removing = false;
-      const content = element.firstElementChild as HTMLElement | null;
-      if (content && options.release) {
-        invoke(() => options.release?.(content, index), 'Row release failed');
-      }
-    }
     function keyOf(index: number) {
       let value: unknown = index;
       if (key) {
@@ -216,114 +136,124 @@ export function virtualLists(lifetime: Lifetime) {
       }
       return value;
     }
-    function add(index: number, before: Node | null = null) {
+    function add(index: number) {
       const element = document.createElement('div');
       element.className = 'ext-virtual-row';
       element.tabIndex = -1;
       element.setAttribute('role', 'listitem');
+      const row = { element, index, key: keyOf(index), stale: false };
+      rows.set(index, row);
       invoke(() => {
         const content = render(index);
         if (content instanceof Node) {
           element.append(content);
         }
       }, 'Row render failed');
-      list.insertBefore(element, before);
-      const row = { element, index, key: keyOf(index), stale: false };
-      rows.set(index, row);
       observer?.observe(element);
       return row;
     }
+    /** Not removed or gone, as by an update from a callback of the plugin. */
+    const isDrawn = (row: Row) => rows.get(row.index) === row;
+    function remove(row: Row) {
+      if (isDrawn(row)) {
+        rows.delete(row.index);
+      }
+      observer?.unobserve(row.element);
+      const content = contentOf(row);
+      row.element.remove();
+      if (content && options.release) {
+        invoke(
+          () => options.release?.(content, row.index),
+          'Row release failed'
+        );
+      }
+    }
 
-    /** Where the item of a row is now. */
-    function find(row: Row) {
-      const reach = key && (holds(row) || busy(row)) ? count + row.index : 0;
-      for (let step = 0; step <= reach; step++) {
-        for (const index of [row.index - step, row.index + step]) {
-          if (index >= 0 && index < count && keyOf(index) === row.key) {
-            return index;
-          }
-        }
-      }
-      return undefined;
-    }
-    /** Bring the drawn rows to where their items are. */
+    /** Bring the drawn rows to where their items are now. */
     function follow() {
-      const drawn = [...rows.values()];
-      const focused = drawn.find(holds);
-      const places = new Map(drawn.map(row => [row, find(row)]));
+      const drawn = [...rows.values(), ...gone];
+      const lost = new Map<unknown, Row>();
       rows.clear();
-      for (const [row, index] of places) {
-        // Another row can be at the new place of the one with the focus.
-        if (
-          index === undefined ||
-          (row !== focused && focused && index === places.get(focused)) ||
-          rows.has(index)
-        ) {
-          remove(row);
-          continue;
-        }
-        const { element } = row;
-        const top = parseFloat(element.style.top);
-        if (
-          row === focused &&
-          index !== row.index &&
-          top < root.scrollTop + root.clientHeight &&
-          top + element.offsetHeight > root.scrollTop
-        ) {
-          // It stays before the eyes of the user.
-          root.scrollTop += tops[index] - top;
-        }
-        row.index = index;
+      gone = [];
+      for (const row of drawn) {
         row.stale = true;
-        rows.set(index, row);
+        if (row.index < count && keyOf(row.index) === row.key) {
+          rows.set(row.index, row);
+        } else if (!key || lost.has(row.key)) {
+          gone.push(row);
+        } else {
+          lost.set(row.key, row);
+        }
       }
-      if (focused && !holds(focused)) {
-        // The item is gone. No key may act on the one that took its place.
-        const index = Math.min(focused.index, count - 1);
-        focus(count ? (rows.get(index) ?? add(index)).element : root);
+      for (let index = 0; lost.size && index < count; index++) {
+        const value = keyOf(index);
+        const row = lost.get(value);
+        if (row && !rows.has(index)) {
+          lost.delete(value);
+          row.index = index;
+          rows.set(index, row);
+        }
+      }
+      gone.push(...lost.values());
+    }
+    /** Keep the row in use before the eyes of the user when its item moves. */
+    function scrollAlong() {
+      const used = [...rows.values()].find(inUse);
+      if (used) {
+        const { element, index } = used;
+        const moved = tops[index] - element.offsetTop;
+        if (
+          Math.abs(moved) > 1 &&
+          element.offsetTop < root.scrollTop + root.clientHeight &&
+          element.offsetTop + element.offsetHeight > root.scrollTop
+        ) {
+          root.scrollTop += moved;
+        }
       }
     }
-    function renew(row: Row) {
-      const { element, index } = row;
-      const content = element.firstElementChild as HTMLElement | null;
-      if (refresh && content) {
-        row.stale = false;
-        const held = holds(row);
-        invoke(() => refresh(content, index), 'Row refresh failed');
-        const { activeElement, body } = document;
-        if (held && (activeElement ?? body) === body) {
-          // The plugin took the control away, as when an edit ends.
-          focus(element);
-        }
+    /**
+     * Let the plugin change a row in place. If it calls `update` while it does,
+     * the rows stay stale for the draw that follows.
+     */
+    function change(row: Row) {
+      const content = contentOf(row);
+      if (!refresh || !content || refreshing || !row.stale || !isDrawn(row)) {
         return;
       }
-      const give = holds(row) ? handOver(element) : undefined;
-      const next = add(index, element);
-      remove(row);
-      give?.(next.element);
+      const held = hasFocus(row);
+      refreshing = true;
+      row.stale = false;
+      invoke(() => refresh(content, row.index), 'Row refresh failed');
+      refreshing = false;
+      const { activeElement, body } = document;
+      if (
+        held &&
+        ((activeElement ?? body) === body ||
+          focused()?.checkVisibility?.() === false)
+      ) {
+        // The control is gone or hidden, as when an edit ends.
+        focus(row.element);
+      }
     }
+
     /** Put the elements in the order of the list, for Tab and screen readers. */
     function arrange() {
-      let next = list.firstChild;
-      for (const row of [...rows.values()].sort((a, b) => a.index - b.index)) {
+      let next: HTMLElement | null = null;
+      for (const row of [...rows.values()].sort((a, b) => b.index - a.index)) {
         const { element, index } = row;
-        // One that is moved loses the focus or the click, so the others are.
-        while (next && next !== element && (holds(row) || row === pressed)) {
-          const other = next;
-          next = next.nextSibling;
-          list.append(other);
-        }
-        if (next === element) {
-          next = next.nextSibling;
-        } else {
+        // Moving one that is in use would take the focus or the click from it.
+        if (
+          element.parentNode !== list ||
+          (element.nextSibling !== next && !inUse(row))
+        ) {
           list.insertBefore(element, next);
         }
+        next = element;
         element.style.top = `${tops[index]}px`;
         element.setAttribute('aria-setsize', String(count));
         element.setAttribute('aria-posinset', String(index + 1));
       }
     }
-
     /** Take the real height of the drawn rows. Returns whether one changed. */
     function measure() {
       let first: number | undefined;
@@ -347,46 +277,39 @@ export function virtualLists(lifetime: Lifetime) {
       return true;
     }
 
-    /**
-     * The focus has left a control and not arrived at the next. Nothing is
-     * drawn then: no control has the focus to tell which row must stay, and the
-     * one that is about to get it could be removed.
-     */
-    function underWay() {
-      const { activeElement, body } = document;
-      return moving && (activeElement ?? body) === body;
-    }
     function draw() {
       if (done) {
         return;
       }
-      if (drawing || underWay()) {
-        schedule();
-        return;
-      }
-      drawing = true;
-      if (updated) {
-        updated = false;
-        follow();
-      }
+      const left = gone;
+      gone = [];
+      const held = left.find(hasFocus);
+      left.filter(row => row !== held).forEach(remove);
+      scrollAlong();
       for (let pass = 0, changed = true; pass < 3 && changed; pass++) {
         if (wanted !== undefined) {
-          root.scrollTop = tops[wanted];
+          root.scrollTop = tops[Math.min(wanted, count)];
         }
         // Not laid out yet: enough rows for most screens.
         const height = root.clientHeight || 600;
         const first = Math.max(0, at(root.scrollTop) - spare);
-        const last = Math.min(count - 1, at(root.scrollTop + height) + spare);
-        for (const row of rows.values()) {
-          // The row that has focus stays, wherever the list is scrolled.
-          const kept = holds(row) || busy(row);
-          if (!kept && (row.index < first || row.index > last)) {
-            remove(row);
-          } else if (row.stale && !waits(row)) {
-            renew(row);
+        const last = at(root.scrollTop + height) + spare;
+        for (const row of [...rows.values()]) {
+          change(row);
+          if (!isDrawn(row)) {
+            continue;
+          }
+          if (!inUse(row)) {
+            if (row.stale || row.index < first || row.index > last) {
+              remove(row);
+            }
+          } else if (row.stale && !refresh) {
+            lifetime.advise(
+              'A row of a virtual list was not drawn again, because the user is in it. Give the list `refresh` to change such rows.'
+            );
           }
         }
-        for (let index = first; index <= last; index++) {
+        for (let index = first; index <= last && index < count; index++) {
           if (!rows.has(index)) {
             add(index);
           }
@@ -397,15 +320,26 @@ export function virtualLists(lifetime: Lifetime) {
           arrange();
         }
       }
-      if (root.clientHeight) {
-        wanted = undefined;
+      if (root.clientHeight && wanted !== undefined) {
+        const shown = wanted;
+        setTimeout(
+          () => (wanted = wanted === shown ? undefined : wanted),
+          scrollEnds
+        );
       }
-      drawing = false;
+      if (held) {
+        // No key may act on another item than the one that the user was in.
+        const index = Math.min(held.index, count - 1);
+        const next = count ? (rows.get(index) ?? add(index)) : undefined;
+        arrange();
+        focus(next?.element ?? root);
+        remove(held);
+      }
     }
+    /** Draw in a later task. Inside the observer it would report a loop. */
     function schedule() {
       if (!scheduled) {
         scheduled = true;
-        // Drawing inside the observer would report a resize loop.
         setTimeout(() => {
           scheduled = false;
           draw();
@@ -417,84 +351,52 @@ export function virtualLists(lifetime: Lifetime) {
         ? new ResizeObserver(schedule)
         : undefined;
     observer?.observe(root);
-    root.addEventListener('scroll', draw, { passive: true });
 
-    /** Draw the rows that had to wait for the user. */
-    function catchUp() {
-      if ([...rows.values()].some(row => row.stale && !waits(row))) {
-        draw();
-      }
-    }
     const listening = new AbortController();
-    const on = (
-      target: EventTarget,
-      types: string[],
-      listener: (event: Event) => void
-    ) => {
-      for (const type of types) {
-        target.addEventListener(type, listener, {
-          capture: true,
-          passive: true,
-          signal: listening.signal,
-        });
-      }
-    };
-    // In the window too, as the focus can come from anywhere. What happens in a
-    // shadow root that the list is in is not always told outside.
-    for (const target of [window, root]) {
-      on(
-        target,
-        ['pointerdown', 'mousedown', 'keydown', 'change', 'blur', 'focusout'],
+    const { signal } = listening;
+    const pressOf = (event: Event) =>
+      (event as PointerEvent).pointerId ?? 'key';
+    root.addEventListener('scroll', draw, { passive: true, signal });
+    root.addEventListener('focusout', schedule, { signal });
+    for (const type of ['pointerdown', 'keydown']) {
+      root.addEventListener(
+        type,
         event => {
-          if (removing) {
-            // Some browsers report that a control loses the focus when it is
-            // removed. The user has not left it.
-            event.stopImmediatePropagation();
-          } else if (!moving) {
-            moving = true;
-            setTimeout(() => {
-              moving = false;
-              catchUp();
-            });
+          const row = [...rows.values()].find(({ element }) =>
+            element.contains(event.target as Node)
+          );
+          if (row) {
+            presses.set(pressOf(event), { row });
           }
-        }
+        },
+        { capture: true, passive: true, signal }
       );
     }
-    on(root, ['pointerdown', 'keydown'], event => {
-      const target = event.target as Element;
-      if (
-        event.type === 'pointerdown' ||
-        (event as KeyboardEvent).key === ' '
-      ) {
-        pressed = [...rows.values()].find(row => row.element.contains(target));
-      }
-      const control = target.closest('label')?.control ?? target;
-      opened = control.matches(pickers) ? control : undefined;
-    });
-    on(root, ['change'], () => (opened = undefined));
-    // The press has arrived. What its listeners change is drawn at once, so that
-    // they find it, and a panel that they open knows the control to go back to.
-    on(root, ['click', 'auxclick', 'contextmenu', 'change'], event => {
-      const target = (event.composedPath()[0] as Element).closest(
-        `label,${controls}`
+    // In the window, as a press can end anywhere.
+    for (const type of ['pointerup', 'pointercancel', 'keyup', 'blur']) {
+      window.addEventListener(
+        type,
+        event => {
+          if (type === 'blur' && event.target !== window) {
+            return;
+          }
+          const ended =
+            type === 'blur' ? [...presses.keys()] : [pressOf(event)];
+          for (const id of ended) {
+            const press = presses.get(id);
+            if (press) {
+              setTimeout(() => {
+                if (presses.get(id) === press) {
+                  presses.delete(id);
+                  schedule();
+                }
+              }, pressEnds);
+            }
+          }
+        },
+        { capture: true, passive: true, signal }
       );
-      const isBox = target?.matches(boxes);
-      // A label still has to click its control, and a box to report its change.
-      const goesOn = isBox || (target as HTMLLabelElement | null)?.control;
-      if (event.type === 'change' ? isBox : event.type !== 'click' || !goesOn) {
-        pressed = undefined;
-        moving = false;
-      }
-    });
-    on(window, ['pointerup', 'pointercancel', 'keyup', 'blur'], event => {
-      if (pressed && (event.type !== 'blur' || event.target === window)) {
-        // Where no click follows.
-        setTimeout(() => {
-          pressed = undefined;
-          catchUp();
-        });
-      }
-    });
+    }
 
     root.update = (next = count) => {
       if (done) {
@@ -509,31 +411,25 @@ export function virtualLists(lifetime: Lifetime) {
         (_, index) => sizes[index] ?? estimate(index)
       );
       place(0);
-      updated = true;
-      draw();
+      follow();
+      [...rows.values()].forEach(change);
+      schedule();
     };
     root.scrollToIndex = index => {
-      if (underWay()) {
-        // WebKit scrolls to the control in the frame after it got the focus.
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => root.scrollToIndex(index))
-        );
-      } else if (!done && count) {
+      if (!done && count) {
         wanted = Math.max(0, Math.min(Math.trunc(index) || 0, count - 1));
-        draw();
+        schedule();
       }
     };
     const release = lifetime.add(() => {
       done = true;
       observer?.disconnect();
       listening.abort();
-      root.removeEventListener('scroll', draw);
-      for (const row of rows.values()) {
-        remove(row);
-      }
+      [...rows.values(), ...gone].forEach(remove);
     }, 'virtual list');
     root.dispose = () => release.dispose();
     root.update(options.count);
+    draw();
     return root;
   };
 }

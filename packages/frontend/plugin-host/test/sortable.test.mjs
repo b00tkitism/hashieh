@@ -277,17 +277,33 @@ test('a list of ten thousand rows has elements for a few', async t => {
   assert(items().length < 30);
   assert(released.length > 10);
 
+  // Rows are drawn anew in a task of their own, and the one with the focus once
+  // the user has left it.
   version = 2;
   list.update();
-  assert.equal(document.activeElement.textContent, 'Row 0 v2');
+  await tick();
+  const texts = () => items().map(item => item.textContent);
+  assert.equal(document.activeElement.textContent, 'Row 0 v1');
+  assert(
+    texts()
+      .slice(1)
+      .every(text => text.endsWith('v2'))
+  );
   list.scrollToIndex(9999);
+  await tick();
   assert(shown().includes(9999));
   list.update(3);
+  await tick();
   assert.deepEqual(shown(), [0, 1, 2]);
   assert.equal(items()[0].getAttribute('aria-setsize'), '3');
+  document.activeElement.blur();
+  await tick();
+  assert.deepEqual(texts(), ['Row 0 v2', 'Row 1 v2', 'Row 2 v2']);
   list.update(0);
+  await tick();
   assert.deepEqual(shown(), []);
   list.update(2);
+  await tick();
 
   const before = released.length;
   list.dispose();
@@ -301,87 +317,64 @@ test('a list of ten thousand rows has elements for a few', async t => {
   lifetime.dispose();
 });
 
-test('drawing the rows again keeps the focused control and its caret', async t => {
+test('a row in use is not replaced, and is drawn once it is left', async t => {
   const fixture = await uiFixture();
   t.after(fixture.dispose);
-  const { document, ui, lifetime } = fixture;
-  const data = [
-    { name: '', note: '' },
-    { name: '', note: '' },
-  ];
-  let warned = false;
-  let locked = false;
-  const field = (index, key) => {
-    const input = document.createElement('input');
-    // As the fields of ctx.ui.controls do, a new ID each time.
-    input.id = `${key}-${Math.random()}`;
-    input.dataset.k = key;
-    input.value = data[index][key];
-    return input;
-  };
-  const button = (text, key = text) => {
-    const element = document.createElement('button');
-    element.textContent = text;
-    element.dataset.k = key;
-    // They move within the row.
-    element.name = key;
-    return element;
-  };
+  const { window, document, ui, lifetime } = fixture;
+  const advice = [];
+  lifetime.advise = message => advice.push(message);
+  let version = 1;
   const list = ui.controls.virtualList({
-    count: data.length,
+    count: 3,
     estimateSize: 40,
     render: index => {
       const row = document.createElement('div');
-      const star = button(data[index].star ? 'Unstar' : 'Star', 'star');
-      star.disabled = locked;
-      row.append(
-        field(index, 'name'),
-        field(index, 'note'),
-        ...(warned ? [button('Warning')] : []),
-        button('Delete'),
-        star
-      );
+      for (const name of ['input', 'button']) {
+        const control = document.createElement(name);
+        control.textContent = control.title = `${index} v${version}`;
+        row.append(control);
+      }
       return row;
     },
   });
   document.body.append(list);
-  const row = index => list.querySelectorAll('[role=listitem]')[index];
-  const control = (index, key) => row(index).querySelector(`[data-k=${key}]`);
-  const focus = () => document.activeElement.dataset.k;
+  const titles = () =>
+    [...list.querySelectorAll('button')].map(button => button.title);
+  const update = async () => {
+    version++;
+    list.update();
+    // Never before it returns.
+    assert(titles().every(title => !title.endsWith(`v${version}`)));
+    await tick();
+  };
+  await update();
+  assert.deepEqual(titles(), ['0 v2', '1 v2', '2 v2']);
+  assert.deepEqual(advice, []);
 
-  // The second field, with the caret in the middle of its text.
-  data[1].note = 'hello';
-  list.update();
-  control(1, 'note').focus();
-  control(1, 'note').setSelectionRange(1, 3, 'backward');
-  list.update();
-  assert(document.activeElement === control(1, 'note'), `focus: ${focus()}`);
-  const { selectionStart, selectionEnd, selectionDirection } =
-    document.activeElement;
-  assert.deepEqual(
-    [selectionStart, selectionEnd, selectionDirection],
-    [1, 3, 'backward']
-  );
+  for (const name of ['input', 'button']) {
+    const control = list.querySelectorAll(name)[1];
+    const before = control.title;
+    control.focus();
+    await update();
+    assert(document.activeElement === control, `the ${name} was replaced`);
+    assert.deepEqual(titles(), [`0 v${version}`, before, `2 v${version}`]);
+    assert(advice.at(-1).includes('refresh'));
+    control.blur();
+    await tick();
+    assert.equal(titles()[1], `1 v${version}`);
+  }
 
-  // A button whose text changes stays where it was.
-  control(1, 'star').focus();
-  data[1].star = true;
-  list.update();
-  assert(document.activeElement === control(1, 'star'), `focus: ${focus()}`);
-  // One that appears before it does not take its place.
-  warned = true;
-  list.update();
-  assert(document.activeElement === control(1, 'star'), `focus: ${focus()}`);
-  control(1, 'Delete').focus();
-  warned = false;
-  list.update();
-  assert.equal(focus(), 'Delete');
-
-  // Without its control the row has the focus, not another control.
-  control(1, 'star').focus();
-  locked = true;
-  list.update();
-  assert(document.activeElement === row(1), `focus: ${focus()}`);
+  // One that is pressed, also without the focus, until a double click is over.
+  const button = list.querySelectorAll('button')[2];
+  const send = (target, type) =>
+    target.dispatchEvent(new window.Event(type, { bubbles: true }));
+  send(button, 'pointerdown');
+  await update();
+  send(window, 'pointerup');
+  await tick();
+  assert(button.isConnected, 'the pressed button was replaced');
+  await new Promise(done => setTimeout(done, 600));
+  assert.equal(titles()[2], `2 v${version}`);
   lifetime.dispose();
 });
 
@@ -424,17 +417,44 @@ test('rows are changed in place, and keep their elements, with refresh', async t
   items = ['new', 'a', 'b', 'c'];
   list.update(4);
   assert(document.activeElement === field, 'the field was replaced');
+  await tick();
   const row = field.closest('[role=listitem]');
   assert.deepEqual(
     [row.getAttribute('aria-posinset'), row.getAttribute('aria-setsize')],
     ['3', '4']
   );
   assert([...list.querySelectorAll('[role=listitem]')].indexOf(row) === 2);
-  assert(take().includes('refresh b'));
+  assert.deepEqual(take(), [
+    'refresh a',
+    'refresh b',
+    'refresh c',
+    'render new',
+  ]);
+
+  // Its item is in a new place, and all others are too.
+  items = ['c', 'b', 'a', 'new'];
+  version = 3;
+  list.update();
+  assert.deepEqual(take().toSorted(), [
+    'refresh a',
+    'refresh b',
+    'refresh c',
+    'refresh new',
+  ]);
+  await tick();
+  assert(document.activeElement === field, 'the field was replaced');
+  assert.deepEqual(
+    [...list.querySelectorAll('output')].map(output => output.textContent),
+    ['c 3', 'b 3', 'a 3', 'new 3']
+  );
+  items = ['new', 'a', 'b', 'c'];
+  list.update();
+  await tick();
 
   // Without its item it goes, and the row at its place has the focus.
   items = ['new', 'a', 'c'];
   list.update(3);
+  await tick();
   assert(!field.isConnected);
   assert.equal(
     document.activeElement.getAttribute('aria-posinset'),
@@ -442,6 +462,7 @@ test('rows are changed in place, and keep their elements, with refresh', async t
     document.activeElement.className
   );
   list.update(0);
+  await tick();
   assert(document.activeElement === list, 'the list has the focus');
   for (const wrong of [{ key: 'id' }, { refresh: true }]) {
     assert.throws(
@@ -458,59 +479,56 @@ test('rows are changed in place, and keep their elements, with refresh', async t
   lifetime.dispose();
 });
 
-test('a button that takes the label of its neighbour keeps the focus', async t => {
+test('refresh can end an edit, and can lead to another update', async t => {
   const fixture = await uiFixture();
   t.after(fixture.dispose);
   const { document, ui, lifetime } = fixture;
-  let on = [false, false];
-  let extra = [];
-  let named = false;
+  let editing = true;
+  let total = 0;
+  let calls = 0;
+  const released = [];
   const list = ui.controls.virtualList({
-    count: 1,
+    count: 2,
     estimateSize: 40,
+    key: index => `k${index}`,
     render: () => {
       const row = document.createElement('div');
-      for (const label of [...on.map(set => (set ? 'On' : 'Off')), ...extra]) {
-        const element = document.createElement('button');
-        element.textContent = label;
-        element.name = named ? `choice-${row.childElementCount}` : '';
-        row.append(element);
-      }
+      row.append(
+        document.createElement('input'),
+        document.createElement('output')
+      );
       return row;
     },
+    refresh: (row, index) => {
+      calls++;
+      if (!editing) {
+        row.querySelector('input')?.remove();
+      }
+      // As the `blur` of a field does that saves.
+      if (index === 0 && total < 3) {
+        total++;
+        list.update();
+      }
+      row.querySelector('output').textContent = total;
+    },
+    release: (_, index) => released.push(index),
   });
   document.body.append(list);
-  const buttons = () => [...list.querySelectorAll('button')];
-  const press = (place, next, more = []) => {
-    buttons()[place].focus();
-    on = next;
-    extra = more;
-    list.update();
-    assert.equal(buttons().indexOf(document.activeElement), place);
-  };
-
-  press(0, [true, false]);
-  press(0, [false, false]);
-  // The two swap, as one choice of two does.
-  on = [false, true];
+  const totals = () =>
+    [...list.querySelectorAll('output')].map(output => output.textContent);
+  list.querySelector('input').focus();
+  editing = false;
   list.update();
-  press(0, [true, false]);
-  // Also where a button appears with it.
-  on = [false, false];
-  extra = [];
-  list.update();
-  named = true;
-  list.update();
-  press(0, [true, false], ['Clear']);
-  // Without names nothing says which of them it is now, so it is none.
-  named = false;
-  extra = [];
-  list.update();
-  buttons()[0].focus();
-  extra = ['Clear'];
-  list.update();
-  assert.equal(document.activeElement.className, 'ext-virtual-row');
+  assert.equal(list.querySelectorAll('input').length, 0);
+  assert.equal(document.activeElement.getAttribute('aria-posinset'), '1');
+  for (let i = 0; i < 4; i++) {
+    await tick();
+  }
+  assert.deepEqual(totals(), ['3', '3']);
+  assert(calls <= 8, `${calls} calls`);
+  assert.deepEqual(released, []);
   lifetime.dispose();
+  assert.deepEqual(released, [0, 1]);
 });
 
 test('a move does not take the focus from where the user has gone', async t => {

@@ -518,7 +518,11 @@ export class Host {
 
   private createEntry(source: Source, manifest: Manifest): Entry {
     const timings = new Timings();
-    const problems = new ErrorLog(manifest.id, manifest.version);
+    const problems = new ErrorLog(
+      manifest.id,
+      manifest.version,
+      source.development
+    );
     return {
       installation: this.options.storage.getItem(`installation:${manifest.id}`),
       timings,
