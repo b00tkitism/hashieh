@@ -4,24 +4,29 @@
 //! download.
 //!
 //! The client writes the references: see `plugin-host/src/blob-refs.ts`. Change
-//! the format and the rules in both places, and raise
-//! `PLUGIN_PARSER_VERSION` in `doc_blob_refs.rs` so that old results cannot
-//! authorize a deletion.
+//! the format and the rules in both places, and raise `PLUGIN_PARSER_VERSION` so
+//! that old results cannot authorize a deletion.
 
 use std::collections::BTreeSet;
 
 use affine_doc_loader::BlobRef;
-use y_octo::{ReadAny, ReadDoc, ReadMap, ReadValue};
+use y_octo::{ReadAny, ReadDoc, ReadMap, ReadText, ReadTextRun, ReadValue};
 
 use super::{BlobRefProjectionError, MAX_SOURCE_BINARY_BYTES};
+
+/// Raise this whenever the code below finds other references. The test
+/// `other_references_need_a_new_number` holds what each number stands for.
+pub(in crate::runtime) const PLUGIN_PARSER_VERSION: i32 = 2;
 
 // Followed by the block ID. Keys are `<plugin id>$<entry>:<blob key>`. One
 // plugin can have several entries for a file, and any of them keeps it.
 const BLOCK_REFS: &str = "ext:$blobs:";
 const WORKSPACE_REFS: &str = "plugin:$blobs";
 const SETTINGS: &str = "plugin-settings";
+const TEXTS: &str = "ext-text:";
 const MAX_REFS: usize = 10_000;
 const MAX_KEY_BYTES: usize = 1_024;
+const MAX_PLACE_CHARS: usize = 256;
 
 /// The files plugins need in one document. Fails if the document cannot be read
 /// completely, so that a gap never looks like a missing reference.
@@ -103,8 +108,14 @@ fn collect(doc: &ReadDoc) -> Vec<BlobRef> {
   let blocks = doc.map("blocks");
   // Thousands of records can name one file. That is still one reference.
   let mut refs = BTreeSet::new();
-  let mut push = |key: &str, block_id: &str, flavour: &str| {
-    refs.insert((key.to_string(), block_id.to_string(), flavour.to_string()));
+  let mut push = |key: &str, place: &str, flavour: &str| {
+    // Postgres stores no NUL, so no file can have such a key. One reference that
+    // it refuses would stop the cleanup of the workspace for good. The place is
+    // only a note, and has to fit into the index.
+    if !key.contains('\0') {
+      let place = place.chars().filter(|&char| char != '\0').take(MAX_PLACE_CHARS);
+      refs.insert((key.to_string(), place.collect::<String>(), flavour.to_string()));
+    }
   };
   for name in doc.root_names() {
     let Some(root) = doc.map(name) else {
@@ -131,9 +142,13 @@ fn collect(doc: &ReadDoc) -> Vec<BlobRef> {
     } else if name.starts_with("ext:") || name.starts_with("plugin:") || name == SETTINGS {
       // Plugins that do not hold their files must not lose them.
       visit_map(root, &mut |text| {
-        if is_file_key(text) {
-          push(text, name, "plugin:value");
-        }
+        file_keys(text).for_each(|key| push(key, name, "plugin:value"));
+      });
+    } else if name.starts_with(TEXTS)
+      && let Some(text) = doc.text(name)
+    {
+      visit_text(text, &mut |text| {
+        file_keys(text).for_each(|key| push(key, name, "plugin:value"));
       });
     }
   }
@@ -147,9 +162,7 @@ fn collect(doc: &ReadDoc) -> Vec<BlobRef> {
         continue;
       }
       visit_map(block, &mut |text| {
-        if is_file_key(text) {
-          push(text, block_id, "plugin:block");
-        }
+        file_keys(text).for_each(|key| push(key, block_id, "plugin:block"));
       });
     }
   }
@@ -163,15 +176,22 @@ fn collect(doc: &ReadDoc) -> Vec<BlobRef> {
     .collect()
 }
 
-/// The padded URL-safe SHA-256 that clients use as the key of a file. Nothing
-/// checks whether the file exists: it can arrive after the document.
-fn is_file_key(text: &str) -> bool {
-  text.len() == 44
-    && text.strip_suffix('=').is_some_and(|digest| {
-      digest
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    })
+/// The keys of files in a text: the padded URL-safe SHA-256 that clients use, and
+/// the hexadecimal one that newer servers of AFFiNE accept as well. Nothing checks
+/// whether the file exists: it can arrive after the document. A key too many only
+/// keeps a file, but a user loses the file of a key that is missing.
+fn file_keys(text: &str) -> impl Iterator<Item = &str> {
+  let padded = text.match_indices('=').filter_map(|(end, _)| {
+    let digest = text.get(end.checked_sub(43)?..end)?;
+    digest
+      .bytes()
+      .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+      .then(|| &text[end - 43..=end])
+  });
+  let hexadecimal = text
+    .split(|char: char| !char.is_ascii_hexdigit())
+    .filter(|digits| digits.len() == 64);
+  padded.chain(hexadecimal)
 }
 
 fn visit_map(map: ReadMap<'_>, found: &mut impl FnMut(&str)) {
@@ -186,8 +206,21 @@ fn visit(value: ReadValue<'_>, found: &mut impl FnMut(&str)) {
     ReadValue::Any(value) => visit_any(value, found),
     ReadValue::Map(map) => visit_map(map, found),
     ReadValue::Array(array) => array.iter().for_each(|value| visit(value, found)),
+    ReadValue::Text(text) => visit_text(text, found),
     _ => {}
   }
+}
+
+fn visit_text(text: ReadText<'_>, found: &mut impl FnMut(&str)) {
+  // Every edit and format cuts the text, also in the middle of a key.
+  let mut whole = String::new();
+  for run in text.runs() {
+    match run {
+      ReadTextRun::Text(part) => whole.push_str(part),
+      ReadTextRun::Embed(value) | ReadTextRun::Format { value, .. } => visit_any(value, found),
+    }
+  }
+  found(&whole);
 }
 
 fn visit_any(value: ReadAny<'_>, found: &mut impl FnMut(&str)) {
@@ -209,6 +242,90 @@ mod tests {
 
   use super::*;
 
+  fn refs_of(doc: &Doc) -> Vec<BlobRef> {
+    document_blob_refs(doc.encode_update_v1().unwrap()).unwrap()
+  }
+
+  /// One document with every way to name a file, and the names that do not count.
+  fn sample() -> Doc {
+    let doc = Doc::default();
+    let key = |name: &str| format!("{name:_<43}=");
+    let text = |value: String| Any::String(value);
+    let put = |root: &str, name: &str, value: Any| {
+      let mut map = doc.get_or_create_map(root).unwrap();
+      map.insert(name.to_string(), value).unwrap();
+    };
+
+    put("ext:$blobs:card", "org.example:held", Any::True);
+    put("ext:$blobs:card", "org.example:n\0ul", Any::True);
+    put("ext:$blobs:deleted", "org.example:unheld", Any::True);
+    put("plugin:$blobs", "org.example:workspace", Any::True);
+    put("plugin:org.example", "list", Any::Array(vec![text(key("list"))]));
+    put("plugin-settings", "url", text(format!("/blobs/{}?a=b", key("url"))));
+    let records = "ext:org.example:card";
+    put(records, &key("name"), Any::Null);
+    put(records, "hex", text(format!("[\"{}\"]", "Ab01".repeat(16))));
+    put(records, "short", text(key("short")[1..].to_string()));
+    put(records, "long hex", text("0".repeat(65)));
+    put(&format!("ext:n\0ul{}", "é".repeat(300)), "file", text(key("place")));
+
+    // Typed in two steps, so that the text consists of several pieces.
+    let mut shared = doc.get_or_create_text("ext-text:org.example:body:card").unwrap();
+    let written = format!("é ![]({})", key("text"));
+    shared.insert(0, &written[..20]).unwrap();
+    shared.insert(0, "Before ").unwrap();
+    shared.insert(26, &written[20..]).unwrap();
+    let mut nested = doc.create_text().unwrap();
+    let mut records = doc.get_or_create_map(records).unwrap();
+    records.insert("nested".into(), nested.clone()).unwrap();
+    nested.insert(0, key("nested")).unwrap();
+    let mut other = doc.get_or_create_text("other").unwrap();
+    other.insert(0, key("foreign")).unwrap();
+
+    let mut blocks = doc.get_or_create_map("blocks").unwrap();
+    for (id, flavour) in [("card", "org.example:card"), ("text", "affine:paragraph")] {
+      let mut block = doc.create_map().unwrap();
+      blocks.insert(id.into(), block.clone()).unwrap();
+      block.insert("sys:flavour".into(), flavour).unwrap();
+      block.insert("prop:file".into(), key(id)).unwrap();
+    }
+    doc
+  }
+
+  /// What each `PLUGIN_PARSER_VERSION` finds in `sample`. Servers trust results
+  /// with their own number, and delete files on the word of them.
+  const FOUND: &[(i32, &[&str])] = &[(
+    2,
+    &[
+      "plugin:block card",
+      "plugin:reference held",
+      "plugin:reference workspace",
+      "plugin:value Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+      "plugin:value list",
+      "plugin:value name",
+      "plugin:value nested",
+      "plugin:value place",
+      "plugin:value text",
+      "plugin:value url",
+    ],
+  )];
+
+  #[test]
+  fn other_references_need_a_new_number() {
+    let mut found: Vec<_> = refs_of(&sample())
+      .into_iter()
+      .map(|found| format!("{} {}", found.flavour, found.blob_key.trim_end_matches(['_', '='])))
+      .collect();
+    found.sort();
+    let found: Vec<_> = found.iter().map(String::as_str).collect();
+    assert_eq!(
+      FOUND.last(),
+      Some(&(PLUGIN_PARSER_VERSION, found.as_slice())),
+      "Raise PLUGIN_PARSER_VERSION and add a line to FOUND. Never change a line of a number that a server has used."
+    );
+    assert!(FOUND.is_sorted_by(|(a, _), (b, _)| a < b));
+  }
+
   #[test]
   fn every_entry_of_a_hold_keeps_the_file() {
     let doc = Doc::default();
@@ -224,7 +341,7 @@ mod tests {
     ] {
       held.insert(name.into(), Any::True).unwrap();
     }
-    let refs = document_blob_refs(doc.encode_update_v1().unwrap()).unwrap();
+    let refs = refs_of(&doc);
     let keys: Vec<_> = refs.iter().map(|reference| reference.blob_key.as_str()).collect();
     assert_eq!(keys, ["archived", "lasting", "merged", "step"]);
   }
@@ -237,7 +354,7 @@ mod tests {
     for index in 0..=MAX_REFS {
       records.insert(index.to_string(), Any::String(key.clone())).unwrap();
     }
-    let refs = document_blob_refs(doc.encode_update_v1().unwrap()).unwrap();
+    let refs = refs_of(&doc);
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].blob_key, key);
   }

@@ -1,5 +1,7 @@
 import * as Y from 'yjs';
 
+import { isTextRoot } from './shared-text';
+
 // Which files plugins still need. AFFiNE itself only knows the files of image
 // and attachment blocks, so three other places read these maps, also when the
 // plugin or every plugin is off: the Unused blobs screen (unused-blobs.ts in
@@ -386,6 +388,10 @@ function visit(value: unknown, found: (text: string) => void) {
       found(key);
       visit(item, found);
     }
+  } else if (value instanceof Y.Text) {
+    // A format or an embed can cut a key into pieces.
+    found(value.toString());
+    visit(value.toDelta(), found);
   } else if (value instanceof Y.Array || Array.isArray(value)) {
     value.forEach((item: unknown) => visit(item, found));
   } else if (value && Object.getPrototypeOf(value) === Object.prototype) {
@@ -398,15 +404,26 @@ function visit(value: unknown, found: (text: string) => void) {
 
 /**
  * The blobs among `known` that plugins need according to a document or the
- * workspace root. Besides references, this counts every plugin value and every
- * property of a plugin block that is exactly a blob key: older plugins, and
- * plugins that forget to hold their files, must not lose them.
+ * workspace root. Besides references, this counts every key in the values and
+ * texts of plugins and in the properties of their blocks: older plugins, and
+ * plugins that forget to hold their files, must not lose them. A key too many
+ * only keeps a file.
  */
 export function pluginBlobKeys(doc: Y.Doc, known: ReadonlySet<string>) {
   const used = new Set<string>();
+  const add = (key: string) => {
+    if (known.has(key)) {
+      used.add(key);
+    }
+  };
   const found = (text: string) => {
-    if (known.has(text)) {
-      used.add(text);
+    add(text);
+    // SHA-256 in padded URL-safe Base64, or in hexadecimal digits.
+    for (const { index } of text.matchAll(/=/g)) {
+      add(text.slice(Math.max(index - 43, 0), index + 1));
+    }
+    if (text.length > 64) {
+      text.split(/[^0-9a-f]+/i).forEach(add);
     }
   };
   for (const root of doc.share.keys()) {
@@ -416,9 +433,11 @@ export function pluginBlobKeys(doc: Y.Doc, known: ReadonlySet<string>) {
         exists(doc, root.slice(blockRefs.length + 1))
       ) {
         for (const { key } of readRefs(doc.getMap(root).entries())) {
-          found(key);
+          add(key);
         }
       }
+    } else if (isTextRoot(root)) {
+      visit(doc.getText(root), found);
     } else if (
       root.startsWith('ext:') ||
       root.startsWith('plugin:') ||

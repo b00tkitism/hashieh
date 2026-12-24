@@ -726,12 +726,13 @@ mod tests {
 
     let _guard = EMBEDDING_TEST_LOCK.lock().await;
     let fixture = blob_cleanup_fixture(false).await?;
-    let names = ["block", "named", "nested", "prop", "record", "shared", "value"];
+    let names = ["block", "named", "nested", "prop", "record", "shared", "text", "value"];
     let keys = names.map(file_key);
-    let [block, named, nested, prop, record, shared, value] = keys.each_ref().map(String::as_str);
+    let [block, named, nested, prop, record, shared, text, value] = keys.each_ref().map(String::as_str);
+    let hex = "Ab01".repeat(16);
     let workspace = "short-key";
     let orphan = "orphan-key";
-    for key in keys.iter().map(String::as_str).chain([workspace, orphan]) {
+    for key in keys.iter().map(String::as_str).chain([hex.as_str(), workspace, orphan]) {
       sqlx::query("INSERT INTO blobs (workspace_id,key,size,mime,status) VALUES ($1,$2,10,'image/png','completed')")
         .bind(&fixture.workspace_id)
         .bind(key)
@@ -754,7 +755,10 @@ mod tests {
     root_map(
       &root,
       "plugin:org.example.cards",
-      &[("files", Any::Array(vec![Any::String(value.to_string())]))],
+      &[(
+        "files",
+        Any::Array(vec![Any::String(value.to_string()), Any::String(hex.clone())]),
+      )],
     );
     replace_snapshot(&fixture, &fixture.workspace_id, &root).await?;
 
@@ -773,6 +777,19 @@ mod tests {
           &doc,
           "ext:org.example.cards:card",
           &[("file", Any::String(record.to_string())), (named, Any::Null)],
+        );
+        let mut shared = doc.get_or_create_text("ext-text:org.example.cards:body:card").unwrap();
+        shared.insert(0, &text[20..]).unwrap();
+        shared.insert(0, format!("![]({}", &text[..20])).unwrap();
+        // Postgres refuses NUL and long index entries. Neither may stop the cleanup.
+        root_map(&doc, "ext:$blobs:card", &[(&reference("n\0ul"), Any::True)]);
+        root_map(
+          &doc,
+          &format!(
+            "ext:org.example.cards:n\0ul{}",
+            Uuid::new_v4().simple().to_string().repeat(200)
+          ),
+          &[("file", Any::String(record.to_string()))],
         );
       }
       let mut entry = doc.create_map().unwrap();
@@ -796,14 +813,15 @@ mod tests {
     replace_snapshot(&fixture, &fixture.doc_id, &doc(true)).await?;
 
     let mut expected = names.map(file_key).to_vec();
-    expected.push(workspace.to_string());
+    expected.extend([hex.clone(), workspace.to_string()]);
     expected.sort();
     assert_eq!(sweep(&fixture).await?, expected);
 
     // Results of AFFiNE's own servers know nothing about plugins. V11 wrote 3,
-    // and AFFiNE's current number is the last six digits of ours.
-    for version in [3, 4, PARSER_VERSION % 1_000_000] {
-      assert_ne!(version, PARSER_VERSION, "AFFiNE itself uses this number");
+    // and AFFiNE's current number is the last six digits of ours. Our plugin
+    // parser 1 did not read texts.
+    for version in [3, 4, PARSER_VERSION % 1_000_000, 1_000_003, 1_000_004] {
+      assert_ne!(version, PARSER_VERSION, "another parser uses this number");
       sqlx::query("UPDATE doc_blob_ref_projections SET parser_version=$2 WHERE workspace_id=$1")
         .bind(&fixture.workspace_id)
         .bind(version)

@@ -6,7 +6,7 @@ use super::{
   CurrentDoc, CurrentDocUpdate, RuntimeDocBlobRefsResult, RuntimeError, RuntimeResult, StorageOperation,
   StorageRuntime, load_workspace_doc_states_in, merge_current_doc, napi_error,
 };
-use crate::runtime::plugin_blob_refs;
+use crate::runtime::plugin_blob_refs::{self, PLUGIN_PARSER_VERSION};
 
 // Cleanup deletes files on the word of results with exactly this number, and
 // parses a document again if its results have any other. So a number must never
@@ -14,8 +14,6 @@ use crate::runtime::plugin_blob_refs;
 // has its number in the last six digits and that of plugin_blob_refs.rs before
 // them. The column is an INTEGER, which leaves room for 2,146 plugin versions.
 const AFFINE_PARSER_VERSION: i32 = 3;
-// Raise this whenever plugin_blob_refs.rs finds other references.
-const PLUGIN_PARSER_VERSION: i32 = 1;
 pub(super) const PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION * 1_000_000 + AFFINE_PARSER_VERSION;
 
 type ExtractedRef = doc_loader::BlobRef;
