@@ -932,6 +932,7 @@ add(
       const blur = new FocusEvent('blur');
       Object.defineProperty(blur, 'eventPhase', { value: 2 });
       board.li('b').dispatchEvent(blur);
+      window.dispatchEvent(new FocusEvent('focus'));
       await sleep(0);
       board.data.todo.unshift('new');
       board.draw();
@@ -1232,6 +1233,233 @@ for (const then of ['presses a key', 'gets the focus elsewhere'])
     },
     () => (then === 'presses a key' ? 'a' : 'c')
   );
+
+// One field for all items, which the plugin moves to the item that is edited.
+for (const tag of ['input', 'textarea'])
+  for (const by of [
+    'a key',
+    'a key and takes no methods',
+    'a command',
+    'a command with a dialog',
+    'a dialog',
+  ])
+    add(
+      `one ${tag} that goes from item to item by ${by}`,
+      all,
+      { inner: true },
+      async ({ run, wait, page, where }) => {
+        await run(
+          ([tag, by]) => {
+            const field = document.createElement(tag);
+            field.id = 'shared';
+            // Then the host hears of the focus only from the browser.
+            if (by.endsWith('no methods')) Object.preventExtensions(field);
+            const go = id => {
+              board.at = id;
+              board.li(id).append(field);
+            };
+            go('b');
+            field.focus();
+            if (by.startsWith('a key'))
+              field.onkeydown = event => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                go('c');
+                field.focus();
+              };
+            else if (by === 'a command')
+              setTimeout(() => {
+                go('c');
+                field.focus();
+              }, 20);
+            else {
+              const box = document.createElement('dialog');
+              box.setAttribute('role', 'dialog');
+              box.innerHTML = '<button id="ok">OK</button>';
+              document.body.append(box);
+              const native = by === 'a dialog';
+              if (native) box.showModal();
+              else box.show();
+              box.firstChild.focus();
+              box.firstChild.onclick = () => {
+                go('c');
+                // The plugin wants the item, or the browser gives the focus back.
+                if (native) board.at = null;
+                box.close();
+                box.remove();
+                if (!native) field.focus();
+              };
+            }
+          },
+          [tag, by]
+        );
+        if (by.startsWith('a key')) await page.keyboard.press('Enter');
+        else if (by === 'a command') await wait(100);
+        else await page.keyboard.press('Enter');
+        if (by !== 'a dialog') {
+          await wait(30);
+          await page.keyboard.type('hi');
+          assert.equal(await page.locator('#shared').inputValue(), 'hi');
+        }
+        return where();
+      },
+      () => (by === 'a dialog' ? null : 'c')
+    );
+add(
+  'a dialog gives the focus back to a field after a redraw',
+  all,
+  { inner: true },
+  async ({ focus, run, page, where }) => {
+    await run(askIn, ['modal', 'draw', 'close']);
+    await focus('b', 'input');
+    await run(() => {
+      void ask(() => {
+        board.data.todo.unshift('new');
+        board.draw();
+      });
+    });
+    await page.locator('#ok').waitFor();
+    await page.keyboard.press('Enter');
+    return where();
+  },
+  way => (kept.includes(way) ? 'b' : null)
+);
+for (const has of ['a focus method that is read-only', 'no room for a method'])
+  add(
+    `an item with ${has}`,
+    all,
+    {},
+    async ({ focus, run, where }) => {
+      await run(has => {
+        const { focus, blur } = HTMLElement.prototype;
+        if (has.startsWith('a focus'))
+          Object.defineProperties(HTMLLIElement.prototype, {
+            focus: { value: focus },
+            blur: { value: blur },
+          });
+        else
+          for (const id of ['a', 'b']) Object.preventExtensions(board.li(id));
+      }, has);
+      await focus('a');
+      await run(() => {
+        board.data.todo.reverse();
+        board.draw();
+      });
+      return where();
+    },
+    () => 'a'
+  );
+add(
+  'an item that gets its own focus method while it has the focus',
+  all,
+  {},
+  async ({ focus, run, where }) => {
+    await focus('a');
+    await run(() => {
+      'use strict';
+      const { focus } = HTMLElement.prototype;
+      board.li('a').focus = function (options) {
+        focus.call(this, options);
+      };
+    });
+    return where();
+  },
+  () => 'a'
+);
+// It does not take the focus, so the user goes from the item to its field.
+for (const [first, press] of [
+  ['its field', '#why'],
+  ['its text', '#text'],
+])
+  add(
+    `a question beside the list, the user presses ${first} and OK`,
+    all,
+    {},
+    async ({ move, run, wait, page, where }) => {
+      await run(() => {
+        board.onMove = (id, to, change) =>
+          new Promise(end => {
+            const box = document.createElement('div');
+            box.setAttribute('role', 'dialog');
+            box.innerHTML =
+              '<p id="text">Why?</p><input id="why"><button id="ok">OK</button>';
+            document.body.append(box);
+            box.lastChild.onclick = () => {
+              box.remove();
+              change();
+              end();
+            };
+          });
+        board.probe = () => {};
+      });
+      await move();
+      await page.locator(press).click();
+      await wait(50);
+      if (press === '#why') {
+        await page.keyboard.type('hi');
+        assert.equal(await page.locator('#why').inputValue(), 'hi');
+      }
+      await page.locator('#ok').click();
+      return where();
+    },
+    () => 'a'
+  );
+for (const type of ['focus', 'focusin'])
+  add(
+    `the ${type} event of an item draws it as selected, the user goes to it by Tab`,
+    all,
+    { focusable: true },
+    async ({ focus, soon, keys, run, where }) => {
+      await focus('a');
+      await run(type => {
+        board.list('todo').addEventListener(
+          type,
+          () => {
+            const id = board.reach();
+            if (id === board.selected) return;
+            board.selected = id;
+            board.draw();
+          },
+          true
+        );
+      }, type);
+      await soon('b');
+      await keys('Tab');
+      return where();
+    },
+    () => 'b'
+  );
+// A list in a note: a panel that closes gives its focus to the item, not to the
+// editor, although the item is drawn again as it gets the focus.
+add(
+  'a panel over a list in a note, which is drawn as it gets the focus',
+  all,
+  { focusable: true },
+  async ({ focus, run, page, where }) => {
+    await run(askIn, ['panel', 'close']);
+    await run(() => {
+      const host = document.createElement('editor-host');
+      host.tabIndex = -1;
+      const view = board.list('todo').parentElement;
+      view.before(host);
+      host.append(view);
+    });
+    await focus('a');
+    await run(() => {
+      void ask();
+      let drawn = false;
+      board.on = event => {
+        if (event.type !== 'focus' || drawn) return;
+        drawn = true;
+        board.draw();
+      };
+    });
+    await page.locator('#ok').waitFor();
+    await page.keyboard.press('Enter');
+    return where();
+  },
+  () => 'a'
+);
 
 // A redraw between a press and the focus that it brings.
 for (const event of ['pointerdown', 'mousedown', 'mouseup', 'click'])

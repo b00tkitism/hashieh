@@ -319,7 +319,14 @@ export function ui(
       dialog.remove();
       previous.element?.removeEventListener('focus', onFocus);
       const { activeElement } = document;
-      if (
+      if (given && !previous.element?.isConnected) {
+        // It is gone since. A list may have drawn it again, and is asked first.
+        queueMicrotask(() => {
+          if (document.activeElement === document.body) {
+            restore();
+          }
+        });
+      } else if (
         (activeElement === document.body && !given) ||
         (focused && activeElement === previous.element)
       ) {

@@ -342,18 +342,31 @@ export function sortables(lifetime: Lifetime) {
       return;
     }
     const { blur, focus } = element;
-    Object.assign(element, {
+    const own = {
       blur() {
         go();
         blur.call(element);
       },
       focus(options?: FocusOptions) {
-        if (hasFocus(element) && spot && idOf(spot.item) !== spot.id) {
+        const item = itemAt(element)?.item;
+        if (
+          spot &&
+          item &&
+          (item !== spot.item || (hasFocus(element) && idOf(item) !== spot.id))
+        ) {
           go(spotOf(element));
         }
         focus.call(element, options);
       },
-    });
+    };
+    for (const [name, value] of Object.entries(own)) {
+      // An element can refuse this, and then goes without it.
+      Reflect.defineProperty(element, name, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    }
     watched = element;
   }
   function unwatch(element: HTMLElement) {
@@ -478,9 +491,10 @@ export function sortables(lifetime: Lifetime) {
     }
   }
 
-  function onFocusIn(event: Event) {
+  function onFocus(event: Event) {
     const element = event.composedPath()[0] as HTMLElement;
-    if (!hasFocus(element)) {
+    // The window has this event, too.
+    if (!(element instanceof Element) || !hasFocus(element)) {
       return;
     }
     const next = spotOf(element);
@@ -493,7 +507,11 @@ export function sortables(lifetime: Lifetime) {
     const { id } = next;
     if (press?.item === next.item) {
       next.id = press.id;
-    } else if (spot?.element === element && !tab) {
+    } else if (
+      spot?.element === element &&
+      (spot.item === next.item || spot.away) &&
+      !tab
+    ) {
       next.id = spot.id;
     }
     press = undefined;
@@ -539,7 +557,7 @@ export function sortables(lifetime: Lifetime) {
         passive: true,
         signal,
       });
-    on('focusin', onFocusIn);
+    on('focus', onFocus);
     // A plugin may draw in its own listener on the document.
     on('blur', onBlur);
     const onInput = (event: Event) => {
@@ -1075,11 +1093,17 @@ export function sortables(lifetime: Lifetime) {
       },
       { capture: true, signal: end.signal }
     );
-    listen('touchmove', event => {
-      if (state.preview && event.cancelable) {
-        event.preventDefault();
-      }
-    });
+    // The page must not scroll meanwhile. When the plugin draws the list again,
+    // only the element that was touched still gets these events.
+    event.composedPath()[0].addEventListener(
+      'touchmove',
+      event => {
+        if (state.preview && event.cancelable) {
+          event.preventDefault();
+        }
+      },
+      { passive: false, signal: end.signal }
+    );
     // A long press would open the menu of the browser.
     listen('contextmenu', event => {
       if (state.touch) {
@@ -1149,7 +1173,7 @@ export function sortables(lifetime: Lifetime) {
     on('pointerdown', event => onPointerDown(list, event));
     // Focus that moves inside of a shadow root is not told outside of it.
     for (const [name, handler] of [
-      ['focusin', onFocusIn],
+      ['focus', onFocus],
       ['blur', onBlur],
     ] as const) {
       container.addEventListener(name, handler as (event: Event) => void, {

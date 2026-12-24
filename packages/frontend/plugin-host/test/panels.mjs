@@ -1118,6 +1118,35 @@ for (const lower of ['popover', 'dialog']) {
   });
 }
 
+test('the editor gets the focus when the button that opened a panel is gone', async t => {
+  const page = await open(t);
+  for (const gone of ['as the panel closes', 'as it gets the focus back']) {
+    await page.evaluate(gone => {
+      document.querySelector('editor-host')?.remove();
+      const host = document.createElement('editor-host');
+      host.tabIndex = -1;
+      host.innerHTML = '<button>Edit</button>';
+      document.body.append(host);
+      const button = host.firstChild;
+      button.focus();
+      const panel = ui.openPanel('Card', el => {
+        el.innerHTML = '<input id="in">';
+        return { dispose() {} };
+      });
+      document.querySelector('#in').focus();
+      if (gone.startsWith('as it')) button.onfocus = () => button.remove();
+      else button.remove();
+      panel.close();
+    }, gone);
+    await page.waitForTimeout(50);
+    assert.equal(
+      await page.evaluate(() => document.activeElement.localName),
+      'editor-host',
+      gone
+    );
+  }
+});
+
 test('Escape goes to a menu of the editor before the popover, and never to the editor', async t => {
   const page = await open(t);
   await openApp(page, true);

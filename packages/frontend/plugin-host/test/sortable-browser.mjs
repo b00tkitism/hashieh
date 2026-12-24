@@ -113,6 +113,7 @@ const board = (page, { dir = 'ltr', horizontal = false, handle } = {}) =>
             },
           });
         }
+        window.draw = draw;
         draw();
         el.append(root);
         return { dispose: () => (window.closed = true) };
@@ -328,6 +329,51 @@ if (!isWebKit) {
     },
     touch
   );
+  for (const handle of [false, true])
+    for (const when of ['rests', 'has moved', 'moves'])
+      await check(
+        `a card stays under the finger when others change the list while it ${when}${handle ? ', by its handle' : ''}`,
+        async (page, context) => {
+          await board(page, { handle });
+          // The page around the board could scroll instead.
+          await page.evaluate(() => {
+            document.querySelector('.board').style.paddingBottom = '2000px';
+          });
+          await page.waitForTimeout(300);
+          const hand = await finger(page, context);
+          const grip = item(page, 'a').locator(handle ? '.grip' : 'span');
+          const box = await grip.boundingBox();
+          const from = { x: box.x + 10, y: box.y + 10 };
+          const near = { x: from.x, y: from.y + 20 };
+          const add = () =>
+            page.evaluate(() => {
+              data.todo.push(`new ${data.todo.length}`);
+              draw();
+            });
+          await hand.down(from.x, from.y);
+          if (when === 'rests') await add();
+          if (!handle) await page.waitForTimeout(450);
+          if (when !== 'rests') {
+            await slide(hand, from, near);
+            await add();
+            await page.waitForTimeout(50);
+          }
+          const to = await middle(page, 'c');
+          for (let step = 1; step <= 6; step++) {
+            await hand.move(from.x, near.y + ((to.y - near.y) * step) / 6);
+            if (when === 'moves') await add();
+          }
+          await hand.move(from.x, to.y + 10);
+          await page.waitForTimeout(50);
+          assert.equal((await state(page)).preview, 1);
+          await hand.up();
+          await page.waitForTimeout(200);
+          const after = await state(page);
+          assert.deepEqual(after.moves, [['a', 'todo', 'new 3']]);
+          assert.deepEqual([after.preview, after.marks], [0, 0]);
+        },
+        touch
+      );
 }
 
 /** Columns that move, each holding cards that move. One group makes a tree. */
