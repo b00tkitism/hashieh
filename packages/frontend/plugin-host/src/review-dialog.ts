@@ -7,8 +7,9 @@ import type { Manifest } from './manifest';
 import {
   changes as requirementChanges,
   newPermissions,
-  permissionDescriptions,
-  readAccess,
+  type PermissionText,
+  permissionTexts,
+  technicalName,
 } from './permissions';
 import { type Change, classifyChange } from './revisions';
 import {
@@ -141,6 +142,38 @@ function list(title: string, items: string[]) {
   return box;
 }
 
+/** The same words as in Settings, where some of it can be changed later. */
+function permissionList(items: (PermissionText & { asks: boolean })[]) {
+  const box = element('div', '', 'ext-review-list');
+  const entries = element('ul', '', 'ext-review-permissions');
+  for (const { permission, name, text, details, asks } of items) {
+    const entry = element('li');
+    const heading = element('b', name);
+    entry.append(heading, element('p', text));
+    if (asks) {
+      const state = I18n['com.affine.plugins.permission.asks-first']();
+      heading.after(element('small', state));
+    }
+    const more = [...details, ...technicalName(permission)];
+    if (more.length) {
+      const fold = element('details');
+      const summary = element(
+        'summary',
+        I18n['com.affine.plugins.permission.details']()
+      );
+      summary.setAttribute(
+        'aria-label',
+        I18n['com.affine.plugins.details']({ name })
+      );
+      fold.append(summary, ...more.map(line => foreign('p', line)));
+      entry.append(fold);
+    }
+    entries.append(entry);
+  }
+  box.append(element('b', I18n['com.affine.plugins.permissions']()), entries);
+  return box;
+}
+
 function describe(item: ReviewItem, name: HTMLElement) {
   const { manifest, previous, change } = item;
   const box = element('section', '', 'ext-review-item');
@@ -173,12 +206,7 @@ function describe(item: ReviewItem, name: HTMLElement) {
     warning.classList.add('ext-review-warning');
     box.append(warning);
   }
-  box.append(
-    list(I18n['com.affine.plugins.review.permissions'](), [
-      readAccess(),
-      ...permissionDescriptions(manifest),
-    ])
-  );
+  box.append(permissionList(permissionTexts(manifest)));
   const differences = requirementChanges(previous, manifest);
   if (differences.length) {
     box.append(
@@ -243,11 +271,14 @@ const style = `
 .ext-review-item { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); padding: 12px 14px; border: 1px solid var(--ext-line); border-radius: 10px }
 .ext-review-name { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-weight: 600 }
 .ext-review-name label { display: inline-flex; gap: 8px; align-items: center; min-height: 28px }
-.ext-review-name input { width: 18px; height: 18px; margin: 0; flex: none }
 .ext-review-name > span { font-weight: 400; color: var(--ext-muted) }
 .ext-review-item dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px }
 .ext-review-item dt { color: var(--ext-muted) }
 .ext-review-item code { font: 12px/1.6 var(--affine-font-code-family, monospace) }
+.ext-review ul.ext-review-permissions { list-style: none; padding: 0; margin-block-start: 8px; display: grid; gap: 10px }
+.ext-review-permissions :is(p, small, summary) { color: var(--ext-muted) }
+.ext-review-permissions small { margin-inline-start: 8px; padding: 1px 6px; border: 1px solid var(--ext-line); border-radius: 6px }
+.ext-review-permissions summary { cursor: pointer; width: fit-content }
 .ext-review-publisher { border-inline-start: 3px solid var(--ext-line); padding-inline-start: 12px }
 .ext-review-publisher summary { cursor: pointer }
 .ext-review-publisher p { white-space: pre-wrap; margin-block-start: 8px; max-height: 30dvh; overflow: auto }
@@ -313,6 +344,7 @@ export function reviewPlugins({
           const label = element('label');
           const box = element('input');
           box.type = 'checkbox';
+          box.className = 'ext-check';
           box.checked = ticked.has(item.id);
           box.onchange = () => {
             if (box.checked) {

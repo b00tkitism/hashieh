@@ -31,7 +31,7 @@ const styles = `
 .ext-markdown ul{list-style:disc}.ext-markdown ol{list-style:decimal}
 .ext-markdown :is(ul,ol){padding-inline-start:1.6em}
 .ext-markdown li[data-task]{list-style:none}
-.ext-markdown li[data-task]>input{margin:0 .5em 0 0;margin-inline:-1.3em .4em}
+.ext-markdown li[data-task]>input{-webkit-appearance:auto;appearance:auto;margin:0 .5em 0 0;margin-inline:-1.3em .4em}
 .ext-markdown :is(code,pre){font-family:var(--affine-font-code-family,monospace);font-size:.92em;border-radius:4px;background:var(--affine-background-code-block,rgba(127,127,127,.15))}
 .ext-markdown code{padding:.1em .3em}
 .ext-markdown pre{padding:.8em;overflow-x:auto;direction:ltr;text-align:left}

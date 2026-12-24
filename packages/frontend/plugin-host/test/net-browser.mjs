@@ -222,7 +222,7 @@ try {
   await page.evaluate(() => clearInterval(window.retries));
   // The refused server can be allowed in the settings.
   await page.evaluate(() => window.showSettings());
-  const refusedServer = page.getByLabel(nas);
+  const refusedServer = page.getByRole('switch', { name: nas });
   assert.equal(await refusedServer.isChecked(), false);
   await refusedServer.click();
   assert.equal(await refusedServer.isChecked(), true);
@@ -303,7 +303,9 @@ try {
   assert.equal(received.at(-1).headers.cookie, undefined);
   // Taking the permission away in the settings ends the socket.
   await page.evaluate(() => window.showSettings());
-  const grant = page.getByLabel(`localhost:${port}`);
+  const grant = page.getByRole('switch', {
+    name: `localhost:${port}`,
+  });
   assert.equal(await grant.isChecked(), true);
   await grant.dispatchEvent('click');
   assert.equal(await socketClosed.promise, 1000);

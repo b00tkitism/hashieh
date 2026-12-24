@@ -330,7 +330,7 @@ async function checkConsent(page, origin, approval) {
     const text = await dialog.innerText();
     assert(text.includes(origin));
     assert(text.includes(matrixId));
-    assert(text.includes('Change or delete the contents of your notes'));
+    assert(text.includes('It can change or delete your notes'));
     const answer = accept ? '.ext-accept' : '.ext-footer button';
     await dialog.locator(answer).first().click();
     await dialog.waitFor({ state: 'detached' });

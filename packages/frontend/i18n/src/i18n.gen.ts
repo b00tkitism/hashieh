@@ -6206,13 +6206,9 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.reload"](): string;
     /**
-      * `Permissions:`
+      * `What this plugin may do`
       */
     ["com.affine.plugins.permissions"](): string;
-    /**
-      * `none requested`
-      */
-    ["com.affine.plugins.none-requested"](): string;
     /**
       * `Requires:`
       */
@@ -6787,47 +6783,43 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.permission.refuse"](): string;
     /**
-      * `Permissions you can change`
-      */
-    ["com.affine.plugins.permission.optional"](): string;
-    /**
-      * `Every plugin can read the notes stored on this device, including notes that are not open, and see your name, account ID and picture.`
+      * `It sees all notes on this device, also those that are not open, and your name, account ID and picture.`
       */
     ["com.affine.plugins.permission.read"](): string;
     /**
-      * `Change or delete the contents of your notes and other data that syncs with your workspaces.`
+      * `It can change or delete your notes and other data that syncs with your workspaces.`
       */
     ["com.affine.plugins.permission.write"](): string;
     /**
-      * `Keep data on this device and in your workspaces, and read files attached to your notes.`
+      * `It saves data on this device and in your workspaces, and can read files attached to your notes.`
       */
     ["com.affine.plugins.permission.storage"](): string;
     /**
-      * `Contact servers on the internet. This can send out anything the plugin can read.`
+      * `It contacts servers and can send them anything it can read.`
       */
     ["com.affine.plugins.permission.net"](): string;
     /**
-      * `Send text and files that the plugin chooses to AFFiNE AI. May use your AI quota.`
+      * `It sends text and files that it chooses to the AI, and may use up your AI quota.`
       */
     ["com.affine.plugins.permission.ai-generate"](): string;
     /**
-      * `Let AFFiNE chat use actions of this plugin. Their results go to your AI provider and can contain notes and data that the plugin keeps. Edits require separate confirmation.`
+      * `AI chat can use its actions, and the results can contain your notes and data that the plugin keeps.`
       */
     ["com.affine.plugins.permission.ai-tools"](): string;
     /**
-      * `Let AFFiNE chat use actions that contact servers. The AI chooses what they send, and text in a note can influence it.`
+      * `The AI chooses what is sent, and text in a note can influence it.`
       */
     ["com.affine.plugins.permission.ai-tools-network"](): string;
     /**
-      * `See the names and pictures of the other members of your workspaces.`
+      * `It sees the names and pictures of the other members.`
       */
     ["com.affine.plugins.permission.members-read"](): string;
     /**
-      * `Read the comments on your notes, with the names of those who wrote them.`
+      * `It sees the comments on your notes and the names of those who wrote them.`
       */
     ["com.affine.plugins.permission.comments-read"](): string;
     /**
-      * `Add, change, resolve and remove comments in your name.`
+      * `It can add, change, resolve and remove comments in your name.`
       */
     ["com.affine.plugins.permission.comments-write"](): string;
     /**
@@ -6852,6 +6844,82 @@ export function useAFFiNEI18N(): {
     ["com.affine.plugins.permission.asks"](options: {
         readonly permission: string;
     }): string;
+    /**
+      * `Technical details`
+      */
+    ["com.affine.plugins.technical-details"](): string;
+    /**
+      * `Always on`
+      */
+    ["com.affine.plugins.permission.always"](): string;
+    /**
+      * `Asks first`
+      */
+    ["com.affine.plugins.permission.asks-first"](): string;
+    /**
+      * `Details`
+      */
+    ["com.affine.plugins.permission.details"](): string;
+    /**
+      * `Technical name: {{name}}`
+      */
+    ["com.affine.plugins.permission.technical"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Read your notes`
+      */
+    ["com.affine.plugins.permission.name.read"](): string;
+    /**
+      * `Change your notes`
+      */
+    ["com.affine.plugins.permission.name.write"](): string;
+    /**
+      * `Keep its own data`
+      */
+    ["com.affine.plugins.permission.name.storage"](): string;
+    /**
+      * `Use the internet`
+      */
+    ["com.affine.plugins.permission.name.net"](): string;
+    /**
+      * `Contact {{host}}`
+      */
+    ["com.affine.plugins.permission.name.server"](options: {
+        readonly host: string;
+    }): string;
+    /**
+      * `Use AI`
+      */
+    ["com.affine.plugins.permission.name.ai-generate"](): string;
+    /**
+      * `Work in AI chat`
+      */
+    ["com.affine.plugins.permission.name.ai-tools"](): string;
+    /**
+      * `Contact servers from AI chat`
+      */
+    ["com.affine.plugins.permission.name.ai-tools-network"](): string;
+    /**
+      * `See who is in your workspaces`
+      */
+    ["com.affine.plugins.permission.name.members-read"](): string;
+    /**
+      * `Read comments`
+      */
+    ["com.affine.plugins.permission.name.comments-read"](): string;
+    /**
+      * `Write comments as you`
+      */
+    ["com.affine.plugins.permission.name.comments-write"](): string;
+    /**
+      * `Every plugin can do this.`
+      */
+    ["com.affine.plugins.permission.read-details"](): string;
+    /**
+      * `The results go to your AI provider. Edits require separate confirmation.`
+      */
+    ["com.affine.plugins.permission.ai-tools-details"](): string;
     /**
       * `New installation`
       */
@@ -6892,10 +6960,6 @@ export function useAFFiNEI18N(): {
       * `New permissions:`
       */
     ["com.affine.plugins.review.new-permissions"](): string;
-    /**
-      * `Permissions`
-      */
-    ["com.affine.plugins.review.permissions"](): string;
     /**
       * `Changes to requirements`
       */

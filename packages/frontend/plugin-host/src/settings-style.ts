@@ -93,7 +93,7 @@ export const settingsStyle = `
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.ext-settings :is(input:not([type='checkbox']), textarea, select)${notControls} {
+.ext-settings :is(input:not([type='checkbox'], [type='radio']), textarea, select)${notControls} {
   width: 100%;
   min-width: 0;
   padding: 7px 10px;
@@ -131,12 +131,30 @@ export const settingsStyle = `
   height: 32px;
   padding: 2px;
 }
-.ext-settings-form input[type='checkbox'] {
+/* AFFiNE takes their own look from all inputs, and a box without it is gone. */
+.ext-settings input:is([type='checkbox'], [type='radio'], [type='date'], [type='color'])${notControls} {
   appearance: auto;
+}
+.ext-settings input:is([type='checkbox'], [type='radio'])${notControls} {
   accent-color: var(--accent);
   width: 16px;
   height: 16px;
+  margin: 0;
+  flex: none;
   vertical-align: middle;
+}
+.ext-settings input:is([type='checkbox'], [type='radio'])${notControls}:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+[data-theme='dark'] .ext-settings :is(input, select)${notControls} {
+  color-scheme: dark;
+}
+.ext-settings-form > label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 32px;
 }
 .ext-settings :is(.ext-head, .ext-line, .ext-choices) {
   display: flex;
@@ -174,9 +192,53 @@ export const settingsStyle = `
   overflow-wrap: normal;
   user-select: text;
 }
-.ext-settings .ext-grants label {
-  display: block;
-  padding-block: 4px;
+.ext-settings .ext-grants {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px 2px;
+}
+.ext-settings .ext-grant {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: start;
+  justify-content: space-between;
+  padding-block: 10px;
+}
+.ext-settings .ext-grant + .ext-grant {
+  border-top: 1px solid var(--line);
+}
+.ext-settings .ext-grant > div {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.ext-settings .ext-grant p,
+.ext-settings .ext-grant summary,
+.ext-settings .ext-grant-state {
+  font-size: 13px;
+  color: var(--muted);
+}
+.ext-settings .ext-details summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 2px;
+  border-radius: 4px;
+}
+.ext-settings .ext-grant-state {
+  flex: none;
+}
+.ext-settings .ext-grant-switch {
+  flex: none;
+  display: grid;
+  place-items: center end;
+  min-width: 44px;
+  min-height: 32px;
+  margin-block: -4px;
+  cursor: pointer;
+}
+.ext-settings .ext-facts[open] {
+  display: grid;
+  gap: 10px;
 }
 .ext-settings .ext-install legend {
   float: left;
@@ -213,11 +275,13 @@ export const settingsStyle = `
 }
 .ext-settings .ext-summary {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 12px;
   align-items: center;
 }
 .ext-settings .ext-summary > button:first-child {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
   border: none;
   display: flex;
@@ -334,7 +398,8 @@ export const settingsStyle = `
 }
 .ext-settings .ext-details {
   margin-block-start: 12px;
-  margin-inline-start: 48px;
+  /* Below the text of the row, or as wide as the row where that is narrow. */
+  margin-inline-start: clamp(0px, 100% - 300px, 48px);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
@@ -403,11 +468,18 @@ export const settingsStyle = `
   .ext-settings :is(.ext-details, .ext-note, .ext-revision) {
     margin-inline-start: 0;
   }
-  .ext-settings :is(input:not([type='checkbox']), textarea, select)${notControls} {
+  .ext-settings :is(input:not([type='checkbox'], [type='radio']), textarea, select)${notControls} {
     font-size: 16px;
   }
   .ext-settings button${notControls} {
     min-height: 40px;
+  }
+  .ext-settings .ext-details summary {
+    padding-block: 8px;
+  }
+  .ext-settings .ext-grant-switch {
+    min-height: 44px;
+    margin-block: -10px;
   }
   .ext-settings .ext-summary {
     gap: 6px;

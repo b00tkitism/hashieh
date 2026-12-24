@@ -103,6 +103,9 @@ input.ext-check[role=switch]:checked { border-color:transparent; background:var(
 input.ext-check[role=switch]:checked::before { inset-inline-start:16px; background:var(--affine-ext-on-accent) }
 input.ext-check:focus-visible { outline:2px solid var(--affine-ext-accent); outline-offset:2px }
 input.ext-check:disabled { opacity:.55; cursor:default }
+/* A box that a plugin makes itself in a panel. Any class of its own wins. */
+body input:where([type=checkbox],[type=radio]):where(.affine-ext-panel *) {
+  -webkit-appearance:auto; appearance:auto; accent-color:var(--affine-ext-accent) }
 [data-theme=dark] input.ext-check { color-scheme:dark }
 .ext-tabs { display:block; min-inline-size:0; color:var(--affine-ext-text); font:400 14px/20px var(--affine-ext-font) }
 .ext-tabs > [role=tablist] { display:flex; gap:4px; overflow-x:auto; border-block-end:1px solid var(--affine-ext-line) }

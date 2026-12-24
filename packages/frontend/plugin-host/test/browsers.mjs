@@ -37,6 +37,7 @@ const both = [
   'net-bodies-browser',
   'net-browser',
   'panels',
+  'permissions-browser',
   'recovery-browser',
   'sortable-browser',
   'sortable-focus',

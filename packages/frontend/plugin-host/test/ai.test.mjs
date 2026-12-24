@@ -123,7 +123,7 @@ test('AI consent is separate from network, workspace-write and tool permissions'
 
 test('AI install/update permission descriptions expose data transfer, quota and action consent', async () => {
   const { manifest } = await loadModule('../src/manifest.ts');
-  const { changes, permissionDescription, readAccess } = await loadModule(
+  const { changes, permissionQuestion, permissionTexts } = await loadModule(
     '../src/permissions.ts'
   );
   const before = manifest.parse(fixture(id).manifest);
@@ -132,17 +132,23 @@ test('AI install/update permission descriptions expose data transfer, quota and 
     capabilities: ['ai.generate', 'ai.tools'],
   });
   assert.deepEqual(changes(before, after), ['+ ai.generate', '+ ai.tools']);
-  assert.match(permissionDescription('ai.generate'), /text.*AFFiNE AI.*quota/);
   assert.match(
-    permissionDescription('ai.tools'),
-    /actions.*results.*confirmation/
+    permissionQuestion(after, 'ai.generate'),
+    /^Use AI\n.*text.*files.*quota\.$/
+  );
+  assert.match(
+    permissionQuestion(after, 'ai.tools'),
+    /^Work in AI chat\n.*actions.*results.*notes.*\n\n.*provider.*confirmation/
   );
   const { capability } = await loadModule('../src/manifest.ts');
   for (const key of capability.options) {
-    // The name alone says nothing to the person approving it.
-    assert.match(permissionDescription(key), /^[\w.]+: [A-Z].{20,}\.$/);
+    const [read, item] = permissionTexts({ ...after, capabilities: [key] });
+    assert.equal(read.permission, 'read');
+    assert.match(read.text, /sees all notes on this device/);
+    // A short name for people, and one sentence that says what it allows.
+    assert.match(item.name, /^[A-Z][A-Za-z ]{4,30}$/);
+    assert.match(item.text, /^[A-Z][^.]{20,}\.$/);
   }
-  assert.match(readAccess(), /read the notes stored on this device/);
 });
 
 test('AI is unavailable without an adapter, account or workspace and non-AI APIs remain usable', async context => {

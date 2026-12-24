@@ -248,14 +248,16 @@ async function run(mobile) {
     await page.evaluate(() => document.activeElement.textContent),
     'Cancel'
   );
-  const publisher = dialog.locator('details');
+  const publisher = dialog
+    .locator('details')
+    .filter({ hasText: 'Written by the publisher' });
   assert.equal(await publisher.getByText('has checked').isVisible(), false);
   await publisher.locator('summary').click();
   await publisher.getByText('has checked').waitFor();
   await dialog
     .locator('.ext-review-item')
     .filter({ hasText: 'New permissions:' })
-    .getByText('Contact servers on the internet')
+    .getByText('Use the internet')
     .first()
     .waitFor();
   requests = [];

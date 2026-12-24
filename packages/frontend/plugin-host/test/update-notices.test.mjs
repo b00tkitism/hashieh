@@ -74,14 +74,14 @@ test('the words of a publisher stay in a labelled place of their own', async t =
     host,
     host.proposeChanges([id])
   );
-  const publisher = dialog.querySelector('details');
+  const publisher = dialog.querySelector('.ext-review-publisher');
   assert.equal(publisher.open, false);
   assert.match(publisher.querySelector('summary').textContent, /not checked/);
   assert(publisher.textContent.includes(notes));
   publisher.remove();
   const own = dialog.textContent;
   assert.doesNotMatch(own, /Faster|has checked this/);
-  assert.match(own, /Change or delete the contents of your notes/);
+  assert.match(own, /Change your notesIt can change or delete your notes/);
   assert.match(own, /api\.example\.org/);
   // A screen reader gets the name of the dialog, and Enter approves nothing.
   assert(
@@ -99,22 +99,25 @@ test('the words of a publisher stay in a labelled place of their own', async t =
 
 test('every permission has a description', async () => {
   const { capability } = await loadModule('../src/manifest.ts');
-  const { permissionDescriptions } = await loadModule(
+  const { permissionTexts, technicalName } = await loadModule(
     '../src/permissions.ts',
     {},
     { '@affine/i18n': { I18n } }
   );
   for (const name of capability.options) {
-    const described = permissionDescriptions({
+    const described = permissionTexts({
       capabilities: [name],
       optionalCapabilities: [],
       contributes: { aiTools: [] },
     });
     // Reading is described for all plugins.
-    if (name !== 'workspace.read') {
-      assert.match(described.join(), /\w+ \w+ \w+/, name);
-    }
-    assert(!described.includes(name), name);
+    assert.equal(described.length, 2);
+    const item = described[1];
+    assert.match(item.text, /\w+ \w+ \w+/, name);
+    // The name from the manifest is for authors. It is behind a fold.
+    const technical = new RegExp(`\\b${name.replace('.', '\\.')}\\b`);
+    assert.doesNotMatch(item.name + item.text, technical);
+    assert.match(technicalName(item.permission).join(), technical);
   }
 });
 
@@ -180,10 +183,7 @@ test('one dialog approves several plugins, each with its own box', async t => {
   assert.equal(accept.disabled, true);
   provider.click();
   assert.equal(warnings.textContent, '');
-  assert.match(
-    dialog.textContent,
-    /New permissions:storage: Keep data on this device/
-  );
+  assert.match(dialog.textContent, /New permissions:Keep its own data/);
   accept.click();
   const approved = await answer;
   assert.deepEqual(approved.map(change => change.id).sort(), [

@@ -950,9 +950,11 @@ test('another tab can take a permission away', async t => {
 
 test('the approval names the servers and what may be asked later', async () => {
   const { manifest } = await loadModule('../src/manifest.ts');
-  const { changes, permissionDescriptions } = await loadModule(
+  const { changes, permissionTexts } = await loadModule(
     '../src/permissions.ts'
   );
+  const servers = manifest =>
+    permissionTexts(manifest).find(item => item.permission === 'net').details;
   const make = fields =>
     manifest.parse(fixture(id, { capabilities: ['net'], ...fields }).manifest);
   const before = make({ hosts: ['api.example.org'] });
@@ -965,13 +967,18 @@ test('the approval names the servers and what may be asked later', async () => {
     '+ Server new.example.org',
     '+ Servers that you allow',
   ]);
+  assert.deepEqual(servers(before), ['Servers: api.example.org.']);
   assert.match(
-    permissionDescriptions(before).join(),
-    /^net: .*Servers: api\.example\.org\.$/
+    servers(after).join('\n'),
+    /new\.example\.org\.\nIt asks you before /
   );
-  assert.match(
-    permissionDescriptions(after).join('\n'),
-    /new\.example\.org\. It asks you before .*\nAsks you first: ai\.generate: /
+  assert.deepEqual(
+    permissionTexts(after).map(({ permission, asks }) => [permission, asks]),
+    [
+      ['read', false],
+      ['net', false],
+      ['ai.generate', true],
+    ]
   );
-  assert.match(permissionDescriptions(make({})).join(), /asks you before/);
+  assert.match(servers(make({})).join(), /asks you before/);
 });

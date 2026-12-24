@@ -6,12 +6,7 @@ import { errorText } from './errors';
 import { Glyph } from './glyph';
 import type { Host, PlannedChange } from './host';
 import { localiseSchema } from './i18n';
-import {
-  changes,
-  newPermissions,
-  permissionDescriptions,
-  readAccess,
-} from './permissions';
+import { changes, newPermissions } from './permissions';
 import { type Entry, isEnabled } from './plugin';
 import { PluginDataButton } from './plugin-data';
 import { PluginGrants } from './plugin-grants';
@@ -553,18 +548,7 @@ export function PluginRow({
       )}
       {open && (
         <div className="ext-details">
-          <p>
-            <b>{t['com.affine.plugins.server']()}</b> · {manifest.tier}
-            {source.installed &&
-              ` · ${t[`com.affine.plugins.status.${statusKey}`]()}`}
-          </p>
-          <code>{manifest.id}</code>
-          <p>
-            {t['com.affine.plugins.sdk-version']({
-              version: manifest.sdkVersion,
-            })}{' '}
-            · {manifest.platforms.join(', ')}
-          </p>
+          <PluginGrants runtime={runtime} entry={entry} editable={enabled} />
           {changelog && (
             <div className="ext-diff">
               <b>{t['com.affine.plugins.review.publisher']()}</b>
@@ -581,18 +565,26 @@ export function PluginRow({
               ))}
             </div>
           )}
-          <p>{source.base}</p>
-          <PublisherDetails
-            entry={entry}
-            knownKey={runtime.publisherKey(manifest.id)}
-          />
-          <p>
-            <b>{t['com.affine.plugins.permissions']()}</b>{' '}
-            {permissionDescriptions(manifest).join(' · ') ||
-              t['com.affine.plugins.none-requested']()}
-          </p>
-          <p>{readAccess()}</p>
-          {enabled && <PluginGrants runtime={runtime} entry={entry} />}
+          <details className="ext-facts">
+            <summary>{t['com.affine.plugins.technical-details']()}</summary>
+            <p>
+              <b>{t['com.affine.plugins.server']()}</b> · {manifest.tier}
+              {source.installed &&
+                ` · ${t[`com.affine.plugins.status.${statusKey}`]()}`}
+            </p>
+            <code>{manifest.id}</code>
+            <p>
+              {t['com.affine.plugins.sdk-version']({
+                version: manifest.sdkVersion,
+              })}{' '}
+              · {manifest.platforms.join(', ')}
+            </p>
+            <p>{source.base}</p>
+            <PublisherDetails
+              entry={entry}
+              knownKey={runtime.publisherKey(manifest.id)}
+            />
+          </details>
           {!!dependencies.length && (
             <p>
               <b>{t['com.affine.plugins.requires']()}</b>{' '}
