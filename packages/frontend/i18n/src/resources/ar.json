@@ -2664,5 +2664,12 @@
   "tips": "نصائح",
   "unnamed": "بدون اسم",
   "updated at": "آخر تحديث عند {{time}}",
-  "upgradeBrowser": "يرجى الترقية إلى أحدث إصدار من Chrome للحصول على أفضل تجربة."
+  "upgradeBrowser": "يرجى الترقية إلى أحدث إصدار من Chrome للحصول على أفضل تجربة.",
+  "com.affine.plugins.sort.roledescription": "قابل للترتيب",
+  "com.affine.plugins.sort.instructions": "اضغط على المسافة لالتقاطه. استخدم مفاتيح الأسهم لنقله، والمسافة لإفلاته، وEscape للإلغاء.",
+  "com.affine.plugins.sort.lifted": "تم التقاط {{name}}، العنصر {{position}} من {{total}}.",
+  "com.affine.plugins.sort.moved": "{{name}} في الموضع {{position}} من {{total}}.",
+  "com.affine.plugins.sort.moved-list": "{{name}} في الموضع {{position}} من {{total}} في {{list}}.",
+  "com.affine.plugins.sort.dropped": "تم إفلات {{name}}.",
+  "com.affine.plugins.sort.cancelled": "تم إلغاء نقل {{name}}."
 }

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { Window } from 'happy-dom';
 
 import { loadModule } from './load-module.mjs';
@@ -8,6 +10,10 @@ class ClipboardItem {
     this.getType = async type => data[type];
   }
 }
+
+const english = JSON.parse(
+  readFileSync(new URL('../../i18n/src/resources/en.json', import.meta.url))
+);
 
 export async function uiFixture(nativeSave) {
   const window = new Window();
@@ -28,21 +34,30 @@ export async function uiFixture(nativeSave) {
     HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement,
     MutationObserver: window.MutationObserver,
+    Node: window.Node,
+    Element: window.Element,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
     getComputedStyle: window.getComputedStyle.bind(window),
     matchMedia: window.matchMedia.bind(window),
+  };
+  // The English texts of the app, filled in as i18next does.
+  const i18n = {
+    I18n: new Proxy(english, {
+      get:
+        (strings, key) =>
+        (values = {}) =>
+          (strings[key] ?? key).replaceAll(
+            /\{\{(\w+)\}\}/g,
+            (_, name) => values[name]
+          ),
+    }),
   };
   const [{ Lifetime }, { ui }, { platformUI, platformFiles }] =
     await Promise.all([
       loadModule('../src/lifetime.ts'),
-      loadModule('../src/ui.ts', globals, {
-        '@affine/i18n': {
-          I18n: new Proxy(
-            { 'com.affine.plugins.close': 'Close' },
-            { get: (strings, key) => () => strings[key] ?? key }
-          ),
-        },
-      }),
-      loadModule('../src/platform-ui.ts', globals),
+      loadModule('../src/ui.ts', globals, { '@affine/i18n': i18n }),
+      loadModule('../src/platform-ui.ts', globals, { '@affine/i18n': i18n }),
     ]);
   const lifetime = new Lifetime();
   return {

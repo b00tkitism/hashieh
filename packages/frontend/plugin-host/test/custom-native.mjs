@@ -1602,4 +1602,109 @@ await check('nothing lands between a card and its text', async page => {
   ]);
 });
 
+/** A card with a button and a part that the user drags within the card. */
+const openControls = (page, options) =>
+  page.evaluate(async options => {
+    window.extra = {
+      card: {
+        mount: el => {
+          el.innerHTML =
+            '<div class="card" style="padding:12px;border:1px solid"><button>save</button><div class="handle" tabindex="0" style="width:120px;height:40px">handle</div><input></div>';
+          return { dispose() {} };
+        },
+      },
+    };
+    await openCard(options);
+  }, options);
+
+await check('keys on a control in a card stay in the card', async page => {
+  await openControls(page);
+  await caret(page, 'below', 'Home');
+  await press(page, 'ArrowUp');
+  assert(await isCardSelected(page));
+  await page.locator('.card button').focus();
+  await press(page, 'Backspace', 'Delete', 'ArrowDown', 'ArrowUp', 'Tab');
+  assert.deepEqual(await tree(page), whole);
+  await page.locator('.card .handle').focus();
+  await press(page, 'Delete', 'Backspace', 'Enter', ' ');
+  assert.deepEqual(await tree(page), whole);
+  // Shortcuts of the editor are still the editor's.
+  await caret(page, 'below');
+  await page.keyboard.type('!');
+  await page.locator('.card button').focus();
+  await press(page, `${mod}+z`);
+  assert.deepEqual(await tree(page), whole);
+});
+
+await check('keys on a card control keep the note on a canvas', async page => {
+  await openControls(page, { mode: 'edgeless' });
+  const all = await tree(page);
+  const card = page.locator('.card');
+  const { x, y, width } = await card.boundingBox();
+  // Twice opens the note for editing, where the card can be used.
+  await page.mouse.dblclick(x + width - 20, y + 10);
+  await settle(page);
+  // The keyboard reaches the button while the block is still selected.
+  await page.evaluate(() => selectBlock(card));
+  await settle(page);
+  await page.locator('.card button').focus();
+  await press(page, 'Backspace', 'Delete');
+  assert.deepEqual(await tree(page), all);
+  // A drag in the card is the card's.
+  const at = () => page.locator('affine-edgeless-note').boundingBox();
+  const before = await at();
+  const box = await page.locator('.card .handle').boundingBox();
+  await page.mouse.move(box.x + 20, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 120, box.y + 90, { steps: 6 });
+  await page.mouse.up();
+  await settle(page);
+  assert.deepEqual(await at(), before);
+  assert.deepEqual(await tree(page), all);
+});
+
+await check('the items of a list in a card can be reordered', async page => {
+  await page.evaluate(async () => {
+    window.moves = [];
+    window.extra = {
+      card: {
+        mount: el => {
+          el.innerHTML =
+            '<ul class="list" style="margin:0"><li data-sort-id="one" style="height:40px">one</li><li data-sort-id="two" style="height:40px">two</li></ul>';
+          const list = el.querySelector('ul');
+          return ctx.ui.sortable(list, {
+            items: 'li',
+            onMove: (id, to) => {
+              moves.push([id, to.before ?? null]);
+              list.insertBefore(
+                list.querySelector(`[data-sort-id="${id}"]`),
+                to.before
+                  ? list.querySelector(`[data-sort-id="${to.before}"]`)
+                  : null
+              );
+            },
+          });
+        },
+      },
+    };
+    await openCard();
+  });
+  const item = id => page.locator(`[data-sort-id="${id}"]`);
+  const one = await item('one').boundingBox();
+  await page.mouse.move(one.x + 20, one.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(one.x + 20, one.y + 75, { steps: 6 });
+  await page.mouse.up();
+  await settle(page);
+  assert.deepEqual(await page.evaluate(() => moves), [['one', null]]);
+  assert.deepEqual(await tree(page), whole);
+  assert(!(await isCardSelected(page)));
+
+  await item('one').focus();
+  await press(page, ' ', 'ArrowUp', 'Enter');
+  assert.deepEqual(await page.evaluate(() => moves.at(-1)), ['one', 'two']);
+  await press(page, ' ', 'Escape', 'Delete', 'Backspace');
+  assert.deepEqual(await tree(page), whole);
+});
+
 await finish();

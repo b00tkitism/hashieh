@@ -70,4 +70,8 @@ export const features: ReadonlySet<string> = new Set([
   'storage-transactions',
   'shared-text',
   'settings-formats',
+  'controls',
+  'theme-tokens',
+  'virtual-list',
+  'sortable',
 ]);

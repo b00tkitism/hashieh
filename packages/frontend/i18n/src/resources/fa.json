@@ -2162,5 +2162,12 @@
   "error.COMMENT_NOT_FOUND": "نظر یافت نشد.",
   "error.REPLY_NOT_FOUND": "پاسخ یافت نشد.",
   "error.COMMENT_ATTACHMENT_NOT_FOUND": "ضمیمه نظر یافت نشد.",
-  "error.COMMENT_ATTACHMENT_QUOTA_EXCEEDED": "شما از حد مجاز سهمیه اندازه ضمیمه نظر عبور کرده‌اید."
+  "error.COMMENT_ATTACHMENT_QUOTA_EXCEEDED": "شما از حد مجاز سهمیه اندازه ضمیمه نظر عبور کرده‌اید.",
+  "com.affine.plugins.sort.roledescription": "قابل جابه‌جایی",
+  "com.affine.plugins.sort.instructions": "برای برداشتن، کلید Space را بزنید. با کلیدهای جهت‌دار جابه‌جا کنید، با Space رها کنید و با Escape لغو کنید.",
+  "com.affine.plugins.sort.lifted": "{{name}} برداشته شد، مورد {{position}} از {{total}}.",
+  "com.affine.plugins.sort.moved": "{{name}} در جایگاه {{position}} از {{total}}.",
+  "com.affine.plugins.sort.moved-list": "{{name}} در جایگاه {{position}} از {{total}} در {{list}}.",
+  "com.affine.plugins.sort.dropped": "{{name}} رها شد.",
+  "com.affine.plugins.sort.cancelled": "جابه‌جایی {{name}} لغو شد."
 }

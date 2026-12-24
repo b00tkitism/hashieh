@@ -3,6 +3,7 @@ import { nativeControls } from './controls';
 import { formControls } from './form-controls';
 import { formFields } from './form-field';
 import { invoke, type Lifetime } from './lifetime';
+import { sortables } from './sortable';
 
 export { platformFiles } from './files';
 
@@ -84,6 +85,7 @@ export function platformUI(lifetime: Lifetime) {
     return control;
   }
   return {
+    sortable: sortables(lifetime),
     appearance,
     onAppearanceChange,
     dismiss(element: HTMLElement) {

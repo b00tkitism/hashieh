@@ -46,6 +46,43 @@ type TokenPlace = {
 const controls =
   'a, button, input, select, textarea, label, summary, audio, video, iframe, [tabindex], [contenteditable]:not([contenteditable="false"]), [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="slider"]';
 
+/**
+ * A control of a custom block keeps its keys. The editor would delete the block
+ * or the note around it instead. Shortcuts stay with the editor, and so does
+ * Escape, which leaves the view. Blocks that the editor draws inside a frame are
+ * its own.
+ */
+function keepControls(view: HTMLElement) {
+  const ofControl = (event: Event) => {
+    const canvas = view.closest<
+      Element & { gfx?: { selection: { editing: boolean } } }
+    >('affine-edgeless-root');
+    // On a canvas, the keys are the canvas's until the user goes into a block.
+    if (
+      view.closest('[data-block-id]')?.localName !== 'affine-ext-block' ||
+      canvas?.gfx?.selection.editing === false
+    ) {
+      return false;
+    }
+    const path = event.composedPath();
+    const inside = path
+      .slice(0, path.indexOf(view))
+      .filter(node => node instanceof Element);
+    return (
+      !inside.some(element => element.matches('[data-block-id]')) &&
+      inside.some(element => element.matches(controls))
+    );
+  };
+  view.addEventListener('keydown', event => {
+    const shortcut =
+      (event.ctrlKey || event.metaKey) &&
+      !['Backspace', 'Delete', 'Enter'].includes(event.key);
+    if (!shortcut && event.key !== 'Escape' && ofControl(event)) {
+      event.stopPropagation();
+    }
+  });
+}
+
 // Two permanent host elements serve all plugins. Never keep a plugin class in
 // the browser's permanent custom-element registry.
 const definitions = new Map<string, Definition<BlockSpec>>();
@@ -97,6 +134,7 @@ export function defineViews(shared: Modules) {
         constructor() {
           super();
           separateInput(this);
+          keepControls(this);
         }
 
         set content(content: Content) {

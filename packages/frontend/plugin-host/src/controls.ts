@@ -18,6 +18,7 @@ import {
   validate,
 } from './menus';
 import { randomId } from './random-id';
+import { virtualLists } from './virtual-list';
 
 /** Lists stay fast with any number of items: more are added on request. */
 export const pageSize = 100;
@@ -375,6 +376,7 @@ export function nativeControls(lifetime: Lifetime) {
       return root;
     },
     searchableList,
+    virtualList: virtualLists(lifetime),
     footer(children: HTMLElement[]) {
       prepare();
       const root = document.createElement('div');

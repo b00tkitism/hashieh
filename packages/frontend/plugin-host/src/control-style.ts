@@ -133,7 +133,97 @@ progress.ext-progress { -webkit-appearance:auto; appearance:auto; display:block;
   .ext-toolbar > button.ext-icon-only,button.ext-menu-trigger.ext-icon-only { min-inline-size:44px }
   /* A smaller field makes iOS zoom the page. */
   ${field} { font-size:16px }
-}`;
+}/* ctx.ui.sortable. */
+.ext-unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+[data-ext-sort] {
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+[data-ext-sort] :is(input, textarea, [contenteditable='true']) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* A finger that starts on a handle drags. On an item it can still scroll. */
+[data-ext-sort='handle'] {
+  touch-action: none;
+}
+[data-ext-sort='item'] {
+  touch-action: manipulation;
+}
+[data-ext-sort]:focus-visible {
+  outline: 2px solid var(--affine-ext-accent);
+  outline-offset: 2px;
+}
+[data-ext-dragging] {
+  opacity: 0.4;
+}
+:where(.ext-sort-preview) {
+  border: 0;
+  padding: 0;
+  color: inherit;
+  background: var(--affine-ext-surface);
+}
+.ext-sort-preview.ext-sort-preview {
+  position: fixed !important;
+  right: auto;
+  bottom: auto;
+  margin: 0 !important;
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.92;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+  z-index: 2147483647;
+}
+[data-ext-drop='before'][data-ext-axis='y'] {
+  box-shadow: 0 -3px 0 0 var(--affine-ext-accent);
+}
+[data-ext-drop='after'][data-ext-axis='y'] {
+  box-shadow: 0 3px 0 0 var(--affine-ext-accent);
+}
+[data-ext-drop='before'][data-ext-axis='x'],
+[data-ext-drop='after'][data-ext-axis='x']:dir(rtl) {
+  box-shadow: -3px 0 0 0 var(--affine-ext-accent);
+}
+[data-ext-drop='after'][data-ext-axis='x'],
+[data-ext-drop='before'][data-ext-axis='x']:dir(rtl) {
+  box-shadow: 3px 0 0 0 var(--affine-ext-accent);
+}
+[data-ext-drop='empty'] {
+  outline: 2px dashed var(--affine-ext-accent);
+  outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  [data-ext-drop] {
+    outline: 2px dashed Highlight;
+  }
+}
+/* ctx.ui.controls.virtualList. */
+.ext-virtual {
+  position: relative;
+  overflow: auto;
+  min-height: 0;
+  max-height: 60vh;
+  overscroll-behavior: contain;
+}
+.ext-virtual > [role='list'] {
+  position: relative;
+}
+.ext-virtual-row {
+  position: absolute;
+  inset-inline: 0;
+  display: flow-root;
+}
+`;
 
 const installed = new WeakMap<Document, HTMLStyleElement>();
 /**

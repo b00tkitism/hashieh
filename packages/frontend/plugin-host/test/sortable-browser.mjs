@@ -1,0 +1,436 @@
+// ctx.ui.sortable and ctx.ui.controls.virtualList in a browser: mouse, finger
+// and keyboard, left to right and right to left. Add --webkit for the other
+// engine, where a finger can only be imitated with pointer events.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+import { build } from 'esbuild';
+import { chromium, webkit } from 'playwright';
+
+const isWebKit = process.argv.includes('--webkit');
+const { outputFiles } = await build({
+  stdin: {
+    contents: `
+      import { Lifetime } from './lifetime';
+      import { platformUI } from './platform-ui';
+      import { ui } from './ui';
+      const lifetime = new Lifetime();
+      Object.assign(window, {
+        lifetime,
+        ui: { ...ui(lifetime), ...platformUI(lifetime) },
+      });
+    `,
+    resolveDir: resolve(import.meta.dirname, '../src'),
+    loader: 'ts',
+  },
+  bundle: true,
+  format: 'iife',
+  write: false,
+  logLevel: 'error',
+  plugins: [
+    {
+      name: 'i18n',
+      setup(builder) {
+        builder.onResolve({ filter: /^@affine\/i18n$/ }, () => ({
+          path: 'i18n',
+          namespace: 'stub',
+        }));
+        builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: `export const I18n = new Proxy({}, {
+            get: (_, key) => values =>
+              [key.split('.').slice(2).join('.'), ...Object.values(values ?? {})].join(' '),
+          });`,
+        }));
+      },
+    },
+  ],
+});
+const styles = await Promise.all(
+  [
+    '../../../../node_modules/@toeverything/theme/dist/style.css',
+    '../../component/src/theme/global.css',
+  ].map(path => readFile(resolve(import.meta.dirname, path), 'utf8'))
+);
+const browser = await (isWebKit ? webkit : chromium).launch();
+const only = process.env.BA_ONLY ?? '';
+const failures = [];
+async function check(name, run, options = {}) {
+  if (!name.includes(only)) {
+    return;
+  }
+  const context = await browser.newContext({
+    viewport: { width: 1000, height: 700 },
+    ...options,
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(isWebKit ? 20_000 : 8000);
+  const errors = [];
+  page.on('pageerror', error => {
+    if (!String(error).includes('ResizeObserver loop')) {
+      errors.push(String(error));
+    }
+  });
+  try {
+    await page.route('**/*', route =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><html data-theme="light"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body></body>',
+      })
+    );
+    await page.goto('http://localhost/');
+    for (const content of styles) {
+      await page.addStyleTag({ content });
+    }
+    await page.addScriptTag({ content: outputFiles[0].text });
+    await run(page, context);
+    assert.deepEqual(errors, []);
+    console.log('ok', name);
+  } catch (error) {
+    failures.push(name);
+    console.error('not ok', name, error, errors);
+  } finally {
+    await context.close();
+  }
+}
+
+/** A board in a panel, drawn again by the plugin after each move. */
+const board = (page, { dir = 'ltr', horizontal = false, handle } = {}) =>
+  page.evaluate(
+    ({ dir, horizontal, handle }) => {
+      window.moves = [];
+      window.clicks = [];
+      window.closed = false;
+      window.data = { todo: ['a', 'b', 'c'], done: ['d'] };
+      const style = document.createElement('style');
+      style.textContent = `
+        .board { display: flex; gap: 24px; ${horizontal ? 'flex-direction: column;' : ''} }
+        .board ul { list-style: none; margin: 0; padding: 8px; min-width: 160px; min-height: 60px;
+          display: flex; flex-direction: ${horizontal ? 'row' : 'column'}; gap: 8px; border: 1px solid #ccc }
+        .board li { padding: 14px; min-width: 60px; border: 1px solid #888 }
+        .grip { display: inline-block; width: 44px; height: 44px }`;
+      document.head.append(style);
+      ui.openPanel('Board', el => {
+        const root = document.createElement('div');
+        root.className = 'board';
+        root.dir = dir;
+        const lists = {};
+        const draw = () => {
+          for (const [name, ids] of Object.entries(data)) {
+            lists[name].replaceChildren(
+              ...ids.map(id => {
+                const item = document.createElement('li');
+                item.dataset.sortId = id;
+                item.innerHTML =
+                  (handle ? '<span class="grip">=</span>' : '') +
+                  `<span>Card ${id}</span>`;
+                item.onclick = () => clicks.push(id);
+                return item;
+              })
+            );
+          }
+        };
+        for (const name of Object.keys(data)) {
+          lists[name] = document.createElement('ul');
+          lists[name].id = name;
+          lists[name].setAttribute('aria-label', name);
+          root.append(lists[name]);
+          ui.sortable(lists[name], {
+            items: 'li',
+            group: 'board',
+            handle: handle ? '.grip' : undefined,
+            orientation: horizontal ? 'horizontal' : 'vertical',
+            onMove(id, to) {
+              moves.push([id, to.container, to.before ?? null]);
+              for (const ids of Object.values(data)) {
+                const index = ids.indexOf(id);
+                if (index >= 0) ids.splice(index, 1);
+              }
+              const ids = data[to.container];
+              ids.splice(
+                to.before ? ids.indexOf(to.before) : ids.length,
+                0,
+                id
+              );
+              draw();
+            },
+          });
+        }
+        draw();
+        el.append(root);
+        return { dispose: () => (window.closed = true) };
+      });
+    },
+    { dir, horizontal, handle }
+  );
+const item = (page, id) => page.locator(`li[data-sort-id="${id}"]`);
+const middle = async (page, id) => {
+  const box = await item(page, id).boundingBox();
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
+};
+const state = page =>
+  page.evaluate(() => ({
+    data,
+    moves,
+    preview: document.querySelectorAll('.ext-sort-preview').length,
+    marks: document.querySelectorAll('[data-ext-drop]').length,
+  }));
+
+await check('a card moves by mouse to another column', async page => {
+  await board(page);
+  await page.waitForTimeout(300);
+  const from = await middle(page, 'a');
+  const to = await middle(page, 'd');
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.box.y + 4, { steps: 8 });
+  await page.waitForTimeout(100);
+  const during = await state(page);
+  assert.equal(during.preview, 1);
+  assert.equal(during.marks, 1);
+  assert.equal(await item(page, 'd').getAttribute('data-ext-drop'), 'before');
+  // The host shows where it would go and moves nothing.
+  assert.deepEqual(during.data.todo, ['a', 'b', 'c']);
+  // The copy follows the pointer, above the panel.
+  const copy = await page.locator('.ext-sort-preview').boundingBox();
+  assert(Math.abs(copy.x - (from.box.x + to.x - from.x)) < 4, `${copy.x}`);
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  const after = await state(page);
+  assert.deepEqual(after.moves, [['a', 'done', 'd']]);
+  assert.deepEqual([after.preview, after.marks], [0, 0]);
+  assert.deepEqual(await page.evaluate(() => clicks), []);
+  assert.equal(
+    await page.evaluate(() => document.activeElement.dataset.sortId),
+    'a'
+  );
+  // A click is still a click.
+  await item(page, 'b').click();
+  assert.deepEqual(await page.evaluate(() => clicks), ['b']);
+});
+
+await check('Escape cancels a drag and leaves the panel open', async page => {
+  await board(page);
+  await page.waitForTimeout(300);
+  const from = await middle(page, 'a');
+  const to = await middle(page, 'c');
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y + 10, { steps: 5 });
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  const after = await state(page);
+  assert.deepEqual(after.moves, []);
+  assert.deepEqual([after.preview, after.marks], [0, 0]);
+  assert.equal(await page.evaluate(() => closed), false);
+  await item(page, 'a').focus();
+  await page.keyboard.press(' ');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  assert.deepEqual((await state(page)).moves, []);
+  assert.equal(await page.evaluate(() => closed), false);
+  await page.keyboard.press(' ');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press(' ');
+  await page.waitForTimeout(100);
+  assert.deepEqual((await state(page)).data.todo, ['b', 'a', 'c']);
+});
+
+await check('a row moves right to left by mouse and keys', async page => {
+  await board(page, { dir: 'rtl', horizontal: true });
+  await page.waitForTimeout(300);
+  const a = await middle(page, 'a');
+  const c = await middle(page, 'c');
+  assert(a.x > c.x, 'the row does not run right to left');
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  // Left of the middle of the last card: after it.
+  await page.mouse.move(c.box.x + 4, c.y, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  assert.deepEqual((await state(page)).data.todo, ['b', 'c', 'a']);
+  await item(page, 'a').focus();
+  await page.keyboard.press(' ');
+  // Right is back towards the start.
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  const { data } = await state(page);
+  assert.deepEqual(data, { todo: ['b', 'c'], done: ['d', 'a'] });
+});
+
+/** A finger on the screen, as the engine can give it. */
+async function finger(page, context) {
+  if (!isWebKit) {
+    const session = await context.newCDPSession(page);
+    const send = (type, x, y) =>
+      session.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: type === 'touchEnd' ? [] : [{ x, y }],
+      });
+    return {
+      down: (x, y) => send('touchStart', x, y),
+      move: (x, y) => send('touchMove', x, y),
+      up: () => send('touchEnd'),
+    };
+  }
+  let at;
+  const send = (type, x, y) =>
+    page.evaluate(
+      ([type, x, y, start]) => {
+        const target = document.elementFromPoint(...start);
+        target.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 7,
+            pointerType: 'touch',
+            isPrimary: true,
+            button: 0,
+            clientX: x,
+            clientY: y,
+          })
+        );
+      },
+      [type, x, y, at]
+    );
+  return {
+    down: (x, y) => {
+      at = [x, y];
+      return send('pointerdown', x, y);
+    },
+    move: (x, y) => send('pointermove', x, y),
+    up: () => send('pointerup', ...at),
+  };
+}
+const slide = async (hand, from, to) => {
+  for (let step = 1; step <= 6; step++) {
+    await hand.move(
+      from.x + ((to.x - from.x) * step) / 6,
+      from.y + ((to.y - from.y) * step) / 6
+    );
+  }
+};
+const touch = {
+  viewport: { width: 420, height: 740 },
+  hasTouch: true,
+  ...(isWebKit ? {} : { isMobile: true }),
+};
+
+if (!isWebKit) {
+  await check(
+    'a card moves by a finger that rests on it first',
+    async (page, context) => {
+      await board(page);
+      await page.waitForTimeout(300);
+      const hand = await finger(page, context);
+      const from = await middle(page, 'a');
+      const to = await middle(page, 'c');
+      // A swipe is not a drag.
+      await hand.down(from.x, from.y);
+      await slide(hand, from, { x: from.x, y: from.y + 60 });
+      await hand.up();
+      await page.waitForTimeout(400);
+      assert.deepEqual((await state(page)).moves, []);
+
+      await hand.down(from.x, from.y);
+      await page.waitForTimeout(450);
+      assert.equal((await state(page)).preview, 1);
+      await slide(hand, from, { x: to.x, y: to.y + 10 });
+      await hand.up();
+      await page.waitForTimeout(200);
+      const after = await state(page);
+      assert.deepEqual(after.data.todo, ['b', 'c', 'a']);
+      assert.deepEqual([after.preview, after.marks], [0, 0]);
+    },
+    touch
+  );
+  await check(
+    'a card moves by a finger on its handle at once',
+    async (page, context) => {
+      await board(page, { handle: true });
+      await page.waitForTimeout(300);
+      const hand = await finger(page, context);
+      const grip = await item(page, 'a').locator('.grip').boundingBox();
+      const from = {
+        x: grip.x + grip.width / 2,
+        y: grip.y + grip.height / 2,
+      };
+      const to = await middle(page, 'd');
+      await hand.down(from.x, from.y);
+      await slide(hand, from, { x: to.x, y: to.box.y + to.box.height - 2 });
+      await hand.up();
+      await page.waitForTimeout(200);
+      assert.deepEqual((await state(page)).moves, [['a', 'done', null]]);
+    },
+    touch
+  );
+}
+
+await check('a long list draws and measures only what shows', async page => {
+  await page.evaluate(() => {
+    ui.openPanel('Rows', el => {
+      window.list = ui.controls.virtualList({
+        label: 'Rows',
+        count: 10_000,
+        estimateSize: 30,
+        render: index => {
+          const row = document.createElement('div');
+          row.textContent = `Row ${index}`;
+          row.style.height = index % 3 ? '24px' : '60px';
+          return row;
+        },
+      });
+      list.style.height = '300px';
+      el.append(list);
+      return { dispose() {} };
+    });
+  });
+  await page.waitForTimeout(300);
+  const rows = () =>
+    page.evaluate(() => {
+      const view = list.getBoundingClientRect();
+      const all = [...list.querySelectorAll('[role=listitem]')];
+      const boxes = all.map(row => row.getBoundingClientRect());
+      return {
+        count: all.length,
+        first: all
+          .filter((_, i) => boxes[i].bottom > view.top + 1)
+          .map(row => row.textContent)[0],
+        // No row lies on another.
+        overlaps: boxes.filter(
+          (box, i) => i && box.top < boxes[i - 1].bottom - 1
+        ).length,
+      };
+    });
+  let at = await rows();
+  assert(at.count < 30, `${at.count} rows`);
+  assert.deepEqual([at.first, at.overlaps], ['Row 0', 0]);
+  await page.evaluate(() => list.scrollToIndex(7000));
+  await page.waitForTimeout(100);
+  at = await rows();
+  assert.deepEqual([at.first, at.overlaps], ['Row 7000', 0]);
+  assert(at.count < 30, `${at.count} rows`);
+  await page.locator('.ext-virtual').hover();
+  await page.mouse.wheel(0, -900);
+  await page.waitForTimeout(300);
+  at = await rows();
+  assert.equal(at.overlaps, 0);
+  assert(Number(at.first.slice(4)) < 7000, at.first);
+  await page.evaluate(() => list.scrollToIndex(9999));
+  await page.waitForTimeout(100);
+  assert.equal(
+    await page.getByRole('listitem').filter({ hasText: 'Row 9999' }).count(),
+    1
+  );
+});
+
+await browser.close();
+if (failures.length) {
+  console.log(failures.length, 'failed');
+  process.exit(1);
+}
+console.log('All passed');
