@@ -297,8 +297,9 @@ const setUp = ({
       },
       true
     );
-  // Keys come between tasks: check in each of them that follows a change.
-  const probe = () => setTimeout(board.probe);
+  // Keys come between tasks: check in each of them that follows a change. A
+  // check that is late on a slow machine is the one of that later moment.
+  const probe = () => setTimeout(() => board.probe());
   new MutationObserver(probe).observe(view, {
     childList: true,
     subtree: true,
@@ -361,18 +362,24 @@ const hands = page => {
       await self.keys(' ', key, ...(key === 'ArrowDown' ? [key] : []), ' ');
     },
     wait: ms => page.waitForTimeout(ms),
-    /** Turn the wheel, and wait until the page is there. */
+    /**
+     * A list that is registered again at once takes the user's place over. Wait
+     * until the host has given up the place of one that is gone.
+     */
+    gone: () =>
+      page.waitForFunction(() =>
+        [...document.querySelectorAll('li, li *')].every(
+          element => !Object.hasOwn(element, 'blur')
+        )
+      ),
+    /** Turn the wheel, and wait until the page is where that takes it. */
     async scroll(by) {
       await page.mouse.move(500, 300);
+      const to = await self.run(by => Math.max(0, scrollY + by), by);
       await page.mouse.wheel(0, by);
-      let last;
-      let now;
-      do {
-        last = now;
-        await page.waitForTimeout(100);
-        now = await self.run(() => scrollY);
-      } while (now !== last);
-      return last;
+      const there = page.waitForFunction(to => scrollY === to, to);
+      await there.catch(() => assert.fail(`the page does not get to ${to}`));
+      return to;
     },
     where: async () => {
       await page.waitForTimeout(30);
@@ -433,7 +440,25 @@ for (const event of [
           await soon('b');
           await keys('Tab');
         } else if (goes.startsWith('presses')) {
-          await run(() => (board.probe = () => {}));
+          // Which item the browser finds differs, but each Tab leads to one at
+          // most, and nothing else takes the user to another.
+          await run(() => {
+            let tab = false;
+            for (const type of ['keydown', 'keyup'])
+              window.addEventListener(
+                type,
+                () => (tab = type === 'keydown'),
+                true
+              );
+            document.addEventListener(
+              'focus',
+              () => {
+                if (tab) board.at = board.reach();
+                tab = false;
+              },
+              true
+            );
+          });
           await keys('Tab', 'Tab', 'Tab', 'Tab', 'Tab');
         } else if (goes.endsWith('field')) {
           await clickOn('#field');
@@ -507,10 +532,13 @@ for (const how of ['by arrow keys of the plugin', 'without an event'])
       async ({ focus, soon, keys, move, run, wait, where }) => {
         await run(late => {
           if (late)
-            board.onMove = async (id, to, change) => {
-              await sleep(400);
-              change();
-            };
+            board.onMove = (id, to, change) =>
+              new Promise(end => {
+                board.finish = () => {
+                  change();
+                  end();
+                };
+              });
           board.list('todo').addEventListener('keydown', event => {
             if (event.key === 'ArrowDown' && !event.defaultPrevented)
               event.target.nextElementSibling.focus();
@@ -526,12 +554,12 @@ for (const how of ['by arrow keys of the plugin', 'without an event'])
             board.li('b').focus();
           });
         assert.equal(await where(), 'b');
-        if (!late)
-          await run(() => {
-            board.data.todo.unshift('new');
-            board.draw();
-          });
-        await wait(500);
+        await run(late => {
+          if (late) return board.finish();
+          board.data.todo.unshift('new');
+          board.draw();
+        }, late);
+        await wait(100);
         return where();
       },
       () => 'b'
@@ -847,13 +875,12 @@ add(
   'the marks of a list are gone with it',
   all,
   {},
-  async ({ focus, wait, run }) => {
+  async ({ focus, gone, run }) => {
     await focus('a');
     const own = () => run(() => Object.hasOwn(board.li('a'), 'blur'));
     assert.equal(await own(), true);
     await run(() => board.dispose());
-    await wait(100);
-    assert.equal(await own(), false);
+    await gone();
     return run(
       () =>
         document.querySelectorAll(
@@ -1666,14 +1693,14 @@ for (const what of opens)
     [plain, lit, litBare],
     { focusable: true },
     async tools => {
-      const { focus, run, wait } = tools;
+      const { focus, run, gone } = tools;
       await openIn(tools, what);
       await focus('b');
       await run(() => {
         void open();
         board.dispose();
       });
-      await wait(150);
+      await gone();
       await run(() => {
         board.data.todo.unshift('new');
         board.draw();
@@ -1717,14 +1744,14 @@ for (const what of opens)
     all,
     { focusable: true },
     async tools => {
-      const { focus, run, wait } = tools;
+      const { focus, run, gone } = tools;
       await openIn(tools, what);
       await focus('b');
       await run(() => {
         void open();
         board.dispose();
       });
-      await wait(150);
+      await gone();
       return shut(tools, what);
     },
     () => 'b',
@@ -1762,7 +1789,7 @@ for (const what of ['a menu', 'a message']) {
     async tools => {
       const close = await openFrom(tools, what);
       await tools.run(() => board.dispose());
-      await tools.wait(150);
+      await tools.gone();
       await tools.run(() => {
         board.data.todo.unshift('new');
         board.draw();
@@ -2021,6 +2048,8 @@ for (const [does, expected] of Object.entries({
           };
         };
       });
+      // The second step is in time, however slow the machine is.
+      await page.clock.setFixedTime(Date.now());
       await move('ArrowRight', '.grip');
       if (does.endsWith('on it')) await keys('Shift', 'x');
       if (does.includes('field')) await click('a', 'input');
@@ -2153,23 +2182,29 @@ for (const settles of [true, false])
     `the page scrolls to a moved item once${settles ? '' : ', though the move never ends'}`,
     all,
     { lists: { todo: ['a', ...tall], done: ['x'] } },
-    async ({ focus, keys, run, wait, scroll, where }) => {
+    async ({ focus, keys, run, wait, scroll, where, page }) => {
       await run(settles => {
+        // The user is back at the top when the item arrives.
         board.onMove = async (id, to, change) => {
           await sleep(100);
+          const top = new Promise(resolve =>
+            document.addEventListener('scroll', resolve, { once: true })
+          );
+          scrollTo(0, 0);
+          await top;
+          board.left = scrollY;
           change();
           if (!settles) await new Promise(() => {});
         };
       }, settles);
       await focus('a');
       await keys(' ', 'ArrowRight', ' ');
-      await run(() => scrollTo(0, 0));
-      await wait(200);
-      const seen = await run(() => {
-        const { top, bottom } = board.li('a').getBoundingClientRect();
-        return top >= 0 && bottom <= innerHeight;
+      const seen = page.waitForFunction(() => {
+        const box = board.li('a', 'done')?.getBoundingClientRect();
+        return box && box.top >= 0 && box.bottom <= innerHeight;
       });
-      assert(seen, 'the moved item is out of sight');
+      await seen.catch(() => assert.fail('the moved item is out of sight'));
+      assert.equal(await run(() => board.left), 0);
       await scroll(-5000);
       await run(() => board.draw());
       await wait(50);
@@ -2190,7 +2225,6 @@ for (const settles of [true, false])
       }, settles);
       await move();
       const before = await scroll(1000);
-      assert(before > 500);
       await wait(300);
       assert.equal(await run(() => scrollY), before);
       return where();
@@ -2202,7 +2236,7 @@ add(
   'nothing is left on the elements and the page',
   [plain, litBare],
   {},
-  async ({ focus, move, clickPage, run, wait }) => {
+  async ({ focus, move, clickPage, run, page }) => {
     await run(() => {
       board.onMove = () => new Promise(() => {});
       board.li('b').blur = function () {
@@ -2222,7 +2256,7 @@ add(
     assert(await run(() => board.own && Object.hasOwn(board.li('b'), 'blur')));
     assert.equal(await run(() => Object.hasOwn(board.li('a'), 'blur')), false);
     await run(() => board.dispose());
-    await wait(100);
+    await page.waitForFunction(() => !live.size).catch(() => {});
     return run(() => (live.size ? [...live].join() : null));
   },
   () => null,
@@ -2246,7 +2280,8 @@ async function runCase({ title, way, options, run, expected, last }, browser) {
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   try {
-    if (title.includes('seconds after')) await page.clock.install();
+    const timed = title.includes('seconds after');
+    if (timed) await page.clock.install({ time: 0 });
     await page.route('**/*', route =>
       route.fulfill({
         contentType: 'text/html',
@@ -2254,6 +2289,8 @@ async function runCase({ title, way, options, run, expected, last }, browser) {
       })
     );
     await page.goto('http://localhost/');
+    // From here only the case itself lets time pass.
+    if (timed) await page.clock.pauseAt(3_600_000);
     await page.evaluate(() => {
       // Listeners on the window that a signal ends, and repeated timers.
       window.live = new Set();
@@ -2290,7 +2327,7 @@ async function runCase({ title, way, options, run, expected, last }, browser) {
       `the focus is on ${focus}, not on ${right.join(' or ')}`
     );
     // The host still knows where the user is when something else changes.
-    if (!last && !title.includes('seconds after')) {
+    if (!last && !timed) {
       await page.evaluate(() => {
         board.data.todo = ['late', ...board.data.todo];
         board.draw();
