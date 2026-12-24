@@ -54,6 +54,18 @@ export class HistoryExtension extends StoreExtension {
     this.store.doc.spaceDoc.on('beforeObserverCalls', this._beforeObservers);
   }
 
+  // Yjs has no event for an Undo that found nothing left to restore, but the
+  // step is gone from the history.
+  undo() {
+    this._history.undo();
+    this._updateCanUndoRedoSignals();
+  }
+
+  redo() {
+    this._history.redo();
+    this._updateCanUndoRedoSignals();
+  }
+
   private readonly _updateCanUndoRedoSignals = () => {
     const canRedo = this._history.canRedo();
     const canUndo = this._history.canUndo();

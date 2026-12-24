@@ -335,7 +335,7 @@ export class Store {
       console.error('cannot undo in readonly mode');
       return;
     }
-    this._history.undoManager.undo();
+    this._history.undo();
   };
 
   /**
@@ -348,7 +348,7 @@ export class Store {
       console.error('cannot undo in readonly mode');
       return;
     }
-    this._history.undoManager.redo();
+    this._history.redo();
   };
 
   /**
