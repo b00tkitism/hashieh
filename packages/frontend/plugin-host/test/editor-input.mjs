@@ -2825,6 +2825,36 @@ await check(
   }
 );
 
+await check('the first click after a line goes to the cell', async page => {
+  await single(page);
+  const { table } = await addControls(page);
+  const cells = ['one cell', 'other cell'];
+  const written = ['first line', 'second line'];
+  for (let i = 0; i < 6; i++) {
+    const at = i % 2;
+    await clickEnd(page, line(page, 'left', at));
+    await typeText(page, 'a');
+    written[at] += 'a';
+    const { x, y, width, height } = await page
+      .locator('affine-table-cell td')
+      .nth(at)
+      .boundingBox();
+    // On the text, behind it, and beside its line. The handles are elsewhere.
+    const [right, down] = [
+      [0.2, 0.5],
+      [0.8, 0.5],
+      [0.8, 0.95],
+    ][i % 3];
+    await page.mouse.click(x + width * right, y + height * down);
+    await settle(page);
+    await typeText(page, '!');
+    const now = await cellTexts(page, table);
+    assert.equal(now[at].length, cells[at].length + 1, `click ${i + 1}`);
+    assert.deepEqual(await texts(page), written);
+    cells[at] = now[at];
+  }
+});
+
 for (const [before, keys] of [
   [[], ['ArrowUp']],
   [[], ['Home', 'ArrowLeft']],

@@ -487,6 +487,8 @@ await check('images and cells are selections too', async page => {
     [table, 'cell', -1, 'one']
   );
   // The note covers it here, without the styles of the app.
+  // The toolbar draws the new selection in the next frame.
+  await settle(page);
   await toolbar(page)
     .getByLabel('Do table')
     .evaluate(el => el.click());

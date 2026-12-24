@@ -8,6 +8,7 @@ import * as Y from 'yjs';
 
 import { type TextRangePoint, TextSelection } from '../../selection/index.js';
 import { type BlockComponent, EditorHost } from '../../view/index.js';
+import { INLINE_ROOT_ATTR } from '../consts.js';
 import { isBesideToken } from '../utils/token.js';
 import {
   externalEdit,
@@ -381,7 +382,9 @@ export class RangeBinding {
             : null;
         if (text) {
           this.rangeManager?.syncTextSelectionToRange(text);
-        } else {
+        } else if (!document.activeElement?.matches(`[${INLINE_ROOT_ATTR}]`)) {
+          // Text with a focus of its own, such as a table cell, is no part of
+          // the text selection. The user has gone there, and the caret is new.
           this.rangeManager?.clear();
         }
       })
