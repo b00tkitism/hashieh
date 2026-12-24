@@ -302,7 +302,9 @@ export function virtualLists(lifetime: Lifetime) {
         const height = root.clientHeight || 600;
         const first = Math.max(0, at(root.scrollTop) - spare);
         const last = at(root.scrollTop + height) + spare;
-        for (const row of [...rows.values()]) {
+        // A copy, as `update` from a callback fills the map again.
+        const drawn = [...rows.values()];
+        for (const row of drawn) {
           change(row);
           if (!isDrawn(row)) {
             continue;
