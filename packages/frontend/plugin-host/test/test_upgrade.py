@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from upgrade import (COUNTS, GENERATED, HOST, PROJECT, RESOURCES, git, rehearse, replay,
+from upgrade import (COUNTS, GENERATED, HOST, PATCHES, PROJECT, RESOURCES, git, rehearse, replay,
                      translation_counts)
 
 
@@ -108,8 +108,9 @@ class UpgradeTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "changed path set in follow-up"):
             rehearse(self.repo, target)
 
-    def test_only_the_generated_translations_may_end_lines_with_spaces(self):
-        self.release = self.commit({GENERATED: "/**\n \n */\n"})
+    def test_only_generated_translations_and_patches_may_end_lines_with_spaces(self):
+        self.release = self.commit({GENERATED: "/**\n \n */\n",
+                                    PATCHES + "yjs.patch": " a\n \n+b\n"})
         rehearse(self.repo, None)
         self.release = self.commit({"chat": "fix \n"})
         with self.assertRaisesRegex(RuntimeError, "chat:1: trailing whitespace"):

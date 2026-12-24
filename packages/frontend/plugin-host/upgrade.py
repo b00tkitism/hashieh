@@ -18,6 +18,7 @@ PROJECT = "packages/frontend/apps/ios/App/App.xcodeproj/project.pbxproj"
 RESOURCES = "packages/frontend/i18n/src/resources/"
 COUNTS = "packages/frontend/i18n/src/i18n-completenesses.json"
 GENERATED = "packages/frontend/i18n/src/i18n.gen.ts"
+PATCHES = ".yarn/patches/"
 STAGES = {"host": None, "seams": "seams", "distribution": "shift"}
 SHA = re.compile("[0-9a-f]{40}")
 
@@ -189,8 +190,10 @@ def replay(repo, release, target):
         stages.append(dict(stage=stage, source=commit, review=overlap,
                            reconciled_versions=reconciled, recalculated_counts=recalculated,
                            tree=git(repo, "rev-parse", "HEAD^{tree}")))
-    # The generator ends lines with spaces when a text has several lines.
-    git(repo, "diff", "--check", target, "HEAD", "--", ".", ":(exclude)" + GENERATED)
+    # The generator ends lines with spaces when a text has several lines, and an
+    # empty context line of a patch is one space.
+    git(repo, "diff", "--check", target, "HEAD", "--", ".",
+        ":(exclude)" + GENERATED, ":(exclude)" + PATCHES)
     replayed = git(repo, "rev-list", "--count", target + "..HEAD")
     if (git(repo, "rev-parse", f"HEAD~{len(commits)}") != target or
             int(replayed) != len(commits) or git(repo, "status", "--porcelain")):
