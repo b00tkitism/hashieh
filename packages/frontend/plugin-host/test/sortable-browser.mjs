@@ -2095,7 +2095,8 @@ async function libraryRows(page, library) {
         render() {
           const { index, text, open } = this;
           return open
-            ? html`<input .value=${text} @input=${input(index)} />`
+            ? html`<input .value=${text} @input=${input(index)} />
+                <button>Cancel</button>`
             : html`<button @click=${() => edit(index)}>${text}</button>`;
         }
       }
@@ -2117,13 +2118,22 @@ async function libraryRows(page, library) {
           control.onclick = () => edit(index);
         }
         element.replaceChildren(control);
+        if (open) {
+          const cancel = document.createElement('button');
+          cancel.textContent = 'Cancel';
+          element.append(cancel);
+        }
       } else {
         roots.get(element).render(
           open
-            ? createElement('input', {
-                defaultValue: text,
-                onInput: input(index),
-              })
+            ? [
+                createElement('input', {
+                  key: 'input',
+                  defaultValue: text,
+                  onInput: input(index),
+                }),
+                createElement('button', { key: 'cancel' }, 'Cancel'),
+              ]
             : createElement('button', { onClick: () => edit(index) }, text)
         );
       }
@@ -2244,6 +2254,49 @@ for (const way of isWebKit ? ['mouse'] : ['mouse', 'finger']) {
         { hasTouch: finger }
       );
     }
+    // A button beside the field, or in a toolbar, that closes it. Many keep the
+    // focus where it is, so that the field does not save first.
+    for (const place of ['in the row', 'outside']) {
+      for (const type of ['pointerdown', 'mousedown', 'click']) {
+        for (const keeps of [true, false]) {
+          const does = keeps ? 'keeps' : 'takes';
+          await check(
+            `a button ${place} that ${does} the focus has ${library} close the field by ${type}, by ${way}`,
+            async page => {
+              await libraryRows(page, library);
+              await page.evaluate(
+                ({ type, keeps }) => {
+                  const on = (type, run) =>
+                    document.body.addEventListener(type, event => {
+                      const name = event.composedPath()[0].textContent;
+                      if (/^(Cancel|outside)$/.test(name)) run(event);
+                    });
+                  if (keeps) on('mousedown', event => event.preventDefault());
+                  on(type, () => edit());
+                },
+                { type, keeps }
+              );
+              const button = page.getByText(
+                place === 'outside' ? 'outside' : 'Cancel'
+              );
+              const box = await button.boundingBox();
+              const at = [box.x + box.width / 2, box.y + box.height / 2];
+              if (finger) await page.touchscreen.tap(...at);
+              else await page.mouse.click(...at);
+              await page.waitForTimeout(150);
+              assert.deepEqual(
+                await active(page),
+                place === 'outside' && !keeps
+                  ? ['button', undefined]
+                  : ['ext-virtual-row', '2']
+              );
+              assert.equal(await page.getByText('Cancel').count(), 0);
+            },
+            { hasTouch: finger }
+          );
+        }
+      }
+    }
     await check(
       `the row gets the focus when a button outside has ${library} close the field, by ${way}`,
       async page => {
@@ -2268,13 +2321,21 @@ for (const way of isWebKit ? ['mouse'] : ['mouse', 'finger']) {
 
 for (const [then, expected] of Object.entries({
   waits: 'a',
-  'clicks the page': undefined,
-  'confirms the move': 'a',
+  'clicks the page': 'body',
+  'clicks the panel around the list': 'body',
+  'clicks the item': 'a',
+  'clicks another item': 'b',
+  'clicks a button': 'button',
+  'clicks a tool that keeps the focus': 'a',
+  'confirms it in a dialog': 'a',
+  'confirms it in an element with the role of one': 'a',
+  'confirms it in a web component': 'a',
+  'confirms it with a button': 'a',
 })) {
   await check(
     `focus after a move that is drawn late, when the user ${then}`,
     async page => {
-      await page.evaluate(ask => {
+      await page.evaluate(then => {
         let ids = ['a', 'b', 'c'];
         const list = document.createElement('ul');
         const draw = () =>
@@ -2286,42 +2347,71 @@ for (const [then, expected] of Object.entries({
               return item;
             })
           );
+        function ask() {
+          const dialog = document.createElement(
+            then.endsWith('in a dialog') ? 'dialog' : 'div'
+          );
+          let root = dialog;
+          if (then.endsWith('web component')) {
+            root = document.createElement('div');
+            dialog.attachShadow({ mode: 'open' }).append(root);
+          }
+          // Some draw their buttons as other elements.
+          const plain = then.endsWith('with a button');
+          if (!plain && !dialog.showModal) root.setAttribute('role', 'dialog');
+          const yes = document.createElement(plain ? 'button' : 'span');
+          yes.textContent = 'Yes';
+          yes.onclick = () => {
+            dialog.remove();
+            setTimeout(draw, 100);
+          };
+          root.append(yes);
+          document.body.append(dialog);
+          setTimeout(() => dialog.showModal?.());
+        }
         ui.sortable(list, {
           items: 'li',
           onMove(id, { before }) {
             ids = ids.filter(other => other !== id);
             ids.splice(before ? ids.indexOf(before) : ids.length, 0, id);
-            if (!ask) {
-              setTimeout(draw, 300);
-              return;
-            }
-            const dialog = document.createElement('dialog');
-            const yes = document.createElement('button');
-            yes.textContent = 'Yes';
-            yes.onclick = () => {
-              dialog.remove();
-              setTimeout(draw, 100);
-            };
-            dialog.append(yes);
-            document.body.append(dialog);
-            setTimeout(() => dialog.showModal());
+            if (then.startsWith('confirms')) ask();
+            else setTimeout(draw, 400);
           },
         });
         draw();
-        document.body.append(list);
-      }, then === 'confirms the move');
+        const panel = document.createElement('div');
+        panel.setAttribute('role', 'dialog');
+        panel.style.padding = '20px';
+        const button = document.createElement('button');
+        button.textContent = 'Button';
+        const tool = document.createElement('span');
+        tool.textContent = 'Tool';
+        tool.onmousedown = event => event.preventDefault();
+        panel.append(list, button, tool);
+        document.body.append(panel);
+      }, then);
       await item(page, 'a').focus();
       for (const key of [' ', 'ArrowDown', ' ']) await page.keyboard.press(key);
       if (then === 'clicks the page') await page.mouse.click(600, 600);
-      if (then === 'confirms the move') await page.getByText('Yes').click();
-      await page.waitForTimeout(500);
+      if (then.startsWith('clicks the panel')) await page.mouse.click(300, 15);
+      if (then === 'clicks the item') await item(page, 'a').click();
+      if (then === 'clicks another item') await item(page, 'b').click();
+      if (then === 'clicks a button') await page.getByText('Button').click();
+      if (then.startsWith('clicks a tool'))
+        await page.getByText('Tool').click();
+      if (then.startsWith('confirms')) await page.getByText('Yes').click();
+      await page.waitForTimeout(600);
       assert.deepEqual(await page.locator('li').allTextContents(), [
         'b',
         'a',
         'c',
       ]);
       assert.equal(
-        await page.evaluate(() => document.activeElement.dataset.sortId),
+        await page.evaluate(
+          () =>
+            document.activeElement.dataset.sortId ??
+            document.activeElement.localName
+        ),
         expected
       );
     }

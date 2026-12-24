@@ -32,6 +32,8 @@ const own =
   'a[href],button,input,select,textarea,summary,audio,video,[tabindex]';
 const interactive =
   'a[href],button,input,select,textarea,label,summary,audio,video,[contenteditable]:not([contenteditable="false"]),[data-no-drag]';
+/** What the user may press to confirm a move, which says nothing of the focus. */
+const asking = `${own},label,dialog,[role="dialog"],[role="alertdialog"]`;
 /** How far a mouse moves before it drags, and a finger before it scrolls. */
 const slack = 4;
 const scrollSlack = 8;
@@ -378,17 +380,20 @@ export function sortables(lifetime: Lifetime) {
     announcePlace(lifted.name, lifted.from, lifted.to);
   }
 
+  function itemAt(list: List, target: EventTarget | null) {
+    const item =
+      target instanceof Element
+        ? target.closest<HTMLElement>(list.options.items)
+        : null;
+    return item && idOf(item) && listOf(item) === list ? item : undefined;
+  }
   /** The item whose handle an event comes from. */
   function pressed(list: List, target: EventTarget | null) {
-    if (!(target instanceof Element)) {
-      return undefined;
-    }
-    const item = target.closest<HTMLElement>(list.options.items);
-    if (!item || !idOf(item) || listOf(item) !== list) {
-      return undefined;
-    }
-    const handle = handleOf(list, item);
-    return handle?.contains(target) ? { item, handle } : undefined;
+    const item = itemAt(list, target);
+    const handle = item && handleOf(list, item);
+    return item && handle?.contains(target as Node)
+      ? { item, handle }
+      : undefined;
   }
 
   function onKeyDown(list: List, event: KeyboardEvent) {
@@ -829,17 +834,39 @@ export function sortables(lifetime: Lifetime) {
         });
       }
     });
-    // A press says itself where the focus goes, also if it is to the page. In a
-    // dialog over the list, it may be the one that confirms the move.
     window.addEventListener(
       'mousedown',
-      ({ target }) => {
-        const dialog = target instanceof Element && target.closest('dialog');
-        if (follow?.to === list && (!dialog || dialog.contains(container))) {
-          settle();
+      event => {
+        const waits = follow;
+        const item = itemAt(list, event.target);
+        const asks = event
+          .composedPath()
+          .find(at => at instanceof Element && at.matches(asking));
+        if (
+          waits?.to !== list ||
+          (!item && asks && !(asks as Element).contains(container))
+        ) {
+          return;
         }
+        const id = item && idOf(item);
+        const held = (item && handleOf(list, item)) ?? undefined;
+        // Once the browser has moved the focus, unless the press leaves it.
+        setTimeout(() => {
+          if (
+            follow !== waits ||
+            event.defaultPrevented ||
+            document.activeElement === waits.held
+          ) {
+            return;
+          }
+          if (id === undefined) {
+            settle();
+          } else {
+            Object.assign(waits, { id, held });
+          }
+        });
       },
-      { capture: true, signal: end.signal }
+      { capture: true, passive: true, signal: end.signal }
     );
     // Images and links would start a drag of the browser.
     listen('dragstart', event => {

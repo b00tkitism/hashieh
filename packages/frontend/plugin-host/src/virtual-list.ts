@@ -117,8 +117,8 @@ export function virtualLists(lifetime: Lifetime) {
     let watched:
       | { row: Row; control: Element | null; until: number }
       | undefined;
-    /** While a mouse button or finger goes down, which can move the focus. */
-    let pressing = false;
+    /** The last press of a mouse, or of a tap, and the row that it is on. */
+    let mouse: { event: Event; row?: Row } | undefined;
 
     function estimate(index: number) {
       let size: unknown = estimateSize;
@@ -251,7 +251,9 @@ export function virtualLists(lifetime: Lifetime) {
       row.stale = false;
       invoke(() => refresh(content, row.index), 'Row refresh failed');
       refreshing = false;
-      if (held && !catchFocus(row) && !pressing) {
+      if (held && !catchFocus(row)) {
+        // Only a press that comes later, or is under way, can end the wait.
+        mouse = mouse?.event.eventPhase ? mouse : undefined;
         watched = { row, control, until: performance.now() + refreshEnds };
         setTimeout(watch, 0, watched);
       }
@@ -270,6 +272,19 @@ export function virtualLists(lifetime: Lifetime) {
     function watch(own: typeof watched) {
       if (!own || own !== watched) {
         return;
+      }
+      const press = mouse?.event.eventPhase ? undefined : mouse;
+      if (press) {
+        mouse = undefined;
+        if (
+          press.row !== own.row &&
+          !press.event.defaultPrevented &&
+          !hasFocus(own.row)
+        ) {
+          // The user has pressed elsewhere, and is not to be taken back.
+          watched = undefined;
+          return;
+        }
       }
       if (isHidden(own.control)) {
         watched = undefined;
@@ -414,28 +429,36 @@ export function virtualLists(lifetime: Lifetime) {
         }),
       { capture: true, signal }
     );
-    // The press itself says where the focus goes, also if it is to the page.
-    window.addEventListener(
-      'mousedown',
-      () => {
-        watched = undefined;
-        pressing = true;
-        setTimeout(() => (pressing = false));
-      },
-      { capture: true, passive: true, signal }
-    );
-    // A `click` can come before that timer, always so for a finger.
-    window.addEventListener('mouseup', () => (pressing = false), {
-      capture: true,
-      signal,
-    });
+    const rowOf = (event: Event) =>
+      [...rows.values()].find(({ element }) =>
+        event.composedPath().includes(element)
+      );
+    for (const type of ['pointerdown', 'mousedown']) {
+      window.addEventListener(
+        type,
+        event => {
+          const row = rowOf(event);
+          if (type === 'mousedown') {
+            mouse = { event, row };
+          }
+          if (row && hasFocus(row)) {
+            const target = event.composedPath()[0] as Node;
+            setTimeout(() => {
+              // The page gets the focus if the press removes what it is on.
+              if (!target.isConnected && isDrawn(row)) {
+                catchFocus(row);
+              }
+            });
+          }
+        },
+        { capture: true, passive: true, signal }
+      );
+    }
     for (const type of ['pointerdown', 'keydown']) {
       root.addEventListener(
         type,
         event => {
-          const row = [...rows.values()].find(({ element }) =>
-            element.contains(event.target as Node)
-          );
+          const row = rowOf(event);
           if (row) {
             presses.set(pressOf(event), { row });
           }
