@@ -1149,7 +1149,7 @@ const move = async (page, during, by = 40) => {
 };
 const startShow = async (page, options) => {
   await page.evaluate(async ({ frames, start }) => {
-    window.seen = [];
+    const seen = (window.seen = []);
     window.show = await canvas.present({
       frames: frames.map(i => frames3[i]),
       start: start === undefined ? undefined : frames3[start],
@@ -1336,6 +1336,121 @@ await check('full screen of another part ends no presentation', async page => {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => seen.at(-1) === 'end');
 });
+
+await check('something on a frame can fill the screen', async page => {
+  await open(page);
+  await frames(page);
+  await page.evaluate(() => {
+    const video = document.createElement('div');
+    const provider = gfx.std.host.closest('.affine-edgeless-viewport');
+    (provider ?? gfx.std.host).append(video);
+    window.fill = () => video.requestFullscreen();
+    window.isEditorFull = () =>
+      !!document.fullscreenElement?.contains(gfx.std.host);
+  });
+  const enter = async () => {
+    await page.evaluate(() => fill());
+    await page.waitForTimeout(600);
+  };
+  const isFull = () => page.evaluate(() => isEditorFull());
+  const seen = () => page.evaluate(() => window.seen);
+  for (const during of [run => run(), run => move(page, run, 0)]) {
+    await startShow(page, { frames: [1, 2] });
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(300);
+    await during(async () => {
+      await enter();
+      await leaveFull(page);
+      await page.waitForTimeout(600);
+    });
+    assert.deepEqual([await isFull(), await barText(page)], [true, '2 / 2']);
+    assert.deepEqual(await seen(), [2]);
+    // The browser can leave both at once, as for a long press of Escape.
+    await enter();
+    await page.evaluate(async () => {
+      while (document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    });
+    await page.waitForFunction(() => window.seen.at(-1) === 'end');
+    assert.deepEqual(await seen(), [2, 'end']);
+  }
+});
+
+await check(
+  'full screen that arrives during a move can be left',
+  async page => {
+    await open(page);
+    await frames(page);
+    await page.evaluate(() => {
+      const { requestFullscreen } = Element.prototype;
+      Element.prototype.requestFullscreen = async function (...args) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        return requestFullscreen.apply(this, args);
+      };
+      window.seen = [];
+      canvas.present({ frames: [frames3[1], frames3[2]] }).then(show => {
+        window.show = show;
+        show.onDidChange(id => seen.push(id ? frames3.indexOf(id) : 'end'));
+      });
+    });
+    await page.waitForFunction(() => window.show);
+    await page.keyboard.down('Space');
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.waitForTimeout(200);
+    await leaveFull(page);
+    await page.waitForTimeout(300);
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(1000);
+    assert.deepEqual(
+      await page.evaluate(() => [
+        gfx.tool.currentToolName$.value,
+        !!document.fullscreenElement,
+        seen,
+      ]),
+      ['default', false, ['end']]
+    );
+  }
+);
+
+await check(
+  'one presentation after another tells of its own frames',
+  async page => {
+    await open(page);
+    await frames(page);
+    // Another one starts while the view is moved.
+    await startShow(page, { frames: [2, 1] });
+    await page.evaluate(() => (window.first = seen));
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(200);
+    await startShow(page, { frames: [1] });
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(700);
+    assert.deepEqual(await page.evaluate(() => first), ['end']);
+    await page.evaluate(() => show.dispose());
+    await page.waitForTimeout(700);
+    // The end of one starts the next one.
+    await startShow(page, { frames: [1, 2] });
+    await page.evaluate(() => {
+      window.next = [];
+      show.onDidChange(async id => {
+        if (!id) {
+          window.show = await canvas.present({
+            frames: [frames3[2], frames3[0], frames3[1]],
+          });
+          show.onDidChange(id => next.push(id ? frames3.indexOf(id) : 'end'));
+        }
+      });
+    });
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(500);
+    await leaveFull(page);
+    await page.waitForTimeout(1500);
+    assert.equal(await barText(page), '1 / 3');
+    assert.deepEqual(await page.evaluate(() => next), []);
+    await page.evaluate(() => show.dispose());
+  }
+);
 
 await check('a move of the view can be animated', async page => {
   await open(page);

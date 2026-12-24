@@ -227,8 +227,12 @@ export async function present(
     }
     bar._state.source = {
       frames: listed,
-      // The one that ends can be in the middle of a change of the tool.
-      onEnd: () => queueMicrotask(end),
+      onEnd: () => {
+        // The bar can show other frames from here on.
+        isOurs = false;
+        // This can be in the middle of a change of the tool.
+        queueMicrotask(end);
+      },
     };
     isOurs = true;
     current = listed()[first]?.id;
