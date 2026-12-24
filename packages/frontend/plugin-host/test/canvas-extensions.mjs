@@ -1536,6 +1536,61 @@ await check(
   }
 );
 
+await check('the view of a presentation left during a move', async page => {
+  await open(page);
+  await frames(page);
+  for (const button of ['space', 'middle']) {
+    for (const wait of [50, 250, 700]) {
+      await startShow(page, { frames: [1, 0, 2] });
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(400);
+      const { x, y } = await page.evaluate(() => {
+        const { left, top } = gfx.viewport;
+        return { x: left + 300, y: top + 300 };
+      });
+      await page.mouse.move(x, y);
+      if (button === 'space') {
+        await page.keyboard.down('Space');
+        await page.waitForTimeout(200);
+        await page.mouse.down();
+      } else {
+        await page.mouse.down({ button: 'middle' });
+      }
+      await page.mouse.move(x - 40, y, { steps: 4 });
+      if (button === 'space') {
+        await page.mouse.up();
+      }
+      await leaveFull(page);
+      await page.waitForTimeout(wait);
+      if (button === 'space') {
+        await page.keyboard.up('Space');
+      } else {
+        await page.mouse.up({ button: 'middle' });
+      }
+      await page.waitForTimeout(900);
+      const [center] = await viewAt(page);
+      assert(Math.abs(center - 2200) < 100, `${button} ${wait}: ${center}`);
+      assert.deepEqual(await page.evaluate(() => seen), [0, 2, 'end']);
+    }
+  }
+});
+
+await check('an arrow key counts from the first moment on', async page => {
+  await open(page);
+  await frames(page);
+  await page.evaluate(async () => {
+    window.show = await canvas.present({ frames: [frames3[2], frames3[1]] });
+    window.seen = [];
+    show.onDidChange(id => seen.push(id ? frames3.indexOf(id) : 'end'));
+  });
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(1000);
+  assert.equal(await barText(page), '2 / 2');
+  assert.deepEqual(await page.evaluate(() => seen), [1]);
+  await page.evaluate(() => show.dispose());
+});
+
 await check('a move of the view can be animated', async page => {
   await open(page);
   const move = () =>

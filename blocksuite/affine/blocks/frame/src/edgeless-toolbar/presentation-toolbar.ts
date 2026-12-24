@@ -300,7 +300,17 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     }
   }
 
+  /** The frame to begin with is shown once the screen is full, or earlier. */
+  private _showFirst() {
+    if (this._timer) {
+      clearTimeout(this._timer);
+      this._timer = undefined;
+      this._currentFrameIndex = this._cachedIndex;
+    }
+  }
+
   private _nextFrame() {
+    this._showFirst();
     const frames = this._frames;
     const min = 0;
     const max = frames.length - 1;
@@ -308,10 +318,13 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       toast(this.host, 'You have reached the last frame');
     } else {
       this._currentFrameIndex = clamp(this._currentFrameIndex + 1, min, max);
+      // Full screen can still be on its way.
+      this._cachedIndex = this._currentFrameIndex;
     }
   }
 
   private _previousFrame() {
+    this._showFirst();
     const frames = this._frames;
     const min = 0;
     const max = frames.length - 1;
@@ -319,6 +332,8 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       toast(this.host, 'You have reached the first frame');
     } else {
       this._currentFrameIndex = clamp(this._currentFrameIndex - 1, min, max);
+      // Full screen can still be on its way.
+      this._cachedIndex = this._currentFrameIndex;
     }
   }
 
@@ -374,7 +389,6 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     super.connectedCallback();
 
     const { _disposables } = this;
-    this._state.toolbar = this;
 
     _disposables.add(
       effect(() => {
@@ -391,6 +405,8 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             this._exitPresentation();
             return;
           }
+          // Not the one above, which never shows a frame.
+          state.toolbar = this;
           if (state.place && !opts?.restoredAfterPan) {
             // The hand tool was chosen for good, and this is another one.
             endPresentation(state);
@@ -551,11 +567,10 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
         return;
       }
       if (change === 'entered') {
-        this._timer = setTimeout(() => {
-          this._currentFrameIndex = this._cachedIndex;
-        }, 400);
+        this._timer = setTimeout(() => this._showFirst(), 400);
       } else {
         clearTimeout(this._timer);
+        this._timer = undefined;
         if (this._isPresenting && this._fullScreenMode) {
           this._leaveTool();
         }
