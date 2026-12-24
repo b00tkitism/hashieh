@@ -115,7 +115,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     }
   `;
 
-  private _cachedIndex = -1;
+  _cachedIndex = -1;
 
   private _timer?: ReturnType<typeof setTimeout>;
 
@@ -184,7 +184,9 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     const { run } = state;
     setTimeout(() => {
       // Another presentation can have started since, or this one has ended.
-      const isInUse = isFull ? this._isPresenting : this.edgeless.isConnected;
+      const isInUse = isFull
+        ? this._isPresenting || this._isFullScreen
+        : this.edgeless.isConnected;
       if (state.run === run && isInUse) {
         state.toolbar?._moveToCurrentFrame(true);
       }
@@ -239,10 +241,19 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     }
   }
 
-  private _exitPresentation() {
+  _exitPresentation() {
+    if (this._timer && this.isConnected) {
+      // The frame does not fit the full screen yet.
+      this._showFirst();
+      this._moveToCurrentFrame(true);
+    }
     this._leaveTool();
 
-    if (document.fullscreenElement) {
+    // Not the full screen of something else, also if ours was refused.
+    if (
+      document.fullscreenElement &&
+      (this._isFullScreen || this._state.isFull)
+    ) {
       leaveFullScreen();
     }
 
@@ -361,7 +372,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     }
   }
 
-  private get _state() {
+  get _state() {
     let state = states.get(this.edgeless);
     if (!state) {
       const created: PresentationState = { hasEnded: true, run: 0 };
@@ -719,7 +730,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       return true;
     },
   })
-  private accessor _currentFrameIndex = 0;
+  accessor _currentFrameIndex = 0;
 
   private accessor _fullScreenMode = true;
 
