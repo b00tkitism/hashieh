@@ -287,6 +287,8 @@ test.each(Object.keys(cases))(
     await before?.();
     // Longer than what still counts as one step for the history.
     const settle = () => wait(600);
+    // Undo and Redo end a step, so that a later write would show at once.
+    const follow = () => wait(200);
     await settle();
     doc.resetHistory();
     const { undoStack, redoStack } = doc.history.undoManager;
@@ -317,14 +319,17 @@ test.each(Object.keys(cases))(
         expect(undoManager.undoStack).toHaveLength(left);
         expect(undoManager.redoStack).toHaveLength(index);
         if (left) doc.undo();
-        await settle();
+        await follow();
       }
       for (const [index, state] of states.entries()) {
         expect(now(), `Redo ${index}`).toEqual(state);
         if (index < steps.length) doc.redo();
-        await settle();
+        await follow();
       }
     }
+    await settle();
+    expect(now()).toEqual(states.at(-1));
+    expect(doc.history.undoManager.undoStack).toHaveLength(steps.length);
   },
   60_000
 );
