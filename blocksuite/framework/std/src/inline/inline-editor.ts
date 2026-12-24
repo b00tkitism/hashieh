@@ -8,6 +8,7 @@ import type * as Y from 'yjs';
 
 import type { VLine } from './components/v-line.js';
 import { INLINE_ROOT_ATTR } from './consts.js';
+import { isAwayFrom } from './range/active.js';
 import { InlineHookService } from './services/hook.js';
 import {
   AttributeService,
@@ -19,6 +20,7 @@ import { RenderService } from './services/render.js';
 import { InlineTextService } from './services/text.js';
 import type { InlineRange } from './types.js';
 import { nativePointToTextPoint, textPointToDomPoint } from './utils/index.js';
+import { isMaybeInlineRangeEqual } from './utils/inline-range.js';
 import { getTextNodesFromElement } from './utils/text.js';
 
 export type InlineRootElement<
@@ -146,7 +148,16 @@ export class InlineEditor<
   readonly inlineRangeProvider: InlineRangeProvider = {
     inlineRange$: signal(null),
     setInlineRange: inlineRange => {
+      const isKept = isMaybeInlineRangeEqual(
+        this.getInlineRange(),
+        inlineRange
+      );
       this.inlineRange$.value = inlineRange;
+      // The user went elsewhere from this place, and has to return to it.
+      const { rootElement } = this;
+      if (isKept && inlineRange && rootElement && isAwayFrom(rootElement)) {
+        this.syncInlineRange();
+      }
     },
   };
   get inlineRange$() {

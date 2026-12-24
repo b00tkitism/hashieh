@@ -292,7 +292,7 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
     this._syncInlineRangeLock = false;
   };
   /** Set the range, but not the caret, because the user is elsewhere. */
-  keepInlineRange = (inlineRange: InlineRange) => {
+  keepInlineRange = (inlineRange: InlineRange | null) => {
     const isLocked = this._syncInlineRangeLock;
     this._syncInlineRangeLock = true;
     this.editor.setInlineRange(inlineRange);

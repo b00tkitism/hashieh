@@ -1,4 +1,6 @@
 import type { EditorHost } from '../../view/index.js';
+import { INLINE_ROOT_ATTR } from '../consts.js';
+import type { InlineRootElement } from '../inline-editor.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
 
 function getClosestElement(target: EventTarget | null) {
@@ -88,6 +90,21 @@ export function isTypingOutside(root: HTMLElement | null) {
     active.closest<HTMLElement>('editor-host') === root &&
     !isRangeSyncExcludedTarget(active);
   return active.isContentEditable && !active.contains(root) && !isInHost;
+}
+
+/** Whether the user is neither in the text `root` nor in what contains it. */
+export function isAwayFrom(root: HTMLElement) {
+  return isTypingOutside(root) || isFocusOutside(root);
+}
+
+/** The document in whose text the user is. A control is not in the text. */
+export function getFocusedDoc() {
+  const active = document.activeElement;
+  if (!active?.matches('editor-host, [contenteditable="true"]')) return null;
+  // A title is not in the editor of its note.
+  const text = active.closest<InlineRootElement>(`[${INLINE_ROOT_ATTR}]`);
+  const host = active.closest<EditorHost>('editor-host');
+  return text?.inlineEditor?.yText.doc ?? host?.store?.spaceDoc ?? null;
 }
 
 /**

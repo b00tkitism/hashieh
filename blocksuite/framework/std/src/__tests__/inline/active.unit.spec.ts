@@ -3,7 +3,9 @@
  */
 import { afterEach, describe, expect, test } from 'vitest';
 
+import { INLINE_ROOT_ATTR } from '../../inline/consts.js';
 import {
+  getFocusedDoc,
   isFocusOutside,
   shouldDeactivateEditorOnFocusOut,
 } from '../../inline/range/active.js';
@@ -103,6 +105,44 @@ describe('editor active helpers', () => {
     for (const active of [true, false]) {
       Object.assign(host, { std: { event: { active } } });
       expect(isFocusOutside(line)).toBe(!active);
+    }
+  });
+
+  test('knows in the text of which document the user is', () => {
+    const add = (parent: Element, tag: string, props: object = {}) => {
+      const element = Object.assign(document.createElement(tag), props);
+      element.tabIndex = -1;
+      parent.append(element);
+      return element;
+    };
+    const editable = (parent: Element, props?: object) => {
+      const element = add(parent, 'div', props);
+      element.setAttribute('contenteditable', 'true');
+      return element;
+    };
+    const doc = {};
+    const cellDoc = {};
+    const inlineOf = (doc: object) => ({ inlineEditor: { yText: { doc } } });
+    const title = editable(document.body, inlineOf(doc));
+    title.setAttribute(INLINE_ROOT_ATTR, 'true');
+    const host = add(document.body, 'editor-host', {
+      store: { spaceDoc: doc },
+    });
+    const page = editable(host);
+    const cell = editable(page, inlineOf(cellDoc));
+    cell.setAttribute(INLINE_ROOT_ATTR, 'true');
+
+    for (const [element, expected] of [
+      [title, doc],
+      [host, doc],
+      [page, doc],
+      [cell, cellDoc],
+      [add(host, 'input'), null],
+      [add(document.body, 'button'), null],
+      [editable(document.body), null],
+    ] as const) {
+      element.focus();
+      expect(getFocusedDoc()).toBe(expected);
     }
   });
 });

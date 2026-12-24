@@ -10,7 +10,7 @@ import { TextSelection } from '../../selection/index.js';
 import type { EditorHost } from '../../view/index.js';
 import { INLINE_ROOT_ATTR } from '../consts.js';
 import type { InlineEditor } from '../inline-editor.js';
-import { isFocusOutside, isTypingOutside } from '../range/active.js';
+import { getFocusedDoc, isAwayFrom } from '../range/active.js';
 import { isSelectionReversed } from '../range/native-selection.js';
 import type { InlineRange } from '../types.js';
 import {
@@ -636,9 +636,13 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       return;
     }
     // The page then selects something else, or a wrong place in a text that has
-    // been drawn again. This text shows its range when the user returns.
-    if (isTypingOutside(rootElement) || isFocusOutside(rootElement)) {
-      this._isAway = true;
+    // been drawn again. This text shows its range when the user returns. But if
+    // the user went on in other text of the document, there is only that place.
+    if (isAwayFrom(rootElement)) {
+      this._isAway = getFocusedDoc() !== this.editor.yText.doc;
+      if (!this._isAway && previousInlineRange) {
+        this.editor.rangeService.keepInlineRange(null);
+      }
       return;
     }
 
@@ -690,7 +694,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
   private readonly _onFocusIn = ({ target }: FocusEvent) => {
     const { rootElement } = this.editor;
     if (!rootElement || !this.editor.getInlineRange()) return;
-    if (isTypingOutside(rootElement) || isFocusOutside(rootElement)) {
+    if (isAwayFrom(rootElement)) {
       this._isAway = true;
     } else if (this._isAway) {
       this._isAway = false;
