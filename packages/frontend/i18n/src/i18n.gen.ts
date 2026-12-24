@@ -1564,6 +1564,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.notice.undo-failed"](): string;
     /**
+      * `The changes in your notes were applied, but then an error stopped the rest.`
+      */
+    ["com.affine.plugins.ai.notice.incomplete"](): string;
+    /**
       * `This action awaits your review. Nothing has been done.`
       */
     ["com.affine.plugins.ai.action.pending"](): string;

@@ -2683,6 +2683,7 @@
   "com.affine.plugins.ai.notice.offline": "تعذّر الوصول إلى الخادم، فلم يتغير شيء. حاول مرة أخرى عند اتصالك.",
   "com.affine.plugins.ai.notice.timeout": "استغرق الخادم وقتًا طويلًا للرد، فلم يتغير شيء. حاول مرة أخرى.",
   "com.affine.plugins.ai.notice.undo-failed": "تعذّر التراجع عن التغييرات. لم يتغير شيء آخر.",
+  "com.affine.plugins.ai.notice.incomplete": "طُبّقت التغييرات في ملاحظاتك، لكن خطأً أوقف الباقي بعد ذلك.",
   "com.affine.plugins.ai.action.pending": "هذا الإجراء بانتظار مراجعتك. لم يُنفّذ شيء.",
   "com.affine.plugins.ai.action.reviewing": "اقرأ ما ستفعله الإضافة قبل التأكيد. لم يُنفّذ شيء.",
   "com.affine.plugins.ai.action.applying": "الإضافة تعمل…",

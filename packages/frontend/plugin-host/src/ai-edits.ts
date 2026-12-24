@@ -43,7 +43,7 @@ export type AIUndo = {
 };
 export type AIAppliedEdit = AIUndo & {
   results: AIDocumentResult[];
-  /** What stopped it. Documents before that one are written. */
+  /** What stopped it, if some of it is written and could not be taken back. */
   error?: AIError;
   /** Resolves once this device has stored everything. */
   saved: Promise<void>;
@@ -179,31 +179,42 @@ export async function prepareEdit(
       apply() {
         check();
         isWritten = true;
-        const written: WrittenDocument[] = [];
+        let written: WrittenDocument[] = [];
         const results: AIDocumentResult[] = documents.map(({ docId }) => ({
           docId,
           status: 'unchanged',
         }));
         let problem: AIError | undefined;
-        // Everything was checked, so only a defect can end this half-way.
+        // Everything was checked. What can still go wrong is that operations
+        // get in the way of each other. Then none of the documents may change.
         for (const [index, document] of documents.entries()) {
           try {
             written.push(document.write());
             results[index].status = 'applied';
           } catch (error) {
-            if (!written.length && !(error instanceof AIError)) {
-              throw error;
-            }
             problem = nameError(
               document.docId,
-              error instanceof AIError ? error : new AIError('tool_failed')
+              error instanceof AIError
+                ? error
+                : new AIError('tool_failed', undefined, { cause: error })
             ) as AIError;
             results[index].status = documentStatus(problem);
             break;
           }
         }
-        if (problem && !written.length) {
-          throw problem;
+        if (problem) {
+          written = written.filter((document, index) => {
+            try {
+              document.revert();
+              results[index].status = 'unchanged';
+              return false;
+            } catch {
+              return true;
+            }
+          });
+          if (!written.length) {
+            throw problem;
+          }
         }
         const saved = Promise.all(written.map(({ saved }) => saved())).then(
           () => {}

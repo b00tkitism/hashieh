@@ -2664,6 +2664,7 @@
   "com.affine.plugins.ai.notice.offline": "无法连接服务器，因此没有任何更改。联网后请重试。",
   "com.affine.plugins.ai.notice.timeout": "服务器响应超时，因此没有任何更改。请重试。",
   "com.affine.plugins.ai.notice.undo-failed": "无法撤销更改。没有其他内容被更改。",
+  "com.affine.plugins.ai.notice.incomplete": "笔记中的更改已应用，但随后发生错误，其余部分未能完成。",
   "com.affine.plugins.ai.action.pending": "此操作等待你审查。尚未执行任何内容。",
   "com.affine.plugins.ai.action.reviewing": "确认前请阅读插件将执行的操作。尚未执行任何内容。",
   "com.affine.plugins.ai.action.applying": "插件正在处理…",

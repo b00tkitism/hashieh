@@ -5,13 +5,18 @@ import { z } from 'zod';
 import { AIError } from './ai';
 import type { AIEditPreview } from './ai-edits';
 import { copyAIJson } from './ai-schema';
-import { assertUnchanged } from './canvas-elements';
+import { assertUnchanged, type canvasElements } from './canvas-elements';
 import { canvasFrames } from './canvas-frames';
 import { type CanvasSource, same } from './canvas-model';
 import type { CanvasTools } from './canvas-native';
-import { type CanvasElement, color, patchSchema } from './canvas-schema';
+import {
+  type CanvasElement,
+  color,
+  type Patch,
+  patchSchema,
+} from './canvas-schema';
 import type { documentHandle } from './doc-handle';
-import { parse } from './errors';
+import { parse, PluginError } from './errors';
 
 const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/);
 const coordinate = z.number().finite().min(-1_000_000).max(1_000_000);
@@ -117,81 +122,36 @@ export type AICanvasTarget = {
   /** The canvas that shows the note, or else the one in its store. */
   source(): CanvasSource | undefined;
   tools(): CanvasTools | undefined;
+  /** What the methods of the canvas check, without writing anything. */
+  rules(): Pick<
+    ReturnType<typeof canvasElements>,
+    'checkUpdate' | 'checkChildren' | 'doomedBy'
+  >;
 };
+type Removal = z.infer<typeof canvasRemove>;
 
-/** What else goes when these elements are removed. */
-function removal(
-  { canvas, blocks }: Handle,
-  operations: z.infer<typeof canvasRemove>[]
-) {
-  const doomed = new Set<string>();
-  const requested = new Map(operations.map(item => [item.id, item]));
-  const all = blocks();
-  const root = all.find(({ flavour }) => flavour === 'affine:page');
-  const pageNote = root?.children.find(id => {
-    const block = all.find(item => item.id === id);
-    return (
-      block?.flavour === 'affine:note' && block.props.displayMode !== 'edgeless'
-    );
-  });
-  const visit = (id: string, options: (typeof operations)[number]) => {
-    if (doomed.has(id)) {
-      return;
+/** Nobody else is in the way here: the plan itself cannot work like that. */
+function planned<T>(check: () => T) {
+  try {
+    return check();
+  } catch (error) {
+    if (error instanceof PluginError && error.code === 'conflict') {
+      throw new AIError('invalid_request', error.message, { cause: error });
     }
-    if (canvas.locked(id)) {
-      throw new AIError('permission_denied');
-    }
-    doomed.add(id);
-    const element = canvas.element(id);
-    if (element?.kind === 'group') {
-      element.children.forEach(child => visit(child, options));
-    } else if (element?.kind === 'frame') {
-      const children = element.children ?? [];
-      if (options.contents === 'remove') {
-        children.forEach(child => visit(child, options));
-      } else if (!options.contents && children.some(it => !requested.has(it))) {
-        throw new AIError(
-          'invalid_request',
-          'A frame is not empty. Choose whether to keep or remove its contents.'
-        );
-      }
-    }
-    if (element?.kind === 'connector') {
-      return;
-    }
-    for (const edge of canvas.elements('connector')) {
-      const ends = canvas.element(edge);
-      if (
-        ends?.kind === 'connector' &&
-        [ends.source, ends.target].some(end => 'id' in end && end.id === id)
-      ) {
-        if (options.connectors !== 'remove' && !requested.has(edge)) {
-          throw new AIError(
-            'invalid_request',
-            'A connector ends at an element to remove. Remove it as well.'
-          );
-        }
-        visit(edge, options);
-      }
-    }
-  };
-  for (const operation of operations) {
-    if (operation.id === pageNote) {
-      throw new AIError(
-        'invalid_request',
-        'This note holds the text of the page.'
-      );
-    }
-    visit(operation.id, operation);
+    throw error;
   }
-  return [...doomed].sort();
 }
+
+const idOf = (end?: object) =>
+  end && 'id' in end ? (end.id as string) : undefined;
 
 /** Changes of elements that exist, and frames around new ones. */
 function prepareElements(
-  handle: Handle,
+  { handle, rules }: AICanvasTarget,
   operations: AICanvasOperation[],
-  newIds: ReadonlyMap<string, string>
+  newIds: ReadonlyMap<string, string>,
+  /** Elements that new connectors join. */
+  joined: string[]
 ) {
   const { canvas } = handle;
   const frames = operations.filter(
@@ -202,7 +162,7 @@ function prepareElements(
   ) as z.infer<typeof canvasUpdate>[];
   const removals = operations.filter(
     ({ type }) => type === 'canvas.remove'
-  ) as z.infer<typeof canvasRemove>[];
+  ) as Removal[];
   const changes: AIEditPreview['changes'] = [];
   const known = new Map<string, CanvasElement>();
   const read = (id: string) => {
@@ -220,15 +180,50 @@ function prepareElements(
   if (new Set(targets).size < targets.length) {
     throw new AIError('invalid_request', 'An element is named twice.');
   }
+  for (const { id, expected } of removals) {
+    assertUnchanged(read(id), expected);
+  }
+  const removal = () =>
+    removals.length
+      ? [
+          ...rules().doomedBy(
+            new Map(
+              removals.map(({ id, connectors, contents }) => [
+                id,
+                { connectors, contents },
+              ])
+            )
+          ),
+        ]
+      : [];
+  const doomed = planned(removal);
+  /** Elements that the plan builds on cannot go with the same plan. */
+  const assertStays = (ids: string[]) => {
+    if (ids.some(id => doomed.includes(id))) {
+      throw new AIError(
+        'invalid_request',
+        'The plan uses an element that it removes.'
+      );
+    }
+  };
+  assertStays(joined);
   // A frame can hold the ones before it.
   const keys = new Set(newIds.keys());
   for (const { key, title = '', bounds, children, fill } of frames) {
-    for (const child of children ?? []) {
-      if ('id' in child) {
-        read(child.id);
-      } else if (!keys.has(child.key)) {
-        throw new AIError('invalid_request', 'A frame names an unknown key.');
-      }
+    const existing = (children ?? []).flatMap(child =>
+      'id' in child ? child.id : []
+    );
+    const added = (children ?? []).flatMap(child =>
+      'key' in child ? child.key : []
+    );
+    existing.forEach(read);
+    planned(() => existing.length && rules().checkChildren(existing));
+    assertStays(existing);
+    if (!added.every(key => keys.has(key))) {
+      throw new AIError('invalid_request', 'A frame names an unknown key.');
+    }
+    if (new Set(added).size < added.length) {
+      throw new AIError('invalid_request', 'A frame names a key twice.');
     }
     keys.add(key);
     changes.push({
@@ -241,6 +236,23 @@ function prepareElements(
       ),
     });
   }
+  const checkUpdate = (id: string, patch: Patch, added: string[]) => {
+    if (patch.kind === 'connector') {
+      const { source, target } = patch;
+      if (added.length > 1 && idOf(source) === idOf(target)) {
+        throw new AIError(
+          'invalid_request',
+          'Connector endpoints must be distinct.'
+        );
+      }
+      assertStays([source, target].flatMap(end => idOf(end) ?? []));
+    } else if (patch.kind === 'frame' || patch.kind === 'group') {
+      assertStays(patch.children ?? []);
+    }
+    // The new shapes are not there yet. They can be connected.
+    const free = Object.fromEntries(added.map(name => [name, { at: [0, 0] }]));
+    planned(() => rules().checkUpdate(id, { ...patch, ...free } as Patch));
+  };
   const patches = updates.map(({ id, expected, patch }) => {
     const current = read(id);
     assertUnchanged(current, expected);
@@ -258,7 +270,7 @@ function prepareElements(
         return [[name, { ...rest, id: found }]];
       })
     );
-    const checked = parse(patchSchema, { ...patch, ...ends });
+    const checked: Patch = parse(patchSchema, { ...patch, ...ends });
     const merged: Record<string, unknown> = { ...current };
     for (const [name, value] of Object.entries(checked)) {
       if (['locked', 'parent'].includes(name) || value === undefined) {
@@ -275,6 +287,7 @@ function prepareElements(
     if (checked.kind !== current.kind || same(merged, current)) {
       throw new AIError('invalid_request', 'An update changes nothing.');
     }
+    checkUpdate(id, checked, Object.keys(ends));
     changes.push({
       type: 'canvas.update',
       target: id,
@@ -283,14 +296,15 @@ function prepareElements(
     });
     return { id, patch: checked };
   });
-  for (const { id, expected } of removals) {
-    assertUnchanged(read(id), expected);
-  }
-  const doomed = removals.length ? removal(handle, removals) : [];
   for (const id of doomed) {
     const element = known.get(id) ?? canvas.element(id);
     if (element) {
       known.set(id, element);
+    }
+    // A mind map already shows its nodes.
+    const holder = element && 'parent' in element && element.parent;
+    if (holder && known.get(holder)?.kind === 'mindmap') {
+      continue;
     }
     changes.push({
       type: 'canvas.remove',
@@ -311,7 +325,7 @@ function prepareElements(
         }
       }
       // Someone may have connected another element to one that goes.
-      if (removals.length && !same(removal(handle, removals), doomed)) {
+      if (!same(removal().sort(), doomed.toSorted())) {
         throw new AIError('conflict');
       }
     },
@@ -334,19 +348,13 @@ function prepareElements(
       for (const { id, patch } of patches) {
         canvas.updateElement(handle, id, patch);
       }
-      // Together, so that two of them can hold or join each other.
-      const groups = new Map<string, z.infer<typeof canvasRemove>[]>();
-      for (const item of removals) {
-        const kind = JSON.stringify([item.connectors, item.contents]);
-        groups.set(kind, [...(groups.get(kind) ?? []), item]);
-      }
-      for (const group of groups.values()) {
-        const [{ connectors, contents }] = group;
-        // The groups before can have taken some of these with them.
-        const ids = group.map(({ id }) => id).filter(id => canvas.element(id));
-        if (ids.length) {
-          canvas.removeElements(handle, ids, { connectors, contents });
-        }
+      // Together, so that they can hold or join each other. These are all that
+      // go, and the user has seen them.
+      if (doomed.length) {
+        canvas.removeElements(handle, doomed, {
+          connectors: 'remove',
+          contents: 'keep',
+        });
       }
     },
   };
@@ -514,9 +522,10 @@ export function prepareAICanvas(
     stage.destroy();
   }
   const existing = prepareElements(
-    target.handle,
+    target,
     all,
-    new Map([...aliases].map(([key, { id }]) => [key, id]))
+    new Map([...aliases].map(([key, { id }]) => [key, id])),
+    [...endpointModels.keys()]
   );
   changes.push(...existing.changes);
   // The user can switch the view, or close the note, before they answer.

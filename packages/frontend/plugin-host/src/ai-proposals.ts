@@ -31,8 +31,15 @@ export type AIProposalStatus =
   | 'reviewing'
   | 'applying'
   | AIFinalStatus;
-/** Why nothing has happened, although the proposal waits as before. */
-export type AIProposalNotice = 'offline' | 'timeout' | 'undo-failed';
+/**
+ * What the status alone does not say. After `offline` and `timeout` the
+ * proposal waits as before. `incomplete` has failed, but changed notes first.
+ */
+export type AIProposalNotice =
+  | 'offline'
+  | 'timeout'
+  | 'undo-failed'
+  | 'incomplete';
 export type AIProposalState = {
   id: string;
   status: AIProposalStatus;
@@ -138,6 +145,8 @@ export class AIProposals {
   private readonly outcomes: AIOutcomes;
   private monitor?: ReturnType<typeof setInterval>;
   private preparing = 0;
+  /** Those whose `ctx.ai.review` has no record yet. */
+  private readonly asking = new Set<Entry>();
 
   constructor(
     private readonly host: Host,
@@ -212,6 +221,9 @@ export class AIProposals {
     const { state, scope } = record;
     state.status = status;
     delete state.notice;
+    if (status === 'failed' && details.undo) {
+      state.notice = 'incomplete';
+    }
     record.pending = undefined;
     record.isFinal = undefined;
     pending.controller.abort();
@@ -542,12 +554,14 @@ export class AIProposals {
       installed();
       // Someone who is not signed in can still review a change of a local note.
       const scope = { account: aiAccount ?? '', workspaceId: workspace.id };
-      const isBusy = [...this.records.values()].some(
-        record =>
-          this.active(record) &&
-          record.pending?.owner === owner &&
-          record.scope.sessionId === undefined
-      );
+      const isBusy =
+        this.asking.has(owner) ||
+        [...this.records.values()].some(
+          record =>
+            this.active(record) &&
+            record.pending?.owner === owner &&
+            record.scope.sessionId === undefined
+        );
       if (isBusy) {
         throw new AIError('busy');
       }
@@ -556,6 +570,7 @@ export class AIProposals {
         ...(signal ? [signal] : []),
       ]);
       let edit: AIPreparedEdit | undefined;
+      this.asking.add(owner);
       try {
         edit = await this.reserve(async () =>
           plan.documents.length
@@ -577,6 +592,8 @@ export class AIProposals {
           };
         }
         throw known;
+      } finally {
+        this.asking.delete(owner);
       }
       const { promise, resolve, reject } =
         Promise.withResolvers<AIReviewResult>();
@@ -671,11 +688,11 @@ export class AIProposals {
 
   private async takeBack(record: RecordState) {
     const { undo, state } = record;
-    if (!undo || state.status !== 'applied') return;
-    delete state.notice;
+    if (!undo) return;
     try {
       await undo.undo();
       state.status = 'undone';
+      delete state.notice;
       record.undo = undefined;
       this.remember(record, 'undone');
     } catch {

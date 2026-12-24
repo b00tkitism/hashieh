@@ -247,6 +247,29 @@ test('an offline Apply says so and can be repeated, and Undo is there while it w
   assert(page.document.activeElement === close, 'The focus stays inside');
 });
 
+test('a failure after notes were changed says so and offers Undo, any other does not', async context => {
+  let undoable = false;
+  const page = await present(
+    context,
+    {
+      document: { id: 'a', title: 'First' },
+      summary: 'Change and send',
+      changes: [],
+      details: [{ label: 'To', value: 'Ann' }],
+    },
+    { canUndo: () => undoable, undo: async () => {} }
+  );
+  page.show({ status: 'failed' });
+  assert.equal(page.status(), 'com.affine.plugins.ai.status.failed');
+  assert.equal(page.buttons().length, 2);
+  undoable = true;
+  page.show({ status: 'failed', notice: 'incomplete' });
+  assert.equal(page.status(), 'com.affine.plugins.ai.notice.incomplete');
+  const [, apply, undo] = page.buttons();
+  assert.equal(apply.disabled, true);
+  assert.equal(undo.textContent, 'com.affine.plugins.ai.undo');
+});
+
 test('an action shows its details as text and has its own wording', async context => {
   const { dialog, buttons, status } = await present(context, {
     summary: 'Send a message',

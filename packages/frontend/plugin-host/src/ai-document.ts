@@ -16,6 +16,7 @@ import { type AIJson, copyAIJson } from './ai-schema';
 import { blockAccess } from './block-access';
 import { referencesOf } from './block-references';
 import { addBlocks, changedProps, newBlocks } from './block-types';
+import { canvasElements } from './canvas-elements';
 import { type CanvasSource, same, storeCanvas } from './canvas-model';
 import { contentOf, recordWrite, remaining } from './doc-edit';
 import type { DataContext } from './doc-handle';
@@ -71,6 +72,15 @@ const codes: Partial<Record<PluginErrorCode | AIErrorCode, AIErrorCode>> = {
  * of a note, so only the plugin gets it, as `cause`, and never the chat.
  */
 export function editError(error: unknown, place?: string) {
+  if (
+    error instanceof AIError &&
+    error.code === 'invalid_request' &&
+    place &&
+    !error.detail?.startsWith('At ')
+  ) {
+    const detail = [`At ${place}.`, error.detail ?? []].flat().join(' ');
+    return new AIError(error.code, detail, { cause: error });
+  }
   if (error instanceof AIError || !(error instanceof PluginError)) {
     return error;
   }
@@ -431,7 +441,10 @@ export async function prepareDocument(
       });
     };
     const own = ({ flavour, text, props }: Block) => [flavour, text, props];
-    const tree = (block: Block): AIJson => ({
+    const tree = (
+      block: Block,
+      skip?: ReadonlyMap<string, unknown>
+    ): AIJson => ({
       flavour: block.flavour,
       ...(block.text && { text: block.text }),
       props: Object.fromEntries(
@@ -439,16 +452,38 @@ export async function prepareDocument(
       ) as AIJson,
       ...(block.children.length && {
         children: block.children.flatMap(id => {
-          const child = handle.block(id);
-          return child ? tree(child) : [];
+          const child = skip?.has(id) ? undefined : handle.block(id);
+          return child ? tree(child, skip) : [];
         }),
       }),
     });
+    /** Where the plan moves blocks, by the block that a parent really lists. */
+    const moved = new Map<string, string>();
+    const listed = (id: string) => editor().store.getMirrorId(id) ?? id;
+    /** The parent of a block once the plan is carried out so far. */
+    const parentAfter = (id: string) => {
+      const known = listed(id);
+      return moved.get(known) ?? access.parent(known);
+    };
+    const isInside = (id: string, holders: ReadonlySet<string>) => {
+      for (let at: string | undefined = id; at; at = parentAfter(at)) {
+        if (holders.has(at)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    let operationAt = '';
+    const placed: { place: string; parent: string }[] = [];
     /** Where something goes, as long as what it goes beside stays there. */
     const place = (at?: Place) => {
       const find = () => access.place(at);
-      const { parent, flavour } = find();
+      const { parent } = find();
       const anchor = at && Object.values(at)[0];
+      const to =
+        (anchor && at && !('parent' in at) && moved.get(listed(anchor))) ||
+        parent;
+      placed.push({ place: operationAt, parent: to });
       assertUnlocked(anchor ?? parent);
       targets.push(() => {
         assertUnlocked(anchor ?? parent);
@@ -456,12 +491,14 @@ export async function prepareDocument(
           throw new AIError('conflict');
         }
       });
-      return { parent, flavour, find };
+      const flavour = String(access.get(to).get('sys:flavour'));
+      return { parent: to, flavour, find };
     };
 
     const changes: AIChange[] = [];
     const steps: (() => void)[] = [];
     const later: (() => void)[] = [];
+    const deletions: (() => void)[] = [];
     const texts = new Map<
       string,
       { before: string; edits: OperationOf<'text.replace'>[] }
@@ -602,19 +639,16 @@ export async function prepareDocument(
           const block = target(blockId, expected);
           assertOwn(block);
           once(blockId);
-          const { parent } = place(to);
-          for (
-            let current: string | undefined = parent;
-            current;
-            current = access.parent(current)
-          ) {
-            if (current === blockId) {
-              throw new AIError(
-                'invalid_request',
-                'A block cannot hold itself.'
-              );
-            }
+          const { parent, flavour } = place(to);
+          const whole = listed(blockId);
+          if (isInside(parent, new Set([whole, blockId]))) {
+            throw new AIError('invalid_request', 'A block cannot hold itself.');
           }
+          const kind = String(access.get(whole).get('sys:flavour'));
+          if (!editor().store.schema.safeValidate(kind, flavour)) {
+            throw new AIError('invalid_request', 'A block does not fit.');
+          }
+          moved.set(whole, parent);
           const from = access.parent(blockId);
           watch(blockId, own);
           targets.push(() => {
@@ -644,13 +678,18 @@ export async function prepareDocument(
               'A block has others below it. Set recursive.'
             );
           }
-          watch(blockId, tree);
-          changes.push({
+          watch(blockId, block => tree(block));
+          const change: AIChange = {
             type: operation.type,
             target: blockId,
             ...labelOf(block),
-            before: tree(block),
+            before: null,
             after: null,
+          };
+          changes.push(change);
+          // Without what the plan moves out of it first.
+          deletions.push(() => {
+            change.before = tree(block, moved);
           });
           // Last, so that others can still be placed beside this one.
           later.push(() => handle.deleteBlock(blockId, { recursive }));
@@ -666,6 +705,7 @@ export async function prepareDocument(
       throw new AIError('invalid_request', 'Use one doc.meta for a document.');
     }
     for (const [index, operation] of operations.entries()) {
+      operationAt = `operations.${index}`;
       try {
         if (operation.type === 'text.replace') {
           replaceText(operation);
@@ -690,7 +730,7 @@ export async function prepareDocument(
           structure(operation);
         }
       } catch (error) {
-        throw editError(error, `operations.${index}`);
+        throw editError(error, operationAt);
       }
     }
     const deleted = later.length
@@ -711,6 +751,18 @@ export async function prepareDocument(
     ) {
       throw new AIError('invalid_request', 'A deleted block is named twice.');
     }
+    // It would go too, and the user would not have been told.
+    const gone = new Set(
+      deleted.flatMap(id => [id, listed(id), access.container(id)])
+    );
+    deletions.forEach(describe => describe());
+    const lost = placed.find(({ parent }) => isInside(parent, gone));
+    if (lost) {
+      throw new AIError(
+        'invalid_request',
+        `At ${lost.place}. The plan deletes the block around it.`
+      );
+    }
 
     const source = (): CanvasSource | undefined => {
       const view = binding.view?.();
@@ -725,14 +777,26 @@ export async function prepareDocument(
       }
       return binding.editor?.(doc)?.gfx ?? storeCanvas(editor().store);
     };
+    const tools = () => binding.editor?.(doc)?.canvas ?? binding.canvasTools;
+    const rules = () => {
+      const gfx = source();
+      const canvas = tools();
+      if (!gfx || !canvas) {
+        throw new AIError('unavailable');
+      }
+      const none = () => {};
+      return canvasElements(
+        gfx,
+        none,
+        none,
+        () => ({ Text: editor().Text, canvas }),
+        contributions
+      );
+    };
     let canvas: ReturnType<typeof prepareAICanvas>;
     try {
       canvas = prepareAICanvas(
-        {
-          handle,
-          source,
-          tools: () => binding.editor?.(doc)?.canvas ?? binding.canvasTools,
-        },
+        { handle, source, tools, rules },
         operations.filter(isCanvas)
       );
     } catch (error) {
@@ -837,6 +901,11 @@ export async function prepareDocument(
           );
         return {
           saved,
+          /** Takes it back at once. Nobody can have changed it yet. */
+          revert() {
+            takeBack(handle);
+            meta?.undo();
+          },
           /** False as soon as someone has changed what this wrote. */
           canUndo() {
             try {

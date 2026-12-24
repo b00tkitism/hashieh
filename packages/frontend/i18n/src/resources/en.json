@@ -368,6 +368,7 @@
   "com.affine.plugins.ai.notice.offline": "The server could not be reached, so nothing has been changed. Try again when you are online.",
   "com.affine.plugins.ai.notice.timeout": "The server took too long to answer, so nothing has been changed. Try again.",
   "com.affine.plugins.ai.notice.undo-failed": "The changes could not be undone. Nothing else has been changed.",
+  "com.affine.plugins.ai.notice.incomplete": "The changes in your notes were applied, but then an error stopped the rest.",
   "com.affine.plugins.ai.action.pending": "This action awaits your review. Nothing has been done.",
   "com.affine.plugins.ai.action.reviewing": "Read what the plugin will do before you confirm. Nothing has been done.",
   "com.affine.plugins.ai.action.applying": "The plugin is working…",

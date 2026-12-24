@@ -329,12 +329,11 @@ export function canvasElements(
       layout.moved(id);
     }
   }
-  function updateFrame(
+  function checkFrame(
     id: string,
-    patch: PatchOf<'frame'>,
+    { bounds, children, moveContents }: PatchOf<'frame'>,
     current: Of<'frame'>
   ) {
-    const { children, title } = patch;
     if (children) {
       checkChildren(children, id);
       const next = new Set(children);
@@ -344,13 +343,10 @@ export function canvasElements(
         throw new PluginError('read_only', 'Frame contents are locked');
       }
     }
-    const [x, y] = patch.bounds
-      ? [
-          patch.bounds[0] - current.bounds[0],
-          patch.bounds[1] - current.bounds[1],
-        ]
+    const [x, y] = bounds
+      ? [bounds[0] - current.bounds[0], bounds[1] - current.bounds[1]]
       : [0, 0];
-    const move = !!patch.moveContents && !!(x || y);
+    const move = !!moveContents && !!(x || y);
     if (move) {
       // What a new list leaves out stays where it is.
       const listed = children ?? childIds(id);
@@ -358,6 +354,15 @@ export function canvasElements(
         throw new PluginError('read_only', 'Frame contents are locked');
       }
     }
+    return { x, y, move };
+  }
+  function updateFrame(
+    id: string,
+    patch: PatchOf<'frame'>,
+    current: Of<'frame'>
+  ) {
+    const { children, title } = patch;
+    const { x, y, move } = checkFrame(id, patch, current);
     if (children) {
       layout.setChildren(id, children);
     }
@@ -431,20 +436,25 @@ export function canvasElements(
     });
     layout.label(id);
   }
+  const changedEdge = (
+    { source, target, mode }: PatchOf<'connector'>,
+    current: Of<'connector'>
+  ) =>
+    edgeProps(
+      {
+        kind: 'connector',
+        source: source ?? current.source,
+        target: target ?? current.target,
+        mode: mode ?? current.mode,
+      },
+      current
+    );
   function updateConnector(
     id: string,
     patch: PatchOf<'connector'>,
     current: Of<'connector'>
   ) {
-    const edge = edgeProps(
-      {
-        kind: 'connector',
-        source: patch.source ?? current.source,
-        target: patch.target ?? current.target,
-        mode: patch.mode ?? current.mode,
-      },
-      current
-    );
+    const edge = changedEdge(patch, current);
     const label = primitiveModel(id) as unknown as Label;
     const props: Record<string, unknown> = {
       ...edge,
@@ -533,16 +543,15 @@ export function canvasElements(
     }
     return id;
   }
-  function updateGroup(
+  function checkGroupPatch(
     id: string,
-    patch: PatchOf<'group'>,
+    { children, bounds }: PatchOf<'group'>,
     current: Of<'group'>
   ) {
-    const { children, title, bounds } = patch;
     if (bounds && !current.bounds) {
       throw new PluginError('invalid', 'The group is empty');
     }
-    const [x, y, w, h] = current.bounds ?? [0, 0, 0, 0];
+    const [, , w, h] = current.bounds ?? [0, 0, 0, 0];
     if (bounds && !same(bounds.slice(2), [w, h])) {
       throw new PluginError(
         'invalid',
@@ -554,10 +563,20 @@ export function canvasElements(
     if (children) {
       checkGroup(children, id);
     }
-    const moving = bounds && !same(bounds, current.bounds);
+    const moving = bounds && !same(bounds, current.bounds) ? bounds : undefined;
     if ([...leaving, ...(moving ? contents(id) : [])].some(locked)) {
       throw new PluginError('read_only', 'Group elements are locked');
     }
+    return { leaving, moving };
+  }
+  function updateGroup(
+    id: string,
+    patch: PatchOf<'group'>,
+    current: Of<'group'>
+  ) {
+    const { children, title } = patch;
+    const { leaving, moving } = checkGroupPatch(id, patch, current);
+    const [x, y] = current.bounds ?? [0, 0];
     for (const child of leaving) {
       layout.join(child, layout.parent(id));
       // Someone else can have put it into a frame, which then counts as its
@@ -576,7 +595,7 @@ export function canvasElements(
       }
     }
     if (moving) {
-      shift(contents(id), bounds[0] - x, bounds[1] - y);
+      shift(contents(id), moving[0] - x, moving[1] - y);
     }
     if (moving || children) {
       layout.moved(id);
@@ -587,8 +606,7 @@ export function canvasElements(
     surface.elements.getValue()?.get(id)?.get('children') as
       | Y.Map<MapDetail>
       | undefined;
-  /** Give the nodes the order, texts and parents of a tree. */
-  function setTree(id: string, current: MapNode, root: MapNode) {
+  function checkTree(current: MapNode, root: MapNode) {
     const nodes = new Map<string, MapNode>();
     const collect = (node: MapNode) => {
       nodes.set(String(node.id), node);
@@ -620,6 +638,11 @@ export function canvasElements(
         'Disconnect the connectors of removed mind map nodes first'
       );
     }
+    return { nodes, top, gone };
+  }
+  /** Give the nodes the order, texts and parents of a tree. */
+  function setTree(id: string, current: MapNode, root: MapNode) {
+    const { nodes, top, gone } = checkTree(current, root);
     const details = mapDetails(id);
     const place = (node: MapNode, parent?: string, after?: string) => {
       const text = node.text;
@@ -658,23 +681,37 @@ export function canvasElements(
       surface.elements.getValue()?.delete(key);
     }
   }
-  function updateMindmap(
+  function checkMindmap(
     id: string,
-    patch: PatchOf<'mindmap'>,
+    { bounds, root, layout: direction, theme }: PatchOf<'mindmap'>,
     current: Of<'mindmap'>
   ) {
-    const { bounds, root, layout: direction, theme } = patch;
-    const nodes = contents(id);
-    if ((bounds || root || direction || theme) && [...nodes].some(locked)) {
+    if (
+      (bounds || root || direction || theme) &&
+      [...contents(id)].some(locked)
+    ) {
       throw new PluginError('read_only', 'Mind map nodes are locked');
     }
-    const [x, y, w, h] = current.bounds;
+    const [, , w, h] = current.bounds;
     if (bounds && !same(bounds.slice(2), [w, h])) {
       throw new PluginError(
         'invalid',
         'The size of a mind map follows its nodes'
       );
     }
+    if (root && !same(root, current.root)) {
+      checkTree(current.root, root);
+    }
+  }
+  function updateMindmap(
+    id: string,
+    patch: PatchOf<'mindmap'>,
+    current: Of<'mindmap'>
+  ) {
+    const { bounds, root, layout: direction, theme } = patch;
+    checkMindmap(id, patch, current);
+    const nodes = contents(id);
+    const [x, y] = current.bounds;
     const props: Record<string, unknown> = {};
     if (direction && direction !== current.layout) {
       props.layoutType = layouts.indexOf(direction);
@@ -715,17 +752,10 @@ export function canvasElements(
       .find(
         note => blocks.get(note)?.get('prop:displayMode') !== 'edgeless'
       ) === id;
-  function removeElements(
-    doc: object,
-    elements: string[],
-    options: Removal = {}
-  ) {
-    write(doc);
-    const requested = new Set(parse(ids, elements));
-    const { connectors = 'reject', contents: inner } = parse(removal, options);
-    const doomed = new Set<string>();
-    // Check everything before the first change.
-    const visit = (id: string, named: boolean) => {
+  /** All that goes with these elements. Throws if one of it has to stay. */
+  function doomedBy(requested: ReadonlyMap<string, Removal>) {
+    const doomed = new Map<string, Removal>();
+    const visit = (id: string, options: Removal, named: boolean) => {
       if (doomed.has(id)) {
         return;
       }
@@ -742,20 +772,23 @@ export function canvasElements(
       if (map && !doomed.has(map)) {
         rejectMapNode();
       }
-      doomed.add(id);
-      if (!isFrame || inner === 'remove') {
-        childIds(id).forEach(child => visit(child, false));
-      } else if (!inner && childIds(id).some(child => !requested.has(child))) {
+      doomed.set(id, options);
+      if (!isFrame || options.contents === 'remove') {
+        childIds(id).forEach(child => visit(child, options, false));
+      } else if (
+        !options.contents &&
+        childIds(id).some(child => !requested.has(child))
+      ) {
         throw new PluginError(
           'conflict',
           'The frame is not empty. Choose whether to keep or remove its contents'
         );
       }
     };
-    requested.forEach(id => visit(id, true));
+    requested.forEach((options, id) => visit(id, options, true));
     // Removing a connector can empty a group, and other connectors can end at
     // that group. This loop also visits what it adds.
-    for (const id of doomed) {
+    for (const [id, options] of doomed) {
       // The editor deletes a group that has lost its last element, but only
       // after this transaction.
       const holder = layout.parent(id);
@@ -764,22 +797,35 @@ export function canvasElements(
         primitiveModel(holder)?.type === 'group' &&
         childIds(holder).every(child => doomed.has(child))
       ) {
-        doomed.add(holder);
+        doomed.set(holder, options);
       }
       for (const edge of layout.connectors(id)) {
         if (doomed.has(edge)) {
           continue;
         }
-        if (connectors === 'reject') {
+        if (options.connectors !== 'remove') {
           throw new PluginError(
             'conflict',
             'Disconnect attached connectors first, or remove them as well'
           );
         }
         unlocked(edge, true);
-        doomed.add(edge);
+        doomed.set(edge, options);
       }
     }
+    return new Set(doomed.keys());
+  }
+  function removeElements(
+    doc: object,
+    elements: string[],
+    options: Removal = {}
+  ) {
+    write(doc);
+    const how = parse(removal, options);
+    // Check everything before the first change.
+    const doomed = doomedBy(
+      new Map(parse(ids, elements).map(id => [id, how] as const))
+    );
     for (const id of doomed) {
       if (block(id, 'affine:frame')) {
         const outer = layout.around(id, doomed);
@@ -1002,6 +1048,62 @@ export function canvasElements(
       );
     }
   }
+  /** The fields of elements that have no method of their own here. */
+  function checkFields(id: string, patch: Patch, current: CanvasElement) {
+    const known = current as Of<'shape'>;
+    if ('rotate' in patch && (patch.rotate ?? 0) !== (known.rotate ?? 0)) {
+      const canTurn =
+        patch.kind !== 'unsupported' ||
+        (present(id)
+          ? 'rotate' in (primitiveModel(id) as object)
+          : blocks.get(id)?.has('prop:rotate'));
+      if (!canTurn) {
+        throw new PluginError('invalid', 'This element cannot be rotated');
+      }
+    }
+    if (
+      patch.kind === 'brush' &&
+      patch.points &&
+      !same(patch.points, (current as Of<'brush'>).points) &&
+      patch.bounds &&
+      !same(patch.bounds, known.bounds)
+    ) {
+      throw new PluginError('invalid', 'Give either points or bounds');
+    }
+  }
+  /** Throws what `updateElement` would throw now, and writes nothing. */
+  function checkUpdate(id: string, input: Patch) {
+    const patch = parse(patchSchema, input);
+    const current = mutable(id);
+    if (current.kind !== patch.kind) {
+      throw new PluginError('stale', 'Element kind changed');
+    }
+    checkFixed(patch, current);
+    switch (patch.kind) {
+      case 'frame':
+        checkFrame(id, patch, current as Of<'frame'>);
+        return;
+      case 'connector':
+        changedEdge(patch, current as Of<'connector'>);
+        return;
+      case 'group':
+        checkGroupPatch(id, patch, current as Of<'group'>);
+        return;
+      case 'mindmap':
+        checkMindmap(id, patch, current as Of<'mindmap'>);
+        return;
+      case 'custom': {
+        const { flavour, text, props } = current as Of<'custom'>;
+        contributions?.validateBlock({
+          flavour,
+          text: patch.text ?? text,
+          props: { ...props, ...patch.props } as typeof props,
+        });
+        break;
+      }
+    }
+    checkFields(id, patch, current);
+  }
   function updateElement(
     doc: object,
     id: string,
@@ -1038,6 +1140,7 @@ export function canvasElements(
         write(doc);
         break;
     }
+    checkFields(id, patch, current);
     const known = current as Of<'shape'>;
     const props: Record<string, unknown> = {};
     if ('style' in patch && patch.style) {
@@ -1049,25 +1152,16 @@ export function canvasElements(
     if (patch.bounds && !same(patch.bounds, known.bounds)) {
       props.xywh = JSON.stringify(patch.bounds);
     }
-    if ('rotate' in patch && (patch.rotate ?? 0) !== (known.rotate ?? 0)) {
-      const canTurn =
-        patch.kind !== 'unsupported' ||
-        (present(id)
-          ? 'rotate' in (primitiveModel(id) as object)
-          : blocks.get(id)?.has('prop:rotate'));
-      if (!canTurn) {
-        throw new PluginError('invalid', 'This element cannot be rotated');
-      }
-      if (patch.rotate !== undefined) {
-        props.rotate = patch.rotate;
-      }
+    if (
+      'rotate' in patch &&
+      patch.rotate !== undefined &&
+      patch.rotate !== (known.rotate ?? 0)
+    ) {
+      props.rotate = patch.rotate;
     }
     if (patch.kind === 'brush' && patch.points) {
       const { points } = current as Of<'brush'>;
       if (!same(patch.points, points)) {
-        if (props.xywh) {
-          throw new PluginError('invalid', 'Give either points or bounds');
-        }
         props.points = patch.points;
       }
     }
@@ -1329,6 +1423,9 @@ export function canvasElements(
     },
     insertElement,
     updateElement,
+    checkUpdate,
+    checkChildren,
+    doomedBy,
     removeElements,
     removeElement(doc: object, id: string, options?: Removal) {
       removeElements(doc, [id], options);

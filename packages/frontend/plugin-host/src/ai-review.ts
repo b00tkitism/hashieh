@@ -169,7 +169,8 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
             ? I18n['com.affine.plugins.ai.reject-action']()
             : I18n['com.affine.plugins.ai.reject']()
           : I18n['com.affine.plugins.close']();
-        const canUndo = current === 'applied' && !!controls.canUndo?.();
+        const canUndo =
+          ['applied', 'failed'].includes(current) && !!controls.canUndo?.();
         if (undo.isConnected && !canUndo) {
           const hadFocus = document.activeElement === undo;
           undo.remove();

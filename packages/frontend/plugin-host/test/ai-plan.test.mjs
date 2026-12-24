@@ -413,6 +413,229 @@ test('an action that fails after the notes were changed says what is done', asyn
   assert.deepEqual(await page.lines(docId), ['one']);
 });
 
+test('after an action that fails, the dialog says what is done and still offers Undo', async t => {
+  const page = await setup(t, [{ title: 'Note', blocks: [text('one')] }]);
+  const [docId] = page.ids;
+  const [one] = await page.read(docId);
+  const { answer, review } = await page.ask({
+    summary: 'Change and send',
+    documents: [{ docId, operations: [replace(one, 'one', '1')] }],
+    action: {
+      details: [{ label: 'Send to', value: 'example.com' }],
+      confirm: () => Promise.reject(new Error('No connection')),
+    },
+  });
+  const shown = [];
+  review.controls.subscribe(state => shown.push(state));
+  await review.controls.confirm();
+  assert.equal((await answer).action, 'failed');
+  assert.deepEqual(await page.lines(docId), ['1']);
+  assert.equal(shown.at(-1).status, 'failed');
+  assert.equal(shown.at(-1).notice, 'incomplete');
+  assert.equal(review.controls.canUndo(), true);
+  await review.controls.undo();
+  assert.deepEqual(await page.lines(docId), ['one']);
+  assert.equal(shown.at(-1).status, 'undone');
+  assert.equal(shown.at(-1).notice, undefined);
+  assert.equal(review.controls.canUndo(), false);
+});
+
+test('a plan whose parts exclude each other is refused before the user sees it', async t => {
+  const page = await setup(t, [
+    { title: 'First', blocks: [text('one')] },
+    { title: 'Second', blocks: [text('A'), text('B'), text('C')] },
+  ]);
+  const { ctx, ids } = page;
+  const [[one], [a, b, c]] = await Promise.all(ids.map(page.read));
+  const move = (block, to) => ({
+    type: 'block.move',
+    blockId: block.id,
+    expected: { text: block.text },
+    to,
+  });
+  const remove = (block, recursive) => ({
+    type: 'block.delete',
+    blockId: block.id,
+    expected: { text: block.text },
+    ...(recursive && { recursive }),
+  });
+  const insert = at => ({ type: 'block.insert', at, blocks: [text('new')] });
+  const cases = {
+    'two blocks that go into each other': [
+      move(a, { parent: b.id }),
+      move(b, { parent: a.id }),
+    ],
+    'the same with one between them': [
+      move(a, { parent: b.id }),
+      move(c, { after: a.id }),
+      move(b, { parent: c.id }),
+    ],
+    'a block that goes into a deleted one': [
+      move(b, { parent: a.id }),
+      remove(a),
+    ],
+    'the same, with all that is in it': [
+      move(b, { parent: a.id }),
+      remove(a, true),
+    ],
+    'the same in another order': [remove(a, true), move(b, { parent: a.id })],
+    'a new block in a deleted one': [insert({ parent: a.id }), remove(a, true)],
+    'a new block beside one that goes there': [
+      move(b, { parent: a.id }),
+      insert({ after: b.id }),
+      remove(a, true),
+    ],
+  };
+  for (const [name, operations] of Object.entries(cases)) {
+    await assert.rejects(
+      ctx.ai.review({
+        summary: 'Both',
+        documents: [
+          { docId: ids[0], operations: [replace(one, 'one', '1')] },
+          { docId: ids[1], operations },
+        ],
+      }),
+      error => {
+        assert.equal(error.code, 'invalid_request', name);
+        assert.match(error.message, /At operations\.\d\./, name);
+        return true;
+      },
+      name
+    );
+  }
+  assert.equal(page.reviews.length, 0);
+  assert.deepEqual(await page.lines(ids[0]), ['one']);
+  assert.deepEqual(await page.lines(ids[1]), ['A', 'B', 'C']);
+});
+
+test('the preview of a deletion leaves out what the plan moves away first', async t => {
+  const page = await setup(t, [
+    {
+      title: 'Note',
+      blocks: [
+        { ...text('A'), children: [text('kept'), text('lost')] },
+        text('B'),
+      ],
+    },
+  ]);
+  const [docId] = page.ids;
+  const [a, b] = await page.read(docId);
+  const blocks = await page.ctx.docs.readBlocks(page.ws, docId);
+  const kept = blocks.find(block => block.text === 'kept');
+  const { answer, review } = await page.ask({
+    summary: 'Keep one line',
+    documents: [
+      {
+        docId,
+        operations: [
+          {
+            type: 'block.delete',
+            blockId: a.id,
+            expected: { text: 'A' },
+            recursive: true,
+          },
+          {
+            type: 'block.move',
+            blockId: kept.id,
+            expected: { text: 'kept' },
+            to: { after: b.id },
+          },
+        ],
+      },
+    ],
+  });
+  const [{ before }] = review.preview.changes;
+  assert.deepEqual(
+    before.children.map(child => child.text),
+    ['lost']
+  );
+  await review.controls.confirm();
+  assert.equal((await answer).status, 'applied');
+  assert.deepEqual(await page.lines(docId), ['B', 'kept']);
+});
+
+test('a note that cannot be written after all leaves none of the others changed', async t => {
+  const page = await setup(t, [
+    { title: 'First', blocks: [text('one')] },
+    { title: 'Second', blocks: [text('two')] },
+    { title: 'Third', blocks: [text('three')] },
+  ]);
+  const { ctx, ids, ws, host } = page;
+  const [[one], [two], [three]] = await Promise.all(ids.map(page.read));
+  const { answer, review } = await page.ask({
+    summary: 'All three',
+    documents: [
+      {
+        docId: ids[0],
+        operations: [
+          replace(one, 'one', '1'),
+          {
+            type: 'doc.meta',
+            expected: { title: 'First' },
+            patch: { title: 'Changed', favorite: true },
+          },
+        ],
+      },
+      { docId: ids[1], operations: [replace(two, 'two', '2')] },
+      { docId: ids[2], operations: [replace(three, 'three', '3')] },
+    ],
+  });
+  // Something in the app answers the first change by changing the second note.
+  const content = id =>
+    host.binding.workspace.docCollection.docs.get(id).spaceDoc;
+  content(ids[0]).once('update', () => {
+    content(ids[1])
+      .getMap('blocks')
+      .get(two.id)
+      .get('prop:text')
+      .insert(0, 'not ');
+  });
+  await review.controls.confirm();
+  const result = await answer;
+  assert.equal(result.status, 'stale');
+  assert.deepEqual(result.results, [
+    { docId: ids[0], status: 'unchanged' },
+    { docId: ids[1], status: 'stale' },
+    { docId: ids[2], status: 'unchanged' },
+  ]);
+  assert.equal(result.undo, undefined);
+  assert.equal(review.controls.canUndo(), false);
+  assert.deepEqual(await page.lines(ids[0]), ['one']);
+  assert.deepEqual(await page.lines(ids[1]), ['not two']);
+  assert.deepEqual(await page.lines(ids[2]), ['three']);
+  const [{ title, favorite }] = await ctx.docs.meta(ws, [ids[0]]);
+  assert.deepEqual([title, favorite], ['First', false]);
+});
+
+test('two requests in the same moment open one dialog', async t => {
+  const page = await setup(t, [
+    { title: 'Note', blocks: [text('one'), text('two')] },
+  ]);
+  const [docId] = page.ids;
+  const [one, two] = await page.read(docId);
+  const ask = operation =>
+    page.ctx.ai.review({
+      summary: 'Change',
+      documents: [{ docId, operations: [operation] }],
+    });
+  const first = ask(replace(one, 'one', '1'));
+  await assert.rejects(ask(replace(two, 'two', '2')), { code: 'busy' });
+  await until(() => page.reviews.length > 0);
+  assert.equal(page.reviews.length, 1);
+  page.reviews[0].controls.reject();
+  assert.equal((await first).status, 'rejected');
+  // One that never got a dialog does not block the next.
+  await assert.rejects(ask({ ...replace(one, 'one', '1'), blockId: 'no' }), {
+    code: 'invalid_request',
+  });
+  const last = await page.ask({
+    summary: 'Change',
+    documents: [{ docId, operations: [replace(two, 'two', '2')] }],
+  });
+  last.review.controls.reject();
+  assert.equal((await last.answer).status, 'rejected');
+});
+
 test('the signal of a request closes its dialog, and the plan of a request is a copy', async t => {
   const page = await setup(t, [{ title: 'Note', blocks: [text('one')] }]);
   const [docId] = page.ids;

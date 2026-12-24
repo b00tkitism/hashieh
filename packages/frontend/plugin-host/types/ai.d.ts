@@ -27,8 +27,8 @@ export interface PluginAIProposal {
   /** Missing if it is about several documents, or about none. */
   document?: { id: string; title: string };
   expiresAt: number;
-  /** Why it still waits although the user has agreed. */
-  notice?: 'offline' | 'timeout' | 'undo-failed';
+  /** Why it still waits although the user has agreed, or what is not done. */
+  notice?: 'offline' | 'timeout' | 'undo-failed' | 'incomplete';
 }
 
 /** Written by a plugin. `renderMarkdown` and `openDoc` make it harmless. */

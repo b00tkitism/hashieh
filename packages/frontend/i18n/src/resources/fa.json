@@ -2181,6 +2181,7 @@
   "com.affine.plugins.ai.notice.offline": "سرور در دسترس نبود، بنابراین چیزی تغییر نکرد. وقتی آنلاین شدید دوباره تلاش کنید.",
   "com.affine.plugins.ai.notice.timeout": "پاسخ سرور بیش از اندازه طول کشید، بنابراین چیزی تغییر نکرد. دوباره تلاش کنید.",
   "com.affine.plugins.ai.notice.undo-failed": "واگرد تغییرات ممکن نشد. چیز دیگری تغییر نکرده است.",
+  "com.affine.plugins.ai.notice.incomplete": "تغییرات یادداشت‌های شما اعمال شد، اما پس از آن خطایی جلوی بقیه را گرفت.",
   "com.affine.plugins.ai.action.pending": "این کنش منتظر بازبینی شماست. هیچ کاری انجام نشده است.",
   "com.affine.plugins.ai.action.reviewing": "پیش از تأیید بخوانید افزونه چه خواهد کرد. هیچ کاری انجام نشده است.",
   "com.affine.plugins.ai.action.applying": "افزونه در حال کار است…",

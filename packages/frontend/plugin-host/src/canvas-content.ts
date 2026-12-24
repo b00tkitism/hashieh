@@ -84,13 +84,14 @@ export function canvasContent({
   contributions,
 }: ContentOptions) {
   const store: Store = source.doc;
-  const { images, ...elements } = canvasElements(
-    source,
-    guard,
-    write,
-    editor,
-    contributions
-  );
+  // Those that only check are for the host.
+  const {
+    images,
+    checkUpdate: _update,
+    checkChildren: _children,
+    doomedBy: _doomed,
+    ...elements
+  } = canvasElements(source, guard, write, editor, contributions);
   return {
     ...elements,
     onDidChangeElements(fn: (event: ElementsChange) => void) {
