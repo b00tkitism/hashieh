@@ -6216,6 +6216,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.workspace-settings"](): string;
     /**
+      * `Others use a newer version of this plugin. What you change here applies to your version only.`
+      */
+    ["com.affine.plugins.workspace-settings-newer"](): string;
+    /**
       * `Save settings`
       */
     ["com.affine.plugins.save-settings"](): string;
