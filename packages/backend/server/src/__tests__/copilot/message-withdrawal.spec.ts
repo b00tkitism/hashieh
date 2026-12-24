@@ -129,8 +129,88 @@ test('an accepted message is reported, even after its cached receipt is gone', a
   t.is(await count(t.context, session.sessionId), 1);
 });
 
+/** Stops a step that runs under the lock of a message until it may go on. */
+function hold() {
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  return {
+    entered: entered.promise,
+    release: released.resolve,
+    step: async () => {
+      entered.resolve();
+      await released.promise;
+    },
+  };
+}
+
+async function someoneWaits({ db }: Services) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const [{ waiting }] = await db.$queryRaw<{ waiting: number }[]>`
+      SELECT count(*)::int AS waiting FROM pg_locks
+      WHERE locktype = 'advisory' AND NOT granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`;
+    if (waiting) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('The second request never waited for the first');
+}
+
+test('a withdrawal that arrives while the message is being accepted is refused', async t => {
+  const session = await createSession(t.context);
+  const id = await submit(t.context, session.sessionId);
+  const { submissions } = t.context;
+  const { get } = submissions;
+  const held = hold();
+  submissions.get = async (...args) => {
+    submissions.get = get;
+    await held.step();
+    return get.apply(submissions, args);
+  };
+  try {
+    const accepting = accept(t.context, session.sessionId, id);
+    await held.entered;
+    const withdrawing = t.context.inbox.withdrawMessage(user.id, id, session);
+    await someoneWaits(t.context);
+    held.release();
+    t.truthy((await accepting).id);
+    t.false(await withdrawing);
+  } finally {
+    submissions.get = get;
+    held.release();
+  }
+  t.is(await count(t.context, session.sessionId), 1);
+});
+
+test('a message that is accepted while it is being withdrawn never reaches the chat', async t => {
+  const session = await createSession(t.context);
+  const id = await submit(t.context, session.sessionId);
+  const { submissions } = t.context;
+  const { withdraw } = submissions;
+  const held = hold();
+  submissions.withdraw = async (...args) => {
+    await held.step();
+    return withdraw.apply(submissions, args);
+  };
+  try {
+    const withdrawing = t.context.inbox.withdrawMessage(user.id, id, session);
+    await held.entered;
+    const accepting = t.throwsAsync(accept(t.context, session.sessionId, id), {
+      instanceOf: CopilotMessageNotFound,
+    });
+    await someoneWaits(t.context);
+    held.release();
+    t.true(await withdrawing);
+    await accepting;
+  } finally {
+    submissions.withdraw = withdraw;
+    held.release();
+  }
+  t.is(await count(t.context, session.sessionId), 0);
+});
+
 test('accepting and withdrawing at the same time has exactly one outcome', async t => {
   const session = await createSession(t.context);
+  // Which one wins depends on the machine. The two tests above force each.
   const outcomes = { accepted: 0, withdrawn: 0 };
   for (let round = 0; round < 60; round++) {
     const id = await submit(t.context, session.sessionId);
@@ -165,7 +245,6 @@ test('accepting and withdrawing at the same time has exactly one outcome', async
     }
   }
   t.log(outcomes);
-  t.true(outcomes.accepted > 0 && outcomes.withdrawn > 0);
 });
 
 test('a message cannot be withdrawn through another chat or by another user', async t => {
