@@ -1069,6 +1069,19 @@ test('code and manifest must offer the same tools', async context => {
   }
   const { error } = await start(declared(), { id: 'test.other' });
   assert.match(error.message, /does not declare test\.other/);
+  // A manifest without inputSchema says that the tool takes no arguments.
+  const unnamed = await start(declared({ inputSchema: undefined }), {});
+  assert.match(unnamed.error.message, /declares no inputSchema.*no arguments/);
+  const none = {
+    type: 'object',
+    properties: {},
+    required: [],
+    additionalProperties: false,
+  };
+  const bare = await start(declared({ inputSchema: undefined }), {
+    inputSchema: none,
+  });
+  assert.equal(bare.error, undefined);
   // A tool that the code never registers is an error of the author.
   const missing = await setup(context, ['ai.tools'], {
     manifest: declared(),

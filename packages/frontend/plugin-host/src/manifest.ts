@@ -311,7 +311,7 @@ export const manifest = z
         (surfaces.includes('more') && surfaces.includes('toolbar'))
       ) {
         reject(
-          `Duplicate editor placement for ${command.id}`,
+          `Duplicate editor placement for ${command.id}: list each surface once, and "toolbar" or "more", not both`,
           ...path,
           'surfaces'
         );

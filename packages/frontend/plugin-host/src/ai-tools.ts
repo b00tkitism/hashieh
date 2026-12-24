@@ -428,9 +428,16 @@ export class AITools {
       ] as const
     ).find(([key, value]) => canonical(descriptor[key]) !== canonical(value));
     if (different) {
+      const [key] = different;
+      const hint =
+        key === 'inputSchema' &&
+        !owner.manifest.contributes.aiTools.find(({ id }) => id === tool.id)
+          ?.inputSchema
+          ? ' It declares no inputSchema, which means no arguments: repeat the schema there.'
+          : '';
       throw new AIError(
         'invalid_request',
-        `${different[0]} of ${tool.id} differs from contributes.aiTools.`
+        `${key} of ${tool.id} differs from contributes.aiTools.${hint}`
       );
     }
     return declaration;
