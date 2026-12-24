@@ -497,6 +497,32 @@ if (!isWebKit) {
   });
 }
 
+await check('a panel mirrors in right-to-left text', async page => {
+  await page.evaluate(() => {
+    document.documentElement.dir = 'rtl';
+    ui.openPanel('افزونه', el => {
+      el.append(
+        ui.controls.formField('نام', ui.controls.field('نام'), {
+          description: 'نام افزونه',
+        })
+      );
+      return { dispose() {} };
+    });
+  });
+  const dialog = page.getByRole('dialog');
+  const box = await dialog.boundingBox();
+  const close = await dialog
+    .getByRole('button', { name: 'close' })
+    .boundingBox();
+  assert(close.x + close.width / 2 < box.x + box.width / 2, 'Close at the end');
+  const label = await dialog.getByText('نام', { exact: true }).boundingBox();
+  assert(
+    label.x + label.width / 2 > box.x + box.width / 2,
+    'text at the start'
+  );
+  assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+});
+
 await browser.close();
 console.log(failures.length ? `${failures.length} failed` : 'All passed');
 process.exitCode = failures.length ? 1 : 0;
