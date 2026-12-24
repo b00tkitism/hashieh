@@ -1021,6 +1021,102 @@ await check(
   }
 );
 
+await check(
+  'Escape ends a presentation while the view is moved',
+  async page => {
+    await open(page);
+    await frames(page);
+    await page.evaluate(async () => {
+      const show = await canvas.present();
+      window.present = gfx.tool.currentToolOption$.peek().toolType;
+      show.dispose();
+    });
+    const isFull = () => page.evaluate(() => !!document.fullscreenElement);
+    const name = () => page.evaluate(() => gfx.tool.currentToolName$.value);
+    // Chromium hears Escape itself while something is in full screen.
+    const leave = {
+      key: () => page.keyboard.press('Escape'),
+      browser: () => page.evaluate(() => document.exitFullscreen()),
+    };
+    for (const [how, run] of Object.entries(leave)) {
+      for (const isPlugin of [false, true]) {
+        await page.waitForTimeout(600);
+        await page.evaluate(async isPlugin => {
+          window.ends = 0;
+          if (isPlugin) {
+            window.show = await canvas.present();
+            show.onDidChange(id => (ends += id ? 0 : 1));
+          } else {
+            gfx.tool.setTool(present);
+          }
+        }, isPlugin);
+        await page.waitForFunction(() => document.fullscreenElement);
+        await page.waitForTimeout(500);
+        await page.keyboard.down('Space');
+        await page.waitForTimeout(200);
+        await run();
+        await page.waitForTimeout(300);
+        await page.keyboard.up('Space');
+        await page.waitForTimeout(1000);
+        const state = [how, isPlugin, await name(), await isFull()];
+        assert.deepEqual(state, [how, isPlugin, 'default', false]);
+        assert.equal(await page.evaluate(() => ends), isPlugin ? 1 : 0);
+      }
+    }
+    // A move without Escape goes on, also after the ones that ended.
+    await page.evaluate(() => gfx.tool.setTool(present));
+    await page.waitForFunction(() => document.fullscreenElement);
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(300);
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(700);
+    assert.deepEqual([await name(), await isFull()], ['frameNavigator', true]);
+  }
+);
+
+await check(
+  'a frame deleted while the view is moved is not kept',
+  async page => {
+    await open(page);
+    await frames(page);
+    const at = () =>
+      page.evaluate(() => canvas.viewport().center.map(Math.round));
+    const centers = await page.evaluate(() =>
+      frames3.map(id => {
+        const { x, y, w, h } = gfx.getElementById(id).elementBound;
+        return [x + w / 2, y + h / 2].map(Math.round);
+      })
+    );
+    // The last frame in the order of a plugin, and one in the middle.
+    await page.evaluate(async () => {
+      window.seen = [];
+      window.show = await canvas.present({
+        frames: [frames3[1], frames3[2], frames3[0]],
+        start: frames3[2],
+      });
+      show.onDidChange(id => seen.push(id ? frames3.indexOf(id) : 'end'));
+    });
+    await page.waitForTimeout(1000);
+    assert.deepEqual(await at(), centers[2]);
+    const remove = async index => {
+      await page.keyboard.down('Space');
+      await page.waitForTimeout(200);
+      await page.evaluate(
+        index => stores.a.deleteBlock(stores.a.getModelById(frames3[index])),
+        index
+      );
+      await page.keyboard.up('Space');
+      await page.waitForTimeout(700);
+    };
+    await remove(2);
+    assert.deepEqual(await at(), centers[0]);
+    await remove(0);
+    assert.deepEqual(await at(), centers[1]);
+    assert.deepEqual(await page.evaluate(() => seen), [0, 1]);
+    await page.evaluate(() => show.dispose());
+  }
+);
+
 await check('a move of the view can be animated', async page => {
   await open(page);
   const move = () =>

@@ -85,6 +85,8 @@ export async function present(
   let isOurs = false;
   /** Chosen while the hand tool has the canvas, when there is no bar. */
   let pending: number | undefined;
+  /** Where the current frame was among ours when the hand tool came. */
+  let place = 0;
   let ended = false;
   const end = () => {
     if (ended) {
@@ -94,6 +96,10 @@ export async function present(
     current = undefined;
     stops.forEach(stop => stop());
     registration.dispose();
+    if (bar) {
+      // From here on, the bar is AFFiNE's own again.
+      Reflect.deleteProperty(bar, '_frames');
+    }
     changes.emit(undefined);
   };
   const stop = () => {
@@ -117,8 +123,8 @@ export async function present(
     EdgelessLegacySlotIdentifier
   );
   const shown = navigatorFrameChanged.subscribe(frame => {
-    // The bar shows its first frame before it knows ours.
-    if (isOurs && frame && frame.id !== current) {
+    // A new bar shows a frame of its own before it knows ours.
+    if (isOurs && bar?.isConnected && frame && frame.id !== current) {
       current = frame.id;
       changes.emit(current);
     }
@@ -162,6 +168,7 @@ export async function present(
       }
       return;
     }
+    place = bar?._currentFrameIndex ?? place;
     queueMicrotask(() => {
       const { toolType, options } = tool.currentToolOption$.peek();
       const isPaused =
@@ -225,10 +232,21 @@ export async function present(
       configurable: true,
       get: listed,
     });
+    const frames = listed();
     if (!isOurs) {
       isOurs = true;
-      current = listed()[first]?.id;
+      current = frames[first]?.id;
       pending ??= first;
+    } else if (pending === undefined) {
+      const index = frames.findIndex(({ id }) => id === current);
+      if (index < 0) {
+        // It was deleted meanwhile.
+        pending = Math.max(0, Math.min(place, frames.length - 1));
+      } else if (index !== found._currentFrameIndex) {
+        pending = index;
+      }
+      // Otherwise the view stays where the user moved it: the bar shows a frame
+      // anew also when it is told the same number.
     }
     if (pending !== undefined) {
       show(pending);
