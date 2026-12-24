@@ -2301,6 +2301,7 @@
   "com.affine.plugins.setting.clear": "پاک کردن",
   "com.affine.plugins.setting.clear-for": "پاک کردن {{name}}",
   "com.affine.plugins.workspace-settings": "تنظیمات فضای کاری (مشترک)",
+  "com.affine.plugins.workspace-settings-newer": "دیگران از نسخهٔ جدیدتری از این افزونه استفاده می‌کنند. آنچه اینجا تغییر می‌دهید فقط برای نسخهٔ شما اعمال می‌شود.",
   "com.affine.plugins.save-settings": "ذخیره تنظیمات",
   "com.affine.plugins.selected-text": "متن انتخاب‌شده",
   "com.affine.plugins.block-actions": "کنش‌های بلوک",

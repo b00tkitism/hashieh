@@ -275,6 +275,37 @@ test('a secret goes to ctx.secrets and never back into the page', async t_ => {
   assert.match(form.problem('token'), /needs a value/);
 });
 
+test('the form says when others have the settings of a newer version', async t_ => {
+  const host = await start({ given: { ...schema, required: ['size'] } });
+  await host.activate(id);
+  const rootYDoc = new Y.Doc();
+  host.binding.set({
+    id: 'shared',
+    rootYDoc,
+    docCollection: {
+      docs: new Map(),
+      slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
+    },
+  });
+  t_.after(() => host.binding.set());
+  const text = texts['com.affine.plugins.workspace-settings-newer'];
+  const form = await open(t_, host);
+  const toggle = () => form.press(form.element.querySelector('label > input'));
+  await toggle();
+  assert(!form.element.textContent.includes(text));
+  await toggle();
+  const saved = rootYDoc.getMap('plugin-settings');
+  saved.set(`${id}@2:size`, 7);
+  // Those of the user have nothing to do with others.
+  assert(!form.element.textContent.includes(text));
+  await toggle();
+  assert(form.element.textContent.includes(text));
+  await form.type('size', '3');
+  await form.save();
+  assert.equal(host.settings(id, true).size, 3);
+  assert.equal(saved.get(`${id}@2:size`), 7);
+});
+
 test('a secret can be cleared, and is not offered for the workspace', async t_ => {
   const optional = { ...schema, required: ['size'] };
   const host = await start({ given: optional });

@@ -2647,6 +2647,11 @@ export class Host {
     return this.preferences.settings(this.requireEntry(id), workspace);
   }
 
+  /** Whether a newer version of the plugin has workspace settings of its own. */
+  hasNewerSettings(id: string) {
+    return this.preferences.hasNewer(this.requireEntry(id));
+  }
+
   /** Why these settings cannot be saved, for the form. */
   settingErrors(id: string, values: Record<string, Json>) {
     const { validate } = this.requireEntry(id);

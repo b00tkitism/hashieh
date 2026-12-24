@@ -11,7 +11,7 @@ import {
 import { identifier } from './manifest';
 import { isDenied } from './read-permission';
 import { recordBlock, recordNamespace, removedSuffix } from './records';
-import { settingsKeys } from './shared-settings';
+import { readShared, settingsKeys } from './shared-settings';
 import { clearText, parseTextRoot } from './shared-text';
 import { userMap } from './user-storage';
 import type { Workspace, WorkspaceBinding } from './workspace';
@@ -333,7 +333,7 @@ export async function pluginData(
 
   const result: PluginData = {
     shared: shared.count,
-    settings: settings.count && countSettings(rootYDoc, plugin),
+    settings: countSettings(rootYDoc, plugin) || settings.count,
     own: own.count,
     records: 0,
     notes: 0,
@@ -405,21 +405,10 @@ export async function pluginData(
   return result;
 }
 
-/** One setting can have several keys, see shared-settings.ts. */
+/** One setting can be saved in several formats. */
 function countSettings(root: Y.Doc, plugin: string) {
-  const names = new Set<string>();
-  for (const key of settingsKeys(root, plugin)) {
-    const [, name] = key.split('@set:');
-    if (name !== undefined) {
-      names.add(name);
-    } else if (key === plugin) {
-      const all = root.getMap('plugin-settings').get(key);
-      Object.keys(all && typeof all === 'object' ? all : {}).forEach(key =>
-        names.add(key)
-      );
-    }
-  }
-  return names.size;
+  const formats = [...readShared(root, plugin).values()];
+  return new Set(formats.flatMap(Object.keys)).size;
 }
 
 /** Plugins that have something in the workspace itself, without its notes. */

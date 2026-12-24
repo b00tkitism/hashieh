@@ -192,6 +192,8 @@ export const manifest = z
       .optional(),
     version: z.string().refine(value => !!valid(value)),
     sdkVersion: z.string().refine(value => valid(value) === value),
+    /** The format of the settings. Without it, 1. */
+    settingsVersion: z.number().int().positive().optional(),
     engines: z.object({ affine: range }).strict().optional(),
     tier: z.enum(['stable', 'internals']),
     main: z.literal('dist/renderer.js'),

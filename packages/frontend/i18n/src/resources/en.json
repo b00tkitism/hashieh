@@ -1517,6 +1517,7 @@
   "com.affine.plugins.setting.clear": "Clear",
   "com.affine.plugins.setting.clear-for": "Clear {{name}}",
   "com.affine.plugins.workspace-settings": "Workspace settings (shared)",
+  "com.affine.plugins.workspace-settings-newer": "Others use a newer version of this plugin. What you change here applies to your version only.",
   "com.affine.plugins.save-settings": "Save settings",
   "com.affine.plugins.selected-text": "Selected text",
   "com.affine.plugins.performance.title": "Performance",

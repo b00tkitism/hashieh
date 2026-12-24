@@ -443,6 +443,9 @@ export function SettingsForm({
             {t['com.affine.plugins.workspace-settings']()}
           </label>
         )}
+      {workspace && runtime.hasNewerSettings(id) && (
+        <p>{t['com.affine.plugins.workspace-settings-newer']()}</p>
+      )}
 
       {shown.map(([key, field]) => {
         const name = field.title ?? key;

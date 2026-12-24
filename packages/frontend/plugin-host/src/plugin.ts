@@ -159,10 +159,10 @@ export type Plugin = {
       Partial<ReturnType<ExtensionRegistry['internals']>>
   ) => unknown;
   activate?: (ctx: ReturnType<typeof createContext>) => unknown;
-  /** Convert settings that an older version of the plugin saved. */
+  /** Convert settings of an older `settingsVersion`. */
   migrateSettings?: (
     values: Record<string, Json>,
-    previousVersion: string
+    previousSettingsVersion: number
   ) => Record<string, Json>;
 };
 

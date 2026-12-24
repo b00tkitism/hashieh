@@ -2784,6 +2784,7 @@
   "com.affine.plugins.setting.clear": "清除",
   "com.affine.plugins.setting.clear-for": "清除 {{name}}",
   "com.affine.plugins.workspace-settings": "工作区设置（共享）",
+  "com.affine.plugins.workspace-settings-newer": "其他人正在使用此插件的较新版本。您在此处所做的更改仅适用于您的版本。",
   "com.affine.plugins.save-settings": "保存设置",
   "com.affine.plugins.selected-text": "所选文字",
   "com.affine.plugins.block-actions": "块操作",

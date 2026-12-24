@@ -135,38 +135,43 @@ test('a saved setting of the wrong type reads as its default and stays saved', a
   assert.equal(saved().settings.nested.deep, 'x');
 });
 
-test('a newer version converts the settings of an older one', async () => {
+test('a newer format converts the settings of an older one', async () => {
   const storage = memory();
   const start = installation(storage);
-  const saved = () => JSON.parse(storage.getItem(`plugin:${id}:device`));
-  storage.setItem(
-    `plugin:${id}:device`,
-    JSON.stringify({ settings: { size: '14' }, other: 1 })
-  );
+  const key = `plugin:${id}:device`;
+  const saved = () => JSON.parse(storage.getItem(key));
+  const first = { settings: { size: '14' }, other: 1 };
+  storage.setItem(key, JSON.stringify(first));
   const calls = [];
-  const migrateSettings = (values, previousVersion) => {
-    calls.push([{ ...values }, previousVersion]);
+  const migrateSettings = (values, previous) => {
+    calls.push([{ ...values }, previous]);
     values.size = Number(values.size);
     return values;
   };
-  const { read, save } = await start('2.0.0', { migrateSettings });
+  const plugin = { migrateSettings };
+  const { read, save } = await start('2.0.0', plugin, { settingsVersion: 2 });
   assert.equal(read().size, 14);
   assert.equal(read().size, 14);
-  // An older host did not say which version saved them.
-  assert.deepEqual(calls, [[{ size: '14' }, '0.0.0']]);
-  assert.equal(saved().settings.size, '14');
+  // An older host did not say which format it saved.
+  assert.deepEqual(calls, [[{ size: '14' }, 1]]);
+  assert.deepEqual(saved(), first);
   save({ ...read(), color: 'blue' });
-  assert.equal(saved().settings.size, 14);
-  assert.equal(saved().settingsVersion, '2.0.0');
-  assert.equal(saved().other, 1);
+  assert.deepEqual(saved(), {
+    ...first,
+    'settings@2': { values: { color: 'blue' }, removed: [] },
+  });
   assert.equal(read().size, 14);
-  // Neither the version that saved them nor an older one converts anything.
-  for (const version of ['2.0.0', '1.0.0']) {
-    assert.equal((await start(version, { migrateSettings })).read().size, 14);
-  }
   assert.equal(calls.length, 1);
-  assert.equal((await start('2.1.0', { migrateSettings })).read().size, 14);
-  assert.equal(calls.at(-1)[1], '2.0.0');
+  // The format decides, not the version of the plugin.
+  const next = await start('3.0.0', plugin, { settingsVersion: 2 });
+  assert.equal(next.read().color, 'blue');
+  assert.deepEqual(calls[1], calls[0]);
+  const old = await start('1.0.0', plugin);
+  assert.equal(old.read().color, 'red');
+  assert.equal(calls.length, 2);
+  const newest = await start('4.0.0', plugin, { settingsVersion: 4 });
+  assert.equal(newest.read().color, 'blue');
+  assert.deepEqual(calls[2], [{ color: 'blue' }, 2]);
 });
 
 for (const [name, migrateSettings, message] of [
@@ -186,9 +191,11 @@ for (const [name, migrateSettings, message] of [
       `plugin:${id}:device`,
       JSON.stringify({ settings: { size: 'x', color: 'blue' } })
     );
-    const { entry, read } = await installation(storage)('2.0.0', {
-      migrateSettings,
-    });
+    const { entry, read } = await installation(storage)(
+      '2.0.0',
+      { migrateSettings },
+      { settingsVersion: 2 }
+    );
     assert.equal(read().color, 'blue');
     assert.equal(read().size, 12);
     assert.equal(entry.status, 'active');
@@ -210,27 +217,25 @@ const sharedWorkspace = (rootYDoc, id = 'shared') => ({
 test('workspace settings are converted on each device and stay readable for others', async () => {
   const rootYDoc = new Y.Doc();
   const workspace = sharedWorkspace(rootYDoc);
-  const start = async (version, migrateSettings) => {
+  const start = async (settingsVersion, migrateSettings) => {
     const next = await installation()(
-      version,
+      `${settingsVersion}.0.0`,
       { migrateSettings },
-      { capabilities: ['workspace.write'] }
+      { capabilities: ['workspace.write'], settingsVersion }
     );
     next.host.binding.set(workspace);
     return next;
   };
-  const old = await start('1.0.0');
+  const old = await start(1);
   old.save({ ...old.read(true), color: 'blue' }, true);
   const map = rootYDoc.getMap('plugin-settings');
-  const before = structuredClone(map.get(id));
-  assert.equal(map.get(`${id}@version`), '1.0.0');
   const calls = [];
-  const current = await start('2.0.0', (values, from) => {
+  const current = await start(2, (values, from) => {
     calls.push(from);
     return { ...values, size: 20 };
   });
   assert.equal(current.read(true).size, 20);
-  assert.deepEqual(map.get(id), before);
+  assert.deepEqual(map.toJSON(), { [`${id}@1:color`]: 'blue' });
   // The other device changes its settings, and those are converted again.
   const changes = [];
   current.ctx.settings.onDidChange(
@@ -242,50 +247,13 @@ test('workspace settings are converted on each device and stay readable for othe
   assert.equal(current.read(true).color, 'green');
   // The converted size is the same as before.
   assert.deepEqual(changes, []);
-  assert.deepEqual(calls, ['1.0.0', '1.0.0']);
+  assert.deepEqual(calls, [1, 1]);
   current.save({ ...current.read(true), color: 'red' }, true);
-  assert.equal(map.get(`${id}@version`), '2.0.0');
+  assert.equal(current.read(true).color, 'red');
   assert.equal(current.read(true).size, 20);
   assert.equal(calls.length, 2);
-  assert.equal(old.read(true).color, 'red');
+  assert.equal(old.read(true).color, 'green');
 });
-
-for (const older of ['lower', 'higher'])
-  test(`settings that two versions save while apart keep the version that saved them (${older} client ID)`, async () => {
-    const convert = values => ({ ...values, size: values.size * 1000 });
-    const member = async (version, clientID, migrateSettings) => {
-      const doc = new Y.Doc();
-      doc.clientID = clientID;
-      const next = await installation()(
-        version,
-        { migrateSettings },
-        { capabilities: ['workspace.write'] }
-      );
-      next.host.binding.set(sharedWorkspace(doc));
-      return { ...next, doc };
-    };
-    const exchange = (a, b) => {
-      Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
-      Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
-    };
-    const old = await member('1.0.0', older === 'lower' ? 1 : 9);
-    const current = await member('2.0.0', 5, convert);
-    old.save({ ...old.read(true), size: 3 }, true);
-    exchange(old.doc, current.doc);
-    assert.equal(current.read(true).size, 3000);
-    // Neither of them sees what the other one saves.
-    old.save({ ...old.read(true), size: 6 }, true);
-    old.save({ ...old.read(true), size: 7 }, true);
-    current.save({ ...current.read(true), color: 'blue' }, true);
-    exchange(old.doc, current.doc);
-    const map = current.doc.getMap('plugin-settings');
-    const [version, size] = older === 'lower' ? ['2.0.0', 3000] : ['1.0.0', 7];
-    assert.equal(map.get(id).size, size);
-    assert.equal(map.get(`${id}@version`), version);
-    // Whichever object wins, both changes are there.
-    assert.equal(current.read(true).size, 7000);
-    assert.equal(current.read(true).color, 'blue');
-  });
 
 for (const scope of ['user', 'workspace'])
   test(`a converted setting is reported only if its value changes (${scope})`, async () => {
@@ -300,27 +268,23 @@ for (const scope of ['user', 'workspace'])
         migrateSettings: values =>
           values.color === 'green' ? { ...values, size: 99 } : values,
       },
-      { capabilities: ['workspace.write'] }
+      { capabilities: ['workspace.write'], settingsVersion: 2 }
     );
     const changes = [];
     const { host, save, read } = next;
     const doc = new Y.Doc();
     host.binding.set(sharedWorkspace(doc));
     const saveOld = values => {
-      // As version 1.0.0 does, here or on another device.
+      // As an older host does, here or on another device.
       if (workspace) {
-        doc.transact(() => {
-          const map = doc.getMap('plugin-settings');
-          map.set(id, values);
-          map.set(`${id}@version`, '1.0.0');
-        });
+        doc.getMap('plugin-settings').set(id, values);
       } else {
         const key = `plugin:${id}:device`;
         const { storage } = next;
         const before = storage.getItem(key);
         const after = JSON.stringify({
+          ...JSON.parse(before),
           settings: values,
-          settingsVersion: '1.0.0',
         });
         storage.setItem(key, after);
         storage.changed(key, before, after);
@@ -328,17 +292,20 @@ for (const scope of ['user', 'workspace'])
     };
     save({ ...read(workspace), color: 'blue' }, workspace);
     assert.deepEqual(changes, []);
-    save({ ...read(workspace), size: 13 }, workspace);
+    saveOld({ size: 13, color: 'red' });
     assert.deepEqual(changes, [13]);
     // The conversion makes the size depend on the color.
     saveOld({ size: 13, color: 'green' });
     assert.deepEqual(changes, [13, 99]);
+    assert.equal(read(workspace).color, 'blue');
+    save({ ...read(workspace), size: 14 }, workspace);
+    assert.deepEqual(changes, [13, 99, 14]);
     if (workspace) {
       const other = new Y.Doc();
       other.getMap('plugin-settings').set(id, { size: 50, color: 'red' });
       host.binding.set(sharedWorkspace(other, 'other'));
       save({ ...read(true), color: 'blue' }, true);
-      assert.deepEqual(changes, [13, 99]);
+      assert.deepEqual(changes, [13, 99, 14]);
     }
   });
 

@@ -93,10 +93,11 @@ test('remote workspace settings are scoped and old workspace subscriptions are d
   runtime.save(id, { color: 'local' });
   const peer = new Y.Doc();
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(a.rootYDoc));
-  peer.getMap('plugin-settings').set(id, { color: 'green' });
+  const color = `${id}@1:color`;
+  peer.getMap('plugin-settings').set(color, 'green');
   Y.applyUpdate(a.rootYDoc, Y.encodeStateAsUpdate(peer));
   runtime.binding.set(b);
-  a.rootYDoc.getMap('plugin-settings').set(id, { color: 'ignored' });
+  a.rootYDoc.getMap('plugin-settings').set(color, 'ignored');
   runtime.save(id, { color: 'blue' }, true);
   assert.deepEqual(seen, ['red', 'green', 'blue']);
   assert.equal(ctx.settings.get('color'), 'local');

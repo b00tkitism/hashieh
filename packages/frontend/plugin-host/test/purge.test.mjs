@@ -95,6 +95,10 @@ async function filled(t, options) {
     settings.set(plugin, { size: 1, color: 'red' });
     settings.set(`${plugin}@version`, '1.0.0');
     settings.set(`${plugin}@set:size`, { version: '1.0.0', value: 1 });
+    // In two formats, and one removed.
+    settings.set(`${plugin}@1:size`, 2);
+    settings.set(`${plugin}@2:size`, 3);
+    settings.set(`${plugin}@2:color`, undefined);
   }
   first.ctx.storage.user.set('page', 7);
   first.workspace.docCollection.meta.setDocMeta(notes.trash, { trash: true });
@@ -180,11 +184,32 @@ test('the data of one plugin is counted and deleted, and nothing else', async t 
     ),
     false
   );
+  assert(workspace.rootYDoc.getMap('plugin-settings').has(`${other}@2:size`));
   const again = await run(false);
   assert.deepEqual(
     [again.shared, again.settings, again.own, again.notes, again.files],
     [0, 0, 0, 0, 0]
   );
+});
+
+test('a member who was offline does not bring deleted settings back', async t => {
+  const page = await filled(t);
+  const { host, workspace } = page;
+  const { rootYDoc } = workspace;
+  const away = new Y.Doc();
+  Y.applyUpdate(away, Y.encodeStateAsUpdate(rootYDoc));
+  // Meanwhile that member changes a setting of another plugin.
+  away.getMap('plugin-settings').set(`${other}@1:size`, 9);
+  await host.enable(id, false);
+  await host.pluginData(id, { remove: true, signal });
+  Y.applyUpdate(rootYDoc, Y.encodeStateAsUpdate(away));
+  Y.applyUpdate(away, Y.encodeStateAsUpdate(rootYDoc));
+  for (const doc of [rootYDoc, away]) {
+    const saved = doc.getMap('plugin-settings');
+    assert(![...saved.keys()].some(key => key.startsWith(id)));
+    assert.equal(saved.get(`${other}@1:size`), 9);
+  }
+  assert.deepEqual(pluginsWithData(rootYDoc), [other]);
 });
 
 test('Undo does not bring deleted plugin data back', async t => {
