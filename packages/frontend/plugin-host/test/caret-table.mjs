@@ -972,7 +972,7 @@ console.log(`${rows.length} of ${all.length} combinations`);
 const failed = [];
 let done = 0;
 const queue = rows.entries();
-const count = Math.min(rows.length, Number(process.env.BA_PAGES ?? 6));
+const count = Math.min(rows.length, Number(process.env.BA_PAGES ?? 10));
 const start = async page => {
   // Many pages load at the same time.
   page.setDefaultTimeout(30_000);
@@ -990,8 +990,10 @@ const attempt = (page, row, slower) =>
     wrong: [{ error: String(error) }],
   }));
 await Promise.all(
-  Array.from({ length: count }, (_, i) =>
-    check(
+  Array.from({ length: count }, async (_, i) => {
+    // Loading all pages at once takes too long.
+    await new Promise(resolve => setTimeout(resolve, i * 1000));
+    await check(
       `the caret and the focus follow the rule, part ${i + 1}`,
       async page => {
         let used = 0;
@@ -1031,8 +1033,8 @@ await Promise.all(
         }
         assert.equal(mine, 0, `${mine} combinations are wrong`);
       }
-    )
-  )
+    );
+  })
 );
 if (process.env.BA_LOG) {
   writeFileSync(process.env.BA_LOG, JSON.stringify(failed));
