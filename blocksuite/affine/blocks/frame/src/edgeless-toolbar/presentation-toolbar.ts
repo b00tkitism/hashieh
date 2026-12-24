@@ -183,8 +183,9 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     // The size of the view follows a moment later.
     const { run } = state;
     setTimeout(() => {
-      // Another presentation can have started since.
-      if (state.run === run) {
+      // Another presentation can have started since, or this one has ended.
+      const isInUse = isFull ? this._isPresenting : this.edgeless.isConnected;
+      if (state.run === run && isInUse) {
         state.toolbar?._moveToCurrentFrame(true);
       }
     }, 400);
