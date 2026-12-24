@@ -3,10 +3,12 @@
 //   node test/browsers.mjs [--webkit] [--sdk=<extensions repository>]
 //     [--only=embeds,panels] [--jobs=2]
 //
-// Tests that take the SDK are left out, and named, without --sdk.
+// Tests that take the SDK are left out, and named, without --sdk. The folder
+// given there is also their AFFINE_SDK.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 const option = name =>
   process.argv.find(arg => arg.startsWith(`--${name}=`))?.split('=')[1];
@@ -135,7 +137,11 @@ function run(name) {
   const began = Date.now();
   return new Promise(done => {
     const child = spawn(process.execPath, args, {
-      env: { ...process.env, PANEL_BROWSER: webkit ? 'webkit' : 'chromium' },
+      env: {
+        ...process.env,
+        PANEL_BROWSER: webkit ? 'webkit' : 'chromium',
+        ...(sdk && { AFFINE_SDK: resolve(sdk) }),
+      },
       timeout: minutes * 60_000,
     });
     let output = '';
