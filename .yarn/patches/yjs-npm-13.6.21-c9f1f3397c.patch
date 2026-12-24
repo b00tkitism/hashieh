@@ -1,5 +1,5 @@
 diff --git a/dist/yjs.cjs b/dist/yjs.cjs
-index 8a343ca9d0a153e95b27ad337e0553a8cc80d5ca..075bd274e40abe10e480421ef8603476e1fc0e14 100644
+index 8a343ca9d0a153e95b27ad337e0553a8cc80d5ca..600a8520f87a4ef7564671e00175397d12733fbc 100644
 --- a/dist/yjs.cjs
 +++ b/dist/yjs.cjs
 @@ -185,7 +185,8 @@ const sortAndMergeDeleteSet = ds => {
@@ -21,7 +21,80 @@ index 8a343ca9d0a153e95b27ad337e0553a8cc80d5ca..075bd274e40abe10e480421ef8603476
  
  /**
   * @typedef {Object} DocOpts
-@@ -9675,6 +9676,8 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -3518,16 +3519,13 @@ const popStackItem = (undoManager, stack, eventType) => {
+       let performedChange = false;
+       iterateDeletedStructs(transaction, stackItem.insertions, struct => {
+         if (struct instanceof Item) {
+-          if (struct.redone !== null) {
+-            let { item, diff } = followRedone(store, struct.id);
+-            if (diff > 0) {
+-              item = getItemCleanStart(transaction, createID(item.id.client, item.id.clock + diff));
+-            }
+-            struct = item;
+-          }
+-          if (!struct.deleted && scope.some(type => isParentOf(type, /** @type {Item} */ (struct)))) {
+-            itemsToDelete.push(struct);
+-          }
++          findCopies(store, struct.id, struct.length).forEach(({ client, clock, len }) => {
++            iterateStructs(transaction, /** @type {Array<GC|Item>} */ (store.clients.get(client)), clock, len, copy => {
++              if (!copy.deleted && scope.some(type => isParentOf(type, /** @type {Item} */ (copy)))) {
++                itemsToDelete.push(/** @type {Item} */ (copy));
++              }
++            });
++          });
+         }
+       });
+       iterateDeletedStructs(transaction, stackItem.deletions, struct => {
+@@ -9636,6 +9634,48 @@ const splitItem = (transaction, leftItem, diff) => {
+  */
+ const isDeletedByUndoStack = (stack, id) => array__namespace.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
+ 
++/**
++ * Undo restores what was deleted as a copy, which can be split, merged with what
++ * was inserted beside it, or deleted and restored again. Find all pieces of the
++ * last copy of a range. What was never restored is its own last copy.
++ *
++ * @param {StructStore} store
++ * @param {ID} id
++ * @param {number} len
++ * @return {Array<{item:Item, client:number, clock:number, len:number}>}
++ */
++const findCopies = (store, { client, clock }, len) => {
++  const copies = [];
++  const ranges = [{ client, clock, len }];
++  while (ranges.length > 0) {
++    const { client, clock, len } = /** @type {{client:number, clock:number, len:number}} */ (ranges.pop());
++    const item = getItem(store, createID(client, clock));
++    const offset = clock - item.id.clock;
++    const n = math__namespace.min(len, item.length - offset);
++    if (n < len) ranges.push({ client, clock: clock + n, len: len - n });
++    // What was freed has no copy.
++    if (!(item instanceof Item)) continue
++    if (item.redone === null) {
++      copies.push({ item, client, clock, len: n });
++    } else {
++      ranges.push({ client: item.redone.client, clock: item.redone.clock + offset, len: n });
++    }
++  }
++  return copies;
++};
++
++/**
++ * @param {StructStore} store
++ * @param {Item} item
++ * @param {Item|null} parentItem The last copy of the parent of `item`
++ */
++const findCopiesInParent = (store, item, parentItem) => {
++  // An item stays where it was if its copy is in the same parent. That copy is
++  // somewhere to the left, and gives its own position.
++  if (item.redone === null || getItem(store, item.redone).parent === item.parent) return [];
++  return findCopies(store, item.redone, item.length).filter(copy => /** @type {AbstractType<any>} */ (copy.item.parent)._item === parentItem);
++};
++
+ /**
+  * Redoes the effect of this operation.
+  *
+@@ -9675,6 +9715,8 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
      }
      while (parentItem.redone !== null) {
        parentItem = getItemCleanStart(transaction, parentItem.redone);
@@ -30,23 +103,59 @@ index 8a343ca9d0a153e95b27ad337e0553a8cc80d5ca..075bd274e40abe10e480421ef8603476
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
-@@ -9692,6 +9695,7 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
-       // trace redone until parent matches
-       while (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item !== parentItem) {
-         leftTrace = leftTrace.redone === null ? null : getItemCleanStart(transaction, leftTrace.redone);
-+        if (!(leftTrace instanceof Item)) leftTrace = null;
+@@ -9683,36 +9725,23 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+     // Is an array item. Insert at the old position
+     left = item.left;
+     right = item;
+-    // find next cloned_redo items
+-    while (left !== null) {
+-      /**
+-       * @type {Item|null}
+-       */
+-      let leftTrace = left;
+-      // trace redone until parent matches
+-      while (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item !== parentItem) {
+-        leftTrace = leftTrace.redone === null ? null : getItemCleanStart(transaction, leftTrace.redone);
+-      }
+-      if (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item === parentItem) {
+-        left = leftTrace;
+-        break
++    // If the parent is a copy, find the next items that have a copy in it.
++    while (left !== null && /** @type {AbstractType<any>} */ (left.parent)._item !== parentItem) {
++      const copies = findCopiesInParent(store, left, parentItem);
++      if (copies.length > 0) {
++        const { client, clock, len } = copies[copies.length - 1];
++        left = getItemCleanEnd(transaction, store, createID(client, clock + len - 1));
++      } else {
++        left = left.left;
        }
-       if (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item === parentItem) {
-         left = leftTrace;
-@@ -9707,6 +9711,7 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
-       // trace redone until parent matches
-       while (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item !== parentItem) {
-         rightTrace = rightTrace.redone === null ? null : getItemCleanStart(transaction, rightTrace.redone);
-+        if (!(rightTrace instanceof Item)) rightTrace = null;
-       }
-       if (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item === parentItem) {
-         right = rightTrace;
-@@ -9724,6 +9729,7 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+-      left = left.left;
+     }
+-    while (right !== null) {
+-      /**
+-       * @type {Item|null}
+-       */
+-      let rightTrace = right;
+-      // trace redone until parent matches
+-      while (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item !== parentItem) {
+-        rightTrace = rightTrace.redone === null ? null : getItemCleanStart(transaction, rightTrace.redone);
+-      }
+-      if (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item === parentItem) {
+-        right = rightTrace;
+-        break
+-      }
+-      right = right.right;
++    if (left !== null && left !== item.left && left.id.client === ownClientID && left.id.clock >= (transaction.beforeState.get(ownClientID) || 0)) {
++      // The item before was restored just now, so its neighbor is known.
++      right = left.right;
++    }
++    while (right !== null && /** @type {AbstractType<any>} */ (right.parent)._item !== parentItem) {
++      const copies = findCopiesInParent(store, right, parentItem);
++      right = copies.length > 0 ? getItemCleanStart(transaction, createID(copies[0].client, copies[0].clock)) : right.right;
+     }
+   } else {
+     right = null;
+@@ -9724,6 +9753,7 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
          left = left.right;
          // follow redone
          while (left.redone) left = getItemCleanStart(transaction, left.redone);
@@ -55,7 +164,7 @@ index 8a343ca9d0a153e95b27ad337e0553a8cc80d5ca..075bd274e40abe10e480421ef8603476
        if (left && left.right !== null) {
          // It is not possible to redo this item because it conflicts with a
 diff --git a/dist/yjs.mjs b/dist/yjs.mjs
-index 1c29ce7fe8f146b78911d0af9a53d1b516e86494..bbbb4e44fded034e2e7caf83a8676bf1a5df4e61 100644
+index 1c29ce7fe8f146b78911d0af9a53d1b516e86494..87ad76fe125c80aa16b13f139c2f350845156854 100644
 --- a/dist/yjs.mjs
 +++ b/dist/yjs.mjs
 @@ -148,7 +148,8 @@ const sortAndMergeDeleteSet = ds => {
@@ -77,7 +186,80 @@ index 1c29ce7fe8f146b78911d0af9a53d1b516e86494..bbbb4e44fded034e2e7caf83a8676bf1
  
  /**
   * @typedef {Object} DocOpts
-@@ -9638,6 +9639,8 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -3481,16 +3482,13 @@ const popStackItem = (undoManager, stack, eventType) => {
+       let performedChange = false;
+       iterateDeletedStructs(transaction, stackItem.insertions, struct => {
+         if (struct instanceof Item) {
+-          if (struct.redone !== null) {
+-            let { item, diff } = followRedone(store, struct.id);
+-            if (diff > 0) {
+-              item = getItemCleanStart(transaction, createID(item.id.client, item.id.clock + diff));
+-            }
+-            struct = item;
+-          }
+-          if (!struct.deleted && scope.some(type => isParentOf(type, /** @type {Item} */ (struct)))) {
+-            itemsToDelete.push(struct);
+-          }
++          findCopies(store, struct.id, struct.length).forEach(({ client, clock, len }) => {
++            iterateStructs(transaction, /** @type {Array<GC|Item>} */ (store.clients.get(client)), clock, len, copy => {
++              if (!copy.deleted && scope.some(type => isParentOf(type, /** @type {Item} */ (copy)))) {
++                itemsToDelete.push(/** @type {Item} */ (copy));
++              }
++            });
++          });
+         }
+       });
+       iterateDeletedStructs(transaction, stackItem.deletions, struct => {
+@@ -9599,6 +9597,48 @@ const splitItem = (transaction, leftItem, diff) => {
+  */
+ const isDeletedByUndoStack = (stack, id) => array.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
+ 
++/**
++ * Undo restores what was deleted as a copy, which can be split, merged with what
++ * was inserted beside it, or deleted and restored again. Find all pieces of the
++ * last copy of a range. What was never restored is its own last copy.
++ *
++ * @param {StructStore} store
++ * @param {ID} id
++ * @param {number} len
++ * @return {Array<{item:Item, client:number, clock:number, len:number}>}
++ */
++const findCopies = (store, { client, clock }, len) => {
++  const copies = [];
++  const ranges = [{ client, clock, len }];
++  while (ranges.length > 0) {
++    const { client, clock, len } = /** @type {{client:number, clock:number, len:number}} */ (ranges.pop());
++    const item = getItem(store, createID(client, clock));
++    const offset = clock - item.id.clock;
++    const n = math.min(len, item.length - offset);
++    if (n < len) ranges.push({ client, clock: clock + n, len: len - n });
++    // What was freed has no copy.
++    if (!(item instanceof Item)) continue
++    if (item.redone === null) {
++      copies.push({ item, client, clock, len: n });
++    } else {
++      ranges.push({ client: item.redone.client, clock: item.redone.clock + offset, len: n });
++    }
++  }
++  return copies;
++};
++
++/**
++ * @param {StructStore} store
++ * @param {Item} item
++ * @param {Item|null} parentItem The last copy of the parent of `item`
++ */
++const findCopiesInParent = (store, item, parentItem) => {
++  // An item stays where it was if its copy is in the same parent. That copy is
++  // somewhere to the left, and gives its own position.
++  if (item.redone === null || getItem(store, item.redone).parent === item.parent) return [];
++  return findCopies(store, item.redone, item.length).filter(copy => /** @type {AbstractType<any>} */ (copy.item.parent)._item === parentItem);
++};
++
+ /**
+  * Redoes the effect of this operation.
+  *
+@@ -9638,6 +9678,8 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
      }
      while (parentItem.redone !== null) {
        parentItem = getItemCleanStart(transaction, parentItem.redone);
@@ -86,23 +268,59 @@ index 1c29ce7fe8f146b78911d0af9a53d1b516e86494..bbbb4e44fded034e2e7caf83a8676bf1
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
-@@ -9655,6 +9658,7 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
-       // trace redone until parent matches
-       while (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item !== parentItem) {
-         leftTrace = leftTrace.redone === null ? null : getItemCleanStart(transaction, leftTrace.redone);
-+        if (!(leftTrace instanceof Item)) leftTrace = null;
+@@ -9646,36 +9688,23 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+     // Is an array item. Insert at the old position
+     left = item.left;
+     right = item;
+-    // find next cloned_redo items
+-    while (left !== null) {
+-      /**
+-       * @type {Item|null}
+-       */
+-      let leftTrace = left;
+-      // trace redone until parent matches
+-      while (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item !== parentItem) {
+-        leftTrace = leftTrace.redone === null ? null : getItemCleanStart(transaction, leftTrace.redone);
+-      }
+-      if (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item === parentItem) {
+-        left = leftTrace;
+-        break
++    // If the parent is a copy, find the next items that have a copy in it.
++    while (left !== null && /** @type {AbstractType<any>} */ (left.parent)._item !== parentItem) {
++      const copies = findCopiesInParent(store, left, parentItem);
++      if (copies.length > 0) {
++        const { client, clock, len } = copies[copies.length - 1];
++        left = getItemCleanEnd(transaction, store, createID(client, clock + len - 1));
++      } else {
++        left = left.left;
        }
-       if (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item === parentItem) {
-         left = leftTrace;
-@@ -9670,6 +9674,7 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
-       // trace redone until parent matches
-       while (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item !== parentItem) {
-         rightTrace = rightTrace.redone === null ? null : getItemCleanStart(transaction, rightTrace.redone);
-+        if (!(rightTrace instanceof Item)) rightTrace = null;
-       }
-       if (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item === parentItem) {
-         right = rightTrace;
-@@ -9687,6 +9692,7 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+-      left = left.left;
+     }
+-    while (right !== null) {
+-      /**
+-       * @type {Item|null}
+-       */
+-      let rightTrace = right;
+-      // trace redone until parent matches
+-      while (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item !== parentItem) {
+-        rightTrace = rightTrace.redone === null ? null : getItemCleanStart(transaction, rightTrace.redone);
+-      }
+-      if (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item === parentItem) {
+-        right = rightTrace;
+-        break
+-      }
+-      right = right.right;
++    if (left !== null && left !== item.left && left.id.client === ownClientID && left.id.clock >= (transaction.beforeState.get(ownClientID) || 0)) {
++      // The item before was restored just now, so its neighbor is known.
++      right = left.right;
++    }
++    while (right !== null && /** @type {AbstractType<any>} */ (right.parent)._item !== parentItem) {
++      const copies = findCopiesInParent(store, right, parentItem);
++      right = copies.length > 0 ? getItemCleanStart(transaction, createID(copies[0].client, copies[0].clock)) : right.right;
+     }
+   } else {
+     right = null;
+@@ -9687,6 +9716,7 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
          left = left.right;
          // follow redone
          while (left.redone) left = getItemCleanStart(transaction, left.redone);
@@ -111,10 +329,67 @@ index 1c29ce7fe8f146b78911d0af9a53d1b516e86494..bbbb4e44fded034e2e7caf83a8676bf1
        if (left && left.right !== null) {
          // It is not possible to redo this item because it conflicts with a
 diff --git a/src/structs/Item.js b/src/structs/Item.js
-index 1b7ba9395a78676d61945f1e64eadc186da7d4b8..08213ce1cc4157b539298abd1ee000891e08fcd6 100644
+index 1b7ba9395a78676d61945f1e64eadc186da7d4b8..9a2ac101aed7add847795f59253ac410e0e53ae0 100644
 --- a/src/structs/Item.js
 +++ b/src/structs/Item.js
-@@ -165,6 +165,8 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
+@@ -27,6 +27,7 @@ import {
+ 
+ import * as error from 'lib0/error'
+ import * as binary from 'lib0/binary'
++import * as math from 'lib0/math'
+ import * as array from 'lib0/array'
+ 
+ /**
+@@ -126,6 +127,48 @@ export const splitItem = (transaction, leftItem, diff) => {
+  */
+ const isDeletedByUndoStack = (stack, id) => array.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id))
+ 
++/**
++ * Undo restores what was deleted as a copy, which can be split, merged with what
++ * was inserted beside it, or deleted and restored again. Find all pieces of the
++ * last copy of a range. What was never restored is its own last copy.
++ *
++ * @param {StructStore} store
++ * @param {ID} id
++ * @param {number} len
++ * @return {Array<{item:Item, client:number, clock:number, len:number}>}
++ */
++export const findCopies = (store, { client, clock }, len) => {
++  const copies = []
++  const ranges = [{ client, clock, len }]
++  while (ranges.length > 0) {
++    const { client, clock, len } = /** @type {{client:number, clock:number, len:number}} */ (ranges.pop())
++    const item = getItem(store, createID(client, clock))
++    const offset = clock - item.id.clock
++    const n = math.min(len, item.length - offset)
++    if (n < len) ranges.push({ client, clock: clock + n, len: len - n })
++    // What was freed has no copy.
++    if (!(item instanceof Item)) continue
++    if (item.redone === null) {
++      copies.push({ item, client, clock, len: n })
++    } else {
++      ranges.push({ client: item.redone.client, clock: item.redone.clock + offset, len: n })
++    }
++  }
++  return copies
++}
++
++/**
++ * @param {StructStore} store
++ * @param {Item} item
++ * @param {Item|null} parentItem The last copy of the parent of `item`
++ */
++const findCopiesInParent = (store, item, parentItem) => {
++  // An item stays where it was if its copy is in the same parent. That copy is
++  // somewhere to the left, and gives its own position.
++  if (item.redone === null || getItem(store, item.redone).parent === item.parent) return []
++  return findCopies(store, item.redone, item.length).filter(copy => /** @type {AbstractType<any>} */ (copy.item.parent)._item === parentItem)
++}
++
+ /**
+  * Redoes the effect of this operation.
+  *
+@@ -165,6 +208,8 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
      }
      while (parentItem.redone !== null) {
        parentItem = getItemCleanStart(transaction, parentItem.redone)
@@ -123,23 +398,59 @@ index 1b7ba9395a78676d61945f1e64eadc186da7d4b8..08213ce1cc4157b539298abd1ee00089
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type
-@@ -182,6 +184,7 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
-       // trace redone until parent matches
-       while (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item !== parentItem) {
-         leftTrace = leftTrace.redone === null ? null : getItemCleanStart(transaction, leftTrace.redone)
-+        if (!(leftTrace instanceof Item)) leftTrace = null
+@@ -173,36 +218,23 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
+     // Is an array item. Insert at the old position
+     left = item.left
+     right = item
+-    // find next cloned_redo items
+-    while (left !== null) {
+-      /**
+-       * @type {Item|null}
+-       */
+-      let leftTrace = left
+-      // trace redone until parent matches
+-      while (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item !== parentItem) {
+-        leftTrace = leftTrace.redone === null ? null : getItemCleanStart(transaction, leftTrace.redone)
+-      }
+-      if (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item === parentItem) {
+-        left = leftTrace
+-        break
++    // If the parent is a copy, find the next items that have a copy in it.
++    while (left !== null && /** @type {AbstractType<any>} */ (left.parent)._item !== parentItem) {
++      const copies = findCopiesInParent(store, left, parentItem)
++      if (copies.length > 0) {
++        const { client, clock, len } = copies[copies.length - 1]
++        left = getItemCleanEnd(transaction, store, createID(client, clock + len - 1))
++      } else {
++        left = left.left
        }
-       if (leftTrace !== null && /** @type {AbstractType<any>} */ (leftTrace.parent)._item === parentItem) {
-         left = leftTrace
-@@ -197,6 +200,7 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
-       // trace redone until parent matches
-       while (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item !== parentItem) {
-         rightTrace = rightTrace.redone === null ? null : getItemCleanStart(transaction, rightTrace.redone)
-+        if (!(rightTrace instanceof Item)) rightTrace = null
-       }
-       if (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item === parentItem) {
-         right = rightTrace
-@@ -214,6 +218,7 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
+-      left = left.left
+     }
+-    while (right !== null) {
+-      /**
+-       * @type {Item|null}
+-       */
+-      let rightTrace = right
+-      // trace redone until parent matches
+-      while (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item !== parentItem) {
+-        rightTrace = rightTrace.redone === null ? null : getItemCleanStart(transaction, rightTrace.redone)
+-      }
+-      if (rightTrace !== null && /** @type {AbstractType<any>} */ (rightTrace.parent)._item === parentItem) {
+-        right = rightTrace
+-        break
+-      }
+-      right = right.right
++    if (left !== null && left !== item.left && left.id.client === ownClientID && left.id.clock >= (transaction.beforeState.get(ownClientID) || 0)) {
++      // The item before was restored just now, so its neighbor is known.
++      right = left.right
++    }
++    while (right !== null && /** @type {AbstractType<any>} */ (right.parent)._item !== parentItem) {
++      const copies = findCopiesInParent(store, right, parentItem)
++      right = copies.length > 0 ? getItemCleanStart(transaction, createID(copies[0].client, copies[0].clock)) : right.right
+     }
+   } else {
+     right = null
+@@ -214,6 +246,7 @@ export const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemo
          left = left.right
          // follow redone
          while (left.redone) left = getItemCleanStart(transaction, left.redone)
@@ -174,3 +485,42 @@ index d5165426f2314fc3c2388e64841e7cd6498a92a9..4bb2e5a8b79bb59f08a011af77e69af8
  
  /**
   * @typedef {Object} DocOpts
+diff --git a/src/utils/UndoManager.js b/src/utils/UndoManager.js
+index a3645cd87b04ee20f2e74649e392a63124234499..9d72a1f6a53bdc23c42bcd739d11133803d8a8fb 100644
+--- a/src/utils/UndoManager.js
++++ b/src/utils/UndoManager.js
+@@ -6,8 +6,8 @@ import {
+   createID,
+   redoItem,
+   isParentOf,
+-  followRedone,
+-  getItemCleanStart,
++  findCopies,
++  iterateStructs,
+   isDeleted,
+   addToDeleteSet,
+   YEvent, Transaction, Doc, Item, GC, DeleteSet, AbstractType // eslint-disable-line
+@@ -74,16 +74,13 @@ const popStackItem = (undoManager, stack, eventType) => {
+       let performedChange = false
+       iterateDeletedStructs(transaction, stackItem.insertions, struct => {
+         if (struct instanceof Item) {
+-          if (struct.redone !== null) {
+-            let { item, diff } = followRedone(store, struct.id)
+-            if (diff > 0) {
+-              item = getItemCleanStart(transaction, createID(item.id.client, item.id.clock + diff))
+-            }
+-            struct = item
+-          }
+-          if (!struct.deleted && scope.some(type => isParentOf(type, /** @type {Item} */ (struct)))) {
+-            itemsToDelete.push(struct)
+-          }
++          findCopies(store, struct.id, struct.length).forEach(({ client, clock, len }) => {
++            iterateStructs(transaction, /** @type {Array<GC|Item>} */ (store.clients.get(client)), clock, len, copy => {
++              if (!copy.deleted && scope.some(type => isParentOf(type, /** @type {Item} */ (copy)))) {
++                itemsToDelete.push(/** @type {Item} */ (copy))
++              }
++            })
++          })
+         }
+       })
+       iterateDeletedStructs(transaction, stackItem.deletions, struct => {

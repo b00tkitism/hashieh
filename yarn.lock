@@ -33747,10 +33747,10 @@ __metadata:
 
 "yjs@patch:yjs@npm%3A13.6.21#~/.yarn/patches/yjs-npm-13.6.21-c9f1f3397c.patch":
   version: 13.6.21
-  resolution: "yjs@patch:yjs@npm%3A13.6.21#~/.yarn/patches/yjs-npm-13.6.21-c9f1f3397c.patch::version=13.6.21&hash=b287af"
+  resolution: "yjs@patch:yjs@npm%3A13.6.21#~/.yarn/patches/yjs-npm-13.6.21-c9f1f3397c.patch::version=13.6.21&hash=6985e3"
   dependencies:
     lib0: "npm:^0.2.98"
-  checksum: 10/c1bff64435ca92776bbfdef3d522430533cc37fbf2dfeba406f0b909ba5b6b24af70dcb19f8b8a4d9773cb3a002f6d0b3400025a1fe11d1646150b249e679f60
+  checksum: 10/ad152ad74d3583dee64945a8d342bda79282b0ddf2a116bf065a174f3935f4bc80abadc22a2abfc85ec25791c937bcbded142d14ec9c89daa70a35331ad1f3fd
   languageName: node
   linkType: hard
 

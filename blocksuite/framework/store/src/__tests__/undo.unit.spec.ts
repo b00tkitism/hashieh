@@ -116,6 +116,156 @@ test('Undo does not restore what an earlier step deleted, with two stores of a n
   expect(page.lines()).toEqual(names);
 });
 
+/** A line of a new note, and each change of it as one step. */
+function openLine(text: string) {
+  const page = open(1);
+  const [id] = page.ids();
+  const line = () => page.textOf(id);
+  line()?.clear();
+  line()?.insert(text, 0);
+  page.store.resetHistory();
+  return {
+    ...page,
+    line,
+    text: () => line()?.toString(),
+    type: (what: string, at: number) =>
+      page.step(() => line()?.insert(what, at)),
+    erase: (at: number, length: number) =>
+      page.step(() => line()?.delete(at, length)),
+    remove: () => page.step(() => page.store.deleteBlock(id)),
+    undo: page.store.undo,
+  };
+}
+
+test('Undo of a deleted line restores all of its text', () => {
+  const short = openLine('12');
+  short.type('xyz', 1);
+  short.erase(4, 1);
+  short.undo();
+  expect(short.text()).toBe('1xyz2');
+  short.remove();
+  short.undo();
+  expect(short.text()).toBe('1xyz2');
+
+  const hello = openLine('Hello');
+  hello.type('XY', 2);
+  hello.erase(4, 3);
+  hello.undo();
+  hello.remove();
+  hello.undo();
+  expect(hello.text()).toBe('HeXYllo');
+  const reopened = new Y.Doc();
+  Y.applyUpdate(reopened, Y.encodeStateAsUpdate(hello.spaceDoc));
+  expect(reopened.getMap('blocks').toJSON()).toEqual(hello.data());
+});
+
+test('Undo of typing removes all of it after it was erased, restored and split', () => {
+  const page = openLine('[]');
+  page.type('abc', 1);
+  page.erase(1, 3);
+  page.undo();
+  page.type('X', 2);
+  expect(page.text()).toBe('[aXbc]');
+  page.undo();
+  expect(page.text()).toBe('[abc]');
+  page.undo();
+  expect(page.text()).toBe('[]');
+  expect(page.store.canUndo).toBe(false);
+});
+
+test('Undo restores letters in their old order in a line that came back', () => {
+  const page = openLine('P12');
+  page.erase(2, 1);
+  page.remove();
+  page.undo();
+  page.erase(0, 1);
+  page.undo();
+  expect(page.text()).toBe('P1');
+  page.undo();
+  expect(page.text()).toBe('P12');
+});
+
+test('Undo gives the state before each step, and Redo the one after it', () => {
+  // Without the app's patch, about every tenth round fails.
+  for (let round = 1; round <= 60; round++) {
+    let seed = round;
+    const random = (max: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % max;
+    };
+    const page = open(1);
+    const { store, note, ids, textOf } = page;
+    const { undoManager } = store.history;
+    const change = () => {
+      const all = ids();
+      const id = all[random(all.length || 1)];
+      const text = id && textOf(id);
+      const kind = random(9);
+      if (!text || kind === 0) {
+        const added = store.addBlock(
+          'affine:paragraph',
+          {},
+          note,
+          random(all.length + 1)
+        );
+        textOf(added)?.insert('new', 0);
+      } else if (kind < 3) {
+        store.deleteBlock(id);
+      } else if (kind < 4 && all.length > 1) {
+        const others = all.filter(other => other !== id);
+        store.moveBlocks([id], note, others[random(others.length)]);
+      } else if (kind < 7 || text.length === 0) {
+        text.insert('uvw'.slice(random(3)), random(text.length + 1));
+      } else {
+        const at = random(text.length);
+        text.delete(at, Math.min(1 + random(3), text.length - at));
+      }
+    };
+    /** What the note was before the step of each entry of the history. */
+    const before = { undo: [] as unknown[], redo: [] as unknown[] };
+    const stacks = {
+      undo: () => undoManager.undoStack.length,
+      redo: () => undoManager.redoStack.length,
+    };
+    const go = (what: 'undo' | 'redo', back: 'undo' | 'redo') => {
+      const now = page.data();
+      const count = stacks[what]();
+      const countBack = stacks[back]();
+      store[what]();
+      // Steps without anything to undo are skipped.
+      const left = stacks[what]();
+      expect(page.data(), `round ${round}`).toEqual(
+        left < count ? before[what][left] : now
+      );
+      before[what].length = left;
+      if (stacks[back]() > countBack) {
+        before[back][countBack] = now;
+      }
+    };
+    for (let i = 0; i < 20; i++) {
+      const kind = random(10);
+      if (kind < 6) {
+        const now = page.data();
+        const count = stacks.undo();
+        page.step(change);
+        if (stacks.undo() > count) {
+          before.undo[count] = now;
+        }
+      } else if (kind < 9) {
+        go('undo', 'redo');
+      } else {
+        go('redo', 'undo');
+      }
+    }
+    while (stacks.undo() > 0) {
+      go('undo', 'redo');
+    }
+    while (stacks.redo() > 0) {
+      go('redo', 'undo');
+    }
+  }
+}, 20_000);
+
 /**
  * Two people edit and undo at random, and something writes without a step for
  * Undo. Without `gc`, Yjs frees nothing, so that Undo finds every copy.
