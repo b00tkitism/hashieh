@@ -353,14 +353,21 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
           }
 
           if (opts?.restoredAfterPan && state.index !== undefined) {
-            // The toolbar before the pause was another element. Its frame can
-            // have been deleted since.
+            // The toolbar before the pause was another element.
             this._currentFrameIndex = clamp(
               state.index,
               0,
               Math.max(0, this._frames.length - 1)
             );
             state.index = undefined;
+            if (!this._frames.some(({ id }) => id === state.frame)) {
+              // It was deleted since. Show the one that took its place.
+              queueMicrotask(() => {
+                if (this.isConnected) {
+                  this._moveToCurrentFrame(true);
+                }
+              });
+            }
           }
           this._cachedIndex = this._currentFrameIndex;
           this._navigatorMode = opts?.mode ?? this._navigatorMode;
@@ -404,7 +411,48 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    this._state.index = this._currentFrameIndex;
+    const state = this._state;
+    state.index = this._currentFrameIndex;
+    if (!state.hasEnded) {
+      state.frame = this._frames[state.index]?.id;
+      this._watchPause(state);
+    }
+  }
+
+  /**
+   * While the hand tool moves the view, there is no toolbar that could hear
+   * Escape. The tool comes back all the same once the key is released.
+   */
+  private _watchPause(state: PresentationState) {
+    const { currentToolOption$ } = this.gfx.tool;
+    if (currentToolOption$.peek()?.toolType !== PanTool) {
+      return;
+    }
+    const { edgeless } = this;
+    const isFull = this._fullScreenMode;
+    const controller = new AbortController();
+    const stop = effect(() => {
+      const toolType = currentToolOption$.value?.toolType;
+      if (toolType === PanTool) {
+        return;
+      }
+      if (toolType !== PresentTool) {
+        state.hasEnded = true;
+      }
+      controller.abort();
+    });
+    controller.signal.addEventListener('abort', stop);
+    document.addEventListener(
+      'fullscreenchange',
+      () => {
+        if (!edgeless.isConnected) {
+          controller.abort();
+        } else if (isFull && !leaving && !document.fullscreenElement) {
+          state.hasEnded = true;
+        }
+      },
+      { signal: controller.signal }
+    );
   }
 
   override firstUpdated() {
@@ -620,6 +668,7 @@ type PresentationState = {
   hasEnded: boolean;
   /** The frame at which the last toolbar was when it left the page. */
   index?: number;
+  frame?: string;
 };
 const states = new WeakMap<object, PresentationState>();
 
