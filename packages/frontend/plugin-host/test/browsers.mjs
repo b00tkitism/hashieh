@@ -105,6 +105,25 @@ if (!sdk) {
   console.log('Without --sdk, not run:', needSdk.join(', '));
 }
 
+/** GitHub shows its log only to who is signed in, but this to everyone. */
+function report(name, result, output) {
+  if (!process.env.GITHUB_ACTIONS) {
+    return;
+  }
+  const lines = output.trim().split('\n');
+  const at = lines.findIndex(line => /^not ok|Error\b/.test(line));
+  const text = [
+    result,
+    ...(at < 0 ? lines.slice(-20) : lines.slice(at, at + 20)),
+  ]
+    .join('\n')
+    .slice(0, 3000)
+    .replaceAll('%', '%25')
+    .replaceAll('\r', '%0D')
+    .replaceAll('\n', '%0A');
+  console.log(`::error title=${name}::${text}`);
+}
+
 function run(name) {
   const args = [`${import.meta.dirname}/${name}.mjs`];
   if (needSdk.includes(name)) {
@@ -129,6 +148,7 @@ function run(name) {
       console.log(`${name}: ${result}, ${seconds} s`);
       if (code !== 0) {
         console.log(output.slice(-20_000));
+        report(name, `${result}, ${seconds} s`, output);
       }
       done(code === 0 ? [] : [name]);
     });

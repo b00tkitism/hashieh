@@ -298,14 +298,19 @@ jobs:
             sdk=("--sdk=$PWD/extensions")
           fi
           node packages/frontend/plugin-host/test/browsers.mjs $ENGINE "${sdk[@]}"
-      - run: yarn affine @affine/web build
-      - run: node packages/frontend/plugin-host/test/catalog-ui.mjs $ENGINE
-      - run: node packages/frontend/plugin-host/test/views.mjs $ENGINE
+      # One failure is not to hide the others.
+      - id: web
+        if: '!cancelled()'
+        run: yarn affine @affine/web build
+      - if: "!cancelled() && steps.web.outcome == 'success'"
+        run: node packages/frontend/plugin-host/test/catalog-ui.mjs $ENGINE
+      - if: "!cancelled() && steps.web.outcome == 'success'"
+        run: node packages/frontend/plugin-host/test/views.mjs $ENGINE
       - name: Break a provider while its real consumers run
-        if: env.EXTENSIONS_REPO != ''
+        if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != ''"
         run: npm --prefix extensions run --if-present test:interop -- .. --browser $ENGINE
       - name: Run every demo of the showcase
-        if: env.EXTENSIONS_REPO != '' && matrix.engine == 'chromium'
+        if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != '' && matrix.engine == 'chromium'"
         run: node extensions/test/integration/showcase.mjs .
   web-regressions:
     needs: upstream
