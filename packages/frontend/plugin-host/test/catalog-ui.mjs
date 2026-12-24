@@ -471,7 +471,15 @@ async function run() {
     }
     context.setDefaultTimeout(45000);
     context.on('page', page =>
-      page.on('pageerror', error => errors.push(error.message))
+      page.on('pageerror', ({ message }) => {
+        // What WebKit says of everything that a closing page was still loading.
+        if (
+          engine !== webkit ||
+          !message.endsWith(' due to access control checks.')
+        ) {
+          errors.push(message);
+        }
+      })
     );
     await context.addInitScript(() => {
       if (location.protocol !== 'https:') {
