@@ -2769,6 +2769,149 @@ await check('the caret goes back to a place it was at before', async page => {
   assert.deepEqual(await texts(page), ['first line', 'second line']);
 });
 
+/** A table, and controls in the note and beside it that take the focus. */
+const addControls = async page => {
+  const table = await page.evaluate(() => {
+    const table = addTable('a');
+    const image = stores.a.getModelById(addImage('a'));
+    stores.a.updateBlock(image, { caption: 'caption' });
+    addDatabase('a');
+    const aside = document.createElement('aside');
+    aside.innerHTML = '<input id="beside"><button id="button">Press</button>';
+    aside.style.cssText = 'position:fixed;right:0;bottom:0';
+    document.body.append(aside);
+    return table;
+  });
+  await cellText(page, 1).waitFor();
+  const controls = {
+    field: page.locator('#beside'),
+    button: page.locator('#button'),
+    caption: page.locator('.block-caption-editor'),
+    'database title': page.locator('affine-database-title textarea').first(),
+  };
+  await controls['database title'].waitFor();
+  return { table, controls };
+};
+
+await check(
+  'a click beside the text of a cell goes to the cell',
+  async page => {
+    await single(page);
+    const { table, controls } = await addControls(page);
+    const cell = page.locator('affine-table-cell td').first();
+    let wanted = 'one cell';
+    for (const [name, control] of Object.entries(controls)) {
+      for (const corner of ['start', 'end']) {
+        await clickEnd(page, cellText(page, 0));
+        await control.click();
+        await settle(page);
+        const { x, y, width, height } = await cell.boundingBox();
+        await (corner === 'start'
+          ? page.mouse.click(x + 3, y + 3)
+          : page.mouse.click(x + width - 6, y + height - 6));
+        await settle(page);
+        await typeText(page, '!');
+        wanted += '!';
+        assert.deepEqual(
+          [await cellTexts(page, table), await texts(page)],
+          [
+            [wanted, 'other cell'],
+            ['first line', 'second line'],
+          ],
+          `from the ${name} to the ${corner}`
+        );
+      }
+    }
+  }
+);
+
+for (const [before, keys] of [
+  [[], ['ArrowUp']],
+  [[], ['Home', 'ArrowLeft']],
+  [['line', 'field'], ['ArrowUp']],
+  [['title', 'caption'], ['ArrowUp']],
+  [
+    ['title', 'caption'],
+    ['Home', 'ArrowLeft'],
+  ],
+]) {
+  const name = [...before, 'a cell', ...keys].join(', ');
+  await check(`one key leaves a cell: ${name}`, async page => {
+    await single(page);
+    const { table, controls } = await addControls(page);
+    const places = {
+      ...controls,
+      line: line(page, 'left', 1),
+      title: titleText(page),
+    };
+    for (const place of before) {
+      await places[place].click();
+      await settle(page);
+    }
+    await cellText(page, 0).click();
+    await settle(page);
+    await press(page, ...keys);
+    await typeText(page, 'Z');
+    assert.deepEqual(await cellTexts(page, table), ['one cell', 'other cell']);
+    const [first, second] = await texts(page);
+    assert.equal(first, 'first line');
+    // ArrowUp keeps the distance from the left, which depends on the font.
+    if (keys.includes('ArrowLeft')) assert.equal(second, 'second lineZ');
+    assert.match(second, /Z/);
+    assert.equal(second.replace('Z', ''), 'second line');
+  });
+}
+
+await check(
+  'a cell does not take the keys of a field in the note',
+  async page => {
+    await single(page);
+    const { table } = await addControls(page);
+    await page.evaluate(() => {
+      const box = document.createElement('div');
+      box.contentEditable = 'false';
+      box.innerHTML = '<input id="inside">';
+      box.style.cssText = 'position:fixed;right:0;bottom:40px';
+      document.querySelector('affine-page-root').append(box);
+    });
+    for (const key of ['Tab', 'Shift+Tab']) {
+      await clickEnd(page, cellText(page, key === 'Tab' ? 0 : 1));
+      await page.locator('#inside').click();
+      await settle(page);
+      await press(page, key);
+      const isInCell = await page.evaluate(
+        () => !!document.activeElement.closest('affine-table-cell')
+      );
+      assert.ok(!isInCell, key);
+      assert.deepEqual(await cellTexts(page, table), [
+        'one cell',
+        'other cell',
+      ]);
+    }
+  }
+);
+
+await check(
+  'a cell does not take the focus from a selected block',
+  async page => {
+    await single(page);
+    const { table } = await addControls(page);
+    // The editor selects the block, and takes the focus out of the field.
+    await page.evaluate(() => {
+      const field = document.createElement('input');
+      field.id = 'inside';
+      document.querySelector('affine-image').append(field);
+    });
+    await clickEnd(page, cellText(page, 0));
+    await page.locator('#inside').click();
+    await settle(page);
+    await typeText(page, 'Z');
+    await press(page, 'Backspace');
+    assert.deepEqual(await cellTexts(page, table), ['one cell', 'other cell']);
+    assert.ok(!(await lines(page)).includes('affine:image'));
+  }
+);
+
 await check(
   'a cell selected backwards stays so after a late paste elsewhere',
   async page => {
