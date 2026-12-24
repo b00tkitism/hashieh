@@ -235,8 +235,10 @@ async function finger(page, context) {
     };
   }
   let at;
-  const send = (type, x, y) =>
-    page.evaluate(
+  let last;
+  const send = (type, x, y) => {
+    last = [x, y];
+    return page.evaluate(
       ([type, x, y, start]) => {
         const target = document.elementFromPoint(...start);
         target.dispatchEvent(
@@ -254,13 +256,14 @@ async function finger(page, context) {
       },
       [type, x, y, at]
     );
+  };
   return {
     down: (x, y) => {
       at = [x, y];
       return send('pointerdown', x, y);
     },
     move: (x, y) => send('pointermove', x, y),
-    up: () => send('pointerup', ...at),
+    up: () => send('pointerup', ...last),
   };
 }
 const slide = async (hand, from, to) => {
@@ -2065,10 +2068,11 @@ for (const key of ['Enter', 'Escape']) {
 const { outputFiles: libraries } = await build({
   stdin: {
     contents: `
-      import { html, LitElement } from 'lit';
+      import { html, LitElement, render } from 'lit';
+      import { repeat } from 'lit/directives/repeat.js';
       import { createElement } from 'react';
       import { createRoot } from 'react-dom/client';
-      Object.assign(window, { html, LitElement, createElement, createRoot });
+      Object.assign(window, { html, LitElement, render, repeat, createElement, createRoot });
     `,
     resolveDir: import.meta.dirname,
   },
@@ -2319,6 +2323,19 @@ for (const way of isWebKit ? ['mouse'] : ['mouse', 'finger']) {
   }
 }
 
+/** Checks that run side by side, as they mostly wait. */
+const waiting = [];
+const later = (...args) => waiting.push(() => check(...args));
+async function together(jobs, limit) {
+  const left = [...jobs];
+  const work = async () => {
+    for (let job = left.shift(); job; job = left.shift()) {
+      await job();
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, work));
+}
+
 for (const [then, expected] of Object.entries({
   waits: 'a',
   'clicks the page': 'body',
@@ -2330,9 +2347,11 @@ for (const [then, expected] of Object.entries({
   'confirms it in a dialog': 'a',
   'confirms it in an element with the role of one': 'a',
   'confirms it in a web component': 'a',
-  'confirms it with a button': 'a',
+  // Only a dialog can be known to ask about the move. A plugin whose own button
+  // in the page does has to set the focus itself.
+  'confirms it with a button': 'body',
 })) {
-  await check(
+  later(
     `focus after a move that is drawn late, when the user ${then}`,
     async page => {
       await page.evaluate(then => {
@@ -2423,16 +2442,16 @@ for (const late of [0, 300]) {
   for (const by of ['keyboard', 'mouse']) {
     for (const [then, expected] of Object.entries({
       'clicks a card of the other list': 'b',
-      'presses a card that is drawn again at once': 'b',
+      // The card is gone before the press can give it the focus.
+      'presses a card that is drawn again at once': 'body',
       'goes to a card of the other list by key': 'b',
       'clicks a card of a list inside a card': 'y',
       'clicks a field beside the lists': 'body',
       'clicks a field in a card': 'body',
       'clicks a tool that keeps the focus': 'a',
-      // Before the move is drawn, a button may be there to confirm it.
-      'clicks a button beside the lists': late ? 'a' : 'body',
+      'clicks a button beside the lists': 'body',
     })) {
-      await check(
+      later(
         `focus after a move by ${by} drawn after ${late} ms, when the user ${then} and all is drawn again`,
         async page => {
           await page.evaluate(late => {
@@ -2550,6 +2569,771 @@ for (const late of [0, 300]) {
       );
     }
   }
+}
+
+// The plugin asks about each move, or is slow to draw it. Then a key says which
+// item has the focus: Delete is to reach the one that the user is on, or none.
+const asked = (page, options) =>
+  page.evaluate(({ ask, late, handle }) => {
+    window.data = { todo: ['c', 'b', 'a'], done: ['d', 'e'], in: ['x', 'y'] };
+    window.deleted = [];
+    const view = document.createElement('div');
+    view.innerHTML =
+      '<style>li { padding: 12px; width: 200px }</style><ul id="todo"></ul><ul id="done"></ul><ul id="in"></ul>';
+    document.body.append(view);
+    const lists = {};
+    for (const id of ['in', 'todo', 'done'])
+      lists[id] = view.querySelector('#' + id);
+    window.draw = () => {
+      for (const [name, list] of Object.entries(lists)) {
+        list.replaceChildren(
+          ...data[name].map(id => {
+            const card = document.createElement('li');
+            card.dataset.sortId = id;
+            card.innerHTML = handle ? `<b class="grip">=</b>${id}` : id;
+            card.onkeydown = event => {
+              const on = handle ? card.firstChild : card;
+              if (event.key === 'Delete' && event.target === on)
+                deleted.push(id);
+            };
+            if (id === 'd') card.append(lists.in);
+            return card;
+          })
+        );
+      }
+    };
+    /** A question that the plugin draws itself, over the page or in it. */
+    const own = kind =>
+      new Promise(resolve => {
+        const box = document.createElement(kind === 'modal' ? 'dialog' : 'div');
+        if (kind === 'role') box.setAttribute('role', 'dialog');
+        const ok = document.createElement('button');
+        ok.textContent = 'plugins.ok';
+        ok.onclick = () => {
+          box.remove();
+          resolve(true);
+        };
+        box.append(ok);
+        document.body.append(box);
+        box.showModal?.();
+        ok.focus();
+      });
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    for (const [name, list] of Object.entries(lists)) {
+      ui.sortable(list, {
+        items: 'li',
+        group: name === 'in' ? undefined : 'board',
+        handle: handle ? '.grip' : undefined,
+        async onMove(id, to) {
+          const change = () => {
+            for (const ids of Object.values(data)) {
+              if (ids.includes(id)) ids.splice(ids.indexOf(id), 1);
+            }
+            const ids = data[to.container];
+            ids.splice(to.before ? ids.indexOf(to.before) : ids.length, 0, id);
+            draw();
+          };
+          if (ask === 'drawn first') change();
+          if (ask?.startsWith('after')) await wait(parseInt(ask.slice(6)));
+          if (
+            ask &&
+            !(await (/own/.test(ask)
+              ? own(ask.slice(4))
+              : ui.confirm('Move it?')))
+          )
+            return;
+          if (late) await wait(late);
+          if (ask !== 'drawn first') change();
+        },
+      });
+    }
+    draw();
+  }, options);
+const onCard = page =>
+  page.evaluate(() => {
+    const at = document.activeElement;
+    return at.closest('li')?.dataset.sortId ?? at.localName;
+  });
+const deletes = async page => {
+  await page.keyboard.press('Delete');
+  return page.evaluate(() => deleted);
+};
+
+for (const ask of [
+  'at once',
+  'after 0 ms',
+  'after 50 ms',
+  'drawn first',
+  'own modal',
+  'own role',
+  'own button',
+]) {
+  for (const key of ['ArrowUp', 'ArrowRight', 'mouse']) {
+    for (const answer of ['Enter', 'click', 'slowly']) {
+      // A question in the page itself has the time of any other late move.
+      if (ask === 'own button' && answer === 'slowly') continue;
+      const [late, handle] = [answer === 'click' ? 200 : 0, key === 'mouse'];
+      later(
+        `focus after a move by ${key} that is confirmed by ${answer}, asked ${ask}`,
+        async page => {
+          await asked(page, { ask, late, handle });
+          if (key === 'mouse') {
+            const grip = async id => {
+              const box = await item(page, id).locator('.grip').boundingBox();
+              return [box.x + box.width / 2, box.y + box.height / 2];
+            };
+            const [from, to] = [await grip('a'), await grip('e')];
+            await page.mouse.move(...from);
+            await page.mouse.down();
+            await page.mouse.move(to[0], to[1] - 4, { steps: 4 });
+            await page.mouse.up();
+            // A click right after the drop is taken for a part of the drag.
+            await page.waitForTimeout(60);
+          } else {
+            await item(page, 'a').focus();
+            for (const press of [' ', key, ' '])
+              await page.keyboard.press(press);
+          }
+          const ok = page.getByText('plugins.ok');
+          await ok.waitFor();
+          if (answer === 'slowly') await page.waitForTimeout(2500);
+          if (answer === 'click') await ok.click();
+          else {
+            await ok.focus();
+            await page.keyboard.press('Enter');
+          }
+          await page.waitForTimeout(late + 250);
+          assert.deepEqual(
+            await page.evaluate(() => data),
+            key === 'ArrowUp'
+              ? { todo: ['c', 'a', 'b'], done: ['d', 'e'], in: ['x', 'y'] }
+              : {
+                  todo: ['c', 'b'],
+                  done: key === 'mouse' ? ['d', 'a', 'e'] : ['d', 'e', 'a'],
+                  in: ['x', 'y'],
+                }
+          );
+          // A button of the page can be any button, so a press on it leaves the
+          // moved item, and the focus goes with the button.
+          assert.deepEqual(
+            [await onCard(page), ...(await deletes(page))],
+            ask === 'own button' ? ['body'] : ['a', 'a']
+          );
+        }
+      );
+    }
+  }
+}
+
+for (const [then, expected] of Object.entries({
+  'clicks another card and then the moved one': 'a',
+  'tabs to another card and back': 'a',
+  'tabs to another card': 'b',
+  'clicks another card': 'b',
+  'refuses it': 'a',
+  'confirms it and clicks the page': 'body',
+  'confirms it and clicks another card': 'b',
+  'is in a field of another dialog that is drawn again': 'body',
+})) {
+  later(
+    `focus after a move to another list that is drawn late, when the user ${then}`,
+    async page => {
+      const ask = /refuses|confirms/.test(then) ? 'at once' : undefined;
+      await asked(page, { ask, late: 500 });
+      await page.evaluate(() => {
+        const panel = document.createElement('div');
+        panel.setAttribute('role', 'dialog');
+        panel.innerHTML = '<input id="other">';
+        document.body.append(panel);
+      });
+      await item(page, 'a').focus();
+      for (const key of [' ', 'ArrowRight', ' '])
+        await page.keyboard.press(key);
+      if (then.startsWith('refuses')) await page.keyboard.press('Escape');
+      if (then.startsWith('confirms')) await page.keyboard.press('Enter');
+      if (then.startsWith('tabs')) {
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await onCard(page), 'b');
+        if (then.endsWith('back')) await page.keyboard.press('Tab');
+      }
+      if (then.includes('another card') && !then.startsWith('tabs'))
+        await item(page, 'b').click();
+      if (then.includes('the moved one')) await item(page, 'a').click();
+      if (then.endsWith('the page')) await page.mouse.click(900, 600);
+      if (then.startsWith('is in')) await page.locator('#other').click();
+      await page.waitForTimeout(700);
+      if (then.startsWith('is in')) {
+        assert.equal(await onCard(page), 'input');
+        await page.evaluate(() => {
+          const panel = document.querySelector('#other').parentElement;
+          panel.innerHTML = '<input id="other">';
+          draw();
+        });
+        await page.waitForTimeout(250);
+      }
+      // Drawn once more, unless that would hide where the first one put the focus.
+      if (then !== 'tabs to another card' && !then.startsWith('is in'))
+        await page.evaluate(() => draw());
+      await page.waitForTimeout(50);
+      assert.deepEqual(
+        [await onCard(page), ...(await deletes(page))],
+        expected === 'body' ? ['body'] : [expected, expected]
+      );
+    }
+  );
+}
+
+for (const late of [0, 200]) {
+  for (const by of ['key', 'click']) {
+    later(
+      `focus after a move in a list inside a card, drawn after ${late} ms, when the user goes to that card by ${by}`,
+      async page => {
+        await asked(page, { late });
+        await item(page, 'y').focus();
+        for (const key of [' ', 'ArrowUp', ' ']) await page.keyboard.press(key);
+        for (
+          let left = 4;
+          by === 'key' && left && (await onCard(page)) !== 'd';
+          left--
+        )
+          await page.keyboard.press('Shift+Tab');
+        if (by === 'click')
+          await item(page, 'd').click({ position: { x: 5, y: 5 } });
+        assert.equal(await onCard(page), 'd');
+        await page.waitForTimeout(late);
+        await page.evaluate(() =>
+          document.addEventListener('keyup', () => draw(), { once: true })
+        );
+        await page.keyboard.press('Shift');
+        await page.waitForTimeout(50);
+        assert.deepEqual(
+          [await onCard(page), ...(await deletes(page))],
+          ['d', 'd']
+        );
+      }
+    );
+  }
+}
+
+// The focus belongs to an item, also when nothing was moved.
+later(
+  'an item that is drawn again keeps the focus and the scroll',
+  async page => {
+    await asked(page, {});
+    await page.evaluate(() => (document.body.style.height = '3000px'));
+    await item(page, 'b').focus();
+    await page.evaluate(() => {
+      scrollTo(0, 1500);
+      draw();
+    });
+    await page.waitForTimeout(50);
+    assert.equal(await page.evaluate(() => scrollY), 1500);
+    assert.deepEqual(
+      [await onCard(page), ...(await deletes(page))],
+      ['b', 'b']
+    );
+  }
+);
+later('an item that is gone after a redraw is forgotten', async page => {
+  await asked(page, {});
+  await item(page, 'b').focus();
+  await page.evaluate(() => {
+    data.todo = ['c', 'a'];
+    draw();
+  });
+  await page.waitForTimeout(50);
+  assert.equal(await onCard(page), 'body');
+  await page.evaluate(() => {
+    data.todo = ['c', 'b', 'a'];
+    draw();
+  });
+  await page.waitForTimeout(50);
+  assert.deepEqual([await onCard(page), ...(await deletes(page))], ['body']);
+});
+later(
+  'Tab inside the question about a move does not end the wait',
+  async page => {
+    await asked(page, { ask: 'own role', late: 100 });
+    await item(page, 'a').focus();
+    for (const key of [' ', 'ArrowRight', ' ']) await page.keyboard.press(key);
+    const ok = page.getByText('plugins.ok');
+    await ok.evaluate(ok => {
+      const no = document.createElement('input');
+      ok.before(no);
+      no.focus();
+    });
+    await page.keyboard.press('Tab');
+    await ok.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    assert.deepEqual(
+      [await onCard(page), ...(await deletes(page))],
+      ['a', 'a']
+    );
+  }
+);
+later('the focus follows an item in a shadow root', async page => {
+  await page.evaluate(() => {
+    let ids = ['a', 'b', 'c'];
+    const host = document.createElement('div');
+    const list = document.createElement('ul');
+    host.attachShadow({ mode: 'open' }).append(list);
+    document.body.append(host);
+    window.focusedId = () => host.shadowRoot.activeElement?.dataset.sortId;
+    window.draw = () =>
+      list.replaceChildren(
+        ...ids.map(id => {
+          const item = document.createElement('li');
+          item.dataset.sortId = item.textContent = id;
+          return item;
+        })
+      );
+    ui.sortable(list, {
+      items: 'li',
+      onMove(id, { before }) {
+        ids = ids.filter(other => other !== id);
+        ids.splice(before ? ids.indexOf(before) : ids.length, 0, id);
+        setTimeout(draw, 100);
+      },
+    });
+    draw();
+  });
+  const focusedId = () => page.evaluate(() => focusedId());
+  await item(page, 'a').focus();
+  for (const key of [' ', 'ArrowDown', ' ']) await page.keyboard.press(key);
+  await page.waitForTimeout(200);
+  assert.equal(await focusedId(), 'a');
+  await page.keyboard.press('Tab');
+  assert.equal(await focusedId(), 'c');
+  await page.evaluate(() => draw());
+  await page.waitForTimeout(50);
+  assert.equal(await focusedId(), 'c');
+});
+
+await together(waiting, isWebKit ? 4 : 16);
+
+// Every way to move an item, with everything the user may do before and between
+// the redraws. The focus belongs to the item that was moved last or that the user
+// went to since, whatever element it has. Losing it to the page is a nuisance.
+// Another item getting the next key loses data, so that is checked separately,
+// right after each change of the page.
+const table = {
+  by: ['keyboard', 'mouse', 'touch'],
+  // The item, the list it goes to, and the list that is around its new place.
+  where: {
+    'the same list': ['a', 'todo'],
+    'another list': ['a', 'done'],
+    'a list in a card': ['x', 'in'],
+    'another list, in a card': ['a', 'in'],
+  },
+  drawn: [
+    'at once',
+    'late',
+    'twice',
+    'in two steps',
+    'after a confirmation',
+    'late after a confirmation',
+  ],
+  does: [
+    'waits',
+    'clicks an item of the same list',
+    'clicks an item of another list',
+    'clicks the card around a list',
+    'clicks a field',
+    'clicks a button that redraws',
+    'presses an item that is redrawn at once',
+    'presses Tab',
+    'presses Shift+Tab',
+  ],
+  with: ['replaceChildren', 'Lit repeat', 'Lit without keys', 'React'],
+};
+const cells = [];
+for (const by of table.by)
+  for (const [to, [id, list]] of Object.entries(table.where))
+    for (const drawn of table.drawn)
+      for (const does of table.does)
+        for (const library of table.with) {
+          const name = `table: by ${by} to ${to}, drawn ${drawn} with ${library}, the user ${does}`;
+          const [same, other] =
+            id === 'x' ? ['y', 'b'] : ['b', list === 'done' ? 'e' : 'y'];
+          const target = does.includes('same list')
+            ? same
+            : does.includes('another list')
+              ? other
+              : does.includes('the card around')
+                ? 'd'
+                : does.includes('at once')
+                  ? same
+                  : undefined;
+          if (name.includes(only))
+            cells.push({ name, by, id, list, drawn, does, library, target });
+        }
+/** What the next key is to act on. `went` is the item that Tab has reached. */
+function expectedOf({ does, id, target }, went) {
+  if (does === 'waits') return [id];
+  // The browser may find the pressed element gone, and give the page the focus.
+  if (does.includes('at once')) return [target, null];
+  if (target) return [target];
+  return [does.includes('Tab') ? went : null];
+}
+
+/** The page of the table: two lists, and one more in card d. */
+const tablePage = ({ drawn, library, by }) => {
+  document.body.replaceChildren();
+  let data = { todo: ['c', 'b', 'a'], done: ['d', 'e'], in: ['x', 'y'] };
+  const grips = by === 'touch';
+  const view = document.createElement('div');
+  const field = document.createElement('input');
+  const button = document.createElement('button');
+  button.textContent = 'Redraw';
+  document.body.append(field, button, view);
+  // Where the user is: at the item that was moved last or gone to since.
+  const seen = { at: null, wrong: [], went: undefined, moves: [] };
+  const itemAt = element => element?.closest?.('li')?.dataset.sortId ?? null;
+  /** What the next key would act on. */
+  const reach = () => {
+    let hit = null;
+    const on = event => {
+      const item = event.target.closest('li');
+      if (item && event.target === (grips ? item.querySelector('.grip') : item))
+        hit = item.dataset.sortId;
+    };
+    window.addEventListener('keydown', on, true);
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })
+    );
+    window.removeEventListener('keydown', on, true);
+    return hit;
+  };
+  const probe = when => {
+    const hit = reach();
+    if (hit !== null && hit !== seen.at) seen.wrong.push([when, hit, seen.at]);
+    return hit;
+  };
+  const end = new AbortController();
+  window.endTable?.abort();
+  window.endTable = end;
+  const options = { capture: true, signal: end.signal };
+  let tab = false;
+  /** The browser moves the focus after a press, before any key can come. */
+  let pressing = false;
+  window.addEventListener(
+    'pointerdown',
+    event => {
+      if (!event.target.closest('dialog')) seen.at = itemAt(event.target);
+    },
+    options
+  );
+  window.addEventListener(
+    'keydown',
+    event => {
+      if (event.key !== 'Tab' || event.target.closest?.('dialog')) return;
+      tab = true;
+      seen.at = null;
+      setTimeout(() => (tab = false));
+    },
+    options
+  );
+  window.addEventListener(
+    'focusin',
+    event => {
+      if (!tab) return;
+      seen.at = itemAt(event.target);
+      seen.went = seen.at;
+    },
+    options
+  );
+
+  let shown = data;
+  let root;
+  const { createElement: h, html } = window;
+  const lit = items => {
+    const card = id =>
+      html`<li data-sort-id=${id}>
+        ${grips ? html`<b class="grip">=</b>` : ''}${id}${
+          id === 'd'
+            ? html`<ul id="in">
+                ${items(shown.in, card)}
+              </ul>`
+            : ''
+        }
+      </li>`;
+    render(
+      html`<ul id="todo">
+          ${items(shown.todo, card)}
+        </ul>
+        <ul id="done">
+          ${items(shown.done, card)}
+        </ul>`,
+      view
+    );
+  };
+  const inner = document.createElement('ul');
+  inner.id = 'in';
+  const ways = {
+    replaceChildren() {
+      const card = id => {
+        const item = document.createElement('li');
+        item.dataset.sortId = id;
+        item.innerHTML = (grips ? '<b class="grip">=</b>' : '') + id;
+        if (id === 'd') item.append(inner);
+        return item;
+      };
+      if (!view.firstChild)
+        view.innerHTML = '<ul id="todo"></ul><ul id="done"></ul>';
+      for (const name of ['in', 'todo', 'done'])
+        (name === 'in'
+          ? inner
+          : view.querySelector('#' + name)
+        ).replaceChildren(...shown[name].map(card));
+    },
+    'Lit repeat': () => lit((ids, card) => repeat(ids, id => id, card)),
+    'Lit without keys': () => lit((ids, card) => ids.map(card)),
+    React() {
+      root ??= createRoot(view);
+      const card = id =>
+        h(
+          'li',
+          { key: id, 'data-sort-id': id },
+          grips ? h('b', { className: 'grip' }, '=') : null,
+          id,
+          id === 'd' ? h('ul', { id: 'in' }, shown.in.map(card)) : null
+        );
+      root.render(
+        ['todo', 'done'].map(id =>
+          h('ul', { key: id, id }, shown[id].map(card))
+        )
+      );
+    },
+  };
+  const draw = () => {
+    shown = structuredClone(data);
+    ways[library]();
+  };
+  const idsIn = list =>
+    [...(list?.children ?? [])]
+      .filter(at => at.localName === 'li' && !at.matches('.ext-sort-preview'))
+      .map(at => at.dataset.sortId)
+      .join();
+  /** Until the page shows it, which React does a little later. */
+  const settled = async () => {
+    const done = () =>
+      Object.entries(shown).every(
+        ([id, ids]) => idsIn(view.querySelector('#' + id)) === ids.join()
+      );
+    for (let left = 400; !done(); left--) {
+      if (!left) throw new Error('never drawn');
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    await new Promise(resolve => setTimeout(resolve));
+  };
+  let go;
+  const gone = new Promise(resolve => (go = resolve));
+  const without = id =>
+    Object.fromEntries(
+      Object.entries(data).map(([name, ids]) => [
+        name,
+        ids.filter(other => other !== id),
+      ])
+    );
+  async function onMove(id, to) {
+    seen.at = id;
+    seen.moves.push([id, to.container]);
+    const change = () => {
+      data = without(id);
+      const ids = data[to.container];
+      ids.splice(to.before ? ids.indexOf(to.before) : ids.length, 0, id);
+    };
+    const asks = drawn.includes('confirmation');
+    if (asks && !(await ui.confirm('Move it?'))) return;
+    if (drawn === 'in two steps') {
+      data = without(id);
+      draw();
+    } else change();
+    if (/^(at once|twice|after)/.test(drawn)) draw();
+    if (/late|twice|steps/.test(drawn)) {
+      await gone;
+      if (drawn === 'in two steps') change();
+      draw();
+    }
+  }
+  button.onclick = draw;
+  window.cell = {
+    reach: () => probe('at the end'),
+    seen: () => seen,
+    settled,
+    async go() {
+      go();
+      await gone;
+      await new Promise(resolve => setTimeout(resolve));
+      await settled();
+      probe('after the redraw');
+    },
+    async again() {
+      draw();
+      await settled();
+      return probe('after one more redraw');
+    },
+    redrawOnPress() {
+      const press = () => {
+        pressing = true;
+        setTimeout(() => (pressing = false));
+        draw();
+      };
+      window.addEventListener('mousedown', press, { once: true });
+    },
+  };
+  draw();
+  return settled().then(() => {
+    for (const list of window.tableLists ?? []) list.dispose();
+    window.tableLists = ['todo', 'done', 'in'].map(id =>
+      ui.sortable(view.querySelector('#' + id), {
+        items: 'li',
+        group: 'board',
+        handle: grips ? '.grip' : undefined,
+        onMove,
+      })
+    );
+    // After the lists have seen the change, and before any key can come.
+    const observer = new MutationObserver(() => {
+      if (pressing) setTimeout(() => probe('after a press'));
+      else probe('at a change');
+    });
+    observer.observe(view, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ['data-sort-id'],
+    });
+    end.signal.addEventListener('abort', () => observer.disconnect());
+  });
+};
+
+async function runCell(page, context, cell) {
+  const { by, id, list, drawn, does, target } = cell;
+  const at = id =>
+    page.locator(
+      `li[data-sort-id="${id}"]:not(.ext-sort-preview)` +
+        (by === 'touch' ? ' > .grip' : '')
+    );
+  const point = async (id, high) => {
+    const box = await at(id).boundingBox();
+    return { x: box.x + 6, y: high ? box.y + 4 : box.y + box.height - 3 };
+  };
+  await page.evaluate(tablePage, cell);
+  if (by === 'keyboard') {
+    await at(id).focus();
+    const keys =
+      id === 'x'
+        ? ['ArrowDown']
+        : { todo: ['ArrowUp'], done: ['ArrowRight'] }[list];
+    // The list in the card is the one after the list of that card.
+    for (const key of [' ', ...(keys ?? ['ArrowRight', 'ArrowRight']), ' '])
+      await page.keyboard.press(key);
+  } else {
+    const from = await point(id, true);
+    const to = await (id === 'x'
+      ? point('y', false)
+      : point({ todo: 'b', done: 'e', in: 'y' }[list], true));
+    if (by === 'mouse') {
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y, { steps: 3 });
+      await page.mouse.up();
+    } else {
+      const hand = await finger(page, context);
+      await hand.down(from.x, from.y);
+      await slide(hand, from, to);
+      await hand.up();
+    }
+    // A click right after the drop is taken for a part of the drag.
+    await page.waitForTimeout(60);
+  }
+  if (drawn.includes('confirmation')) {
+    const ok = page.locator('dialog .ext-accept');
+    if (by === 'keyboard') {
+      await ok.waitFor();
+      await page.keyboard.press('Enter');
+    } else if (by === 'mouse') await ok.click();
+    else await ok.tap();
+  }
+  await page.evaluate(() => cell.settled());
+  const press = async (locator, position) =>
+    by === 'touch' ? locator.tap() : locator.click({ position });
+  if (does.includes('at once')) await page.evaluate(() => cell.redrawOnPress());
+  if (target) await press(at(target), { x: 5, y: 5 });
+  else if (does === 'clicks a field') await press(page.locator('input'));
+  else if (does.includes('button')) await press(page.locator('button'));
+  else if (does.includes('Tab')) await page.keyboard.press(does.slice(8));
+  await page.evaluate(() => cell.settled());
+  await page.evaluate(() => cell.reach());
+  await page.evaluate(() => cell.go());
+  const focus = await page.evaluate(() => cell.again());
+  const { wrong, went, moves } = await page.evaluate(() => cell.seen());
+  assert.deepEqual(moves, [[id, list]], 'the move');
+  assert.deepEqual(wrong, [], 'an item that the user is not on gets a key');
+  const expected = expectedOf(cell, went ?? null);
+  assert(
+    expected.includes(focus),
+    `the focus is on ${focus}, not on ${expected.join(' or ')}`
+  );
+  return focus;
+}
+
+if (cells.length) {
+  const started = Date.now();
+  const total = cells.length;
+  const ended = {};
+  const bad = [];
+  const size = Number(process.env.BA_PAGES ?? (isWebKit ? 4 : 24));
+  const others = await Promise.all(
+    Array.from({ length: Math.ceil(size / 8) }, () =>
+      (isWebKit ? webkit : chromium).launch()
+    )
+  );
+  await Promise.all(
+    Array.from({ length: size }, async (_, index) => {
+      let page;
+      let context;
+      const open = async () => {
+        await context?.close();
+        context = await others[index % others.length].newContext({
+          viewport: { width: 1000, height: 700 },
+          hasTouch: true,
+        });
+        page = await context.newPage();
+        page.setDefaultTimeout(isWebKit ? 20_000 : 8000);
+        await page.route('**/*', route =>
+          route.fulfill({
+            contentType: 'text/html',
+            body: '<!doctype html><html data-theme="light"><meta charset="utf-8"><style>li { padding: 10px; width: 200px }</style><body></body>',
+          })
+        );
+        await page.goto('http://localhost/');
+        for (const content of [script, libraries[0].text])
+          await page.addScriptTag({ content });
+      };
+      await open();
+      for (let cell = cells.shift(); cell; cell = cells.shift()) {
+        try {
+          const focus = await runCell(page, context, cell);
+          const key = `${cell.does}: ${focus === null ? 'the page' : 'the item'}`;
+          ended[key] = (ended[key] ?? 0) + 1;
+        } catch (error) {
+          bad.push(cell.name);
+          failures.push(cell.name);
+          if (bad.length <= 40)
+            console.error('not ok', cell.name, String(error).slice(0, 400));
+          await open();
+        }
+      }
+      await context.close();
+    })
+  );
+  await Promise.all(others.map(browser => browser.close()));
+  console.log('Where the focus was in the end:', ended);
+  console.log(
+    `${bad.length ? 'not ok' : 'ok'} table: ${total - bad.length} of ${total} in ${Math.round((Date.now() - started) / 1000)} s`
+  );
 }
 
 await browser.close();
