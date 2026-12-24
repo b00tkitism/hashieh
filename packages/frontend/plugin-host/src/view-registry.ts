@@ -2,7 +2,7 @@ import { PluginError } from './errors';
 import type { Host } from './host';
 import { type Disposable, Signal } from './lifetime';
 import type { Manifest } from './manifest';
-import { type Entry, type Hook, isEnabled } from './plugin';
+import { type Entry, type Hook, isEnabled, type Mount } from './plugin';
 
 export type ViewParams = Record<string, string>;
 export type ViewPlace = 'active' | 'beside' | 'new-tab';
@@ -84,6 +84,88 @@ export function checkParams(params: unknown = {}): ViewParams {
     );
   }
   return copy;
+}
+
+/** What a view asks of the place that shows it. */
+export type ViewSite = {
+  onTitle: (title: string) => void;
+  onParams: (params: ViewParams, history: 'replace' | 'push') => void;
+};
+
+export type Shown = { visible: boolean; changed: Signal<boolean> };
+
+// Each mount gets a handle of its own, which ends with it. A call from an
+// older one must not reach the view that has replaced it. The test kit uses
+// this too, so that a view meets the same rules there.
+export function withHandle(
+  fn: ViewMount,
+  place: { current: ViewSite },
+  shown: Shown
+): Mount {
+  return (el, props) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const handle: ViewHandle = {
+      signal,
+      get visible() {
+        return shown.visible;
+      },
+      onDidChangeVisibility(listener: (visible: boolean) => void): Disposable {
+        if (signal.aborted) {
+          return { dispose() {} };
+        }
+        const off = shown.changed.subscribe(listener);
+        const dispose = () => {
+          off();
+          signal.removeEventListener('abort', dispose);
+        };
+        signal.addEventListener('abort', dispose);
+        return { dispose };
+      },
+      setTitle(title: string) {
+        if (!signal.aborted) {
+          place.current.onTitle(String(title).slice(0, 200));
+        }
+      },
+      setParams(
+        params: ViewParams,
+        { history = 'replace' }: { history?: 'replace' | 'push' } = {}
+      ) {
+        const values = checkParams(params);
+        if (!signal.aborted) {
+          place.current.onParams(values, history);
+        }
+      },
+    };
+    // The place that shows the view makes the rest of the props.
+    const complete = (next: Record<string, unknown>) => ({
+      ...(next as Omit<ViewProps, 'view'>),
+      view: handle,
+    });
+    let view: ReturnType<ViewMount> & {
+      update?: (props: ViewProps) => unknown;
+    };
+    try {
+      view = fn(el, complete(props));
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
+    if (typeof view?.dispose !== 'function') {
+      controller.abort();
+      return view;
+    }
+    return {
+      ...(typeof view.update === 'function' && {
+        update: (next: Record<string, unknown>) =>
+          view.update?.(complete(next)),
+      }),
+      dispose() {
+        controller.abort();
+        view.dispose();
+      },
+    };
+  };
 }
 
 /** The address of a main view below its workspace. */
