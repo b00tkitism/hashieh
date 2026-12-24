@@ -56,6 +56,36 @@ const server = createServer(({ url }, response) => {
 await new Promise(done => server.listen(0, '127.0.0.1', done));
 const at = name => `http://127.0.0.1:${server.address().port}/?name=${name}`;
 const browser = await chromium.launch();
+const system = await browser.newBrowserCDPSession();
+
+/** The CPU seconds of every renderer process so far. */
+async function renderers() {
+  const { processInfo } = await system.send('SystemInfo.getProcessInfo');
+  return new Map(
+    processInfo
+      .filter(({ type }) => type === 'renderer')
+      .map(({ id, cpuTime }) => [id, cpuTime])
+  );
+}
+
+/** The process of a page: the one that gets busy when the page does. */
+async function processOf(page) {
+  const before = await renderers();
+  const until = Date.now() + 60_000;
+  while (Date.now() < until) {
+    await page.evaluate(() => {
+      const end = performance.now() + 200;
+      while (performance.now() < end);
+    });
+    const [[id, used]] = [...(await renderers())]
+      .map(([id, time]) => [id, time - (before.get(id) ?? time)])
+      .sort((a, b) => b[1] - a[1]);
+    if (used > 1) {
+      return id;
+    }
+  }
+  throw new Error('No renderer process got busy with the page');
+}
 
 try {
   const context = await browser.newContext();
@@ -97,9 +127,13 @@ try {
   await sees(1, 0);
   console.log('It is back after a reload, and closing it is no disconnection');
 
+  // Its process is killed, as Page.crash is a segmentation fault, which a
+  // crash reporter can hold for minutes.
+  const doomed = await processOf(first);
+  assert.notEqual(doomed, await processOf(alice), 'Alice would crash too');
   const cdp = await context.newCDPSession(first);
   const crashed = first.waitForEvent('crash');
-  cdp.send('Page.crash').catch(() => {});
+  process.kill(doomed, 'SIGKILL');
   await crashed;
   await sees(0, 1);
   // Playwright gives up on a page that crashed.
