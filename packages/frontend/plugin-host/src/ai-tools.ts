@@ -255,6 +255,31 @@ function checkedResult(
   return taken;
 }
 
+/** What the plan of a proposal can hold. The host checks the plan itself. */
+const planFields = {
+  'propose-edit': ['summary', 'operations', 'documents'],
+  'propose-action': ['summary', 'details'],
+};
+
+/** Says at once what would otherwise stop every call of the tool. */
+function assertPlanSchema(
+  kind: keyof typeof planFields,
+  schema: AIToolSchema
+): void {
+  const fields = planFields[kind];
+  if (
+    !('type' in schema) ||
+    schema.type !== 'object' ||
+    !Object.hasOwn(schema.properties, 'summary') ||
+    schema.required.some(key => !fields.includes(key))
+  ) {
+    throw new AIError(
+      'invalid_schema',
+      `outputSchema: no plan of a ${kind} tool fits it. Leave outputSchema out, the host knows what a plan looks like.`
+    );
+  }
+}
+
 export class AITools {
   readonly changes = new Signal<void>();
   private readonly registrations = new Map<string, Registration>();
@@ -541,6 +566,9 @@ export class AITools {
       tool.kind === 'read' || tool.outputSchema
         ? compile('outputSchema')
         : undefined;
+    if (output && tool.kind !== 'read') {
+      assertPlanSchema(tool.kind, output.schema);
+    }
     if (!('type' in input.schema) || input.schema.type !== 'object') {
       throw new AIError('invalid_schema', 'inputSchema must be an object.');
     }

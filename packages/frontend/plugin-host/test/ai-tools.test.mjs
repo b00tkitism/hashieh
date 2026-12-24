@@ -464,7 +464,11 @@ test('unregistering one action leaves another action from the same plugin runnin
 
 test('proposed edits remain inert and hidden until a trusted preview handler is attached', async context => {
   const state = await setup(context);
-  state.plugin.ai.registerTool({ ...tool(), kind: 'propose-edit' });
+  state.plugin.ai.registerTool({
+    ...tool(),
+    kind: 'propose-edit',
+    outputSchema: undefined,
+  });
   assert.deepEqual(state.list(), []);
   state.runtime.ai.prepareProposal = (
     _owner,
@@ -491,7 +495,11 @@ test('proposed edits remain inert and hidden until a trusted preview handler is 
 
 test('a proposal can show blocks that lie deep in each other', async context => {
   const state = await setup(context);
-  state.plugin.ai.registerTool({ ...tool(), kind: 'propose-edit' });
+  state.plugin.ai.registerTool({
+    ...tool(),
+    kind: 'propose-edit',
+    outputSchema: undefined,
+  });
   let before = { text: 'innermost' };
   for (let level = 0; level < 10; level++) {
     before = { text: `level ${level}`, children: [before] };
@@ -998,6 +1006,41 @@ test('a declared tool is listed before its plugin starts, and a call starts it',
   assert.deepEqual(state.list()[0].outputSchema, schema());
   state.runtime.grants.set(state.entry, ['ai.tools'], false);
   assert.deepEqual(state.list(), []);
+});
+
+test('a proposal whose outputSchema fits no plan is refused when it is registered', async context => {
+  const object = properties => ({
+    type: 'object',
+    properties,
+    required: Object.keys(properties),
+    additionalProperties: false,
+  });
+  const text = { type: 'string', maxLength: 400 };
+  const list = {
+    type: 'array',
+    maxItems: 1,
+    items: object({ label: text, value: text }),
+  };
+  const { plugin } = await setup(context, ['ai.tools', 'workspace.write']);
+  const register = (kind, outputSchema) => () =>
+    plugin.ai.registerTool({
+      ...tool(() => ({})),
+      id: `test.${crypto.randomUUID()}`,
+      kind,
+      outputSchema,
+      ...(kind === 'propose-action' && { confirm() {} }),
+    });
+  for (const kind of ['propose-edit', 'propose-action']) {
+    for (const wrong of [object({}), text, object({ summary: text, text })]) {
+      assert.throws(register(kind, wrong), {
+        code: 'invalid_schema',
+        message: /Leave outputSchema out/,
+      });
+    }
+    register(kind, undefined)();
+  }
+  register('propose-edit', object({ summary: text, operations: list }))();
+  register('propose-action', object({ summary: text, details: list }))();
 });
 
 test('chat can call a declared tool after its plugin was turned off and on', async context => {
