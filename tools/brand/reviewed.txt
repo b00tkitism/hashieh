@@ -1,0 +1,480 @@
+cut	tools/cli/src/rspack-shared/html-plugin.ts	1	c21bd0a649499596
+cut	tools/cli/src/rspack-shared/html-plugin.ts	2	d991eb65274519ac
+cut	tools/cli/src/rspack-shared/error-handler.js	3	0c3f96b639263a0d
+cut	packages/frontend/core/public/manifest.json	3	420284a47aac0200
+cut	packages/frontend/core/public/manifest.json	4	64387e9a9caede47
+cut	packages/frontend/core/public/robots.txt	1	cda15a479ee0bfd6
+cut	packages/frontend/core/src/desktop/dialogs/setting/general-setting/about/index.tsx	2	aab108b5b2837db2
+cut	packages/frontend/core/src/desktop/dialogs/setting/general-setting/about/index.tsx	5	59872d3e55614601
+cut	packages/frontend/core/src/desktop/dialogs/setting/general-setting/about/index.tsx	6	dbf1d82631c21e07
+cut	packages/frontend/core/src/desktop/dialogs/setting/general-setting/about/index.tsx	7	1aa8a5cc82c869b7
+cut	packages/frontend/core/src/desktop/dialogs/setting/general-setting/about/index.tsx	8	f8b0b1d804c771d8
+cut	packages/frontend/core/src/desktop/dialogs/setting/index.tsx	1	7a3e0a75be8d5be7
+cut	packages/frontend/core/src/desktop/dialogs/setting/index.tsx	2	c9adb72812be1ff1
+cut	packages/frontend/core/src/desktop/dialogs/setting/index.tsx	3	e1aad75cde1e7526
+cut	packages/frontend/core/src/desktop/dialogs/setting/index.tsx	4	89a85c65323c20c1
+cut	packages/frontend/core/src/desktop/dialogs/setting/general-setting/experimental-features/index.tsx	2	14a808c5769c6193
+cut	packages/frontend/core/src/modules/feature-flag/constant.ts	1	d3bcb2ffdb66c20c
+cut	packages/frontend/core/src/modules/feature-flag/constant.ts	2	ace863ea3a3e631b
+cut	packages/frontend/core/src/desktop/dialogs/setting/general-setting/meetings/index.tsx	1	f8c5009cf542d5d2
+cut	packages/frontend/core/src/desktop/dialogs/setting/general-setting/meetings/welcome-page.tsx	1	d176fe16e0694e6c
+cut	packages/frontend/core/src/mobile/dialogs/setting/index.tsx	1	404d04f8b533f21e
+cut	packages/frontend/core/src/mobile/dialogs/setting/others/index.tsx	1	167390b93ba741a6
+cut	packages/frontend/core/src/mobile/dialogs/setting/subscription/index.tsx	2	bb23fa262edd4ab5
+cut	packages/frontend/core/src/commands/affine-help.tsx	1	8c378fff28688919
+cut	packages/frontend/core/src/components/pure/help-island/index.tsx	2	2f3dbd5930bd44f6
+cut	packages/frontend/core/src/components/root-app-sidebar/index.tsx	1	ae2f813127607a5a
+cut	packages/frontend/core/src/components/root-app-sidebar/index.tsx	2	fbcabef98333eb5e
+cut	packages/frontend/core/src/modules/app-sidebar/views/app-updater-button/index.tsx	1	2ed0a3aac071dca6
+cut	packages/frontend/core/src/modules/app-sidebar/views/app-download-button/index.tsx	1	5767724c05618687
+cut	packages/frontend/core/src/modules/app-sidebar/views/open-in-app-card/open-in-app-card.tsx	1	789f9b001ade3e93
+cut	packages/frontend/core/src/modules/open-in-app/views/open-in-app-page.tsx	1	bfa0c41e6c42f44c
+cut	packages/frontend/core/src/modules/open-in-app/views/open-in-app-page.tsx	2	5211da2c8cf71db7
+cut	packages/frontend/core/src/modules/open-in-app/views/open-in-app-page.tsx	3	2474707e10e56189
+cut	packages/frontend/core/src/modules/open-in-app/views/open-in-app-page.tsx	4	f4fc897f7bd39d52
+cut	packages/frontend/core/src/modules/template-doc/view/template-list-menu.tsx	1	5267ee1efcc8009a
+cut	packages/frontend/core/src/blocksuite/view-extensions/editor-config/toolbar/copy-as-image.ts	1	781684a837b6901b
+cut	packages/frontend/core/src/components/affine/onboarding/articles/blog-link.tsx	1	16585b5a287b7bd4
+cut	packages/frontend/core/src/components/affine/ai-onboarding/general.dialog.tsx	1	2e21f32ca0977b47
+cut	packages/frontend/core/src/components/affine/ai-onboarding/general.dialog.tsx	3	1bec151c9331bb0b
+cut	packages/frontend/core/src/components/affine/ai-onboarding/local.dialog.tsx	1	8f686387f13a67eb
+cut	packages/frontend/core/src/components/sign-in/sign-in.tsx	1	5de5445a597a1252
+cut	packages/frontend/core/src/components/sign-in/add-selfhosted.tsx	1	2d2ee523e1786722
+cut	packages/frontend/core/src/components/hooks/affine/use-selfhost-login-version-guard.tsx	1	57e451c23d16c4c5
+cut	packages/frontend/component/src/components/affine-other-page-layout/use-nav-config.ts	1	4b6d85a50069aad7
+cut	packages/frontend/component/src/components/affine-other-page-layout/layout.tsx	1	3bd5d39accb7df6f
+cut	packages/frontend/component/src/components/affine-other-page-layout/layout.tsx	2	f0d41736b053c770
+cut	packages/frontend/component/src/components/auth-components/onboarding-page.tsx	1	f001a7a6d5cec775
+cut	packages/frontend/component/src/components/import-page/index.tsx	1	515027d25a46585e
+cut	packages/frontend/component/src/components/page-detail-skeleton/index.tsx	1	d42e37af2afaa23a
+cut	packages/frontend/core/src/components/affine/affine-error-boundary/error-basic/error-detail.tsx	1	4a1fbc617f2c7e82
+cut	packages/frontend/core/src/desktop/pages/workspace/share/share-footer.tsx	1	ca7825309d0990a9
+cut	packages/frontend/core/src/desktop/pages/workspace/share/share-footer.tsx	2	d2cb1f4776a7da4b
+cut	packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/integration/constants.tsx	1	e4e3a4caa4baeb24
+cut	packages/frontend/core/src/desktop/dialogs/import/index.tsx	1	1d488317a5eda17b
+cut	packages/frontend/core/src/desktop/dialogs/import/index.tsx	2	59cb99544e446757
+cut	packages/frontend/core/src/desktop/dialogs/import/index.tsx	3	811ffb5e72f1889c
+cut	packages/frontend/core/src/blocksuite/ai/messages/error.ts	1	ff04f1735fd0f3ba
+cut	packages/frontend/core/src/blocksuite/ai/widgets/ai-panel/components/state/error.ts	1	d9ceea60377f52c5
+cut	blocksuite/affine/widgets/linked-doc/src/import-doc/import-doc.ts	1	e9cdcbb0d12e7beb
+cut	blocksuite/framework/std/src/inline/components/v-element.ts	1	4ed85fe584c03d02
+cut	blocksuite/framework/std/src/inline/components/v-line.ts	1	587804a6224ebbf5
+cut	packages/frontend/core/src/blocksuite/view-extensions/code-block-preview/iframe-container.ts	1	846ab337b889a2c8
+cut	packages/frontend/core/src/blocksuite/view-extensions/code-block-preview/iframe-container.ts	3	a2e90af3409c5e84
+cut	packages/frontend/core/src/blocksuite/ai/_common/icons.ts	1	95057e2bbd4285f4
+cut	packages/frontend/core/src/blocksuite/ai/_common/icons.ts	2	9953903862020cba
+cut	packages/frontend/admin/src/modules/accounts/components/logo.tsx	3	c9239c8a1faf3175
+cut	packages/frontend/admin/src/modules/about/about.tsx	4	b0c353b58c50e889
+cut	packages/frontend/admin/src/modules/about/about.tsx	5	96cbb12f5c30497d
+cut	packages/backend/server/src/core/config/resolver.ts	1	ad0a6af420bf4acb
+cut	packages/backend/server/src/core/config/resolver.ts	2	848d70c4c7668550
+cut	packages/backend/server/src/mails/components/footer.tsx	1	b6f08f8bfe9bb0dc
+cut	packages/backend/server/src/mails/components/footer.tsx	2	ec59338e938c2783
+cut	packages/backend/server/src/mails/components/footer.tsx	3	afcde1a474283180
+cut	packages/backend/server/src/mails/components/template.tsx	1	a3b03629635c5859
+cut	packages/frontend/apps/electron/src/main/application-menu/create.ts	1	e728b156446b7c73
+cut	packages/frontend/apps/electron/src/main/application-menu/create.ts	2	b81f7d0fa464d8c7
+cut	packages/frontend/apps/electron/src/main/application-menu/create.ts	3	f88791c971d17ab5
+cut	packages/frontend/apps/electron/resources/affine.metainfo.xml	1	c5ed30f87a571169
+cut	packages/frontend/apps/electron/resources/affine.metainfo.xml	2	e30c50cc4d617a6c
+cut	packages/frontend/apps/electron/resources/affine.metainfo.xml	3	69ed4ba1dac3c220
+cut	packages/frontend/apps/electron/resources/affine.metainfo.xml	4	77d7f6c4fc1e845c
+text	packages/frontend/core/src/blocksuite/ai/blocks/ai-chat-block/components/user-info.ts	.userName=${'AFFiNE AI'}
+text	packages/frontend/core/src/blocksuite/ai/components/ai-chat-input/preference-popup.ts	'This model requires an AFFiNE AI subscription.'
+text	packages/frontend/core/src/blocksuite/ai/components/ai-chat-messages/ai-chat-messages.ts	>AFFiNE AI is loading history...</span
+text	packages/frontend/core/src/blocksuite/ai/components/ai-message-content/assistant-avatar.ts	AFFiNE AI`;
+text	packages/frontend/core/src/blocksuite/ai/components/playground/chat.ts	: 'AFFiNE AI'
+text	packages/frontend/core/src/blocksuite/ai/messages/error.ts	.text=${"You've reached the current usage cap for AFFiNE AI. You can subscribe to AFFiNE AI(with free 7-day-trial) to continue the AI experience!"}
+text	packages/frontend/core/src/blocksuite/ai/messages/error.ts	.text=${'You need to login to AFFiNE Cloud to continue using AFFiNE AI.'}
+text	packages/frontend/core/src/blocksuite/ai/widgets/ai-panel/components/state/error.ts	You need to login to AFFiNE Cloud to continue using AFFiNE AI.
+text	packages/frontend/core/src/blocksuite/ai/widgets/ai-panel/components/state/error.ts	You've reached the current usage cap for AFFiNE AI. You can
+text	packages/frontend/core/src/blocksuite/ai/widgets/ai-panel/components/state/error.ts	subscribe to AFFiNE AI(with free 7-day-trial) to continue the AI
+text	packages/frontend/core/src/blocksuite/view-extensions/code-block-preview/html-preview.ts	the AFFiNE Desktop App to use it.
+text	packages/frontend/core/src/components/affine/onboarding/animate-in-tooltip.tsx	AFFiNE is a workspace with fully merged docs, <br />
+logo	packages/frontend/core/src/components/workspace-selector/user-with-workspace-list/index.tsx
+text	packages/frontend/core/src/components/workspace-selector/workspace-card/index.tsx	{selfHosted ? 'AFFiNE' : 'Cloud'}
+text	packages/frontend/core/src/components/workspace-selector/workspace-card/index.tsx	: 'AFFiNE Cloud';
+text	packages/frontend/core/src/desktop/components/document-title/index.tsx	document.title = prefix + (viewTitle ? `${viewTitle} · AFFiNE` : 'AFFiNE');
+text	packages/frontend/core/src/desktop/components/document-title/index.tsx	document.title = 'AFFiNE';
+text	packages/frontend/core/src/desktop/dialogs/setting/general-setting/editor/edgeless/docs/note.json	"insert": "AFFiNE is a workspace with fully merged docs,"
+logo	packages/frontend/core/src/desktop/dialogs/setting/setting-sidebar/index.tsx
+text	packages/frontend/core/src/desktop/pages/index/index.tsx	buildShowcaseWorkspace(workspacesService, 'affine-cloud', 'AFFiNE Cloud')
+logo	packages/frontend/core/src/desktop/pages/workspace/detail-page/tabs/chat.tsx
+logo	packages/frontend/core/src/desktop/pages/workspace/share/share-page.tsx
+text	packages/frontend/core/src/mobile/components/share-import-controller/index.tsx	return 'AFFiNE could not confirm the latest workspace state.';
+text	packages/frontend/core/src/mobile/components/share-import-controller/index.tsx	return 'AFFiNE could not store this attachment in the selected workspace. Try again or choose another workspace.';
+text	packages/frontend/core/src/mobile/components/share-import-controller/index.tsx	return 'This share was saved, but AFFiNE could not clear it from the inbox. Try again.';
+text	packages/frontend/core/src/mobile/components/share-import-controller/index.tsx	Update AFFiNE to import this shared item. It will stay in your
+text	packages/frontend/core/src/mobile/components/share-import-controller/index.tsx	AFFiNE could not confirm that this workspace, your permissions,
+logo	packages/frontend/core/src/mobile/pages/workspace/detail/mobile-ai-chat.tsx
+text	packages/frontend/core/src/modules/cloud/server-name.ts	export const DEFAULT_SELF_HOSTED_SERVER_NAME = 'AFFiNE Self-hosted';
+text	packages/frontend/core/src/modules/desktop-api/service/desktop-api.ts	throw new Error('AFFiNE Cloud server not found');
+text	packages/frontend/core/src/modules/media/services/audio-media-manager.ts	artist: 'AFFiNE',
+logo	packages/frontend/core/src/modules/open-in-app/views/open-in-app-page.tsx
+text	packages/frontend/core/src/utils/channel.ts	stable: 'AFFiNE',
+logo	packages/frontend/component/src/components/affine-other-page-layout/layout.tsx
+logo	packages/frontend/component/src/components/auth-components/auth-header.tsx
+text	packages/frontend/component/src/components/import-page/index.tsx	content={'Learn how to Import your Notion pages into AFFiNE.'}
+text	packages/frontend/admin/src/config.json	"desc": "Sender of all the emails (e.g. \"AFFiNE Self Hosted &lt;noreply@example.com&gt;\")",
+text	packages/frontend/admin/src/config.json	"desc": "Sender of all the emails (e.g. \"AFFiNE Self Hosted &lt;noreply@example.com&gt;\")"
+text	packages/frontend/admin/src/config.json	"desc": "A recognizable name for the server. Will be shown when connected with AFFiNE Desktop."
+text	packages/frontend/admin/src/config.json	"desc": "Base url of AFFiNE server, used for generating external urls.\nDefault to be `[server.protocol]://[server.host][:server.port]` if not specified.\n    ",
+text	packages/frontend/admin/src/modules/about/about.tsx	stable: 'AFFiNE',
+text	packages/frontend/admin/src/modules/about/about.tsx	<span className="text-xl font-semibold">About AFFiNE</span>
+text	packages/frontend/admin/src/modules/layout.tsx	<SheetTitle>AFFiNE</SheetTitle>
+text	packages/frontend/admin/src/modules/layout.tsx	AFFiNE
+text	packages/frontend/admin/src/modules/layout.tsx	{!isCollapsed && 'AFFiNE'}
+text	packages/frontend/admin/src/modules/setup/create-admin.tsx	This account can also be used to log in as an AFFiNE user.
+text	packages/frontend/admin/src/modules/setup/form.tsx	Welcome to AFFiNE
+text	packages/frontend/admin/src/modules/setup/form.tsx	Configure your Self Host AFFiNE with a few simple settings.
+text	packages/frontend/admin/src/modules/setup/form.tsx	AFFiNE is ready to use.
+text	packages/frontend/admin/src/modules/setup/form.tsx	{current === count ? 'Open AFFiNE' : 'Continue'}
+text	packages/frontend/track/src/events.ts	| 'Open AFFiNE'
+text	packages/frontend/track/src/events.ts	| 'About AFFiNE'
+text	packages/frontend/track/src/events.ts	| 'Quit AFFiNE Completely';
+text	packages/frontend/plugin-host/src/ai-plugins.ts	owner: { id: 'affine', name: 'AFFiNE', version: '1.0.0' },
+text	packages/frontend/plugin-host/src/ai-plugins.ts	'AFFiNE runs in safe mode, so no plugin runs until the app starts normally again.',
+text	packages/frontend/plugin-host/src/block-types.ts	throw new PluginError('invalid', `AFFiNE sets the column "${name}"`);
+text	packages/frontend/plugin-host/src/completion.ts	throw new PluginError('conflict', `AFFiNE uses ${trigger} itself`);
+text	packages/frontend/plugin-host/src/database.ts	throw new PluginError('invalid', `AFFiNE sets the column "${of.name}"`);
+text	packages/frontend/plugin-host/src/embeds.ts	.refine(type => !native.test(type), 'AFFiNE shows this type itself')
+text	packages/frontend/plugin-host/src/grants.ts	? `${url.host} is an AFFiNE server. "hosts" must name it`
+text	packages/frontend/plugin-host/src/manifest.ts	return `Requires AFFiNE ${engines.affine}`;
+text	packages/frontend/plugin-host/src/net.ts	'A socket to an AFFiNE server would act as the user'
+text	packages/frontend/plugin-host/src/shortcut-settings.tsx	name: conflict.title ?? 'AFFiNE',
+text	packages/frontend/apps/android/App/app/src/main/java/app/affine/pro/components/Markdown.kt	当然可以，大熊！下面是一个包含**所有常用 Markdown 格式**的示例内容，您可以直接复制到 AFFiNE 或其他支持 Markdown 的编辑器中体验效果：
+text	packages/frontend/apps/android/App/app/src/main/res/values/strings.xml	<string name="app_name">BetterAFFiNE</string>
+text	packages/frontend/apps/android/App/app/src/main/res/values/strings.xml	<string name="title_activity_main">BetterAFFiNE</string>
+text	packages/frontend/apps/android/capacitor.config.ts	appName: 'BetterAFFiNE',
+text	packages/frontend/apps/electron/resources/affine.metainfo.xml	<name>BetterAFFiNE</name>
+text	packages/frontend/apps/electron/resources/affine.metainfo.xml	<name>BetterAFFiNE contributors</name>
+text	packages/frontend/apps/electron/src/helper/dialog/dialog.ts	message: 'Load Workspace from a AFFiNE file',
+text	packages/frontend/apps/electron/src/main/tray/index.ts	tooltip: string = 'AFFiNE';
+text	packages/frontend/apps/electron/src/main/tray/index.ts	logger.info('User action: Open AFFiNE');
+text	packages/frontend/apps/electron/src/main/tray/index.ts	logger.info('User action: Quit AFFiNE Completely');
+text	packages/frontend/apps/electron-renderer/src/app/effects/modules.ts	'Encrypted storage is unavailable, so you will need to sign in again after restarting AFFiNE.',
+text	packages/frontend/apps/electron-renderer/src/popup/recording/index.tsx	<img className={styles.affineIcon} src={appIcon} alt="AFFiNE" />
+text	packages/frontend/apps/ios/App/App/AffineViewController+AIButton.swift	title: "Unable to open AFFiNE AI",
+text	packages/frontend/apps/ios/App/App/Info.plist	<string>BetterAFFiNE</string>
+text	packages/frontend/apps/ios/App/App/Info.plist	<string>BetterAFFiNE uses the camera to insert pictures into documents.</string>
+text	packages/frontend/apps/ios/App/App/Info.plist	<string>BetterAFFiNE needs local network access to connect to your self-hosted workspace on this device's Wi-Fi network.</string>
+text	packages/frontend/apps/ios/App/App/Info.plist	<string>BetterAFFiNE uses your photo library to insert photos into documents.</string>
+text	packages/frontend/apps/ios/App/App/InfoPlist.xcstrings	"value" : "AFFiNE"
+text	packages/frontend/apps/ios/App/App/InfoPlist.xcstrings	"value" : "AFFiNE requires access to the camera to capture images and insert them into your documents"
+text	packages/frontend/apps/ios/App/App/InfoPlist.xcstrings	"value" : "AFFiNE needs local network access to connect to your self-hosted workspace on this device's Wi-Fi network."
+text	packages/frontend/apps/ios/App/App/InfoPlist.xcstrings	"value" : "AFFiNE requires access to select photos from your photo library and insert them into your documents"
+text	packages/frontend/apps/ios/App/App/Localizable.xcstrings	"acknowledge that you agree to AFFiNE's" : {
+text	packages/frontend/apps/ios/App/App/Localizable.xcstrings	"AFFiNE Cloud" : {
+text	packages/frontend/apps/ios/App/App/Localizable.xcstrings	"AFFiNE home is still loading." : {
+text	packages/frontend/apps/ios/App/App/Localizable.xcstrings	"AFFiNE is still loading. Please try again in a moment." : {
+text	packages/frontend/apps/ios/App/App/Localizable.xcstrings	"AFFiNE is still loading. Please wait a moment and try again." : {
+text	packages/frontend/apps/ios/App/App/Localizable.xcstrings	"Access AFFiNE on Mac, Windows, Linux, Web, iPhone, and Android" : {
+text	packages/frontend/apps/ios/App/App/Localizable.xcstrings	"Start AFFiNE without an account" : {
+text	packages/frontend/apps/ios/App/App/Plugins/Auth/AuthPlugin.swift	let webView = try self.webView.get("AFFiNE is still loading. Please try again in a moment.")
+text	packages/frontend/apps/ios/App/App/Plugins/PayWall/PayWallPlugin.swift	let webView = try self.webView.get("AFFiNE is still loading. Please try again in a moment.")
+text	packages/frontend/apps/ios/App/App/RootViewController.swift	showOnboardingAlert(message: String(localized: "AFFiNE is still loading. Please try again in a moment."))
+text	packages/frontend/apps/ios/App/App/SignIn/NativeSignInWebBridge.swift	throw signInError("AFFiNE is still loading. Please try again in a moment.")
+text	packages/frontend/apps/ios/App/App/Tools.swift	userInfo: [NSLocalizedDescriptionKey: String(localized: "AFFiNE is still loading. Please wait a moment and try again.")]
+text	packages/frontend/apps/ios/App/Packages/Intelligents/Sources/Intelligents/Interface/View/FileAttachmentHeader/FileAttachmentHeaderView.swift	$0.text = "" // 3 attachment, 1 AFFiNE docs
+text	packages/frontend/apps/ios/App/Packages/Intelligents/Sources/Intelligents/Interface/View/FileAttachmentHeader/FileAttachmentHeaderView.swift	components.append("\(docsCount) AFFiNE doc\(docsCount > 1 ? "s" : "")")
+text	packages/frontend/apps/ios/App/Packages/Intelligents/Sources/Intelligents/Interface/View/InputBox/InputBoxFunctionBar.swift	title: "Add AFFiNE Docs",
+text	packages/frontend/apps/ios/App/Packages/Intelligents/Sources/Intelligents/Interface/View/MainHeaderView/MainHeaderView.swift	$0.text = "AFFiNE AI"
+text	packages/frontend/apps/ios/App/ShareExtension/Info.plist	<string>BetterAFFiNE</string>
+text	packages/frontend/apps/ios/App/ShareExtension/ShareExtensionView.swift	.navigationTitle("AFFiNE")
+text	packages/frontend/apps/ios/App/ShareExtension/ShareExtensionView.swift	Text("Choose a workspace in AFFiNE. This item will stay saved until then.")
+text	packages/frontend/apps/ios/App/ShareExtension/ShareViewController.swift	"[AFFiNE Share] open url=%@ extensionContext=%@ final=%@",
+text	packages/frontend/apps/ios/App/ShareExtension/ShareViewModel.swift	"Open AFFiNE"
+text	packages/frontend/apps/ios/App/Shared/ShareInbox/SharePayloadBuilder.swift	message: "AFFiNE can currently save links, text, one image, or one PDF."
+text	packages/frontend/apps/ios/capacitor.config.ts	appName: 'BetterAFFiNE',
+text	packages/backend/server/src/app.controller.ts	message: `AFFiNE ${env.version} Server`,
+text	packages/backend/server/src/base/error/def.ts	`This AFFiNE server is too old for this client. Please upgrade the server to ${requiredVersion}.`,
+text	packages/backend/server/src/cli.ts	.description('AFFiNE server CLI')
+text	packages/backend/server/src/core/auth/magic-link.ts	(env.selfhosted ? 'AFFiNE Self-hosted' : 'AFFiNE Cloud'),
+text	packages/backend/server/src/core/config/config.ts	desc: 'A recognizable name for the server. Will be shown when connected with AFFiNE Desktop.',
+text	packages/backend/server/src/core/config/config.ts	desc: `Base url of AFFiNE server, used for generating external urls.
+text	packages/backend/server/src/core/config/resolver.ts	? 'AFFiNE Self-hosted'
+text	packages/backend/server/src/core/config/resolver.ts	: 'AFFiNE Cloud'),
+text	packages/backend/server/src/core/doc-renderer/controller.ts	? htmlSanitize(`${opts.title} | AFFiNE`)
+text	packages/backend/server/src/core/doc-renderer/controller.ts	: 'AFFiNE';
+text	packages/backend/server/src/core/mail/config.ts	desc: 'Sender of all the emails (e.g. "AFFiNE Self Hosted &lt;noreply@example.com&gt;")',
+text	packages/backend/server/src/core/mail/config.ts	default: 'AFFiNE Self Hosted <noreply@example.com>',
+text	packages/backend/server/src/mails/index.tsx	TestMail: make(TestMail, 'Test Email from AFFiNE'),
+text	packages/backend/server/src/mails/index.tsx	SignIn: make(SignIn, 'Sign in to AFFiNE'),
+text	packages/backend/server/src/mails/index.tsx	SignUp: make(SignUp, 'Your AFFiNE account is waiting for you!'),
+text	packages/backend/server/src/mails/index.tsx	SetPassword: make(SetPassword, 'Set your AFFiNE password'),
+text	packages/backend/server/src/mails/index.tsx	ChangePassword: make(ChangePassword, 'Modify your AFFiNE password'),
+text	packages/backend/server/src/mails/index.tsx	'You were invited to join a workspace on AFFiNE'
+text	packages/backend/server/src/mails/index.tsx	Mention: make(Mention, 'You were mentioned in AFFiNE'),
+text	packages/backend/server/src/mails/index.tsx	Comment: make(Comment, 'New comment in AFFiNE'),
+text	packages/backend/server/src/mails/teams/deleted.tsx	Thank you for your support of AFFiNE. We hope to see you again in the
+text	packages/backend/server/src/mails/test-mail.tsx	<Title>Test Email from AFFiNE</Title>
+text	packages/backend/server/src/mails/test-mail.tsx	<P>This is a test email from your AFFiNE instance.</P>
+text	packages/backend/server/src/mails/users/email-change-notification.tsx	<Title>Verify your current email for AFFiNE</Title>
+text	packages/backend/server/src/mails/users/email-change-verify.tsx	your AFFiNE account. To complete this process, please click on the
+text	packages/backend/server/src/mails/users/email-change.tsx	<Title>Verify your current email for AFFiNE</Title>
+text	packages/backend/server/src/mails/users/email-change.tsx	your AFFiNE account.
+text	packages/backend/server/src/mails/users/email-verify.tsx	your AFFiNE account.
+text	packages/backend/server/src/mails/users/password-change.tsx	<Title>Modify your AFFiNE password</Title>
+text	packages/backend/server/src/mails/users/password-set.tsx	<Title>Set your AFFiNE password</Title>
+text	packages/backend/server/src/mails/users/password-set.tsx	<Button href={props.url}>Sign in to AFFiNE</Button>
+text	packages/backend/server/src/mails/users/sign-in.tsx	<Title>{`Sign in to ${props.serverName ?? 'AFFiNE'}`}</Title>
+text	packages/backend/server/src/mails/users/sign-in.tsx	<P>You are signing in to AFFiNE. Here is your code:</P>
+text	packages/backend/server/src/mails/users/sign-up.tsx	<Title>{`Sign up to ${props.serverName ?? 'AFFiNE'}`}</Title>
+text	packages/backend/server/src/mails/users/sign-up.tsx	<P>You are signing up to AFFiNE. Here is your code:</P>
+text	packages/backend/server/src/plugins/copilot/mcp/provider.ts	name: `AFFiNE MCP Server for Workspace ${workspaceId}`,
+text	packages/backend/server/src/plugins/copilot/tools/doc-sync.ts	'This workspace is local-only and does not have AFFiNE Cloud sync enabled yet. Ask the user to enable workspace sync, then try again.';
+text	packages/backend/server/src/plugins/copilot/tools/doc-sync.ts	`Document ${docId} is not available on AFFiNE Cloud yet. Ask the user to wait for workspace sync to finish, then try again.`;
+text	packages/backend/server/src/server.ts	.setTitle('AFFiNE API')
+text	packages/backend/server/src/server.ts	.setDescription(`AFFiNE Server ${env.version} API documentation`)
+text	packages/backend/server/src/server.ts	logger.log(`AFFiNE Server is running in [${env.DEPLOYMENT_TYPE}] mode`);
+text	blocksuite/affine/blocks/bookmark/src/configs/tooltips.ts	<text fill="#1E67AF" xml:space="preserve" style="white-space: pre" font-family="Inter" font-size="11" letter-spacing="0em"><tspan x="8" y="45.5">Learn about AFFiNE</tspan></text>
+text	blocksuite/affine/blocks/embed/src/embed-figma-block/configs/tooltips.ts	<text fill="#121212" xml:space="preserve" style="white-space: pre" font-family="Inter" font-size="9" font-weight="500" letter-spacing="0em"><tspan x="18" y="44.7727">AFFiNE Design System - Jul 2077</tspan></text>
+text	blocksuite/affine/blocks/embed/src/embed-github-block/configs/tooltips.ts	<text fill="#121212" xml:space="preserve" style="white-space: pre" font-family="Inter" font-size="9" font-weight="bold" letter-spacing="0em"><tspan x="75.041" y="46.7727">AFFiNE</tspan></text>
+text	blocksuite/affine/blocks/embed/src/embed-html-block/configs/tooltips.ts	<text fill="#121212" xml:space="preserve" style="white-space: pre" font-family="Inter" font-size="9" letter-spacing="0em"><tspan x="38" y="45.0454">AFFiNE</tspan></text>
+text	blocksuite/affine/blocks/embed/src/embed-loom-block/configs/tooltips.ts	<text fill="white" xml:space="preserve" style="white-space: pre" font-family="Inter" font-size="14" font-weight="500" letter-spacing="0px"><tspan x="33" y="60.1818">AFFiNE Team</tspan></text>
+text	blocksuite/affine/blocks/embed-doc/src/embed-linked-doc-block/configs/tooltips.ts	<text fill="#121212" xml:space="preserve" style="white-space: pre" font-family="Inter" font-size="10" letter-spacing="0px"><tspan x="24" y="45.6364">What&#x2019;s AFFiNE?</tspan></text>
+text	blocksuite/affine/widgets/linked-doc/src/import-doc/import-doc.ts	<div>Migrate from other versions of AFFiNE?</div>
+stays	packages/backend/native/src/entitlement.rs	entitlement.issuer = Some("affine".to_string());
+stays	packages/backend/native/src/license.rs	const AFFINE_PRO_ENDPOINT: &str = "https://app.affine.pro";
+stays	packages/backend/native/src/license.rs	const AFFINE_PRO_HOST: &str = "app.affine.pro";
+stays	packages/backend/native/src/license.rs	.context("invalid affine pro endpoint")?
+stays	packages/backend/native/src/license.rs	.context("invalid affine pro path")?;
+stays	packages/backend/native/src/license.rs	"message": "Failed to contact with https://app.affine.pro",
+stays	packages/backend/native/src/license.rs	serde_json::from_slice(&response.body).context("invalid affine pro response")
+stays	packages/backend/native/src/license_v2.rs	"entity": "workspace", "issuer": "affine",
+stays	packages/backend/native/src/llm/assets/prompts/built-in.json	"name": "Chat With AFFiNE AI",
+stays	packages/backend/native/src/llm/assets/prompts/built-in.json	productivity tool that is built on the open-source project AFFiNE of Toeverything Pte. Ltd. Hashieh integrates unified buildi
+stays	packages/backend/native/src/llm/assets/prompts/built-in.json	"path": "https://models.affine.pro/fal/sketch_for_art_examination.safetensors"
+stays	packages/backend/native/src/llm/assets/prompts/built-in.json	"path": "https://models.affine.pro/fal/Clay_AFFiNEAI_SDXL1_CLAYMATION.safetensors"
+stays	packages/backend/native/src/llm/assets/prompts/built-in.json	"path": "https://models.affine.pro/fal/pixel-art-xl-v1.1.safetensors"
+stays	packages/backend/native/src/llm/core/prompt/render.rs	"links": ["https://affine.pro", "https://github.com/toeverything/AFFiNE"]
+stays	packages/backend/native/src/llm/core/prompt/render.rs	"links:\n- https://affine.pro\n- https://github.com/toeverything/AFFiNE\n"
+stays	packages/backend/native/src/llm/core/request_builder/mod.rs	"url": "https://affine.pro/image.png"
+stays	packages/backend/native/src/llm/core/request_builder/mod.rs	"url": "https://affine.pro/image.png",
+stays	packages/backend/native/src/llm/core/request_builder/mod.rs	"url": "https://affine.pro/doc.pdf",
+stays	packages/backend/native/src/llm/core/request_builder/mod.rs	text: "hello affine".to_string(),
+stays	packages/backend/native/src/llm/prompt_catalog.rs	let chat = built_in_prompt("Chat With AFFiNE AI").expect("chat prompt");
+stays	packages/backend/native/src/llm/route/catalog.rs	quota_policy(&prompt_slot, Some("Chat With AFFiNE AI")),
+stays	packages/backend/native/src/runtime/backend_runtime/auth_session/oauth.rs	"web" | "affine" | "affine-canary" | "affine-beta" | "affine-dev"
+stays	packages/backend/native/src/runtime/backend_runtime/copilot/context.rs	Some("Chat With AFFiNE AI"),
+stays	packages/backend/native/src/runtime/backend_runtime/copilot/context.rs	= super::super::options::route_options(&config, "Chat With AFFiNE AI").unwrap();
+stays	packages/backend/native/src/runtime/backend_runtime/copilot/context.rs	super::super::options::route_options(&config, "Chat With AFFiNE AI")
+stays	packages/backend/native/src/runtime/backend_runtime/copilot/dispatch.rs	"Chat With AFFiNE AI",
+stays	packages/backend/native/src/runtime/backend_runtime/copilot/dispatch.rs	(Some("Chat With AFFiNE AI"), None),
+stays	packages/backend/native/src/runtime/backend_runtime/entitlement/license_client.rs	.ok_or_else(|| Error::new(Status::GenericFailure, "Invalid AFFiNE Pro portal response."))
+stays	packages/backend/native/src/runtime/backend_runtime/entitlement/license_client.rs	.ok_or_else(|| Error::new(Status::GenericFailure, "Invalid AFFiNE Pro license response."))
+stays	packages/backend/native/src/runtime/backend_runtime/payment/command/catalog.rs	product: "AFFiNE Pro",
+stays	packages/backend/native/src/runtime/backend_runtime/payment/command/catalog.rs	product: "AFFiNE Pro Believer",
+stays	packages/backend/native/src/runtime/backend_runtime/payment/command/catalog.rs	product: "AFFiNE AI",
+stays	packages/backend/native/src/runtime/backend_runtime/payment/command/catalog.rs	product: "AFFiNE Team(per seat)",
+stays	packages/backend/native/src/runtime/backend_runtime/payment/command/catalog.rs	product: "AFFiNE Self-hosted Team(per seat)",
+stays	packages/backend/native/src/runtime/backend_runtime/runtime_state/captcha.rs	let body = r#"{"success":true,"hostname":"app.affine.pro","action":"auth-sign-in"}"#;
+stays	packages/backend/native/src/runtime/backend_runtime/runtime_state/captcha.rs	hosts: Some(vec!["app.affine.pro".into()]),
+stays	packages/backend/native/src/runtime/config/payment.rs	"app.affine.pro.Monthly".to_string(),
+stays	packages/backend/native/src/runtime/config/payment.rs	"app.affine.pro.Annual".to_string(),
+stays	packages/backend/native/src/runtime/config/payment.rs	"app.affine.pro.ai.Annual".to_string(),
+stays	packages/frontend/native/media_capture/src/recording.rs	let vendor = b"AFFiNE Native";
+i18n	AFFiNE Cloud	"AFFiNE Cloud"
+i18n	Enable AFFiNE Cloud	"Enable AFFiNE Sync"
+i18n	Enable AFFiNE Cloud Description	"Your workspace will be synced and backed up with AFFiNE Sync."
+i18n	Enable cloud hint	"Some features need AFFiNE Sync. Web workspaces are saved in this browser and may be removed automatically when disk space is low. Enable AFFiNE Sync to keep this workspace safer and available across devices."
+i18n	Sign in	"Sign in to AFFiNE"
+i18n	Sign out	"Sign out of AFFiNE"
+i18n	com.affine.aboutAFFiNE.changelog.description	"View the AFFiNE Changelog."
+i18n	com.affine.aboutAFFiNE.checkUpdate.subtitle.latest	"You've got the latest version of AFFiNE."
+i18n	com.affine.aboutAFFiNE.contact.community	"AFFiNE community"
+i18n	com.affine.aboutAFFiNE.subtitle	"Information about AFFiNE"
+i18n	com.affine.aboutAFFiNE.title	"About AFFiNE"
+i18n	com.affine.ai-onboarding.general.1.title	"Meet AFFiNE AI"
+i18n	com.affine.ai-onboarding.general.2.description	"Answer questions, draft docs, visualize ideas - AFFiNE AI can save you time at every possible step. Powered by GPT's most powerful model."
+i18n	com.affine.ai-onboarding.general.2.title	"Chat with AFFiNE AI"
+i18n	com.affine.ai-onboarding.general.3.title	"Edit inline with AFFiNE AI"
+i18n	com.affine.ai-onboarding.general.5.description	"Go to <a>{{link}}</a> for learn more details about AFFiNE AI."
+i18n	com.affine.ai-onboarding.general.5.title	"AFFiNE AI is ready"
+i18n	com.affine.ai-onboarding.local.title	"Meet AFFiNE AI"
+i18n	com.affine.ai-scroll-tip.title	"Meet AFFiNE AI"
+i18n	com.affine.ai.login-required.dialog-content	"To use AFFiNE AI, please sign in to your AFFiNE Cloud account."
+i18n	com.affine.ai.chat-panel.title	"AFFiNE AI"
+i18n	com.affine.ai.chat-panel.loading-history	"AFFiNE AI is loading history..."
+i18n	com.affine.appearanceSettings.customize-theme.description	"Edit all AFFiNE theme variables here"
+i18n	com.affine.appearanceSettings.subtitle	"Customize your AFFiNE appearance"
+i18n	com.affine.appearanceSettings.menubar.description	"Display the menubar app in the tray for quick access to AFFiNE or meeting recordings."
+i18n	com.affine.appearanceSettings.menubar.windowBehavior.openOnLeftClick.description	"Open AFFiNE when left‑clicking the tray icon."
+i18n	com.affine.appearanceSettings.menubar.windowBehavior.minimizeToTray.description	"Minimize AFFiNE to the system tray."
+i18n	com.affine.appearanceSettings.menubar.windowBehavior.closeToTray.description	"Close AFFiNE to the system tray."
+i18n	com.affine.appearanceSettings.menubar.windowBehavior.startMinimized.description	"Start AFFiNE minimized to the system tray."
+i18n	com.affine.tray.open-affine	"Open AFFiNE"
+i18n	com.affine.tray.quit	"Quit AFFiNE Completely..."
+i18n	com.affine.auth.change.email.page.success.subtitle	"Congratulations! You have successfully updated the email address associated with your AFFiNE account."
+i18n	com.affine.auth.open.affine	"Open AFFiNE"
+i18n	com.affine.auth.open.affine.prompt	"Opening <1>AFFiNE</1> app now"
+i18n	com.affine.auth.open.affine.open-doc-prompt	"This doc is now opened in <1>AFFiNE</1> app"
+i18n	com.affine.auth.open.affine.doc.footer-text	"Requires AFFiNE desktop app version 0.18 or later."
+i18n	com.affine.auth.page.sent.email.title	"Welcome to AFFiNE, you're almost there!"
+i18n	com.affine.auth.reset.password.page.title	"Reset your AFFiNE password"
+i18n	com.affine.auth.sent.reset.password.success.message	"Your password has been updated! You can sign in to AFFiNE with the new password."
+i18n	com.affine.auth.sent.set.password.success.message	"Your password has been saved! You can sign in to AFFiNE with email and password."
+i18n	com.affine.auth.set.password.page.title	"Set your AFFiNE password"
+i18n	com.affine.auth.sign.in	"Sign in to AFFiNE"
+i18n	com.affine.auth.sign.add-selfhosted.title	"Self-hosted AFFiNE"
+i18n	com.affine.auth.sign.add-selfhosted	"Connect to your AFFiNE server"
+i18n	com.affine.auth.sign.add-selfhosted.baseurl	"AFFiNE Server URL"
+i18n	com.affine.auth.sign.add-selfhosted.description	"This is an AFFiNE server hosted by you or your team. After signing in, workspace data is saved to the AFFiNE server you enter, not to AFFiNE Cloud. <1>Learn more about self-hosting.</1>"
+i18n	com.affine.auth.sign.message	"By clicking “Continue with Google/Email” above, you acknowledge that you agree to AFFiNE's <1>Terms of Conditions</1> and <3>Privacy Policy</3>."
+i18n	com.affine.auth.sign.up.success.subtitle	"The app will automatically open or redirect to the web version. If you encounter any issues, you can also click the button below to manually open the AFFiNE app."
+i18n	com.affine.auth.signed.success.subtitle	"You have successfully signed in. The app will automatically open or redirect to the web version. if you encounter any issues, you can also click the button below to  manually open the AFFiNE app."
+i18n	com.affine.auth.toast.message.signed-in	"You have signed in to AFFiNE."
+i18n	com.affine.banner.content	"This demo is limited. <1>Download the AFFiNE Client</1> for the latest features and Performance."
+i18n	com.affine.banner.local-warning	"Your workspace is saved in this browser. When disk space is low, the browser may remove it automatically. Enable AFFiNE Sync to keep it safer."
+i18n	com.affine.brand.affineCloud	"AFFiNE Cloud"
+i18n	com.affine.cloud-scroll-tip.caption	"Host by AFFiNE.Pro, Save, sync, and backup all your data."
+i18n	com.affine.cloud-scroll-tip.title	"AFFiNE Cloud"
+i18n	com.affine.enableAffineCloudModal.custom-server.title	"Enable AFFiNE Sync for {{workspaceName}}"
+i18n	com.affine.enableAffineCloudModal.custom-server.enable	"Enable AFFiNE Sync"
+i18n	com.affine.error.reload	"Reload AFFiNE"
+i18n	com.affine.history-vision.tips-modal.confirm	"Enable AFFiNE Sync"
+i18n	com.affine.history-vision.tips-modal.description	"Version history can't work with local workspace. Enable AFFiNE Sync for this workspace to use version history."
+i18n	com.affine.history-vision.tips-modal.title	"Version history needs AFFiNE Sync"
+i18n	com.affine.import.affine-workspace-data	"AFFiNE workspace data"
+i18n	com.affine.import.bear.tooltip	"Import your Bear note backup. Tags will be converted to AFFiNE tags and folders."
+i18n	com.affine.import.onenote.desktop-only	"This format importer is available in the AFFiNE desktop app."
+i18n	com.affine.import.snapshot.tooltip	"Import your AFFiNE workspace and page snapshot file."
+i18n	com.affine.import.dotaffinefile.tooltip	"Import your AFFiNE db file (.affine)"
+i18n	com.affine.import.status.success.message	"Your document has been imported successfully, thank you for choosing AFFiNE. Any questions please feel free to feedback to us"
+i18n	com.affine.mobile.setting.promo.title	"AFFiNE for teams"
+i18n	com.affine.mobile.setting.subscription.title	"AFFiNE Pro"
+i18n	com.affine.mobile.setting.support.invite-message	"Check out AFFiNE for notes, whiteboards, docs, and AI."
+i18n	com.affine.mobile.setting.support.rate	"Rate AFFiNE"
+i18n	com.affine.mobile.sign-in.skip.link	"Start AFFiNE without an account"
+i18n	com.affine.nameWorkspace.affine-cloud.description	"AFFiNE Sync keeps your workspace backed up, available across devices, and ready for collaboration and publishing."
+i18n	com.affine.nameWorkspace.affine-cloud.title	"Sync across devices with AFFiNE Sync"
+i18n	com.affine.other-page.nav.affine-community	"AFFiNE Community"
+i18n	com.affine.other-page.nav.open-affine	"Open AFFiNE"
+i18n	com.affine.page-properties.property.link.tooltips	"Enter a link to websites or AFFiNE docs. Useful for connecting to external resources and referencing internal docs."
+i18n	com.affine.payment.ai.usage-description-purchased	"You have purchased AFFiNE AI."
+i18n	com.affine.payment.ai.usage-title	"AFFiNE AI usage"
+i18n	com.affine.payment.member-limit.description.tips-for-free-plan	"Upgrade to AFFiNE Pro for expanded member capacity"
+i18n	com.affine.doc.analytics.paywall.toast	"Doc analytics over 7 days require an AFFiNE Team subscription."
+i18n	com.affine.plugins.archive-recovery	"This version of AFFiNE cannot restore plugin data on blocks. Keep the original ZIP and import it again in a version that supports plugin data. Updating AFFiNE alone will not restore the missing data."
+i18n	com.affine.plugins.shortcut.note	"While you type in a note, AFFiNE uses these keys itself"
+i18n	com.affine.plugins.crashed-starts	"Turned off because AFFiNE froze, closed or reloaded twice while this plugin was starting"
+i18n	com.affine.plugins.crashed-notice	"Turned off, because AFFiNE froze, closed or reloaded twice while they were starting: {{names}}"
+i18n	com.affine.plugins.unclear-notice	"AFFiNE was closed several times before it had finished starting. If you closed it yourself or your device is slow, nothing is wrong. Turn the plugins on again."
+i18n	com.affine.plugins.in-turn	"AFFiNE had trouble while plugins were starting. To find out which one it was, these start one after the other: {{names}}"
+i18n	com.affine.plugins.earlier-server	"The plugins on this server were made for an earlier version of AFFiNE, so they do not run in this app. Your notes work as usual. Your plugins come back when the server has the newer ones."
+i18n	com.affine.plugins.safe.help	"AFFiNE started without plugins, so none of their code runs. Turn off or remove the plugin that caused trouble, then restart."
+i18n	com.affine.plugins.review.publisher	"Written by the publisher, not checked by AFFiNE"
+i18n	com.affine.plugins.review.may-reload	"AFFiNE may load again to finish this. You then come back here."
+i18n	com.affine.plugins.review.earlier	"You approved it for an earlier version of AFFiNE, so it waits for your approval once more. Nothing is lost: what it saved is still there."
+i18n	com.affine.plugins.update.earlier	"Version {{version}} was made for an earlier version of AFFiNE and does not run any more. Update to use this plugin again. What it saved is still there."
+i18n	com.affine.plugins.update.unlisted	"Your plugin server no longer offers this plugin. It stops when AFFiNE reloads."
+i18n	com.affine.plugins.publisher.first	"Signed. AFFiNE remembers this key and stops updates that are not signed with it. The key does not tell who the publisher is."
+i18n	com.affine.plugins.view.reload	"Reload AFFiNE to open {{name}}."
+i18n	com.affine.removed-notes.message	"This browser has removed the notes that AFFiNE keeps on this device. If you did that yourself, reload the page. If not, keep the notes that are open here."
+i18n	com.affine.setting.sign.message	"Sync with AFFiNE"
+i18n	com.affine.setting.appearance.open-in-app	"Open AFFiNE links"
+i18n	com.affine.setting.appearance.open-in-app.title	"Open AFFiNE links"
+i18n	com.affine.open-in-app.card.title	"Open this doc in AFFiNE app"
+i18n	com.affine.settings.editorSettings.general.ai.description	"Enable the powerful AI assistant, AFFiNE AI."
+i18n	com.affine.settings.editorSettings.general.ai.title	"AFFiNE AI"
+i18n	com.affine.settings.member-tooltip	"Enable AFFiNE Sync to collaborate with others"
+i18n	com.affine.settings.meetings.setting.welcome.hints	"<strong>Where AI meets your meetings - affine your collaboration.</strong>\n<ul><li>Extract Action Items & Key Insights Instantly</li><li>Smart Auto-Capture Starts With Your Meeting</li><li>Seamless Integration Across All Meeting Platforms</li><li>One Unified Space for All Your Meeting's Context</li><li>Your AI Assistant with Every Meeting Context Preserved</li></ul>"
+i18n	com.affine.settings.meetings.enable.description	"Utilize the meeting notes and AI summarization features provided by AFFiNE. <1>Discuss more in the community</1>."
+i18n	com.affine.settings.meetings.record.permission-modal.description	"AFFiNE will generate meeting notes by recording your meetings. Authorization to \"Screen & System Audio Recording\" is necessary."
+i18n	com.affine.settings.workspace.byok.header	"Use workspace provider keys before AFFiNE AI plan routes."
+i18n	com.affine.settings.workspace.byok.locked.description	"Upgrade this workspace to add provider keys and route AFFiNE AI through your own OpenAI, Anthropic, Gemini, or FAL account."
+i18n	com.affine.settings.workspace.byok.storage.local.desktop-only	"Available in the AFFiNE desktop app."
+i18n	com.affine.settings.workspace.byok.warning.transcript	"Transcript and workspace indexing require a server Gemini BYOK key or AFFiNE AI plan fallback."
+i18n	com.affine.settings.workspace.byok.warning.workspace-indexing	"Workspace indexing requires a server Gemini BYOK key or AFFiNE AI plan fallback."
+i18n	com.affine.settings.workspace.byok.modal.connect-description	"Choose where the key is stored, then select the models AFFiNE may use."
+i18n	com.affine.settings.workspace.experimental-features.enable-meetings.description	"Meetings allows you to record and transcribe meetings. Don't forget to enable it in AFFiNE settings."
+i18n	com.affine.settings.workspace.state.sync-affine-cloud	"Sync with AFFiNE Cloud"
+i18n	com.affine.settings.workspace.publish-tooltip	"Enable AFFiNE Sync to publish this workspace"
+i18n	com.affine.settings.workspace.affine-ai.title	"AFFiNE AI"
+i18n	com.affine.settings.workspace.affine-ai.label	"Allow AFFiNE AI Assistant"
+i18n	com.affine.settings.workspace.affine-ai.description	"Allow workspace members to use AFFiNE AI features. This setting doesn't affect billing. Workspace members use AFFiNE AI through their personal accounts."
+i18n	com.affine.settings.workspace.indexer-embedding.description	"Manage AFFiNE indexing and AFFiNE AI Embedding for local content processing"
+i18n	com.affine.share-menu.EnableCloudDescription	"Sharing docs requires AFFiNE Sync."
+i18n	com.affine.share-page.footer.description	"Empower your sharing with AFFiNE Cloud: One-click doc sharing"
+i18n	com.affine.storage.title	"AFFiNE Sync storage"
+i18n	com.affine.upgrade.tips.normal	"To ensure compatibility with the updated AFFiNE client, please upgrade your data by clicking the \"Upgrade workspace data\" button below."
+i18n	com.affine.workspace.cloud.auth	"Sign in / Sign up to AFFiNE"
+i18n	com.affine.workspace.cloud.description	"Sync with AFFiNE"
+i18n	com.affine.workspace.cloud.sync	"AFFiNE Sync"
+i18n	com.affine.workspace.enable-cloud.failed	"Failed to turn on AFFiNE Sync. Please try again."
+i18n	com.affine.invitation.account-mismatch.back-to-affine	"Back to AFFiNE"
+i18n	com.affine.integration.web-clipper.desc	"Import web pages to AFFiNE"
+i18n	com.affine.integration.setting.description	"Elevate your AFFiNE experience with diverse add-ons and seamless integrations."
+i18n	com.affine.integration.setting.learn	"Learn how to develop a integration for AFFiNE"
+i18n	com.affine.integration.readwise.desc	"Manually import your content to AFFiNE from Readwise"
+i18n	com.affine.integration.readwise.connect.desc	"Import your Readwise highlights to AFFiNE. Please visit Readwise, <br />click <a>\"Get Access Token\"</a>, and paste the token below."
+i18n	com.affine.integration.readwise.disconnect.desc	"Once disconnected, content will no longer be imported. Do you want to keep your existing highlights in AFFiNE?"
+i18n	com.affine.integration.readwise.setting.sync-new-name	"New Readwise highlights will be imported to AFFiNE "
+i18n	com.affine.integration.readwise.setting.sync-new-desc	"New highlights in Readwise will be synced to AFFiNE "
+i18n	com.affine.integration.calendar.desc	"New events will be scheduled in AFFiNE’s journal"
+i18n	com.affine.integration.calendar.show-events-desc	"Enabling this setting allows you to connect your calendar events to your Journal in AFFiNE"
+i18n	com.affine.integration.mcp-server.desc	"Enable other MCP Client to search and read the doc of AFFiNE."
+i18n	com.affine.realtime.connection-error.timeout	"The server did not respond in time. AFFiNE will keep trying to reconnect."
+i18n	error.UNSUPPORTED_SERVER_VERSION	"This AFFiNE server is too old for this client. Please upgrade the server to {{requiredVersion}}."
+picture	packages/frontend/apps/electron/resources/icons/doc-edgeless.png	e2a2061b56e197d4
+picture	packages/frontend/apps/electron/resources/icons/doc-page.png	718b805de6b8fac8
+picture	packages/frontend/apps/electron/resources/icons/journal-today.png	cf5d8663dd367e8b
+picture	packages/frontend/apps/electron/resources/icons/monitor.png	4441b9f863fde5c2
+picture	packages/frontend/apps/electron/resources/icons/pause.png	4f7087c9ff2b519e
+picture	packages/frontend/apps/electron/resources/icons/stop.png	03d86ebf0e223af6
+picture	packages/frontend/apps/electron/resources/icons/waveform-recording.png	1e1fd57ba6fe179f
+picture	packages/frontend/apps/electron/resources/icons/waveform.png	f5719f7e7208edc1
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingFeatureAI.imageset/onboarding-feature-ai.png	56fd478277ccb49a
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingFeatureBiggerPicture.imageset/onboarding-feature-bigger-picture.png	471d3217a5b323d8
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingFeatureClearDocs.imageset/onboarding-feature-clear-docs.png	b6369b57837efc72
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingFeatureEveryDevice.imageset/onboarding-feature-every-device.png	4750b271a1c9d29b
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingFeatureMultipleViews.imageset/onboarding-feature-multiple-views.png	4d9e014e194c6992
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingIntroReference.imageset/onboarding-intro-reference.png	2ab49ba46f051f64
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingRoleEducator.imageset/onboarding-role-educator.png	7bc03122019bc374
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingRoleOther.imageset/onboarding-role-other.png	111b9dbd01462f5d
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingRoleProfessional.imageset/onboarding-role-professional.png	793165a996e4f12e
+picture	packages/frontend/apps/ios/App/App/Assets.xcassets/OnboardingRoleStudent.imageset/onboarding-role-student.png	bbe57f2a9af8f378
+picture	packages/frontend/component/src/components/affine-other-page-layout/assets/dot-bg.dark.png	5701afe4da6afed8
+picture	packages/frontend/component/src/components/affine-other-page-layout/assets/dot-bg.light.png	e8bec5eafb7006f5
+picture	packages/frontend/core/public/imgs/invite-error.svg	9632ad3ca24ced87
+picture	packages/frontend/core/public/imgs/invite-success.svg	4bd6e62baa00b626
+picture	packages/frontend/core/public/imgs/no-result.svg	9942b3db14cce7a9
+picture	packages/frontend/core/public/onboarding/ai-onboarding.general.3.mp4	ccb446dc8fcc6b09
+picture	packages/frontend/core/public/onboarding/ai-onboarding.general.4.mp4	73e6bcd2037bf633
+picture	packages/frontend/core/public/static/047ebf2c9a5c7c9d8521c2ea5e6140ff7732ef9e28a9f944e9bf3ca4.png	9ccdd992c943f41b
+picture	packages/frontend/core/public/static/6aa785ee927547ce9dd9d7b43e01eac948337fe57571443e87bc3a60.png	dccb6c26d1407c42
+picture	packages/frontend/core/src/components/affine/affine-error-boundary/error-assets/404.dark.png	194d09064758a115
+picture	packages/frontend/core/src/components/affine/affine-error-boundary/error-assets/404.light.png	5c931c1fd4bdbf2f
+picture	packages/frontend/core/src/components/affine/affine-error-boundary/error-assets/500.dark.png	7dd5e0eff525b285
+picture	packages/frontend/core/src/components/affine/affine-error-boundary/error-assets/500.light.png	0123ab520053dd1f
+picture	packages/frontend/core/src/components/affine/affine-error-boundary/error-status.assets.svg	97f50abff83264c9
+picture	packages/frontend/core/src/components/affine/empty/assets/collection-detail.dark.png	1426e1ba9f946bad
+picture	packages/frontend/core/src/components/affine/empty/assets/collection-detail.light.png	9ca257933eba13a2
+picture	packages/frontend/core/src/components/affine/empty/assets/collection-list.dark.png	7dcd95775a6ce2be
+picture	packages/frontend/core/src/components/affine/empty/assets/collection-list.light.png	6ff011c8ede61f23
+picture	packages/frontend/core/src/components/affine/empty/assets/denied.dark.png	089f56816ac078d7
+picture	packages/frontend/core/src/components/affine/empty/assets/denied.light.png	feccc90bc4411282
+picture	packages/frontend/core/src/components/affine/empty/assets/docs.dark.png	777864e39071b0a7
+picture	packages/frontend/core/src/components/affine/empty/assets/docs.light.png	20a28ef036b78200
+picture	packages/frontend/core/src/components/affine/empty/assets/tag-list.dark.png	7ba4bd9c241ade9c
+picture	packages/frontend/core/src/components/affine/empty/assets/tag-list.light.png	867f69922a769df6
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-0-bookmark-1.png	3de7c24d479ad603
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-0-bookmark-2.png	8446a507391da1e0
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-0-embed-1.png	da2e590d4da83880
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-1-bookmark-1.png	60abb48a5e757b6a
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-1-illustration-1.png	c5448022d00d60ee
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-2-embed-1.png	c799e5d78f847244
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-2-illustration-1.jpg	22b8f3abb7fc539d
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-2-illustration-2.jpg	2e9e0f7050637742
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-2-note-1.png	974e17923fa450e4
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-2-note-2.png	cb8992c0f95c6da3
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-3-bookmark-1.png	0cc5ce082a13f971
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-3-illustration-1.jpg	1443bf2eefaa73fc
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-3-illustration-2.jpg	fa6d13a25eddbe70
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-3-illustration-3.jpg	63704166be97fd98
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-3-illustration-4.jpg	0f587f4c8d75d9e9
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-3-illustration-5.jpg	4cd5c65fc21170a8
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-4-bookmark-1.png	deab596294939ca0
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-4-bookmark-2.png	e759783026c4bf37
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-4-illustration-1.jpg	17d436cbc20f794c
+picture	packages/frontend/core/src/components/affine/onboarding/articles/assets/article-4-illustration-2.jpg	e724ec106a9b0a74
