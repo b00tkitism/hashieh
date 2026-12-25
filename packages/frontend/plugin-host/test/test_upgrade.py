@@ -619,6 +619,13 @@ class UpgradeTest(Fork):
         # What somebody writes into the file with the new name counts.
         self.answer(folder, {"new": words + "new\nfork\n"}, drop=["old"], branch="ext-upgrade-named")
         self.assertEqual(self.show("ext-upgrade-named", "new"), words + "new\nfork")
+        # And if our change is given up there as well, nobody is asked again.
+        shutil.rmtree(self.repo / SAVED / target[:10])
+        self.release = self.commit({}, "-A", ".")
+        _, folder = self.stop(target, "old", "new")
+        self.answer(folder, {"new": words + "new\n"}, drop=["old"])
+        self.release = self.commit({}, SAVED)
+        rehearse(self.repo, target)
 
     def test_a_conflict_does_not_hide_another_change_in_a_wrong_place(self):
         def function(name, line):

@@ -430,8 +430,10 @@ def use_saved(repo, move):
         own = any(row["affine"] == move["target"] for row in rows)
         if own and (names := [row["name"] for row in rows if row["later"]]):
             notes[path] = notes.get(path, []) + ["What was decided for a later AFFiNE is not used: " + ", ".join(names)]
+        # Our change is not given up if the file with the new name has it.
+        moved = {row["affine"] for row in move["saved"].get(renamed, ()) if row["decided"] != row["theirs"]}
         rows = [row for row in rows if not (own and row["later"])
-                and not (row["dropped"] and (path not in move["ours"].values() or renamed in move["saved"]))
+                and not (row["dropped"] and (path not in move["ours"].values() or row["affine"] in moved))
                 and not any(row["digest"] in other["seen"] for other in rows if other["older"])]
         same = [row for row in rows if (row["old"], row["whole"]) == (now, whole) and not row["later"]
                 and not (row["dropped"] and row["decided"] != theirs)]
@@ -609,8 +611,7 @@ def settle(repo, source, release, target):
 def correct(repo, move, change, drop):
     """Do what a person changed to the files of this run. Return the tree and everything that is still open."""
     base, target, before = move["base"], move["target"], move["tree"]
-    unknown = set(drop) - paths(repo, base, move["release"])
-    if unknown:
+    if unknown := set(drop) - paths(repo, base, move["release"]):
         raise RuntimeError("--drop is only for files that the fork changes: " + ", ".join(sorted(unknown)))
     asked = {path: reasons for path, reasons in move["asked"].items() if change["asked"].get(path) != reasons
              or entry(repo, change["tree"], path) != entry(repo, before, path)}
@@ -840,8 +841,7 @@ def go_on(source, folder, drop, note, branch=None):
     if not (folder / ".git" / STATE).is_file():
         raise RuntimeError(f"{folder} was not left by this command. Start again with {command('<target>')}")
     state = json.loads((folder / ".git" / STATE).read_text())
-    unknown = git(folder, "ls-files", "--others", "--exclude-standard")
-    if unknown:
+    if unknown := git(folder, "ls-files", "--others", "--exclude-standard"):
         raise RuntimeError("Git does not know these files. Add those that belong to the result with\n"
                            f"  git -C {folder} add <file>\nand delete the others:\n{unknown}\n"
                            f"Then run the same command again")
