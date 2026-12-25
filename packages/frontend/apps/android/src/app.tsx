@@ -142,12 +142,17 @@ framework.impl(VirtualKeyboardProvider, {
     let disposeRef = {
       dispose: () => {},
     };
+    // Reading the navigation bar takes a moment. A keyboard that closed
+    // meanwhile must stay closed: only the latest event counts.
+    let latestEvent = 0;
 
     Promise.all([
       Keyboard.addListener('keyboardWillShow', info => {
+        const event = ++latestEvent;
         (async () => {
           const navBarHeight = (await AffineTheme.getSystemNavBarHeight())
             .height;
+          if (event !== latestEvent) return;
           callback({
             // When an physical keyboard is connected, the virtual keyboard height is 0,
             // even though the `keyboardWillShow` event is still triggered.
@@ -160,6 +165,7 @@ framework.impl(VirtualKeyboardProvider, {
         })().catch(console.error);
       }),
       Keyboard.addListener('keyboardWillHide', () => {
+        latestEvent++;
         callback({
           visible: false,
           height: 0,
