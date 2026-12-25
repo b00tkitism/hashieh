@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { Controller, Get, Logger, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import isMobile from 'is-mobile';
 
 import { Config, getRequestTrackerId, metrics } from '../../base';
 import { Models } from '../../models';
@@ -12,6 +11,7 @@ import { type DocPreviewExposure, htmlSanitize } from '../../native';
 import { Public } from '../auth';
 import { DocReader } from '../doc';
 import { PermissionService } from '../permission';
+import { isMobilePageRequest } from '../utils/mobile-page';
 
 interface RenderOptions {
   title: string;
@@ -79,13 +79,13 @@ export class DocRendererController {
   @Public()
   @Get('/*path')
   async render(@Req() req: Request, @Res() res: Response) {
-    const assets: HtmlAssets =
-      (env.selfhosted || env.namespaces.canary) &&
-      isMobile({
-        ua: req.headers['user-agent'] ?? undefined,
-      })
-        ? this.mobileAssets
-        : this.webAssets;
+    const assets: HtmlAssets = isMobilePageRequest(
+      req,
+      res,
+      this.config.server.path
+    )
+      ? this.mobileAssets
+      : this.webAssets;
 
     let opts: RenderOptions | null = null;
     let previewExposure: DocPreviewExposure = 'denied';

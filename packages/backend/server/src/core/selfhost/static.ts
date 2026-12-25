@@ -4,9 +4,9 @@ import { Injectable, OnModuleInit } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import type { Application, Response } from 'express';
 import { static as serveStatic } from 'express';
-import isMobile from 'is-mobile';
 
 import { Config } from '../../base';
+import { isMobilePageRequest } from '../utils/mobile-page';
 import { SetupMiddleware } from './setup';
 
 /**
@@ -125,11 +125,7 @@ export class StaticFilesResolver implements OnModuleInit {
 
     // fallback all unknown routes
     app.get([basePath, basePath + '/*path'], this.check.use, (req, res) => {
-      const mobile =
-        (env.selfhosted || env.namespaces.canary) &&
-        isMobile({
-          ua: req.headers['user-agent'] ?? undefined,
-        });
+      const mobile = isMobilePageRequest(req, res, basePath);
 
       return res.sendFile(
         join(

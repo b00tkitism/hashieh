@@ -4009,6 +4009,18 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.mobile.setting.appearance.title"](): string;
     /**
+      * `Open the desktop page`
+      */
+    ["com.affine.mobile.setting.desktop-page"](): string;
+    /**
+      * `It has all settings, import, history and new workspaces.`
+      */
+    ["com.affine.mobile.setting.desktop-page.hint"](): string;
+    /**
+      * `Back to the phone page`
+      */
+    ["com.affine.mobile.setting.desktop-page.back"](): string;
+    /**
       * `Experimental features`
       */
     ["com.affine.mobile.setting.experimental.features"](): string;

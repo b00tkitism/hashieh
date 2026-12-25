@@ -574,6 +574,48 @@ async function checkOwnServer(browser, device, platform, openApp) {
   }
 }
 
+/** On a phone, the settings lead to the desktop page, and back from there. */
+async function checkPageChoice(browser, device, platform, openApp) {
+  const cookie = { name: 'affine_desktop_page', value: '1' };
+  const context = await browser.newContext({
+    ...device,
+    ignoreHTTPSErrors: true,
+  });
+  const chosen = async () =>
+    (await context.cookies()).some(({ name }) => name === cookie.name);
+  try {
+    if (platform === 'web') {
+      await context.addCookies([
+        { ...cookie, url: 'https://app.example.test' },
+      ]);
+    }
+    const page = await openApp(context, route =>
+      route.fulfill({ status: 404 })
+    );
+    const name =
+      platform === 'web' ? 'Back to the phone page' : 'Open the desktop page';
+    await page.locator('editor-host v-line').first().waitFor();
+    if (platform === 'mobile') {
+      // Only a server of one's own reads the cookie.
+      await page.evaluate(() => (window.environment.isSelfHosted = true));
+      await openSettings(page, platform);
+    } else {
+      const trigger = page.getByTestId('settings-modal-trigger').first();
+      const sidebar = page.getByTestId('app-sidebar-arrow-button-expand');
+      if (!(await trigger.isVisible())) await sidebar.first().click();
+      await trigger.click();
+    }
+    await Promise.all([
+      page.waitForEvent('domcontentloaded'),
+      page.getByRole('button', { name }).click(),
+    ]);
+    assert.equal(await chosen(), platform === 'mobile');
+    console.log(platform, 'the way to the other page:', name);
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const platform = process.argv.includes('--mobile') ? 'mobile' : 'web';
   // --apps=<folder> tests the builds of another checkout.
@@ -653,6 +695,8 @@ async function run() {
   const device = devices[touch[platform][engine.name()]];
   try {
     await checkOwnServer(browser, device, platform, openApp);
+    const phone = devices[touch.mobile[engine.name()]];
+    await checkPageChoice(browser, phone, platform, openApp);
     const context = await browser.newContext({
       ...(platform === 'mobile'
         ? device

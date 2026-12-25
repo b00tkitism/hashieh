@@ -98,6 +98,32 @@ for (const [page, devices] of Object.entries(agents)) {
   }
 }
 
+test('a phone gets the desktop page when its owner has chosen that', async t => {
+  const get = (path: string, cookie: string) =>
+    request(app)
+      .get(path)
+      .set('User-Agent', agents.mobile.iPhone)
+      .set('Cookie', cookie)
+      .expect(200);
+  for (const path of ['/', '/workspace/one/home']) {
+    const phone = await get(path, 'other=1');
+    t.regex(phone.text, /mobile page|mobile\.js/);
+    t.falsy(phone.headers['set-cookie']);
+
+    const desktop = await get(path, 'other=1; affine_desktop_page=1');
+    t.regex(desktop.text, /web page|web\.js/);
+    // Without this, an iPhone forgets the choice after a week.
+    t.regex(
+      desktop.headers['set-cookie'][0],
+      /^affine_desktop_page=1; Max-Age=31536000; Path=\/;.* SameSite=Lax$/
+    );
+    // Browsers and proxies may not mix the two pages up.
+    for (const { headers } of [phone, desktop]) {
+      t.regex(headers.vary, /Cookie, User-Agent/);
+    }
+  }
+});
+
 test('browsers keep the files that have a hash in their name, and ask for all others', async t => {
   const get = async (path: string, status = 200) =>
     (await request(app).get(path).expect(status)).headers['cache-control'];
