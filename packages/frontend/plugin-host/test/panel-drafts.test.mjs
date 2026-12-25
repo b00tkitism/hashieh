@@ -185,6 +185,36 @@ test('the message stays until the draft is over, also after more typing', async 
   );
 });
 
+test('another window that saves does not take the text of this one', async t => {
+  const kept = device();
+  const { open, type, escape, window } = await start(t, kept);
+  const mine = open({ note: 'old' });
+  type(mine.field, 'mine');
+  const other = open({ note: 'old' });
+  type(other.field, 'theirs');
+  other.panel.close();
+  assert.deepEqual(kept.saved, {});
+
+  // The plugin refuses to save it here, and then the page may reload.
+  mine.field.dispatchEvent(new window.Event('submit', { bubbles: true }));
+  assert.equal(kept.saved['note:1'].values.Note, 'mine');
+  open({ note: 'old' }).panel.close();
+  assert.deepEqual(kept.saved, {});
+  escape(mine.dialog);
+  const again = open({ note: 'theirs' });
+  assert.equal(again.field.value, 'mine');
+  assert.match(again.message(), /has changed since/);
+
+  // A window without new text leaves the draft of another one alone.
+  again.discard();
+  const idle = open({ note: 'theirs' });
+  type(again.field, 'newer');
+  escape(idle.dialog);
+  assert.equal(kept.saved['note:1'].values.Note, 'newer');
+  again.panel.close();
+  assert.deepEqual(kept.saved, {}, 'nothing is kept after a save');
+});
+
 test('a select hears of its draft as of a choice', async t => {
   const { document, open, type } = await start(t, device());
   const heard = [];

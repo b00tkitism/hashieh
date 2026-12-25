@@ -221,6 +221,15 @@ export function keepDraft(
   };
   learn();
   body.addEventListener('input', save, { capture: true });
+  // Another window with this panel ends the draft of both when it saves. What
+  // is still in the fields here is a draft again when the plugin refuses it or
+  // the user leaves. A newer draft of that window stays.
+  const keep = () => {
+    if (!read(store)[key]) {
+      save();
+    }
+  };
+  body.addEventListener('submit', keep, { capture: true });
   // Some panels draw their fields later, or draw more of them.
   const observer = new MutationObserver(learn);
   observer.observe(body, { childList: true, subtree: true });
@@ -241,6 +250,9 @@ export function keepDraft(
         console.warn('The draft of a panel was not removed', error);
       }
     },
-    dispose: stop,
+    dispose() {
+      keep();
+      stop();
+    },
   };
 }
