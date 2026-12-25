@@ -5,6 +5,7 @@ import { formFields } from './form-field';
 import { currentLanguage } from './i18n';
 import { invoke, type Lifetime } from './lifetime';
 import { sortables } from './sortable';
+import { dismissed } from './ui';
 
 export { platformFiles } from './files';
 
@@ -94,6 +95,7 @@ export function platformUI(lifetime: Lifetime) {
       const dialog = element.closest<HTMLDialogElement>(
         'dialog.affine-ext-panel[open]'
       );
+      dialog?.dispatchEvent(new Event(dismissed));
       dialog?.close();
       return !!dialog;
     },

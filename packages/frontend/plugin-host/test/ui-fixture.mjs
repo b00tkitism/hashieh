@@ -28,7 +28,7 @@ export const i18n = {
   }),
 };
 
-export async function uiFixture(nativeSave) {
+export async function uiFixture(nativeSave, drafts) {
   const window = new Window();
   const navigator = { language: 'en-US' };
   const globals = {
@@ -64,7 +64,10 @@ export async function uiFixture(nativeSave) {
   return {
     ...globals,
     ...platformFiles(lifetime, nativeSave),
-    ui: { ...ui(lifetime), ...platformUI(lifetime) },
+    ui: {
+      ...ui(lifetime, undefined, undefined, drafts),
+      ...platformUI(lifetime),
+    },
     lifetime,
     dispose() {
       lifetime.dispose();

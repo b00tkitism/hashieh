@@ -51,9 +51,28 @@ const { outputFiles } = await build({
           if (event.key === 'Escape') closeAppModal();
         });
       }
-      Object.assign(window, { notify, observeNativeDialogs, openAppModal, create(anchor, navigated) {
+      // A panel whose field belongs to React, and which draws after a while.
+      function openReactPanel(ui) {
+        function Form() {
+          const [text, setText] = useState('');
+          return h('label', null, 'Text', h('textarea', {
+            name: 'text', value: text, onChange: event => setText(event.target.value),
+          }), h('output', null, text));
+        }
+        return ui.openPanel('React', body => {
+          const root = createRoot(body);
+          setTimeout(() => root.render(h(Form)), 50);
+          return { dispose: () => root.unmount() };
+        }, { draft: 'react' });
+      }
+      const drafts = {
+        get: () => localStorage.getItem('drafts'),
+        set: value => localStorage.setItem('drafts', value),
+        hold: () => () => {},
+      };
+      Object.assign(window, { notify, observeNativeDialogs, openAppModal, openReactPanel, create(anchor, navigated) {
         const lifetime = new Lifetime();
-        return { lifetime, ui: { ...ui(lifetime, anchor, navigated), ...platformUI(lifetime) } };
+        return { lifetime, ui: { ...ui(lifetime, anchor, navigated, drafts), ...platformUI(lifetime) } };
       } });`,
     resolveDir: resolve(import.meta.dirname, '..'),
     loader: 'ts',
@@ -2229,4 +2248,61 @@ test('a sandbox filled after it was attached still receives its port', async t =
     });
   });
   assert.equal(received, 'ready');
+});
+
+test('typed text is back after a reload, in plain fields and in those of React', async t => {
+  const page = await open(t);
+  const reload = async () => {
+    await page.reload();
+    await page.addScriptTag({ content: outputFiles[0].text });
+    await page.evaluate(() => Object.assign(window, create()));
+  };
+  const plain = () =>
+    page.evaluate(() => {
+      ui.openPanel(
+        'Plain',
+        body => {
+          body.append(
+            Object.assign(document.createElement('textarea'), { name: 'text' })
+          );
+          return { dispose() {} };
+        },
+        { draft: 'plain' }
+      );
+    });
+  const react = () => page.evaluate(() => void openReactPanel(ui));
+  const field = page.locator('dialog textarea');
+  const note = page.locator('.ext-draft [role=status]');
+  for (const show of [plain, react]) {
+    await show();
+    await field.click();
+    await page.keyboard.type('Half a thought');
+    assert.equal(await note.count(), 0);
+    await reload();
+    await show();
+    await note.filter({ hasText: 'Your unsaved text is back.' }).waitFor();
+    assert.equal(await field.inputValue(), 'Half a thought');
+    await field.press('End');
+    await page.keyboard.type(', and more');
+    await page.keyboard.press('Escape');
+    await field.waitFor({ state: 'detached' });
+    await show();
+    await note.waitFor();
+    assert.equal(await field.inputValue(), 'Half a thought, and more');
+    if (show === react) {
+      assert.equal(
+        await page.locator('output').textContent(),
+        'Half a thought, and more'
+      );
+    }
+    await page.getByRole('button', { name: 'Start over' }).click();
+    assert.equal(await field.inputValue(), '');
+    assert.equal(await note.count(), 0);
+    assert(await field.evaluate(node => node === document.activeElement));
+    await reload();
+    await show();
+    await field.waitFor();
+    assert.equal(await field.inputValue(), '');
+    await reload();
+  }
 });

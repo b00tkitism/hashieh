@@ -299,7 +299,11 @@ export function createContext(
       ...ui(
         lifetime,
         host.actions.anchor,
-        host.binding.activeChanged.subscribe
+        host.binding.activeChanged.subscribe,
+        {
+          ...preferences.draftStorage(id),
+          hold: label => host.unsavedWork.hold(manifest, label),
+        }
       ),
       ...platformUI(lifetime),
       openExternal: (url: string) => {

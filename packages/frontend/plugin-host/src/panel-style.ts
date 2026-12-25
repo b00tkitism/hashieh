@@ -81,6 +81,16 @@ dialog.affine-ext-panel.ext-fullscreen {
   margin: 0;
   white-space: pre-wrap;
 }
+.affine-ext-panel .ext-draft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 12px;
+  color: var(--ext-muted);
+  font-size: 13px;
+}
 .ext-anchored .ext-heading {
   padding: 12px 12px 10px 16px;
 }

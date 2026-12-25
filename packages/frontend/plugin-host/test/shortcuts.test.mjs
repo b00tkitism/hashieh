@@ -245,3 +245,16 @@ test('recorded keys do not depend on what Shift and Option type', async t => {
     });
   }
 });
+
+test('an update with other default keys leaves the choice of the user alone', async () => {
+  const storage = memory();
+  const review = keybinding => command('review', keybinding);
+  const before = await shortcuts(storage);
+  assert.equal(before.of(review('$mod+Shift+R')), '$mod+Shift+R');
+  assert.equal(before.of(review('Alt+Shift+R')), 'Alt+Shift+R');
+  for (const chosen of ['$mod+Shift+R', 'F8', null]) {
+    before.choose('plugin.review', chosen);
+    const after = await shortcuts(storage);
+    assert.equal(after.of(review('Alt+Shift+R')), chosen ?? undefined);
+  }
+});

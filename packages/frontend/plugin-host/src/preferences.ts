@@ -177,7 +177,7 @@ export class PluginPreferences {
   }
 
   clearDeviceData(id: string) {
-    for (const name of ['device', 'activated']) {
+    for (const name of ['device', 'activated', 'drafts']) {
       const key = this.key(id) + name;
       if (this.dataStorage) {
         this.dataStorage.forget(key);
@@ -502,6 +502,15 @@ export class PluginPreferences {
     return {
       get: (key: string) => get('schedule:' + key),
       set: (key: string, value: Json) => set('schedule:' + key, value),
+    };
+  }
+
+  /** What was typed in the plugin's panels and is not saved. */
+  draftStorage(id: string) {
+    const key = this.key(id) + 'drafts';
+    return {
+      get: () => this.data.getItem(key),
+      set: (drafts: string) => this.data.setItem(key, drafts),
     };
   }
 

@@ -5972,6 +5972,18 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.archive-recovery"](): string;
     /**
+      * `Your unsaved text is back.`
+      */
+    ["com.affine.plugins.draft.restored"](): string;
+    /**
+      * `Your unsaved text is back, but what was saved here has changed since. Compare before you save.`
+      */
+    ["com.affine.plugins.draft.changed"](): string;
+    /**
+      * `Start over`
+      */
+    ["com.affine.plugins.draft.discard"](): string;
+    /**
       * `Discard unsaved work?`
       */
     ["com.affine.plugins.unsaved.title"](): string;

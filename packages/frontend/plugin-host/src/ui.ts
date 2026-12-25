@@ -10,6 +10,7 @@ import {
   type Lifetime,
 } from './lifetime';
 import { drawIcon } from './menus';
+import { type DraftStore, keepDraft } from './panel-drafts';
 import { panelStyle } from './panel-style';
 import { type CloseReason, follow, type Layer, openLayer } from './popover';
 import {
@@ -40,6 +41,11 @@ type PanelOptions = {
   blockId?: string;
   width?: number;
   sheet?: boolean;
+  draft?: string;
+};
+/** Where the plugin's drafts are, and how to ask before the page closes. */
+export type PanelDrafts = DraftStore & {
+  hold(label: string): () => void;
 };
 type Question = {
   title: string;
@@ -59,6 +65,8 @@ const presentations = new Set<Presentation>([
 const smallScreen =
   '(max-width: 640px), (pointer: coarse) and (max-height: 500px)';
 let messages = 0;
+/** `ctx.ui.dismiss` tells a panel that its plugin closes it. */
+export const dismissed = 'affine-ext-dismissed';
 
 export function addStyle(lifetime: Lifetime, css: string, kind = 'host:style') {
   lifetime.assertActive();
@@ -168,7 +176,8 @@ export function ui(
   lifetime: Lifetime,
   anchor?: (blockId: string) => HTMLElement | undefined,
   /** Calls back when another note becomes active. */
-  navigated?: (callback: () => void) => () => void
+  navigated?: (callback: () => void) => () => void,
+  drafts?: PanelDrafts
 ) {
   function createSandbox(options: { html?: string; allow?: string } = {}) {
     lifetime.assertActive();
@@ -307,6 +316,7 @@ export function ui(
         ? placeOf(options)
         : undefined;
     let content: { dispose(): void } | undefined;
+    let draft: ReturnType<typeof keepDraft> | undefined;
     const ending: (() => void)[] = [];
     const shortcuts = new Set<(event: KeyboardEvent) => void>();
     const guards = new Set<
@@ -314,6 +324,7 @@ export function ui(
     >();
     const cleanup = lifetime.add(() => {
       controller.abort();
+      draft?.dispose();
       shortcuts.clear();
       guards.clear();
       for (const end of ending) {
@@ -432,7 +443,12 @@ export function ui(
     const panel: Panel = {
       signal: controller.signal,
       dispose: cleanup.dispose,
-      close: cleanup.dispose,
+      // The plugin decided, so nothing is left to come back to. The user, a
+      // note that goes away and the end of the plugin only dispose the panel.
+      close() {
+        draft?.end();
+        cleanup.dispose();
+      },
       focus() {
         acceptFocus();
         if (dialog.open) {
@@ -541,6 +557,7 @@ export function ui(
         reopened = () => requestClose(reason);
       }
     });
+    dialog.addEventListener(dismissed, () => draft?.end());
     dialog.addEventListener('close', event => {
       if (event.target !== dialog) {
         return;
@@ -613,6 +630,11 @@ export function ui(
         return panel;
       }
       content = mounted;
+      if (drafts && options.draft) {
+        draft = keepDraft(drafts, options.draft, body, () =>
+          drafts.hold(title)
+        );
+      }
       // From here on, the callback of the anchor and the fields that get the
       // focus can close the panel or stop the plugin.
       const first = place?.() ?? undefined;
@@ -755,9 +777,13 @@ export function ui(
   }
 
   return {
-    input: (label: string, initial = '') =>
+    input: (
+      label: string,
+      initial = '',
+      { draft }: Pick<PanelOptions, 'draft'> = {}
+    ) =>
       new Promise<string | null>(resolve => {
-        const panel = openPanel(label, el => {
+        const mount = (el: HTMLElement) => {
           const form = document.createElement('form');
           const field = document.createElement('input');
           field.className = 'ext-field';
@@ -770,11 +796,11 @@ export function ui(
           const cancel = document.createElement('button');
           cancel.type = 'button';
           cancel.textContent = I18n.Cancel();
-          cancel.onclick = () => panel.dispose();
+          cancel.onclick = () => panel.close();
           form.onsubmit = event => {
             event.preventDefault();
             resolve(field.value);
-            panel.dispose();
+            panel.close();
           };
           const footer = document.createElement('div');
           footer.className = 'ext-footer';
@@ -782,7 +808,8 @@ export function ui(
           form.append(field, footer);
           el.append(form);
           return { dispose: () => resolve(null) };
-        });
+        };
+        const panel = openPanel(label, mount, { draft });
       }),
     notify(message: string, options?: NotifyOptions) {
       lifetime.assertActive();
