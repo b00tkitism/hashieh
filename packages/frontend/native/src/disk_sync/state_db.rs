@@ -5,7 +5,7 @@ use std::{
 };
 
 use sqlx::{
-  Pool, Row, Sqlite, SqliteConnection,
+  Connection, Pool, Row, Sqlite, SqliteConnection,
   sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
@@ -34,6 +34,14 @@ impl StateDb {
 
     let pool = SqlitePoolOptions::new()
       .max_connections(1)
+      // As in nbstore: after failed commits on a full disk, later writes on
+      // this connection would seem to work without ever being stored.
+      .after_release(|conn, _| {
+        Box::pin(async move {
+          conn.ping().await?;
+          Ok(!conn.is_in_transaction())
+        })
+      })
       .connect_with(connect_options)
       .await
       .map_err(|err| format!("failed to open state db {}: {}", db_path.display(), err))?;
@@ -420,5 +428,41 @@ impl StateDb {
 
   pub(crate) async fn close(&self) {
     self.pool.close().await;
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn nothing_counts_as_stored_after_failed_commits() {
+    let dir = std::env::temp_dir().join(format!("affine-disk-state-{}", uuid::Uuid::new_v4()));
+    let db = StateDb::open(&dir, "ws").await.unwrap();
+    // SQLite ends the transaction as it does when the disk is full.
+    let mut conn = db.pool.acquire().await.unwrap();
+    conn.lock_handle().await.unwrap().set_commit_hook(|| false);
+    drop(conn);
+
+    let checkpoint = SourceCheckpoint {
+      snapshot: vec![0, 0],
+      markdown: "changed".to_string(),
+      scope: String::new(),
+      profile: 1,
+      meta_hash: String::new(),
+    };
+    let path = dir.join("doc.md");
+    // It may say that this failed, but not that it is stored when it is not.
+    while db
+      .stage_source_import("doc", &path, &checkpoint, &[0, 0], None)
+      .await
+      .is_err()
+    {}
+    let other = StateDb::open(&dir, "ws").await.unwrap();
+    assert!(other.load_source_checkpoints().await.unwrap().contains_key("doc"));
+
+    other.close().await;
+    db.close().await;
+    fs::remove_dir_all(dir).unwrap();
   }
 }
