@@ -339,6 +339,25 @@ try {
     await page.evaluate(() => mounts)
   );
 
+  // What was moved to the trash can be found and restored.
+  await detail.tap();
+  await page.getByText('Move to trash', { exact: true }).tap();
+  await page.getByRole('button', { name: 'Delete', exact: true }).tap();
+  await page.getByRole('tab', { name: 'home' }).tap();
+  await page.getByTestId('navigation-panel-trash').tap();
+  const restore = page.getByTestId('restore-page-button');
+  await restore.waitFor();
+  const { width, height } = page.viewportSize();
+  await page.setViewportSize({ width: 320, height });
+  await expect(restore).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width, height });
+  await restore.tap();
+  await expect(restore).toHaveCount(0);
+  await page.getByTestId('page-header-back').tap();
+  await page.getByTestId('navigation-panel-trash').waitFor();
+  assert.deepEqual(editorErrors, []);
+  console.log('Trash: found from the first page, note restored');
+
   // Links that a server sends for invitations and passwords.
   user = null;
   const guest = await browser.newPage(
