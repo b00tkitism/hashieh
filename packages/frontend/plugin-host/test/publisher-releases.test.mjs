@@ -369,6 +369,18 @@ test('a newer release of the same publisher is an ordinary update', async () => 
   assert.deepEqual(errors, []);
 });
 
+test('a plugin stays on when the notice for older apps comes or goes', async () => {
+  const { device, author } = await signed();
+  const current = release('1.0.0', { signer: author });
+  for (const served of [[notice, current], [current]]) {
+    device.serve(served);
+    const { host, errors } = await device.start();
+    assert.deepEqual(errors, []);
+    assert.deepEqual(running({ host }), ['1.0.0', 'configured']);
+    assert.equal(host.entries.get(id).source.alternate, undefined);
+  }
+});
+
 test('a signature counts the same beside a notice for older apps', async () => {
   const { device, author } = await signed();
   for (const [signer, issue] of [
