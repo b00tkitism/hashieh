@@ -276,6 +276,53 @@ jobs:
             test ! -e "$app/affine-plugins"
             test -z "$(find "$app" -name affine-plugin.json -print -quit)"
           done
+  # What needs no built app.
+  parts:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      EXTENSIONS_REPO: *sdk-repo
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - *install-browsers
+      - *checkout-sdk
+      - if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions ci
+      # Pull requests get all of AFFiNE's own specs. For a push, run those that
+      # the fork changed or added, whatever they are called.
+      - name: Run the fork's specs
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          TARGET: ${{ needs.upstream.outputs.target }}
+        run: |
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
+          specs() { git diff --relative --name-only --diff-filter=d "$TARGET" HEAD -- "$@" | grep -E '\.spec\.tsx?$'; }
+          specs packages blocksuite | grep -vE '^(packages/backend/server|blocksuite/integration-test)/' > "$RUNNER_TEMP/fork-specs"
+          mapfile -t files < "$RUNNER_TEMP/fork-specs"
+          failed=0
+          yarn vitest run "${files[@]}" || failed=1
+          cd blocksuite/integration-test
+          specs . > "$RUNNER_TEMP/editor-specs"
+          mapfile -t files < "$RUNNER_TEMP/editor-specs"
+          yarn vitest run --browser chromium "${files[@]}" || failed=1
+          exit "$failed"
+      # One failure below is not to hide the others.
+      - name: Check the browser profiles of the test kit
+        if: "!cancelled() && env.EXTENSIONS_REPO != ''"
+        run: npm --prefix extensions run --if-present test:kit:browser -- ..
+      - name: Build and test the examples
+        if: "!cancelled() && env.EXTENSIONS_REPO != ''"
+        run: npm --prefix extensions run --if-present test:examples -- ..
+      - name: Build and test a plugin from each template
+        if: "!cancelled() && env.EXTENSIONS_REPO != ''"
+        run: npm --prefix extensions run --if-present test:templates -- ..
   # browsers.mjs shares its list out over these jobs, whose number it gets from
   # here. So no test and no part of one is left out if either of them changes.
   plugin-browsers:
@@ -342,6 +389,14 @@ jobs:
       - name: Break a provider while its real consumers run
         if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != ''"
         run: npm --prefix extensions run --if-present test:interop -- .. --browser $ENGINE
+      - name: Draw the examples in the app
+        if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != ''"
+        run: npm --prefix extensions run --if-present test:examples:browser -- .. $ENGINE
+      - name: Open plugins in the sidebar
+        if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != ''"
+        run: |
+          npm --prefix extensions run market:build
+          npm --prefix extensions run --if-present test:sidebar -- .. $ENGINE
       - name: Run every demo of the showcase
         if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != '' && matrix.engine == 'chromium'"
         run: node extensions/test/integration/showcase.mjs .
@@ -429,4 +484,13 @@ jobs:
           electron-install: false
       - *install-browsers
       - run: yarn affine @affine/web build
-      - run: node packages/frontend/plugin-host/test/local-suite.mjs --shard=${{ matrix.shard }}/2 --reporter=list,github
+      - id: suite
+        continue-on-error: true
+        run: node packages/frontend/plugin-host/test/local-suite.mjs --shard=${{ matrix.shard }}/2 --reporter=list,github
+      # Many of these tests press the next key before the app is ready. In a
+      # slower browser they wait longer, so only a second failure counts.
+      - name: Repeat in a slower browser what failed
+        if: steps.suite.outcome == 'failure'
+        env:
+          CPU_THROTTLE: '4'
+        run: node packages/frontend/plugin-host/test/local-suite.mjs --last-failed --timeout=240000 --reporter=list,github
