@@ -134,11 +134,15 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
       );
       const render = ({ status: current, notice }: AIProposalState) => {
         const isOpen = ['pending', 'reviewing', 'applying'].includes(current);
+        const canUndo =
+          ['applied', 'failed'].includes(current) && !!controls.canUndo?.();
         const text = notice
           ? I18n[`com.affine.plugins.ai.notice.${notice}`]()
           : isAction
             ? I18n[`com.affine.plugins.ai.action.${current}`]()
-            : I18n[`com.affine.plugins.ai.status.${current}`]();
+            : current === 'applied' && canUndo
+              ? I18n['com.affine.plugins.ai.status.applied-undo']()
+              : I18n[`com.affine.plugins.ai.status.${current}`]();
         // A live region repeats what is set again.
         if (status.textContent !== text) {
           status.textContent = text;
@@ -150,8 +154,6 @@ export const presentAIReview: AIReview = (initial, preview, controls) => {
             ? I18n['com.affine.plugins.ai.reject-action']()
             : I18n['com.affine.plugins.ai.reject']()
           : I18n['com.affine.plugins.close']();
-        const canUndo =
-          ['applied', 'failed'].includes(current) && !!controls.canUndo?.();
         if (undo.isConnected && !canUndo) {
           const hadFocus = document.activeElement === undo;
           undo.remove();

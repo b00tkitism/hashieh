@@ -19,14 +19,25 @@ const verbs: Record<string, 'add' | 'change' | 'move' | 'remove'> = {
   'canvas.remove': 'remove',
 };
 
-/** Controls of the text direction can make a change look like another. */
-const hidden = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+/**
+ * Signs that nobody sees can make a change look like another. Only the forms
+ * of letters and pictures, for example in Persian words and families, stay.
+ */
+const hidden =
+  /(?![\uFE00-\uFE0F])[\p{Default_Ignorable_Code_Point}\uFFF9-\uFFFB]/gu;
+const joiner = /^[\u200C\u200D]$/;
+const joinedBefore =
+  /(?:(?!\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic})\p{L}\p{M}*|\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*)$/u;
+const joinedAfter =
+  /^(?:(?!\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic})\p{L}|\p{Extended_Pictographic})/u;
 
 export const visible = (text: string) =>
-  text.replace(
-    hidden,
-    sign =>
-      `[U+${sign.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`
+  text.replace(hidden, (sign, index: number) =>
+    joiner.test(sign) &&
+    joinedBefore.test(text.slice(Math.max(0, index - 8), index)) &&
+    joinedAfter.test(text.slice(index + 1, index + 3))
+      ? sign
+      : `[U+${(sign.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}]`
   );
 
 export function element<K extends keyof HTMLElementTagNameMap>(

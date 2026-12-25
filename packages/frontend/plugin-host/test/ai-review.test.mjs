@@ -245,9 +245,11 @@ test('an offline Apply says so and can be repeated, and Undo is there while it w
   page.show({ status: 'applied' });
   const [close, , undo] = page.buttons();
   assert.equal(undo.textContent, 'com.affine.plugins.ai.undo');
+  assert.equal(page.status(), 'com.affine.plugins.ai.status.applied-undo');
   undo.focus();
   undoable = false;
   page.show({ status: 'applied' });
+  assert.equal(page.status(), 'com.affine.plugins.ai.status.applied');
   assert.equal(page.buttons().length, 2);
   assert(page.document.activeElement === close, 'The focus stays inside');
 });
@@ -481,6 +483,23 @@ test('characters that turn the direction of text are visible everywhere', async 
     'Bills[U+200F]',
     '[U+2066]new[U+2069]',
     '[U+061C]box',
+  ]) {
+    assert(text.includes(shown), shown);
+  }
+});
+
+test('signs that nobody sees are visible, and words that need them stay as they are', async context => {
+  const words = 'می\u200cخواهم क्\u200dष 👨\u200d👩\u200d👧 ❤\ufe0f';
+  const { dialog, text } = await read(context, {
+    summary: 'Pay a\u200bb c\u200cd \u2060x\ufeff y\u00adz \u{e0041}',
+    document: { id: note, title: words },
+    changes: [{ target: uuid(1), before: 'pay', after: 'p\u200day\u200d' }],
+  });
+  assert.doesNotMatch(dialog.textContent, /[\u200b\u2060\ufeff\u00ad]/);
+  for (const shown of [
+    'Pay a[U+200B]b c[U+200C]d [U+2060]x[U+FEFF] y[U+00AD]z [U+E0041]',
+    'p[U+200D]ay[U+200D]',
+    words,
   ]) {
     assert(text.includes(shown), shown);
   }
