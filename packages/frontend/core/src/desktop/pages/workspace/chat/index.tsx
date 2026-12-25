@@ -26,6 +26,7 @@ import {
 } from '@affine/core/modules/ai-button';
 import {
   EventSourceService,
+  FetchService,
   GraphQLService,
   ServerRealtimeService,
   ServerService,
@@ -63,6 +64,7 @@ import * as styles from './index.css';
 function useAIRequestService() {
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);
+  const fetchService = useService(FetchService);
   const serverRealtimeService = useService(ServerRealtimeService);
   const workspace = useService(WorkspaceService).workspace;
 
@@ -78,9 +80,16 @@ function useAIRequestService() {
               workspace.engine.doc.waitForSynced(docId, signal)
             )
           );
-        }
+        },
+        fetchService.fetch
       ),
-    [graphqlService, eventSourceService, serverRealtimeService, workspace]
+    [
+      graphqlService,
+      eventSourceService,
+      serverRealtimeService,
+      fetchService,
+      workspace,
+    ]
   );
 }
 

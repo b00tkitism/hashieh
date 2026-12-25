@@ -20,6 +20,8 @@ import {
   AIProviderFailedError,
   AIUnavailableError,
   GeneralNetworkError,
+  NoAnswerYetError,
+  QuestionMovedError,
   RequestTimeoutError,
   SelectedSourcesLimitExceededError,
   SelectedSourcesProcessingError,
@@ -102,6 +104,7 @@ describe('AIChatMessages scrolling', () => {
     test.each([
       [new AIUnavailableError('no-provider', 'private'), 'manager', 'Settings'],
       [new AIProviderFailedError('key'), 'manager', 'Check the key'],
+      [new AIProviderFailedError('request'), 'manager', 'name of the AI model'],
     ] as const)(
       'who can add a key gets to the right place and can try again',
       async (error, role, expected) => {
@@ -120,9 +123,25 @@ describe('AIChatMessages scrolling', () => {
     );
 
     test.each([
+      [new AIProviderFailedError('pictures'), 'cannot look at pictures'],
+      [new QuestionMovedError(), 'in another tab'],
+    ] as const)(
+      'nobody can repeat what would fail again: %o',
+      async (error, expected) => {
+        for (const role of ['manager', 'member'] as const) {
+          const { text, buttons } = await show(error, role);
+          expect(text).toContain(expected);
+          expect(buttons).toEqual({});
+        }
+      }
+    );
+
+    test.each([
       [new AIUnavailableError('no-provider', 'private'), 'Ask the owner'],
       [new AIProviderFailedError('key'), 'Ask the owner'],
       [new AIProviderFailedError('credit'), 'Ask the owner'],
+      [new AIProviderFailedError('request'), 'tell the owner'],
+      [new NoAnswerYetError(), 'no answer yet'],
       [new AIProviderFailedError('unreachable'), 'tell the owner'],
       [new AIProviderFailedError('limit'), 'Wait a minute'],
       [new AIProviderFailedError('unavailable'), 'Wait a few minutes'],

@@ -16,7 +16,9 @@ import {
   aiRole,
   AIUnavailableError,
   GeneralNetworkError,
+  NoAnswerYetError,
   PaymentRequiredError,
+  QuestionMovedError,
   RequestTimeoutError,
   SelectedSourcesFailedError,
   SelectedSourcesLimitExceededError,
@@ -137,7 +139,7 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
       <div class="content">
         <div class="icon">${InformationIcon()}</div>
         <div class="text-container">
-          <div role="alert">${this.text}</div>
+          <div role="alert" dir="auto">${this.text}</div>
           ${
             this.showDetailPanel
               ? html`<div class="detail-container">
@@ -285,18 +287,23 @@ const PROVIDER_TEXTS = {
   limit: 'com.affine.ai.error.limit',
   unavailable: 'com.affine.ai.error.unavailable',
   unreachable: 'com.affine.ai.error.unreachable',
+  request: 'com.affine.ai.error.request',
+  pictures: 'com.affine.ai.error.pictures',
 } as const;
 
 const MEMBER_TEXTS = {
   key: 'com.affine.ai.error.key.member',
   credit: 'com.affine.ai.error.credit.member',
   unreachable: 'com.affine.ai.error.unreachable.member',
+  request: 'com.affine.ai.error.request.member',
 } as const;
 
 /** What a person can do about the failure, if that is known. */
 export function aiErrorAdvice(
   error?: Error
-): { text: string; settings?: 'off' | 'provider' } | undefined {
+):
+  | { text: string; settings?: 'off' | 'provider'; canRetry?: false }
+  | undefined {
   const role = aiRole.value;
   if (error instanceof AIUnavailableError) {
     if (error.reason === 'off') {
@@ -324,8 +331,18 @@ export function aiErrorAdvice(
     }
     return {
       text: I18n[PROVIDER_TEXTS[reason]](),
-      settings: reason === 'key' ? 'provider' : undefined,
+      settings:
+        role === 'manager' && ['key', 'request'].includes(reason)
+          ? 'provider'
+          : undefined,
+      ...(reason === 'pictures' && { canRetry: false }),
     };
+  }
+  if (error instanceof NoAnswerYetError) {
+    return { text: I18n['com.affine.ai.error.noAnswer']() };
+  }
+  if (error instanceof QuestionMovedError) {
+    return { text: I18n['com.affine.ai.error.moved'](), canRetry: false };
   }
   if (error instanceof RequestTimeoutError) {
     return { text: I18n['com.affine.ai.error.timeout']() };
@@ -341,8 +358,11 @@ export function AIChatErrorRenderer(
   host?: EditorHost | null,
   retryMessage?: (asNew?: boolean) => void
 ) {
-  const retry = retryMessage && (() => retryMessage());
   const advice = aiErrorAdvice(error);
+  const retry =
+    retryMessage && advice?.canRetry !== false
+      ? () => retryMessage()
+      : undefined;
   if (advice) {
     const { text, settings } = advice;
     return GeneralErrorRenderer({

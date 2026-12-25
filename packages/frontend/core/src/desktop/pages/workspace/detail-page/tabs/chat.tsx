@@ -29,6 +29,7 @@ import {
 } from '@affine/core/modules/ai-button';
 import {
   EventSourceService,
+  FetchService,
   GraphQLService,
   ServerRealtimeService,
   ServerService,
@@ -80,6 +81,7 @@ export const EditorChatPanel = ({
   const framework = useFramework();
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);
+  const fetchService = useService(FetchService);
   const serverRealtimeService = useService(ServerRealtimeService);
   const workbench = useService(WorkbenchService).workbench;
   const workspace = useService(WorkspaceService).workspace;
@@ -138,10 +140,12 @@ export const EditorChatPanel = ({
               workspace.engine.doc.waitForSynced(docId, signal)
             )
           );
-        }
+        },
+        fetchService.fetch
       ),
     [
       eventSourceService.eventSource,
+      fetchService.fetch,
       graphqlService.gql,
       serverRealtimeService,
       workspace,

@@ -187,6 +187,12 @@ export class ChatContentStreamObjects extends SignalWatcher(
       background-color: rgba(0, 0, 0, 0.05);
     }
 
+    .answer-notice {
+      margin: 0 0 8px;
+      color: var(--affine-text-secondary-color);
+      font-size: var(--affine-font-sm);
+    }
+
     .plugin-proposal {
       display: flex;
       flex-wrap: wrap;
@@ -850,6 +856,12 @@ export class ChatContentStreamObjects extends SignalWatcher(
         return this.renderToolCall(data);
       case 'tool-result':
         return this.renderToolResult(data);
+      case 'notice':
+        return data.notice === 'pictures-left-out'
+          ? html`<p class="answer-notice" role="note" dir="auto">
+              ${I18n['com.affine.ai.chat-panel.pictures-left-out']()}
+            </p>`
+          : nothing;
     }
   }
 

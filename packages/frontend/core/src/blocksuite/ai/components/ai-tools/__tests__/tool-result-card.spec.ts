@@ -445,6 +445,25 @@ describe('AI tool result image proxy', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
+  test('an answer says that the model could not look at the pictures', async () => {
+    defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
+    const stream = new ChatContentStreamObjects();
+    stream.answer = [
+      { type: 'notice', notice: 'pictures-left-out' },
+      // A newer server can say more than this page understands.
+      { type: 'notice', notice: 'something-new' },
+    ];
+    document.body.append(stream);
+    try {
+      await stream.updateComplete;
+      expect(stream.textContent!.trim()).toBe(
+        I18n['com.affine.ai.chat-panel.pictures-left-out']()
+      );
+    } finally {
+      stream.remove();
+    }
+  });
+
   test('a proposal follows the answer, outside a closed group of tools', async () => {
     defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
     plugins.bridge = {

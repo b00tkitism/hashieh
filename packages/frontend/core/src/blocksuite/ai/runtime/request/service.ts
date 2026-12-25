@@ -503,6 +503,10 @@ export class AIRequestService {
     return this.client.withdrawMessage(message, signal);
   }
 
+  getAnswer(sessionId: string, messageId?: string, signal?: AbortSignal) {
+    return this.client.getAnswer(sessionId, messageId, signal);
+  }
+
   reportLastAction(event: ActionEventType, host?: unknown) {
     const lastAction = host
       ? this.actionHistory.findLast(item => item.options.host === host)
@@ -606,10 +610,11 @@ export function createAIRequestService(
   syncSelectedSources?: (
     docIds: string[],
     signal?: AbortSignal
-  ) => Promise<void>
+  ) => Promise<void>,
+  fetch?: CopilotClient['fetch']
 ) {
   return new AIRequestService(
-    new CopilotClient(gql, eventSource, realtime),
+    new CopilotClient(gql, eventSource, realtime, fetch),
     syncSelectedSources
   );
 }

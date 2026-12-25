@@ -1,8 +1,7 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
 import {
-  GeneralNetworkError,
-  RequestTimeoutError,
+  NoAnswerYetError,
   SentSourcesChangedError,
 } from '../../provider/error';
 import type { AIRequestService } from '../request';
@@ -15,7 +14,6 @@ import type {
   AIChatSendOptions,
   AIChatSourcePlan,
 } from './actions';
-import { answering } from './answering';
 import type { AIChatSessionStrategy } from './session-strategy';
 import {
   type AIChatMessage,
@@ -742,53 +740,53 @@ export class AIChatRuntime {
   private markQuestionSaved(seq: number) {
     if (seq !== this.requestSeq) return;
     this.isQuestionSaved = true;
-    const { activeSessionId } = this.snapshot;
-    if (activeSessionId) answering.start(activeSessionId);
     this.commit({});
   }
 
-  private markAnswerEnded(error?: Error) {
-    // Without a connection the server still answers. A page that reloads loses
-    // it before this code stops.
-    if (error instanceof GeneralNetworkError && error.disconnected) return;
-    const { activeSessionId } = this.snapshot;
-    if (activeSessionId) answering.end(activeSessionId);
-  }
-
-  /** Waits for the answer to a question that an earlier page asked. */
+  /** The server knows how the answer goes that an earlier page asked for. */
   private async followAnswer(sessionId: string) {
-    if (
-      this.snapshot.messages.at(-1)?.role !== 'user' ||
-      !answering.left(sessionId)
-    )
-      return;
+    if (this.snapshot.messages.at(-1)?.role !== 'user') return;
     const { seq, signal } = this.beginRequest();
     if (signal.aborted) return;
-    this.commit({
-      status: 'loading',
-      messages: [
-        ...this.snapshot.messages,
-        this.createMessage('assistant', ''),
-      ],
-    });
-    while (answering.left(sessionId)) {
-      await new Promise(resolve => setTimeout(resolve, ANSWER_POLL));
-      if (seq !== this.requestSeq) return;
+    const { workspaceId } = this.snapshot.scope;
+    const withAnswer = [
+      ...this.snapshot.messages,
+      this.createMessage('assistant', ''),
+    ];
+    for (;;) {
       // Without a connection it asks again.
-      const session = await this.options.request
-        .getSession(this.snapshot.scope.workspaceId, sessionId, signal)
-        .catch(() => undefined);
+      const answer = await this.options.request
+        .getAnswer(sessionId, undefined, signal)
+        .catch(() => 'silent' as const);
       if (seq !== this.requestSeq) return;
-      if (session?.messages?.at(-1)?.role === 'assistant') {
-        this.markAnswerEnded();
-        this.openSessionObject(session);
+      if (!answer) return;
+      if (answer !== 'silent' && answer.state !== 'running') {
+        // It can have ended since the chat was loaded.
+        const session = await this.options.request
+          .getSession(workspaceId, sessionId, signal)
+          .catch(() => undefined);
+        if (seq !== this.requestSeq) return;
+        if (session?.messages?.at(-1)?.role === 'assistant') {
+          this.openSessionObject(session);
+        } else {
+          const error = answer.error ?? new NoAnswerYetError();
+          this.commit({ status: 'error', error, messages: withAnswer });
+        }
         return;
       }
+      if (answer !== 'silent' && this.snapshot.status !== 'loading')
+        this.commit({
+          status: 'loading',
+          messages: withAnswer,
+        });
+      await new Promise(resolve => setTimeout(resolve, ANSWER_POLL));
+      if (seq !== this.requestSeq) return;
     }
-    this.commit({
-      status: 'error',
-      error: new RequestTimeoutError('The answer did not arrive.'),
-    });
+  }
+
+  getAnswer(message: AICreatedMessage, signal?: AbortSignal) {
+    const { sessionId, messageId } = message;
+    return this.options.request.getAnswer(sessionId, messageId, signal);
   }
 
   /** The same array until it changes, because this runs for every chunk. */
@@ -1021,7 +1019,6 @@ export class AIChatRuntime {
       }
       if (seq !== this.requestSeq) return;
       confirmDelivery();
-      this.markAnswerEnded();
       this.retrySend = undefined;
       this.commit({
         status: 'success',
@@ -1041,7 +1038,6 @@ export class AIChatRuntime {
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
-      this.markAnswerEnded(resolved);
       if (isRequested && retryState.message)
         retryState.message = { ...retryState.message, failure: resolved };
       if (!prepared.isolated)
@@ -1189,7 +1185,6 @@ export class AIChatRuntime {
         this.commit({ status: 'transmitting' });
       }
       if (seq === this.requestSeq) {
-        this.markAnswerEnded();
         this.retrySend = undefined;
         this.commit({
           status: 'success',
@@ -1212,7 +1207,6 @@ export class AIChatRuntime {
     } catch (error) {
       if (seq !== this.requestSeq) return;
       const resolved = this.toError(error);
-      this.markAnswerEnded(resolved);
       if (isRequested && question?.message)
         question.message = { ...question.message, failure: resolved };
       this.commit({ status: 'error', error: resolved });
@@ -1246,7 +1240,6 @@ export class AIChatRuntime {
       this.snapshot.status === 'loading' ||
       this.snapshot.status === 'transmitting'
     ) {
-      this.markAnswerEnded();
       this.commit({
         readiness: 'ready',
         status:

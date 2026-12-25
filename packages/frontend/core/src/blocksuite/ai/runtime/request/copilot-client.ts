@@ -66,6 +66,8 @@ const PROVIDER_FAILURES: AIProviderFailure[] = [
   'limit',
   'unavailable',
   'unreachable',
+  'request',
+  'pictures',
 ];
 
 function codeToError(error: UserFriendlyError) {
@@ -126,6 +128,17 @@ export type AICreatedMessage = {
 /** Older servers cannot tell whether a message reached the chat. */
 export type AIWithdrawOutcome = 'withdrawn' | 'accepted' | 'unsupported';
 
+/** What the server knows about the last answer of a chat. */
+export type AIAnswerState = {
+  /** Whether the chat has the message that was asked about. */
+  readonly accepted?: boolean;
+  /** The message that is answered, unless it is answered again. */
+  readonly messageId?: string;
+  /** Undefined if no answer was asked for within a day, or it was cut off. */
+  readonly state?: 'running' | 'answered' | 'stopped' | 'failed';
+  readonly error?: Error;
+};
+
 export function resolveError(err: any) {
   const original = toUserFriendlyError(err);
   const error = codeToError(original);
@@ -151,7 +164,8 @@ export class CopilotClient {
       url: string,
       eventSourceInitDict?: EventSourceInit
     ) => EventSource,
-    readonly realtime?: Pick<NbstoreService['realtime'], 'request'>
+    readonly realtime?: Pick<NbstoreService['realtime'], 'request'>,
+    readonly fetch?: (input: string, init?: RequestInit) => Promise<Response>
   ) {}
 
   async createSession(
@@ -282,6 +296,28 @@ export class CopilotClient {
         'AI message delivery could not be checked.'
       );
     return withdrawn ? 'withdrawn' : 'accepted';
+  }
+
+  /** Undefined if the server is too old to know, or the chat is gone. */
+  async getAnswer(
+    sessionId: string,
+    messageId?: string,
+    signal?: AbortSignal
+  ): Promise<AIAnswerState | undefined> {
+    const query = this.paramsToQueryString({ messageId });
+    try {
+      const response = await this.fetch?.(
+        `/api/copilot/chat/${sessionId}/answer?${query}`,
+        { signal }
+      );
+      if (!response) return;
+      const { error, ...answer } = await response.json();
+      return error ? { ...answer, error: resolveError(error) } : answer;
+    } catch (err) {
+      const error = toUserFriendlyError(err);
+      if (error.status === 404) return;
+      throw resolveError(error);
+    }
   }
 
   async getSession(workspaceId: string, sessionId: string) {

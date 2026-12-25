@@ -15,6 +15,8 @@ export enum AIErrorType {
   SelectedSourcesLimitExceeded = 'SelectedSourcesLimitExceeded',
   SentSourcesChanged = 'SentSourcesChanged',
   RequestNotKept = 'RequestNotKept',
+  NoAnswerYet = 'NoAnswerYet',
+  QuestionMoved = 'QuestionMoved',
 }
 
 export class UnauthorizedError extends BaseAIError {
@@ -65,7 +67,11 @@ export type AIProviderFailure =
   | 'credit'
   | 'limit'
   | 'unavailable'
-  | 'unreachable';
+  | 'unreachable'
+  /** It did not take the question, for example because of the model's name. */
+  | 'request'
+  /** No provider was asked, because the model cannot look at pictures. */
+  | 'pictures';
 
 export class AIProviderFailedError extends BaseAIError {
   readonly type = AIErrorType.ProviderFailed;
@@ -129,8 +135,30 @@ export class SentSourcesChangedError extends BaseAIError {
 export class RequestNotKeptError extends BaseAIError {
   readonly type = AIErrorType.RequestNotKept;
 
-  constructor(message: string) {
+  /** `words` is what the person typed. Nothing else has it any more. */
+  constructor(
+    message: string,
+    readonly words: string
+  ) {
     super(message);
+  }
+}
+
+/** The question is in the chat, and nothing answers it any more. */
+export class NoAnswerYetError extends BaseAIError {
+  readonly type = AIErrorType.NoAnswerYet;
+
+  constructor() {
+    super('The question has no answer');
+  }
+}
+
+/** Another tab has sent or deleted the question, so this one must not. */
+export class QuestionMovedError extends BaseAIError {
+  readonly type = AIErrorType.QuestionMoved;
+
+  constructor() {
+    super('Another tab has the question');
   }
 }
 
@@ -146,4 +174,6 @@ export type AIError =
   | SelectedSourcesUnavailableError
   | SelectedSourcesLimitExceededError
   | SentSourcesChangedError
-  | RequestNotKeptError;
+  | RequestNotKeptError
+  | NoAnswerYetError
+  | QuestionMovedError;
