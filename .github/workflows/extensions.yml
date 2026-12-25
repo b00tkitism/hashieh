@@ -152,6 +152,12 @@ jobs:
           PROFILE
           fi
           xvfb-run -a "$electron" --version
+      # These need no build, and one failure is not to hide the other.
+      - name: Send a plugin's requests from a real desktop client
+        run: xvfb-run -a node packages/frontend/plugin-host/test/desktop-net.mjs
+      - name: Recover a real desktop client from plugins that break it
+        if: '!cancelled()'
+        run: xvfb-run -a node packages/frontend/plugin-host/test/recovery-desktop.mjs
       - run: yarn workspace @affine/native build:debug
       - name: Rebuild over legacy desktop outputs
         env:
@@ -270,10 +276,43 @@ jobs:
             test ! -e "$app/affine-plugins"
             test -z "$(find "$app" -name affine-plugin.json -print -quit)"
           done
+  # browsers.mjs shares its list out over these jobs, whose number it gets from
+  # here. So no test and no part of one is left out if either of them changes.
   plugin-browsers:
     needs: upstream
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      EXTENSIONS_REPO: *sdk-repo
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - *install-browsers
+      - *checkout-sdk
+      - if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions ci
+      - name: Run a share of the plugin host's tests in Chromium and WebKit
+        env:
+          INDEX: ${{ strategy.job-index }}
+          TOTAL: ${{ strategy.job-total }}
+        run: |
+          sdk=()
+          if [[ -n "$EXTENSIONS_REPO" ]]; then
+            sdk=("--sdk=$PWD/extensions")
+          fi
+          node packages/frontend/plugin-host/test/browsers.mjs --both --part="$((INDEX + 1))/$TOTAL" "${sdk[@]}"
+  plugin-app:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -293,16 +332,8 @@ jobs:
       - *checkout-sdk
       - if: env.EXTENSIONS_REPO != ''
         run: npm --prefix extensions ci
-      - name: Run the browser tests of the plugin host
-        run: |
-          sdk=()
-          if [[ -n "$EXTENSIONS_REPO" ]]; then
-            sdk=("--sdk=$PWD/extensions")
-          fi
-          node packages/frontend/plugin-host/test/browsers.mjs $ENGINE "${sdk[@]}"
-      # One failure is not to hide the others.
+      # One failure below is not to hide the others.
       - id: web
-        if: '!cancelled()'
         run: yarn affine @affine/web build
       - if: "!cancelled() && steps.web.outcome == 'success'"
         run: node packages/frontend/plugin-host/test/catalog-ui.mjs $ENGINE

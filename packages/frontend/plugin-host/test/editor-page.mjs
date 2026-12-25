@@ -1,6 +1,8 @@
 // Real editors in a browser, with the plugin of fixtures/command-targets.mjs.
 // Scripts that use it take --webkit; BA_ONLY runs only the checks whose name
 // contains it, BA_DEBUG prints the console and BA_SHOTS saves failures there.
+// BA_PART=2/3 runs every third check, from the second one on. browsers.mjs
+// compares what the parts print at the end.
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,11 +36,20 @@ const { outputFiles } = await build({
 });
 const browser = await (isWebKit ? webkit : chromium).launch();
 const only = process.env.BA_ONLY ?? '';
+const { BA_PART: part = '1/1' } = process.env;
+assert.match(part, /^[1-9]\d*\/[1-9]\d*$/, 'BA_PART is not like 2/3');
+const [index, parts] = part.split('/').map(Number);
+assert(index <= parts, `There is no part ${part}`);
+let count = 0;
+let ran = 0;
 const failures = [];
 export async function check(name, run, { platform } = {}) {
-  if (!name.includes(only)) {
+  const isMine = count % parts === index - 1;
+  count++;
+  if (!isMine || !name.includes(only)) {
     return;
   }
+  ran++;
   const context = await browser.newContext({
     viewport: { width: 1280, height: 720 },
   });
@@ -137,6 +148,9 @@ export const pressRaw = (page, init) =>
 
 export async function finish() {
   await browser.close();
+  if (parts > 1) {
+    console.log(`Part ${part}: ${ran} of ${count} checks`);
+  }
   console.log(failures.length ? `${failures.length} failed` : 'All passed');
   process.exitCode = failures.length ? 1 : 0;
 }
