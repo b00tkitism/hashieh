@@ -3,10 +3,16 @@ import {
   OpenInAppService,
   OpenLinkMode,
 } from '@affine/core/modules/open-in-app';
+import { WorkbenchService } from '@affine/core/modules/workbench';
 import { appIconMap } from '@affine/core/utils';
 import { Trans, useI18n } from '@affine/i18n';
 import { CloseIcon } from '@blocksuite/icons/rc';
-import { useLiveData, useService } from '@toeverything/infra';
+import {
+  useLiveData,
+  useService,
+  useServiceOptional,
+} from '@toeverything/infra';
+import { assignInlineVars } from '@vanilla-extract/dynamic';
 import { useCallback, useState } from 'react';
 
 import * as styles from './open-in-app-card.css';
@@ -15,6 +21,11 @@ export const OpenInAppCard = () => {
   const openInAppService = useService(OpenInAppService);
   const show = useLiveData(openInAppService.showOpenInAppBanner$);
   const t = useI18n();
+
+  // Beside the panel, or it would cover the question that a person writes to AI.
+  const workbench = useServiceOptional(WorkbenchService)?.workbench;
+  const isPanelOpen = useLiveData(workbench?.sidebarOpen$);
+  const panelWidth = useLiveData(workbench?.sidebarWidth$) ?? 0;
 
   const [remember, setRemember] = useState(false);
 
@@ -41,6 +52,9 @@ export const OpenInAppCard = () => {
     <div
       data-testid="open-in-app-card"
       className={styles.root}
+      style={assignInlineVars({
+        [styles.panelWidth]: `${isPanelOpen ? panelWidth : 0}px`,
+      })}
       data-hidden={!show}
     >
       <div className={styles.appIconCol}>

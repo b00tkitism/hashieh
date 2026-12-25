@@ -40,7 +40,7 @@ import { useSignalValue } from '@affine/core/modules/doc-info/utils';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { PeekViewService } from '@affine/core/modules/peek-view';
 import { AppThemeService } from '@affine/core/modules/theme';
-import { WorkbenchService } from '@affine/core/modules/workbench';
+import { ViewService, WorkbenchService } from '@affine/core/modules/workbench';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { useI18n } from '@affine/i18n';
 import { getPluginAI } from '@affine-ext/host/ai';
@@ -50,7 +50,12 @@ import { createSignalFromObservable } from '@blocksuite/affine/shared/utils';
 import type { Store } from '@blocksuite/affine/store';
 import { CenterPeekIcon, Logo1Icon } from '@blocksuite/icons/rc';
 import { type Signal, signal } from '@preact/signals-core';
-import { useFramework, useService } from '@toeverything/infra';
+import {
+  useFramework,
+  useLiveData,
+  useService,
+  useServiceOptional,
+} from '@toeverything/infra';
 import { html } from 'lit';
 import {
   useCallback,
@@ -411,26 +416,21 @@ export const EditorChatPanel = ({
     return () => disposable.forEach(item => item?.unsubscribe());
   }, [chatContent, editor]);
 
-  const [autoResized, setAutoResized] = useState(false);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   useEffect(() => {
-    if (autoResized || surface === 'mobile') {
-      return;
-    }
-    const subscription = AIAppEvents.previewPanelOpenChange.subscribe(open => {
-      if (!open) {
-        return;
-      }
-      const sidebarWidth = workbench.sidebarWidth$.value;
-      const minSidebarWidth = 1080;
-      if (!sidebarWidth || sidebarWidth < minSidebarWidth) {
-        workbench.setSidebarWidth(minSidebarWidth);
-        setAutoResized(true);
-      }
-    });
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, [autoResized, surface, workbench]);
+    const subscription =
+      AIAppEvents.previewPanelOpenChange.subscribe(setIsPreviewOpen);
+    return () => subscription.unsubscribe();
+  }, []);
+  const view = useServiceOptional(ViewService)?.view;
+  const isShown = useLiveData(view?.activeSidebarTab$)?.id === 'chat';
+  useEffect(() => {
+    if (!isPreviewOpen || !isShown || surface === 'mobile') return;
+    // The preview opens by itself with every chat that has an artifact, so the
+    // width that the person chose comes back after it.
+    workbench.neededSidebarWidth$.next(1080);
+    return () => workbench.neededSidebarWidth$.next(0);
+  }, [isPreviewOpen, isShown, surface, workbench]);
 
   const openPlayground = useCallback(() => {
     if (!doc || !host) {

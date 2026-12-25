@@ -1,8 +1,10 @@
 import { cssVar } from '@toeverything/theme';
 import { cssVarV2 } from '@toeverything/theme/v2';
-import { style } from '@vanilla-extract/css';
+import { createVar, fallbackVar, style } from '@vanilla-extract/css';
 
-const width = 440;
+export const panelWidth = createVar();
+const room = `calc(100dvw - ${fallbackVar(panelWidth, '0px')})`;
+const width = `clamp(300px, calc(${room} - 32px), 440px)`;
 
 export const root = style({
   background: cssVarV2('layer/background/primary'),
@@ -15,7 +17,7 @@ export const root = style({
   gap: 8,
   position: 'fixed',
   bottom: 16,
-  left: `calc(50dvw - ${width / 2}px)`,
+  insetInlineStart: `max(8px, calc((${room} - ${width}) / 2))`,
   width,
   zIndex: cssVar('zIndexPopover'),
   transition: 'transform 0.2s ease-in-out',

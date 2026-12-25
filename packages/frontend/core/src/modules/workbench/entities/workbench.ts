@@ -22,6 +22,7 @@ export type WorkbenchOpenOptions = {
 const sidebarOpenKey = 'workbenchSidebarOpen';
 const sidebarWidthKey = 'workbenchSidebarWidth';
 const workspaceSelectorOpenKey = 'workspaceSelectorOpen';
+const defaultSidebarWidth = 320;
 
 export class Workbench extends Entity {
   constructor(
@@ -63,11 +64,20 @@ export class Workbench extends Entity {
   setSidebarOpen(open: boolean) {
     this.globalState.set(sidebarOpenKey, open);
   }
-  sidebarWidth$ = LiveData.from(
+  private readonly chosenSidebarWidth$ = LiveData.from(
     this.globalState.watch<number>(sidebarWidthKey),
-    this.globalState.get<number>(sidebarWidthKey) ?? 320
+    this.globalState.get<number>(sidebarWidthKey)
+  );
+  /** What its content needs for a while. It is not kept. */
+  readonly neededSidebarWidth$ = new LiveData(0);
+  sidebarWidth$ = LiveData.computed(get =>
+    Math.max(
+      get(this.chosenSidebarWidth$) ?? defaultSidebarWidth,
+      get(this.neededSidebarWidth$)
+    )
   );
   setSidebarWidth(width: number) {
+    this.neededSidebarWidth$.next(0);
     this.globalState.set(sidebarWidthKey, width);
   }
 
