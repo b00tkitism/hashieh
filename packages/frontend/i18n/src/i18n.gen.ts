@@ -6216,6 +6216,14 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.data.delete"](): string;
     /**
+      * `Only an owner or admin of the workspace can delete this data.`
+      */
+    ["com.affine.plugins.data.owners"](): string;
+    /**
+      * `The server cannot be reached, so nothing was deleted. Try again when you are online.`
+      */
+    ["com.affine.plugins.data.offline"](): string;
+    /**
       * `Other plugins with data in this workspace`
       */
     ["com.affine.plugins.data.unlisted"](): string;
