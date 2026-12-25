@@ -685,14 +685,17 @@ export class BootGuard {
   /**
    * A busy computer can end the worker with its page before it reads the last
    * note. So the page also leaves a mark itself, which the next start removes.
+   * Not for a page that is only hidden: it goes on, and the browser can bring a
+   * removed mark back if it crashes.
    */
   private writeGoodbye() {
     const key = leftKey + this.page.window;
+    const { left } = this;
     try {
-      if (!this.left) {
+      if (!left) {
         this.storage.removeItem(key);
-      } else if (this.witness && !this.blind) {
-        this.storage.setItem(key, this.left);
+      } else if (left !== 'hidden' && this.witness && !this.blind) {
+        this.storage.setItem(key, left);
       }
     } catch (error) {
       console.warn(error);

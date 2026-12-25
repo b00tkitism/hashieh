@@ -645,6 +645,39 @@ test('a page that was closed is no crash, also if its worker ended first', async
   assert.deepEqual(marks(), []);
 });
 
+test('a page that was put away or shown again leaves no mark', async () => {
+  const storage = memory();
+  const { launch, files } = launches({ endsHidden: true });
+  const marks = () =>
+    storage
+      .keys()
+      .filter(key => key.startsWith('left:'))
+      .map(key => storage.getItem(key));
+  for (let visit = 1; visit <= 2; visit++) {
+    await launch(
+      () => [fixture(id, onStartup)],
+      ({ target, show, finish }) => {
+        show('hidden');
+        assert.equal(marked(files), 0);
+        assert.deepEqual(marks(), []);
+        show('visible');
+        assert.equal(marked(files), 1);
+        target.dispatchEvent(new Event('pagehide'));
+        assert.deepEqual(marks(), ['closed']);
+        target.dispatchEvent(new Event('pageshow'));
+        assert.deepEqual(marks(), []);
+        // Then the page crashes.
+        finish({ left: undefined });
+      },
+      { storage }
+    );
+  }
+  await launch(() => [fixture(id, onStartup)], ({ finish }) => finish(), {
+    storage,
+  });
+  assert.equal(files.saved.state.failed, 2);
+});
+
 test('going back or forward in the browser is no crash', async () => {
   const { launch, files } = launches();
   await launch(
