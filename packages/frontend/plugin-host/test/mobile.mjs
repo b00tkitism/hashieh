@@ -37,6 +37,17 @@ const script = await readFile(
   'utf8'
 );
 const origin = 'https://app.example.test';
+const serverConfig = {
+  version: JSON.parse(await readFile(join(app, 'package.json'))).version,
+  baseUrl: origin,
+  name: 'Example',
+  type: 'Selfhosted',
+  initialized: true,
+  features: [],
+  calendarProviders: [],
+  oauthProviders: [],
+  credentialsRequirement: { password: { minLength: 8, maxLength: 32 } },
+};
 const safari = process.argv.includes('--webkit');
 const entry = catalogEntry(id, {
   'affine-plugin.json': JSON.stringify(manifest),
@@ -47,6 +58,8 @@ try {
   const page = await browser.newPage(devices[safari ? 'iPhone 14' : 'Pixel 5']);
   page.setDefaultTimeout(45000);
   const editorErrors = [];
+  /** Undefined: this server answers no queries, too. */
+  let user;
   page.on('console', message => {
     if (message.text().includes('Error updating editor')) {
       editorErrors.push(message.text());
@@ -66,14 +79,22 @@ try {
   );
   // WebKit can also route blob: URLs. Leave verified module imports and
   // local Blob reads to the browser instead of returning the SPA shell.
-  await page.route(/^https?:/, async route => {
+  const serve = async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) {
       return route.abort();
     }
     const p = url.pathname;
     if (p === '/api/auth/session') {
-      return route.fulfill({ json: { user: null } });
+      return route.fulfill({ json: { user: user ?? null } });
+    }
+    if (p === '/api/auth/methods') {
+      return route.fulfill({ json: {} });
+    }
+    if (p === '/graphql' && user !== undefined) {
+      return route.fulfill({
+        json: { data: { currentUser: user, serverConfig } },
+      });
     }
     if (p === '/plugins/index.json') {
       return route.fulfill({ json: [entry] });
@@ -98,7 +119,8 @@ try {
     return route
       .fulfill({ path: file })
       .catch(() => route.fulfill({ status: 404 }));
-  });
+  };
+  await page.route(/^https?:/, serve);
   await page.goto(origin);
   // Let first-run navigation finish before leaving the welcome document.
   // Reloading the page here can interrupt workspace initialization in WebKit.
@@ -245,6 +267,35 @@ try {
     `Mobile ${browser.browserType().name()}: settings, live write permission, sheet, command and scopes`,
     await page.evaluate(() => mounts)
   );
+
+  // Links that a server sends for invitations and passwords.
+  user = null;
+  const guest = await browser.newPage(
+    devices[safari ? 'iPhone 14' : 'Pixel 5']
+  );
+  guest.setDefaultTimeout(45000);
+  guest.on('pageerror', error => editorErrors.push(error.message));
+  await guest.route(/^https?:/, serve);
+  await guest.goto(`${origin}/auth/changePassword?token=one&userId=two`);
+  await guest.getByPlaceholder('Confirm password').waitFor();
+  await guest.goto(`${origin}/sign-in?error=Wrong+code`);
+  await guest.getByText('Unable to sign in').first().waitFor();
+  await guest.goto(`${origin}/invite/one`);
+  const invited = '/sign-in?redirect_uri=%2Finvite%2Fone';
+  await guest.waitForURL(origin + invited);
+  await guest.getByRole('button', { name: 'Continue with email' }).waitFor();
+  // Whoever has signed in comes back to where the link leads.
+  user = {
+    id: 'anna',
+    name: 'Anna',
+    email: 'anna@example.test',
+    avatarUrl: null,
+    emailVerified: true,
+  };
+  await guest.goto(origin + invited);
+  await guest.waitForURL(`${origin}/invite/one`);
+  assert.deepEqual(editorErrors, []);
+  console.log('Links for a new password and to an invitation, also signed out');
 } finally {
   await browser.close();
 }

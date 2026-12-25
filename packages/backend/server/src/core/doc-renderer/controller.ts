@@ -80,7 +80,7 @@ export class DocRendererController {
   @Get('/*path')
   async render(@Req() req: Request, @Res() res: Response) {
     const assets: HtmlAssets =
-      env.namespaces.canary &&
+      (env.selfhosted || env.namespaces.canary) &&
       isMobile({
         ua: req.headers['user-agent'] ?? undefined,
       })
@@ -245,7 +245,7 @@ export class DocRendererController {
     <meta charset="utf-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, maximum-scale=1"
+      content="width=device-width, initial-scale=1, maximum-scale=1${assets === this.mobileAssets ? ', viewport-fit=cover' : ''}"
     />
 
     <meta name="mobile-web-app-capable" content="yes" />

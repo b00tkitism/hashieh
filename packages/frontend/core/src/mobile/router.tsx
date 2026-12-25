@@ -50,6 +50,14 @@ export const topLevelRoutes = [
         lazy: () => import('./pages/404'),
       },
       {
+        path: '/expired',
+        lazy: () => import('@affine/core/desktop/pages/expired'),
+      },
+      {
+        path: '/invite/:inviteId',
+        lazy: () => import('@affine/core/desktop/pages/invite'),
+      },
+      {
         path: '/auth/:authType',
         lazy: () => import('./pages/auth'),
       },
@@ -100,6 +108,7 @@ const createBrowserRouter = wrapCreateBrowserRouterV6(
 export const router = (
   window.SENTRY_RELEASE ? createBrowserRouter : reactRouterCreateBrowserRouter
 )(topLevelRoutes, {
+  basename: environment.subPath,
   future: {
     v7_normalizeFormMethod: true,
   },
