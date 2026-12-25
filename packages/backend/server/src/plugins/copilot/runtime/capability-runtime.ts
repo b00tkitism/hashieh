@@ -237,6 +237,7 @@ export class CapabilityRuntime {
     cond: ModelConditions,
     options: RuntimeOptions
   ) {
+    await this.tools.assertAccess(options);
     try {
       const output = await this.backend.executeCopilot({
         slot,
@@ -311,6 +312,12 @@ export class CapabilityRuntime {
   ) {
     const runId = randomUUID();
     let refusal: unknown;
+    const checkAccess = await this.tools.assertAccess(options);
+    const assertAccess = () =>
+      checkAccess().catch(error => {
+        refusal = error;
+        throw error;
+      });
     const rawStream = this.backend.streamCopilot<
       LlmToolLoopStreamEvent | CopilotRuntimeEvent
     >(
@@ -327,6 +334,8 @@ export class CapabilityRuntime {
       },
       async requestJson => {
         const toolRequest = JSON.parse(requestJson) as LlmToolCallbackRequest;
+        // A tool can ask the model itself.
+        await assertAccess();
         const result = await executeToolCall(toolSet, toolRequest, {
           signal: options.signal,
           messages,
@@ -334,10 +343,7 @@ export class CapabilityRuntime {
           toolCallId: toolRequest.callId,
         });
         // The result would go to the model with another paid request.
-        await this.tools.assertAccess(options).catch(error => {
-          refusal = error;
-          throw error;
-        });
+        await assertAccess();
         return JSON.stringify(result);
       },
       {

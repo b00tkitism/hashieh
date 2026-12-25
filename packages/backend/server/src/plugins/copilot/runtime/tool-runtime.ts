@@ -1,7 +1,7 @@
 /* oxlint-disable import/no-cycle -- Tools can invoke nested prompts and semantic search. */
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 
-import { Config } from '../../../base';
+import { ActionForbidden, Config } from '../../../base';
 import { DocReader, DocWriter } from '../../../core/doc';
 import { PermissionAccess } from '../../../core/permission';
 import { Models } from '../../../models';
@@ -66,13 +66,26 @@ export class ToolRuntime {
     private readonly access: CopilotAccessService
   ) {}
 
-  /** Rejects once the user may no longer use AI in the workspace. */
-  async assertAccess({ user, workspace }: NonNullable<CopilotChatOptions>) {
-    if (!user || !workspace) return;
-    await this.access.sessionCollection({
-      userId: user,
-      workspaceId: workspace,
-    });
+  /**
+   * Rejects if the user may not use AI in the workspace. The result checks it
+   * again later: a workspace that is deleted meanwhile must not pass as a local
+   * one, which has no record on the server either.
+   */
+  async assertAccess({
+    user,
+    workspace,
+    session,
+  }: NonNullable<CopilotChatOptions>): Promise<() => Promise<void>> {
+    if (!user || !workspace) return async () => {};
+    const scope = { userId: user, workspaceId: workspace };
+    const resolve = async () =>
+      session
+        ? await this.access.sessionResource(scope, [session])
+        : await this.access.sessionCollection(scope);
+    const mode = await resolve();
+    return async () => {
+      if ((await resolve()) !== mode) throw new ActionForbidden();
+    };
   }
 
   async getTools(

@@ -172,6 +172,8 @@ export class CopilotAccessService {
             SELECT 1 FROM ai_transcript_tasks task
             WHERE task.user_id=${userId}
               AND task.workspace_id=${workspaceId}
+              -- Otherwise it belonged to a workspace that is deleted now.
+              AND task.input_snapshot->>'scopeMode'='personal'
               AND ${taskPredicate}
               AND ${blobPredicate}
           ) AS allowed

@@ -141,3 +141,23 @@ test('should delete workspace', async t => {
   // delete again should not throw
   await t.context.workspace.delete(workspace.id);
 });
+
+test('should close the AI chats of a deleted workspace', async t => {
+  const { db, user, workspace } = t.context;
+  const { id: userId } = await user.create({ email: 'test@affine.pro' });
+  const deleted = await workspace.create(userId);
+  const other = await workspace.create(userId);
+  const chat = (workspaceId: string) =>
+    db.aiSession.create({
+      data: { userId, workspaceId, pinned: true, promptName: 'test' },
+    });
+  const { id: closed } = await chat(deleted.id);
+  const { id: open } = await chat(other.id);
+  await workspace.delete(deleted.id);
+  const [closedChat, openChat] = await Promise.all(
+    [closed, open].map(id => db.aiSession.findUniqueOrThrow({ where: { id } }))
+  );
+  t.truthy(closedChat.deletedAt);
+  t.false(closedChat.pinned);
+  t.is(openChat.deletedAt, null);
+});

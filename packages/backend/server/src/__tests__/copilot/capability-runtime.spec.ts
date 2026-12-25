@@ -27,6 +27,7 @@ import { AttachmentMaterializer } from '../../plugins/copilot/runtime/hosts/atta
 import { executeToolCall } from '../../plugins/copilot/runtime/tool/bridge';
 import type { ToolRuntime } from '../../plugins/copilot/runtime/tool-runtime';
 import { CopilotStorage } from '../../plugins/copilot/storage';
+import { defineTool } from '../../plugins/copilot/tools/tool';
 
 const test = ava;
 
@@ -43,8 +44,8 @@ function runtimeFixture(
     maxOutputTokens: null,
     maxToolSteps: 20,
   },
-  /** One entry per round: whether the user may still use AI after its tool. */
-  toolRounds: boolean[] = []
+  /** For each round whether the user may use AI before and after its tool. */
+  toolRounds: [before: boolean, after: boolean][] = []
 ) {
   const calls: Array<{
     slot: string;
@@ -53,7 +54,8 @@ function runtimeFixture(
   }> = [];
   const streamLimits: number[] = [];
   const modelRequests: number[] = [];
-  const access = [...toolRounds];
+  const access = toolRounds.flat();
+  const toolCalls: string[] = [];
   const backend = {
     copilotEnabled: () => enabled,
     executeCopilot: async (input: {
@@ -112,7 +114,7 @@ function runtimeFixture(
             await callback(
               JSON.stringify({
                 callId: `call-${index}`,
-                name: 'none',
+                name: 'compose',
                 args: {},
               })
             );
@@ -139,8 +141,13 @@ function runtimeFixture(
     hasQuota: async () => true,
   } as unknown as ConversationPolicy;
   const tools = {
-    getTools: async () => ({}),
-    assertAccess: async () => {
+    getTools: async () => ({
+      compose: defineTool({
+        inputSchema: z.object({}),
+        execute: () => toolCalls.push('compose'),
+      }),
+    }),
+    assertAccess: async () => async () => {
       if (!access.shift()) throw new ActionForbidden();
     },
   } as unknown as ToolRuntime;
@@ -166,6 +173,7 @@ function runtimeFixture(
     calls,
     streamLimits,
     modelRequests,
+    toolCalls,
     storageRuntime,
     storage,
     materializer,
@@ -185,22 +193,29 @@ function runtimeFixture(
 }
 
 test('a user who lost access costs no further model request', async assertion => {
-  const { runtime, modelRequests } = runtimeFixture(
-    undefined,
-    true,
-    undefined,
-    [true, false, true, true]
-  );
-  await assertion.throwsAsync(
-    collect(
-      runtime.streamObject({}, [{ role: 'user', content: 'hello' }], {
-        user: 'user',
-        workspace: 'workspace',
-      })
-    ),
-    { instanceOf: ActionForbidden }
-  );
-  assertion.deepEqual(modelRequests, [0, 1]);
+  for (const [lost, tools] of [
+    // A tool can ask the model itself, so it must not start either.
+    [[false, true], 1],
+    [[true, false], 2],
+  ] as const) {
+    const { runtime, modelRequests, toolCalls } = runtimeFixture(
+      undefined,
+      true,
+      undefined,
+      [[true, true], [...lost], [true, true]]
+    );
+    await assertion.throwsAsync(
+      collect(
+        runtime.streamObject({}, [{ role: 'user', content: 'hello' }], {
+          user: 'user',
+          workspace: 'workspace',
+        })
+      ),
+      { instanceOf: ActionForbidden }
+    );
+    assertion.deepEqual(modelRequests, [0, 1]);
+    assertion.is(toolCalls.length, tools);
+  }
 });
 
 for (const [message, kind] of [
