@@ -14,6 +14,7 @@ import {
   settle,
   single,
 } from './editor-page.mjs';
+import { until as soon } from './until.mjs';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -767,6 +768,31 @@ const waitingKeys = {
     await all.answer('smi');
     await all.answer('bsmi', 'line');
     await waitForLines(page, ['first line :smi', '', 'second line']);
+  },
+  'an item that is never written ends nothing': async (page, all) => {
+    await all.enter();
+    await all.enter();
+    // The line never says that it is drawn.
+    await page.evaluate(() => {
+      const roots = [...document.querySelectorAll('[data-v-root]')];
+      const { inlineEditor } = roots.find(root =>
+        root.inlineEditor?.yTextString.endsWith(':sm')
+      );
+      const { waitForUpdate } = inlineEditor;
+      inlineEditor.waitForUpdate = () => {
+        inlineEditor.waitForUpdate = waitForUpdate;
+        return new Promise(() => {});
+      };
+    });
+    await all.answer('sm', 'smile');
+    // Whether the item is there by then does not matter here.
+    await soon(async () => (await lines(page))[1] === '');
+    await all.type(':');
+    await all.type('t');
+    await all.answer('t', 'tree');
+    await list(page).getByRole('option', { name: 'tree' }).waitFor();
+    await all.enter();
+    await soon(async () => (await lines(page))[1] === '<tree>');
   },
   'three times Enter without an item': async (page, all) => {
     await all.holdEnter();

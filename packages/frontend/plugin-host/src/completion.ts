@@ -595,14 +595,13 @@ export class Completions {
     const written = endComposition(note, hasText)
       .then(() => replaceTyped(page, note, range, text, owner, write))
       .then(() => untilDrawn())
-      .catch(error => owner.lifetime.report('editor:completion', error))
-      .finally(() => {
-        this.accepting = false;
-      });
+      .catch(error => owner.lifetime.report('editor:completion', error));
     this.writing = Promise.race([
       written,
       new Promise<void>(resolve => setTimeout(resolve, writingTime)),
-    ]);
+    ]).finally(() => {
+      this.accepting = false;
+    });
   }
 
   private dismiss() {
