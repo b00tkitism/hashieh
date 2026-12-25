@@ -12,7 +12,11 @@ import {
   refusedResults,
 } from './ai-edits';
 import { AIError, type AIErrorCode, safeAIError } from './ai-error';
-import { type AIFinalStatus, AIOutcomes } from './ai-outcomes';
+import {
+  type AIFinalStatus,
+  AIOutcomes,
+  type AIOutcomeStatus,
+} from './ai-outcomes';
 import {
   type AIReviewPlan,
   parseAction,
@@ -273,7 +277,7 @@ export class AIProposals {
     };
   }
 
-  private remember({ state, scope }: RecordState, status: AIFinalStatus) {
+  private remember({ state, scope }: RecordState, status: AIOutcomeStatus) {
     const { account, sessionId } = scope;
     if (sessionId !== undefined) {
       this.outcomes.save({ id: state.id, account, sessionId, status });
@@ -513,6 +517,7 @@ export class AIProposals {
           this.assertCurrent(record);
           signal.removeEventListener('abort', abort);
           record.committed = true;
+          this.remember(record, 'waiting');
           this.changes.emit();
         },
         dispose: abort,
@@ -752,6 +757,7 @@ export class AIProposals {
     try {
       await this.validate(record);
       pending = this.assertCurrent(record);
+      this.remember(record, 'applying');
       const applied = pending.edit?.apply();
       if (applied) {
         const { results, error, saved } = applied;

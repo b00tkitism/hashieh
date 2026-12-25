@@ -568,17 +568,58 @@ test('a chat still knows after a reload how its proposals ended', async context 
   assert.equal(proposals.state(first.proposalId), undefined);
   assert.equal(proposals.outcome(first.proposalId), 'applied');
   assert.equal(proposals.outcome(second.proposalId), 'rejected');
-  // It was open when the page closed, so nothing is known about it.
-  assert.equal(proposals.outcome(open.proposalId), undefined);
+  // It was open when the page closed, so nothing of it was done.
+  assert.equal(proposals.outcome(open.proposalId), 'expired');
   assert.deepEqual(proposals.ofSession('session'), [
     { id: first.proposalId, status: 'applied' },
     { id: second.proposalId, status: 'rejected' },
+    { id: open.proposalId, status: 'expired' },
   ]);
   assert.deepEqual(proposals.ofSession('another'), []);
   reloaded.aiAccount = 'another';
   assert.equal(proposals.outcome(first.proposalId), undefined);
   // Only how it ended is saved, and nothing of the note or the plan.
   assert(!state.storage.getItem('ai-outcomes').includes('friend'));
+});
+
+test('a page that closes while it applies a proposal leaves it uncertain', async context => {
+  const state = await setup(context);
+  const { proposalId } = await state.invoke();
+  const { proposals } = state.runtime;
+  proposals.review(proposalId);
+  let during;
+  const { save } = proposals.outcomes;
+  proposals.outcomes.save = function (outcome) {
+    save.call(this, outcome);
+    if (outcome.status === 'applying') {
+      during = [
+        this.get(proposalId, 'account'),
+        this.ofSession('session', 'account'),
+      ];
+    }
+  };
+  await state.reviews[0].controls.confirm();
+  assert.deepEqual(during, [undefined, []]);
+  assert.equal(proposals.outcome(proposalId), 'applied');
+
+  state.history.undo();
+  // Without room for the new status the older one must not stay.
+  const { proposalId: second } = await state.invoke();
+  const { setItem } = state.storage;
+  state.storage.setItem = (key, value) => {
+    if (value.includes('applying') || value.includes('stale')) {
+      throw new Error('full');
+    }
+    setItem.call(state.storage, key, value);
+  };
+  assert.equal(proposals.outcome(second), 'expired');
+  proposals.outcomes.save({
+    id: second,
+    account: 'account',
+    sessionId: 'session',
+    status: 'applying',
+  });
+  assert.equal(proposals.outcome(second), undefined);
 });
 
 test('leaving the chat or the note ends a proposal, opening its dialog does not', async context => {

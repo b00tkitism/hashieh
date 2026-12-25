@@ -1,6 +1,7 @@
 import { I18n } from '@affine/i18n';
 
 import type { AICanvasPreview } from './ai-canvas';
+import { visible } from './ai-changes';
 
 type Point = [number, number];
 type Shape = AICanvasPreview['shapes'][number];
@@ -250,7 +251,8 @@ export function diagramPreview(diagram: AICanvasPreview) {
               })
             : element('rect', { ...style, x: left, y: top, width, height });
     const size = Math.max(8, Math.min(20, height / 4));
-    const lines = linesOf(shape.text, width, size);
+    const shown = visible(shape.text);
+    const lines = linesOf(shown, width, size);
     const label = element('text', {
       fill: 'currentColor',
       'text-anchor': 'middle',
@@ -269,7 +271,7 @@ export function diagramPreview(diagram: AICanvasPreview) {
       label.append(line);
     }
     const title = element('title', {});
-    title.textContent = shape.text;
+    title.textContent = shown;
     group.append(title, outline);
     if (shape.filled) {
       // On top of a solid colour, so that no arrow behind it shows.

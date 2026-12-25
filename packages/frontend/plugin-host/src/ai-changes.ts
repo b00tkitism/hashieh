@@ -19,13 +19,23 @@ const verbs: Record<string, 'add' | 'change' | 'move' | 'remove'> = {
   'canvas.remove': 'remove',
 };
 
+/** Controls of the text direction can make a change look like another. */
+const hidden = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+export const visible = (text: string) =>
+  text.replace(
+    hidden,
+    sign =>
+      `[U+${sign.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`
+  );
+
 export function element<K extends keyof HTMLElementTagNameMap>(
   name: K,
   text?: string
 ) {
   const result = document.createElement(name);
   if (text !== undefined) {
-    result.textContent = text;
+    result.textContent = visible(text);
     result.dir = 'auto';
   }
   return result;
@@ -88,7 +98,7 @@ function paragraph(text: string) {
 
 /** Marks what differs, without splitting a character. */
 function marked(tag: 'del' | 'ins', own: string, other: string) {
-  const [from, to] = [Array.from(own), Array.from(other)];
+  const [from, to] = [Array.from(visible(own)), Array.from(visible(other))];
   const shorter = Math.min(from.length, to.length);
   let start = 0;
   while (start < shorter && from[start] === to[start]) {

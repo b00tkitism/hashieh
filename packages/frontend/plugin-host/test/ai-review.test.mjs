@@ -448,6 +448,44 @@ test('a review says in words what changes, without IDs, code or empty values', a
   ]);
 });
 
+test('characters that turn the direction of text are visible everywhere', async context => {
+  const { dialog, text } = await read(context, {
+    summary: 'Pay \u202e001\u202c',
+    document: { id: note, title: 'Bills\u200f' },
+    changes: [
+      { target: uuid(1), before: 'Pay 100', after: 'Pay \u202e001\u202c' },
+      {
+        type: 'block.insert',
+        target: uuid(2),
+        before: null,
+        after: { flavour: 'affine:paragraph', text: '\u2066new\u2069' },
+      },
+    ],
+    diagram: {
+      shapes: [
+        {
+          id: uuid(3),
+          shape: 'rect',
+          bounds: [0, 0, 400, 80],
+          text: '\u061cbox',
+          rotate: 0,
+        },
+      ],
+      connectors: [],
+    },
+  });
+  const hidden = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+  assert.doesNotMatch(dialog.textContent, hidden);
+  for (const shown of [
+    'Pay [U+202E]001[U+202C]',
+    'Bills[U+200F]',
+    '[U+2066]new[U+2069]',
+    '[U+061C]box',
+  ]) {
+    assert(text.includes(shown), shown);
+  }
+});
+
 test('a drawing is shown as a picture and as a list, and its data behind the fold', async context => {
   const shape = (n, text, existing = false) => ({
     id: uuid(n),

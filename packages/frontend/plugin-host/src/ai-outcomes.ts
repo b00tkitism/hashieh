@@ -11,6 +11,12 @@ export const finalStatuses = [
 ] as const;
 export type AIFinalStatus = (typeof finalStatuses)[number];
 
+/**
+ * How far a proposal was when the page was closed. Nothing of one that waited
+ * was done, and of one that was being applied nobody knows.
+ */
+const openStatuses = ['waiting', 'applying'] as const;
+
 const storageKey = 'ai-outcomes';
 const mostOutcomes = 200;
 const outcomes = z.array(
@@ -18,10 +24,16 @@ const outcomes = z.array(
     id: z.string(),
     account: z.string(),
     sessionId: z.string(),
-    status: z.enum(finalStatuses),
+    status: z.enum([...finalStatuses, ...openStatuses]),
   })
 );
 type Outcome = z.infer<typeof outcomes>[number];
+export type AIOutcomeStatus = Outcome['status'];
+
+function known({ status }: Outcome): AIFinalStatus | undefined {
+  if (status === 'applying') return;
+  return status === 'waiting' ? 'expired' : status;
+}
 
 /**
  * What became of the proposals in chats, so that a chat still knows it after a
@@ -44,25 +56,36 @@ export class AIOutcomes {
   save(outcome: Outcome) {
     // Another window may have added some since the last time.
     const others = this.read().filter(({ id }) => id !== outcome.id);
-    try {
+    const write = (items: Outcome[]) =>
       this.storage.setItem(
         storageKey,
-        JSON.stringify([...others, outcome].slice(-mostOutcomes))
+        JSON.stringify(items.slice(-mostOutcomes))
       );
+    try {
+      write([...others, outcome]);
     } catch (error) {
       console.warn('The status of an AI proposal was not saved.', error);
+      try {
+        // An older status would be wrong. None says that it is not known.
+        write(others);
+      } catch {}
     }
   }
 
   get(id: string, account: string | undefined) {
-    return this.read().find(item => item.id === id && item.account === account)
-      ?.status;
+    const outcome = this.read().find(
+      item => item.id === id && item.account === account
+    );
+    return outcome && known(outcome);
   }
 
   /** The newest last. */
   ofSession(sessionId: string, account: string | undefined) {
     return this.read()
       .filter(item => item.sessionId === sessionId && item.account === account)
-      .map(({ id, status }) => ({ id, status }));
+      .flatMap(item => {
+        const status = known(item);
+        return status ? [{ id: item.id, status }] : [];
+      });
   }
 }
