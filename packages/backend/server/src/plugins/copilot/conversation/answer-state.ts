@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { Injectable } from '@nestjs/common';
 
-import { Cache, EventBus, OnEvent } from '../../../base';
+import { Cache, EventBus, Mutex, OnEvent, TooManyRequest } from '../../../base';
 import { mapAnyError } from '../../../base/nestjs/exception';
 
 /** An answer whose server is gone ends without a word, so it has to renew it. */
@@ -54,7 +54,8 @@ export class AnswerStates {
 
   constructor(
     private readonly cache: Cache,
-    private readonly event: EventBus
+    private readonly event: EventBus,
+    private readonly mutex: Mutex
   ) {}
 
   private key(userId: string, sessionId: string) {
@@ -79,6 +80,8 @@ export class AnswerStates {
    */
   async stop(userId: string, sessionId: string, answerId: string) {
     const answer = this.stopKey(userId, sessionId, answerId);
+    // Also while Redis does not reply.
+    this.onStopped({ answer });
     await this.cache.set(answer, true, { ttl: STOPPED_TTL });
     this.onStopped({ answer });
     this.event.broadcast('copilot.answer.stopped', { answer });
@@ -89,10 +92,8 @@ export class AnswerStates {
    * broken connection does not end it, so it would be paid beside the one that
    * takes its place, and saved after it.
    */
-  async replace(userId: string, sessionId: string) {
-    const answer = await this.get(userId, sessionId);
-    if (answer?.state !== 'running') return;
-    await this.stop(userId, sessionId, answer.answerId);
+  private async replace(userId: string, sessionId: string, answerId: string) {
+    await this.stop(userId, sessionId, answerId);
     const until = Date.now() + SAVE_LIMIT;
     while (Date.now() < until) {
       const current = await this.get(userId, sessionId);
@@ -106,12 +107,30 @@ export class AnswerStates {
     this.running.get(answer)?.abort();
   }
 
+  /**
+   * A chat has one answer at a time. The next question or Retry takes the place
+   * of one that still runs; the same request again is refused.
+   */
   async start(
     userId: string,
     sessionId: string,
     messageId?: string,
-    answerId: string = randomUUID()
+    answerId: string = randomUUID(),
+    retry = false
   ): Promise<RunningAnswer> {
+    await using lock = await this.mutex.acquire(
+      `copilot:answer:${userId}:${sessionId}`
+    );
+    if (!lock) throw new TooManyRequest('Server is busy');
+    const last = await this.get(userId, sessionId);
+    if (last?.state === 'running') {
+      const isRepeated =
+        last.answerId === answerId ||
+        (!retry && !!messageId && last.messageId === messageId);
+      if (isRepeated)
+        throw new TooManyRequest('This question is being answered.');
+      await this.replace(userId, sessionId, last.answerId);
+    }
     const key = this.key(userId, sessionId);
     const write = (progress: AnswerProgress, ttl: number) =>
       this.cache.set<AnswerState>(

@@ -465,7 +465,8 @@ export class ConversationHost {
           scopeSnapshot: prepared.scopeSnapshot,
           renderTrace: [],
           toolEvents: [],
-          createdAt: submission.createdAt,
+          // Not when it was written: the answer that it ends is saved later.
+          createdAt: new Date(),
         },
       },
       async () => !!(await this.submissions.get(messageId, userId))

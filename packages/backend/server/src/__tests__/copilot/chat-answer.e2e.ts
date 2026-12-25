@@ -522,6 +522,95 @@ test('Retry takes the place of an answer that still runs without its page', asyn
   ]);
 });
 
+test('a new question ends an answer that still runs without its page', async t => {
+  const { app } = t.context;
+  const { sessionId, ask, read, state, messages } = await openChat(app);
+  const isAsked = Promise.withResolvers<void>();
+  const old = Promise.withResolvers<string>();
+  provider.answer = async emit => {
+    emit({ type: 'text_delta', text: 'old' });
+    await isAsked.promise;
+    try {
+      emit({ type: 'text_delta', text: ' answer' });
+      old.resolve('went on');
+    } catch {
+      old.resolve('ended');
+    }
+  };
+  const first = await createCopilotMessage(app, sessionId, 'first');
+  const leave = await read(first, randomUUID());
+  leave('breaks');
+  const second = await createCopilotMessage(app, sessionId, 'second');
+  t.like(await state(), { messageId: first, state: 'running' });
+
+  // Neither ends the old answer, because nothing takes its place.
+  await ask(second, 'not-an-id');
+  await app.GET(
+    `/api/copilot/chat/${sessionId}/stream-object?messageId=${second}&profileId=one`
+  );
+  t.like(await state(), { messageId: first, state: 'running' });
+
+  let request: Input['request'] | undefined;
+  provider.answer = async (emit, _callTool, input) => {
+    if (input.tools?.length) {
+      request = input;
+      isAsked.resolve();
+      // The old one is not paid for any longer.
+      t.is(await old.promise, 'ended');
+    }
+    say(emit);
+  };
+  await ask(second);
+  t.like(await state(), { messageId: second, state: 'answered' });
+  t.deepEqual(
+    answersIn(request!).map(({ content }) => content[0].text),
+    ['old']
+  );
+  t.deepEqual(await messages(), [
+    ['user', 'first'],
+    ['assistant', 'old'],
+    ['user', 'second'],
+    ['assistant', 'hello'],
+  ]);
+});
+
+test('a chat writes one answer at a time', async t => {
+  const { app } = t.context;
+  const { sessionId, ask, retry, state, messages } = await openChat(app);
+  const gate = Promise.withResolvers<void>();
+  let whole = 0;
+  provider.answer = async (emit, _callTool, { tools }) => {
+    if (tools?.length) {
+      emit({ type: 'text_delta', text: 'one ' });
+      await gate.promise;
+    }
+    say(emit);
+    if (tools?.length) whole++;
+  };
+  const messageId = await createCopilotMessage(app, sessionId, 'first');
+  const answerId = randomUUID();
+  const asked = [ask(messageId, answerId), ask(messageId, answerId)];
+  while (!chatRequests().length) await delay(20);
+  const refused = await Promise.race(asked);
+  t.is(refused[0].event, 'error');
+  t.is((await ask(messageId))[0].event, 'error');
+  t.like(await state(messageId), { accepted: true, state: 'running' });
+  t.is(chatRequests().length, 1);
+
+  // A request starts when it is waited for.
+  const retries = [1, 2, 3].map(async () => void (await retry()));
+  while ((await state()).messageId) await delay(20);
+  await delay(1500);
+  gate.resolve();
+  await Promise.all([...asked, ...retries]);
+  t.is(whole, 1);
+  t.like(await state(), { state: 'answered' });
+  t.deepEqual(await messages(), [
+    ['user', 'first'],
+    ['assistant', 'one hello'],
+  ]);
+});
+
 test('Stop reaches the server that writes the answer', async t => {
   const { app } = t.context;
   const other = await createTestingApp();

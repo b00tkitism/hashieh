@@ -349,14 +349,14 @@ export class CopilotController implements BeforeApplicationShutdown {
 
       if (!plugin) {
         await this.inbox.assertOwned(user.id, sessionId, query.messageId);
-        if (ChatQuerySchema.parse(query).retry) {
-          await this.answers.replace(user.id, sessionId);
-        }
+        const id = AnswerIdSchema.optional().parse(answerId);
+        const { retry } = ChatQuerySchema.parse(query);
         answer = await this.answers.start(
           user.id,
           sessionId,
           query.messageId,
-          AnswerIdSchema.optional().parse(answerId)
+          id,
+          retry
         );
       }
       const prepared = await this.orchestrator.streamObject(
