@@ -16,7 +16,13 @@ type Work = {
    * the page must note that it did not end because of them.
    */
   flush?: boolean;
+  /** The device does not store the last changes of notes. */
+  unstored?: boolean;
 };
+export type UnsavedWork =
+  | boolean
+  | { plugins: string[]; flush: boolean }
+  | { unstored: boolean };
 const reported = new WeakMap<WebContents, Work>();
 const approved = new WeakSet<WebContents>();
 const flushed = new WeakMap<WebContents, number>();
@@ -26,35 +32,46 @@ const flushLimitMs = 3000;
 /** Quitting passes several checks. One flush is enough for all of them. */
 const flushedForMs = 1000;
 
-/** AI and plugins report independently, and neither clears the other. */
-export function setUnsavedWork(
-  contents: WebContents,
-  value: boolean | { plugins: string[]; flush: boolean }
-) {
+/** AI, plugins and notes report independently. None clears another. */
+export function setUnsavedWork(contents: WebContents, value: UnsavedWork) {
   if (contents.isDestroyed()) return;
   const work =
-    typeof value === 'object'
-      ? {
-          plugins: value.plugins.filter(label => typeof label === 'string'),
-          flush: value.flush === true,
-        }
-      : { requests: value === true };
+    typeof value !== 'object'
+      ? { requests: value === true }
+      : 'unstored' in value
+        ? { unstored: value.unstored === true }
+        : {
+            plugins: value.plugins.filter(label => typeof label === 'string'),
+            flush: value.flush === true,
+          };
   reported.set(contents, { ...reported.get(contents), ...work });
 }
 
 const isUnsaved = (contents: WebContents) => {
   const work = reported.get(contents);
-  return !!work?.requests || !!work?.plugins?.length;
+  return !!work?.requests || !!work?.unstored || !!work?.plugins?.length;
 };
 
 function question(holding: readonly WebContents[]) {
   const works = holding.map(contents => reported.get(contents));
   const plugins = works.flatMap(work => work?.plugins ?? []);
-  const requests = I18n['com.affine.ai.unsaved-requests.message']();
+  const others: string[] = [];
+  if (works.some(work => work?.unstored)) {
+    others.push(
+      I18n['com.affine.unstored-notes.title'](),
+      I18n['com.affine.unstored-notes.message']()
+    );
+  }
+  const onlyRequests = !plugins.length && !others.length;
+  if (works.some(work => work?.requests)) {
+    others.push(I18n['com.affine.ai.unsaved-requests.message']());
+  }
   if (!plugins.length) {
     return {
-      message: I18n['com.affine.ai.unsaved-requests.title'](),
-      detail: requests,
+      message: onlyRequests
+        ? I18n['com.affine.ai.unsaved-requests.title']()
+        : I18n['com.affine.plugins.unsaved.title'](),
+      detail: others.join('\n\n'),
     };
   }
   const list = plugins.slice(0, maxShown).map(label => `• ${label}`);
@@ -64,7 +81,7 @@ function question(holding: readonly WebContents[]) {
     detail: [
       I18n['com.affine.plugins.unsaved.message'](),
       list.join('\n'),
-      ...(works.some(work => work?.requests) ? [requests] : []),
+      ...others,
     ].join('\n\n'),
   };
 }

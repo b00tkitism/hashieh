@@ -1127,6 +1127,8 @@
   "com.affine.removed-notes.message": "این مرورگر یادداشت‌هایی را که AFFiNE روی این دستگاه نگه می‌دارد پاک کرده است. اگر خودتان این کار را کرده‌اید، صفحه را دوباره بارگذاری کنید. اگر نه، یادداشت‌هایی را که اینجا باز هستند نگه دارید.",
   "com.affine.removed-notes.reload": "بارگذاری دوباره",
   "com.affine.removed-notes.keep": "نگه داشتن یادداشت‌های باز",
+  "com.affine.unstored-notes.title": "آخرین تغییرات شما ذخیره نشده‌اند",
+  "com.affine.unstored-notes.message": "این دستگاه فعلاً آن‌ها را ذخیره نمی‌کند، شاید چون جای خالی ندارد. همین که دوباره ممکن شود ذخیره می‌شوند. پیش از خروج، آنچه را لازم دارید کپی کنید.",
   "com.affine.resetSyncStatus.button": "تنظیم مجدد همگام‌سازی",
   "com.affine.resetSyncStatus.description": "این عملیات ممکن است برخی از مشکلات همگام‌سازی را حل کند.",
   "com.affine.rootAppSidebar.collections": "مجموعه‌ها",

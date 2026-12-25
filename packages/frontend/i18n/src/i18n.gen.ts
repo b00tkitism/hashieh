@@ -7580,6 +7580,14 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.removed-notes.keep"](): string;
     /**
+      * `Your last changes are not saved`
+      */
+    ["com.affine.unstored-notes.title"](): string;
+    /**
+      * `This device is not storing them right now, perhaps because it has no room left. They are saved as soon as that works again. Copy what you need before you leave.`
+      */
+    ["com.affine.unstored-notes.message"](): string;
+    /**
       * `Reset sync`
       */
     ["com.affine.resetSyncStatus.button"](): string;

@@ -65,12 +65,18 @@ type Held = {
   jobs: Job[];
   error: DocStorageError;
   delay: number;
+  /** Changes were refused for seconds, not just once. */
+  refused: boolean;
   /** Set while waiting, and undefined during the next attempt. */
   timer?: ReturnType<typeof setTimeout>;
 };
 
 const HOLD_MIN_MS = 1000;
 const HOLD_MAX_MS = 30_000;
+const REFUSED_MS = 4000;
+const UNANSWERED_CHECK_MS = 1000;
+/** Slow storage is not stuck: any answer starts the count again. */
+const UNANSWERED_CHECKS = 15;
 const nextHold = (delay: number) => Math.min(HOLD_MAX_MS, delay * 2);
 
 const waitFor = (ms: number, signal: AbortSignal) =>
@@ -163,6 +169,14 @@ export type DocFrontendState = {
 };
 
 export class DocFrontend {
+  /**
+   * Those with changes that the device has refused for seconds, or not answered
+   * for long. They are lost if the page is left now.
+   */
+  static readonly unstored$ = new BehaviorSubject<ReadonlySet<DocFrontend>>(
+    new Set()
+  );
+
   private readonly uniqueId = `frontend:${nanoid()}`;
 
   private readonly prioritySettings = new Map<string, number>();
@@ -181,6 +195,8 @@ export class DocFrontend {
   private readonly statusUpdatedSubject$ = new Subject<string>();
 
   private readonly abort = new AbortController();
+  private answerCheck?: ReturnType<typeof setInterval>;
+  private unanswered = 0;
 
   constructor(
     public readonly storage: DocStorage,
@@ -378,11 +394,46 @@ export class DocFrontend {
     );
   }
 
+  private updateUnstored() {
+    const unstored =
+      !this.stopped$.value &&
+      (this.unanswered >= UNANSWERED_CHECKS ||
+        [...this.status.held.values()].some(({ refused }) => refused));
+    const all = new Set(DocFrontend.unstored$.value);
+    if (unstored === all.has(this)) return;
+    if (unstored) all.add(this);
+    else all.delete(this);
+    DocFrontend.unstored$.next(all);
+  }
+
+  /** A stuck database gives neither a result nor an error. */
+  private awaitAnswer() {
+    // Counted, because the time also passes while the computer sleeps.
+    this.answerCheck ??= setInterval(() => {
+      const { currentJob, jobMap } = this.status;
+      const waits = [currentJob?.jobs ?? [], ...jobMap.values()].some(jobs =>
+        jobs.some(job => job.type === 'save')
+      );
+      if (waits) this.unanswered++;
+      else this.stopAwaiting();
+      this.updateUnstored();
+    }, UNANSWERED_CHECK_MS);
+  }
+
+  private stopAwaiting() {
+    clearInterval(this.answerCheck);
+    this.answerCheck = undefined;
+    this.unanswered = 0;
+  }
+
   /**
    * The storage has lost what it had. Give it all that is loaded here, before
    * later changes, which could not be read alone.
    */
   storeAgain() {
+    this.unanswered = 0;
+    for (const held of this.status.held.values()) held.refused = false;
+    this.updateUnstored();
     this.retryHeld();
     for (const docId of this.status.connectedDocs) {
       const doc = this.status.docs.get(docId);
@@ -402,6 +453,8 @@ export class DocFrontend {
     this.stopped$.next(true);
     this.abort.abort(MANUALLY_STOP);
     for (const { timer } of this.status.held.values()) clearTimeout(timer);
+    this.stopAwaiting();
+    this.updateUnstored();
   }
 
   private async mainLoop(signal?: AbortSignal) {
@@ -442,6 +495,8 @@ export class DocFrontend {
         await this.process(docId, jobs, signal);
 
         this.status.currentJob = null;
+        this.unanswered = 0;
+        this.updateUnstored();
         this.statusUpdatedSubject$.next(docId);
       }
     } finally {
@@ -495,7 +550,7 @@ export class DocFrontend {
     }
 
     if (retrying) {
-      this.status.held.delete(docId);
+      this.release(docId);
     }
   }
 
@@ -525,9 +580,11 @@ export class DocFrontend {
           ? { name: reason.name, message: reason.message }
           : { name: 'Error', message: String(reason) },
       delay,
+      refused: delay >= REFUSED_MS && jobs.some(job => job.type === 'save'),
     };
     held.timer = setTimeout(() => this.retry(docId, held), delay);
     this.status.held.set(docId, held);
+    this.updateUnstored();
   }
 
   private retry(docId: string, held: Held) {
@@ -536,11 +593,13 @@ export class DocFrontend {
     const later = this.status.jobMap.get(docId) ?? [];
     this.status.jobMap.set(docId, [...held.jobs.splice(0), ...later]);
     this.status.jobDocQueue.push(docId, this.prioritySettings.get(docId));
+    this.awaitAnswer();
   }
 
   private release(docId: string) {
     clearTimeout(this.status.held.get(docId)?.timer);
     this.status.held.delete(docId);
+    this.updateUnstored();
   }
 
   /**
@@ -698,6 +757,7 @@ export class DocFrontend {
     const existingJobs = this.status.jobMap.get(job.docId) ?? [];
     existingJobs.push(job);
     this.status.jobMap.set(job.docId, existingJobs);
+    if (job.type === 'save') this.awaitAnswer();
     this.statusUpdatedSubject$.next(job.docId);
   }
 

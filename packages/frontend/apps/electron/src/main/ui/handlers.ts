@@ -38,6 +38,7 @@ import {
   confirmDiscardUnsavedWork,
   flushPluginWork,
   setUnsavedWork,
+  type UnsavedWork,
 } from '../windows-manager/unsaved-work';
 import { getChallengeResponse } from './challenge';
 import { uiSubjects } from './subject';
@@ -204,10 +205,7 @@ export const uiHandlers = {
     win.show();
     win.focus();
   },
-  setUnsavedWork: async (
-    e,
-    unsaved: boolean | { plugins: string[]; flush: boolean }
-  ) => {
+  setUnsavedWork: async (e, unsaved: UnsavedWork) => {
     setUnsavedWork(e.sender, unsaved);
   },
   restartApp: async () => {

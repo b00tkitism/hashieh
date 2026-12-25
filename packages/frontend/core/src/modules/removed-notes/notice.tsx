@@ -4,6 +4,29 @@ import { useLiveData, useService } from '@toeverything/infra';
 import { useEffect, useState } from 'react';
 
 import { RemovedNotesService } from './service';
+import { UnstoredNotesService } from './unstored';
+
+/** Goes away by itself once everything is stored. */
+export const UnstoredNotesNotice = () => {
+  const t = useI18n();
+  const unstored = useLiveData(useService(UnstoredNotesService).unstored$);
+
+  useEffect(() => {
+    if (!unstored) return;
+    const id = notify.warning(
+      {
+        title: t['com.affine.unstored-notes.title'](),
+        message: t['com.affine.unstored-notes.message'](),
+      },
+      { duration: Infinity }
+    );
+    return () => {
+      notify.dismiss(id);
+    };
+  }, [unstored, t]);
+
+  return null;
+};
 
 /** Stays until one of the open tabs has an answer. */
 export const RemovedNotesNotice = () => {

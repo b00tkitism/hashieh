@@ -9,6 +9,7 @@ import { AwarenessFrontend } from '../frontend/awareness';
 import { DocFrontend } from '../frontend/doc';
 import { BroadcastChannelAwarenessStorage } from '../impls/broadcast-channel/awareness';
 import { IndexedDBDocStorage } from '../impls/idb';
+import type { DocStorage } from '../storage';
 import { AwarenessSyncImpl } from '../sync/awareness';
 import { DocSyncImpl } from '../sync/doc';
 import { StoreManagerClient } from '../worker/client';
@@ -445,6 +446,98 @@ test('a doc that this device cannot load or save is kept and tried again, while 
     held.destroy();
     other.destroy();
     storage.connection.disconnect();
+  }
+});
+
+test('changes that this device refuses or does not answer are reported, slow ones are not', async () => {
+  vitest.useFakeTimers();
+  const logged = vitest.spyOn(console, 'error').mockImplementation(() => {});
+  let store: () => Promise<unknown> = async () => {};
+  const storage = {
+    connection: { waitForConnected: async () => {} },
+    subscribeDocUpdate: () => () => {},
+    getDoc: async () => null,
+    pushDocUpdate: () => store(),
+  } as unknown as DocStorage;
+  const frontend = new DocFrontend(storage, DocSyncImpl.dummy);
+  const other = new DocFrontend(storage, DocSyncImpl.dummy);
+  const unstored = () => [...DocFrontend.unstored$.value];
+  const seen: boolean[] = [];
+  const watching = DocFrontend.unstored$.subscribe(all =>
+    seen.push(all.has(frontend))
+  );
+  const doc = new YDoc({ guid: 'typed' });
+  let count = 0;
+  const type = () => doc.getMap('test').set('typed', count++);
+  const pass = (seconds: number) =>
+    vitest.advanceTimersByTimeAsync(seconds * 1000);
+  const slow = (seconds: number) => () =>
+    new Promise(resolve => setTimeout(resolve, seconds * 1000));
+  const refuse = async () => {
+    throw Object.assign(new Error(), { name: 'QuotaExceededError' });
+  };
+  try {
+    frontend.start();
+    other.start();
+    frontend.connectDoc(doc);
+    await pass(1);
+
+    // Much is waiting for a long time, but the answers come.
+    store = slow(12);
+    for (let i = 0; i < 60; i++) {
+      type();
+      await pass(1);
+    }
+    await pass(30);
+    // One failure is no refusal.
+    store = refuse;
+    type();
+    await pass(0.5);
+    store = async () => {};
+    await pass(5);
+    expect(frontend.updating).toBe(false);
+    expect(seen).toEqual([false]);
+
+    store = refuse;
+    type();
+    await pass(5);
+    expect(unstored()).toEqual([frontend]);
+    // It stays during each new attempt.
+    store = slow(3);
+    await pass(4);
+    expect(seen).toEqual([false, true]);
+    await pass(20);
+    expect(unstored()).toEqual([]);
+
+    let answer = () => {};
+    store = () => new Promise<void>(resolve => (answer = resolve));
+    type();
+    // The computer sleeps, which is no time without an answer.
+    vitest.setSystemTime(Date.now() + 3_600_000);
+    await pass(13);
+    expect(unstored()).toEqual([]);
+    await pass(5);
+    expect(unstored()).toEqual([frontend]);
+    store = async () => {};
+    answer();
+    await pass(0);
+    expect(unstored()).toEqual([]);
+
+    store = refuse;
+    type();
+    await pass(5);
+    expect(unstored()).toEqual([frontend]);
+    frontend.stop();
+    expect(unstored()).toEqual([]);
+    other.stop();
+    expect(vitest.getTimerCount()).toBe(0);
+  } finally {
+    frontend.stop();
+    other.stop();
+    doc.destroy();
+    watching.unsubscribe();
+    logged.mockRestore();
+    vitest.useRealTimers();
   }
 });
 

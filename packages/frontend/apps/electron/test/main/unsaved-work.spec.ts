@@ -139,6 +139,33 @@ test('plugins and AI requests hold a page independently', () => {
   expect(showMessageBoxSync).toHaveBeenCalledTimes(4);
 });
 
+test('changes that the device does not store are asked about, also with others', () => {
+  const { contents, unload } = renderer();
+  const plugins = { plugins: ['Cards: Draft'], flush: false };
+  setUnsavedWork(contents, { unstored: true });
+  expect(confirmDiscardUnsavedWork()).toBe(false);
+  expect(unload()).toBe(false);
+  const asked = () => showMessageBoxSync.mock.lastCall![0];
+  expect(asked().message).toBe('Discard unsaved work?');
+  expect(asked().detail).toContain('Your last changes are not saved');
+  expect(asked().detail).not.toContain('AI');
+  setUnsavedWork(contents, plugins);
+  setUnsavedWork(contents, true);
+  confirmDiscardUnsavedWork();
+  expect(asked().detail).toContain('Your last changes are not saved');
+  expect(asked().detail).toContain('Cards: Draft');
+  expect(asked().detail).toContain('AI');
+  // The device stores again. The others still count.
+  setUnsavedWork(contents, { unstored: false });
+  expect(confirmDiscardUnsavedWork()).toBe(false);
+  expect(asked().detail).not.toContain('Your last changes');
+  setUnsavedWork(contents, { ...plugins, plugins: [] });
+  setUnsavedWork(contents, false);
+  showMessageBoxSync.mockClear();
+  expect(confirmDiscardUnsavedWork()).toBe(true);
+  expect(showMessageBoxSync).not.toHaveBeenCalled();
+});
+
 test('a long list of holders is shortened', () => {
   const { contents } = renderer();
   const plugins = Array.from({ length: 30 }, (_, index) => `Plugin ${index}`);

@@ -31,7 +31,10 @@ import { EditorSettingService } from '@affine/core/modules/editor-setting';
 import { useRegisterNavigationCommands } from '@affine/core/modules/navigation/view/use-register-navigation-commands';
 import { WorkspacePermissionService } from '@affine/core/modules/permissions';
 import { QuickSearchContainer } from '@affine/core/modules/quicksearch';
-import { RemovedNotesNotice } from '@affine/core/modules/removed-notes';
+import {
+  RemovedNotesNotice,
+  UnstoredNotesNotice,
+} from '@affine/core/modules/removed-notes';
 import { WorkbenchService } from '@affine/core/modules/workbench';
 import {
   getAFFiNEWorkspaceSchema,
@@ -255,6 +258,7 @@ export const WorkspaceSideEffects = () => {
       <QuickSearchContainer />
       <OverCapacityNotification />
       <RemovedNotesNotice />
+      <UnstoredNotesNotice />
     </>
   );
 };

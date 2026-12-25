@@ -1676,6 +1676,8 @@
   "com.affine.removed-notes.message": "أزال هذا المتصفح الملاحظات التي يحتفظ بها AFFiNE على هذا الجهاز. إن فعلت ذلك بنفسك فأعد تحميل الصفحة. وإلا فاحتفظ بالملاحظات المفتوحة هنا.",
   "com.affine.removed-notes.reload": "إعادة التحميل",
   "com.affine.removed-notes.keep": "الاحتفاظ بالملاحظات المفتوحة",
+  "com.affine.unstored-notes.title": "لم تُحفظ آخر تغييراتك",
+  "com.affine.unstored-notes.message": "لا يخزّنها هذا الجهاز حاليًا، ربما لأنه لم تعد فيه مساحة كافية. ستُحفظ فور أن يصبح ذلك ممكنًا. انسخ ما تحتاج إليه قبل المغادرة.",
   "com.affine.resetSyncStatus.button": "إعادة تعيين المزامنة",
   "com.affine.resetSyncStatus.description": "قد تحل هذه العملية بعض مشكلات المزامنة.",
   "com.affine.rootAppSidebar.collection.new": "مجموعة جديدة",
