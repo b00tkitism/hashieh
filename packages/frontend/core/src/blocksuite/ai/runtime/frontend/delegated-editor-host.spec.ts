@@ -58,7 +58,6 @@ async function setup({
   available = true,
   supported = true,
   autostart = true,
-  isAnswering = undefined as undefined | (() => boolean),
   /** Without a note, as on the page of the chat itself. */
   hasNote = true,
   workspaceTools = false,
@@ -85,7 +84,6 @@ async function setup({
     proposal: vi.fn((id: string) => ({ id, status: 'unknown' as const })),
     outcomes: vi.fn<PluginAIBridge['outcomes']>(() => []),
     review: vi.fn(),
-    cancel: vi.fn(),
     endSession: vi.fn(),
     renderMarkdown: vi.fn(() => ({ dispose() {} })),
     openDoc: vi.fn(),
@@ -161,7 +159,6 @@ async function setup({
     docId: hasNote ? 'doc' : undefined,
     sessionId: 'session',
     plugins: enabled ? plugins : undefined,
-    isAnswering,
   });
   hosts.add(host);
   if (autostart) await host.start();
@@ -252,30 +249,16 @@ describe('delegated plugin tool integration', () => {
       'private response body'
     );
   });
-  test('Stop cancels matching pending proposals without disposing the editor lease', async () => {
+  test('Stop ends a tool that still runs, and keeps what was proposed', async () => {
     const state = await setup();
-    state.host.cancelWork();
-    expect(state.plugins.cancel).toHaveBeenCalledWith(
-      state.host.clientId,
-      'session'
-    );
-    expect(state.events.observed).toBe(true);
-    expect(state.requests.some(item => item.op.endsWith('.release'))).toBe(
-      false
-    );
-  });
-  test('the next question keeps the proposals of a finished answer, and Stop does not', async () => {
-    let answering = false;
-    const finished = await setup({ isAnswering: () => answering });
-    finished.host.dispose();
-    expect(finished.plugins.cancel).not.toHaveBeenCalled();
-    answering = true;
-    const stopped = await setup({ isAnswering: () => answering });
-    stopped.host.dispose();
-    expect(stopped.plugins.cancel).toHaveBeenCalledWith(
-      stopped.host.clientId,
-      'session'
-    );
+    state.plugins.invoke.mockReturnValueOnce(new Promise(() => {}));
+    state.events.next(state.request());
+    await vi.advanceTimersByTimeAsync(0);
+    const { signal } = state.plugins.invoke.mock.calls[0][0];
+    expect(signal.aborted).toBe(false);
+    state.host.dispose();
+    expect(signal.aborted).toBe(true);
+    expect(state.plugins.endSession).not.toHaveBeenCalled();
   });
   test('the next question tells the model what became of proposals', async () => {
     const state = await setup();

@@ -338,28 +338,12 @@ export class AIProposals {
     return [...known].map(([id, status]) => ({ id, status })).slice(-most);
   }
 
-  /** The user has stopped the answer that made these proposals. */
-  cancel(clientId: string, sessionId: string) {
-    this.endAll(
-      'rejected',
-      ({ scope }) =>
-        scope.sessionId === sessionId && scope.clientId === clientId
-    );
-  }
-
   /** The user has left the chat. Nobody can review its proposals anymore. */
   endSession(sessionId: string) {
-    this.endAll('stale', ({ scope }) => scope.sessionId === sessionId);
-  }
-
-  private endAll(
-    status: 'rejected' | 'stale',
-    matches: (record: RecordState) => boolean
-  ) {
     for (const record of this.records.values()) {
       // What is being written or done already goes on.
-      if (!record.isFinal && matches(record)) {
-        this.finish(record, status);
+      if (!record.isFinal && record.scope.sessionId === sessionId) {
+        this.finish(record, 'stale');
       }
     }
   }

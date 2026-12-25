@@ -145,7 +145,7 @@ async function setup(context, options = {}) {
     );
   };
   context.after(() => {
-    runtime.proposals.cancel('client', 'session');
+    runtime.proposals.endSession('session');
     for (const entry of runtime.entries.values()) entry.lifetime.dispose();
     runtime.binding.set();
     detach();
@@ -401,16 +401,13 @@ for (const change of [
   });
 }
 
-test('Stop and rejection invalidate both unopened and reviewed proposals', async context => {
+test('leaving the chat and rejection invalidate both unopened and reviewed proposals', async context => {
   const state = await setup(context);
   const first = await state.invoke();
-  state.runtime.proposals.cancel('client', 'session');
+  state.runtime.proposals.endSession('session');
   state.runtime.proposals.review(first.proposalId);
   assert.equal(state.reviews.length, 0);
-  assert.equal(
-    state.runtime.proposals.state(first.proposalId).status,
-    'rejected'
-  );
+  assert.equal(state.runtime.proposals.state(first.proposalId).status, 'stale');
   const second = await state.invoke();
   state.runtime.proposals.review(second.proposalId);
   state.reviews[0].controls.reject();
@@ -453,7 +450,7 @@ test('nonoverlapping multi-block edits preserve unrelated formatting and group U
   );
 });
 
-test('permission revalidation cannot apply after a late Stop', async context => {
+test('permission revalidation cannot apply after the chat was left', async context => {
   const state = await setup(context);
   const proposal = await state.invoke();
   state.runtime.proposals.review(proposal.proposalId);
@@ -461,14 +458,14 @@ test('permission revalidation cannot apply after a late Stop', async context => 
   state.runtime.binding.docPermission = () => waiting.promise;
   const applying = state.reviews[0].controls.confirm();
   await delay(0);
-  state.runtime.proposals.cancel('client', 'session');
+  state.runtime.proposals.endSession('session');
   await applying;
   waiting.resolve(() => true);
   await delay(0);
   assert.equal(state.text.toString(), 'Hello world 🌏');
   assert.equal(
     state.runtime.proposals.state(proposal.proposalId).status,
-    'rejected'
+    'stale'
   );
 });
 
@@ -533,7 +530,7 @@ test('finished proposals release editor, owner and input references while retain
   const baseline = state.doc._observers.get('update')?.size ?? 0;
   for (let index = 0; index < 70; index++) {
     const proposal = await state.invoke();
-    state.runtime.proposals.cancel('client', 'session');
+    state.runtime.proposals.endSession('session');
     const retained = state.runtime.proposals.records.get(proposal.proposalId);
     assert.equal(retained.pending, undefined);
     assert.equal(retained.panel, undefined);
@@ -630,8 +627,6 @@ test('leaving the chat or the note ends a proposal, opening its dialog does not'
   state.staleSelection();
   await delay(300);
   const { proposals } = state.runtime;
-  assert.equal(proposals.state(first.proposalId).status, 'reviewing');
-  proposals.cancel('another-answer', 'session');
   assert.equal(proposals.state(first.proposalId).status, 'reviewing');
   proposals.endSession('session');
   assert.equal(proposals.state(first.proposalId).status, 'stale');

@@ -198,10 +198,6 @@ export const EditorChatPanel = ({
         sessionId,
         workspaceId,
         plugins: getPluginAI(),
-        isAnswering: () =>
-          ['loading', 'transmitting'].includes(
-            runtime?.getSnapshot().status ?? 'idle'
-          ),
       });
     });
     return () => requestService.setActiveEditorFactory(undefined);

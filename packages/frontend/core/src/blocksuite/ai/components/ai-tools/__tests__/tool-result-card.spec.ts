@@ -22,7 +22,6 @@ const plugins = vi.hoisted(() => {
     proposal: id => ({ id, status: 'unknown' }),
     outcomes: () => [],
     review() {},
-    cancel() {},
     endSession() {},
     renderMarkdown(element, markdown) {
       element.textContent = markdown;
@@ -389,7 +388,6 @@ describe('AI tool result image proxy', () => {
         expiresAt: Date.now() + 5000,
       }),
       review,
-      cancel: vi.fn(),
       outcomes: () => [],
       endSession: vi.fn(),
     };

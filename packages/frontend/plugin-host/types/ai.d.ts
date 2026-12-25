@@ -72,8 +72,6 @@ export interface PluginAIBridge {
   /** The last proposals of a chat and what became of them. The newest last. */
   outcomes(sessionId: string): { id: string; status: PluginAIProposal['status'] }[];
   review(id: string): void;
-  /** Drops the open proposals of an answer that the user has stopped. */
-  cancel(clientId: string, sessionId: string): void;
   /** The user leaves the chat, and with it all proposals that are still open. */
   endSession(sessionId: string): void;
 }

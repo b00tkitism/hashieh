@@ -74,14 +74,12 @@ export class AIRequestService {
     sync(): Promise<void>;
     dispose(): void;
     context(): string;
-    cancelWork?(): void;
   };
   private activeEditor?: {
     sessionId: string;
     sync(): Promise<void>;
     dispose(): void;
     context(): string;
-    cancelWork?(): void;
   };
   private activeEditorGeneration = 0;
   private pendingEditor?: { dispose(): void };
@@ -143,7 +141,6 @@ export class AIRequestService {
           sync(): Promise<void>;
           dispose(): void;
           context(): string;
-          cancelWork?(): void;
         })
       | undefined
   ) {
@@ -226,7 +223,6 @@ export class AIRequestService {
       sync: () => host.sync(),
       dispose: () => host.dispose(),
       context: () => host.context(),
-      cancelWork: () => host.cancelWork?.(),
     };
   }
 

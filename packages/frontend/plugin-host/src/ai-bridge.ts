@@ -73,8 +73,6 @@ const bridge: PluginAIBridge = {
   },
   outcomes: sessionId => running()?.proposals?.ofSession(sessionId) ?? [],
   review: id => running()?.proposals?.review(id),
-  cancel: (clientId, sessionId) =>
-    running()?.proposals?.cancel(clientId, sessionId),
   endSession: sessionId => running()?.proposals?.endSession(sessionId),
   subscribe(listener) {
     const runtime = host;

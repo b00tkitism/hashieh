@@ -40,8 +40,6 @@ type HostOptions = {
   workspaceId: string;
   docId?: string;
   plugins?: PluginAIBridge;
-  /** Whether the chat still answers. If unknown, it counts as answering. */
-  isAnswering?: () => boolean;
 };
 
 const capabilities: DelegatedToolName[] = [
@@ -242,13 +240,8 @@ export class DelegatedEditorHost {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    // Stop also ends what the answer has proposed. The next question does not:
-    // then the user can still review what a finished answer has proposed.
-    if (this.options.isAnswering?.() ?? true) {
-      this.cancelWork();
-    } else {
-      this.abortRequests();
-    }
+    // What an answer has proposed can still be reviewed, also after Stop.
+    this.abortRequests();
     this.lifetimeAbort.abort();
     this.pluginUnsubscribe?.();
     this.pluginUnsubscribe = undefined;
@@ -296,11 +289,6 @@ export class DelegatedEditorHost {
   private abortRequests() {
     for (const request of this.inFlight.values()) request.abort.abort();
     this.inFlight.clear();
-  }
-
-  cancelWork() {
-    this.abortRequests();
-    this.options.plugins?.cancel(this.clientId, this.options.sessionId);
   }
 
   private getSelectionSignature() {
