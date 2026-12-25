@@ -52,6 +52,11 @@ test('a question the server may have never goes back without its word', () => {
 
 test.each<[string, AIQuestionFacts, AIQuestionNotice | undefined]>([
   ['just asked', { activity: 'preparing' }, undefined],
+  [
+    'its picture takes long',
+    { activity: 'preparing', isSlow: true },
+    'preparing',
+  ],
   ['asked, chat opens', { activity: 'waiting' }, undefined],
   ['asked during an answer', { activity: 'waiting', isBusy: true }, 'waiting'],
   ['on its way', { activity: 'sending' }, undefined],

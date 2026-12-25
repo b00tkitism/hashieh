@@ -956,6 +956,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.pending-waiting"](): string;
     /**
+      * `What you selected is being prepared. Your question is sent after that.`
+      */
+    ["com.affine.ai.chat-panel.pending-preparing"](): string;
+    /**
       * `This question was not sent yet. If you send it now, only the text of what you selected goes with it.`
       */
     ["com.affine.ai.chat-panel.pending-partial"](): string;
@@ -1011,7 +1015,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.pending-unverifiable"](): string;
     /**
-      * `That did not work. Nothing was lost. Check your internet connection, then try again.`
+      * `That did not work. Nothing was lost. Try again in a moment.`
       */
     ["com.affine.ai.chat-panel.pending-operation-failed"](): string;
     /**

@@ -70,6 +70,8 @@ export type PendingBinding = {
   onArrived: (sessionId: string, input: string) => void;
   /** Shows the chat that has the question. */
   open: (sessionId: string) => void;
+  /** Shows a new chat instead of this one, which does not exist any more. */
+  leave: (sessionId: string) => Promise<void>;
   confirmDelete: () => Promise<boolean>;
   focus: () => void;
 };
@@ -80,6 +82,7 @@ const ARRIVAL_POLL = 5_000;
 const isSendable = (item: AIPendingSummary) => isQuestionSendable(item.failure);
 
 const NOTICE_TEXTS = {
+  preparing: 'com.affine.ai.chat-panel.pending-preparing',
   waiting: 'com.affine.ai.chat-panel.pending-waiting',
   picture: 'com.affine.ai.chat-panel.pending-picture',
   unsendable: 'com.affine.ai.chat-panel.pending-unsendable',
@@ -180,7 +183,7 @@ export class PendingRequestsController implements ReactiveController {
   /** What the server says about the questions it was given. */
   private readonly arrivals = new Map<string, AIQuestionFacts['server']>();
   private failed = false;
-  private outcome?: Exclude<AIWithdrawOutcome, 'withdrawn'>;
+  private outcome?: Exclude<AIWithdrawOutcome, 'withdrawn' | 'missing'>;
   private readonly details = new Map<string, AIDraftState>();
 
   constructor(
@@ -387,7 +390,8 @@ export class PendingRequestsController implements ReactiveController {
       if (!delivered && inbox.isCurrent()) {
         returned = delivery
           ? this.check(binding, id, delivery).then(outcome => {
-              if (outcome !== 'withdrawn') throw new AIPendingConflictError();
+              if (outcome !== 'withdrawn' && outcome !== 'missing')
+                throw new AIPendingConflictError();
             })
           : inbox.releaseUnsent(claim);
         await returned.catch(() => {});
@@ -454,8 +458,13 @@ export class PendingRequestsController implements ReactiveController {
         AbortSignal.timeout(DELIVERY_CHECK_MILLISECONDS),
       ])
     );
+    // With its chat the question is gone from the server, too.
     if (outcome !== 'unsupported')
-      await binding.inbox.settle(id, delivery, outcome);
+      await binding.inbox.settle(
+        id,
+        delivery,
+        outcome === 'missing' ? 'withdrawn' : outcome
+      );
     return outcome;
   }
 
@@ -494,7 +503,8 @@ export class PendingRequestsController implements ReactiveController {
         // Only the server knows. A question that arrived is never sent twice.
         const outcome = await this.check(binding, id, delivery);
         if (this.binding !== binding || signal.aborted) return;
-        if (outcome !== 'withdrawn') {
+        if (outcome === 'missing') await binding.leave(delivery.sessionId);
+        else if (outcome !== 'withdrawn') {
           this.outcome = outcome;
           if (outcome === 'accepted') binding.open(delivery.sessionId);
           return;
@@ -543,6 +553,7 @@ export class PendingRequestsController implements ReactiveController {
       isBusy:
         pendingActivity.isHeld(id, this) &&
         this.binding?.isAnswering() === true,
+      isSlow: pendingActivity.isSlow(id),
       isElsewhere: pendingActivity.isElsewhere(id),
       failure,
       server: delivery && (this.arrivals.get(id) ?? 'asked'),
@@ -589,7 +600,8 @@ export class PendingRequestsController implements ReactiveController {
   }
 
   private renderItem(item: AIPendingSummary, notice: AIQuestionNotice) {
-    const isWaiting = notice === 'waiting';
+    const isPreparing = notice === 'preparing';
+    const isWaiting = notice === 'waiting' || isPreparing;
     const sentence = I18n[NOTICE_TEXTS[notice]]();
     const unsaved =
       !item.saved && !item.saving && isSendable(item) && !isWaiting;
@@ -608,28 +620,32 @@ export class PendingRequestsController implements ReactiveController {
             </p>`
           : nothing
       }
-      <div class="chat-pending-actions">
-        ${
-          isSendable(item) && !isWaiting
-            ? html`<button
+      ${
+        isPreparing
+          ? nothing
+          : html`<div class="chat-pending-actions">
+              ${
+                isSendable(item) && !isWaiting
+                  ? html`<button
+                      type="button"
+                      data-testid="pending-send"
+                      ?disabled=${!!this.acting}
+                      @click=${() => this.sendAgain(item)}
+                    >
+                      ${I18n['com.affine.ai.chat-panel.pending-send']()}
+                    </button>`
+                  : nothing
+              }
+              <button
                 type="button"
-                data-testid="pending-send"
+                data-testid="pending-delete"
                 ?disabled=${!!this.acting}
-                @click=${() => this.sendAgain(item)}
+                @click=${() => this.remove(item)}
               >
-                ${I18n['com.affine.ai.chat-panel.pending-send']()}
-              </button>`
-            : nothing
-        }
-        <button
-          type="button"
-          data-testid="pending-delete"
-          ?disabled=${!!this.acting}
-          @click=${() => this.remove(item)}
-        >
-          ${I18n['com.affine.ai.chat-panel.pending-discard']()}
-        </button>
-      </div>
+                ${I18n['com.affine.ai.chat-panel.pending-discard']()}
+              </button>
+            </div>`
+      }
       ${isWaiting ? nothing : this.renderDetails(item)}
     </div>`;
   }

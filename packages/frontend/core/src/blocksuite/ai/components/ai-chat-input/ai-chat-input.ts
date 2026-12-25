@@ -764,8 +764,9 @@ export class AIChatInput extends SignalWatcher(
         this._inputVersion++;
         this.cancelDraftAction();
         this.restoreInput(next);
-        channel.acknowledge(scope);
+        // Until it is saved, whoever asked keeps the question.
         await draft?.setDraft({ input: next });
+        channel.acknowledge(scope);
       }
     });
   }
@@ -812,6 +813,10 @@ export class AIChatInput extends SignalWatcher(
       },
       isAnswering: () => !runtime.getSnapshot().uiPolicy.canSend,
       open,
+      leave: async sessionId => {
+        if (runtime.getSnapshot().activeSessionId === sessionId)
+          await runtime.dispatch({ type: 'closeTab', tabId: sessionId });
+      },
       confirmDelete: () =>
         this.notificationService.confirm({
           title: I18n['com.affine.ai.chat-panel.pending-discard-title'](),

@@ -554,6 +554,68 @@ test.each(['the request', 'the created message', 'the question'] as const)(
   }
 );
 
+test('a question whose chat is gone is sent in a new one', async () => {
+  const { publish, draft, request, input, mount, reload, runtime } =
+    await setup();
+  const server = serveMessages(request, 'the question');
+  server.check = async () => {
+    throw new Error('offline');
+  };
+  await mount();
+  publish();
+  await vi.waitFor(async () => {
+    expect(await draft.pending.list()).toMatchObject([{ status: 'uncertain' }]);
+    expect(isIdle(input)).toBe(true);
+  });
+  await reload();
+  await undelivered(input);
+  // This page still shows the chat that was deleted in another one.
+  vi.mocked(request.getSession).mockResolvedValue({
+    sessionId: 'session-a',
+    workspaceId: 'workspace-a',
+    docId: 'doc-a',
+    messages: [{ id: 'old', role: 'user', content: 'an old question' }],
+  } as never);
+  await runtime.dispatch({ type: 'openSession', sessionId: 'session-a' });
+  vi.mocked(request.createSessionWithHistory).mockResolvedValue({
+    sessionId: 'session-b',
+    workspaceId: 'workspace-a',
+    docId: 'doc-a',
+    messages: [],
+  } as never);
+  request.withdrawMessage = vi.fn(async () => 'missing' as const);
+  button(input, 'Send again').click();
+  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
+  expect(input.textContent).not.toContain('That did not work');
+  expect(request.executeAction).toHaveBeenLastCalledWith(
+    'chat',
+    expect.objectContaining({
+      input: 'retained request',
+      sessionId: 'session-b',
+    })
+  );
+  expect(runtime.getSnapshot().tabs.map(({ id }) => id)).not.toContain(
+    'session-a'
+  );
+});
+
+test('a question whose selection takes long is shown as being prepared', async () => {
+  const { keep, input, mount, source, request } = await setup();
+  await mount();
+  const { fill, send } = keep('about this shape');
+  const notice = () => input.querySelector('[data-pending-id]');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(notice()).toBeNull();
+  await vi.waitFor(() => expect(notice()).not.toBeNull());
+  expect(notice()!.textContent).toContain('is being prepared');
+  expect(notice()!.textContent).toContain('about this shape');
+  expect(notice()!.querySelector('button')).toBeNull();
+  fill(source);
+  send();
+  await vi.waitFor(() => expect(notice()).toBeNull());
+  expect(request.executeAction).toHaveBeenCalledOnce();
+});
+
 test('losing the first answer leaves the question to chat, which regenerates it in place', async () => {
   const { publish, draft, request, input, mount, runtime } = await setup();
   const server = serveMessages(request, 'the first answer');

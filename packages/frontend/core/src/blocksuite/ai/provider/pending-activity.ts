@@ -6,6 +6,8 @@
 type Activity = {
   readonly host: unknown;
   state: 'preparing' | 'waiting' | 'sending';
+  /** Its selection takes so long that the person has to know. */
+  isSlow?: boolean;
   /** The chat that sends it as soon as it can. */
   holder?: object;
   expires?: ReturnType<typeof setTimeout>;
@@ -13,6 +15,8 @@ type Activity = {
 
 /** As long as a published request stays valid for a chat that opens. */
 const UNCLAIMED_MILLISECONDS = 30_000;
+
+const SLOW_MILLISECONDS = 500;
 
 const active = new Map<string, Activity>();
 const shown = new Map<string, () => boolean>();
@@ -71,7 +75,12 @@ export const pendingActivity = {
   /** A person asked it. Its selection may still have to be prepared. */
   prepare(id: string, host: unknown) {
     clearTimeout(active.get(id)?.expires);
-    active.set(id, { host, state: 'preparing' });
+    const activity: Activity = { host, state: 'preparing' };
+    activity.expires = setTimeout(() => {
+      activity.isSlow = true;
+      notify();
+    }, SLOW_MILLISECONDS);
+    active.set(id, activity);
     lock(id);
     notify();
   },
@@ -88,6 +97,10 @@ export const pendingActivity = {
 
   state(id: string) {
     return active.get(id)?.state;
+  },
+
+  isSlow(id: string) {
+    return !!active.get(id)?.isSlow;
   },
 
   isHeld(id: string, holder: object) {

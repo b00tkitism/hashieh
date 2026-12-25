@@ -279,6 +279,29 @@ test('a request without a prompt is received once a chat has it', async () => {
   expect(await channel.received(published!)).toBe(true);
 });
 
+test('a prompt is only received once the draft with it is saved', async () => {
+  const { element, pending, service } = await setup('nested');
+  pending.resolve(saved);
+  await element.updateComplete;
+  const channel = AIAppEvents.requestOpenWithChat;
+  const open = () =>
+    channel.publish({
+      host: element.host!,
+      input: 'plugin prompt',
+      context: {},
+      addToDraft: true,
+    })!;
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.mocked(service.setDraft).mockRejectedValue(new Error('storage is full'));
+  const refused = channel.received(open());
+  await vi.waitFor(() => expect(service.setDraft).toHaveBeenCalled());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  channel.next(null);
+  expect(await refused).toBe(false);
+  vi.mocked(service.setDraft).mockResolvedValue(undefined);
+  expect(await channel.received(open())).toBe(true);
+});
+
 test('an unrelated mounted content view cannot consume a target open request', async () => {
   await setup('content');
   const { element, pending } = await setup('nested', content => {

@@ -129,7 +129,12 @@ export type AICreatedMessage = {
 };
 
 /** Older servers cannot tell whether a message reached the chat. */
-export type AIWithdrawOutcome = 'withdrawn' | 'accepted' | 'unsupported';
+export type AIWithdrawOutcome =
+  | 'withdrawn'
+  | 'accepted'
+  | 'unsupported'
+  /** The chat does not exist any more. */
+  | 'missing';
 
 /** What the server knows about the last answer of a chat. */
 export type AIAnswerState = {
@@ -294,6 +299,7 @@ export class CopilotClient {
         return 'unsupported';
       throw codeToError(error);
     }
+      if (error.name === 'COPILOT_SESSION_NOT_FOUND') return 'missing';
     if (typeof withdrawn !== 'boolean')
       throw new GeneralNetworkError(
         'AI message delivery could not be checked.'

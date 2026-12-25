@@ -86,7 +86,7 @@ describe('CopilotClient action streams', () => {
     );
   });
 
-  test('only a server without the mutation is reported as unsupported', async () => {
+  test('a server without the mutation and a chat that is gone are told from failures', async () => {
     // Captured from the server. See `message-withdrawal.e2e.ts`.
     const failure = (name: string, detail: string) => ({
       errors: [
@@ -111,9 +111,14 @@ describe('CopilotClient action streams', () => {
         )
       ).withdrawMessage(message)
     ).resolves.toBe('unsupported');
+    await expect(
+      respond(
+        404,
+        failure('COPILOT_SESSION_NOT_FOUND', 'Session not found')
+      ).withdrawMessage(message)
+    ).resolves.toBe('missing');
     for (const client of [
       respond(400, failure('GRAPHQL_BAD_REQUEST', 'Syntax Error')),
-      respond(404, failure('COPILOT_SESSION_NOT_FOUND', 'Session not found')),
       respond(502, 'Bad gateway'),
       respond(200, { data: { withdrawCopilotMessage: null } }),
       respond(200, { data: {} }),

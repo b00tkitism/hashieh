@@ -53,6 +53,8 @@ export function assertQuestionStep(
 export type AIQuestionFacts = {
   /** What this tab does with it. The chat can show it with its own Retry. */
   activity?: 'preparing' | 'waiting' | 'sending' | 'shown';
+  /** Its picture, for example, takes long to prepare. */
+  isSlow?: boolean;
   /** The chat that will send it still answers another question. */
   isBusy?: boolean;
   /** Another tab is doing something with it. */
@@ -66,6 +68,7 @@ export type AIQuestionFacts = {
 
 /** What a person has to know. Nothing, while it is on its way. */
 export type AIQuestionNotice =
+  | 'preparing'
   | 'waiting'
   | 'picture'
   | 'unsendable'
@@ -78,6 +81,7 @@ const NOTICES: readonly (readonly [
   AIQuestionNotice | undefined,
   (facts: AIQuestionFacts) => boolean,
 ])[] = [
+  ['preparing', facts => facts.activity === 'preparing' && !!facts.isSlow],
   ['waiting', facts => facts.activity === 'waiting' && !!facts.isBusy],
   [undefined, facts => !!facts.activity || !!facts.isElsewhere],
   // Sending these could send them twice, or without their picture.
