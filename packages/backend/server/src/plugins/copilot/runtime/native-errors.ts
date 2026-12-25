@@ -33,16 +33,20 @@ const PROVIDER_STATUS: Record<string, ProviderFailure> = {
   429: 'limit',
 };
 
-/** Each provider has its own words, and DeepSeek has changed them before. */
+/** In quotes, which JSON can escape, or with a sign that no plain word has. */
+const MODEL_NAME = String.raw`(?:\\?["'\x60][^\s"'\x60]+["'\x60]|(?=[^\s"'\x60]*[\d/-])[^\s"'\x60:]+)`;
+/**
+ * Each provider has its own words, and DeepSeek has changed them before. Only a
+ * name may stand between the model and what is wrong with it: a request can
+ * also fail because something else was not found.
+ */
 const UNKNOWN_MODEL = new RegExp(
   [
     'model_not_found',
     String.raw`\bmodel names are\b.{0,300}\bbut you passed\b`,
     String.raw`not_found_error.{0,60}\bmodel:`,
-    String.raw`\b(?:invalid|unknown|no such|not a valid) model\b`,
-    // The dots of a name do not end the sentence.
-    String.raw`\bmodels?\b(?:[^.{}]|\.(?=\S)){0,120}\bnot (?:exist|found)\b`,
-    String.raw`\bmodels?\b(?:[^.{}]|\.(?=\S)){0,120}\bdoesn't exist\b`,
+    String.raw`\b(?:invalid|unknown|no such|not a valid) model(?:\s*(?:$|[^\w\s])|\s+(?:name|id|identifier|specified)\b|\s+${MODEL_NAME})`,
+    String.raw`(?<!\b(?:of|by|for|from|in|with) (?:the |this |that |a )?)\bmodels?(?: with)?(?: name| id)?(?:[\s/]+${MODEL_NAME})?\s+(?:(?:(?:is|was|does|could|can) ?)?not (?:be )?(?:exist|found)|doesn't exist)\b`,
   ].join('|'),
   'i'
 );

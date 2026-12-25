@@ -248,6 +248,33 @@ for (const [message, kind] of [
   ],
   ['upstream returned status 400: Invalid model: private', 'model'],
   [
+    'upstream returned status 404: {"error":"model \\"private\\" not found, try pulling it first"}',
+    'model',
+  ],
+  [
+    'upstream returned status 404: The model private-4.1 was not found.',
+    'model',
+  ],
+  ['upstream returned status 404: Unknown model private-4.1', 'model'],
+  // Something else was not found.
+  [
+    'upstream returned status 400: The previous response of the model was not found (private)',
+    'request',
+  ],
+  [
+    'upstream returned status 400: models: tool_call_id not found (private)',
+    'request',
+  ],
+  [
+    'upstream returned status 400: With this model the tool call id call_1 was not found in previous private messages',
+    'request',
+  ],
+  [
+    'upstream returned status 400: The model response private was not found',
+    'request',
+  ],
+  ['upstream returned status 400: Invalid model output: private', 'request'],
+  [
     'upstream returned status 400: Invalid assistant message for private: content must be set',
     'request',
   ],

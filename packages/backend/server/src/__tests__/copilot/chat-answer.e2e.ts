@@ -8,6 +8,7 @@ import serverNativeModule from '@affine/server-native';
 import type { TestFn } from 'ava';
 import ava from 'ava';
 
+import { Cache } from '../../base';
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { Models } from '../../models';
 import { AnswerStates } from '../../plugins/copilot/conversation/answer-state';
@@ -609,6 +610,28 @@ test('a chat writes one answer at a time', async t => {
     ['user', 'first'],
     ['assistant', 'one hello'],
   ]);
+});
+
+test('Stop does not wait for Redis', async t => {
+  const { app } = t.context;
+  const answers = app.get(AnswerStates);
+  const cache = app.get(Cache);
+  const answerId = randomUUID();
+  const { signal, follow } = await answers.start(
+    'user',
+    'chat',
+    undefined,
+    answerId
+  );
+  const { set } = cache;
+  const isBack = Promise.withResolvers<boolean>();
+  cache.set = () => isBack.promise;
+  const stopped = answers.stop('user', 'chat', answerId);
+  cache.set = set;
+  t.true(signal.aborted);
+  isBack.resolve(true);
+  await stopped;
+  for await (const _ of follow((async function* () {})()));
 });
 
 test('Stop reaches the server that writes the answer', async t => {
