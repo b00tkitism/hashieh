@@ -133,6 +133,9 @@ export async function setupEditor(
   const enableDomRenderer = options?.enableDomRenderer ?? false;
 
   await cleanup();
+  // Each test has a note with this name, and would start at the zoom and place
+  // where another file left the canvas.
+  localStorage.removeItem('blocksuite:doc:home:edgelessViewport');
 
   const collection = new TestWorkspace(createCollectionOptions());
   collection.storeExtensions = [
