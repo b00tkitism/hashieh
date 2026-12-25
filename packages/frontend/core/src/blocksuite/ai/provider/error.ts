@@ -9,6 +9,7 @@ export enum AIErrorType {
   RequestTimeout = 'RequestTimeout',
   AIUnavailable = 'AIUnavailable',
   ProviderFailed = 'ProviderFailed',
+  NoAccess = 'NoAccess',
   SelectedSourcesProcessing = 'SelectedSourcesProcessing',
   SelectedSourcesFailed = 'SelectedSourcesFailed',
   SelectedSourcesUnavailable = 'SelectedSourcesUnavailable',
@@ -78,6 +79,15 @@ export class AIProviderFailedError extends BaseAIError {
 
   constructor(readonly reason: AIProviderFailure) {
     super('AI provider failed');
+  }
+}
+
+/** The answer ended, or never began, because of the person's rights. */
+export class NoAccessError extends BaseAIError {
+  readonly type = AIErrorType.NoAccess;
+
+  constructor() {
+    super('No access');
   }
 }
 
@@ -175,5 +185,6 @@ export type AIError =
   | SelectedSourcesLimitExceededError
   | SentSourcesChangedError
   | RequestNotKeptError
+  | NoAccessError
   | NoAnswerYetError
   | QuestionMovedError;

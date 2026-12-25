@@ -435,6 +435,7 @@
   "com.affine.ai.error.unreachable.member": "AI cannot be reached right now. Wait a few minutes, then try again. If this goes on, tell the owner of the workspace.",
   "com.affine.ai.error.connection": "The connection to the server was lost. Check your internet connection, then try again.",
   "com.affine.ai.error.timeout": "No answer came. Try again.",
+  "com.affine.ai.error.noAccess": "There is no answer, because you did not have access at that moment. Try again. If this goes on, ask the owner of the workspace.",
   "com.affine.ai.error.noAnswer": "This question has no answer yet. Try again.",
   "com.affine.ai.error.moved": "This question was sent or deleted in another tab.",
   "com.affine.ai.error.openSettings": "Open AI settings",

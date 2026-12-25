@@ -338,6 +338,6 @@ describe('CopilotClient action streams', () => {
       type: 'AIUnavailable',
       reason: 'off',
     });
-    expect(forbidden('Something else.').type).toBe('GeneralNetworkError');
+    expect(forbidden('Something else.').type).toBe('NoAccess');
   });
 });

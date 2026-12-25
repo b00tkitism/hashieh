@@ -20,6 +20,7 @@ import {
   AIProviderFailedError,
   AIUnavailableError,
   GeneralNetworkError,
+  NoAccessError,
   NoAnswerYetError,
   QuestionMovedError,
   RequestTimeoutError,
@@ -146,6 +147,7 @@ describe('AIChatMessages scrolling', () => {
       [new AIProviderFailedError('limit'), 'Wait a minute'],
       [new AIProviderFailedError('unavailable'), 'Wait a few minutes'],
       [new GeneralNetworkError('private', true), 'internet connection'],
+      [new NoAccessError(), 'ask the owner'],
     ] as const)(
       'a member is not sent to settings: %o',
       async (error, expected) => {

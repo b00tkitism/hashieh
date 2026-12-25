@@ -286,6 +286,7 @@
   "com.affine.ai.error.unreachable.member": "目前无法连接 AI。请等待几分钟后重试。如果仍然如此，请告知工作区所有者。",
   "com.affine.ai.error.connection": "与服务器的连接已断开。请检查网络连接，然后重试。",
   "com.affine.ai.error.timeout": "没有收到回答。请重试。",
+  "com.affine.ai.error.noAccess": "没有得到回答，因为当时您没有访问权限。请重试。如果问题仍然存在，请询问工作区所有者。",
   "com.affine.ai.error.noAnswer": "这个问题还没有回答。请重试。",
   "com.affine.ai.error.moved": "这个问题已在另一个标签页中发送或删除。",
   "com.affine.ai.error.openSettings": "打开 AI 设置",

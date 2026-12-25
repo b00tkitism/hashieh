@@ -28,6 +28,7 @@ import {
   type AIProviderFailure,
   AIUnavailableError,
   GeneralNetworkError,
+  NoAccessError,
   PaymentRequiredError,
   SelectedSourcesFailedError,
   SelectedSourcesLimitExceededError,
@@ -110,6 +111,8 @@ function codeToError(error: UserFriendlyError) {
       return new UnauthorizedError();
     case 402:
       return new PaymentRequiredError();
+    case 403:
+      return new NoAccessError();
     default:
       return new GeneralNetworkError(
         error.code

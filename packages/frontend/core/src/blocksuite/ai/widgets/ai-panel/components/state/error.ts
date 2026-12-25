@@ -148,6 +148,7 @@ export class AIPanelError extends WithDisposable(LitElement) {
       errorType &&
       errorType !== AIErrorType.GeneralNetworkError &&
       errorType !== AIErrorType.ProviderFailed &&
+      errorType !== AIErrorType.NoAccess &&
       errorType !== AIErrorType.RequestNotKept
     ) {
       return responseGroup;

@@ -1846,6 +1846,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.error.timeout"](): string;
     /**
+      * `There is no answer, because you did not have access at that moment. Try again. If this goes on, ask the owner of the workspace.`
+      */
+    ["com.affine.ai.error.noAccess"](): string;
+    /**
       * `This question has no answer yet. Try again.`
       */
     ["com.affine.ai.error.noAnswer"](): string;

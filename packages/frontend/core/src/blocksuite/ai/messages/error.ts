@@ -16,6 +16,7 @@ import {
   aiRole,
   AIUnavailableError,
   GeneralNetworkError,
+  NoAccessError,
   NoAnswerYetError,
   PaymentRequiredError,
   QuestionMovedError,
@@ -337,6 +338,9 @@ export function aiErrorAdvice(
           : undefined,
       ...(reason === 'pictures' && { canRetry: false }),
     };
+  }
+  if (error instanceof NoAccessError) {
+    return { text: I18n['com.affine.ai.error.noAccess']() };
   }
   if (error instanceof NoAnswerYetError) {
     return { text: I18n['com.affine.ai.error.noAnswer']() };
