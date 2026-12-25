@@ -159,6 +159,9 @@ export class Host {
   readonly errors: ErrorTexts = [];
   readonly binding = new WorkspaceBinding();
   readonly updates = new Signal<void>();
+  /** How often the list of plugins is open. */
+  lists = 0;
+  readonly listOpened = new Signal<void>();
   readonly editorUpdates = new Signal<void>();
   readonly replayBlocks = new Signal<void>();
   revision = 0;
@@ -757,9 +760,18 @@ export class Host {
     );
   }
 
-  /** The user looks at the settings, where it says the same. */
-  hideKeptOff() {
+  /**
+   * The user looks at the list of plugins, where it says the same as these
+   * notices. They would only cover what they ask for. Call the result when the
+   * list closes.
+   */
+  showList() {
+    this.lists++;
     this.keptNotice?.dispose();
+    this.listOpened.emit();
+    return () => {
+      this.lists--;
+    };
   }
 
   private showLate() {

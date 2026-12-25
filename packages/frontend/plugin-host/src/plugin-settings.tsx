@@ -109,8 +109,8 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   /** What had the focus when the user started something. */
   const focused = useRef<Focused>(undefined);
   const runtime = host;
-  // Below it says the same as the notice.
-  useEffect(() => runtime?.hideKeptOff(), [runtime]);
+  // Below it says the same as the notices.
+  useEffect(() => runtime?.showList(), [runtime]);
   // A button that is disabled meanwhile loses the focus.
   useLayoutEffect(() => {
     const last = focused.current;

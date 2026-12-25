@@ -333,6 +333,28 @@ test('the user is told once about each new version', async t => {
   assert(!third.text().includes(dependencyId));
 });
 
+test('the list of plugins takes the place of the notice', async t => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await (await device.start()).host.enable(id, true);
+  device.publish(id, '1.1.0');
+  const { host } = await device.start();
+  const { text } = await announce(t, host);
+  assert.match(text(), /Paused until you decide/);
+  const close = host.showList();
+  assert.equal(text(), '');
+  // News that arrives meanwhile is in the list, and is not told again.
+  device.publish(id, '1.2.0');
+  await host.checkForUpdates();
+  assert.equal(text(), '');
+  close();
+  host.updates.emit();
+  assert.equal(text(), '');
+  device.publish(id, '1.3.0');
+  await host.checkForUpdates();
+  assert.match(text(), /New versions available/);
+});
+
 test('nothing is announced offline or before a workspace is open', async t => {
   const device = createDevice(root);
   device.publish(id, '1.0.0');

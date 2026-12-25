@@ -113,6 +113,10 @@ export function connectUpdates(host: Host, openSettings: () => unknown) {
         changed = true;
       }
     }
+    if (host.lists) {
+      shown.clear();
+      return;
+    }
     if (!changed) {
       return;
     }
@@ -163,6 +167,7 @@ export function connectUpdates(host: Host, openSettings: () => unknown) {
   document.addEventListener('visibilitychange', returned, { signal });
   const subscriptions = [
     host.updates.subscribe(announce),
+    host.listOpened.subscribe(() => notice?.dispose()),
     host.binding.opened.subscribe(announce),
   ];
   announce();
