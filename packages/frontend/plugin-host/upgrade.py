@@ -326,7 +326,9 @@ def places(repo, now, merged):
     names, same = {row[:-1][:2]: 0 for row in {**sides[1], **sides[0]} if sides[0][row] != sides[1][row]}, Counter()
     for (*above, line), count in sides[1].items():
         same[*above, HEADING.match(line)[0].strip()] += count
-    return "; ".join((" > ".join(row) or "the file itself") + f" ({same[row]} of this name)" * (same[row] > 1 and row[-1][:1].isalpha())
+    # A comment or a bracket is no name.
+    many = lambda row: same[row] > 1 and row[-1][:1].isalpha()
+    return "; ".join((" > ".join(row) or "the file itself") + f" ({same[row]} of this name)" * many(row)
                      for row in names)
 
 
