@@ -5,6 +5,7 @@ import { Injectable } from '@nestjs/common';
 import {
   BadRequest,
   CopilotMessageNotFound,
+  CopilotSessionNotFound,
   type FileUpload,
   sniffMime,
 } from '../../../base';
@@ -34,6 +35,20 @@ export class ConversationInboxService {
     private readonly submissions: CompatSubmissionStore,
     private readonly sessions: ChatSessionService
   ) {}
+
+  /** Whether the message is part of the chat. */
+  async isAccepted(userId: string, sessionId: string, messageId: string) {
+    const accepted = await this.submissions.getAccepted(messageId, userId);
+    if (accepted) return accepted.sessionId === sessionId;
+    const scope = await this.sessions.getOwnedScope(sessionId, userId);
+    if (!scope) throw new CopilotSessionNotFound();
+    return !!(await this.sessions.findTurnByCompatSubmissionId(
+      sessionId,
+      userId,
+      scope.workspaceId,
+      messageId
+    ));
+  }
 
   /**
    * Makes sure a created message can no longer reach the chat, so that the

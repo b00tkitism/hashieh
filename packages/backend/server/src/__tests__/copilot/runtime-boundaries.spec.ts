@@ -29,6 +29,8 @@ import { CopilotAccessService } from '../../plugins/copilot/access';
 import { CopilotAttachmentController } from '../../plugins/copilot/attachment-controller';
 import { HistoryPromptPreloadProjector } from '../../plugins/copilot/compat/history-prompt-preload-projector';
 import { CopilotController } from '../../plugins/copilot/controller';
+import type { AnswerStates } from '../../plugins/copilot/conversation/answer-state';
+import type { ConversationInboxService } from '../../plugins/copilot/conversation/inbox';
 import { ConversationPolicy } from '../../plugins/copilot/conversation/policy';
 import {
   chatMessageFromTurn,
@@ -767,14 +769,22 @@ test('a failed AI action tells the app the reason without the text of the provid
   }
 });
 
+const answers = {
+  start: async () => ({ follow: <T>(stream: T) => stream }),
+} as unknown as AnswerStates;
+
 test('a member who left the workspace may take no further AI step', async t => {
-  const checked: unknown[] = [];
+  const checked: unknown[][] = [];
   let member = true;
+  let mode = 'canonical';
+  const check = async (...args: unknown[]) => {
+    checked.push(args);
+    if (!member) throw new ActionForbidden();
+    return mode;
+  };
   const access = {
-    sessionCollection: async (scope: unknown) => {
-      checked.push(scope);
-      if (!member) throw new ActionForbidden();
-    },
+    sessionCollection: check,
+    sessionResource: check,
   } as unknown as CopilotAccessService;
   const [config, ac, docs, writer, models, prompts, search, artifacts, host] =
     Array.from({ length: 9 }, () => ({}) as never);
@@ -791,12 +801,23 @@ test('a member who left the workspace may take no further AI step', async t => {
     access
   );
   const options = { user: 'user', workspace: 'workspace' };
-  await runtime.assertAccess(options);
+  const isRefused = async (assertAccess: () => Promise<unknown>) => {
+    await t.throwsAsync(assertAccess, { instanceOf: ActionForbidden });
+  };
+  const assertAccess = await runtime.assertAccess(options);
+  await assertAccess();
+  const scope = { userId: 'user', workspaceId: 'workspace' };
+  t.deepEqual(checked, [[scope], [scope]]);
   member = false;
-  await t.throwsAsync(runtime.assertAccess(options), {
-    instanceOf: ActionForbidden,
-  });
-  t.deepEqual(checked[0], { userId: 'user', workspaceId: 'workspace' });
+  await isRefused(assertAccess);
+  await isRefused(() => runtime.assertAccess(options));
+  member = true;
+  await assertAccess();
+  // The workspace was deleted. Without it the ID looks like a local one.
+  mode = 'personal';
+  await isRefused(assertAccess);
+  await runtime.assertAccess({ ...options, session: 'session' });
+  t.deepEqual(checked.at(-1), [scope, ['session']]);
 });
 
 test('plugin tools require a live lease, validated arguments and existing reading controls', async t => {
@@ -2384,7 +2405,9 @@ test('controller projects successful streams and preparation failures to SSE eve
   const controller = new CopilotController(
     { copilot: { unsplash: {} } } as Config,
     orchestrator,
-    actions
+    actions,
+    answers,
+    {} as ConversationInboxService
   );
 
   t.deepEqual(
@@ -2468,7 +2491,9 @@ for (const endpoint of [
           streamObject: prepare,
           streamImages: prepare,
         } as unknown as TurnOrchestrator,
-        { stream: prepare } as unknown as ActionStreamHost
+        { stream: prepare } as unknown as ActionStreamHost,
+        answers,
+        {} as ConversationInboxService
       );
       const events = await firstValueFrom(
         (
@@ -2512,7 +2537,9 @@ test('projected action errors never emit successful stream completion', async t 
           { type: 'action_done', status: 'failed', actionId: 'text.rewrite' },
         ],
       }),
-    } as unknown as ActionStreamHost
+    } as unknown as ActionStreamHost,
+    answers,
+    {} as ConversationInboxService
   );
   const events = await firstValueFrom(
     (
@@ -2555,7 +2582,9 @@ test('plugin generation disables every tool and emits completion only after succ
   const controller = new CopilotController(
     {} as Config,
     orchestrator,
-    {} as ActionStreamHost
+    {} as ActionStreamHost,
+    answers,
+    {} as ConversationInboxService
   );
   // An older native build cannot tell a lost stream from a whole answer.
   const native = Object.getOwnPropertyDescriptor(

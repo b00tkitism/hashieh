@@ -47,6 +47,8 @@ import {
   copilotClientToolsVersion,
   copilotFinishReasonVersion,
 } from '../../native';
+import { AnswerStates } from './conversation/answer-state';
+import { ConversationInboxService } from './conversation/inbox';
 import { CopilotEnabled } from './feature';
 import {
   ActionStreamHost,
@@ -78,7 +80,9 @@ export class CopilotController implements BeforeApplicationShutdown {
   constructor(
     private readonly config: Config,
     private readonly orchestrator: TurnOrchestrator,
-    private readonly actionStreams: ActionStreamHost
+    private readonly actionStreams: ActionStreamHost,
+    private readonly answers: AnswerStates,
+    private readonly inbox: ConversationInboxService
   ) {}
 
   async beforeApplicationShutdown() {
@@ -284,6 +288,22 @@ export class CopilotController implements BeforeApplicationShutdown {
     }
   }
 
+  /**
+   * How the last answer goes, and whether the chat has the question. It says
+   * nothing that this user was not told, so it also answers without access.
+   */
+  @Get('/chat/:sessionId/answer')
+  async answer(
+    @CurrentUser() user: CurrentUser,
+    @Param('sessionId') sessionId: string,
+    @Query('messageId') messageId?: string
+  ) {
+    const accepted = messageId
+      ? await this.inbox.isAccepted(user.id, sessionId, messageId)
+      : undefined;
+    return { accepted, ...(await this.answers.get(user.id, sessionId)) };
+  }
+
   @Sse('/chat/:sessionId/stream-object')
   @CallMetric('ai', 'chat_object_stream', { timer: true })
   async chatStreamObject(
@@ -302,6 +322,7 @@ export class CopilotController implements BeforeApplicationShutdown {
     query: Record<string, string>,
     plugin: boolean
   ): Promise<Observable<ChatEvent>> {
+    let answer: Awaited<ReturnType<AnswerStates['start']>> | undefined;
     try {
       const connection = getSignal(req);
       // An orderly close does not abort `connection.signal`, so that a chat can
@@ -318,6 +339,8 @@ export class CopilotController implements BeforeApplicationShutdown {
         }
       });
 
+      if (!plugin)
+        answer = await this.answers.start(user.id, sessionId, query.messageId);
       const prepared = await this.orchestrator.streamObject(
         user.id,
         sessionId,
@@ -337,7 +360,8 @@ export class CopilotController implements BeforeApplicationShutdown {
         if (finishReason) completion.finishReason = finishReason;
       };
 
-      const source$ = from(plugin ? pluginChunks() : stream).pipe(
+      const chunks = answer ? answer.follow(stream) : pluginChunks();
+      const source$ = from<AsyncIterable<string | object>>(chunks).pipe(
         map(data => this.toMessageEvent(prepared.messageId, data)),
         catchError(e => {
           metrics.ai
@@ -366,6 +390,7 @@ export class CopilotController implements BeforeApplicationShutdown {
       metrics.ai
         .counter('chat_object_stream_errors')
         .add(1, { stage: 'prepare' });
+      await answer?.fail(err);
       if (plugin) {
         return this.pluginError(err);
       }
