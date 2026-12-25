@@ -38,6 +38,9 @@ const { outputFiles } = await build({
   ],
 });
 
+// The same words also stand in a region for screen readers for a while.
+const message = (page, hasText) =>
+  page.locator('.ext-toast-text').filter({ hasText });
 const reader = 'org.example.reader';
 const base = 'org.example.base';
 const releases = new Map();
@@ -371,7 +374,7 @@ async function run(mobile) {
   await page.getByText('New versions: 2. Reload to review them.').waitFor();
   assert.deepEqual((await started()).length, 2);
   await open('');
-  const notice = page.getByText(/Paused until you decide: /);
+  const notice = message(page, /Paused until you decide: /);
   await notice.waitFor();
   await shot('notice');
   // Nothing takes the focus from the editor.
@@ -468,12 +471,14 @@ async function run(mobile) {
   ]);
   releases.delete(reader);
   await open('');
-  await page
-    .getByText(/No longer offered by your plugin server: Reader/)
-    .waitFor();
-  await page
-    .getByText(/unsafe by your plugin server and stopped: Base/)
-    .waitFor();
+  await message(
+    page,
+    /No longer offered by your plugin server: Reader/
+  ).waitFor();
+  await message(
+    page,
+    /unsafe by your plugin server and stopped: Base/
+  ).waitFor();
   assert.deepEqual(await started(), []);
   await page.getByRole('button', { name: 'Review', exact: true }).click();
   const gone = page.locator('article[data-withdrawn]');
