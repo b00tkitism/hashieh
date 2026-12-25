@@ -101,6 +101,15 @@ const isPicture = (attachment: PromptAttachment) =>
 const hasPicture = ({ attachments }: PromptMessage) =>
   !!attachments?.some(isPicture);
 
+/** A title or a document consists of the answer, not of the way to it. */
+async function* withoutThoughts<Event extends { type: string }>(
+  stream: AsyncIterable<Event>
+) {
+  for await (const event of stream) {
+    if (event.type !== 'reasoning_delta') yield event;
+  }
+}
+
 /**
  * Undefined if the last question is about its picture. The model has to know
  * that there was one, and a message must not become empty.
@@ -505,9 +514,12 @@ export class CapabilityRuntime {
     _filter?: ProviderFilter
   ) {
     const prepared = await this.stream('prompt.text', cond, messages, options);
-    return await new NativeProviderAdapter(() => prepared.stream, {
-      formatDocumentFootnotes: documents => this.documentFootnotes(documents),
-    }).text(prepared.request, options.signal, messages);
+    return await new NativeProviderAdapter(
+      () => withoutThoughts(prepared.stream),
+      {
+        formatDocumentFootnotes: documents => this.documentFootnotes(documents),
+      }
+    ).text(prepared.request, options.signal, messages);
   }
 
   async *streamText(

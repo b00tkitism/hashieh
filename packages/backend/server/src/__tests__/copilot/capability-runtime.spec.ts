@@ -124,6 +124,9 @@ function runtimeFixture(
           }
         }
         yield { type: 'message_start', model: 'opaque/model' };
+        if (input.slot === 'prompt.text') {
+          yield { type: 'reasoning_delta', text: 'They want a greeting.' };
+        }
         yield { type: 'text_delta', text: 'hello' };
         yield { type: 'done', finish_reason: 'stop' };
       }
@@ -382,6 +385,11 @@ test('all operation kinds enter the native slot pipeline', async t => {
     calls.map(call => call.slot),
     ['index.embedding', 'search.rerank', 'action.image.filter.sketch']
   );
+});
+
+test('a title or a document has no thoughts of the model in it', async t => {
+  const { runtime } = runtimeFixture();
+  t.is(await runtime.text({}, [{ role: 'user', content: 'Title?' }]), 'hello');
 });
 
 test('image request builder receives serializable options and materialized attachments', async t => {
