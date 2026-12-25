@@ -187,10 +187,12 @@ try {
     // What the plugin cannot work without has no switch, but is there.
     const net = page.locator('[data-permission=net]');
     assert.equal(await net.getByRole('switch').count(), 0);
-    assert.equal(await net.getByText('api.example.org').isVisible(), false);
+    // Which servers these are is for everybody, its name in the SDK is not.
+    assert(await net.getByText('Servers: api.example.org.').isVisible());
+    const technical = net.getByText('Technical name: net');
+    assert.equal(await technical.isVisible(), false);
     await net.locator('summary').click();
-    assert(await net.getByText('api.example.org').isVisible());
-    assert(await net.getByText('Technical name: net').isVisible());
+    assert(await technical.isVisible());
     await shot('settings-open');
     const texts = scope =>
       scope.evaluate(node =>
@@ -198,7 +200,9 @@ try {
           .filter(item => !item.closest('details'))
           .map(item => item.textContent)
       );
-    const inSettings = await texts(page.locator('.ext-grants'));
+    const [title, device, ...items] = await texts(page.locator('.ext-grants'));
+    assert.match(device, /this device only/);
+    const inSettings = [title, ...items];
 
     // The question at the installation has the same words, and visible boxes.
     await page.evaluate(() => void window.review());

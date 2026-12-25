@@ -313,12 +313,42 @@ try {
   await rm(home, { recursive: true, force: true, maxRetries: 4 });
 }
 
+function settingsDialog(page) {
+  return page.getByRole('dialog', { name: 'Settings', exact: true });
+}
+
+/** The way to the plugins for somebody without a mouse. */
+async function openByKeyboard(page) {
+  const focused = () =>
+    page.evaluate(() => document.activeElement?.dataset.testid);
+  const settings = page.getByTestId('slider-bar-workspace-setting-button');
+  await settings.waitFor();
+  for (const key of ['Enter', 'Space']) {
+    await settings.focus();
+    await page.keyboard.press(key);
+    await settingsDialog(page).waitFor();
+    if (key === 'Enter') {
+      await page.keyboard.press('Escape');
+      await settingsDialog(page).waitFor({ state: 'detached' });
+    }
+  }
+  let steps = 0;
+  while ((await focused()) !== 'plugin-settings') {
+    assert(++steps < 40, 'Tab never reaches the plugins');
+    await page.keyboard.press('Tab');
+  }
+  await page.keyboard.press('Enter');
+  await settingsDialog(page)
+    .getByRole('heading', { name: 'Plugins', exact: true })
+    .waitFor();
+  console.log(`Enter, Space and ${steps} times Tab lead to the plugins`);
+}
+
 async function checkConsent(page, origin, approval) {
-  await page.getByTestId('settings-modal-trigger').first().click();
-  await page.getByTestId('plugin-settings').first().click();
+  await openByKeyboard(page);
   const enable = page
     .locator(`[data-plugin="${matrixId}"]`)
-    .getByRole('button', { name: 'Install', exact: true });
+    .getByRole('button', { name: /^Install ./ });
   await enable.waitFor();
   assert.equal(
     await page.evaluate(() => typeof window.probeHooks),
@@ -342,6 +372,10 @@ async function checkConsent(page, origin, approval) {
     }
   }
   await page.waitForFunction(() => window.probeHooks?.has('configure'));
+  // Its editor extensions need another start, which ends where it began.
+  await settingsDialog(page).locator(`[data-plugin="${matrixId}"]`).waitFor();
+  await page.keyboard.press('Escape');
+  await settingsDialog(page).waitFor({ state: 'detached' });
   console.log(
     'Production web required consent despite ?plugins=dev; cancel kept Matrix unloaded and approval survived reload'
   );

@@ -12,10 +12,12 @@ export function DeveloperMode({
   runtime,
   busy,
   perform,
+  reload,
 }: {
   runtime: Host;
   busy: boolean;
   perform: Perform;
+  reload: () => Promise<unknown>;
 }) {
   const t = useI18n();
   const developer = readDeveloper(runtime.storage);
@@ -25,7 +27,7 @@ export function DeveloperMode({
   const connect = () =>
     perform(async () => {
       if (await connectDeveloper(runtime, address)) {
-        await runtime.unsavedWork.reload();
+        await reload();
       }
     });
   return (
@@ -49,7 +51,7 @@ export function DeveloperMode({
             onClick={() =>
               perform(async () => {
                 leaveDeveloper(runtime);
-                await runtime.unsavedWork.reload();
+                await reload();
               })
             }
           >

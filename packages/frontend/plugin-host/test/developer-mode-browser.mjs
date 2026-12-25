@@ -158,6 +158,7 @@ try {
     const section = m.createElement(m.DeveloperMode, {
       runtime: host,
       busy: false,
+      reload: () => host.unsavedWork.reload(),
       perform: operation => {
         operation().catch(error => (window.refused = error.message));
       },

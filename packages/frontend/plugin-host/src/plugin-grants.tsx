@@ -15,7 +15,7 @@ import { notify } from './ui';
 
 /** `allowed` is undefined where there is nothing to change. */
 function Row({
-  item: { permission, name, text, details },
+  item: { permission, name, text, shown, details },
   state,
   allowed,
   onChange,
@@ -34,7 +34,14 @@ function Row({
         <b id={`${id}:name`} dir="auto">
           {name}
         </b>
-        <p id={`${id}:text`}>{text}</p>
+        <div id={`${id}:text`}>
+          <p>{text}</p>
+          {shown.map(line => (
+            <p dir="auto" key={line}>
+              {line}
+            </p>
+          ))}
+        </div>
         {more.length > 0 && (
           <details>
             <summary aria-label={t['com.affine.plugins.details']({ name })}>
@@ -47,7 +54,7 @@ function Row({
             ))}
           </details>
         )}
-      </div>
+      </div>{' '}
       {allowed === undefined ? (
         <span className="ext-grant-state">{state}</span>
       ) : (
@@ -104,6 +111,9 @@ export function PluginGrants({
   return (
     <div className="ext-grants" role="group" aria-labelledby={id}>
       <b id={id}>{t['com.affine.plugins.permissions']()}</b>
+      {[...items, ...answered].some(({ asks }) => asks) && (
+        <p>{t['com.affine.plugins.permissions.device']()}</p>
+      )}
       {[...items, ...answered].map(item => (
         <Row
           key={item.permission}

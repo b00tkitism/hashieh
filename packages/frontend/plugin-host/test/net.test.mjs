@@ -954,7 +954,7 @@ test('the approval names the servers and what may be asked later', async () => {
     '../src/permissions.ts'
   );
   const servers = manifest =>
-    permissionTexts(manifest).find(item => item.permission === 'net').details;
+    permissionTexts(manifest).find(item => item.permission === 'net').shown;
   const make = fields =>
     manifest.parse(fixture(id, { capabilities: ['net'], ...fields }).manifest);
   const before = make({ hosts: ['api.example.org'] });

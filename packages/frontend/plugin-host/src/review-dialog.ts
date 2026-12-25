@@ -88,6 +88,29 @@ export function changeLabel(change: Change) {
   }
 }
 
+/**
+ * A version in a sentence about it and the one that is `current`. Both can have
+ * the same number, and then something else has to tell them apart.
+ */
+export function versionName(
+  version: string,
+  current: string | undefined,
+  approvedAt?: number
+) {
+  if (version !== current) {
+    return version;
+  }
+  return approvedAt === undefined
+    ? I18n['com.affine.plugins.update.other-files']({ version })
+    : I18n['com.affine.plugins.update.installed-on']({
+        version,
+        date: new Date(approvedAt).toLocaleString(I18n.language, {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }),
+      });
+}
+
 function reasonLabel(because: ProposedChange['because']) {
   switch (because) {
     case 'chosen':
@@ -146,13 +169,18 @@ function list(title: string, items: string[]) {
 function permissionList(items: (PermissionText & { asks: boolean })[]) {
   const box = element('div', '', 'ext-review-list');
   const entries = element('ul', '', 'ext-review-permissions');
-  for (const { permission, name, text, details, asks } of items) {
+  for (const { permission, name, text, shown, details, asks } of items) {
     const entry = element('li');
     const heading = element('b', name);
-    entry.append(heading, element('p', text));
+    entry.append(
+      heading,
+      element('p', text),
+      ...shown.map(line => foreign('p', line))
+    );
     if (asks) {
       const state = I18n['com.affine.plugins.permission.asks-first']();
-      heading.after(element('small', state));
+      // The space is for screen readers.
+      heading.after(' ', element('small', state));
     }
     const more = [...details, ...technicalName(permission)];
     if (more.length) {
@@ -439,6 +467,7 @@ export async function reviewChanges(
   const ids = await reviewPlugins({
     title,
     confirmLabel,
+    note: I18n['com.affine.plugins.review.may-reload'](),
     items: reviewItems(host, proposed),
     check(ids) {
       const { issues, broken } = host.checkChanges(

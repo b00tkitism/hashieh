@@ -43,6 +43,7 @@ import {
 } from './search-adapter';
 import { connectIndex } from './search-api';
 import { nativeSecrets } from './secrets';
+import { comesFromSettings } from './settings-return';
 import { rememberSharedDevice } from './shared-data';
 import { offerSharedData } from './shared-data-review';
 import {
@@ -239,6 +240,8 @@ export async function bootPluginHost(
       }),
       openExternal,
       net: api?.net ?? native.net,
+      watchPage: api?.watchPage,
+      saveStorage: api?.saveStorage,
       askPermission,
       ai: lazyAI(() => affineWorkspace(runtime.binding.require())),
       aiEdits: (...args) =>
@@ -366,10 +369,10 @@ export function configurePluginHostModule(framework: Framework) {
   host?.extensions.applyFramework(framework);
 }
 
-async function openPluginSettings() {
+async function openPluginSettings(workspace = host?.binding.require()) {
   const { WorkspaceDialogService } =
     await import('../../core/src/modules/dialogs');
-  affineWorkspace(host?.binding.require() as Workspace)
+  affineWorkspace(workspace as Workspace)
     .scope.get(WorkspaceDialogService)
     .open('setting', { activeTab: 'plugin:manage' });
 }
@@ -445,7 +448,7 @@ export function PluginStartup() {
       }
       await runtime.start();
       if (active) {
-        updates = connectUpdates(runtime, openPluginSettings);
+        updates = connectUpdates(runtime, () => openPluginSettings());
       }
     };
     start().catch(console.error);
@@ -481,6 +484,9 @@ export function usePluginWorkspace(
   useEffect(() => {
     if (!workspace || !host) {
       return;
+    }
+    if (comesFromSettings()) {
+      openPluginSettings(workspace as Workspace).catch(console.warn);
     }
     if (!host.entries.size && !host.withdrawn.size) {
       // Tell the index that text from plugins removed since has to go.

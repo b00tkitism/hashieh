@@ -260,11 +260,14 @@ async function download(
     }
     const expired = controller.signal.aborted;
     const cause = expired ? controller.signal.reason : error;
-    throw new DownloadFailed(
-      cause instanceof Error ? cause.message : String(cause),
-      !reached && !expired,
-      { cause }
-    );
+    const isUnreachable = !reached && !expired;
+    // A browser says no more than "Failed to fetch", whatever the reason was.
+    const message = isUnreachable
+      ? `Could not reach ${new URL(url).origin}. Check the address and the connection. If the server has a certificate of its own, this device has to trust it first`
+      : cause instanceof Error
+        ? cause.message
+        : String(cause);
+    throw new DownloadFailed(message, isUnreachable, { cause });
   } finally {
     clearTimeout(idle);
     clearTimeout(total);

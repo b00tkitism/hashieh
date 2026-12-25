@@ -12,6 +12,8 @@ export type PermissionText = {
   name: string;
   /** One sentence about what that allows. */
   text: string;
+  /** Which servers and AI actions that means, for everybody to see. */
+  shown: string[];
   /** What only some people want to know. */
   details: string[];
 };
@@ -80,21 +82,35 @@ function serverDetails(manifest: Manifest) {
   ];
 }
 
+type Tool = Manifest['contributes']['aiTools'][number];
+
+const withNetwork = ({ network }: Tool, tool: string) =>
+  network ? I18n['com.affine.plugins.permission.tool-network']({ tool }) : tool;
+
 /** What the plugin offers to chat. The text is the author's. */
 const toolDetails = ({ contributes }: Manifest) =>
-  contributes.aiTools.map(({ id, description, network }) => {
-    const text = `${id}: “${plainText(description, 400)}”`;
-    return network
-      ? I18n['com.affine.plugins.permission.tool-network']({ tool: text })
-      : text;
-  });
+  contributes.aiTools.map(tool =>
+    withNetwork(tool, `${tool.id}: “${plainText(tool.description, 400)}”`)
+  );
+
+function shown(manifest: Manifest, permission: PermissionText['permission']) {
+  const { aiTools } = manifest.contributes;
+  if (permission === 'net') {
+    return serverDetails(manifest);
+  }
+  return permission === 'ai.tools' && aiTools.length
+    ? [
+        I18n['com.affine.plugins.permission.ai-actions']({
+          actions: aiTools.map(tool => withNetwork(tool, tool.id)).join(', '),
+        }),
+      ]
+    : [];
+}
 
 function details(manifest: Manifest, permission: PermissionText['permission']) {
   switch (permission) {
     case 'read':
       return [I18n['com.affine.plugins.permission.read-details']()];
-    case 'net':
-      return serverDetails(manifest);
     case 'ai.tools':
       return [
         I18n['com.affine.plugins.permission.ai-tools-details'](),
@@ -112,10 +128,17 @@ export function permissionText(
   if (permission.startsWith('net:')) {
     const host = permission.slice('net:'.length);
     const name = I18n['com.affine.plugins.permission.name.server']({ host });
-    return { permission, name, text: words.net()[1], details: [] };
+    const text = words.net()[1];
+    return { permission, name, text, shown: [], details: [] };
   }
   const [name, text] = words[permission as keyof typeof words]();
-  return { permission, name, text, details: details(manifest, permission) };
+  return {
+    permission,
+    name,
+    text,
+    shown: shown(manifest, permission),
+    details: details(manifest, permission),
+  };
 }
 
 /** Everything the user approves by installing, and what may be asked later. */
@@ -140,7 +163,8 @@ export const technicalName = (permission: PermissionText['permission']) =>
 
 /** The text of a question that a running plugin causes. */
 export function permissionQuestion(manifest: Manifest, permission: Permission) {
-  const { name, text, details } = permissionText(manifest, permission);
+  const { name, text, ...more } = permissionText(manifest, permission);
+  const details = [...more.shown, ...more.details];
   // The title names the server already.
   return [
     ...(permission.startsWith('net:') ? [] : [name]),

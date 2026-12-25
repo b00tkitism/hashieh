@@ -18,6 +18,7 @@ import {
   publisherLabel,
   reviewChanges,
   reviewPlugins,
+  versionName,
 } from './review-dialog';
 import { classifyChange } from './revisions';
 import { SettingsForm } from './settings-form';
@@ -34,6 +35,8 @@ type PluginRowProps = {
   open: boolean;
   toggle: () => void;
   perform: Perform;
+  /** Load the app again, and show these settings afterwards. */
+  reload: () => Promise<void>;
 };
 
 function Diagnostics({ entry }: { entry: Entry }) {
@@ -196,6 +199,7 @@ export function PluginRow({
   open,
   toggle,
   perform,
+  reload,
 }: PluginRowProps) {
   const t = useI18n();
   const issueId = useId();
@@ -221,6 +225,14 @@ export function PluginRow({
   const difference = changes(source.previousManifest, manifest);
   const { alternate } = source;
   const update = alternate?.action === 'Update' ? alternate : undefined;
+  const alternateName = alternate
+    ? versionName(
+        alternate.manifest.version,
+        manifest.version,
+        // What the server has now is told by what it is, not by a date.
+        update ? undefined : alternate.approvedAt
+      )
+    : '';
   // A release that the remembered publisher key does not allow.
   const untrusted = source.publisherIssue ?? alternate?.publisherIssue;
   const untrustedText =
@@ -239,9 +251,6 @@ export function PluginRow({
     : source.removed
       ? t['com.affine.plugins.reinstall']()
       : t['com.affine.plugins.install']();
-  const reload = async () => {
-    await runtime.unsavedWork.reload();
-  };
   // Stopping a plugin closes its editors. Its dependents stop as well.
   const mayStop = () =>
     runtime.unsavedWork.confirmDiscard(
@@ -329,7 +338,11 @@ export function PluginRow({
     const { name, version, id } = alternate.manifest;
     perform(async () => {
       const approved = await reviewPlugins({
-        title: t['com.affine.plugins.trust-install']({ name, version, id }),
+        title: t['com.affine.plugins.trust-install']({
+          name,
+          version: alternateName,
+          id,
+        }),
         confirmLabel: t['com.affine.plugins.update.roll-back'](),
         note: t['com.affine.plugins.update.older-data'](),
         items: [
@@ -395,7 +408,9 @@ export function PluginRow({
             <strong>
               {manifest.name}{' '}
               <small dir="ltr">
-                {source.updateFrom && `${source.updateFrom} → `}
+                {source.updateFrom &&
+                  source.updateFrom !== manifest.version &&
+                  `${source.updateFrom} → `}
                 {manifest.version}
               </small>
               {source.development && (
@@ -414,12 +429,14 @@ export function PluginRow({
             </small>
           </span>
         </button>
+        {/* For the pointer. The button before it does the same for others. */}
         <button
           className="ext-more"
-          aria-label={t['com.affine.plugins.details-toggle']({
+          aria-hidden
+          tabIndex={-1}
+          title={t['com.affine.plugins.details-toggle']({
             name: manifest.name,
           })}
-          aria-expanded={open}
           onClick={toggle}
         >
           <Glyph path="m9 6 6 6-6 6" />
@@ -432,6 +449,7 @@ export function PluginRow({
           <button
             className={source.recorded ? 'ext-update' : undefined}
             disabled={busy || stuck}
+            aria-label={`${installLabel} ${manifest.name}`}
             aria-describedby={issue ? issueId : undefined}
             onClick={() => changeEnabled(true)}
           >
@@ -514,18 +532,20 @@ export function PluginRow({
           }
         >
           {update
-            ? t['com.affine.plugins.update.to']({
-                version: alternate.manifest.version,
-              })
+            ? t['com.affine.plugins.update.to']({ version: alternateName })
             : t['com.affine.plugins.update.roll-back-to']({
-                version: alternate.manifest.version,
+                version: alternateName,
               })}
         </button>
       )}
       {source.keep && status !== 'pending reload' && (
         <button className="ext-revision" disabled={busy} onClick={keep}>
           {t['com.affine.plugins.update.keep']({
-            version: source.keep.version,
+            version: versionName(
+              source.keep.version,
+              manifest.version,
+              source.keep.approvedAt
+            ),
           })}
         </button>
       )}

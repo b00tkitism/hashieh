@@ -258,7 +258,7 @@ test('safe mode ends for this page when the user restarts with plugins', async (
  */
 async function openSettings(device, globals, platform = 'web') {
   const used =
-    /^\.\/(cross-window|desktop-bridge|dev-mode|errors|host|plugin|plugin-settings|runtime|safe-mode|settings-style|startup)$/;
+    /^\.\/(cross-window|desktop-bridge|dev-mode|errors|host|plugin|plugin-settings|runtime|safe-mode|settings-return|settings-style|startup)$/;
   const plugin = {
     name: 'stand-ins',
     setup(build) {

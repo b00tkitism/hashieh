@@ -88,7 +88,7 @@ for (const name of ['DataCloneError', 'UnknownError']) {
     }
     await assert.rejects(
       offline.resource(url, { hash: '0'.repeat(64) }),
-      /Offline/
+      /Could not reach https:/
     );
   });
 }

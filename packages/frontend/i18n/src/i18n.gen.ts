@@ -6246,6 +6246,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.permissions"](): string;
     /**
+      * `What you allow or refuse here applies to this device only.`
+      */
+    ["com.affine.plugins.permissions.device"](): string;
+    /**
       * `Requires:`
       */
     ["com.affine.plugins.requires"](): string;
@@ -6901,6 +6905,12 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.permission.other-servers"](): string;
     /**
+      * `AI actions: {{actions}}.`
+      */
+    ["com.affine.plugins.permission.ai-actions"](options: {
+        readonly actions: string;
+    }): string;
+    /**
       * `Asks you first: {{permission}}`
       */
     ["com.affine.plugins.permission.asks"](options: {
@@ -7056,6 +7066,10 @@ export function useAFFiNEI18N(): {
         version: string;
     }>): string;
     /**
+      * `AFFiNE may load again to finish this. You then come back here.`
+      */
+    ["com.affine.plugins.review.may-reload"](): string;
+    /**
       * `Waits for your decision about {{name}} {{version}}`
       */
     ["com.affine.plugins.update.provider"](options: Readonly<{
@@ -7109,6 +7123,19 @@ export function useAFFiNEI18N(): {
       * `Update to {{version}}`
       */
     ["com.affine.plugins.update.to"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `{{version}}, installed on {{date}}`
+      */
+    ["com.affine.plugins.update.installed-on"](options: Readonly<{
+        version: string;
+        date: string;
+    }>): string;
+    /**
+      * `{{version}} (different files)`
+      */
+    ["com.affine.plugins.update.other-files"](options: {
         readonly version: string;
     }): string;
     /**

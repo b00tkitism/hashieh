@@ -27,7 +27,19 @@ function release(version, { size = 0, ...changes } = {}) {
       sdkVersion: '1.0.0',
       platforms: ['web', 'mobile', 'android', 'desktop'],
       activation: ['onStartup'],
-      capabilities: ['storage'],
+      capabilities: ['storage', 'net', 'ai.tools'],
+      optionalCapabilities: ['comments.read'],
+      hosts: ['api.example.test'],
+      contributes: {
+        aiTools: [
+          {
+            id: `${id}.look`,
+            description: 'Look.',
+            kind: 'read',
+            network: true,
+          },
+        ],
+      },
       ...changes,
     }),
     [main]: `export function activate(ctx) {
@@ -73,6 +85,9 @@ export async function checkCatalog(page, platform, restoreSession) {
       ...JSON.parse(first.files[metadata]),
       id: other,
       name: 'Other client',
+      capabilities: [],
+      hosts: undefined,
+      contributes: {},
       platforms: [platform === 'desktop' ? 'web' : 'desktop'],
     }),
   };
@@ -102,8 +117,8 @@ export async function checkCatalog(page, platform, restoreSession) {
     return route.fulfill({ body: current.files[file], headers });
   });
   const row = page.locator(`article[data-plugin="${id}"]`);
-  const button = (name, scope = page) =>
-    scope.getByRole('button', { name, exact: true });
+  const button = (name, scope = page, exact = true) =>
+    scope.getByRole('button', { name, exact });
   // The switch has the name of the plugin, and its state says whether it is on.
   const toggle = row.getByRole('switch', {
     name: 'Catalog fixture',
@@ -134,9 +149,18 @@ export async function checkCatalog(page, platform, restoreSession) {
     await answer.first().click();
     await dialog.waitFor({ state: 'detached' });
   }
+  /** Before anybody opens the details. */
+  async function seesAccess(list) {
+    await list.getByText('Servers: api.example.test.').waitFor();
+    await list
+      .getByText(`AI actions: ${id}.look (contacts servers).`)
+      .waitFor();
+    // Screen readers would say it as one word.
+    assert.doesNotMatch(await list.textContent(), /\p{L}Asks first/u);
+  }
+  /** The settings load the app again, and are there again afterwards. */
   async function reload(action) {
     await Promise.all([page.waitForEvent('domcontentloaded'), action()]);
-    await settings();
     await add.waitFor();
   }
   async function active(version = '1.0.0') {
@@ -177,11 +201,14 @@ export async function checkCatalog(page, platform, restoreSession) {
   await confirmAction(save, address, false);
   assert.deepEqual(requests, []);
   await reload(() => confirmAction(save, address));
-  const install = button('Install', row);
+  const install = button('Install Catalog fixture', row);
   const unsupported = page.locator(`article[data-plugin="${other}"]`);
   await page.getByText('Available from server', { exact: true }).waitFor();
   await page.getByText('0 of 0 enabled', { exact: true }).waitFor();
-  assert.equal(await button('Install', unsupported).isDisabled(), true);
+  assert.equal(
+    await button('Install Other client', unsupported).isDisabled(),
+    true
+  );
   await unsupported.getByText(`Unsupported platform: ${platform}`).waitFor();
   await review(install, false);
   assert.equal(await row.getAttribute('data-installed'), 'false');
@@ -191,8 +218,19 @@ export async function checkCatalog(page, platform, restoreSession) {
     `${other}/${metadata}`,
   ]);
   const beforeApproval = requests.length;
+  await install.click();
+  const question = page.locator('dialog .ext-review-permissions');
+  await seesAccess(question);
+  await page.keyboard.press('Escape');
+  await question.waitFor({ state: 'detached' });
   await review(install);
   await active();
+  await button('Catalog fixture details', row).click();
+  await seesAccess(row.locator('.ext-grants'));
+  await row
+    .getByText('What you allow or refuse here applies to this device only.')
+    .waitFor();
+  await button('Catalog fixture details', row).click();
   assert.equal(await row.getAttribute('data-installed'), 'true');
   await page.getByText('1 of 1 enabled', { exact: true }).waitFor();
   assert.equal(requests.at(-1), `${id}/${main}`);
@@ -218,7 +256,7 @@ export async function checkCatalog(page, platform, restoreSession) {
   await reload(() => confirmAction(button('Remove', row), 'Catalog fixture'));
   assert.equal(await row.count(), 0);
   await add.click();
-  await review(button('Reinstall', row));
+  await review(button('Reinstall Catalog fixture', row));
   await active();
   // An update runs only after its approval, and the old version can stay.
   current = release('1.1.0');
@@ -228,7 +266,7 @@ export async function checkCatalog(page, platform, restoreSession) {
   });
   await paused.waitFor();
   assert.equal(await page.evaluate(() => window.catalogFixture), undefined);
-  await review(button('Update', row), false);
+  await review(button('Update Catalog fixture', row), false);
   await paused.waitFor();
   assert.equal(await page.evaluate(() => window.catalogFixture), undefined);
   assert.equal(requests.at(-1), `${id}/${metadata}`);
@@ -253,8 +291,20 @@ export async function checkCatalog(page, platform, restoreSession) {
   await start();
   await active();
   await row.getByText(/Requires AFFiNE >=99/).waitFor();
-  assert.equal(await button('Update', row).count(), 0);
+  assert.equal(await button('Update Catalog fixture', row).count(), 0);
   console.log(platform, 'rollback, and an update that cannot run here');
+  // The same number with other files. The date tells the two apart.
+  current = release('1.0.0', { description: 'Built again' });
+  await start();
+  await button('Keep version 1.0.0, installed on', row, false).waitFor();
+  await reload(() => review(button('Update Catalog fixture', row)));
+  await active();
+  const back = button('Roll back to 1.0.0, installed on', row, false);
+  assert.match(await back.innerText(), /installed on .*\d{4}.*\d:\d\d/);
+  await reload(() => review(back, true, first));
+  await active();
+  await button('Update to 1.0.0 (different files)', row).waitFor();
+  console.log(platform, 'two builds of one version are told apart');
   await add.click();
   const count = requests.length;
   await reload(() => button('Disconnect and reload').click());
@@ -359,13 +409,13 @@ async function checkFaults(page, other, platform) {
   const updated = () =>
     Promise.all([
       page.waitForEvent('domcontentloaded'),
-      review(button('Update')),
+      review(button('Update Catalog fixture')),
     ]);
   try {
     // A large file on a slow line takes its time, and arrives.
     state.offered = release('1.0.0', { size: 2 * 1024 * 1024 });
     state.faults.set(main, 'slow');
-    await page.getByRole('button', { name: 'Add plugin' }).click();
+    // Still open, because the settings came back as they were.
     await page
       .getByLabel('HTTPS catalog URL')
       .fill(`${server.origin}/plugins/index.json`);
@@ -374,7 +424,6 @@ async function checkFaults(page, other, platform) {
       page.waitForEvent('domcontentloaded'),
       page.getByRole('button', { name: 'Save and reload' }).click(),
     ]);
-    await openSettings(page, platform);
     // The approval was for the files of the other server.
     const began = Date.now();
     await updated();
@@ -403,7 +452,7 @@ async function checkFaults(page, other, platform) {
     await start();
     for (const fault of ['502', 'html', 'stall']) {
       state.faults.set(main, fault);
-      await review(button('Update'));
+      await review(button('Update Catalog fixture'));
       const problem = page.getByText(/^Catalog fixture: ./);
       await problem.waitFor();
       console.log(platform, `update with ${fault}:`, await problem.innerText());

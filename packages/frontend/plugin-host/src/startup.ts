@@ -1,4 +1,5 @@
 import type { Desktop } from '../types/preload';
+import { readJSON } from './boot-guard';
 import {
   cachedSource,
   type Client,
@@ -316,6 +317,32 @@ function rememberPublisher(
   }
 }
 
+const approvedAtKey = (id: string) => `approved-at:${id}`;
+
+/** When each approval was given. Two of them can have the same version. */
+function approvalTimes(storage: Pick<Storage, 'getItem'>, id: string) {
+  const times = readJSON<Record<string, number>>(storage, approvedAtKey(id));
+  return new Map(Object.entries(times ?? {}));
+}
+
+/** Only for the revision that runs and the one to go back to. */
+function noteApproval(
+  storage: Pick<Storage, 'getItem' | 'setItem'>,
+  id: string,
+  approval: string
+) {
+  const times = approvalTimes(storage, id);
+  if (times.has(approval)) {
+    return;
+  }
+  const previous = storage.getItem(`rollback:${id}`);
+  const kept = [...times].filter(([key]) => key === previous);
+  storage.setItem(
+    approvedAtKey(id),
+    JSON.stringify(Object.fromEntries([...kept, [approval, Date.now()]]))
+  );
+}
+
 export function setSourceEnabled(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
   id: string,
@@ -343,6 +370,9 @@ export function setSourceEnabled(
   }
   const value = enabled ? source.approval : `disabled:${source.approval}`;
   storage.setItem(`enabled:${id}`, value);
+  if (enabled) {
+    noteApproval(storage, id, source.approval);
+  }
   const unfinished = unfinishedKey + source.base;
   if (localStorage.getItem(unfinished) === source.approval) {
     localStorage.removeItem(unfinished);
@@ -442,6 +472,7 @@ async function selectRevision(
   if (cached && canHold) {
     selected.keep = {
       version: (cached.manifest as Manifest).version,
+      approvedAt: approvalTimes(storage, id).get(cached.approval),
       hashes: cached.hashes,
       apply: validate =>
         catalogTransition(async () => {
@@ -478,6 +509,7 @@ async function selectRevision(
     ),
     translations: alternate.translations,
     approval: alternate.approval,
+    approvedAt: approvalTimes(storage, id).get(alternate.approval),
     hashes: alternate.hashes,
     publisher: alternate.publisher,
     publisherIssue: alternate.publisherIssue,

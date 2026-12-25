@@ -76,6 +76,7 @@ test('updates require approval; rollback verifies old bytes and respects withdra
   storage.setAccount(user);
   storage.setItem(api.trustedServerKey, root);
   const old = await load();
+  const before = Date.now();
   api.setSourceEnabled(storage, id, true, old);
   await old.verifyFiles();
   version = '1.1.0';
@@ -89,6 +90,8 @@ test('updates require approval; rollback verifies old bytes and respects withdra
   const updated = await load();
   assert.equal(updated.enabled, true);
   assert.equal(updated.alternate.action, 'Roll back');
+  const { approvedAt } = updated.alternate;
+  assert(approvedAt >= before && approvedAt <= Date.now());
   user = 'bob';
   await assert.rejects(updated.alternate.apply(), /Session changed/);
   user = 'alice';
@@ -97,6 +100,10 @@ test('updates require approval; rollback verifies old bytes and respects withdra
   assert.equal(pinned.approval, old.approval);
   assert.equal(pinned.enabled, true);
   assert.equal(pinned.alternate.action, 'Update');
+  // To go back does not change when it was installed, and only two are kept.
+  const times = () => JSON.parse(storage.getItem(`approved-at:${id}`));
+  assert.equal(times()[old.approval], approvedAt);
+  assert.equal(Object.keys(times()).length, 2);
   assert.equal(requests.filter(url => url.includes('renderer.js')).length, 2);
   version = '';
   assert.equal(await load(), undefined);

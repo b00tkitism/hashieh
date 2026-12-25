@@ -98,7 +98,7 @@ test('an unreachable catalog is only reported while the device is online', async
   device.respond = () => Promise.reject(new TypeError('Failed to fetch'));
   const { host, errors } = await device.start();
   assert.equal(host.entries.size, 1);
-  assert.match(errors.join(), /saved plugin catalog: Failed to fetch/);
+  assert.match(errors.join(), /saved plugin catalog: Could not reach https:/);
 });
 
 test('an invalid catalog saved by an earlier host is not a good copy', async () => {
@@ -489,7 +489,7 @@ test('missing downloads are never counted as failed starts', async t => {
     const { host } = await device.start();
     const entry = host.entries.get(id);
     assert.equal(entry.status, 'failed');
-    assert.match(entry.reason, /Failed to fetch/);
+    assert.match(entry.reason, /Could not reach https:/);
     assert.equal(entry.failures, 0);
     assert.equal(entry.source.offlineReady, false);
   }
@@ -994,7 +994,7 @@ for (const [damage, record] of [
   ['unreadable', new Blob(['?'], { type: lost })],
 ]) {
   for (const [outage, respond] of [
-    ['Failed to fetch', offline],
+    ['Could not reach', offline],
     ['HTTP 503', failures['HTTP 503']],
   ]) {
     test(`a ${damage} saved file during "${outage}" is not a failed start`, async t => {

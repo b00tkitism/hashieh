@@ -12,6 +12,7 @@ import { reviewChanges } from './review-dialog';
 import { host, safeModeHost, usePluginRevision } from './runtime';
 import { SafeModeSettings } from './safe-mode';
 import { SettingsForm } from './settings-form';
+import { lastSettingsView, reloadSettings } from './settings-return';
 import { settingsStyle } from './settings-style';
 import { PluginSlot } from './slots';
 import { countUpdates } from './update-notices';
@@ -63,8 +64,9 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   const revision = usePluginRevision();
   const [filter, setFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [expanded, setExpanded] = useState<string>();
-  const [installing, setInstalling] = useState(false);
+  const [last] = useState(lastSettingsView);
+  const [expanded, setExpanded] = useState(last.expanded);
+  const [installing, setInstalling] = useState(!!last.installing);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
   const [checked, setChecked] = useState('');
@@ -114,6 +116,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   );
   const updates = entries.filter(entry => hasUpdate(entry.source));
   const withdrawn = [...runtime.withdrawn.values()];
+  const keptOff = runtime.keptOff();
   const deferred = !runtime.server && runtime.errors.length > 0;
 
   const query = filter.trim().toLowerCase();
@@ -142,7 +145,8 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       .catch(error => setIssue(errorText(error)));
   }
 
-  const reload = () => perform(async () => void (await unsavedWork.reload()));
+  const comeBack = () => reloadSettings(unsavedWork, { installing, expanded });
+  const reload = () => perform(comeBack);
 
   const checkForUpdates = () =>
     perform(async () => {
@@ -165,7 +169,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       );
       if (changes.length) {
         await runtime.applyChanges(changes);
-        await unsavedWork.reload();
+        await comeBack();
       }
     });
 
@@ -186,6 +190,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         busy={busy}
         open={expanded === id}
         perform={perform}
+        reload={comeBack}
         toggle={() => setExpanded(current => (current === id ? undefined : id))}
       />
     );
@@ -247,6 +252,27 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         </button>
       )}
 
+      {keptOff.length > 0 && (
+        <div className="ext-line" data-kept-off>
+          <p>
+            {t['com.affine.plugins.kept-off']({
+              names: keptOff.map(({ manifest }) => manifest.name).join(', '),
+            })}
+          </p>
+          <button
+            disabled={busy}
+            onClick={() =>
+              perform(async () => {
+                runtime.forgetKeptOff();
+                await comeBack();
+              })
+            }
+          >
+            {t['com.affine.plugins.start-again']()}
+          </button>
+        </div>
+      )}
+
       {runtime.reviewSharedData && (
         <div className="ext-line">
           <p>{t['com.affine.plugins.shared-data.notice']()}</p>
@@ -260,11 +286,16 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
           server={runtime.server}
           perform={perform}
           busy={busy}
-          reload={() => unsavedWork.reload()}
+          reload={comeBack}
         />
       )}
       {runtime.server && installing && (
-        <DeveloperMode runtime={runtime} perform={perform} busy={busy} />
+        <DeveloperMode
+          runtime={runtime}
+          perform={perform}
+          busy={busy}
+          reload={comeBack}
+        />
       )}
       {issue && <p role="alert">{issue}</p>}
       {entries.length > 0 && (
