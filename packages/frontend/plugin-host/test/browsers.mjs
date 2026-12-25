@@ -77,10 +77,12 @@ const parts = [
   'custom-page',
   'editor-page',
   'editor-views',
+  'idle-clock',
   'load-module',
   'sdk-manifest',
   'search-proof',
   'ui-bundle',
+  'until',
   'virtual-list-table',
 ];
 
