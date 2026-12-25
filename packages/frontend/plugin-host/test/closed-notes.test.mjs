@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { app, openWorkspace } from './documents-fixture.mjs';
 import { id as plugin } from './host-fixture.mjs';
 import { Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const { setTimeout: wait } = await import('node:timers/promises');
 
@@ -19,16 +20,6 @@ const todo = value => ({
 });
 const loaded = ({ workspace }) =>
   [...workspace.docCollection.docs.values()].filter(doc => doc.loaded).length;
-
-async function until(check, message) {
-  for (let i = 0; i < 200; i++) {
-    if (await check()) {
-      return;
-    }
-    await wait(50);
-  }
-  assert.fail(message);
-}
 
 /** Notes that this page has not opened, as after a restart of the app. */
 async function closedNotes(t, inits, options = {}) {

@@ -535,7 +535,17 @@ async function loadFromNotice(context) {
   button(context, load).click();
 }
 
+/** For a watcher that stopped, or is about to. */
 const pause = () => new Promise(resolve => setTimeout(resolve, 40));
+
+/** Wait until the watcher has followed the server for two whole rounds. */
+async function rounds({ dev }) {
+  const asked = () =>
+    dev.requests.filter(url => url.endsWith('/revision.json')).length;
+  // One can be under way now, and the last one only shows that two are over.
+  const end = asked() + 4;
+  await until(() => asked() >= end);
+}
 
 test('advice for the author is given once, and in developer mode only', async t => {
   const context = await setup();
@@ -575,7 +585,7 @@ test('an installed plugin that the user left out keeps running', async () => {
   await until(
     () => started.host.entries.get(other).manifest.version === '1.0.1'
   );
-  await pause();
+  await rounds(context);
   assert.equal(started.host.entries.get(id).manifest.version, '1.0.0');
   assert.equal(started.host.entries.get(id).status, 'active');
   assert.equal(reloads(), 0);
@@ -590,7 +600,7 @@ test('an installed plugin that the server adds later runs until it is loaded', a
   const before = watch(context, await context.start());
   context.dev.publish('5.0.0');
   await until(() => offered(context));
-  await pause();
+  await rounds(context);
   assert.equal(before.reloads(), 0);
   watchers.pop().dispose();
   context.window.document.body.replaceChildren();
@@ -638,7 +648,7 @@ test('keeping unsaved work does not end the dev loop', async () => {
   answer.keep = true;
   context.dev.publish('2.0.1');
   await until(() => reloads() === 1);
-  await pause();
+  await rounds(context);
   // Asked once for each build, not once a round.
   assert.equal(reloads(), 1);
   answer.keep = false;
@@ -656,7 +666,7 @@ test('keeping unsaved work when the server returns asks again later', async () =
   answer.keep = true;
   context.dev.down = false;
   await until(() => reloads() === 1);
-  await pause();
+  await rounds(context);
   assert.equal(reloads(), 1);
   context.dev.publish('2.0.1');
   await until(() => reloads() === 2);
@@ -697,11 +707,11 @@ test('keeping unsaved work after connecting again in Settings asks once', async 
   await context.connect(started.host);
   // As Settings does after a connection.
   await started.host.unsavedWork.reload();
-  await pause();
+  await rounds(context);
   assert.equal(reloads(), 1);
   // Another answer about the same builds is no reason to ask again.
   await started.host.enable(other, false);
-  await pause();
+  await rounds(context);
   assert.equal(reloads(), 1);
   context.dev.publish('2.0.1');
   await until(() => reloads() === 2);
@@ -714,9 +724,7 @@ test('an answer right after connecting again in Settings asks no second time', a
   await started.host.unsavedWork.reload();
   // Before the watcher has seen the connection.
   await started.host.enable(other, false);
-  const { requests } = context.dev;
-  const seen = requests.length;
-  await until(() => requests.length > seen + 10);
+  await rounds(context);
   assert.equal(reloads(), 1);
   context.dev.publish('2.0.1');
   await until(() => reloads() === 2);
@@ -806,12 +814,12 @@ test('a new plugin that the user refuses is not offered again', async () => {
   await answerNotice(context, /^Cancel$/);
   context.dev.publishOther('1.0.1');
   await answerNotice(context, decline);
-  await pause();
+  await rounds(context);
   assert.equal(offered(context), false);
   context.dev.publishOther('1.0.2');
   context.dev.publish('2.0.1');
   await until(() => runs(started, '2.0.1'));
-  await pause();
+  await rounds(context);
   assert.equal(offered(context), false);
   assert.equal(reloads(), 0);
   watchers.pop().dispose();
@@ -819,7 +827,7 @@ test('a new plugin that the user refuses is not offered again', async () => {
 
   const next = await context.start();
   watch(context, next);
-  await pause();
+  await rounds(context);
   assert.equal(offered(context), false);
   assert.notEqual(next.host.entries.get(other)?.status, 'active');
 });
@@ -834,9 +842,9 @@ test('refused access stays quiet until the build wants something else', async ()
 
   context.dev.publish('2.1.0', { capabilities: ['storage'] });
   await answerNotice(context, decline);
-  await pause();
+  await rounds(context);
   context.dev.publish('2.1.1', { capabilities: ['storage'] });
-  await pause();
+  await rounds(context);
   assert.equal(offered(context), false);
   // The build that the user approved goes on.
   assert.ok(runs(started, '2.0.0'));
@@ -868,7 +876,7 @@ test('a refused request brings the installed version back at the next start', as
   assert.ok(runs(next, '1.0.0'));
   assert.ok(!next.entry.source.development);
   const { reloads, banner } = watch(context, next);
-  await pause();
+  await rounds(context);
   assert.equal(offered(context), false);
   assert.equal(reloads(), 0);
   assert.doesNotMatch(banner(), /developer\.banner|Developed/);
@@ -954,7 +962,7 @@ test('a refusal from an older dialog does not undo an approval', async () => {
   button(context, decline).click();
   context.dev.publish('2.1.1', { capabilities: ['storage'] });
   await until(() => runs(started, '2.1.1'));
-  await pause();
+  await rounds(context);
   assert.equal(reloads(), 0);
   watchers.pop().dispose();
   clear(context);
@@ -972,7 +980,7 @@ test('refusing a build that waited at the start brings the installed version bac
   answer.keep = true;
   await answerNotice(context, decline);
   await until(() => reloads() === 1);
-  await pause();
+  await rounds(context);
   // Asked once. The next build asks again.
   assert.equal(reloads(), 1);
   answer.keep = false;
@@ -984,7 +992,7 @@ test('refusing a build that waited at the start brings the installed version bac
   const next = await context.start();
   assert.ok(runs(next, '1.0.0'));
   const after = watch(context, next);
-  await pause();
+  await rounds(context);
   assert.equal(after.reloads(), 0);
   assert.equal(offered(context), false);
 });
@@ -1003,16 +1011,16 @@ test('a kept refusal is not asked about again at another setting', async () => {
   await answerNotice(context, decline);
   await until(() => reloads() === 1);
   await started.host.enable(other, false);
-  await pause();
+  await rounds(context);
   await started.host.enable(other, true);
-  await pause();
+  await rounds(context);
   assert.equal(reloads(), 1);
 });
 
 /** As Settings does it: off, then on again. */
-async function turnOffAndOn({ host }, between) {
+async function turnOffAndOn(context, { host }, between) {
   await host.enable(id, false);
-  await pause();
+  await rounds(context);
   between?.();
   await host.applyChanges(
     host.proposeChanges([{ id, update: false, enable: true }])
@@ -1035,7 +1043,7 @@ test('loading a build again after withdrawing it asks about the page again', asy
   await until(() => reloads() === 1);
   // Turning it on approves only what the running build asks for.
   clear(context);
-  await turnOffAndOn(started);
+  await turnOffAndOn(context, started);
   await until(() => offered(context));
   assert.equal(reloads(), 1);
   answer.keep = false;
@@ -1056,13 +1064,13 @@ test('turning a plugin on again asks about the page again', async () => {
     contributes: { blockFlavours: [`${id}:card`] },
   });
   await until(() => reloads() === 1);
-  await turnOffAndOn(started, () => {
+  await turnOffAndOn(context, started, () => {
     // Turning it off is no reason to ask.
     assert.equal(reloads(), 1);
     answer.keep = false;
   });
   await until(() => reloads() === 2);
-  await pause();
+  await rounds(context);
   assert.equal(reloads(), 2);
 });
 
@@ -1098,7 +1106,7 @@ for (const [name, decision] of [
       () => started.host.entries.get(other).manifest.version === '1.0.1'
     );
     await until(() => runs(started, '2.0.1'));
-    await pause();
+    await rounds(context);
     assert.equal(started.host.entries.get(other).status, 'disabled');
     assert.equal(reloads(), 0);
   });

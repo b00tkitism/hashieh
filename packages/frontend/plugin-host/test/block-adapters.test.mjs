@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { app } from './documents-fixture.mjs';
 import { Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const chartFlavour = 'org.example.test:chart';
 const flavour = chartFlavour;
@@ -269,11 +270,7 @@ test('a view of Markdown shows the text of a block once', async t => {
     }
   );
   t.after(() => view.dispose());
-  const end = Date.now() + 10_000;
-  while (!el.querySelector('p + p')) {
-    assert(Date.now() < end, 'Timed out');
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  await until(() => el.querySelector('p + p'));
   assert.deepEqual(
     [...el.querySelectorAll('p')].map(line => line.textContent),
     ['before', 'Chart of 7', 'after']

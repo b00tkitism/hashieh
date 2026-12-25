@@ -7,6 +7,7 @@ import { Window } from 'happy-dom';
 
 import { createHost, fixture, id, memory } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const window = new Window();
 const notices = () => [...window.document.querySelectorAll('.ext-toast')];
@@ -25,12 +26,27 @@ const page = () =>
     { '@affine/i18n': { I18n } }
   );
 const main = await page();
-const wait = () => new Promise(resolve => setTimeout(resolve, 20));
-const until = async ready => {
-  for (let turn = 0; !(await ready()) && turn < 200; turn++) {
-    await new Promise(resolve => setTimeout(resolve, 5));
+
+/** Requests to open a database, and transactions, that go on. */
+const atWork = new Set();
+for (const [{ prototype }, method, ends] of [
+  [IDBFactory, 'open', ['success', 'error', 'blocked']],
+  [IDBDatabase, 'transaction', ['complete', 'abort']],
+]) {
+  const run = prototype[method];
+  prototype[method] = function (...args) {
+    const work = run.apply(this, args);
+    atWork.add(work);
+    ends.forEach(end => work.addEventListener(end, () => atWork.delete(work)));
+    return work;
+  };
+}
+/** Until the databases have nothing more to do, however long that takes. */
+const wait = async () => {
+  await new Promise(resolve => setTimeout(resolve, 20));
+  for (let calm = 0; calm < 10; calm = atWork.size ? 0 : calm + 1) {
+    await new Promise(resolve => setImmediate(resolve));
   }
-  assert.ok(await ready());
 };
 const text = object => JSON.parse(JSON.stringify(object));
 const full = () => new DOMException('Full', 'QuotaExceededError');

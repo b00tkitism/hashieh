@@ -8,6 +8,7 @@ import { Window } from 'happy-dom';
 import { fixture, id, page as createPage } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
 import { i18n } from './ui-fixture.mjs';
+import { until } from './until.mjs';
 
 class AuthService {}
 class DefaultServerService {}
@@ -992,10 +993,7 @@ test('what one account confirmed as its own is not offered to the next', async t
   [...dialog().querySelectorAll('button')]
     .find(button => button.textContent === 'Use for this account')
     .click();
-  for (let turn = 0; turn < 200; turn++) {
-    if (/stayed separate/.test(dialog().textContent)) break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  await until(() => /stayed separate/.test(dialog().textContent));
   assert.match(dialog().textContent, /1 saved values stayed separate/);
   dialog().remove();
   page.close();
@@ -1056,9 +1054,7 @@ test('the user decides whose older data it is, once', async t => {
   // Settings still offers it.
   page.host.reviewSharedData();
   click('Use for this account');
-  for (let turn = 0; !reloads && turn < 200; turn++) {
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  await until(() => reloads);
   assert.equal(reloads, 1);
   assert.equal(page.ctx.storage.device.get('draft'), 'old');
   await offer(alice);

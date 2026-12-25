@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import { createHost, dependencyId, fixture, id } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -622,9 +623,7 @@ test('a plugin that starts before the database is open misses nothing', async t 
 
   block(written, 'b', 'two');
   await push(docFrontend);
-  for (let i = 0; i < 200 && !events.length; i++) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
+  await until(() => events.length);
   assert.deepEqual(
     events.map(({ docId, kind }) => [docId, kind]),
     [['closed', 'content']]

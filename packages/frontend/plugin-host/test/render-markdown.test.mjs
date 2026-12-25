@@ -2,15 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { openWorkspace } from './documents-fixture.mjs';
+import { until } from './until.mjs';
 
 const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
-async function until(done) {
-  const end = Date.now() + 10_000;
-  while (!done()) {
-    assert(Date.now() < end, 'Timed out');
-    await wait(5);
-  }
-}
 
 async function mount(t, markdown, options) {
   const opened = await openWorkspace(t);

@@ -9,6 +9,7 @@ import { Window } from 'happy-dom';
 
 import { fixture, id, memory } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const url = 'https://login.example.org/authorize?client_id=app&scope=a%20b';
 const code = 'not-a-real-code';
@@ -165,10 +166,7 @@ function desktop({ web = false, locks = true } = {}) {
       return { host, context: await host.activate(id), close: page.close };
     },
     async next(count = 1) {
-      for (let tries = 0; opened.length < count; tries++) {
-        assert(tries < 5000, 'No page opened');
-        await setImmediate();
-      }
+      await until(() => opened.length >= count, 'No page opened');
       return opened[count - 1].searchParams;
     },
   };
@@ -381,13 +379,7 @@ for (const early of [true, false]) {
     assert.equal(await context.secrets.get('tokens'), undefined);
 
     host.setDataAccount('alice');
-    // A busy machine takes longer for this than for nothing at all.
-    for (let i = 0; i < 100; i++) {
-      if ((await context.secrets.get('tokens')) === code) {
-        break;
-      }
-      await quiet();
-    }
+    await until(async () => (await context.secrets.get('tokens')) === code);
     assert.deepEqual(results, [code]);
     assert.equal(await context.secrets.get('tokens'), code);
     host.setDataAccount('bob');
@@ -932,14 +924,8 @@ test('the web opens its page during the click and offers a way out', async () =>
   const callback = 'https://notes.example.org/notes/plugin-callback.html';
   assert.equal(auth.redirectUri, callback);
   const panel = async () => {
-    for (let tries = 0; tries < 5000; tries++) {
-      const dialog = document.querySelector('dialog');
-      if (dialog?.querySelector('.ext-accept')) {
-        return dialog;
-      }
-      await setImmediate();
-    }
-    assert.fail('No panel');
+    await until(() => document.querySelector('dialog .ext-accept'), 'No panel');
+    return document.querySelector('dialog');
   };
 
   const refused = auth.authorize({ url });

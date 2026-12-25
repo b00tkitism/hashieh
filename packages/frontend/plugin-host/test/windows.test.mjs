@@ -13,16 +13,11 @@ import {
   memory,
 } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const { connectWindows } = await loadModule('../src/cross-window.ts');
 const approval = 'sha256:fixture';
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
-/** A message to another window takes longer on a busy machine. */
-async function until(done) {
-  for (let i = 0; i < 250 && !done(); i++) {
-    await settle();
-  }
-}
 
 function workspace() {
   return {

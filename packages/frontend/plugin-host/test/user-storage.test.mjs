@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { app, openWorkspace, sync } from './documents-fixture.mjs';
 import { id } from './host-fixture.mjs';
 import { Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const open = async (t, options = {}) => {
   const space = await openWorkspace(t, {
@@ -52,9 +53,7 @@ test('values are saved in the document of the user', async t => {
   Y.applyUpdate(copy, saved.bin);
   assert.equal(copy.getMap(`plugin:${id}`).get('data:page'), 1);
   await user.whenSynced();
-  while (states.at(-1)[0] !== 'idle') {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
+  await until(() => states.at(-1)[0] === 'idle');
   assert.deepEqual(states[0], ['idle', 0]);
   assert.deepEqual(states[1], ['saving', 1]);
 });

@@ -5,18 +5,11 @@ import { BehaviorSubject, Observable, Subject } from 'rxjs';
 
 import { app, openWorkspace, sync } from './documents-fixture.mjs';
 import { Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const code = value => ({ code: value });
 const settle = () => new Promise(setImmediate);
 const later = () => new Promise(resolve => setTimeout(resolve, 50));
-/** Until `test` is true, or fail after five seconds. */
-async function until(test, what = 'the condition') {
-  const end = Date.now() + 5000;
-  while (!test()) {
-    assert.ok(Date.now() < end, `Timed out waiting for ${what}`);
-    await later();
-  }
-}
 
 async function open(t, options = {}) {
   const space = await openWorkspace(t, {

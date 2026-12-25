@@ -8,6 +8,7 @@ import { Window } from 'happy-dom';
 import { createDevice } from './device-fixture.mjs';
 import { createHost, dependencyId, fixture, id } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { eventually } from './until.mjs';
 
 const root = 'https://safe.test/plugins/';
 
@@ -371,7 +372,10 @@ for (const state of ['one plugin off', 'a plugin off that was never saved'])
       IS_REACT_ACT_ENVIRONMENT: true,
     });
     const restore = () => Object.assign(globalThis, previous);
-    t.after(() => {
+    let unmount;
+    t.after(async () => {
+      // Also after a failure: what is left on the page keeps the process alive.
+      await unmount?.();
       restore();
       channels.forEach(channel => channel.close());
       window.close();
@@ -381,25 +385,32 @@ for (const state of ['one plugin off', 'a plugin off that was never saved'])
     const element = document.createElement('div');
     const root = createRoot(element);
     const { act, createElement } = React;
+    unmount = () => act(async () => root.unmount());
     await act(async () => root.render(createElement(PluginSettings)));
     const settle = () =>
       act(() => new Promise(resolve => setTimeout(resolve, 100)));
-    await settle();
     const row = key => element.querySelector(`[data-plugin="${key}"]`);
+    await eventually(async () => {
+      await settle();
+      assert(row(id) && row(dependencyId));
+      assert.equal(!!element.querySelector('[role="alert"]'), isLost);
+    });
     assert.equal(row(id).dataset.enabled, 'true');
     assert.equal(row(dependencyId).dataset.enabled, 'true');
     assert.equal(element.querySelector('.ext-empty'), null);
     // The version is not known without the manifest.
     assert.equal(row(id).textContent.includes('1.0.0'), !isLost);
     assert.doesNotMatch(row(id).textContent, /0\.0\.0/);
-    assert.equal(!!element.querySelector('[role="alert"]'), isLost);
     if (!isLost) {
       assert.deepEqual(device.requests, []);
     }
     await act(async () => row(id).querySelector('.ext-switch').click());
-    await settle();
-    assert.equal(row(id).dataset.enabled, 'false');
-    await act(async () => root.unmount());
+    await eventually(async () => {
+      await settle();
+      assert.equal(row(id).dataset.enabled, 'false');
+    });
+    await unmount();
+    unmount = undefined;
     restore();
     device.respond = null;
     const { host } = await device.start();

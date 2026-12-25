@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { openWorkspace } from './documents-fixture.mjs';
 import { id as plugin } from './host-fixture.mjs';
 import { Y } from './load-module.mjs';
+import { eventually } from './until.mjs';
 
 const code = value => ({ code: value });
 const paragraph = (text, extra) => [
@@ -41,19 +42,6 @@ async function collect(results) {
     all[id] = result;
   }
   return all;
-}
-
-async function eventually(assertion) {
-  for (let left = 100; ; left--) {
-    try {
-      return await assertion();
-    } catch (error) {
-      if (!left) {
-        throw error;
-      }
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-  }
 }
 
 test('an opened note without its content is missing until that arrives', async t => {

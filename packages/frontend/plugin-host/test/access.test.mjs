@@ -1250,19 +1250,30 @@ test('checking watched notes ends although it takes longer than the longest paus
 
 test('notices that arrive one after the other are spaced out more and more', async t => {
   const lab = await setup(t);
-  const { plugin, server, ws } = lab;
+  const { plugin, ws } = lab;
   await lab.ready();
   (await plugin.docs.get(ws, 'd')).onDidChangeWritable(() => {});
-  await delay(20);
-  hurry(t);
-  server.calls.length = 0;
-  // Each one comes a little after the first pause, which is 10 ms here.
-  for (let i = 0; i < 40; i++) {
-    lab.announce();
-    await delay(14);
+  await eventually(() => assert(asked(lab, 'd') > 0));
+  waits = [];
+  t.after(() => (waits = undefined));
+  const before = asked(lab, 'd');
+  lab.announce();
+  let paused;
+  // Every pause starts with the answers of a round.
+  for (const [round, ms] of [1, 2, 4, 8, 16, 30, 30].entries()) {
+    await eventually(() => {
+      paused = waits.filter(wait => wait.ms === ms * 1000);
+      assert.equal(paused.length, 1);
+    });
+    waits.length = 0;
+    assert.equal(asked(lab, 'd') - before, round + 1);
+    for (let i = 0; i < 3; i++) {
+      lab.announce();
+      await delay(0);
+    }
+    assert.equal(asked(lab, 'd') - before, round + 1, 'nothing asks earlier');
+    paused[0].end();
   }
-  assert(asked(lab, 'd') >= 2);
-  assert(asked(lab, 'd') <= 10, `asked ${asked(lab, 'd')} times`);
 });
 
 test('uploads do not ask about refused notes', async t => {

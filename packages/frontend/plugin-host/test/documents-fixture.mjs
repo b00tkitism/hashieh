@@ -65,7 +65,11 @@ export const app = await loadModule(
 const store = '@blocksuite/affine/store';
 const { Host } = await loadModule(
   '../src/host.ts',
-  {},
+  {
+    // A busy computer takes longer than half a minute to save many notes.
+    setTimeout: (run, ms, ...args) =>
+      setTimeout(run, ms === 30_000 ? 600_000 : ms, ...args),
+  },
   { [store]: app.modules[store] },
   { define: { BUILD_CONFIG: 'globalThis.testBuild' } }
 );

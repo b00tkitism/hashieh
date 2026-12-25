@@ -5,16 +5,10 @@ import { Window } from 'happy-dom';
 
 import { createDevice } from './device-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const root = 'https://texts.test/web/plugins/';
 const id = 'org.example.texts';
-
-const wait = async check => {
-  for (let i = 0; i < 100 && !check(); i++) {
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert(check(), 'timed out');
-};
 
 test('a language tag picks the closest texts', async () => {
   const { matchLocale } = await loadModule('../src/i18n.ts');
@@ -213,7 +207,7 @@ test('names, titles and settings follow the language of the app', async t => {
   assert.deepEqual(shown(), persian);
   const revision = host.revision;
   document.documentElement.lang = 'en';
-  await wait(() => host.revision > revision);
+  await until(() => host.revision > revision);
   assert.deepEqual(shown(), [
     'Greeter',
     'Says hello',
@@ -224,7 +218,7 @@ test('names, titles and settings follow the language of the app', async t => {
     'All greetings',
   ]);
   document.documentElement.lang = 'fa';
-  await wait(() => host.entries.get(id).manifest.name === 'سلام‌گو');
+  await until(() => host.entries.get(id).manifest.name === 'سلام‌گو');
   assert.deepEqual(shown(), persian);
 
   // What the plugin stores stays as written; only what is read changes.
@@ -345,8 +339,8 @@ test('a slow language file does not hold startup, and its texts still arrive', a
   for (const release of held) {
     release();
   }
-  await wait(() => host.entries.get(id).manifest.name === 'سلام‌گو');
-  await wait(() => host.revision > revision);
+  await until(() => host.entries.get(id).manifest.name === 'سلام‌گو');
+  await until(() => host.revision > revision);
 });
 
 test('a slow fallback file does not hold back the texts of the language', async t => {
@@ -401,18 +395,18 @@ test('a slow fallback file does not hold back the texts of the language', async 
   const { manifest } = host.entries.get(id);
   let revision = host.revision;
   held.get('fa.json')();
-  await wait(() => manifest.name === 'سلام‌گو');
-  await wait(() => host.revision > revision);
+  await until(() => manifest.name === 'سلام‌گو');
+  await until(() => host.revision > revision);
   revision = host.revision;
   document.documentElement.lang = 'de';
-  await wait(() => manifest.name === 'Grüßer');
-  await wait(() => host.revision > revision);
+  await until(() => manifest.name === 'Grüßer');
+  await until(() => host.revision > revision);
   // What the language lacks still waits for the fallback.
   assert.equal(manifest.description, '%about%');
   revision = host.revision;
   held.get('en.json')();
-  await wait(() => manifest.description === 'Greets');
-  await wait(() => host.revision > revision);
+  await until(() => manifest.description === 'Greets');
+  await until(() => host.revision > revision);
 });
 
 test('an installed plugin keeps every language for use offline', async t => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { openWorkspace } from './documents-fixture.mjs';
+import { until } from './until.mjs';
 
 function blobs() {
   const files = new Map();
@@ -119,9 +120,7 @@ test('an export neither opens nor changes a note', async t => {
   await page.engine.waitForUpdated();
   const next = await open(t, { name: page.ws.id });
   const document = () => next.workspace.docCollection.docs.get(docId);
-  for (let i = 0; !document() && i < 100; i++) {
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
+  await until(document);
   const events = next.events.length;
   for (const format of ['markdown', 'html', 'snapshot']) {
     const { text } = await exported(next, docId, { format });

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { openWorkspace } from './documents-fixture.mjs';
 import { id as plugin } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const { prepareAIEdit } = await loadModule('../src/ai-edits.ts');
 const { setTimeout: wait } = await import('node:timers/promises');
@@ -57,22 +58,17 @@ async function setup(t, inits, options = {}) {
     async ask(plan, options) {
       const count = reviews.length;
       const answer = ctx.ai.review(plan, options);
-      const opened = until(() => reviews.length > count);
-      // If it is refused, that is what the test should say.
-      await Promise.race([opened, answer]);
+      let ended = false;
+      const end = () => (ended = true);
+      answer.then(end, end);
+      await until(() => ended || reviews.length > count);
+      if (reviews.length === count) {
+        // If it is refused, that is what the test should say.
+        await answer;
+      }
       return { answer, review: reviews.at(-1) };
     },
   };
-}
-
-async function until(check, message = 'It took too long') {
-  for (let i = 0; i < 200; i++) {
-    if (await check()) {
-      return;
-    }
-    await wait(20);
-  }
-  assert.fail(message);
 }
 
 const replace = (block, expected, replacement) => ({

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { uiFixture } from './ui-fixture.mjs';
+import { until } from './until.mjs';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
 
@@ -457,8 +458,7 @@ test('rows are changed in place, and keep their elements, with refresh', async t
   // Without its item it goes, and the row at its place has the focus.
   items = ['new', 'a', 'c'];
   list.update(3);
-  await tick();
-  assert(!field.isConnected);
+  await until(() => !field.isConnected);
   assert.equal(
     document.activeElement.getAttribute('aria-posinset'),
     '3',

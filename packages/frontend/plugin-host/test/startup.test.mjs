@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { createDevice } from './device-fixture.mjs';
 import { createHost, fixture, memory } from './host-fixture.mjs';
+import { until } from './until.mjs';
 
 const name = index => `org.example.p${index}`;
 const command = index => ({
@@ -398,9 +399,7 @@ test('code that was left for later and cannot be read is shown and tried again',
     );
     // No event comes again, but the host does.
     device.respond = null;
-    for (let tries = 0; tries < 100 && entry.status !== 'active'; tries++) {
-      await delay(20);
-    }
+    await until(() => entry.status === 'active');
     assert.equal(entry.status, 'active', label);
     assert.equal(entry.reason, undefined, label);
     assert.notEqual(view().problem, 'failed', label);

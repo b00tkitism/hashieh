@@ -547,14 +547,18 @@ test('a transaction that fails renews nothing', async t => {
 
 test('Undo of an older step does not take back a hold made outside Undo', async t => {
   const upload = Promise.withResolvers();
+  const uploading = Promise.withResolvers();
   const { blobs, workspace, history, add, ref, refs } = await undoable(t);
-  workspace.engine.blob.upload = () => upload.promise;
+  workspace.engine.blob.upload = () => {
+    uploading.resolve();
+    return upload.promise;
+  };
   const key = await blobs.put(file());
   // The user adds the file, adds it again, and presses Undo while it uploads.
   // The plugin was promised this hold and has yet to write its record.
   add(key, 'file');
   const again = blobs.put(file(), { ref, waitForUpload: true });
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await uploading.promise;
   history.undo();
   upload.resolve(true);
   await again;
@@ -865,8 +869,12 @@ test('merged and copied blocks keep the files of every source', () => {
 test('put confirms local storage only, unless it waits for the upload', async t => {
   const started = Promise.withResolvers();
   let result = started.promise;
+  let uploading = Promise.withResolvers();
   const { ctx, files } = await setup(t, {
-    upload: () => result,
+    upload() {
+      uploading.resolve();
+      return result;
+    },
     state: { overSize: true, errorMessage: 'Too large' },
   });
   const { blobs } = ctx.storage;
@@ -876,6 +884,7 @@ test('put confirms local storage only, unless it waits for the upload', async t 
   let settled = false;
   const waiting = blobs.put(file(), { waitForUpload: true });
   void waiting.finally(() => (settled = true));
+  await uploading.promise;
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(settled, false);
   started.resolve(true);
@@ -903,6 +912,7 @@ test('put confirms local storage only, unless it waits for the upload', async t 
 
   // Cancelling stops the wait. The stored file and its reference stay.
   result = new Promise(() => {});
+  uploading = Promise.withResolvers();
   const controller = new AbortController();
   const ref = { doc: 'note', block: 'card' };
   const cancelled = blobs.put(file('second'), {
@@ -910,7 +920,7 @@ test('put confirms local storage only, unless it waits for the upload', async t 
     waitForUpload: true,
     signal: controller.signal,
   });
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await uploading.promise;
   controller.abort();
   await assert.rejects(cancelled, { name: 'AbortError' });
   assert.deepEqual(
