@@ -14,7 +14,7 @@ import {
 import { PopupWindowProvider } from '@affine/core/modules/url';
 import { configureBrowserWorkbenchModule } from '@affine/core/modules/workbench';
 import { configureBrowserWorkspaceFlavours } from '@affine/core/modules/workspace-engine';
-import { getWorkerUrl } from '@affine/env/worker';
+import { canShareWorker, getWorkerUrl } from '@affine/env/worker';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
 import { configurePluginHostModule, PluginStartup } from '@affine-ext/host';
@@ -26,7 +26,7 @@ import { RouterProvider } from 'react-router-dom';
 let storeManagerClient: StoreManagerClient;
 
 const workerUrl = getWorkerUrl('nbstore');
-if (window.SharedWorker) {
+if (canShareWorker()) {
   // An older tab may still have the previous worker URL open.
   const worker = new SharedWorker(workerUrl, { name: workerUrl });
   storeManagerClient = new StoreManagerClient(new OpClient(worker.port));
