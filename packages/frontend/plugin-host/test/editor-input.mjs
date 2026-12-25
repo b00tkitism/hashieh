@@ -3454,7 +3454,8 @@ await check(
       const box = document.createElement('div');
       box.contentEditable = 'false';
       box.innerHTML = '<input id="inside">';
-      box.style.cssText = 'position:fixed;right:0;bottom:40px';
+      // Above the controls beside the note, which are higher in some fonts.
+      box.style.cssText = 'position:fixed;right:0;bottom:80px';
       document.querySelector('affine-page-root').append(box);
     });
     for (const key of ['Tab', 'Shift+Tab']) {
