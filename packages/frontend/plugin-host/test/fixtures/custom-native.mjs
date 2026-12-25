@@ -199,6 +199,9 @@ const rawViews = rawSchemas.map(({ model }) =>
 
 /** Start the plugin, or a host without it, for the editors opened next. */
 window.start = async (withPlugin = true, inlineAttributes = []) => {
+  // The host before this one stands for a page that went well. Without files,
+  // as in this WebKit, many that follow each other within seconds do not.
+  saved.delete('starts');
   const host = newHost();
   const bridge = new EditorBridge(host);
   connect(host, bridge);
