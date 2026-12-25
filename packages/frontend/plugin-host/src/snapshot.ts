@@ -7,7 +7,12 @@ import * as Y from 'yjs';
 import { blockRefs, readBlockRefs, readRefs, retainBlob } from './blob-refs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
-import { recordMaps, recordNamespace, replaceBlockData } from './records';
+import {
+  clearRecords,
+  recordMaps,
+  recordNamespace,
+  replaceBlockData,
+} from './records';
 import { parseTextRoot, textsOf, writeText } from './shared-text';
 import { scopeData } from './transactions';
 import { noteTransfer, type Transfer } from './transfers';
@@ -93,8 +98,8 @@ export function duplicateBlockData(doc: Y.Doc, from: string, to: string) {
 
 /**
  * The editor itself made block `id` from a snapshot, or put its text in the
- * empty line `id`. What plugins have for that line stays, because the keys of
- * two cards must not mix.
+ * empty line `id`. What a plugin has for that line then makes room for what it
+ * saved with the text, as a whole, because the keys of two cards must not mix.
  */
 export function pasteBlockData(
   doc: Y.Doc,
@@ -103,17 +108,16 @@ export function pasteBlockData(
   fromDoc?: string
 ) {
   const { pluginData = {} } = snapshot as Extra;
-  const added = Object.entries(pluginData).filter(([key]) => {
-    const [namespace] = key.split(/:(?:records|texts)$/);
-    return (
-      namespace === blockRefs ||
-      !(
-        recordMaps(doc, namespace, id).length ||
-        textsOf(doc, id, namespace.slice(4)).length
-      )
-    );
-  });
-  restoreBlockData(doc, id, { pluginData: Object.fromEntries(added) });
+  const namespaces = Object.keys(pluginData).map(
+    key => key.split(/:(?:records|texts)$/)[0]
+  );
+  for (const namespace of new Set(namespaces)) {
+    // Holding the files of both lines only keeps more of them.
+    if (namespace !== blockRefs) {
+      clearRecords(doc, namespace, id);
+    }
+  }
+  restoreBlockData(doc, id, snapshot);
   const from = (snapshot as { id?: unknown }).id;
   noteTransfer(doc, {
     ...(typeof from === 'string' ? { from } : {}),

@@ -280,10 +280,26 @@ describe('pasting the block of a plugin that is present', () => {
       expect(getRecord(doc, note.children[2].id)).toBeUndefined();
     });
 
-    test('leaves a line alone that has records', async () => {
+    test('takes the place of what an empty line has, until Undo', async () => {
       const target = add('');
       setRecord(doc, target, 'own');
+      const pasted = () => getRecord(doc, note.children[1].id);
       await copyText(0, 13);
+      doc.captureSync();
+      await paste(target, 0);
+      expect(pasted()).toBe('kept');
+      doc.undo();
+      expect(tree()).toEqual(['Paris is nice', '']);
+      expect(pasted()).toBe('own');
+      doc.redo();
+      expect(pasted()).toBe('kept');
+    });
+
+    test('without records leaves those of an empty line', async () => {
+      const target = add('');
+      setRecord(doc, target, 'own');
+      source = add('no records');
+      await copyText(0, 10);
       await paste(target, 0);
       expect(getRecord(doc, note.children[1].id)).toBe('own');
     });

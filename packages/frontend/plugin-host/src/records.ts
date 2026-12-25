@@ -35,6 +35,22 @@ export function removeBlockData(
   removeTexts(doc, id);
 }
 
+/** Remove what the plugin of this `ext:<plugin ID>` has for a block. */
+export function clearRecords(doc: Y.Doc, namespace: string, id: string) {
+  for (const key of doc.share.keys()) {
+    if (!key.startsWith('ext:') || recordNamespace(key) !== namespace) {
+      continue;
+    }
+    const block = recordBlock(key);
+    if (block === undefined) {
+      doc.getMap(key).delete(id);
+    } else if (block === id) {
+      doc.getMap(key).clear();
+    }
+  }
+  removeTexts(doc, id, namespace.slice(4));
+}
+
 const joinedSuffix = '$joined';
 export const removedSuffix = '$removed';
 

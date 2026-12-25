@@ -102,8 +102,10 @@ export function clearText(doc: Y.Doc, name: string) {
   text.delete(0, text.length);
 }
 
-export function removeTexts(doc: Y.Doc, block: string) {
-  rootsOf(doc, block).forEach(({ name }) => clearText(doc, name));
+export function removeTexts(doc: Y.Doc, block: string, plugin?: string) {
+  rootsOf(doc, block)
+    .filter(root => plugin === undefined || root.plugin === plugin)
+    .forEach(({ name }) => clearText(doc, name));
 }
 
 /** Positions refer to the text before all of these edits. */

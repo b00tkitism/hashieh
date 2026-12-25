@@ -4,6 +4,8 @@ import './native-fixture.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as Y from 'yjs';
+
 import { id } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
 
@@ -167,11 +169,22 @@ test('an empty line takes over what plugins saved with a pasted one', t => {
     { from: 'gone', to: empty, reason: 'paste', fromDoc: 'elsewhere' },
     { from: 'gone', to: second, reason: 'paste' },
   ]);
-  // A line that has something of the same plugin keeps that, as a whole.
+  // What the same plugin has for the line makes room, as a whole. What other
+  // plugins have for it stays.
   const [taken] = paragraphs;
+  const third = store.spaceDoc.getMap(`ext:org.example.third:${taken}`);
+  const old = store.spaceDoc.getMap(`ext:${id}:${taken}`);
+  const joined = store.spaceDoc.getMap(`ext:${id}$joined:${taken}`);
+  store.transact(() => {
+    third.set('y', 2);
+    old.set('mine', true);
+    joined.set('line', new Y.Map([['z', 3]]));
+  });
   store.transact(() => host.pasteBlockData(store.spaceDoc, taken, saved));
-  assert.deepEqual(entries(taken), { n: 0 });
+  assert.deepEqual(entries(taken), { n: 7, only: 'theirs' });
+  assert.equal(joined.size, 0);
   assert.deepEqual(entries(taken, 'ext:org.example.other'), { x: 1 });
+  assert.deepEqual(entries(taken, 'ext:org.example.third'), { y: 2 });
 });
 
 test('an imported archive reports how its IDs were remapped', async t => {
