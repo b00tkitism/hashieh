@@ -1814,6 +1814,7 @@
   "com.affine.removed-notes.keep": "Keep open notes",
   "com.affine.unstored-notes.title": "Your last changes are not saved",
   "com.affine.unstored-notes.message": "This device is not storing them right now, perhaps because it has no room left. They are saved as soon as that works again. Copy what you need before you leave.",
+  "com.affine.unstored-notes.restart": "If this message stays, quit the browser after that and open it again. A new tab is not enough.",
   "com.affine.resetSyncStatus.button": "Reset sync",
   "com.affine.resetSyncStatus.description": "This operation may fix some synchronization issues.",
   "com.affine.rootAppSidebar.collections": "Collections",

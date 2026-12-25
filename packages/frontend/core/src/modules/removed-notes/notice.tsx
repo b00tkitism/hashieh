@@ -6,6 +6,14 @@ import { useEffect, useState } from 'react';
 import { RemovedNotesService } from './service';
 import { UnstoredNotesService } from './unstored';
 
+/**
+ * In WebKit, a page that was left can block the database until the browser
+ * quits (WebKit bug 324094). `isSafari` is also true for Firefox on a Mac.
+ */
+const mayNeedRestart = () =>
+  (BUILD_CONFIG.isWeb || BUILD_CONFIG.isMobileWeb) &&
+  ((environment.isSafari && !environment.isFireFox) || environment.isIOS);
+
 /** Goes away by itself once everything is stored. */
 export const UnstoredNotesNotice = () => {
   const t = useI18n();
@@ -16,7 +24,12 @@ export const UnstoredNotesNotice = () => {
     const id = notify.warning(
       {
         title: t['com.affine.unstored-notes.title'](),
-        message: t['com.affine.unstored-notes.message'](),
+        message: [
+          t['com.affine.unstored-notes.message'](),
+          ...(mayNeedRestart()
+            ? [t['com.affine.unstored-notes.restart']()]
+            : []),
+        ].join(' '),
       },
       { duration: Infinity }
     );

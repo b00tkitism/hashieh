@@ -1319,6 +1319,7 @@
   "com.affine.removed-notes.keep": "保留打开的笔记",
   "com.affine.unstored-notes.title": "你最近的更改尚未保存",
   "com.affine.unstored-notes.message": "这台设备目前无法存储这些更改，可能是因为空间不足。一旦恢复正常，它们就会被保存。离开前请复制你需要的内容。",
+  "com.affine.unstored-notes.restart": "如果此消息一直存在，请在复制后完全退出浏览器，再重新打开。只打开新标签页是不够的。",
   "com.affine.resetSyncStatus.button": "重置同步",
   "com.affine.resetSyncStatus.description": "此操作可能会修复一些同步问题。",
   "com.affine.rootAppSidebar.collections": "精选",

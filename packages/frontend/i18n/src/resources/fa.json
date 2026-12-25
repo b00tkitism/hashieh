@@ -1130,6 +1130,7 @@
   "com.affine.removed-notes.keep": "نگه داشتن یادداشت‌های باز",
   "com.affine.unstored-notes.title": "آخرین تغییرات شما ذخیره نشده‌اند",
   "com.affine.unstored-notes.message": "این دستگاه فعلاً آن‌ها را ذخیره نمی‌کند، شاید چون جای خالی ندارد. همین که دوباره ممکن شود ذخیره می‌شوند. پیش از خروج، آنچه را لازم دارید کپی کنید.",
+  "com.affine.unstored-notes.restart": "اگر این پیام ماند، بعد از آن مرورگر را کامل ببندید و دوباره باز کنید. باز کردن یک زبانهٔ تازه کافی نیست.",
   "com.affine.resetSyncStatus.button": "تنظیم مجدد همگام‌سازی",
   "com.affine.resetSyncStatus.description": "این عملیات ممکن است برخی از مشکلات همگام‌سازی را حل کند.",
   "com.affine.rootAppSidebar.collections": "مجموعه‌ها",

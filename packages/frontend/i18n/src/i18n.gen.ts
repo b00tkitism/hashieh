@@ -7600,6 +7600,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.unstored-notes.message"](): string;
     /**
+      * `If this message stays, quit the browser after that and open it again. A new tab is not enough.`
+      */
+    ["com.affine.unstored-notes.restart"](): string;
+    /**
       * `Reset sync`
       */
     ["com.affine.resetSyncStatus.button"](): string;

@@ -1681,6 +1681,7 @@
   "com.affine.removed-notes.keep": "الاحتفاظ بالملاحظات المفتوحة",
   "com.affine.unstored-notes.title": "لم تُحفظ آخر تغييراتك",
   "com.affine.unstored-notes.message": "لا يخزّنها هذا الجهاز حاليًا، ربما لأنه لم تعد فيه مساحة كافية. ستُحفظ فور أن يصبح ذلك ممكنًا. انسخ ما تحتاج إليه قبل المغادرة.",
+  "com.affine.unstored-notes.restart": "إذا بقيت هذه الرسالة، فأغلق المتصفح بالكامل بعد ذلك ثم افتحه من جديد. لا يكفي فتح علامة تبويب جديدة.",
   "com.affine.resetSyncStatus.button": "إعادة تعيين المزامنة",
   "com.affine.resetSyncStatus.description": "قد تحل هذه العملية بعض مشكلات المزامنة.",
   "com.affine.rootAppSidebar.collection.new": "مجموعة جديدة",
