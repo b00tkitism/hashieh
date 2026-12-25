@@ -452,3 +452,34 @@ test('assistant persistence rechecks access and schedules eligible titles', asyn
   ]);
   t.deepEqual(action.titleCalls, []);
 });
+
+test('a broken connection takes nothing away from an answer', async t => {
+  const state = fixture();
+  const answer = {
+    conversationId: state.sessionId,
+    role: 'assistant' as const,
+    content: '',
+    attachments: [] as string[],
+    metadata: {},
+    renderTrace: [],
+    toolEvents: [],
+    createdAt: new Date(),
+  };
+  for (const parts of [
+    { content: 'until then' },
+    { attachments: ['picture'] },
+    {},
+  ]) {
+    await state.host.persistAssistantTurn(
+      state.session,
+      { ...answer, ...parts },
+      true
+    );
+  }
+  t.like(state.session.findTurn('turn-1'), { content: 'until then' });
+  t.like(state.session.findTurn('turn-2'), {
+    content: '',
+    attachments: ['picture'],
+  });
+  t.like(state.session.findTurn('turn-3'), { content: '> Request aborted' });
+});

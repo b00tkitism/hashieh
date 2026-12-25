@@ -1,6 +1,7 @@
 import '../../plugins/copilot';
 
 import { randomUUID } from 'node:crypto';
+import type { ClientRequest } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import serverNativeModule from '@affine/server-native';
@@ -10,6 +11,7 @@ import ava from 'ava';
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { Models } from '../../models';
 import { AnswerStates } from '../../plugins/copilot/conversation/answer-state';
+import { ChatSessionService } from '../../plugins/copilot/session';
 import { createTestingApp, createWorkspace, type TestingApp } from '../utils';
 import {
   createCopilotMessage,
@@ -20,7 +22,7 @@ import {
 
 type Input = {
   request: {
-    messages: { content: { type: string }[] }[];
+    messages: { role: string; content: { type: string; text?: string }[] }[];
     tools?: unknown[];
   };
 };
@@ -32,7 +34,8 @@ const provider = {
     | undefined
     | ((
         emit: (event: object) => void,
-        callTool: (name: string, args: object) => Promise<void>
+        callTool: (name: string, args: object) => Promise<void>,
+        request: Input['request']
       ) => Promise<void>),
   takesPictures: true,
 };
@@ -44,6 +47,8 @@ const say = (emit: (event: object) => void) => {
   emit({ type: 'done', finish_reason: 'stop' });
 };
 const isPicture = ({ type }: { type: string }) => type === 'image';
+const answersIn = ({ messages }: Input['request']) =>
+  messages.filter(({ role }) => role === 'assistant');
 const picturesIn = ({ messages }: Input['request']) =>
   messages.flatMap(({ content }) => content).filter(isPicture).length;
 /** The model is asked for a title, too. */
@@ -63,8 +68,14 @@ test.before(async t => {
     callback,
     toolCallback
   ) => {
-    const emit = (event: object) => callback(null, JSON.stringify(event));
+    let isAborted = false;
+    const emit = (event: object) => {
+      // Like the native runtime, which only notices it with the next event.
+      if (isAborted) throw new Error('aborted');
+      callback(null, JSON.stringify(event));
+    };
     const end = () => callback(null, '__AFFINE_COPILOT_STREAM_END__');
+    const handle = { abort: () => void (isAborted = true) };
     const request = structuredClone((input as Input).request);
     if (!provider.takesPictures && picturesIn(request)) {
       emit({
@@ -73,7 +84,7 @@ test.before(async t => {
         message: 'no_compatible_target',
       });
       end();
-      return { abort: end };
+      return handle;
     }
     provider.requests.push(request);
     void (async () => {
@@ -86,14 +97,18 @@ test.before(async t => {
           // The native loop sends the result to the model.
           provider.requests.push(request);
         };
-        if (provider.answer) await provider.answer(emit, callTool);
+        // Every provider refuses this, each in its own words.
+        if (answersIn(request).some(({ content }) => !content[0]?.text))
+          throw new Error('upstream returned status 400: empty answer');
+        if (provider.answer) await provider.answer(emit, callTool, request);
         else say(emit);
       } catch (error) {
-        emit({ type: 'error', message: (error as Error).message });
+        if (!isAborted)
+          emit({ type: 'error', message: (error as Error).message });
       }
       end();
     })();
-    return { abort: end };
+    return handle;
   };
   t.context = {
     app: await createTestingApp(),
@@ -127,15 +142,40 @@ async function openChat(app: TestingApp) {
     randomUUID(),
     'Chat With AFFiNE AI'
   );
+  const path = (query: Record<string, string>) =>
+    `/api/copilot/chat/${sessionId}/stream-object?${new URLSearchParams(query)}`;
   const ask = async (messageId: string, answerId?: string) => {
-    const id = answerId ? `&answerId=${answerId}` : '';
     const { text } = await app.GET(
-      `/api/copilot/chat/${sessionId}/stream-object?messageId=${messageId}${id}`
+      path({ messageId, ...(answerId && { answerId }) })
     );
     return sse2array(text)
       .filter(({ event }) => event && event !== 'ping')
       .map(({ event, data }) => ({ event, data: JSON.parse(data as string) }));
   };
+  /** Returns how the page goes away while the answer is written. */
+  const read = async (messageId: string, answerId: string) => {
+    const response = app.GET(path({ messageId, answerId }));
+    const { promise: isWriting, resolve } = Promise.withResolvers<void>();
+    const request = (
+      response as unknown as { request(): ClientRequest }
+    ).request();
+    request.on('response', message =>
+      message.on('data', data => {
+        if (String(data).includes('text-delta')) resolve();
+      })
+    );
+    response.then(
+      () => {},
+      () => {}
+    );
+    await isWriting;
+    return (how: 'closes' | 'breaks') => {
+      const socket = request.socket!;
+      if (how === 'closes') socket.end();
+      else socket.resetAndDestroy();
+    };
+  };
+  const retry = () => app.GET(path({ retry: 'true' }));
   const state = async (messageId?: string) => {
     const query = messageId ? `?messageId=${messageId}` : '';
     const path = `/api/copilot/chat/${sessionId}/answer${query}`;
@@ -149,14 +189,34 @@ async function openChat(app: TestingApp) {
     const [chat] = await getHistories(app, { workspaceId: workspace.id });
     return chat.messages.map(({ role, content }) => [role, content]);
   };
+  /** What the page shows of the answers besides their text. */
+  const steps = async () => {
+    const { currentUser } = await app.gql(
+      `query ($workspaceId: String!, $options: QueryChatHistoriesInput) {
+        currentUser { copilot(workspaceId: $workspaceId) {
+          chats(pagination: { first: 1 }, options: $options) {
+            edges { node { messages { streamObjects { type } } } }
+          }
+        } }
+      }`,
+      { workspaceId: workspace.id, options: { sessionId, withMessages: true } }
+    );
+    const [{ node }] = currentUser.copilot.chats.edges;
+    return (node.messages as { streamObjects?: { type: string }[] }[]).flatMap(
+      ({ streamObjects }) => streamObjects?.map(({ type }) => type) ?? []
+    );
+  };
   return {
     user,
     workspaceId: workspace.id,
     sessionId,
     ask,
+    read,
+    retry,
     state,
     stop,
     messages,
+    steps,
   };
 }
 
@@ -281,7 +341,7 @@ test('a question whose answer was stopped before it arrived is kept and not answ
 
 test('no tool starts after Stop, and one that was running leaves no trace', async t => {
   const { app } = t.context;
-  const { sessionId, ask, stop, messages } = await openChat(app);
+  const { sessionId, ask, stop, messages, steps } = await openChat(app);
   const answerId = randomUUID();
   const isLate = Promise.withResolvers<unknown>();
   provider.answer = async (emit, callTool) => {
@@ -310,7 +370,156 @@ test('no tool starts after Stop, and one that was running leaves no trace', asyn
     ['user', 'first'],
     ['assistant', 'I look.'],
   ]);
+  t.deepEqual(await steps(), ['text-delta']);
   t.is(await isLate.promise, 'refused');
+});
+
+test('an answer that was stopped before its first word does not close the chat', async t => {
+  const { app } = t.context;
+  const { sessionId, ask, stop, messages, steps } = await openChat(app);
+  const thought = { type: 'reasoning_delta', text: 'Let me think.' };
+  const looked = {
+    type: 'tool_result',
+    call_id: 'a',
+    name: 'doc_search',
+    arguments: {},
+    output: {},
+  };
+  for (const [index, event] of [thought, looked].entries()) {
+    const answerId = randomUUID();
+    provider.answer = async emit => {
+      emit(event);
+      await stop(answerId);
+    };
+    await ask(await createCopilotMessage(app, sessionId, 'first'), answerId);
+    provider.answer = undefined;
+    const next = await createCopilotMessage(app, sessionId, 'second');
+    t.is((await ask(next)).at(-1)?.event, 'complete');
+    // Only answers with words are sent again.
+    t.is(answersIn(chatRequests().at(-1)!).length, index);
+  }
+  // The person still sees what there was.
+  t.deepEqual(await steps(), [
+    'reasoning',
+    'text-delta',
+    'tool-result',
+    'text-delta',
+  ]);
+  t.is((await messages()).length, 8);
+});
+
+for (const how of ['closes', 'breaks'] as const) {
+  test(`an answer is whole although the connection of its page ${how}`, async t => {
+    const { app } = t.context;
+    const { sessionId, read, state, messages } = await openChat(app);
+    const isGone = Promise.withResolvers<void>();
+    provider.answer = async emit => {
+      emit({ type: 'text_delta', text: 'until then' });
+      await isGone.promise;
+      emit({ type: 'text_delta', text: ' and later' });
+      emit({ type: 'done', finish_reason: 'stop' });
+    };
+    const messageId = await createCopilotMessage(app, sessionId, 'first');
+    const leave = await read(messageId, randomUUID());
+    leave(how);
+    await delay(200);
+    isGone.resolve();
+    while ((await state()).state === 'running') await delay(20);
+    t.like(await state(), { state: 'answered' });
+    t.deepEqual(await messages(), [
+      ['user', 'first'],
+      ['assistant', 'until then and later'],
+    ]);
+  });
+
+  test(`Stop keeps what was written when the connection ${how} first`, async t => {
+    const { app } = t.context;
+    const { sessionId, read, state, stop, messages } = await openChat(app);
+    provider.answer = async emit => {
+      emit({ type: 'text_delta', text: 'until then' });
+      await delay(60_000, undefined, { ref: false });
+    };
+    const answerId = randomUUID();
+    const messageId = await createCopilotMessage(app, sessionId, 'first');
+    const leave = await read(messageId, answerId);
+    leave(how);
+    await stop(answerId);
+    while ((await state()).state === 'running') await delay(20);
+    t.like(await state(), { state: 'stopped' });
+    t.deepEqual(await messages(), [
+      ['user', 'first'],
+      ['assistant', 'until then'],
+    ]);
+  });
+}
+
+test('Stop also ends what a tool asks the model', async t => {
+  const { app } = t.context;
+  const { sessionId, ask, stop } = await openChat(app);
+  const answerId = randomUUID();
+  const isEnded = Promise.withResolvers<string>();
+  provider.answer = async (emit, callTool, { tools }) => {
+    if (tools?.length) {
+      await callTool('doc_compose', { title: 'Plan', userPrompt: 'A plan' });
+      return;
+    }
+    emit({ type: 'text_delta', text: 'The plan' });
+    await stop(answerId);
+    try {
+      emit({ type: 'text_delta', text: ' goes on' });
+      isEnded.resolve('went on');
+    } catch {
+      isEnded.resolve('ended');
+    }
+  };
+  await ask(await createCopilotMessage(app, sessionId, 'first'), answerId);
+  t.is(await isEnded.promise, 'ended');
+});
+
+test('Retry takes the place of an answer that still runs without its page', async t => {
+  const { app } = t.context;
+  const { sessionId, read, retry, state, messages } = await openChat(app);
+  const isAsked = Promise.withResolvers<void>();
+  const old = Promise.withResolvers<string>();
+  provider.answer = async emit => {
+    emit({ type: 'text_delta', text: 'old' });
+    await isAsked.promise;
+    try {
+      emit({ type: 'text_delta', text: ' answer' });
+      old.resolve('went on');
+    } catch {
+      old.resolve('ended');
+    }
+  };
+  const messageId = await createCopilotMessage(app, sessionId, 'first');
+  const leave = await read(messageId, randomUUID());
+  leave('breaks');
+  // Saved too late, it would come back behind the new answer.
+  const sessions = app.get(ChatSessionService);
+  const { appendTurn } = sessions;
+  const isSaved = Promise.withResolvers<void>();
+  sessions.appendTurn = async input => {
+    sessions.appendTurn = appendTurn;
+    await delay(1000);
+    try {
+      return await sessions.appendTurn(input);
+    } finally {
+      isSaved.resolve();
+    }
+  };
+  provider.answer = async emit => {
+    isAsked.resolve();
+    // The old one is not paid for any longer.
+    t.is(await old.promise, 'ended');
+    say(emit);
+  };
+  await retry();
+  await isSaved.promise;
+  t.like(await state(), { state: 'answered' });
+  t.deepEqual(await messages(), [
+    ['user', 'first'],
+    ['assistant', 'hello'],
+  ]);
 });
 
 test('Stop reaches the server that writes the answer', async t => {

@@ -110,6 +110,7 @@ export class ToolRuntime {
           billingUnitId: options.billingUnitId,
           quotaBackedRoutesAllowed: options.quotaBackedRoutesAllowed,
           featureKind: options.featureKind,
+          signal: options.signal,
         },
       });
 

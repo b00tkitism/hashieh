@@ -574,16 +574,15 @@ export class ConversationHost {
     turn: Turn,
     wasAborted: boolean
   ) {
-    const trace = wasAborted
-      ? { renderTrace: [], toolEvents: [] }
-      : canonicalizeTurnTrace(turn);
+    const { renderTrace, toolEvents } = canonicalizeTurnTrace(turn);
+    // What there is of an answer stays, however its connection ended.
+    const isEmpty =
+      !turn.content && !turn.attachments.length && !renderTrace.length;
     const assistantTurn = {
       ...turn,
-      content: wasAborted ? '> Request aborted' : turn.content,
-      attachments: wasAborted ? [] : turn.attachments,
-      renderTrace: trace.renderTrace,
-      toolEvents: trace.toolEvents,
-      metadata: wasAborted ? {} : turn.metadata,
+      content: wasAborted && isEmpty ? '> Request aborted' : turn.content,
+      renderTrace,
+      toolEvents,
     };
     const { mode } = await this.assertSessionAccess(
       session.config.userId,

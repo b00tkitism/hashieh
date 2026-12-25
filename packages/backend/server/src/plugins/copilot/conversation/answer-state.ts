@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { Injectable } from '@nestjs/common';
 
@@ -12,6 +13,8 @@ const RENEW_INTERVAL = 10_000;
 const ENDED_TTL = 24 * 60 * 60 * 1000;
 /** For a request that is still on its way when its answer is stopped. */
 const STOPPED_TTL = 60_000;
+/** Saving a stopped answer takes a moment, unless its server is gone. */
+const SAVE_LIMIT = 5_000;
 
 declare global {
   interface Events {
@@ -79,6 +82,23 @@ export class AnswerStates {
     await this.cache.set(answer, true, { ttl: STOPPED_TTL });
     this.onStopped({ answer });
     this.event.broadcast('copilot.answer.stopped', { answer });
+  }
+
+  /**
+   * Ends the answer that still runs in a chat, and waits until it is saved. A
+   * broken connection does not end it, so it would be paid beside the one that
+   * takes its place, and saved after it.
+   */
+  async replace(userId: string, sessionId: string) {
+    const answer = await this.get(userId, sessionId);
+    if (answer?.state !== 'running') return;
+    await this.stop(userId, sessionId, answer.answerId);
+    const until = Date.now() + SAVE_LIMIT;
+    while (Date.now() < until) {
+      const current = await this.get(userId, sessionId);
+      if (current?.state !== 'running') return;
+      await delay(50);
+    }
   }
 
   @OnEvent('copilot.answer.stopped', { suppressError: true })

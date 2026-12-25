@@ -168,7 +168,6 @@ export class TurnOrchestrator {
     sessionId: string,
     query: Record<string, string | string[]>,
     signal?: AbortSignal,
-    wasAborted: () => boolean = () => false,
     ephemeral = false
   ) {
     if (ephemeral) {
@@ -190,8 +189,7 @@ export class TurnOrchestrator {
         {
           ...selection.providerOptions,
           signal,
-        },
-        wasAborted
+        }
       ),
     };
   }
@@ -310,8 +308,7 @@ export class TurnOrchestrator {
     session: ChatSession,
     conditions: ModelConditions,
     finalMessage: ReturnType<ChatSession['finish']>,
-    options: Record<string, unknown>,
-    wasAborted: () => boolean
+    options: Record<string, unknown>
   ): AsyncIterableIterator<StreamObject | AnswerNotice> {
     const chunks: StreamObject[] = [];
     let isIncomplete = false;
@@ -319,7 +316,6 @@ export class TurnOrchestrator {
       isIncomplete = true;
     };
     const { signal } = options as { signal?: AbortSignal };
-    const isStopped = () => !!signal?.aborted && !wasAborted();
     try {
       for await (const chunk of this.runtime.streamObject(
         conditions,
@@ -334,10 +330,10 @@ export class TurnOrchestrator {
         yield chunk;
       }
     } catch (error) {
-      if (!isStopped()) throw error;
+      if (!signal?.aborted) throw error;
     }
     let written = chunks;
-    if (isStopped()) {
+    if (signal?.aborted) {
       // Nothing would ever say how a tool ended that was still running.
       const ended = new Set(
         chunks.map(chunk => chunk.type === 'tool-result' && chunk.toolCallId)
@@ -347,11 +343,7 @@ export class TurnOrchestrator {
       );
       if (!written.length) return;
     }
-    await this.turnPersistence.persistObjectResult(
-      session,
-      written,
-      wasAborted()
-    );
+    await this.turnPersistence.persistObjectResult(session, written, false);
   }
 
   async streamImages(

@@ -64,6 +64,7 @@ import {
   PluginChatSchema,
 } from './runtime/plugin-chat';
 import { TurnOrchestrator } from './runtime/turn-orchestrator';
+import { ChatQuerySchema } from './types';
 import { getSignal } from './utils';
 
 export interface ChatEvent {
@@ -339,23 +340,18 @@ export class CopilotController implements BeforeApplicationShutdown {
   ): Promise<Observable<ChatEvent>> {
     let answer: RunningAnswer | undefined;
     try {
-      const connection = getSignal(req);
-      // An orderly close does not abort `connection.signal`, so that a chat can
-      // finish without its reader. A plugin's answer has no other reader.
+      // A chat finishes without its reader, however the connection closed: only
+      // Stop ends it. A plugin's answer has no other reader.
       const closed = new AbortController();
       // It can also have closed before, while the request was authenticated.
       if (req.socket.destroyed) closed.abort();
-      const signal = plugin ? closed.signal : connection.signal;
-      let endBeforePromiseResolve = false;
-      connection.onConnectionClosed(isAborted => {
-        closed.abort();
-        if (isAborted) {
-          endBeforePromiseResolve = true;
-        }
-      });
+      getSignal(req).onConnectionClosed(() => closed.abort());
 
       if (!plugin) {
         await this.inbox.assertOwned(user.id, sessionId, query.messageId);
+        if (ChatQuerySchema.parse(query).retry) {
+          await this.answers.replace(user.id, sessionId);
+        }
         answer = await this.answers.start(
           user.id,
           sessionId,
@@ -367,8 +363,7 @@ export class CopilotController implements BeforeApplicationShutdown {
         user.id,
         sessionId,
         query,
-        answer ? AbortSignal.any([signal, answer.signal]) : signal,
-        () => endBeforePromiseResolve,
+        answer?.signal ?? closed.signal,
         plugin
       );
 
@@ -405,7 +400,7 @@ export class CopilotController implements BeforeApplicationShutdown {
       return this.mergePingStream(
         prepared.messageId,
         source$,
-        signal,
+        closed.signal,
         () => completion
       );
     } catch (err) {

@@ -121,7 +121,14 @@ export class ChatSession {
   finish(params: PromptParams): PromptMessage[] {
     return this.renderPromptSession(
       this.state.prompt,
-      this.state.turns.map(turn => promptMessageFromTurn(turn)),
+      this.state.turns
+        .map(turn => promptMessageFromTurn(turn))
+        // An answer that was stopped can hold thoughts and tools alone. No
+        // provider takes a message without content.
+        .filter(
+          ({ role, content, attachments }) =>
+            role !== 'assistant' || content.trim() || attachments?.length
+        ),
       params,
       this.state.sessionId
     );

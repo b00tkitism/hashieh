@@ -580,7 +580,7 @@ export class CopilotResolver {
       ...h,
       // filter out empty messages
       messages: h.messages.filter(
-        m => m.content || m.attachments?.length
+        m => m.content || m.attachments?.length || m.streamObjects?.length
       ) as ChatMessageType[],
     }));
   }
@@ -654,7 +654,7 @@ export class CopilotResolver {
         ...h,
         // filter out empty messages
         messages: h.messages.filter(
-          m => m.content || m.attachments?.length
+          m => m.content || m.attachments?.length || m.streamObjects?.length
         ) as ChatMessageType[],
       })),
       'updatedAt',
