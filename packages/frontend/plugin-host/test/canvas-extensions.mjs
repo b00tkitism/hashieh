@@ -403,6 +403,7 @@ await check(
     assert.deepEqual((await view()).center, [0, 0]);
     await mount(['wheel']);
     await page.mouse.wheel(0, 100);
+    await page.waitForFunction(() => canvas.viewport().center[1]);
     await settle(page);
     near((await view()).center, [0, 100], 'wheel');
     await page.keyboard.down('Control');
@@ -446,6 +447,36 @@ await check(
     await touch('pointerup', 2, [x, y]);
   }
 );
+
+await check('the wheel moves the view also from an overlay', async page => {
+  await open(page);
+  // Before the mouse was on the canvas, and then with the focus on the overlay.
+  await page.evaluate(() => {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:absolute;inset:0';
+    box.innerHTML = '<button>On it</button>';
+    canvas.mount(box, { passthrough: ['wheel'] });
+    canvas.setViewport([0, 0], 1);
+  });
+  const [x, y] = await client(page, [0, 0]);
+  await page.mouse.move(x, y);
+  for (const [name, at] of [
+    ['mouse', 100],
+    ['focus', 200],
+  ]) {
+    if (name === 'focus') {
+      await page.getByRole('button', { name: 'On it' }).focus();
+    }
+    await page.mouse.wheel(0, 100);
+    await page
+      .waitForFunction(at => canvas.viewport().center[1] >= at - 1, at)
+      .catch(() => assert.fail(`${name}: the view did not move`));
+  }
+  const isActive = await page.evaluate(
+    () => document.querySelector('editor-host').std.event.active
+  );
+  assert.equal(isActive, false, 'the keys stay with the overlay');
+});
 
 /** The colour of one pixel of a picture, or its size. */
 const inspect = (page, points) =>
@@ -808,9 +839,12 @@ await check(
     const begin = () =>
       page.evaluate(async () => void (window.show = await canvas.present()));
     const ended = async how => {
-      // Full screen comes a moment after the browser was asked for it.
+      // Full screen comes a moment after the browser was asked for it, and a
+      // busy browser takes its time to leave it.
       await page.waitForTimeout(1000);
-      assert.equal(await isFull(), false, how);
+      await page
+        .waitForFunction(() => !document.fullscreenElement)
+        .catch(() => assert.fail(`${how}: still in full screen`));
       assert.notEqual(
         await page.evaluate(() => gfx.tool.currentToolName$.value),
         'frameNavigator',

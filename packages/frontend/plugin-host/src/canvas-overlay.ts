@@ -29,6 +29,22 @@ export function clientSpace(editor: HTMLElement, { viewport }: GfxController) {
   };
 }
 
+// An editor only listens while the mouse or the focus is in it, and both can be
+// on the overlay. The keys then stay where they were.
+function whileActive(editor: EditorHost, run: () => void) {
+  const { event: events } = editor.std;
+  const wasActive = events.active;
+  events.active = true;
+  run();
+  if (!wasActive) {
+    events.active = false;
+    const other = document.activeElement?.closest<EditorHost>('editor-host');
+    if (other && other !== editor) {
+      other.std.event.active = true;
+    }
+  }
+}
+
 // An overlay lies beside the editor, so the editor sees nothing of what happens
 // on it. Hand over the gestures that move the view, and end what the overlay
 // was doing with the same fingers.
@@ -56,7 +72,9 @@ function passGestures(
       }
       event.preventDefault();
       event.stopPropagation();
-      root.dispatchEvent(new WheelEvent('wheel', event));
+      whileActive(editor, () =>
+        root.dispatchEvent(new WheelEvent('wheel', event))
+      );
     },
     { ...options, capture: false }
   );
