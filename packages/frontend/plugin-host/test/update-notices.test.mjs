@@ -54,8 +54,12 @@ function screen(t) {
 function earlier(address) {
   const name = address.includes(dependencyId) ? dependencyId : id;
   const manifest = JSON.stringify({
-    ...{ id: name, version: '1.0.0', name, tier: 'stable' },
-    ...{ platforms: ['web'], main: 'dist/renderer.js' },
+    id: name,
+    version: '1.0.0',
+    name,
+    tier: 'stable',
+    platforms: ['web'],
+    main: 'dist/renderer.js',
     ...earlierFields(),
   });
   const files = { 'affine-plugin.json': manifest, 'dist/renderer.js': '' };
@@ -265,8 +269,13 @@ test('an error about the server takes the place of the advice to add a plugin', 
         react: React,
         './runtime': { host, usePluginRevision: () => 1 },
         // Only for plugins, and there are none.
-        ...{ './plugin-data': {}, './plugin-install': {}, './plugin-row': {} },
-        ...{ './safe-mode': {}, './settings-form': {}, './slots': {} },
+        './plugin-data': {},
+        './plugin-install': {},
+        './plugin-row': {},
+        './safe-mode': {},
+        './server-store': { ServerStore: () => null },
+        './settings-form': {},
+        './slots': {},
       }
     );
     const page = renderToStaticMarkup(React.createElement(PluginSettings));
