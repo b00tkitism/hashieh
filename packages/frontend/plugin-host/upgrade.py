@@ -321,12 +321,12 @@ def misplaced(repo, old, ours, now, merged, marks=7):
 
 
 def places(repo, now, merged):
-    """Name the classes and methods of a file that differ, and say how many have the same name."""
+    """Name the classes and methods of a file that differ, and say how many of them have the same name."""
     sides = [counted(text_of(repo, side) or b"") for side in (now, merged)]
     names, same = {row[:-1][:2]: 0 for row in {**sides[1], **sides[0]} if sides[0][row] != sides[1][row]}, Counter()
     for (*above, line), count in sides[1].items():
         same[*above, HEADING.match(line)[0].strip()] += count
-    return "; ".join((" > ".join(row) or "the file itself") + f" ({same[row]} of this name)" * (same[row] > 1)
+    return "; ".join((" > ".join(row) or "the file itself") + f" ({same[row]} of this name)" * (same[row] > 1 and row[-1][:1].isalpha())
                      for row in names)
 
 
@@ -731,7 +731,8 @@ def finish(repo, move, tree):
             print(title)
         for name in names:
             print("  " + ": ".join([name, *move["notes"].get(name, ())]))
-            if where := places(repo, entry(repo, target, name), entry(repo, tree, name)):
+            theirs = entry(repo, target, name)
+            if theirs != "none" and (where := places(repo, theirs, entry(repo, tree, name))):
                 print("    in: " + where)
     return dict(release=move["release"], base=base, target=target, tree=tree, commits=len(move["commits"]),
                 stages=stages, saved=move["settled"], review=both)
