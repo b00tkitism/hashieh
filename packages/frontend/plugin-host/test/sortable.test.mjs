@@ -4,7 +4,15 @@ import { test } from 'node:test';
 import { uiFixture } from './ui-fixture.mjs';
 import { until } from './until.mjs';
 
-const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+/**
+ * Lists end some things with a short timer that starts another one. Timers run
+ * in the order in which they are due, so this comes after them at any speed.
+ */
+const tick = async () => {
+  for (let step = 0; step < 4; step++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+};
 
 /** Two columns of a board that the plugin draws again after each move. */
 async function board(t, options = {}) {
