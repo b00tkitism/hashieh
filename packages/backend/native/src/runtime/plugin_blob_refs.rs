@@ -10,7 +10,7 @@
 
 use std::{
   collections::{BTreeSet, HashSet},
-  sync::Arc,
+  sync::{Arc, Mutex},
 };
 
 use affine_doc_loader::BlobRef;
@@ -21,7 +21,7 @@ use super::{BlobRefProjectionError, MAX_SOURCE_BINARY_BYTES, RuntimeError, Runti
 
 /// Raise this whenever the code below finds other files. The test
 /// `other_files_need_a_new_number` holds what each number stands for.
-pub(in crate::runtime) const PLUGIN_PARSER_VERSION: i32 = 2;
+pub(in crate::runtime) const PLUGIN_PARSER_VERSION: i32 = 3;
 
 // Followed by the block ID. Keys are `<plugin id>$<entry>:<blob key>`. One
 // plugin can have several entries for a file, and any of them keeps it.
@@ -37,18 +37,45 @@ const MAX_KEY_BYTES: usize = 1_024;
 // Keys as AFFiNE makes them today, see `is_digest` and `Files::string`.
 const DIGEST_SQL: &str = "'^([A-Za-z0-9_-]{43}=?|[0-9A-Fa-f]{64})$'";
 
-/// The keys of the workspace from before AFFiNE required a SHA-256.
-pub(in crate::runtime) async fn own_keys(
-  connection: &mut PgConnection,
-  workspace_id: &str,
-) -> RuntimeResult<Arc<HashSet<String>>> {
-  let query = format!("SELECT key FROM blobs WHERE workspace_id=$1 AND key !~ {DIGEST_SQL}");
-  let keys = sqlx::query_scalar::<_, String>(&query)
-    .bind(workspace_id)
-    .fetch_all(connection)
-    .await
-    .map_err(|error| RuntimeError::database("load keys that are no digest", error))?;
-  Ok(Arc::new(keys.into_iter().collect()))
+/// The keys of the workspace from before AFFiNE required a SHA-256. A workspace
+/// can have very many files, so this only asks for the names that a document has.
+#[derive(Clone, Default)]
+pub(in crate::runtime) struct OwnKeys {
+  known: Arc<HashSet<String>>,
+  open: Arc<Mutex<HashSet<String>>>,
+}
+
+impl OwnKeys {
+  /// Asks for the names that were read since the last call. If there are such
+  /// keys among them, the same has to be read again.
+  pub(in crate::runtime) async fn read_again(
+    &mut self,
+    connection: &mut PgConnection,
+    workspace_id: &str,
+  ) -> RuntimeResult<bool> {
+    let names = std::mem::take(&mut *self.open.lock().expect("no reader panics with the names"));
+    if names.is_empty() {
+      return Ok(false);
+    }
+    // More names than anybody should ask for. Then the document has not kept them all.
+    let all = names.len() > MAX_FILES;
+    let query = if all {
+      format!("SELECT key FROM blobs WHERE workspace_id=$1 AND (length(key) NOT IN (43,44,64) OR key !~ {DIGEST_SQL})")
+    } else {
+      "SELECT key FROM blobs WHERE workspace_id=$1 AND key=ANY($2)".to_string()
+    };
+    let mut query = sqlx::query_scalar::<_, String>(&query).bind(workspace_id);
+    if !all {
+      query = query.bind(names.into_iter().collect::<Vec<_>>());
+    }
+    let found = query
+      .fetch_all(connection)
+      .await
+      .map_err(|error| RuntimeError::database("load keys that are no digest", error))?;
+    let before = self.known.len();
+    Arc::make_mut(&mut self.known).extend(found);
+    Ok(self.known.len() > before)
+  }
 }
 
 /// The server is about to list a file that it found in the storage. Documents
@@ -102,7 +129,9 @@ type Visit = Result<(), BlobRefProjectionError>;
 /// checks whether the file exists: it can arrive after the document.
 #[derive(Default)]
 pub(in crate::runtime) struct PluginFiles {
-  own: Arc<HashSet<String>>,
+  own: OwnKeys,
+  /// Other names that could be such keys, until there are too many.
+  names: HashSet<String>,
   keys: BTreeSet<String>,
   depth: usize,
   hidden: bool,
@@ -113,8 +142,14 @@ fn is_digest(text: &str) -> bool {
   text.len() == 43 && text.bytes().all(is_letter)
 }
 
+// Postgres stores no NUL and no longer key, so no file can have such a key.
+// One reference that it refuses would stop the cleanup of the workspace.
+fn can_be_key(text: &str) -> bool {
+  !text.is_empty() && text.len() <= MAX_KEY_BYTES && !text.contains('\0')
+}
+
 impl PluginFiles {
-  pub(in crate::runtime) fn new(own: Arc<HashSet<String>>) -> Self {
+  pub(in crate::runtime) fn new(own: OwnKeys) -> Self {
     Self { own, ..Self::default() }
   }
 
@@ -139,6 +174,9 @@ impl PluginFiles {
 
   pub(in crate::runtime) fn read_document(&mut self, doc: &ReadDoc) -> Visit {
     self.document(doc)?;
+    let mut open = self.own.open.lock().expect("no reader panics with the names");
+    open.extend(self.names.drain());
+    drop(open);
     // Old workspaces can have a permanently incomplete root document, which only
     // matters if the missing part could belong to a plugin.
     if doc.is_incomplete() {
@@ -161,9 +199,7 @@ impl PluginFiles {
   }
 
   fn add(&mut self, key: &str) -> Visit {
-    // Postgres stores no NUL and no longer key, so no file can have such a key.
-    // One reference that it refuses would stop the cleanup of the workspace.
-    if key.is_empty() || key.len() > MAX_KEY_BYTES || key.contains('\0') || self.keys.contains(key) {
+    if !can_be_key(key) || self.keys.contains(key) {
       return Ok(());
     }
     if self.keys.len() == MAX_FILES {
@@ -203,7 +239,8 @@ impl PluginFiles {
       .filter_map(ReadValue::as_map)
     {
       let flavour = block.get("sys:flavour").and_then(|value| value.as_any()?.as_str());
-      if flavour.is_some_and(|flavour| !flavour.starts_with("affine:")) {
+      // Plugins can write files into the cells of a database, which AFFiNE ignores.
+      if flavour.is_some_and(|flavour| !flavour.starts_with("affine:") || flavour == "affine:database") {
         self.map(block)?;
       }
     }
@@ -308,8 +345,14 @@ impl PluginFiles {
   /// which a URL can encode, and newer servers of AFFiNE accept the hexadecimal
   /// one as well. Any other key only counts if it is the whole string.
   fn string(&mut self, text: &str) -> Visit {
-    if is_digest(text) || self.own.contains(text) {
+    if is_digest(text) || self.own.known.contains(text) {
       self.add(text)?;
+    } else if self.names.len() <= MAX_FILES
+      && can_be_key(text)
+      && !text.strip_suffix('=').is_some_and(is_digest)
+      && !self.names.contains(text)
+    {
+      self.names.insert(text.to_string());
     }
     for (end, _) in text.match_indices(['=', '%']) {
       // A URL in a URL is encoded twice.
@@ -349,7 +392,11 @@ mod tests {
   }
 
   fn files_of(update: Vec<u8>, own: &[&str]) -> Result<Vec<String>, BlobRefProjectionError> {
-    let mut files = PluginFiles::new(Arc::new(own.iter().map(ToString::to_string).collect()));
+    let known = Arc::new(own.iter().map(ToString::to_string).collect());
+    let mut files = PluginFiles::new(OwnKeys {
+      known,
+      ..Default::default()
+    });
     files.read(&update, false)?;
     Ok(files.into_refs().map(|found| found.blob_key).collect())
   }
@@ -369,76 +416,80 @@ mod tests {
     cases.into_iter().filter(keeps).map(|case| case.name).collect()
   }
 
-  /// The cases in which each `PLUGIN_PARSER_VERSION` keeps the file. Servers trust results with
-  /// their own number, and delete files on the word of them.
-  const KEPT: &[(i32, &[&str])] = &[(
-    2,
-    &[
-      "held by a block",
-      "held before entries",
-      "held by an Undo step",
-      "held without a plugin",
-      "own key held",
-      "own key with colons held",
-      "held by the workspace",
-      "value",
-      "own key as a value",
-      "value without padding",
-      "hexadecimal value",
-      "key in a URL",
-      "key after a key",
-      "encoded key",
-      "encoded key in small letters",
-      "key encoded twice",
-      "key in JSON",
-      "hexadecimal key in a URL",
-      "encoded hexadecimal key",
-      "hexadecimal key in JSON",
-      "hexadecimal key before a digit",
-      "name of a record",
-      "own key as a name",
-      "list",
-      "object",
-      "name in an object",
-      "bytes",
-      "map",
-      "array",
-      "text in a record",
-      "map in a text in a record",
-      "XML text",
-      "link in an XML text",
-      "attribute of an XML element",
-      "child of an XML element",
-      "array as a root",
-      "map in an array as a root",
-      "text as a root",
-      "plugin data",
-      "settings",
-      "text typed in pieces",
-      "own key as a text",
-      "own key before a picture",
-      "own key after a picture",
-      "key cut by a format",
-      "key cut by a picture",
-      "bold hexadecimal key between digits",
-      "hexadecimal key after a picture",
-      "link",
-      "format",
-      "link that two people change",
-      "picture",
-      "map in a text",
-      "text of a deleted block",
-      "property of a block",
-    ],
-  )];
+  /// The cases in which each `PLUGIN_PARSER_VERSION` keeps the file, besides those of the earlier
+  /// ones. Servers trust results with their own number, and delete files on the word of them.
+  const KEPT: &[(i32, &[&str])] = &[
+    (
+      2,
+      &[
+        "held by a block",
+        "held before entries",
+        "held by an Undo step",
+        "held without a plugin",
+        "own key held",
+        "own key with colons held",
+        "held by the workspace",
+        "value",
+        "own key as a value",
+        "value without padding",
+        "hexadecimal value",
+        "key in a URL",
+        "key after a key",
+        "encoded key",
+        "encoded key in small letters",
+        "key encoded twice",
+        "key in JSON",
+        "hexadecimal key in a URL",
+        "encoded hexadecimal key",
+        "hexadecimal key in JSON",
+        "hexadecimal key before a digit",
+        "name of a record",
+        "own key as a name",
+        "list",
+        "object",
+        "name in an object",
+        "bytes",
+        "map",
+        "array",
+        "text in a record",
+        "map in a text in a record",
+        "XML text",
+        "link in an XML text",
+        "attribute of an XML element",
+        "child of an XML element",
+        "array as a root",
+        "map in an array as a root",
+        "text as a root",
+        "plugin data",
+        "settings",
+        "text typed in pieces",
+        "own key as a text",
+        "own key before a picture",
+        "own key after a picture",
+        "key cut by a format",
+        "key cut by a picture",
+        "bold hexadecimal key between digits",
+        "hexadecimal key after a picture",
+        "link",
+        "format",
+        "link that two people change",
+        "picture",
+        "map in a text",
+        "text of a deleted block",
+        "property of a block",
+      ],
+    ),
+    (3, &["picture in a database"]),
+  ];
 
   #[test]
   fn other_files_need_a_new_number() {
     let kept = kept_cases();
     let kept: Vec<_> = kept.iter().map(String::as_str).collect();
+    let known: Vec<_> = KEPT.iter().flat_map(|(_, names)| names.to_vec()).collect();
     assert_eq!(
-      KEPT.last(),
-      Some(&(PLUGIN_PARSER_VERSION, kept.as_slice())),
+      (KEPT.last().unwrap().0, known),
+      (PLUGIN_PARSER_VERSION, kept),
       "Raise PLUGIN_PARSER_VERSION and add a line to KEPT. Never take a name from the line of a number that a server \
        has used, and only add one that its code found as well."
     );

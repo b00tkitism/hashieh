@@ -221,6 +221,20 @@ const kept = [
     key,
     doc => block(doc, 'card', 'org.example:card', { 'prop:image': key }),
   ],
+  [
+    'picture in a database',
+    key,
+    doc => {
+      const cell = new Y.Map([
+        ['columnId', 'pictures'],
+        ['value', key],
+      ]);
+      const row = new Y.Map([['pictures', cell]]);
+      block(doc, 'table', 'affine:database', {
+        'prop:cells': new Y.Map([['row', row]]),
+      });
+    },
+  ],
 ];
 
 const unused = [

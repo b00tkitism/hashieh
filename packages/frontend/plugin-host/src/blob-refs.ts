@@ -437,9 +437,9 @@ function visit(value: unknown, found: Found) {
 /**
  * The blobs among `known` that plugins need according to a document or the
  * workspace root. Besides references, this counts every key in the values and
- * texts of plugins and in the properties of their blocks: older plugins, and
- * plugins that forget to hold their files, must not lose them. A key too many
- * only keeps a file.
+ * texts of plugins, in the properties of their blocks and in databases: older
+ * plugins, and plugins that forget to hold their files, must not lose them. A
+ * key too many only keeps a file.
  */
 export function pluginBlobKeys(doc: Y.Doc, known: ReadonlySet<string>) {
   const used = new Set<string>();
@@ -493,7 +493,11 @@ export function pluginBlobKeys(doc: Y.Doc, known: ReadonlySet<string>) {
       continue;
     }
     const flavour = block.get('sys:flavour');
-    if (typeof flavour === 'string' && !flavour.startsWith('affine:')) {
+    // Plugins can write files into the cells of a database, which AFFiNE ignores.
+    if (
+      typeof flavour === 'string' &&
+      (!flavour.startsWith('affine:') || flavour === 'affine:database')
+    ) {
       visitType(block, found);
     }
   }

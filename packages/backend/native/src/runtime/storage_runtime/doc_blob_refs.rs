@@ -6,7 +6,7 @@ use super::{
   CurrentDoc, CurrentDocUpdate, RuntimeDocBlobRefsResult, RuntimeError, RuntimeResult, StorageOperation,
   StorageRuntime, load_workspace_doc_states_in, merge_current_doc, napi_error,
 };
-use crate::runtime::plugin_blob_refs::{PLUGIN_PARSER_VERSION, PluginFiles, own_keys};
+use crate::runtime::plugin_blob_refs::{OwnKeys, PLUGIN_PARSER_VERSION, PluginFiles};
 
 // Cleanup deletes files on the word of results with exactly this number, and
 // parses a document again if its results have any other. So a number must never
@@ -351,11 +351,18 @@ async fn rebuild_doc_blob_refs_inner(
     return Ok(stats);
   }
   let mut refs = Vec::new();
-  let mut plugins = PluginFiles::new(own_keys(connection, workspace_id).await?);
   let is_workspace_root = doc_id == workspace_id;
-  for blob in current.into_iter().map(|doc| doc.blob).chain(histories) {
-    let files = plugins.read(&blob, is_workspace_root);
-    let extracted = if is_workspace_root {
+  let blobs: Vec<_> = current.into_iter().map(|doc| doc.blob).chain(histories).collect();
+  let mut own = OwnKeys::default();
+  let plugins = loop {
+    let mut files = PluginFiles::new(own.clone());
+    let done = blobs.iter().try_for_each(|blob| files.read(blob, is_workspace_root));
+    if done.is_err() || !own.read_again(connection, workspace_id).await? {
+      break done.map(|()| files.into_refs().collect());
+    }
+  };
+  let extract = |blob| {
+    if is_workspace_root {
       crate::runtime::extract_workspace_avatar_keys(blob).map(|keys| {
         keys
           .into_iter()
@@ -368,8 +375,10 @@ async fn rebuild_doc_blob_refs_inner(
       })
     } else {
       super::extract_blob_refs(blob)
-    };
-    match extracted.and_then(|extracted: Vec<_>| files.map(|()| extracted)) {
+    }
+  };
+  for extracted in std::iter::once(plugins).chain(blobs.into_iter().map(extract)) {
+    match extracted {
       Ok(extracted) => refs.extend(extracted),
       Err(error) => {
         let code = super::blob_ref_projection_error_code(error);
@@ -387,7 +396,6 @@ async fn rebuild_doc_blob_refs_inner(
       }
     }
   }
-  refs.extend(plugins.into_refs());
   refs.sort_by(|left, right| {
     (&left.blob_key, &left.block_id, &left.flavour).cmp(&(&right.blob_key, &right.block_id, &right.flavour))
   });

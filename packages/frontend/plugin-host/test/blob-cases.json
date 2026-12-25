@@ -385,6 +385,13 @@
     "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAABAApwcm9wOmltYWdlAXcsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
   },
   {
+    "name": "picture in a database",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQcBACcBBmJsb2NrcwV0YWJsZQEoAAEAC3N5czpmbGF2b3VyAXcPYWZmaW5lOmRhdGFiYXNlJwABAApwcm9wOmNlbGxzAScAAQIDcm93AScAAQMIcGljdHVyZXMBKAABBAhjb2x1bW5JZAF3CHBpY3R1cmVzKAABBAV2YWx1ZQF3LEtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AA=="
+  },
+  {
     "name": "held by a deleted block",
     "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
     "kept": false,
