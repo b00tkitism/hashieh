@@ -1200,7 +1200,10 @@ export class Host {
     }
   }
 
-  /** Start the plugins that wait for this event, or only one of them. */
+  /**
+   * Start the plugins that wait for this event. With `only`, those that merely
+   * have a slot of this kind stay as they are, except this one.
+   */
   async fire(event: string, only?: string) {
     if (!this.running) {
       if (/^on(?:Block|Slot|View):/.test(event)) {
@@ -1212,8 +1215,10 @@ export class Host {
       .filter(
         entry =>
           entry.status === 'configured' &&
-          (!only || entry.manifest.id === only) &&
-          matchesActivation(entry.manifest, event)
+          matchesActivation(entry.manifest, event) &&
+          (!only ||
+            entry.manifest.id === only ||
+            entry.manifest.activation.includes(event))
       )
       .map(entry => entry.manifest.id);
     // The app broke while these started. One at a time shows which it was.

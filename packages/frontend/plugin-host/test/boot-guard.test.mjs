@@ -613,3 +613,16 @@ test('the settings of one plugin start only that one', async () => {
   await runtime.fire('onSlot:settings');
   assert.deepEqual(statuses(), ['active', 'active']);
 });
+
+test('a plugin that asks for a kind of slot starts with that of any plugin', async () => {
+  const slots = [{ id: `${id}.panel`, slot: 'doc.sidebar', title: 'Panel' }];
+  const runtime = createHost();
+  await runtime.load([
+    fixture(id, { contributes: { slots } }),
+    fixture(other, { activation: ['onSlot:doc.sidebar'] }),
+  ]);
+  await runtime.start();
+  await runtime.fire('onSlot:doc.sidebar', id);
+  assert.equal(runtime.entries.get(id).status, 'active');
+  assert.equal(runtime.entries.get(other).status, 'active');
+});
