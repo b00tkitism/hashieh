@@ -1,10 +1,28 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setTimeout as wait } from 'node:timers/promises';
 
 import { createHost, fixture, id } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
 import { eventually } from './until.mjs';
+
+/** Wait in steps, so that a busy computer gets as far as an idle one. */
+async function delay(ms) {
+  const steps = Math.min(Math.ceil(ms) || 1, 20);
+  for (let step = 0; step < steps; step++) {
+    await wait(ms / steps);
+  }
+}
+
+/** Wait until the last question to the server is over, and forget them. */
+async function atRest({ server }) {
+  let asked;
+  do {
+    asked = server.calls.length;
+    await delay(50);
+  } while (server.calls.length !== asked);
+  server.calls.length = 0;
+}
 
 // The real permission services and stores from core, over a stand-in for the
 // server and the role saved on this device.
@@ -386,9 +404,8 @@ test('coming back to the window asks again, but not each time', async t => {
   const { server, workspace } = lab;
   const guard = workspace.scope.get(core.GuardService);
   await eventually(() => assert.equal(guard.known('Doc_Update', 'd'), true));
-  await delay(20);
+  await atRest(lab);
   server.docs.d = reader;
-  server.calls.length = 0;
   page.dispatchEvent(new Event('focus'));
   await delay(20);
   assert.equal(asked(lab, 'd'), 0);
@@ -804,8 +821,7 @@ test('a member removed from the workspace loses the notes and the workspace', as
     write: 'denied',
   });
   // A refusal is an answer. Nothing keeps asking.
-  await delay(50);
-  server.calls.length = 0;
+  await atRest(lab);
   await delay(1500);
   assert.deepEqual(server.calls, []);
 
@@ -1092,8 +1108,7 @@ test('an owner removed while the connection was down loses access', async t => {
     code: 'read_only',
   });
   assert.equal(await plugin.docs.canRead(ws, 'd'), false);
-  await delay(50);
-  server.calls.length = 0;
+  await atRest(lab);
   await delay(1500);
   assert.deepEqual(server.calls, [], 'nothing keeps asking');
   assert.equal(lab.listening(), 0);
@@ -1235,11 +1250,10 @@ test('checking watched notes ends although it takes longer than the longest paus
   for (const key of keys) {
     (await plugin.docs.get(ws, key)).onDidChangeWritable(() => {});
   }
-  await delay(20);
+  await atRest(lab);
   hurry(t);
   // The longest pause is 300 ms now, and asking about all notes takes 800.
   replyAfter(server, 20);
-  server.calls.length = 0;
   lab.announce();
   await delay(30);
   lab.announce();
@@ -1391,10 +1405,9 @@ for (const [name, revoke] of Object.entries({
     lab.doc = await plugin.docs.get(ws, 'd');
     if (name.includes('watched')) lab.doc.onDidChangeWritable(() => {});
     for (const key of keys) assert(await plugin.docs.canRead(ws, key));
-    await delay(20);
+    await atRest(lab);
     replyAfter(server, 10);
     later(t);
-    server.calls.length = 0;
     for (const key of keys) plugin.docs.title(ws, key);
     server.docs.d = reader;
     await revoke(lab);
