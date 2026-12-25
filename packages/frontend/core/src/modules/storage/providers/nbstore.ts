@@ -8,6 +8,9 @@ import { createIdentifier } from '@toeverything/infra';
 export interface NbstoreProvider {
   readonly realtime: StoreManagerClient['realtime'];
 
+  /** Only where a browser stores the notes, because it can remove them. */
+  readonly removedData?: StoreManagerClient['removedData'];
+
   /**
    * Open a nbstore with the given options, if the store with the given key already exists, it will be returned.
    *

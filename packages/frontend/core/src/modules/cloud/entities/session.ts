@@ -13,6 +13,7 @@ import { isEqual } from 'lodash-es';
 import { tap } from 'rxjs';
 
 import { validateAndReduceImage } from '../../../utils/reduce-image';
+import { NbstoreService } from '../../storage';
 import type { AccountProfile, AuthStore } from '../stores/auth';
 
 export interface AuthSessionInfo {
@@ -104,6 +105,12 @@ export class AuthSession extends Entity {
   private async getSession(): Promise<AuthSessionInfo | null> {
     try {
       const session = await this.store.fetchSession();
+      if (this.account$.value && session.user?.id !== this.account$.value.id) {
+        // The browser can have removed the sign-in together with notes that
+        // now exist only in this page. It would close them.
+        const nbstore = this.framework.getOptional(NbstoreService);
+        await nbstore?.removedData?.settled();
+      }
 
       if (session?.user) {
         const account = {

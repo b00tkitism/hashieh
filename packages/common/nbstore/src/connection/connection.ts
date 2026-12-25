@@ -37,6 +37,7 @@ export abstract class AutoReconnectConnection<
   private refCount = 0;
   private connectingAbort?: AbortController;
   private reconnectingAbort?: AbortController;
+  private connectingTimer?: ReturnType<typeof setTimeout>;
 
   constructor() {}
 
@@ -100,6 +101,7 @@ export abstract class AutoReconnectConnection<
           this.handleError(new Error('connecting timeout'));
         }
       }, this.connectingTimeout);
+      this.connectingTimer = timeout;
       this.doConnect(signal)
         .then(value => {
           clearTimeout(timeout);
@@ -123,6 +125,11 @@ export abstract class AutoReconnectConnection<
           }
         });
     }
+  }
+
+  /** For `doConnect` when it has to wait for a person. */
+  protected stopTimeout() {
+    clearTimeout(this.connectingTimer);
   }
 
   private innerDisconnect() {

@@ -58,6 +58,7 @@ configureLocalStorageStateStorageImpls(framework);
 configureBrowserWorkspaceFlavours(framework);
 framework.impl(NbstoreProvider, {
   realtime: storeManagerClient.realtime,
+  removedData: storeManagerClient.removedData,
   openStore(key, options) {
     return storeManagerClient.open(key, options);
   },

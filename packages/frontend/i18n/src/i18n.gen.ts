@@ -7532,6 +7532,22 @@ export function useAFFiNEI18N(): {
         readonly query: string;
     }): string;
     /**
+      * `Notes removed from this device`
+      */
+    ["com.affine.removed-notes.title"](): string;
+    /**
+      * `This browser has removed the notes that AFFiNE keeps on this device. If you did that yourself, reload the page. If not, keep the notes that are open here.`
+      */
+    ["com.affine.removed-notes.message"](): string;
+    /**
+      * `Reload`
+      */
+    ["com.affine.removed-notes.reload"](): string;
+    /**
+      * `Keep open notes`
+      */
+    ["com.affine.removed-notes.keep"](): string;
+    /**
       * `Reset sync`
       */
     ["com.affine.resetSyncStatus.button"](): string;

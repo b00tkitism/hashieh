@@ -132,6 +132,45 @@ export function setLocalWorkspaceIds(
   }
 }
 
+/** Their notes are on this device although the list was removed. */
+export function listLocalWorkspaces(ids: string[]) {
+  if (!ids.length) return;
+  setLocalWorkspaceIds(listed => [...listed, ...ids]);
+  const channel = new BroadcastChannel(
+    LOCAL_WORKSPACE_CHANGED_BROADCAST_CHANNEL_KEY
+  );
+  channel.postMessage(null);
+  channel.close();
+}
+
+/** Listed, but the browser has removed their notes. They would never load. */
+export async function findRemovedLocalWorkspaces() {
+  const databases = await indexedDB.databases();
+  const names = new Set(databases.map(({ name }) => name));
+  // Old workspaces share one database until they are opened.
+  if (names.has('affine-local')) return [];
+  const removed: string[] = [];
+  for (const id of getLocalWorkspaceIds()) {
+    if (names.has(`local:workspace:${id}`)) {
+      const storage = new IndexedDBDocStorage({
+        id,
+        flavour: 'local',
+        type: 'workspace',
+        readonlyMode: true,
+      });
+      storage.connection.connect();
+      try {
+        await storage.connection.waitForConnected();
+        if (await storage.getDoc(id)) continue;
+      } finally {
+        storage.connection.disconnect();
+      }
+    }
+    removed.push(id);
+  }
+  return removed;
+}
+
 class LocalWorkspaceFlavourProvider implements WorkspaceFlavourProvider {
   constructor(private readonly framework: FrameworkProvider) {
     if (BUILD_CONFIG.isElectron) {

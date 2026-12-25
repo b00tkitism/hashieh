@@ -327,10 +327,7 @@ export class DocFrontend {
           subscriber.next({
             total: this.status.docs.size,
             loaded: this.status.connectedDocs.size,
-            updating:
-              this.status.jobMap.size > 0 ||
-              this.status.currentJob !== null ||
-              this.status.held.size > 0,
+            updating: this.updating,
           });
         };
         next();
@@ -370,6 +367,35 @@ export class DocFrontend {
     this.mainLoop(this.abort.signal).catch(error => {
       console.error(error);
     });
+  }
+
+  /** Whether something is not stored on this device yet. */
+  get updating() {
+    return (
+      this.status.jobMap.size > 0 ||
+      this.status.currentJob !== null ||
+      this.status.held.size > 0
+    );
+  }
+
+  /**
+   * The storage has lost what it had. Give it all that is loaded here, before
+   * later changes, which could not be read alone.
+   */
+  storeAgain() {
+    this.retryHeld();
+    for (const docId of this.status.connectedDocs) {
+      const doc = this.status.docs.get(docId);
+      if (!doc) continue;
+      this.schedule({ type: 'save', docId, update: encodeStateAsUpdate(doc) });
+    }
+  }
+
+  /** Try now what would be tried later. */
+  retryHeld() {
+    for (const [docId, held] of this.status.held) {
+      if (held.timer) this.retry(docId, held);
+    }
   }
 
   stop() {
@@ -500,13 +526,16 @@ export class DocFrontend {
           : { name: 'Error', message: String(reason) },
       delay,
     };
-    held.timer = setTimeout(() => {
-      held.timer = undefined;
-      const later = this.status.jobMap.get(docId) ?? [];
-      this.status.jobMap.set(docId, [...held.jobs.splice(0), ...later]);
-      this.status.jobDocQueue.push(docId, this.prioritySettings.get(docId));
-    }, delay);
+    held.timer = setTimeout(() => this.retry(docId, held), delay);
     this.status.held.set(docId, held);
+  }
+
+  private retry(docId: string, held: Held) {
+    clearTimeout(held.timer);
+    held.timer = undefined;
+    const later = this.status.jobMap.get(docId) ?? [];
+    this.status.jobMap.set(docId, [...held.jobs.splice(0), ...later]);
+    this.status.jobDocQueue.push(docId, this.prioritySettings.get(docId));
   }
 
   private release(docId: string) {

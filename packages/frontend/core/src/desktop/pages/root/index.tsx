@@ -1,5 +1,6 @@
 import { NotificationCenter } from '@affine/component';
 import { DefaultServerService } from '@affine/core/modules/cloud';
+import { RemovedNotesNotice } from '@affine/core/modules/removed-notes';
 import { FrameworkScope, useService } from '@toeverything/infra';
 import { useEffect, useState } from 'react';
 import { Outlet } from 'react-router-dom';
@@ -28,6 +29,7 @@ export const RootWrapper = () => {
     <FrameworkScope scope={defaultServerService.server.scope}>
       <GlobalDialogs />
       <NotificationCenter />
+      <RemovedNotesNotice />
       <Outlet />
       <CustomThemeModifier />
       {BUILD_CONFIG.isElectron && <FindInPagePopup />}

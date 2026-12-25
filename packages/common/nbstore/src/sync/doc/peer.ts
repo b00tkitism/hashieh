@@ -228,6 +228,46 @@ export class DocSyncPeer {
     this.statusUpdatedSubject$.next(true);
   }
 
+  /**
+   * Tokens only grow, so a lower one belongs to a new database: the browser had
+   * removed the old one. It has to learn again which docs the server knows and
+   * which ones it never got.
+   */
+  private async restoreWorkspaceState(signal?: AbortSignal) {
+    const known = this.workspaceState$.value;
+    if (!known) return;
+    const read = () =>
+      this.syncMetadata.getPeerWorkspaceState(
+        this.metadataPeer,
+        this.local.spaceId
+      );
+    let state = await read();
+    if (signal?.aborted || state.cacheToken >= known.cacheToken) return;
+    while (
+      known.ready &&
+      !state.ready &&
+      !(await this.syncMetadata.installPeerWorkspaceState(
+        this.metadataPeer,
+        this.local.spaceId,
+        state.cacheToken,
+        { ...known, docs: known.docs.filter(doc => !doc.pendingCreate) }
+      ))
+    ) {
+      state = await read();
+    }
+    for (const { docId, pendingCreate } of known.docs) {
+      if (!pendingCreate) continue;
+      await this.local.pushDocUpdate({
+        docId,
+        bin: new Uint8Array([0, 0]),
+        createForPeer: this.metadataPeer,
+      });
+    }
+    if (signal?.aborted) return;
+    this.workspaceState$.next({ ...known, cacheToken: -1 });
+    await this.readWorkspaceState(signal);
+  }
+
   private async revokeWorkspaceState(signal = this.signal) {
     throwIfAborted(signal);
     await this.syncMetadata.invalidatePeerWorkspaceState(
@@ -870,6 +910,13 @@ export class DocSyncPeer {
         this.syncMetadata.connection.waitForConnected(signal),
       ]);
       await this.readWorkspaceState();
+      const off = this.local.connection.onStatusChanged(status => {
+        if (status !== 'connected') return;
+        this.restoreWorkspaceState(signal).catch(error =>
+          console.warn('Failed to restore the list of docs', error)
+        );
+      });
+      signal?.addEventListener('abort', off, { once: true });
     }
     while (true) {
       let shouldRetry = true;

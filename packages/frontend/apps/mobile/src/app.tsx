@@ -45,6 +45,7 @@ configureBrowserWorkspaceFlavours(framework);
 configureMobileModules(framework);
 framework.impl(NbstoreProvider, {
   realtime: storeManagerClient.realtime,
+  removedData: storeManagerClient.removedData,
   openStore(key, options) {
     const { store, dispose } = storeManagerClient.open(key, options);
     return {
