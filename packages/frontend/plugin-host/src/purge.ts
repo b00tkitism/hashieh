@@ -11,7 +11,7 @@ import {
 import { PluginError } from './errors';
 import { abortable } from './lifetime';
 import { identifier } from './manifest';
-import { isDenied, whenOpen } from './read-permission';
+import { isDenied, patience, whenOpen } from './read-permission';
 import { recordBlock, recordNamespace, removedSuffix } from './records';
 import { readShared, settingsKeys } from './shared-settings';
 import { clearText, parseTextRoot } from './shared-text';
@@ -53,6 +53,8 @@ export type PurgeOptions = {
   /** Throws if the plugin may be writing. Called again before every change. */
   check: () => void;
   onProgress?: (done: number, total: number) => void;
+  /** The server is slow to say whether the account may delete the data. */
+  onWaiting?: () => void;
 };
 
 type Found = {
@@ -331,7 +333,7 @@ function assertManager(allowed: boolean | undefined) {
 export async function pluginData(
   binding: WorkspaceBinding,
   plugin: string,
-  { remove = false, signal, check, onProgress }: PurgeOptions
+  { remove = false, signal, check, onProgress, onWaiting }: PurgeOptions
 ): Promise<PluginData> {
   const workspace = binding.require();
   const ended = AbortSignal.any([signal, binding.session]);
@@ -345,7 +347,13 @@ export async function pluginData(
   };
   validate();
   if (remove && binding.managePermission) {
-    assertManager(await abortable(ended, binding.managePermission(workspace)));
+    const timer = setTimeout(() => onWaiting?.(), patience);
+    try {
+      const allowed = binding.managePermission(workspace);
+      assertManager(await abortable(ended, allowed));
+    } finally {
+      clearTimeout(timer);
+    }
     validate();
   }
 

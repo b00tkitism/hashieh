@@ -1521,6 +1521,7 @@
   "com.affine.plugins.data.delete": "Delete data",
   "com.affine.plugins.data.owners": "Only an owner or admin of the workspace can delete this data.",
   "com.affine.plugins.data.offline": "The server cannot be reached, so nothing was deleted. Try again when you are online.",
+  "com.affine.plugins.data.waiting": "The server has not answered yet. Nothing is deleted until it does.",
   "com.affine.plugins.data.unlisted": "Other plugins with data in this workspace",
   "com.affine.plugins.remove-dependents": "{{dependents}} will be unavailable.",
   "com.affine.plugins.remove": "Remove",

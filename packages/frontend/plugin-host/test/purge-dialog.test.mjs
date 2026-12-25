@@ -184,6 +184,25 @@ test('someone who may not delete the data reads why', async t => {
   assert.match(page.status(), /nothing was deleted/);
 });
 
+test('a slow server is no failure', async t => {
+  const answer = Promise.withResolvers();
+  const data = { ...nothing, shared: 1, bytes: 10 };
+  const page = await open(t, ({ remove, onWaiting }) => {
+    if (!remove) {
+      return data;
+    }
+    onWaiting();
+    return answer.promise;
+  });
+  await page.type('Cards');
+  await page.submit();
+  assert.match(page.status(), /has not answered yet/);
+  assert.equal(page.accept.disabled, true);
+  answer.resolve(data);
+  await page.settle();
+  assert.match(page.status(), /was deleted/);
+});
+
 test('closing the dialog stops the work', async t => {
   const page = await open(t, () => new Promise(() => {}));
   assert.match(page.status(), /1 of 4/);

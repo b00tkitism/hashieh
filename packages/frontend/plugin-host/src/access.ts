@@ -202,11 +202,13 @@ class AccessTracker {
   /**
    * Whether the user is an owner or admin right now, or undefined without an
    * answer. The role that this page knows can be from before somebody else got
-   * it.
+   * it. With `patient`, a slow server gets as long as the app gives a request.
    */
-  manages() {
-    const { signal } = new AbortController();
-    return answered(signal, () => this.guard.confirm(manage));
+  manages(patient = false) {
+    const ask = () => this.guard.confirm(manage);
+    return patient
+      ? ask().catch(() => undefined)
+      : answered(new AbortController().signal, ask);
   }
 
   /** Ask in the background, unless the answer is recent or on its way. */
@@ -782,7 +784,7 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
       return access.write === 'allowed';
     }
     const tracker = await track(workspace);
-    return tracker.manages();
+    return tracker.manages(true);
   };
   binding.docPermission = async (workspace, id) => {
     if (!fixed(workspace)) {

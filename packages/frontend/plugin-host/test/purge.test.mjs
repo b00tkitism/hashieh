@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { app, openWorkspace } from './documents-fixture.mjs';
 import { dependencyId as other, id } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const { pluginsWithData } = await loadModule('../src/purge.ts');
 
@@ -106,10 +107,7 @@ async function filled(t, options) {
 
   const page = await open(t, { name: ws.id, ...options });
   await page.engine.waitForDocLoaded(page.workspace.rootYDoc.guid);
-  for (let i = 0; !page.workspace.docCollection.docs.has(notes.plain); i++) {
-    assert(i < 200, 'The notes are not listed');
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
+  await until(() => page.workspace.docCollection.docs.has(notes.plain));
   page.workspace.docCollection.docs.get(notes.open).load();
   await page.engine.waitForDocLoaded(notes.open);
   return { ...page, notes, first };
@@ -377,6 +375,34 @@ test('data goes only while the account is an owner or admin', async t => {
   await isKept();
   binding.canManageWorkspace = true;
   assert.equal((await remove()).notes, 3);
+  assert.equal(page.workspace.rootYDoc.getMap(`plugin:${id}`).size, 0);
+});
+
+test('a deletion waits for a slow server, and says so', async t => {
+  const page = await filled(t);
+  const { host } = page;
+  await host.enable(id, false);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answer = Promise.withResolvers();
+  const asked = Promise.withResolvers();
+  host.binding.managePermission = () => {
+    asked.resolve();
+    return answer.promise;
+  };
+  let waits = 0;
+  const removal = host.pluginData(id, {
+    remove: true,
+    signal,
+    onWaiting: () => waits++,
+  });
+  await asked.promise;
+  assert.equal(waits, 0);
+  t.mock.timers.tick(5000);
+  assert.equal(waits, 1);
+  assert(page.workspace.rootYDoc.getMap(`plugin:${id}`).size);
+  t.mock.timers.reset();
+  answer.resolve(true);
+  assert.equal((await removal).notes, 3);
   assert.equal(page.workspace.rootYDoc.getMap(`plugin:${id}`).size, 0);
 });
 

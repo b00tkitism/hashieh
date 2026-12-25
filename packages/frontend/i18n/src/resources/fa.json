@@ -2340,6 +2340,7 @@
   "com.affine.plugins.data.confirm": "برای حذف، {{name}} را تایپ کنید",
   "com.affine.plugins.data.delete": "حذف داده‌ها",
   "com.affine.plugins.data.owners": "فقط مالک یا مدیر فضای کاری می‌تواند این داده‌ها را حذف کند.",
+  "com.affine.plugins.data.waiting": "سرور هنوز پاسخ نداده است. تا آن زمان چیزی حذف نمی‌شود.",
   "com.affine.plugins.data.offline": "سرور در دسترس نیست و چیزی حذف نشد. وقتی آنلاین شدید دوباره امتحان کنید.",
   "com.affine.plugins.data.unlisted": "افزونه‌های دیگری که در این فضای کاری داده دارند",
   "com.affine.plugins.remove-dependents": "{{dependents}} در دسترس نخواهند بود.",

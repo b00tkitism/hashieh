@@ -178,6 +178,9 @@ export function openPluginData(host: Host, id: string, name: string) {
           const data = await host.pluginData(id, {
             remove,
             signal,
+            onWaiting() {
+              status.textContent = I18n['com.affine.plugins.data.waiting']();
+            },
             onProgress(done, total) {
               const progress = { done: String(done), total: String(total) };
               status.textContent = remove

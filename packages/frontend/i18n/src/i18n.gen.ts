@@ -6228,6 +6228,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.data.offline"](): string;
     /**
+      * `The server has not answered yet. Nothing is deleted until it does.`
+      */
+    ["com.affine.plugins.data.waiting"](): string;
+    /**
       * `Other plugins with data in this workspace`
       */
     ["com.affine.plugins.data.unlisted"](): string;

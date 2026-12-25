@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { createHost, fixture, id } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
+import { eventually } from './until.mjs';
 
 // The real permission services and stores from core, over a stand-in for the
 // server and the role saved on this device.
@@ -13,6 +14,8 @@ const core = await loadModule('./access-fixture.ts', {
 const page = new EventTarget();
 /** Above 1, the waits of the host pass that much faster. */
 let speed = 1;
+/** If set, the waits of the host end only when a test calls `end`. */
+let waits;
 const { bindPermissions } = await loadModule(
   '../src/access.ts',
   {
@@ -20,7 +23,10 @@ const { bindPermissions } = await loadModule(
       addEventListener: page.addEventListener.bind(page),
       removeEventListener: page.removeEventListener.bind(page),
     },
-    setTimeout: (callback, ms) => setTimeout(callback, ms / speed),
+    setTimeout(callback, ms) {
+      const wait = { ms, end: callback };
+      return waits?.push(wait) ? wait : setTimeout(callback, ms / speed);
+    },
   },
   { '../../core/src/modules/permissions': core },
   // The host loads core with import(), which would bypass the mock.
@@ -37,17 +43,6 @@ const namedError = name => Object.assign(new Error(name), { name });
 const refuse = name => {
   throw namedError(name);
 };
-
-async function eventually(check) {
-  for (let left = 200; ; left--) {
-    try {
-      return await check();
-    } catch (error) {
-      if (!left) throw error;
-      await delay(10);
-    }
-  }
-}
 
 async function setup(
   t,
@@ -575,18 +570,27 @@ test('failed checks are repeated without an online event, one request at a time'
   const { plugin, server, ws } = lab;
   await lab.ready();
   server.reply = offline;
+  waits = [];
+  t.after(() => (waits = undefined));
+  // The host starts to wait when it has nothing more to ask.
+  const waitOf = async ms => {
+    const isIt = wait => wait.ms === ms;
+    await eventually(() => assert.equal(waits.filter(isIt).length, 1));
+    return waits.splice(waits.findIndex(isIt), 1)[0];
+  };
   const handles = await Promise.all(
     Object.keys(docs).map(key => plugin.docs.get(ws, key))
   );
+  const canWrite = () => handles.map(handle => handle.canWrite);
+  assert.deepEqual(canWrite(), [false, false, false]);
+  const first = await waitOf(1000);
   server.calls.length = 0;
-  await delay(1200);
+  first.end();
+  const second = await waitOf(2000);
   assert.equal(server.calls.length, 1);
   server.reply = undefined;
-  await delay(2300);
-  assert.deepEqual(
-    handles.map(handle => handle.canWrite),
-    [true, true, true]
-  );
+  second.end();
+  await eventually(() => assert.deepEqual(canWrite(), [true, true, true]));
 });
 
 test('a server that never answers gives a read-only handle that recovers', async t => {
@@ -1426,6 +1430,14 @@ test('what only owners and admins may do is asked for each time', async t => {
   server.reply = offline;
   assert.equal(await define(), true);
   assert.equal(await binding.managePermission(workspace), undefined);
+
+  // A slow server gets longer here than for what a plugin asks.
+  const late = Promise.withResolvers();
+  server.reply = (_, answer) => late.promise.then(answer);
+  const slow = binding.managePermission(workspace);
+  assert.equal(await define(), true);
+  late.resolve();
+  assert.equal(await slow, true);
 
   // Somebody else is the owner now, and this page has not heard of it.
   server.reply = undefined;

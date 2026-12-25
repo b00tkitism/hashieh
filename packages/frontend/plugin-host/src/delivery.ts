@@ -42,7 +42,8 @@ function deliveryError(name: string | null | undefined, message: string) {
         : name === 'DOC_REMOVED' || isRefusal(name)
           ? 'permission_denied'
           : 'unavailable';
-  return new PluginError(code, message);
+  // What the browser says about a full disk is often no more than "Unknown error".
+  return new PluginError(code, code === 'quota' ? '' : message);
 }
 
 function localProblem({ localError }: DocState) {

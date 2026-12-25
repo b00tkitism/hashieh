@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import { createHost, fixture, id } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
+import { until } from './until.mjs';
 
 // The store retries after seconds. Its clock runs faster here, and its timers
 // do not keep the process alive.
@@ -20,16 +21,6 @@ const app = await loadModule(
   { target: 'es2022' }
 );
 const named = (name, message) => Object.assign(new Error(message), { name });
-
-async function until(check, message) {
-  for (let i = 0; i < 400; i++) {
-    if (await check()) {
-      return;
-    }
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-  assert.fail(message ?? check.toString());
-}
 
 let spaces = 0;
 /** One device with the real store behind a worker, and a server to fail. */
@@ -278,7 +269,7 @@ test('a full disk is reported, the edit is kept and saved later, and other notes
   app.write(1);
   await until(() => app.last().status === 'failed');
   assert.equal(app.last().error.code, 'quota');
-  assert.equal(app.last().error.message, 'No space left');
+  assert.equal(app.last().error.message, 'Storage is full');
   assert.equal(app.last().savedLocally, 0);
   await until(() => sync.at(-1)?.localErrorMessage === 'No space left');
   assert.equal(sync.at(-1).updating, true);
