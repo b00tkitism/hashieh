@@ -56,6 +56,7 @@ import {
   projectActionEventToChatEvent,
   projectActionResultToAssistantTurn,
 } from '../../plugins/copilot/runtime/action-output-projector';
+import type { CapabilityRuntime } from '../../plugins/copilot/runtime/capability-runtime';
 import { ActionStreamHost } from '../../plugins/copilot/runtime/hosts/action-stream-host';
 import { AttachmentAdmissionHost } from '../../plugins/copilot/runtime/hosts/attachment-admission';
 import { ConversationHost } from '../../plugins/copilot/runtime/hosts/conversation-host';
@@ -64,7 +65,7 @@ import {
   isRouteUnavailable,
   mapNativeSemanticError,
 } from '../../plugins/copilot/runtime/native-errors';
-import type { PromptRuntime } from '../../plugins/copilot/runtime/prompt-runtime';
+import { PromptRuntime } from '../../plugins/copilot/runtime/prompt-runtime';
 import {
   collectAttachmentFootnotes,
   collectDocumentFootnotes,
@@ -825,6 +826,58 @@ test('a member who left the workspace may take no further AI step', async t => {
   await runtime.assertAccess({ ...options, session: 'session' });
   t.deepEqual(checked.at(-1), [scope, ['session']]);
 });
+
+for (const [name, tool, args] of [
+  ['docCompose', 'doc_compose', { title: 'Tea', userPrompt: 'asked' }],
+  ['codeArtifact', 'code_artifact', { title: 'Tea', userPrompt: 'asked' }],
+  [
+    'sectionEdit',
+    'section_edit',
+    { section: 'one', instructions: 'two', document: 'three' },
+  ],
+  ['conversationSummary', 'conversation_summary', { focus: 'one' }],
+] as const) {
+  test(`the model that ${tool} asks learns what the person asked for`, async t => {
+    const asked: Parameters<CapabilityRuntime['text']>[] = [];
+    const prompts = new PromptRuntime(new PromptService(), {
+      text: async (...input: Parameters<CapabilityRuntime['text']>) => {
+        asked.push(input);
+        return 'answer';
+      },
+    } as unknown as CapabilityRuntime);
+    const unused = {} as never;
+    const runtime = new ToolRuntime(
+      unused,
+      unused,
+      unused,
+      unused,
+      unused,
+      prompts,
+      unused,
+      unused,
+      unused,
+      unused
+    );
+    const { signal } = new AbortController();
+    const tools = await runtime.getTools(
+      { user: 'user', session: 'session', signal, tools: [name] },
+      'model'
+    );
+    await tools[tool].execute?.(args, {
+      signal,
+      messages: [{ role: 'user', content: 'four' }],
+    });
+    const [[, messages, options]] = asked;
+    const text = messages.map(({ content }) => content).join('\n');
+    const words =
+      tool === 'conversation_summary' ? ['one', 'four'] : Object.values(args);
+    for (const word of words.filter(word => word !== 'Tea')) {
+      t.regex(text, new RegExp(`\\b${word}\\b`));
+    }
+    t.like(options, { user: 'user', session: 'session' });
+    t.is(options?.signal, signal);
+  });
+}
 
 test('plugin tools require a live lease, validated arguments and existing reading controls', async t => {
   let available = false;

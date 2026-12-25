@@ -10,6 +10,7 @@ import { DelegatedEditorService } from '../delegated/service';
 import {
   type CopilotChatOptions,
   type CopilotChatTools,
+  type PromptMessage,
 } from '../providers/types';
 import { ArtifactRetrievalService } from '../retrieval/artifact';
 import { DocumentRetrievalService } from '../retrieval/document';
@@ -99,9 +100,11 @@ export class ToolRuntime {
     }
     const runPromptText = (
       promptName: string,
-      params: Record<string, unknown>
+      params: Record<string, unknown>,
+      { appendMessages }: { appendMessages?: PromptMessage[] } = {}
     ) =>
       this.promptRuntime.runText(promptName, params, {
+        appendMessages,
         providerOptions: {
           user: options.user,
           session: options.session,
