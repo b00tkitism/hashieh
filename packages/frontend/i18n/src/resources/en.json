@@ -1716,7 +1716,7 @@
   "com.affine.plugins.review.publisher": "Written by the publisher, not checked by AFFiNE",
   "com.affine.plugins.review.breaks": "{{name}} will stop: it needs {{provider}} {{range}}, and this change leaves {{version}}.",
   "com.affine.plugins.review.may-reload": "AFFiNE may load again to finish this. You then come back here.",
-  "com.affine.plugins.review.earlier": "You approved these plugins for an earlier version of AFFiNE, which ran other plugin files than this one. That is why they wait for your approval once more. Nothing is lost: your notes and everything the plugins saved are still there.",
+  "com.affine.plugins.review.earlier": "You approved it for an earlier version of AFFiNE, so it waits for your approval once more. Nothing is lost: what it saved is still there.",
   "com.affine.plugins.update.provider": "Waits for your decision about {{name}} {{version}}",
   "com.affine.plugins.update.revoked": "Your plugin server marked this version as unsafe, so it does not run.",
   "com.affine.plugins.update.revoked-before": "Your plugin server marked version {{version}} as unsafe, so it does not run.",

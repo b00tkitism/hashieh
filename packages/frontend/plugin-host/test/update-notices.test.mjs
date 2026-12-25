@@ -177,6 +177,7 @@ test('approvals from before SDK 1.0 are updates, not new installations', async t
   await device.approvedEarlier(dependencyId, '1.2.0', {}, 'disabled:sha256:');
   device.release(id, '1.9.1', { capabilities: ['workspace.write', 'storage'] });
   device.publish(dependencyId, '1.2.0');
+  device.publish('org.example.first', '1.0.0');
   let { host, errors } = await device.start();
   assert.deepEqual(errors, []);
   // Changed files never run without a new approval.
@@ -188,9 +189,18 @@ test('approvals from before SDK 1.0 are updates, not new installations', async t
   const { dialog, accept, answer } = await review(
     t,
     host,
-    host.proposeChanges([id, dependencyId])
+    host.proposeChanges([id, dependencyId, 'org.example.first'])
   );
-  const [updated, off] = dialog.querySelectorAll('.ext-review-item');
+  const [updated, off, first] = dialog.querySelectorAll('.ext-review-item');
+  // Each plugin says it for itself, because it is not true for all of them.
+  for (const [item, says] of [
+    [updated, true],
+    [off, true],
+    [first, false],
+  ]) {
+    assert.equal(/for an earlier version/.test(item.textContent), says);
+    assert.equal(/New installation/.test(item.textContent), !says);
+  }
   assert.match(updated.textContent, /1\.7\.0 → 1\.9\.1/);
   const warnings = [...updated.querySelectorAll('.ext-review-warning')];
   assert.equal(warnings.length, 1);
@@ -202,14 +212,42 @@ test('approvals from before SDK 1.0 are updates, not new installations', async t
   assert.match(off.textContent, /1\.2\.0 → 1\.2\.0/);
   assert.match(off.textContent, /stays turned off/);
   assert.equal(off.querySelector('.ext-review-warning'), null);
-  assert.doesNotMatch(dialog.textContent, /New installation/);
-  assert.match(dialog.textContent, /Nothing is lost/);
   accept.click();
   await host.applyChanges(await answer);
   ({ host } = await device.start());
   assert.equal(host.entries.get(id).source.enabled, true);
   assert.equal(host.entries.get(dependencyId).source.enabled, false);
   assert.equal(host.entries.get(dependencyId).source.installed, true);
+});
+
+test('the advice to update an earlier plugin needs a version that runs here', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  for (const affine of ['>=0.27.0', '>=9.0.0']) {
+    const device = createDevice(root);
+    await device.approvedEarlier(id, '1.7.0');
+    device.release(id, '1.9.1', { engines: { affine } });
+    const { host } = await device.start();
+    const { PluginRow } = await loadModule(
+      '../src/plugin-row.tsx',
+      { React },
+      {
+        react: React,
+        '@affine/i18n': { I18n, useI18n: () => I18n },
+        './runtime': { host, usePluginRevision: () => 0 },
+      }
+    );
+    const row = renderToStaticMarkup(
+      React.createElement(PluginRow, {
+        entry: host.entries.get(id),
+        blocked: host.enableIssues().get(id),
+        runtime: host,
+      })
+    );
+    const runs = affine === '>=0.27.0';
+    assert.equal(row.includes('Update to use this plugin again'), runs);
+    assert.equal(row.includes('Requires AFFiNE'), !runs);
+  }
 });
 
 test('a server for earlier apps is one sentence, and approvals wait for the next one', async () => {

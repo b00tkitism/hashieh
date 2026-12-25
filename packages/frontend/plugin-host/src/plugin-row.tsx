@@ -240,6 +240,9 @@ export function PluginRow({
   const published = runtime.published.get(manifest.id);
   // It is approved, but nothing runs until the user decides about an update.
   const paused = runtime.isPaused(entry);
+  // No advice to update to a version that does not run here.
+  const pausedText =
+    paused && (source.why === 'revoked' || source.keep || !stuck);
   const kind =
     source.updateFrom && classifyChange(source.updateFrom, manifest.version);
   const changelog = changelogText(manifest, source.updateFrom);
@@ -474,7 +477,7 @@ export function PluginRow({
           </button>
         )}
       </div>
-      {paused && kind && (
+      {pausedText && kind && (
         <p className="ext-note">
           {changeLabel(kind)}{' '}
           {source.why === 'revoked'

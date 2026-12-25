@@ -2982,7 +2982,7 @@
   "com.affine.plugins.review.publisher": "由发布者撰写，未经 AFFiNE 审核",
   "com.affine.plugins.review.breaks": "{{name}} 将停止：它需要 {{provider}} {{range}}，而此更改后为 {{version}}。",
   "com.affine.plugins.review.may-reload": "AFFiNE 可能会重新加载以完成此操作，之后会返回此处。",
-  "com.affine.plugins.review.earlier": "你之前是为较早版本的 AFFiNE 批准这些插件的，当时运行的插件文件与现在不同，因此它们需要你再批准一次。没有丢失任何内容：你的笔记和插件保存的所有内容都还在。",
+  "com.affine.plugins.review.earlier": "你之前是为较早版本的 AFFiNE 批准它的，因此它需要你再批准一次。没有丢失任何内容：它保存的内容仍然保留。",
   "com.affine.plugins.update.provider": "等待你对 {{name}} {{version}} 的决定",
   "com.affine.plugins.update.revoked": "插件服务器已将此版本标记为不安全，因此不会运行。",
   "com.affine.plugins.update.revoked-before": "插件服务器已将版本 {{version}} 标记为不安全，因此不会运行。",

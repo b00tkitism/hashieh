@@ -221,6 +221,9 @@ function describe(item: ReviewItem, name: HTMLElement) {
     kind.className = 'ext-review-warning';
   }
   box.append(heading, kind);
+  if (isEarlier) {
+    box.append(element('p', I18n['com.affine.plugins.review.earlier']()));
+  }
   const reason = reasonLabel(item.because);
   if (reason) {
     box.append(element('p', reason));
@@ -474,18 +477,11 @@ export async function reviewChanges(
   title: string,
   confirmLabel: string
 ) {
-  const items = reviewItems(host, proposed);
-  const earlier = items.some(
-    ({ previous }) => previous?.sdkVersion === beforeSdk
-  );
   const ids = await reviewPlugins({
     title,
     confirmLabel,
-    note: [
-      ...(earlier ? [I18n['com.affine.plugins.review.earlier']()] : []),
-      I18n['com.affine.plugins.review.may-reload'](),
-    ].join(' '),
-    items,
+    note: I18n['com.affine.plugins.review.may-reload'](),
+    items: reviewItems(host, proposed),
     check(ids) {
       const { issues, broken } = host.checkChanges(
         proposed.filter(({ id }) => ids.includes(id))

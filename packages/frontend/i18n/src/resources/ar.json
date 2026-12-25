@@ -3001,7 +3001,7 @@
   "com.affine.plugins.review.publisher": "كتبه الناشر ولم يتحقق منه AFFiNE",
   "com.affine.plugins.review.breaks": "ستتوقف {{name}}: تحتاج {{provider}} {{range}}، وهذا التغيير يترك {{version}}.",
   "com.affine.plugins.review.may-reload": "قد يُعاد تحميل AFFiNE لإكمال ذلك، ثم تعود إلى هنا.",
-  "com.affine.plugins.review.earlier": "وافقت على هذه الإضافات لإصدار أقدم من AFFiNE كان يشغّل ملفات إضافات غير ملفات هذا الإصدار، ولهذا تنتظر موافقتك مرة أخرى. لم يضع شيء: ملاحظاتك وكل ما حفظته الإضافات ما زال موجودًا.",
+  "com.affine.plugins.review.earlier": "وافقت عليها لإصدار أقدم من AFFiNE، ولهذا تنتظر موافقتك مرة أخرى. لم يضع شيء: ما حفظته ما زال موجودًا.",
   "com.affine.plugins.update.provider": "بانتظار قرارك بشأن {{name}} {{version}}",
   "com.affine.plugins.update.revoked": "وسم خادم الإضافات هذا الإصدار بأنه غير آمن، فلا يعمل.",
   "com.affine.plugins.update.revoked-before": "وسم خادم الإضافات الإصدار {{version}} بأنه غير آمن، فلا يعمل.",

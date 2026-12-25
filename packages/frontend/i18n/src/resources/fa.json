@@ -2500,7 +2500,7 @@
   "com.affine.plugins.review.publisher": "نوشته ناشر، بررسی‌نشده توسط AFFiNE",
   "com.affine.plugins.review.breaks": "{{name}} متوقف می‌شود: به {{provider}} {{range}} نیاز دارد و این تغییر {{version}} را باقی می‌گذارد.",
   "com.affine.plugins.review.may-reload": "شاید AFFiNE برای تمام کردن این کار دوباره بارگذاری شود. بعد به همین‌جا برمی‌گردید.",
-  "com.affine.plugins.review.earlier": "این افزونه‌ها را برای نسخه‌ای قدیمی‌تر از AFFiNE تأیید کرده بودید که فایل‌های دیگری را اجرا می‌کرد. برای همین یک بار دیگر منتظر تأیید شما هستند. چیزی از دست نرفته است: یادداشت‌ها و همه چیزهایی که افزونه‌ها ذخیره کرده‌اند سر جایشان هستند.",
+  "com.affine.plugins.review.earlier": "آن را برای نسخه‌ای قدیمی‌تر از AFFiNE تأیید کرده بودید. برای همین یک بار دیگر منتظر تأیید شما است. چیزی از دست نرفته است: آنچه ذخیره کرده بود سر جایش است.",
   "com.affine.plugins.update.provider": "منتظر تصمیم شما درباره {{name}} {{version}} است",
   "com.affine.plugins.update.revoked": "سرور افزونه شما این نسخه را ناامن علامت زده است، بنابراین اجرا نمی‌شود.",
   "com.affine.plugins.update.revoked-before": "سرور افزونه شما نسخه {{version}} را ناامن علامت زده است، بنابراین اجرا نمی‌شود.",

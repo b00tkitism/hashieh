@@ -7128,7 +7128,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.review.may-reload"](): string;
     /**
-      * `You approved these plugins for an earlier version of AFFiNE, which ran other plugin files than this one. That is why they wait for your approval once more. Nothing is lost: your notes and everything the plugins saved are still there.`
+      * `You approved it for an earlier version of AFFiNE, so it waits for your approval once more. Nothing is lost: what it saved is still there.`
       */
     ["com.affine.plugins.review.earlier"](): string;
     /**
