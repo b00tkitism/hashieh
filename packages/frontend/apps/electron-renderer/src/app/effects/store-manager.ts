@@ -52,9 +52,7 @@ function createStoreManagerClient() {
 export function setupStoreManager(framework: Framework) {
   const storeManagerClient = createStoreManagerClient();
   setTelemetryTransport(storeManagerClient.telemetry);
-  window.addEventListener('beforeunload', () => {
-    storeManagerClient.dispose();
-  });
+  storeManagerClient.disposeWithPage();
   window.addEventListener('focus', () => {
     storeManagerClient.resume();
   });

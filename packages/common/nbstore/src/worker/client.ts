@@ -146,6 +146,18 @@ export class StoreManagerClient {
     });
   }
 
+  /**
+   * Dispose when the page goes away for good. `beforeunload` is too early for
+   * that: the user can still answer "Stay" to a warning about unsaved work, and
+   * nothing they write after that would be stored.
+   */
+  disposeWithPage(page: EventTarget = window) {
+    page.addEventListener('pagehide', event => {
+      // The browser may show a page again that it only keeps in its cache.
+      if (!(event as PageTransitionEvent).persisted) this.dispose();
+    });
+  }
+
   pause() {
     this.connections.forEach(connection => {
       connection.store.pauseSync().catch(err => {

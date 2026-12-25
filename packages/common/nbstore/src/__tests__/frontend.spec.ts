@@ -11,6 +11,7 @@ import { BroadcastChannelAwarenessStorage } from '../impls/broadcast-channel/awa
 import { IndexedDBDocStorage } from '../impls/idb';
 import { AwarenessSyncImpl } from '../sync/awareness';
 import { DocSyncImpl } from '../sync/doc';
+import { StoreManagerClient } from '../worker/client';
 import { expectYjsEqual } from './utils';
 
 test.each([false, true])(
@@ -445,4 +446,22 @@ test('a doc that this device cannot load or save is kept and tried again, while 
     other.destroy();
     storage.connection.disconnect();
   }
+});
+
+test('storing goes on after "Stay" and in a page that the browser keeps', () => {
+  const call = vitest.fn(async (_op: string, ..._args: unknown[]) => {});
+  const manager = new StoreManagerClient({
+    call,
+  } as unknown as ConstructorParameters<typeof StoreManagerClient>[0]);
+  manager.open('store', {} as Parameters<StoreManagerClient['open']>[1]);
+  const page = new EventTarget();
+  const closed = () => call.mock.calls.filter(([op]) => op === 'close').length;
+  manager.disposeWithPage(page);
+  page.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  page.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+  expect(closed()).toBe(0);
+  page.dispatchEvent(
+    Object.assign(new Event('pagehide'), { persisted: false })
+  );
+  expect(closed()).toBe(1);
 });

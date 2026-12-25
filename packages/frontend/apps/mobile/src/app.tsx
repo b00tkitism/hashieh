@@ -35,9 +35,7 @@ if (window.SharedWorker) {
   storeManagerClient = new StoreManagerClient(new OpClient(worker));
 }
 setTelemetryTransport(storeManagerClient.telemetry);
-window.addEventListener('beforeunload', () => {
-  storeManagerClient.dispose();
-});
+storeManagerClient.disposeWithPage();
 
 const framework = new Framework();
 configureCommonModules(framework);

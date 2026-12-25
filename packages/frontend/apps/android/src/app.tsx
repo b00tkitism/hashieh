@@ -85,9 +85,7 @@ import {
 
 const storeManagerClient = createStoreManagerClient();
 setTelemetryTransport(storeManagerClient.telemetry);
-window.addEventListener('beforeunload', () => {
-  storeManagerClient.dispose();
-});
+storeManagerClient.disposeWithPage();
 
 const framework = new Framework();
 configureCommonModules(framework);

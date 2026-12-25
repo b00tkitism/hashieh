@@ -40,9 +40,7 @@ if (
   storeManagerClient = new StoreManagerClient(new OpClient(worker));
 }
 setTelemetryTransport(storeManagerClient.telemetry);
-window.addEventListener('beforeunload', () => {
-  storeManagerClient.dispose();
-});
+storeManagerClient.disposeWithPage();
 window.addEventListener('focus', () => {
   storeManagerClient.resume();
 });
