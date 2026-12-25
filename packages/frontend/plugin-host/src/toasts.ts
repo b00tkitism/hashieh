@@ -282,6 +282,9 @@ function createStack() {
   }
   let avoided: Element | undefined;
   let frame = 0;
+  // A test can take its page away before the observer has reported the last
+  // change.
+  const page = window;
   function reset() {
     avoided = undefined;
     for (const name of ['inset', 'width', 'max-width', 'max-height']) {
@@ -394,11 +397,14 @@ function createStack() {
   }
   function avoidSoon(event?: Event) {
     // Someone who scrolls the messages themselves is reading them.
-    if (event?.target instanceof Node && root.contains(event.target)) {
+    // The target can also be the window, which has no `closest`.
+    if (
+      (event?.target as Partial<Element> | null)?.closest?.('.ext-toast-list')
+    ) {
       return;
     }
-    window.cancelAnimationFrame(frame);
-    frame = window.requestAnimationFrame(avoid);
+    page.cancelAnimationFrame(frame);
+    frame = page.requestAnimationFrame(avoid);
   }
   const moves = ['scroll', 'transitionend', 'animationend', 'resize'];
   list.addEventListener('mouseleave', () => avoidSoon());
@@ -449,7 +455,7 @@ function createStack() {
       for (const name of moves) {
         window.removeEventListener(name, avoidSoon, true);
       }
-      window.cancelAnimationFrame(frame);
+      page.cancelAnimationFrame(frame);
       reset();
       root.remove();
     }
