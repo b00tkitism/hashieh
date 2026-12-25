@@ -304,6 +304,32 @@ class UpgradeTest(Fork):
         message, folder = self.stop(moved, "file")
         shutil.rmtree(folder)
 
+    def test_a_change_stays_in_its_function_when_all_move_up_by_one(self):
+        def functions(names, changed=None):
+            return "".join(f"fn {name} {{\n  a\n  b\n  c\n  {'OURS' if name == changed else 'LIMIT'}\n}}\n"
+                           for name in names.split())
+
+        # Git takes this for four new names, not for one function less and one more.
+        old, new = functions("one two three four"), functions("one three four five")
+        right = functions("one three four five", "three")
+        self.grow({"file": old}, {"chat": "fork\n"})
+        first = self.correct(self.upstream({"up": "1\n"}), {"file": functions("one two three four", "three")})
+        # AFFiNE did the same to the next function, which git takes for this one.
+        twice = self.upstream({"file": functions("one three four five", "four")}, first)
+        message, folder = self.stop(twice, "file")
+        self.assertIn("Is it in the right place?", message)
+        shutil.rmtree(folder)
+        target = self.upstream({"file": new}, first)
+        message, folder = self.stop(target, "file")
+        self.assertIn("Is it in the right place?", message)
+        self.answer(folder, {"file": right})
+        # Git joins a change of the fork itself by another method, which is right here.
+        self.release = self.commit({"file": functions("one two three four", "three")})
+        shutil.rmtree(self.repo / SAVED)
+        self.release = self.commit({}, "-A", ".")
+        rehearse(self.repo, target, "ext-upgrade-right")
+        self.assertEqual(self.show("ext-upgrade-right", "file"), right.rstrip())
+
     def test_a_result_that_somebody_rewrote_is_refused(self):
         target = self.upstream({"up": "1\n"})
         rehearse(self.repo, target, "ext-upgrade-first")
@@ -808,12 +834,12 @@ class World:
         self.count += 1
         right, new = self.right(old), str(self.count)
         for kind, number, name, value in old["places"]:
-            if kind == "method" and chance.random() < .07:
+            if kind == "method" and chance.random() < .15:
                 continue
             if chance.random() < .25:
-                value = chance.choice((self.start.get(number, "0"), right[number], new, new))
+                value = chance.choice((self.start.get(number, "0"), right[number], new, new, "fix(0)"))
             places.append((kind, number, name + "x" * (kind == "method" and chance.random() < .1), value))
-            if kind == "method" and chance.random() < .1:
+            if kind == "method" and chance.random() < .2:
                 places.append(("method", 100 * self.count + len(places), "", "0"))
         last, other = old["last"], old["other"]
         if chance.random() < .2:
@@ -845,7 +871,7 @@ class World:
 
     def run(self, action, target, branch):
         """Run a command, and answer until it is done. Return whether it asked."""
-        test, repo, now = self.test, self.test.repo, self.versions[target]
+        test, repo, now, goes_on = self.test, self.test.repo, self.versions[target], self.random.random() < .2
         for asked in range(5):
             try:
                 action()
@@ -857,7 +883,7 @@ class World:
                     with test.assertRaises(RuntimeError):
                         go_on(repo, folder, (), None)
                     folder, = test.kept.iterdir()
-                if self.random.random() < .1:
+                if goes_on and asked == 0:
                     self.fork_goes_on()
                 if "other" in stop.files and self.random.random() < .4:
                     # From now on, AFFiNE's file is right.

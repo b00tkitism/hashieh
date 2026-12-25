@@ -317,20 +317,22 @@ OTHER = "it is in the file, but the conflict is not the same as then. Is it stil
 AFTER = "it is not in the file, because another one already clashes. This was decided:"
 
 
-def unclear(repo, now, old, decided, algorithm="myers"):
+def unclear(repo, now, old, decided, merged, algorithm="myers"):
     """Whether git can have put a change into a wrong place, because others look like it.
 
     The changed lines have to stand in the file as it is now, once, together with so
     many lines before and after them that neither file has these in a second place.
+    And that is where the change has to be in the merged file.
     """
-    then, here = split_lines(text_of(repo, old)), split_lines(text_of(repo, now))
+    then, here, new, result = (split_lines(text_of(repo, side)) for side in (old, now, decided, merged))
 
     def changed(side):
         rows = git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-indent-heuristic",
                    "--diff-algorithm=" + algorithm, old.split()[1], side.split()[1], raw=True)
-        for first, size in re.findall(rb"^@@ -(\d+)(?:,(\d+))? ", rows, re.M):
-            first = int(first) - (size != b"0")
-            yield first, first + int(size or 1)
+        for row in re.findall(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", rows, re.M):
+            sizes = [int(size or 1) for size in row[1::2]]
+            starts = [int(first) - (size != 0) for first, size in zip(row[::2], sizes)]
+            yield starts[0], starts[0] + sizes[0], starts[1], starts[1] + sizes[1]
 
     def places(lines, part):
         return sum(lines[at:at + len(part)] == part for at in range(len(lines) - len(part) + 1))
@@ -338,14 +340,24 @@ def unclear(repo, now, old, decided, algorithm="myers"):
     def unique(part):
         return places(then, part) == 1 and places(here, part) < 2
 
-    theirs = list(changed(now))
-    for first, after in changed(decided):
-        if any(start <= after and first <= end for start, end in theirs):
-            # Git joins what both sides did to the same lines only if it is the same.
+    theirs, ours = list(changed(now)), list(changed(decided))
+    for number, (first, after, new_first, new_after) in enumerate(ours):
+        same = any(start <= after and first <= end for start, end, *_ in theirs)
+        if same and has_markers(b"".join(result)):
             continue
         start = next((at for at in range(first - 1, 0, -1) if unique(then[at:first])), 0)
         end = next((at for at in range(after + 1, len(then)) if unique(then[after:at])), len(then))
-        if places(here, then[start:end]) != 1:
+        # The same lines in the decided file, with all of its changes that touch them.
+        for a, b, c, d in reversed(ours[:number]):
+            if b > start:
+                start, new_first, first = min(start, a), c, a
+        for a, b, c, d in ours[number + 1:]:
+            if a < end:
+                end, new_after, after = max(end, b), d, b
+        block = new[new_first - (first - start):new_after + (end - after)]
+        # Git joins what both sides did to the same lines only if it is the same. Then AFFiNE has it already.
+        if places(here, then[start:end]) != (not same) or places(result, block) != places(here, block) + (not same) or (
+                same and not places(here, block)):
             return True
     return False
 
@@ -376,12 +388,11 @@ def join(repo, now, old, decided):
     found = f"{modes[2] if modes[0] == modes[1] else modes[0]} {store(repo, merged)}"
     if re.search(rb"^<{19} now\r?$", merged, re.M):
         return found, CLASH
-    if found == now:
-        return now, None
     # What git's merge of the two sides left open has to be the same question.
-    if [row[2:] for row in conflicts(text_of(repo, now))] != [row[2:] for row in conflicts(text_of(repo, old))]:
+    questions = [[row[2:] for row in conflicts(text_of(repo, side))] for side in (now, old)]
+    if found != now and questions[0] != questions[1]:
         return found, OTHER
-    return found, UNCLEAR if unclear(repo, now, old, decided) else None
+    return found, UNCLEAR if unclear(repo, now, old, decided, found) else None
 
 
 def difference(old, new):
@@ -601,7 +612,9 @@ def settle(repo, source, release, target):
     conflicting -= {path for path in changes if path not in reasons and not has_markers(content(repo, start, path))}
     for path in paths(repo, base, release) & paths(repo, base, target) - {COUNTS, PROJECT}:
         old, now, ours = (entry(repo, commit, path) for commit in (base, target, release))
-        if all(side.startswith("100") for side in (old, now, ours)) and unclear(repo, now, old, ours, "histogram"):
+        merged = entry(repo, tree, path)
+        if all(side.startswith("100") for side in (old, now, ours, merged)) and (
+                unclear(repo, now, old, ours, merged, "histogram")):
             conflicting.add(path)
             sides[path] = {1: old, 2: now, 3: ours}
             reasons.setdefault(path, []).append("our change: " + UNCLEAR)

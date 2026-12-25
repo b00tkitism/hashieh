@@ -83,7 +83,7 @@ It stops if the numbers of the two parsers could be mixed up, if a change of our
 
 **There is one rule for everything a person decided.** `upgrades/<AFFiNE commit>/<path of the file>.patch` holds the whole file that the person started from, packed, and the change to the file that they made of it. The next move lets git join three texts: the file as it is now, the one from then, and the one decided on. If git finds no conflict, the result is used, and the tool says what AFFiNE did to the file. Otherwise it asks and shows the old decision. The same goes for corrections with `--result` and `--continue`.
 
-Git can put a change into a wrong place without a conflict, for example if AFFiNE adds a second method that looks the same. So the tool also asks if the changed lines, with enough lines around them to tell them apart, are not in the file exactly once. It checks git's own merge of the fork in the same way. This is sometimes one question too many. A file that was deleted, moved, replaced by a link or is not text is decided as a whole.
+Git can put a change into a wrong place without a conflict, for example if AFFiNE adds a second method that looks the same. So the tool takes enough lines around each change to tell its place apart from similar ones. It asks if this place is not in the file exactly once, or if git put the change somewhere else. It checks git's own merge of the fork in the same way. This is sometimes one question too many. A file that was deleted, moved, replaced by a link or is not text is decided as a whole.
 
 `--note` explains a decision for the next person. A decision is only used as long as its patch leads to the file that was decided on. If you edit or damage one, the tool names it. Delete the file to be asked again.
 
