@@ -19,32 +19,50 @@ import {
 
 const logger = new DebugLogger('affine:removed-notes');
 
-/** Listed, but the browser has removed their notes. They would never load. */
-async function findRemovedLocalWorkspaces() {
+/** Local workspaces that may have no notes any more. The next page looks. */
+const suspectsKey = 'affine-removed-notes';
+
+function getSuspects(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(suspectsKey) ?? '[]');
+  } catch {
+    return [];
+  }
+}
+
+function setSuspects(ids: Iterable<string>) {
+  try {
+    const all = [...new Set(ids)];
+    if (all.length) localStorage.setItem(suspectsKey, JSON.stringify(all));
+    else localStorage.removeItem(suspectsKey);
+  } catch (error) {
+    logger.error('Failed to note removed notes', error);
+  }
+}
+
+async function findWorkspacesWithNotes(ids: string[]) {
   const databases = await indexedDB.databases();
   const names = new Set(databases.map(({ name }) => name));
   // Old workspaces share one database until they are opened.
-  if (names.has('affine-local')) return [];
-  const removed: string[] = [];
-  for (const id of getLocalWorkspaceIds()) {
-    if (names.has(`local:workspace:${id}`)) {
-      const storage = new IndexedDBDocStorage({
-        id,
-        flavour: 'local',
-        type: 'workspace',
-        readonlyMode: true,
-      });
-      storage.connection.connect();
-      try {
-        await storage.connection.waitForConnected();
-        if (await storage.getDoc(id)) continue;
-      } finally {
-        storage.connection.disconnect();
-      }
+  if (names.has('affine-local')) return new Set(ids);
+  const found = new Set<string>();
+  for (const id of ids) {
+    if (!names.has(`local:workspace:${id}`)) continue;
+    const storage = new IndexedDBDocStorage({
+      id,
+      flavour: 'local',
+      type: 'workspace',
+      readonlyMode: true,
+    });
+    storage.connection.connect();
+    try {
+      await storage.connection.waitForConnected();
+      if (await storage.getDoc(id)) found.add(id);
+    } finally {
+      storage.connection.disconnect();
     }
-    removed.push(id);
   }
-  return removed;
+  return found;
 }
 
 type WithFile = BlockComponent & { resourceController: ResourceController };
@@ -57,7 +75,6 @@ type WithFile = BlockComponent & { resourceController: ResourceController };
 export class RemovedNotesService extends Service {
   readonly state$ = new LiveData<RemovedDataState>(null);
 
-  private removed: string[] = [];
   private readonly kept: { obj: Workspace; release: () => void }[] = [];
 
   constructor(
@@ -78,10 +95,11 @@ export class RemovedNotesService extends Service {
       this.update(state);
       this.state$.next(state);
     });
-    window.addEventListener('pagehide', this.unlist);
     window.addEventListener('storage', this.list);
+    this.unlistRemoved().catch(error =>
+      logger.error('Failed to look for notes', error)
+    );
     this.disposables.push(() => {
-      window.removeEventListener('pagehide', this.unlist);
       window.removeEventListener('storage', this.list);
       subscription.unsubscribe();
       this.update(null);
@@ -115,9 +133,7 @@ export class RemovedNotesService extends Service {
       window.removeEventListener('beforeunload', this.warn);
     }
     if (state === 'asking') {
-      findRemovedLocalWorkspaces()
-        .then(ids => (this.removed = ids))
-        .catch(error => logger.error('Failed to look for notes', error));
+      setSuspects([...getSuspects(), ...getLocalWorkspaceIds()]);
     }
     if (state === 'keep') {
       this.list();
@@ -131,12 +147,28 @@ export class RemovedNotesService extends Service {
     event.returnValue = true;
   };
 
-  /** Who leaves without keeping the notes must not come back to nothing. */
-  private readonly unlist = () => {
-    if (this.state$.value === 'asking' || this.state$.value === 'reload') {
-      setLocalWorkspaceIds(ids => ids.filter(id => !this.removed.includes(id)));
-    }
-  };
+  /**
+   * Who left without keeping the notes must not come back to nothing. A page
+   * that leaves cannot know whether another tab keeps them, so the next one
+   * asks the database.
+   */
+  private async unlistRemoved() {
+    const suspects = getSuspects();
+    if (!suspects.length) return;
+    const found = await findWorkspacesWithNotes(suspects);
+    // Another tab that still has them lists them again, and suspects them.
+    const removed = getLocalWorkspaceIds().filter(
+      id => suspects.includes(id) && !found.has(id)
+    );
+    setSuspects(getSuspects().filter(id => !suspects.includes(id)));
+    if (!removed.length) return;
+    setLocalWorkspaceIds(ids => ids.filter(id => !removed.includes(id)));
+    // It may have stored them, and closed or forgotten them, in the meantime.
+    const again = await findWorkspacesWithNotes(removed);
+    if (again.size) setLocalWorkspaceIds(ids => [...ids, ...again]);
+    if (this.state$.value === 'keep') this.list();
+    this.workspaceList.list.revalidate();
+  }
 
   /**
    * What is open here stays in the list of workspaces, although that was
@@ -148,7 +180,9 @@ export class RemovedNotesService extends Service {
     const missing = this.kept
       .filter(({ obj }) => obj.flavour === 'local' && !listed.has(obj.id))
       .map(({ obj }) => obj.id);
-    if (missing.length) setLocalWorkspaceIds([...listed, ...missing]);
+    if (!missing.length) return;
+    setSuspects([...getSuspects(), ...missing]);
+    setLocalWorkspaceIds([...listed, ...missing]);
   };
 
   /** Images and other files that the open notes show. */
