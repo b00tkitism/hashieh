@@ -36,9 +36,11 @@ import {
   type CopilotStructuredOptions,
   type ModelAttachmentCapability,
   type ModelConditions,
+  type PromptAttachment,
   type PromptMessage,
   type StreamObject,
 } from '../providers/types';
+import { promptAttachmentMimeType } from '../providers/utils';
 import type { CopilotToolSet } from '../tools';
 import type { DocSource } from '../tools/types';
 import {
@@ -51,7 +53,12 @@ import {
   CopilotRuntimeEventConsumer,
 } from './copilot-runtime-event-consumer';
 import { AttachmentAdmissionHost } from './hosts/attachment-admission';
-import { mapAnswerError, mapNativeSemanticError } from './native-errors';
+import {
+  isRouteUnavailable,
+  mapAnswerError,
+  mapNativeSemanticError,
+  picturesUnsupported,
+} from './native-errors';
 import {
   buildCanonicalNativeRequest,
   buildCanonicalNativeStructuredRequest,
@@ -87,6 +94,39 @@ const attachmentCapability = {
   sourceKinds: ['url', 'data', 'bytes', 'file_handle'],
   allowRemoteUrls: true,
 } satisfies ModelAttachmentCapability;
+
+const isPicture = (attachment: PromptAttachment) =>
+  (promptAttachmentMimeType(attachment) ?? 'image/').startsWith('image/');
+
+const hasPicture = ({ attachments }: PromptMessage) =>
+  !!attachments?.some(isPicture);
+
+/**
+ * Undefined if the last question is about its picture. The model has to know
+ * that there was one, and a message must not become empty.
+ */
+function withoutPictures(
+  messages: PromptMessage[],
+  isSelectionInText: boolean
+) {
+  const question = messages.findLastIndex(({ role }) => role === 'user');
+  const isQuestionChanged = question >= 0 && hasPicture(messages[question]);
+  if (isQuestionChanged && !isSelectionInText) return;
+  return {
+    isQuestionChanged,
+    messages: messages.map(message =>
+      hasPicture(message)
+        ? {
+            ...message,
+            content: `${message.content}\n\n(A picture was here. You cannot see it.)`,
+            attachments: message.attachments?.filter(
+              attachment => !isPicture(attachment)
+            ),
+          }
+        : message
+    ),
+  };
+}
 
 @Injectable()
 export class CapabilityRuntime {
@@ -283,15 +323,57 @@ export class CapabilityRuntime {
     messages: PromptMessage[],
     options: RuntimeOptions
   ) {
-    const { request, toolSet } = await this.prepareChat(messages, options);
-    return {
-      request,
-      stream: await this.dispatch(slot, cond, request, options, {
+    const start = async (messages: PromptMessage[]) => {
+      const { request, toolSet } = await this.prepareChat(messages, options);
+      const stream = await this.dispatch(slot, cond, request, options, {
         maxSteps: this.generationLimits.maxToolSteps,
         messages,
         toolSet,
-      }),
+      });
+      return { request, stream };
     };
+    const { request, stream } = await start(messages);
+    return {
+      request,
+      stream: messages.some(hasPicture)
+        ? this.retryWithoutPictures(stream, async error => {
+            // Nothing was sent if there is no route. Is it because of them?
+            if (!isRouteUnavailable(error)) return;
+            await this.assertRoute(slot, cond, options);
+            const text = withoutPictures(messages, !!options.selectionInText);
+            if (!text) throw picturesUnsupported(error);
+            if (text.isQuestionChanged) options.onPicturesLeftOut?.();
+            return (await start(text.messages)).stream;
+          })
+        : stream,
+    };
+  }
+
+  /**
+   * Without this, a model that takes only text could not answer any question of
+   * a chat in which there was a picture once.
+   */
+  private async *retryWithoutPictures<Event>(
+    stream: AsyncGenerator<Event>,
+    retry: (error: unknown) => Promise<AsyncGenerator<Event> | undefined>
+  ): AsyncGenerator<Event> {
+    let events = stream;
+    let first: IteratorResult<Event>;
+    try {
+      first = await events.next();
+    } catch (error) {
+      const next = await retry(error);
+      if (!next) throw error;
+      events = next;
+      first = await events.next();
+    }
+    try {
+      if (first.done) return;
+      yield first.value;
+      yield* events;
+    } finally {
+      await events.return(undefined);
+    }
   }
 
   private async dispatch(
@@ -471,7 +553,15 @@ export class CapabilityRuntime {
       responseContract: contract,
       attachmentCapability,
     });
-    const result = (await this.execute(slot, request, cond, options)) as {
+    const result = (await this.execute(slot, request, cond, options).catch(
+      async error => {
+        if (messages.some(hasPicture) && isRouteUnavailable(error)) {
+          await this.assertRoute(slot, cond, options);
+          throw picturesUnsupported(error);
+        }
+        throw error;
+      }
+    )) as {
       output_json?: unknown;
       output_text: string;
     };

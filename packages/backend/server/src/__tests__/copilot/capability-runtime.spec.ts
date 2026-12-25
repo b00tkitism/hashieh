@@ -220,7 +220,9 @@ test('a user who lost access costs no further model request', async assertion =>
 
 for (const [message, kind] of [
   ['upstream returned status 401: Your key sk-secret is invalid', 'key'],
+  ['upstream returned status 400: private text', 'request'],
   ['upstream returned status 402: private text', 'credit'],
+  ['upstream returned status 404: private text', 'request'],
   ['upstream returned status 429: private text', 'limit'],
   ['upstream returned status 503: private text', 'unavailable'],
   ['http transport error: private host', 'unreachable'],

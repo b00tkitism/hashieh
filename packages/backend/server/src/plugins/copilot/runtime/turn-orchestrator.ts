@@ -22,6 +22,9 @@ import {
   preparePluginChat,
 } from './plugin-chat';
 
+/** For the person who waits for the answer. It is not stored with the chat. */
+export type AnswerNotice = { type: 'notice'; notice: 'pictures-left-out' };
+
 @Injectable()
 export class TurnOrchestrator {
   constructor(
@@ -90,6 +93,9 @@ export class TurnOrchestrator {
           managedTargetId: routeTargetId,
           quotaBackedRoutesAllowed: prepared.quotaBackedRoutesAllowed,
           retrievalScope: prepared.latestTurn?.scopeSnapshot?.retrieval,
+          selectionInText: ['selectedMarkdown', 'selectedSnapshot'].some(
+            key => !!prepared.latestTurn?.metadata[key]
+          ),
           featureKind:
             selection.responseMode === 'image'
               ? 'image'
@@ -306,13 +312,21 @@ export class TurnOrchestrator {
     finalMessage: ReturnType<ChatSession['finish']>,
     options: Record<string, unknown>,
     wasAborted: () => boolean
-  ): AsyncIterableIterator<StreamObject> {
+  ): AsyncIterableIterator<StreamObject | AnswerNotice> {
     const chunks: StreamObject[] = [];
+    let isIncomplete = false;
+    const onPicturesLeftOut = () => {
+      isIncomplete = true;
+    };
     for await (const chunk of this.runtime.streamObject(
       conditions,
       finalMessage,
-      options
+      { ...options, onPicturesLeftOut }
     )) {
+      if (isIncomplete) {
+        isIncomplete = false;
+        yield { type: 'notice', notice: 'pictures-left-out' };
+      }
       chunks.push(chunk);
       yield chunk;
     }

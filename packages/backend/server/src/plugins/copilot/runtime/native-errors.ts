@@ -14,12 +14,20 @@ export type ProviderFailure =
   | 'credit'
   | 'limit'
   | 'unavailable'
-  | 'unreachable';
+  | 'unreachable'
+  /** It did not take the request, for example because of the model's name. */
+  | 'request'
+  /** No model takes pictures. This one never reached a provider. */
+  | 'pictures';
 
 const PROVIDER_STATUS: Record<string, ProviderFailure> = {
+  400: 'request',
   401: 'key',
   402: 'credit',
   403: 'key',
+  404: 'request',
+  413: 'request',
+  422: 'request',
   429: 'limit',
 };
 
@@ -55,6 +63,17 @@ export function mapAnswerError(error: unknown, source = 'server'): unknown {
     (message !== undefined && providerFailure(message, source)) ||
     mapNativeSemanticError(error)
   );
+}
+
+/** A question that only its picture explains, and no model that can see it. */
+export function picturesUnsupported(cause: unknown) {
+  const error = new CopilotProviderSideError({
+    provider: 'server',
+    kind: 'pictures' satisfies ProviderFailure,
+    message: 'no model takes pictures',
+  });
+  error.cause = cause;
+  return error;
 }
 
 /** Too many requests for the moment, whether already mapped or not. */
