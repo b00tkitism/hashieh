@@ -7,7 +7,11 @@ by every later run. See tools/extensions/README.md.
 """
 
 import argparse
+import base64
+import contextlib
 import difflib
+import functools
+import hashlib
 import json
 import math
 import os
@@ -16,13 +20,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[3]
 UPSTREAM = "https://github.com/toeverything/AFFiNE.git"
 HOST = "packages/frontend/plugin-host/"
 SAVED = HOST + "upgrades/"
-REVIEWED = "reviewed.txt"
+LIMITS = "limits.json"
 WORKSPACE = {"yarn.lock", "tools/utils/src/workspace.gen.ts"}
 PROJECT = "packages/frontend/apps/ios/App/App.xcodeproj/project.pbxproj"
 RESOURCES = "packages/frontend/i18n/src/resources/"
@@ -32,10 +37,23 @@ PATCHES = ".yarn/patches/"
 STAGES = {"host": None, "seams": "seams", "distribution": "shift"}
 SHA = re.compile("[0-9a-f]{40}")
 RUST = "packages/backend/native/src/"
-PARSER = RUST + "runtime/storage_runtime/doc_blob_refs.rs"
 PLUGIN_REFS = RUST + "runtime/plugin_blob_refs.rs"
-OURS, OLD, SPLIT, THEIRS = b"<<<<<<< AFFiNE\n", b"||||||| before\n", b"=======\n", b">>>>>>> fork\n"
-STATE = "affine-upgrade.json"
+OURS, OLD, SPLIT, THEIRS = b"<<<<<<< AFFiNE", b"||||||| before", b"=======", b">>>>>>> fork"
+# The marks around a saved decision are longer, because git's can stand inside them.
+LONG = 19
+MARKERS = re.compile(rb"^(?:(?:<{7}|\|{7}|>{7}) (?:AFFiNE|before|fork)|"
+                     rb"(?:<{19}|\|{19}|>{19}) (?:now|then|decided)|={19})\r?$", re.M)
+EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+STATE, WORK = "affine-upgrade.json", ".git/saved"
+HOW_TO_DECIDE = """The merged files are in this folder, which is kept:
+  {}
+1. Correct each file of the first list there. Between <<<<<<< AFFiNE and >>>>>>> fork stand AFFiNE's
+   new text, the text before, and ours. Write what does both, and remove the marker lines.
+   You can change other files too. Name a new one with git add.
+2. This saves the decisions in upgrades/ and finishes the move:
+     {}
+   Add --drop <file> for each file of ours that is no longer needed. It becomes AFFiNE's file.
+   Explain the decisions for the next person: --note "<text>\""""
 
 
 class NeedsPerson(RuntimeError):
@@ -57,7 +75,7 @@ def git(repo, *args, check=True, ok=(0,), stdin=None, raw=False, date=None):
         ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false",
          "-c", "commit.gpgSign=false", *args],
         cwd=repo, env=env, capture_output=True, timeout=600,
-        input=stdin.encode("utf-8", "surrogateescape") if stdin is not None else None,
+        input=stdin.encode("utf-8", "surrogateescape") if isinstance(stdin, str) else stdin,
     )
     out, error = (data.decode("utf-8", "surrogateescape") for data in (result.stdout, result.stderr))
     if result.returncode not in ok:
@@ -68,45 +86,50 @@ def git(repo, *args, check=True, ok=(0,), stdin=None, raw=False, date=None):
 
 
 def resolve(repo, target):
-    if SHA.fullmatch(target):
-        if not git(repo, "rev-parse", "--verify", "-q", target + "^{commit}", check=False):
-            git(repo, "fetch", "--no-tags", UPSTREAM, target)
-        return git(repo, "rev-parse", "--verify", target + "^{commit}")
-    ref = target if target.startswith("refs/tags/") else "refs/heads/" + target
-    git(repo, "check-ref-format", ref)
-    rows = git(repo, "ls-remote", "--refs", "--exit-code", UPSTREAM, ref)
-    matches = [sha for sha, name in map(str.split, rows.splitlines()) if name == ref]
-    if len(matches) != 1 or not SHA.fullmatch(matches[0]):
-        raise RuntimeError("Cannot pin the requested upstream ref")
-    pinned = matches[0]
-    if not git(repo, "rev-parse", "--verify", "-q", pinned + "^{commit}", check=False):
+    """Return the commit ID of a branch, a tag or a commit of AFFiNE."""
+    if not SHA.fullmatch(target) or git(repo, "cat-file", "-e", target, check=False) is None:
+        ref = target if SHA.fullmatch(target) or target.startswith("refs/tags/") else "refs/heads/" + target
         git(repo, "fetch", "--no-tags", UPSTREAM, ref)
-        # Compare the advertised object before peeling an annotated tag.
-        # A forced update may have removed the advertised object altogether.
-        if git(repo, "rev-parse", "--verify", "FETCH_HEAD") != pinned:
-            raise RuntimeError("Upstream changed during fetch. Retry with a consistent base.")
-    return git(repo, "rev-parse", pinned + "^{commit}")
+        target = "FETCH_HEAD"
+    return git(repo, "rev-parse", "--verify", target + "^{commit}")
 
 
 def paths(repo, before, after):
-    names = git(repo, "diff", "--no-renames", "--name-only", "-z", before, after)
-    return set(filter(None, names.split("\0")))
+    """Return the files that differ. Saved decisions are never a change of the fork."""
+    names = git(repo, "diff", "--no-renames", "--name-only", "-z", before, after).split("\0")
+    return {name for name in names if name and not name.startswith(SAVED)}
+
+
+@functools.lru_cache(maxsize=16)
+def files(repo, tree):
+    """Return {path: "<mode> <blob>"} of a tree, given by its ID."""
+    rows = git(repo, "ls-tree", "-r", "-z", tree).split("\0")
+    return {path: " ".join(row.split()[::2]) for row, path in (row.split("\t", 1) for row in rows if row)}
 
 
 def entry(repo, tree, path):
-    """Return "<mode> <blob>" of a file in a tree, or "none"."""
-    row = git(repo, "ls-tree", "-z", tree, "--", path)
-    return " ".join(row.split("\t")[0].split()[::2]) if row else "none"
+    return files(repo, tree).get(path, "none")
 
 
-def content(repo, tree, path):
-    found = entry(repo, tree, path)
+def text_of(repo, found):
+    """Return the bytes of an ordinary file, or None."""
     return git(repo, "cat-file", "blob", found.split()[1], raw=True) if found.startswith("100") else None
 
 
-def snapshot(repo):
-    # Everything here was written by this command, also where .gitignore matches.
-    git(repo, "add", "-A", "-f", ".")
+def content(repo, tree, path):
+    return text_of(repo, entry(repo, tree, path))
+
+
+def store(repo, data):
+    return git(repo, "hash-object", "-w", "--stdin", stdin=data)
+
+
+def edit(repo, tree, changes):
+    """Return the ID of the tree with these {path: "<mode> <blob>" or "none"}."""
+    git(repo, "read-tree", tree)
+    gone = "0 " + "0" * 40
+    git(repo, "update-index", "--replace", "-z", "--index-info", stdin="".join(
+        f"{gone if found == 'none' else found}\t{path}\0" for path, found in changes.items()))
     return git(repo, "write-tree")
 
 
@@ -114,15 +137,15 @@ def is_ancestor(repo, old, new):
     return git(repo, "merge-base", "--is-ancestor", old, new, check=False) is not None
 
 
+def command(*words):
+    return " ".join(["python3 -B", HOST + "upgrade.py", *map(str, words)])
+
+
 # The fork's own history
 
 
 def fork_base(repo, release):
-    """Return AFFiNE's commit below the fork.
-
-    Published history only grows, so the base cannot be a fixed distance from
-    the release. It is the parent of the one commit that added the host.
-    """
+    """Return AFFiNE's commit below the fork: the parent of the one commit that added the host."""
     added = git(repo, "log", "--full-history", "--diff-filter=A", "--format=%H", release,
                 "--", HOST + "package.json").split()
     if len(added) != 1:
@@ -135,21 +158,15 @@ def fork_series(repo, release):
     base = fork_base(repo, release)
     series = git(repo, "rev-list", "--reverse", "--topo-order", "--parents", base + ".." + release)
     commits = [line.split() for line in series.splitlines()]
-    parent = base
-    for row in commits:
-        if row[1:] != [parent]:
-            raise RuntimeError("Expected linear history above the upstream base")
-        parent = row[0]
+    if [row[1:] for row in commits] != [[parent] for parent in [base, *(row[0] for row in commits[:-1])]]:
+        raise RuntimeError("Expected linear history above the upstream base")
     if len(commits) < len(STAGES):
         raise RuntimeError("Expected commits in this order: host, seams, distribution")
-    for stage, (commit, parent) in zip(STAGES, commits):
-        files = paths(repo, parent, commit)
-        host_files = {name for name in files if name.startswith(HOST)}
-        if stage == "host":
-            valid = HOST + "package.json" in files and files - host_files <= WORKSPACE
-        else:
-            valid = host_files == {HOST + "test/" + STAGES[stage] + ".test.mjs"}
-        if not valid:
+    for (stage, test), (commit, parent) in zip(STAGES.items(), commits):
+        changed = paths(repo, parent, commit)
+        own = {name for name in changed if name.startswith(HOST)}
+        if not (own == {f"{HOST}test/{test}.test.mjs"} if test else
+                HOST + "package.json" in own and changed - own <= WORKSPACE):
             raise RuntimeError(f"Unexpected {stage} boundary in {commit}")
     return base, commits
 
@@ -158,36 +175,30 @@ def write_layers(repo, base, commits, target, tree):
     """Write the merged tree as one commit for each layer. Every file has one layer."""
     release = commits[-1][0]
     _, seams, distribution = [paths(repo, parent, commit) for commit, parent in commits[:3]]
+    tests = {f"{HOST}test/{test}.test.mjs": stage for stage, test in STAGES.items()}
 
     def layer(path):
-        for stage, test in STAGES.items():
-            if test and path == HOST + "test/" + test + ".test.mjs":
-                return stage
-        if path.startswith(HOST) or path in WORKSPACE:
-            return "host"
+        if path in tests or path.startswith(HOST) or path in WORKSPACE:
+            return tests.get(path, "host")
         # Fixes after the first three commits can add files that none of them has.
         shipping = path in distribution or path.startswith((".github/", "tools/extensions/"))
         return "distribution" if shipping and path not in seams else "seams"
 
-    rows = git(repo, "ls-tree", "-r", "-z", tree).split("\0")
-    files = {row.split("\t", 1)[1]: row.split("\t")[0].split() for row in rows if row}
-    changed = sorted(paths(repo, target, tree))
+    changed = {path: entry(repo, tree, path) for path in sorted({*files(repo, tree), *files(repo, target)})
+               if entry(repo, tree, path) != entry(repo, target, path)}
     authors = git(repo, "log", "--format=%(trailers:key=Co-Authored-By)", base + ".." + release)
     trailers = "\n".join(sorted(set(filter(None, authors.splitlines()))))
     date = git(repo, "log", "-1", "--format=%cI", release)
     head, stages = target, []
     for stage, (commit, _) in zip(STAGES, commits):
-        own = [path for path in changed if layer(path) == stage]
+        own = {path: found for path, found in changed.items() if layer(path) == stage}
         if not own:
             raise RuntimeError(f"Nothing is left of the {stage} layer")
-        git(repo, "read-tree", head)
-        gone = "0 " + "0" * 40
-        git(repo, "update-index", "-z", "--index-info", stdin="".join(
-            f"{' '.join(files[path][::2]) if path in files else gone}\t{path}\0" for path in own))
         message = (git(repo, "log", "-1", "--format=%s", commit) + f"\n\nThe {stage} layer of {release}, "
-                   f"which has {len(commits)} commits on\nAFFiNE {base}. Moved to\nAFFiNE {target}.\n\n{trailers}\n")
+                   f"which has {len(commits)} commits on\nAFFiNE {base}. Moved to\nAFFiNE {target},\n"
+                   f"as tree {tree}.\n\n{trailers}\n")
         # A fixed date gives the same commit on every machine.
-        head = git(repo, "commit-tree", git(repo, "write-tree"), "-p", head, stdin=message, date=date)
+        head = git(repo, "commit-tree", edit(repo, head, own), "-p", head, stdin=message, date=date)
         stages.append(dict(stage=stage, commit=head, files=len(own)))
     if git(repo, "rev-parse", head + "^{tree}") != tree:
         raise RuntimeError("The three layers do not add up to the merged tree")
@@ -199,7 +210,7 @@ def write_layers(repo, base, commits, target, tree):
 
 
 def merge(repo, base, target, release):
-    """Merge the whole fork. Return the tree, the conflicting files and git's reasons."""
+    """Merge the whole fork. Return the tree, the conflicting files, and git's reasons if more than text conflicts."""
     # The names are what git writes beside the conflict markers.
     for name, commit in (("before", base), ("AFFiNE", target), ("fork", release)):
         git(repo, "update-ref", "refs/heads/" + name, commit)
@@ -215,40 +226,21 @@ def merge(repo, base, target, release):
     while at < len(fields) and fields[at].strip():
         count = int(fields[at])
         kind, text = fields[at + count + 1:at + count + 3]
-        if kind.startswith("CONFLICT") and kind != "CONFLICT (contents)":
+        if kind.startswith("CONFLICT") and kind not in ("CONFLICT (contents)", "CONFLICT (add/add)"):
             for path in fields[at + 1:at + count + 1]:
-                reasons.setdefault(path, []).append(text.strip())
+                reasons.setdefault(path, []).append(" ".join(text.split()))
         at += count + 3
     return fields[0], sides, reasons
 
 
-def reconcile_versions(repo, sides):
-    # Accept only disjoint numeric version and branding edits. Compare the
-    # original bytes, including line endings, and refuse mode changes.
-    if set(sides) != {1, 2, 3} or any(not side.startswith("100644 ") for side in sides.values()):
-        return False
-    version = re.compile(rb"\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION) = \d+(?:\.\d+)*;")
-    brand = re.compile(rb"\s*(DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER) = [^;]+;")
-    lines = [git(repo, "cat-file", "blob", sides[stage].split()[1], raw=True).splitlines(keepends=True)
-             for stage in (1, 2, 3)]
-    if len(set(map(len, lines))) != 1:
-        return False
-    merged = []
-    counts = [0, 0]
-    for old, new, fork in zip(*lines, strict=True):
-        if old != new and old != fork:
-            return False
-        for i, (other, pattern) in enumerate(((new, version), (fork, brand))):
-            if old != other:
-                a, b = pattern.fullmatch(old.rstrip()), pattern.fullmatch(other.rstrip())
-                if not a or not b or a[1] != b[1]:
-                    return False
-                counts[i] += 1
-        merged.append(new if old == fork else fork)
-    if not all(counts):
-        return False
-    (repo / PROJECT).write_bytes(b"".join(merged))
-    return True
+def merge_settings(repo, sides):
+    """Join AFFiNE's versions and our branding, which stand on neighbouring lines, if no line changed on both sides."""
+    if len(sides) != 3 or len({side.split()[0] for side in sides.values()}) != 1:
+        return None
+    old, new, ours = (text_of(repo, sides[stage]).splitlines(keepends=True) for stage in (1, 2, 3))
+    if not len(old) == len(new) == len(ours) or any(len({*row}) == 3 for row in zip(old, new, ours)):
+        return None
+    return b"".join(theirs if own == before else own for before, theirs, own in zip(old, new, ours))
 
 
 def split_lines(data):
@@ -260,6 +252,7 @@ def conflicts(data):
     """Return (first line, line after, AFFiNE's text, old text, our text) for each conflict."""
     found, lines, marks = [], split_lines(data), {}
     for number, line in enumerate(lines):
+        line = line.rstrip(b"\r\n")
         if line == OURS:
             marks = {OURS: number}
         elif line in (OLD, SPLIT) and OURS in marks:
@@ -272,12 +265,13 @@ def conflicts(data):
 
 
 def has_markers(data):
-    return any(line in (OURS, OLD, THEIRS) for line in split_lines(data or b""))
+    return bool(MARKERS.search(data or b""))
 
 
 NUMBER = re.compile(rb"(.*\bconst )PARSER_VERSION: i32 = (\d+);\n")
 OWN_NUMBER = re.compile(rb"const AFFINE_PARSER_VERSION: i32 = (\d+);")
-OWN_FORMULA = re.compile(rb"(.*\bconst )PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION \* 1_000_000 \+ AFFINE_PARSER_VERSION;")
+OWN_FORMULA = re.compile(rb"(.*\bconst )PARSER_VERSION: i32 = "
+                         rb"PLUGIN_PARSER_VERSION \* 1_000_000 \+ AFFINE_PARSER_VERSION;")
 
 
 def raise_parser_version(data):
@@ -295,92 +289,99 @@ def raise_parser_version(data):
     return b"".join(lines)
 
 
-def translation_counts(repo):
+def translation_counts(repo, tree):
     """Match the percentages written by packages/frontend/i18n/build.ts."""
-    files = (repo / RESOURCES).glob("*.json")
-    keys = {file.stem: set(json.loads(file.read_text("utf-8"))) for file in files}
+    keys = {path[len(RESOURCES):-len(".json")]: set(json.loads(content(repo, tree, path)))
+            for path in files(repo, tree) if path.startswith(RESOURCES) and path.endswith(".json")}
     counts = {}
-    for language in json.loads(git(repo, "show", "HEAD:" + COUNTS)).keys() | keys.keys():
-        if language in keys:
-            parent, _, variant = language.partition("-")
-            own = keys[language] | (keys.get(parent, set()) if variant else set())
-            # The generator rounds this same floating-point expression.
-            counts[language] = min(math.ceil(len(own) / len(keys["en"]) * 100), 100)
+    for language in keys:
+        parent, _, variant = language.partition("-")
+        own = keys[language] | (keys.get(parent, set()) if variant else set())
+        # The generator rounds this same floating-point expression.
+        counts[language] = min(math.ceil(len(own) / len(keys["en"]) * 100), 100)
     return json.dumps(dict(sorted(counts.items(), key=lambda row: row[0] + ".json")), indent=2) + "\n"
 
 
 # Saved decisions: upgrades/<AFFiNE commit>/<path of the file>.patch
 #
-# Each is the difference between git's merge, with its conflict markers, and the
-# right file. For every file only the last decision counts. It is used if it fits
-# as a whole, in the place and for the conflict it was made for. If not, a person
-# has to decide, so that no decision gets lost or replaced by an older one.
+# Each holds the whole file that the person started from, and the patch to the
+# file that was decided on. There is one rule for using it, and for everything
+# else that a person changed: git joins it with the file as it is now. If that is
+# not certain to be right, the person is asked.
 
 
-def read_saved(file):
-    """Return the lines above the diff, as a dictionary, and the (heading, old, new) hunks."""
-    head, _, diff = file.read_bytes().partition(b"\ndiff --git ")
-    facts = dict(line.split(": ", 1) for line in head.decode().splitlines() if ": " in line)
-    if mode := re.search(rb"^new (?:file )?mode (\d+)$", diff, re.M):
-        facts["Mode"] = mode[1].decode()
-    hunks, lines, at = [], split_lines(diff), 0
-    while at < len(lines):
-        size = re.match(rb"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@ ?(.*)", lines[at])
-        at += 1
-        if not size:
-            continue
-        want, sides = [int(count or 1) for count in size.groups()[:2]], ([], [])
-        while any(want) or lines[at:at + 1] and lines[at].startswith(b"\\"):
-            sign, text = lines[at][:1], lines[at][1:]
-            for side, other in enumerate((b"+", b"-")):
-                if sign == b"\\" and last != other:
-                    sides[side][-1] = sides[side][-1][:-1]
-                elif sign not in (b"\\", other):
-                    sides[side].append(text)
-                    want[side] -= 1
-            last, at = sign, at + 1
-        hunks.append((size[3], *sides))
-    return facts, hunks
+CLASH = "the same lines have changed since. All versions stand between the marks <<< now, ||| then and >>> decided"
+WHOLE = "the file was deleted, replaced or changed its kind, so nothing was done. This was decided:"
+UNCLEAR = "it is in the file, but the lines around it are not unique or have changed. Is it in the right place?"
+OTHER = "it is in the file, but the conflict is not the same as then. Is it still right?"
+AFTER = "it is not in the file, because another one already clashes. This was decided:"
 
 
-def heading(lines, at):
-    """Return what git writes behind @@: the function, class or section that a place is in."""
-    return next((line[:80].rstrip() for line in reversed(lines[:at]) if re.match(rb"[A-Za-z_$]", line)), b"")
+def unclear(repo, now, old, decided, algorithm="myers"):
+    """Whether git can have put a change into a wrong place, because others look like it.
 
-
-def fit(data, hunks):
-    """Replace each hunk that occurs exactly once, below the same heading.
-
-    A hunk that AFFiNE has by now needs nothing. Return the text and the hunks
-    that do not fit.
+    The changed lines have to stand in the file as it is now, once, together with so
+    many lines before and after them that neither file has these in a second place.
     """
-    if data is None:
-        new_file = len(hunks) == 1 and not hunks[0][1]
-        return (b"".join(hunks[0][2]), []) if new_file else (None, hunks)
-    lines, found, left = split_lines(data), [], []
-    for title, old, new in hunks:
-        for side in filter(None, (old, new)):
-            places = [at for at in range(len(lines) - len(side) + 1) if lines[at:at + len(side)] == side]
-            if places:
-                break
-        else:
-            places = []
-        if len(places) != 1 or heading(lines, places[0]) != title or found and places[0] < found[-1][1]:
-            left.append((title, old, new))
-        else:
-            found.append((places[0], places[0] + len(side), new))
-    for first, after, new in reversed(found):
-        lines[first:after] = new
-    return b"".join(lines), left
+    then, here = split_lines(text_of(repo, old)), split_lines(text_of(repo, now))
+
+    def changed(side):
+        rows = git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-indent-heuristic",
+                   "--diff-algorithm=" + algorithm, old.split()[1], side.split()[1], raw=True)
+        for first, size in re.findall(rb"^@@ -(\d+)(?:,(\d+))? ", rows, re.M):
+            first = int(first) - (size != b"0")
+            yield first, first + int(size or 1)
+
+    def places(lines, part):
+        return sum(lines[at:at + len(part)] == part for at in range(len(lines) - len(part) + 1))
+
+    def unique(part):
+        return places(then, part) == 1 and places(here, part) < 2
+
+    theirs = list(changed(now))
+    for first, after in changed(decided):
+        if any(start <= after and first <= end for start, end in theirs):
+            # Git joins what both sides did to the same lines only if it is the same.
+            continue
+        start = next((at for at in range(first - 1, 0, -1) if unique(then[at:first])), 0)
+        end = next((at for at in range(after + 1, len(then)) if unique(then[after:at])), len(then))
+        if places(here, then[start:end]) != 1:
+            return True
+    return False
 
 
-def put(repo, path, found):
-    """Write "<mode> <blob>" or "none" to the folder."""
-    if found == "none":
-        (repo / path).unlink(missing_ok=True)
-    else:
-        git(repo, "update-index", "--add", "--cacheinfo", found.replace(" ", ",") + "," + path)
-        git(repo, "checkout-index", "-f", "--", path)
+def join(repo, now, old, decided):
+    """Do to the file as it is now what was done to the old one.
+
+    Return it as "<mode> <blob>" or "none", and the reason if a person has to look at it.
+    """
+    if now == old:
+        return decided, None
+    if decided in (now, old):
+        return now, None
+    if not all(side.startswith("100") for side in (now, old, decided)):
+        return now, WHOLE
+    modes = [side.split()[0] for side in (now, old, decided)]
+    if len(set(modes)) == 3:
+        return now, WHOLE
+    with tempfile.TemporaryDirectory() as folder:
+        names = [Path(folder, name) for name in ("now", "then", "decided")]
+        for name, side in zip(names, (now, old, decided)):
+            name.write_bytes(text_of(repo, side))
+        # Git returns the number of clashes, or 255 for a file that is not text.
+        merged = git(repo, "merge-file", "-p", "--zdiff3", f"--marker-size={LONG}", "-L", "now", "-L", "then",
+                     "-L", "decided", *map(str, names), ok=range(128), check=False, raw=True)
+    if merged is None:
+        return now, WHOLE
+    found = f"{modes[2] if modes[0] == modes[1] else modes[0]} {store(repo, merged)}"
+    if re.search(rb"^<{19} now\r?$", merged, re.M):
+        return found, CLASH
+    if found == now:
+        return now, None
+    # What git's merge of the two sides left open has to be the same question.
+    if [row[2:] for row in conflicts(text_of(repo, now))] != [row[2:] for row in conflicts(text_of(repo, old))]:
+        return found, OTHER
+    return found, UNCLEAR if unclear(repo, now, old, decided) else None
 
 
 def difference(old, new):
@@ -388,157 +389,153 @@ def difference(old, new):
     return [row for row in rows if not row.startswith("@@")]
 
 
-def saved_folders(repo, source, base, target):
-    """Return (folder, commit, place), the one that counts first, and the finished ones.
-
-    The place is "inside" the history of target, "later" or "apart" from it. What
-    is apart comes first, because AFFiNE rewrote its history or the target is a
-    release, and nobody has looked at that decision for this AFFiNE.
-    """
-    current, finished = [], []
-    for folder in sorted((source / SAVED).glob("[0-9a-f]" * 10)):
-        commit = git(repo, "rev-parse", "--verify", "-q", folder.name + "^{commit}", check=False)
-        if commit and is_ancestor(repo, commit, base):
-            finished.append(folder)
-            continue
-        place = ("apart" if not commit else "inside" if is_ancestor(repo, commit, target) else
-                 "later" if is_ancestor(repo, target, commit) else "apart")
-        age = int(git(repo, "rev-list", "--count", f"{base}..{commit}")) if commit else math.inf
-        current.append((("later", "inside", "apart").index(place), age, folder, commit, place))
-    current.sort(key=lambda row: row[:2], reverse=True)
-    return [row[2:] for row in current], finished
+def shown(repo, old, new):
+    """Describe a change of a file for a person."""
+    if new == "none" or old == new:
+        return ["(delete it)" if new == "none" else "(keep it as it is)"]
+    sides = [text_of(repo, side) or b"" for side in (old, new)]
+    if any(b"\0" in side for side in sides):
+        return ["(another file that is not text)"]
+    mode = [f"(file mode {new.split()[0]})"] * (old.split()[0] != new.split()[0] and old != "none")
+    return mode + difference(*(side.decode("utf-8", "replace") for side in sides))
 
 
-def use_saved(repo, folders, move, unsettled):
-    """Apply the last decision about each file. What cannot settle its file goes to unsettled.
-
-    Return the paths that decisions settle, those that we gave up, and what
-    AFFiNE did to each path.
-    """
-    last, settled, given_up, notes = {}, {}, set(), {}
-    for folder, commit, place in folders:
-        for file in sorted(folder.rglob("*.patch")):
-            path = file.relative_to(folder).as_posix()[:-len(".patch")]
-            if place == "later" and path not in unsettled:
-                print(f"Not used, because it was made for the later AFFiNE {folder.name}: {path}")
-            else:
-                last.setdefault(path, (folder.name, commit if place == "inside" else move["base"], place, file))
-    for path, (name, commit, place, file) in last.items():
-        facts, hunks = read_saved(file)
-        merged, data = entry(repo, move["start"], path), content(repo, move["start"], path)
-        if path not in unsettled:
-            hunks = [hunk for hunk in hunks if not has_markers(b"".join(hunk[1]))]
-            if not hunks and "Mode" not in facts and facts.get("Merged") != merged and (
-                    facts.get("Result", "as merged") == "as merged"):
-                print(f"Not needed, because git now joins the file by itself: {path} ({name})")
-                continue
-        conflict = move["reasons"].get(path, "")
-        now = entry(repo, move["target"], path)
-        notes[path] = [conflict] * bool(conflict)
-        if path in move["renamed"]:
-            notes[path].append("AFFiNE moved it to " + move["renamed"][path])
-        elif now != entry(repo, commit, path):
-            notes[path].append("AFFiNE deleted it" if now == "none" else "AFFiNE has changed it since. Read it too")
-        left, done = [], True
-        if "Result" in facts:
-            whole = done = facts["Merged"] == merged
-            found = merged if facts["Result"] == "as merged" else facts["Result"]
-        else:
-            result, left = fit(data, hunks)
-            whole, done = not left and not has_markers(result), len(left) < len(hunks) or not hunks
-            if result is not None:
-                blob = git(repo, "hash-object", "-w", "--stdin", stdin=result.decode("utf-8", "surrogateescape"))
-                found = facts.get("Mode", merged[:6]) + " " + blob
-            else:
-                done = False
-        if done:
-            put(repo, path, found)
-        if whole and facts.get("Conflict", "") == conflict and (place == "inside" or path in unsettled):
-            settled[path] = name
-            unsettled.pop(path, None)
-            if facts.get("Our change") == "dropped":
-                given_up.add(path)
-            continue
-        reasons = unsettled.setdefault(path, [])
-        reasons += [note for note in notes[path] if note not in reasons]
-        if place == "apart":
-            reasons.append(f"what was saved for {name} belongs to an AFFiNE that is not part of this one")
-        if done:
-            reasons.append(f"what was saved for {name} " + (
-                "fits, and is done. Is it still right?" if whole else "fits only in part, and that part is done"))
-        elif "Result" in facts:
-            reasons.append(f"what was saved for {name} was to " + {
-                "none": "delete it", "as merged": "keep what git made"}.get(facts["Result"], "take one side as it is"))
-        # Conflict markers show themselves. A saved change elsewhere in the file does not.
-        missing = [row for _, old, new in left if not has_markers(b"".join(old)) for row in difference(
-            *(b"".join(side).decode("utf-8", "replace") for side in (old, new)))]
-        if missing:
-            reasons.append("\n      ".join([f"this saved change for {name} no longer fits. Write it in by hand, or "
-                                           "decide that it is not needed:", *missing]))
-    return settled, given_up, notes
+def read_saved(repo, folder, base):
+    """Return {path: [decision, …]} for each decision that the fork does not contain yet."""
+    found = {}
+    for file in sorted(folder.rglob("*.patch")):
+        name, _, path = file.relative_to(folder).as_posix()[:-len(".patch")].partition("/")
+        text = file.read_bytes().decode("utf-8", "surrogateescape")
+        try:
+            # The note is a JSON string, so nothing in it can mean anything.
+            facts, end = json.JSONDecoder().raw_decode(text)
+            old = "none"
+            if facts["start"]:
+                mode, data = facts["start"]
+                old = f"{mode} {store(repo, zlib.decompress(base64.b85decode(data)))}"
+            tree = edit(repo, EMPTY, {path: old})
+            if text[end:].strip():
+                git(repo, "apply", "--cached", "--whitespace=nowarn", stdin=text[end + 1:])
+                tree = git(repo, "write-tree")
+            if files(repo, tree) != {key: found for key, found in {path: facts["decided"]}.items() if found != "none"}:
+                raise ValueError("the patch does not lead to the file that was decided on")
+            with contextlib.suppress(RuntimeError):
+                # AFFiNE can have rewritten its history. What is saved does not need the commit.
+                resolve(repo, facts["affine"])
+            if not is_ancestor(repo, facts["affine"], base):
+                found.setdefault(path, []).append(dict(
+                    facts, name=name, file=file, old=old,
+                    digest=hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()))
+        except (ValueError, KeyError, TypeError, zlib.error, RuntimeError) as error:
+            raise RuntimeError(f"{file} is damaged: {error}\nRestore it with git, or delete it to be asked again. "
+                               "Then run the same command again") from error
+    return found
 
 
-def save(repo, folder, move, final, path, dropped, note):
-    """Write one decision, and make sure that it leads to the same file again."""
-    start, conflict = move["start"], move["reasons"].get(path)
-    before, after = entry(repo, start, path), entry(repo, final, path)
-    head = [note] * bool(note) + [""] * bool(note) + ["Our change: dropped"] * dropped
-    head += [f"Conflict: {conflict}"] * bool(conflict)
-    data, wanted = content(repo, start, path), content(repo, final, path)
-    file = folder / (path + ".patch")
+def write_saved(repo, file, path, old, decided, facts):
+    start = None
+    if old != "none":
+        data = git(repo, "cat-file", "blob", old.split()[1], raw=True)
+        start = [old.split()[0], base64.b85encode(zlib.compress(data, 9)).decode()]
+    trees = [edit(repo, EMPTY, {path: side}) for side in (old, decided)]
+    diff = git(repo, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-renames",
+               "--src-prefix=a/", "--dst-prefix=b/", *trees, raw=True)
     file.parent.mkdir(parents=True, exist_ok=True)
-    if before != after and wanted is not None and before[:3] in ("100", "non"):
-        # Lines around a change make its place clear. Take more if it is not.
-        for around in (3, 12, 100_000):
-            diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", "--src-prefix=a/",
-                       "--dst-prefix=b/", f"-U{around}", start, final, "--", path, raw=True)
-            file.write_bytes("\n".join(head).encode() + b"\n" + diff)
-            facts, hunks = read_saved(file)
-            if ("Result" not in facts and fit(data, hunks) == (wanted, []) and
-                    facts.get("Mode", before[:6]) == after[:6]):
-                return
-    if before != after and after not in ("none", *move["sides"].get(path, {}).values()):
-        file.unlink()
-        raise RuntimeError(f"Cannot save {path} as text. Take the file of one side unchanged, or delete it")
-    result = "as merged" if before == after else after
-    file.write_text("\n".join([*head, "Merged: " + before, "Result: " + result]) + "\n")
+    text = json.dumps({**facts, "decided": decided, "start": start}, indent=2, ensure_ascii=False)
+    file.write_bytes(text.encode("utf-8", "surrogateescape") + b"\n" + diff)
+
+
+def use_saved(repo, move):
+    """Join every saved decision with the merged files. Add the tree and what is asked, settled or given up."""
+    changes, asked = {}, {path: list(reasons) for path, reasons in move["conflicts"].items()}
+    settled, given_up, again, notes = {}, set(), {}, {}
+    for path, rows in sorted(move["saved"].items()):
+        now, theirs = entry(repo, move["start"], path), entry(repo, move["target"], path)
+        whole = move["whole"].get(path)
+        if path in move["renamed"]:
+            notes[path] = ["AFFiNE moved it to " + move["renamed"][path]]
+        elif any(row["theirs"] != theirs for row in rows):
+            notes[path] = ["AFFiNE deleted it" if theirs == "none" else "AFFiNE has changed it since. Read it too"]
+        used, problems, clash = [], [], False
+        exact = next((row for row in rows if (row["old"], row["whole"]) == (now, whole)
+                      and not (row["dropped"] and row["decided"] != theirs)), None)
+        if exact:
+            now, used = exact["decided"], [exact["name"]]
+            # The person saw the other ones when this was decided.
+            rows = [row for row in rows if row is not exact and row["digest"] not in exact["seen"]]
+            given_up |= {path} if exact["dropped"] else set()
+        dropped = [row for row in rows if row["dropped"]]
+        if dropped:
+            # Whether our change is still not needed is one question for the whole file.
+            note = dropped[-1]["note"]
+            again[path] = (f": given up for AFFiNE {dropped[-1]['name']}, which has changed since"
+                           + f" ({note})" * bool(note))
+            now, rows = theirs, []
+        for row in rows:
+            found, problem = (now, AFTER) if clash else join(repo, now, row["old"], row["decided"])
+            if not problem and row["whole"] != whole and (whole or found != now):
+                problem = OTHER
+            clash |= problem == CLASH
+            if problem:
+                problems.append("\n      ".join([
+                    f"decided for AFFiNE {row['name']}" + f" ({row['note']})" * bool(row["note"]) + ": " + problem,
+                    *(shown(repo, row["old"], row["decided"]) if problem != CLASH else ())]))
+            elif found != now:
+                used.append(row["name"])
+            now = found
+        changes[path] = now
+        if problems or not dropped and (has_markers(text_of(repo, now)) or whole and not exact):
+            asked[path] = asked.get(path, []) + notes.get(path, []) + problems
+        else:
+            asked.pop(path, None)
+            if used:
+                settled[path] = ", ".join(used)
+    move.update(tree=edit(repo, move["start"], changes), asked=asked, settled=settled, given_up=given_up,
+                again=again, notes=notes)
 
 
 # What must never go wrong silently
 
 
-def check_parser_version(repo, target, tree):
-    """AFFiNE's number and ours must never mean different things.
+def wrong_numbers(repo, target, tree):
+    """AFFiNE's number and ours must never mean different things. Return what is wrong for a file.
 
     The server stores the number beside the list of files that a document uses,
     and deletes files on the word of a list with its own number.
     """
     if entry(repo, tree, PLUGIN_REFS) == "none":
-        return
-    numbers = [NUMBER.fullmatch(line) for line in split_lines(content(repo, target, PARSER) or b"")]
-    theirs = [int(match[2]) for match in numbers if match]
-    text = content(repo, tree, PARSER) or b""
-    own, formula = OWN_NUMBER.findall(text), OWN_FORMULA.findall(text)
-    if len(theirs) != 1 or theirs[0] >= 1_000_000:
-        raise RuntimeError(f"Cannot find AFFiNE's PARSER_VERSION in {PARSER}. If it moved, move our "
-                           "number with it and correct PARSER in upgrade.py")
-    if own != [b"%d" % theirs[0]] or len(formula) != 1:
-        raise RuntimeError(
-            f"{PARSER} must contain exactly these two lines, or the server can delete files of plugins:\n"
-            f"  const AFFINE_PARSER_VERSION: i32 = {theirs[0]};\n"
-            "  const PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION * 1_000_000 + AFFINE_PARSER_VERSION;")
+        return {}
+    rows = [git(repo, "grep", "-E", "PARSER_VERSION: i32 =", place, "--", RUST, check=False) or ""
+            for place in (target, tree)]
+    theirs, own = ([row.split(":", 2)[1:] for row in side.splitlines()] for side in rows)
+    numbers = [int(match[2]) for _, line in theirs if (match := NUMBER.fullmatch(line.encode() + b"\n"))]
+    formulas = [path for path, line in own if OWN_FORMULA.search(line.encode())]
+    path = formulas[0] if formulas else PLUGIN_REFS
+    if len(numbers) != 1 or numbers[0] >= 1_000_000:
+        return {path: f"AFFiNE has {len(numbers)} lines with a PARSER_VERSION, not one below a million. Correct NUMBER "
+                      "in upgrade.py and commit that on the release branch"}
+    ours = [int(match[1]) for _, line in own if (match := OWN_NUMBER.search(line.encode()))]
+    if len(formulas) != 1 or ours != numbers:
+        return {path: "our Rust code must contain exactly these two lines, or the server can delete files of plugins:\n"
+                      f"      const AFFINE_PARSER_VERSION: i32 = {numbers[0]};\n"
+                      "      const PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION * 1_000_000 + AFFINE_PARSER_VERSION;"}
+    return {}
+
+
+def bad_lines(repo, target, tree):
+    """Return git's complaint about a line of the fork, for each file."""
+    # The generator ends lines with spaces when a text has several lines, and an
+    # empty context line of a patch is one space.
+    rows = git(repo, "-c", "core.quotePath=false", "--no-literal-pathspecs", "diff", "--check", target, tree, "--", ".",
+               *(":(exclude)" + path for path in (GENERATED, PATCHES, SAVED)), ok=(0, 2))
+    return {path: "line " + text for path, text in re.findall(r"^(.+?):(\d+: .+)$", rows, re.M)}
 
 
 def names_used(repo, target, tree):
     """Constants, and functions named by path, in the Rust lines that the fork adds."""
     diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0", target, tree, "--", RUST)
-    added, rust = [], False
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            rust = line.endswith(".rs")
-        elif rust and line.startswith("+"):
-            added.append(line[1:])
-    text = "\n".join(added)
+    files_ = [file for file in re.split(r"^diff --git ", diff, flags=re.M) if re.match(r".*\.rs$", file, re.M)]
+    text = "\n".join(re.findall(r"^\+(?!\+\+ )(.*)$", "\n".join(files_), re.M))
     names = set(re.findall(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b", text))
     for path in re.findall(r"\b(?:super|crate)::((?:\w+::)*(?:\w+|\{[^;]*\}))", text):
         names.update(re.findall(r"\w+(?!\w|::)", path))
@@ -547,160 +544,198 @@ def names_used(repo, target, tree):
 
 def definitions(repo, tree, names):
     """Return the text of each constant and function, or the version of the crate it comes from."""
-    if not names:
-        return {}
-    pattern = r"\b(const|static|fn) (" + "|".join(sorted(names)) + r")\b"
+    found, any_ = {}, "|".join(sorted(names)) or "-"
     where = ["packages/backend/native", "packages/common/native"]
-    rows = git(repo, "grep", "-nE", "-z", pattern, tree, "--", *where, check=False) or ""
-    found = {}
-    for row in filter(None, rows.splitlines()):
-        file, number, line = row.split("\0", 2)
-        name = re.search(pattern, line)
-        if not file.endswith(".rs") or not name:
-            continue
-        lines = content(repo, tree, file.split(":", 1)[1]).decode("utf-8", "replace").splitlines()[int(number) - 1:]
-        end = lines[0][:len(lines[0]) - len(lines[0].lstrip())] + "}"
-        stop = (lambda text: text == end) if name[1] == "fn" else (lambda text: text.endswith(";"))
-        last = 0 if name[1] == "fn" and lines[0].endswith((";", "}")) else next(
-            (at for at, text in enumerate(lines) if stop(text)), 0)
-        body = re.sub(r"^\s*pub(\([^)]*\))? ", "", "\n".join(lines[:last + 1])).strip()
-        found.setdefault(name[2], set()).add(body)
+    rows = git(repo, "grep", "-lwE", f"(const|static|fn) ({any_})", tree, "--", *where, check=False) or ""
+    for file in rows.splitlines():
+        if file.endswith(".rs"):
+            text = content(repo, tree, file.split(":", 1)[1]).decode("utf-8", "replace")
+            # A constant ends with a semicolon, a function with a bracket as far left as it began.
+            for _, body, *name in re.findall(
+                    rf"^([ \t]*)(?:pub(?:\([^)\n]*\))? )?((?:(?:const|static) ({any_})\b.*?;$)|"
+                    rf"(?:\w+ )*fn ({any_})\b(?:[^\n]*[;}}]$|.*?^\1\}}$))", text, re.M | re.S):
+                found.setdefault("".join(name), set()).add(body.strip())
     lock = (content(repo, tree, "Cargo.lock") or b"").decode()
-    for name in names - set(found):
-        if name.isupper():
-            uses = git(repo, "grep", "-hoE", rf"use \w+::[^;]*\b{name}\b", tree, "--", *where, check=False) or ""
-            for crate in set(re.findall(r"^use (\w+)::", uses, re.M)) - {"super", "crate", "self", "std"}:
-                for package, version in re.findall(r'name = "([^"]+)"\nversion = "([^"]+)"', lock):
-                    if package.replace("-", "_") == crate:
-                        found.setdefault(name, set()).add(f"{name} of the crate {package} {version}")
+    for name in filter(str.isupper, names - set(found)):
+        uses = git(repo, "grep", "-hoE", rf"use \w+::[^;]*\b{name}\b", tree, "--", *where, check=False) or ""
+        for crate in set(re.findall(r"^use (\w+)::", uses, re.M)):
+            for package, version in re.findall(r'name = "([^"]+)"\nversion = "([^"]+)"', lock):
+                if package.replace("-", "_") == crate:
+                    found.setdefault(name, set()).add(f"{name} of the crate {package} {version}")
     return {name: "\n".join(sorted(texts)) for name, texts in found.items()}
 
 
-def changed_definitions(repo, folders, base, target, tree):
-    """Name what AFFiNE changed below our Rust code since a person last looked at it."""
+def changed_limits(repo, seen, base, target, tree):
+    """Return {name: (what AFFiNE changed below our Rust code, its text now)} since a person last looked at it."""
     names = names_used(repo, target, tree)
     old, new = definitions(repo, base, names), definitions(repo, target, names)
-    for folder, commit, place in reversed(folders):
-        if place == "inside" and (folder / REVIEWED).exists():
-            # Code of ours that is newer than this list can use other names.
-            then = definitions(repo, commit, names)
-            old.update((name, then.get(name, "(gone)"))
-                       for name in (folder / REVIEWED).read_text("utf-8").splitlines() if name in names)
-    return ["\n    ".join([name, *difference(old[name], new.get(name, "(gone)"))])
-            for name in sorted(old) if old[name] != new.get(name, "(gone)")]
+    old.update((name, text) for name, text in seen.items() if name in names)
+    return {name: ("\n    ".join([name, *difference(old[name], new.get(name, "(gone)"))]), new.get(name, "(gone)"))
+            for name in sorted(old) if old[name] != new.get(name, "(gone)")}
+
+
+def gone(repo, move, tree):
+    """Files that the fork changes, but that equal AFFiNE's in the result."""
+    left = paths(repo, move["target"], tree)
+    return {path for path in paths(repo, move["base"], move["release"])
+            if path != COUNTS and path not in left and move["renamed"].get(path) not in left}
 
 
 # One run
 
 
 def settle(repo, source, release, target):
-    """Merge and do everything that needs no person. Leave the result in the folder."""
+    """Merge, do everything that needs no person, and use what is saved."""
     base, commits = fork_series(repo, release)
     print(f"{len(commits)} commits of {release}\nfrom AFFiNE {base}\nto AFFiNE   {target}", flush=True)
     tree, sides, reasons = merge(repo, base, target, release)
-    git(repo, "switch", "--detach", target)
-    git(repo, "read-tree", "-u", "--reset", tree)
-    unsettled = {path: list(reasons.get(path, ())) for path in sides if path != COUNTS}
-    if PROJECT in unsettled and reconcile_versions(repo, sides[PROJECT]):
-        del unsettled[PROJECT]
-    if PARSER in unsettled and content(repo, tree, PARSER) is not None:
-        data = raise_parser_version(content(repo, tree, PARSER))
-        (repo / PARSER).write_bytes(data)
-        if not has_markers(data):
-            del unsettled[PARSER]
+    conflicting = set(sides) - {COUNTS}
+    # On its own base, the fork contains every decision. Nobody shall edit the saved ones in the kept folder.
+    changes = {path: "none" for path in files(repo, tree) if path.startswith(SAVED) and target != base}
+    if PROJECT in conflicting and (data := merge_settings(repo, sides[PROJECT])):
+        changes[PROJECT] = "100644 " + store(repo, data)
+    for path in conflicting:
+        if path.startswith(RUST) and (data := content(repo, tree, path)):
+            changes[path] = entry(repo, tree, path)[:7] + store(repo, raise_parser_version(data))
+    start = edit(repo, tree, changes)
+    conflicting -= {path for path in changes if path not in reasons and not has_markers(content(repo, start, path))}
+    for path in paths(repo, base, release) & paths(repo, base, target) - {COUNTS, PROJECT}:
+        old, now, ours = (entry(repo, commit, path) for commit in (base, target, release))
+        if all(side.startswith("100") for side in (old, now, ours)) and unclear(repo, now, old, ours, "histogram"):
+            conflicting.add(path)
+            sides[path] = {1: old, 2: now, 3: ours}
+            reasons.setdefault(path, []).append("our change: " + UNCLEAR)
     renamed = git(repo, "diff", "-M", "--diff-filter=R", "--name-status", "-z", base, target).split("\0")
-    move = dict(release=release, base=base, target=target, start=snapshot(repo), sides=sides,
-                reasons={path: " ".join(" ".join(texts).split()) for path, texts in reasons.items()},
-                renamed=dict(zip(renamed[1::3], renamed[2::3])))
-    folders, finished = saved_folders(repo, source, base, target)
-    settled, given_up, notes = use_saved(repo, folders, move, unsettled) if target != base else ({}, set(), {})
-    ours, theirs = paths(repo, base, release), paths(repo, base, target)
-    if COUNTS in ours & theirs and not any(path.startswith(RESOURCES) for path in unsettled):
-        # Both sides change these generated percentages whenever they add text.
-        (repo / COUNTS).write_text(translation_counts(repo), "utf-8")
-    if target != base and (source / SAVED).exists():
-        # New decisions travel with the result. Those for the old base are done.
-        shutil.rmtree(repo / SAVED, ignore_errors=True)
-        shutil.copytree(source / SAVED, repo / SAVED,
-                        ignore=lambda _, names: [folder.name for folder in finished if folder.name in names])
-    tree = snapshot(repo)
-    move.update(tree=tree, unsettled=unsettled, settled=settled, given_up=sorted(given_up),
-                notes=notes, commits=commits,
-                both=sorted(ours & theirs - set(settled) - set(sides)),
-                changed=changed_definitions(repo, folders, base, target, tree) if target != base else [])
-    move["gone"] = gone(repo, move, tree)
+    move = dict(release=release, base=base, target=target, start=start, commits=commits,
+                conflicts={path: reasons.get(path, []) for path in conflicting},
+                # Such a conflict shows no marks, so the versions of both sides belong to it.
+                whole={path: [*reasons.get(path, ()), *map(sides[path].get, sorted(sides[path]))]
+                       for path in conflicting if path in reasons or not has_markers(content(repo, start, path))},
+                renamed=dict(zip(renamed[1::3], renamed[2::3])), sides=set(sides))
+    folder = source / SAVED if target != base else repo / "nothing"
+    move["saved"] = read_saved(repo, folder, base)
+    seen = folder / LIMITS
+    move["seen"] = json.loads(seen.read_text("utf-8")) if seen.exists() else {}
+    use_saved(repo, move)
     return move
 
 
-def gone(repo, move, tree):
-    """Files that the fork changes, but that equal AFFiNE's in the result."""
-    left = paths(repo, move["target"], tree)
-    return sorted(path for path in paths(repo, move["base"], move["release"])
-                  if path != COUNTS and not path.startswith(SAVED) and path not in move["unsettled"]
-                  and path not in left and move["renamed"].get(path) not in left)
+def correct(repo, move, change, drop):
+    """Do what a person changed to the files of this run. Return the tree and everything that is still open."""
+    base, target, before = move["base"], move["target"], move["tree"]
+    unknown = set(drop) - paths(repo, base, move["release"])
+    if unknown:
+        raise RuntimeError("--drop is only for files that the fork changes: " + ", ".join(sorted(unknown)))
+    asked = {path: reasons for path, reasons in move["asked"].items() if change["asked"].get(path) != reasons
+             or entry(repo, change["tree"], path) != entry(repo, before, path)}
+    changes = {}
+    for path in sorted(paths(repo, change["tree"], change["result"]) - {COUNTS}):
+        now, old, decided = (entry(repo, tree, path) for tree in (before, change["tree"], change["result"]))
+        changes[path], problem = join(repo, now, old, decided)
+        if problem:
+            rows = shown(repo, old, decided) if problem != CLASH else []
+            asked[path] = asked.get(path, []) + ["\n      ".join(["your change: " + problem, *rows])]
+    for path in drop:
+        for name in {path, move["renamed"].get(path, path)}:
+            changes[name] = entry(repo, target, name)
+            asked.pop(name, None)
+    tree = edit(repo, before, changes)
+    for path in {*changes, *move["asked"]}:
+        if has_markers(content(repo, tree, path)):
+            asked.setdefault(path, ["there are still conflict markers in it"])
+    if not any(path.startswith(RESOURCES) for path in asked) and COUNTS in (
+            paths(repo, base, move["release"]) & paths(repo, base, target)):
+        # Both sides change these generated percentages whenever they add text.
+        tree = edit(repo, tree, {COUNTS: "100644 " + store(repo, translation_counts(repo, tree).encode())})
+    for path, text in {**bad_lines(repo, target, tree), **wrong_numbers(repo, target, tree)}.items():
+        if target == base:
+            raise RuntimeError(f"Correct this in a commit on the release branch:\n  {path}: {text}")
+        if not has_markers(content(repo, tree, path)):
+            asked[path] = asked.get(path, []) + [text]
+    lost, move["limits"] = [], {}
+    if target != base:
+        lost = sorted(gone(repo, move, tree) - set(drop) - move["given_up"] - set(asked))
+        move["limits"] = changed_limits(repo, move["seen"], base, target, tree)
+    return tree, asked, lost, [row for row, _ in move["limits"].values() if row not in change["limits"]]
 
 
 def intent(repo, move, path):
-    """Name the commits of both sides that wrote the conflicting lines, or changed the file."""
-    found = conflicts(content(repo, move["start"], path) or b"")
-    old_name = {new: old for old, new in move["renamed"].items()}.get(path, path)
-    for title, side, name, column in (("AFFiNE", "target", path, 2), ("fork", "release", old_name, 4)):
-        span, commits = f"{move['base']}..{move[side]}", set()
-        lines = split_lines(content(repo, move[side], name) or b"")
-        for conflict in found:
-            block = conflict[column]
-            places = [at for at in range(len(lines)) if lines[at:at + len(block)] == block] if block else []
-            if len(places) == 1:
-                rows = git(repo, "blame", "-l", "-s", "-L", f"{places[0] + 1},+{len(block)}", span, "--", name)
-                commits.update(row.split()[0] for row in rows.splitlines() if not row.startswith("^"))
-        rows = git(repo, "log", "--format=%H %h %s", span, "--", *{path, name}).splitlines()
-        rows = [row for row in rows if row[:40] in commits] or rows
-        for row in rows[:6]:
-            yield f"    {title:6}  {row[41:]}"
-        if len(rows) > 6:
-            yield f"    {title:6}  and {len(rows) - 6} more"
+    """Name the commits of both sides that changed a file."""
+    names = {path, *(old for old, new in move["renamed"].items() if new == path)}
+    for title, side in (("AFFiNE", "target"), ("fork", "release")):
+        rows = git(repo, "log", "--format=%h %s", f"{move['base']}..{move[side]}", "--", *names).splitlines()
+        yield from (f"    {title:6}  {row}" for row in rows[:6] + [f"and {len(rows) - 6} more"] * (len(rows) > 6))
 
 
-def describe(repo, move):
+def describe(repo, move, tree, asked, lost, limits):
     """List everything that a person has to look at."""
     text = []
-    for path, reasons in sorted(move["unsettled"].items()):
-        places = len(conflicts(content(repo, move["tree"], path) or b""))
+    for path, reasons in sorted(asked.items()):
+        places = len(conflicts(content(repo, tree, path) or b""))
         text += [f"  {path}" + (f" ({places} conflict{'s' * (places > 1)})" if places else ""),
                  *("    " + reason for reason in reasons), *intent(repo, move, path)]
     if text:
         text.insert(0, "These files need a decision, because AFFiNE and the fork both changed them:")
-    lost = [path for path in move["gone"] if path not in move["given_up"]]
     if lost:
-        text += ["Our change to these files is gone. AFFiNE may have the same change now:",
-                 *("  " + path for path in lost)]
-    if move["changed"]:
+        text += ["Our change to these files is gone. If that is right, add for each of them --drop <file>:",
+                 *("  " + path + move["again"].get(path, "") for path in lost)]
+    if limits:
         text += ["AFFiNE changed these limits and rules that our Rust code relies on. Is our code still right?",
-                 *("  " + change for change in move["changed"])]
-    return "\n".join(text), [*sorted(move["unsettled"]), *lost]
+                 *("  " + row for row in limits)]
+    return "\n".join(text)
 
 
-def finish(repo, move):
-    """Check the settled tree and write it as commits. Return the report."""
-    base, target, tree = move["base"], move["target"], move["tree"]
-    if target == base and tree != git(repo, "rev-parse", move["release"] + "^{tree}"):
+def remember(repo, source, move, tree, drop, note):
+    """Save what the final tree has beside the merge in the folder WORK, and use it once."""
+    work = repo / WORK
+    if (source / SAVED).exists():
+        shutil.copytree(source / SAVED, work)
+    given_up = gone(repo, move, tree)
+    for path in (paths(repo, move["tree"], tree) | set(move["asked"]) | set(drop)) - {COUNTS}:
+        old, whole, seen = entry(repo, move["start"], path), move["whole"].get(path), []
+        for row in move["saved"].get(path, ()):
+            # This decision was made on top of the others. They only stay for an AFFiNE that does not contain this one.
+            if is_ancestor(repo, row["affine"], move["target"]) or (row["old"], row["whole"]) == (old, whole):
+                (work / row["name"] / (path + ".patch")).unlink()
+            else:
+                seen.append(row["digest"])
+        write_saved(repo, work / move["target"][:10] / (path + ".patch"), path, old, entry(repo, tree, path), dict(
+            note=note, affine=move["target"], theirs=entry(repo, move["target"], path), whole=whole,
+            dropped=path in given_up, seen=seen))
+    if move["limits"]:
+        work.mkdir(exist_ok=True)
+        texts = {**move["seen"], **{name: text for name, (_, text) in move["limits"].items()}}
+        (work / LIMITS).write_text(json.dumps(texts, indent=2, sort_keys=True) + "\n", "utf-8")
+    move["saved"] = read_saved(repo, work, move["base"])
+    again = dict(move)
+    use_saved(repo, again)
+    if again["asked"] or paths(repo, again["tree"], tree) - {COUNTS}:
+        raise RuntimeError("The saved decisions lead to other files, so nothing was saved: " + ", ".join(
+            sorted({*again["asked"], *paths(repo, again["tree"], tree)} - {COUNTS})))
+    move.update(settled=again["settled"], notes=again["notes"])
+
+
+def finish(repo, move, tree):
+    """Write the tree as commits. Return the report."""
+    base, target = move["base"], move["target"]
+    if target != base:
+        # The result contains every decision. Only those for a later AFFiNE are still of use.
+        later = {f"{SAVED}{row['name']}/{path}.patch": "100644 " + store(repo, row["file"].read_bytes())
+                 for path, rows in move["saved"].items() for row in rows
+                 if row["affine"] != target and is_ancestor(repo, target, row["affine"])}
+        tree = edit(repo, tree, later)
+    elif tree != git(repo, "rev-parse", move["release"] + "^{tree}"):
         raise RuntimeError("Replay changed the release tree on its original base")
-    check_parser_version(repo, target, tree)
-    # The generator ends lines with spaces when a text has several lines, and an
-    # empty context line of a patch is one space.
-    result = subprocess.run(["git", "diff", "--check", target, tree, "--", ".", ":(exclude)" + GENERATED,
-                             ":(exclude)" + PATCHES, ":(exclude)" + SAVED],
-                            cwd=repo, text=True, capture_output=True)
-    if result.returncode:
-        raise RuntimeError(result.stdout.strip() or result.stderr.strip())
     stages = write_layers(repo, base, move["commits"], target, tree)
-    settled = [": ".join([path, *move["notes"][path]]) for path in sorted(move["settled"])]
-    for title, rows in (("Settled by a saved decision:", settled),
-                        ("Changed on both sides and merged by git. Read them too:", move["both"])):
+    ours, theirs = paths(repo, base, move["release"]), paths(repo, base, target)
+    both = sorted(ours & theirs - set(move["settled"]) - move["sides"])
+    said = [": ".join([path, *move["notes"].get(path, ())]) for path in sorted(move["settled"])]
+    for title, rows in (("Settled by a saved decision:", said),
+                        ("Changed on both sides and merged by git. Read them too:", both)):
         if rows:
             print(title, *rows, sep="\n  ")
-    return dict(release=move["release"], base=base, target=target, tree=tree,
-                commits=len(move["commits"]), stages=stages, saved=move["settled"], review=move["both"])
+    return dict(release=move["release"], base=base, target=target, tree=tree, commits=len(move["commits"]),
+                stages=stages, saved=move["settled"], review=both)
 
 
 def is_dirty(source):
@@ -720,162 +755,102 @@ def new_branch(source, branch):
     return ref
 
 
-def check_result(source, result, target, release):
-    """A corrected branch only shows corrections beside what it was made of."""
-    base = fork_base(source, result)
-    if base != target:
-        raise RuntimeError(f"{result} was made for AFFiNE {base}. Beside another one, everything that AFFiNE "
-                           f"changed in between would look like a correction. Run this:\n"
-                           f"  python3 -B {HOST}upgrade.py {base} --result {result}")
-    series = git(source, "rev-list", "--reverse", f"{base}..{result}").split()
-    made_of = re.search(r"^The host layer of ([0-9a-f]{40}),", git(source, "log", "-1", "--format=%b", series[0]), re.M)
-    if not made_of:
-        raise RuntimeError(f"{result} was not made by this command")
-    newer = sorted(path for path in paths(source, made_of[1], release) if not path.startswith(SAVED))
-    if newer:
-        raise RuntimeError(f"The fork has changed since {result} was made, and would lose this:\n  "
-                           + "\n  ".join(newer) + "\nMake a new branch and repeat the corrections there:\n"
-                           f"  git cherry-pick {series[2][:10]}..{result}")
+def rehearse(source, target, branch=None, allow_divergent=False, look=False, change=None, note=None, drop=()):
+    """Move onto target, or onto the release's own upstream base if it is None.
 
-
-def rehearse(source, target, branch=None, allow_divergent=False, look=False, result=None, note=None, drop=(),
-             expected=None):
-    """Move onto target, or onto the release's own upstream base if it is None."""
+    A change is what a person did to an earlier result: the tree it was made of,
+    the changed tree, the questions that it answers and the folder it stands in.
+    """
     release = git(source, "rev-parse", "HEAD")
     if is_dirty(source):
-        raise RuntimeError("Commit or stash tracked changes before rehearsing")
+        raise RuntimeError("Commit or stash tracked changes before rehearsing. Then run the same command again")
     ref = new_branch(source, branch) if branch else None
-    repo, keep = Path(tempfile.mkdtemp(prefix="affine-upgrade-")), False
+    repo, folder, keep = Path(tempfile.mkdtemp(prefix="affine-upgrade-")), change and change["folder"], False
     try:
         git(source, "clone", "--shared", "--no-checkout", str(source), str(repo))
-        if expected:
-            with open(repo / ".git/objects/info/alternates", "a") as alternates:
-                alternates.write(f"{expected[0] / '.git/objects'}\n")
-        base, _ = fork_series(repo, release)
+        if folder:
+            shutil.copytree(folder / ".git/objects", repo / ".git/objects", dirs_exist_ok=True)
+        base = fork_base(repo, release)
         pinned = base if target is None else resolve(repo, target)
         if not allow_divergent and not is_ancestor(repo, base, pinned):
             raise RuntimeError("Target is not a descendant of the current upstream base")
-        if result:
-            if pinned == base:
-                raise RuntimeError("Nothing moves here. Commit the corrections to the fork itself")
-            check_result(source, result, pinned, release)
+        if change and pinned == base:
+            raise RuntimeError("Nothing moves here. Commit the corrections to the fork itself")
         move = settle(repo, source, release, pinned)
-        move.update(source=str(source), branch=branch, allow_divergent=allow_divergent)
-        if result:
-            # The branch takes the place of the folder that a person edits. Nobody
-            # has seen what changed below our Rust code yet.
-            git(repo, "read-tree", "-u", "--reset", git(source, "rev-parse", result + "^{tree}"))
-            move["changed"] = []
-            (repo / ".git" / STATE).write_text(json.dumps(move))
-            try:
-                return go_on(source, repo, drop, note)
-            except NeedsPerson:
-                keep = True
-                raise
-        text, files = describe(repo, move)
+        change = change or dict(tree=move["tree"], result=move["tree"], asked={}, limits=[], folder=None)
+        tree, asked, lost, limits = correct(repo, move, change, drop)
+        text = describe(repo, move, tree, asked, lost, limits)
+        open_ = sorted([*asked, *lost])
         if look:
             print(text or "Nothing needs a decision.")
-            return dict(release=release, base=base, target=pinned, open=files, saved=move["settled"],
-                        review=move["both"], constants=len(move["changed"]))
+            return dict(release=release, base=base, target=pinned, open=open_, saved=move["settled"],
+                        constants=len(limits))
         if text:
-            keep = True
-            (repo / ".git" / STATE).write_text(json.dumps(move))
-            raise NeedsPerson(f"""{text}
-
-The merged files are in this folder, which is kept:
-  {repo}
-1. Open each file of the first list there. A conflict looks like this:
-     <<<<<<< AFFiNE    AFFiNE's new text
-     ||||||| before    the text that both started from
-     =======           our text
-     >>>>>>> fork
-   Write the text that does what both sides want, and remove the four marker lines.
-   To decide on another file, change it in the same way. Name a new file with git add.
-2. Run this. It saves the decisions in {SAVED} and finishes the move:
-     python3 -B {HOST}upgrade.py --continue {repo}
-   Name each file of ours that is no longer needed: --drop <file>
-   Explain the decisions for the next person: --note "<text>\"""", files)
-        report = finish(repo, move)
-        if expected:
-            other = {path for path in paths(repo, expected[1], move["tree"])
-                     if path != COUNTS and not path.startswith(SAVED)}
-            if other:
-                raise RuntimeError("The saved decisions lead to other files: " + ", ".join(sorted(other)))
+            if not folder or change["tree"] != move["tree"]:
+                # Something is new since then, so there is a new folder with all that was done in the old one.
+                git(repo, "update-ref", "--no-deref", "HEAD", pinned)
+                git(repo, "read-tree", "-u", "--reset", tree)
+                if folder:
+                    shutil.rmtree(folder)
+                folder, keep = repo, True
+            (folder / ".git" / STATE).write_text(json.dumps(dict(
+                target=pinned, branch=branch, allow_divergent=allow_divergent, tree=move["tree"], asked=move["asked"],
+                limits=[row for row, _ in move["limits"].values()])))
+            raise NeedsPerson(f"{text}\n\n{HOW_TO_DECIDE.format(folder, command('--continue', folder))}", open_)
+        if change["asked"] or change["limits"] or drop or change["tree"] != change["result"]:
+            remember(repo, source, move, tree, drop, note)
+        report = finish(repo, move, tree)
+        if git(source, "rev-parse", "HEAD") != release or is_dirty(source):
+            raise RuntimeError("Source changed during rehearsal. Run the same command again")
         if branch:
             candidate = git(repo, "rev-parse", "HEAD")
             git(source, "fetch", "--no-tags", "--no-write-fetch-head", str(repo), "HEAD")
-            if git(source, "rev-parse", "HEAD") != release or is_dirty(source):
-                raise RuntimeError("Source changed during rehearsal")
             git(source, "update-ref", ref, candidate, "0" * 40)
             report.update(branch=branch, candidate=candidate)
+        if (repo / WORK).exists():
+            # A full disk must not leave half of the decisions.
+            fresh = source / (SAVED.rstrip("/") + ".new")
+            shutil.rmtree(fresh, ignore_errors=True)
+            shutil.copytree(repo / WORK, fresh)
+            shutil.rmtree(source / SAVED, ignore_errors=True)
+            fresh.rename(source / SAVED)
+            print("Saved in", source / SAVED)
+        if folder:
+            shutil.rmtree(folder)
         return report
     finally:
         if not keep:
             shutil.rmtree(repo, ignore_errors=True)
 
 
-def remember(repo, source, move, final, drop, note):
-    """Save how the final tree differs from what the tool does by itself."""
-    marked = [path for path in {*move["unsettled"], *paths(repo, move["tree"], final)}
-              if has_markers(content(repo, final, path)) and not path.startswith(SAVED)]
-    if marked:
-        raise RuntimeError("These files still have conflict markers:\n  " + "\n  ".join(sorted(marked)))
-    check_parser_version(repo, move["target"], final)
-    decided = {path for path in {*move["unsettled"], *paths(repo, move["tree"], final)}
-               if path != COUNTS and not path.startswith(SAVED)}
-    given_up = set(gone(repo, {**move, "unsettled": {}}, final))
-    unnamed = given_up - set(drop) - set(move["given_up"])
-    if unnamed:
-        raise RuntimeError("Our change to these files would be lost. If that is right, add for each of them "
-                           "--drop <file>:\n  " + "\n  ".join(sorted(unnamed)))
-    if set(drop) - given_up:
-        raise RuntimeError("Our change to these files is still there: " + ", ".join(sorted(set(drop) - given_up)))
-    folders, _ = saved_folders(repo, source, move["base"], move["target"])
-    changed = changed_definitions(repo, folders, move["base"], move["target"], final)
-    unseen = [change for change in changed if change not in move["changed"]]
-    if unseen:
-        move["changed"] += unseen
-        (repo / ".git" / STATE).write_text(json.dumps(move))
-        raise NeedsPerson("AFFiNE changed these limits and rules that our Rust code relies on:\n  "
-                          + "\n  ".join(unseen) + "\nIf our code is still right, run this, with --drop and --note "
-                          f"as before:\n  python3 -B {HOST}upgrade.py --continue {repo}", [])
-    folder = source / SAVED / move["target"][:10]
-    for path in sorted(decided | set(drop)):
-        save(repo, folder, move, final, path, path in given_up, note)
-        # This decision takes the place of those that belong to no history of this AFFiNE.
-        for other, _, place in folders:
-            if place == "apart":
-                (other / (path + ".patch")).unlink(missing_ok=True)
-    if changed:
-        folder.mkdir(parents=True, exist_ok=True)
-        file = folder / REVIEWED
-        before = file.read_text("utf-8") if file.exists() else (
-            "AFFiNE changed these since the last move. Our Rust code was checked against them.\n\n")
-        file.write_text(before + "\n".join(changed) + "\n", "utf-8")
-    print("Saved in", folder)
-
-
-def go_on(source, repo, drop, note, branch=None):
-    """Save what a person decided in the kept folder, then run again with it."""
-    if not (repo / ".git" / STATE).is_file():
-        raise RuntimeError(f"{repo} was not left by this command")
-    move = json.loads((repo / ".git" / STATE).read_text())
-    move["branch"] = branch or move["branch"]
-    if move["branch"]:
-        new_branch(source, move["branch"])
-    unknown = git(repo, "ls-files", "--others")
+def go_on(source, folder, drop, note, branch=None):
+    """Take what a person decided in the kept folder."""
+    if not (folder / ".git" / STATE).is_file():
+        raise RuntimeError(f"{folder} was not left by this command. Start again with {command('<target>')}")
+    state = json.loads((folder / ".git" / STATE).read_text())
+    unknown = git(folder, "ls-files", "--others", "--exclude-standard")
     if unknown:
         raise RuntimeError("Git does not know these files. Add those that belong to the result with\n"
-                           f"  git -C {repo} add -f <file>\nand delete the others:\n{unknown}")
-    git(repo, "add", "-u")
-    final = git(repo, "write-tree")
-    remember(repo, source, move, final, drop, note)
-    # The fork may have new commits since then. Then the results differ.
-    same = git(source, "rev-parse", "HEAD") == move["release"]
-    report = rehearse(source, move["target"], move["branch"], move["allow_divergent"],
-                      expected=(repo, final) if same else None)
-    shutil.rmtree(repo)
-    return report
+                           f"  git -C {folder} add <file>\nand delete the others:\n{unknown}\n"
+                           f"Then run the same command again")
+    git(folder, "add", "-u")
+    change = dict(state, result=git(folder, "write-tree"), folder=folder)
+    return rehearse(source, state["target"], branch or state["branch"], state["allow_divergent"],
+                    change=change, note=note, drop=drop)
+
+
+def take(source, result, target, **options):
+    """Take the corrections that a branch of this command has beside what the command wrote."""
+    base = fork_base(source, result)
+    series = git(source, "rev-list", "--reverse", f"{base}..{result}").split()
+    tree = re.search(r"^as tree ([0-9a-f]{40})\.$", git(source, "log", "-1", "--format=%b", series[2])
+                     if len(series) > 2 else "", re.M)
+    if not tree or git(source, "rev-parse", series[2] + "^{tree}") != tree[1]:
+        raise RuntimeError(f"The first three commits of {result} are not as this command wrote them, so the "
+                           "corrections cannot be told from the rest. Make a new branch and repeat them there:\n"
+                           f"  {command(base, '--branch', 'ext-upgrade-<name>')}\n  git cherry-pick <the corrections>")
+    change = dict(tree=tree[1], result=git(source, "rev-parse", result + "^{tree}"), asked={}, limits=[], folder=None)
+    return rehearse(source, target or base, change=change, **options)
 
 
 def annotate(message):
@@ -911,12 +886,13 @@ if __name__ == "__main__":
         if getattr(args, option) and not allowed:
             parser.error(f"--{option.replace('_', '-')} has no meaning together with the other options")
     try:
+        options = dict(branch=args.branch, allow_divergent=args.allow_divergent)
         if args.folder:
             done = go_on(ROOT, args.folder.resolve(), args.drop, args.note, args.branch)
+        elif args.result:
+            done = take(ROOT, args.result, args.target, note=args.note, drop=args.drop, **options)
         else:
-            target = args.target or (fork_base(ROOT, args.result) if args.result else "canary")
-            done = rehearse(ROOT, None if args.current_base else target, args.branch,
-                            args.allow_divergent, args.look, args.result, args.note, args.drop)
+            done = rehearse(ROOT, None if args.current_base else args.target or "canary", look=args.look, **options)
         print(json.dumps(done))
     except NeedsPerson as stop:
         annotate(f"A person has to decide on {len(stop.files)} file(s):\n" + "\n".join(stop.files)

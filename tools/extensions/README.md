@@ -36,11 +36,13 @@ The published branch stays as it is. You get a new branch `ext-upgrade-<name>`, 
 3. **Decide, if it asks.** The command keeps a folder with the merged files, and prints its path, what to do in it and the command that goes on. That command saves the decisions in `packages/frontend/plugin-host/upgrades/`. Commit that folder on the release branch, so that the nightly check knows the decisions too.
 
    - A **file with conflict markers** needs one text that does what both sides want.
-   - A **new file** has to be named with `git add` in that folder. Files that git does not know there, such as the backups of an editor, are refused.
-   - A **saved change that no longer fits** is printed with the lines that it removed and added. The file shows no markers for it, so write it in by hand if it is still needed.
-   - A **saved change for another AFFiNE** was made for a commit that is not part of this one, for example because AFFiNE rewrote its history. If it fits, it is already in the file. Take it out if it is wrong here.
-   - **Our change is gone** means that AFFiNE now has the same text. If AFFiNE does the same as we did, name the file with `--drop <file>`.
+   - Markers with **`now`, `then` and `decided`** stand around an earlier decision that touches lines which have changed since. `then` is what the person saw, `decided` is what they made of it.
+   - An **earlier decision without markers** is shown with its changed lines, and the tool says whether it is in the file already. It asks because AFFiNE moved or repeated the lines around it, or because the conflict is not the same as then. Check that it is right and in the right place.
+   - A **new file** has to be named with `git add` in that folder. Files that git does not know there, such as the backups of an editor, are refused. Files that git ignores are ignored.
+   - **Our change is gone** means that AFFiNE now has the same text. If AFFiNE does the same as we did, name the file with `--drop <file>`. It becomes AFFiNE's file. If AFFiNE changes that file later, the tool asks once more.
    - **Changed limits and rules** are values of AFFiNE that our server code uses. Check that ours still fits. Running the command says that it does.
+
+   If something is still open after that command, it says what, and you go on in the folder that it names.
 
 4. **Read** the files listed under `Changed on both sides and merged by git`. Git joined their lines, but it does not know whether they still work together.
 
@@ -65,9 +67,9 @@ The published branch stays as it is. You get a new branch `ext-upgrade-<name>`, 
    python3 -B packages/frontend/plugin-host/upgrade.py --result ext-upgrade-review --branch ext-upgrade-review-2
    ```
 
-   This gives a new branch with the corrections inside its three commits. Repeat the checks that failed. The tool takes the AFFiNE that the branch was made for. If the fork itself has changed since, it stops and says how to repeat the corrections on a new branch.
+   This gives a new branch with the corrections inside its three commits. Repeat the checks that failed. The tool takes the AFFiNE that the branch was made for, or another one if you name its commit ID. The fork can have changed since. Only the first three commits of the branch must be as the tool wrote them, so correct with new commits and do not rewrite these.
 
-9. **Ready to push.** Push the last branch to the personal fork. This starts the **Extension host** workflow. When it passes, this branch is the new release branch, and the next move starts from it. That move removes the decisions that are no longer needed.
+9. **Ready to push.** Push the last branch to the personal fork. This starts the **Extension host** workflow. When it passes, this branch is the new release branch, and the next move starts from it. The new branch contains the decisions, so their files are gone from it. Only those for a still newer AFFiNE stay.
 
 10. **Before the server is updated, back up its database and files.** An AFFiNE update can delete tables, and then the old server cannot start without the backup. See [Going back](#going-back).
 
@@ -77,9 +79,13 @@ The tool finds AFFiNE's commit below the fork from the commit that added the hos
 
 These need no person: version and branding lines in the Xcode project, the translation percentages, which are counted again, and a new `PARSER_VERSION` of AFFiNE.
 
-It ends without an error only if every saved decision is in the result or is in AFFiNE by now, or if it has named the decision as not needed. It stops if the numbers of the two parsers could be mixed up, if a change of ours disappears without being named, if a limit that our Rust code uses changed, or if conflict markers are left. For limits it compares constants, and functions that our code names by their path, in AFFiNE's Rust code. It cannot notice a changed rule that our code only copies, such as the accepted form of a file key. The checks of the server have to show that.
+It stops if the numbers of the two parsers could be mixed up, if a change of ours disappears without being named, if a limit that our Rust code uses changed, or if conflict markers are left. For limits it compares constants, and functions that our code names by their path, in AFFiNE's Rust code. It cannot notice a changed rule that our code only copies, such as the accepted form of a file key. The checks of the server have to show that. `limits.json` holds the values that a person has seen last.
 
-A saved decision is a small patch in `upgrades/<AFFiNE commit>/<path of the file>.patch`. It contains both sides of the conflict, so it only fits exactly the same one, and only in the same function or class. If AFFiNE changes the place again, or deletes the file, the tool asks again. For each file only the last decision counts; an older one never takes its place. Text above the patch explains it; `--note` writes it there.
+**There is one rule for everything a person decided.** `upgrades/<AFFiNE commit>/<path of the file>.patch` holds the whole file that the person started from, packed, and the change to the file that they made of it. The next move lets git join three texts: the file as it is now, the one from then, and the one decided on. If git finds no conflict, the result is used, and the tool says what AFFiNE did to the file. Otherwise it asks and shows the old decision. The same goes for corrections with `--result` and `--continue`.
+
+Git can put a change into a wrong place without a conflict, for example if AFFiNE adds a second method that looks the same. So the tool also asks if the changed lines, with enough lines around them to tell them apart, are not in the file exactly once. It checks git's own merge of the fork in the same way. This is sometimes one question too many. A file that was deleted, moved, replaced by a link or is not text is decided as a whole.
+
+`--note` explains a decision for the next person. A decision is only used as long as its patch leads to the file that was decided on. If you edit or damage one, the tool names it. Delete the file to be asked again.
 
 `--current-base` checks the fork on the AFFiNE that it already uses. The workflow does this for each push, and moves to the newest `canary` every night. If a person has to decide, the job **upstream** fails and names the files in an annotation, which people without an account can read as well. GitHub only runs the schedule of the default branch.
 
