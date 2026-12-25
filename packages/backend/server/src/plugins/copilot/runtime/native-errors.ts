@@ -46,7 +46,9 @@ const UNKNOWN_MODEL = new RegExp(
     String.raw`\bmodel names are\b.{0,300}\bbut you passed\b`,
     String.raw`not_found_error.{0,60}\bmodel:`,
     String.raw`\b(?:invalid|unknown|no such|not a valid) model(?:\s*(?:$|[^\w\s])|\s+(?:name|id|identifier|specified)\b|\s+${MODEL_NAME})`,
-    String.raw`(?<!\b(?:of|by|for|from|in|with) (?:the |this |that |a )?)\bmodels?(?: with)?(?: name| id)?(?:[\s/]+${MODEL_NAME})?\s+(?:(?:(?:is|was|does|could|can) ?)?not (?:be )?(?:exist|found)|doesn't exist)\b`,
+    String.raw`(?<!\b(?:of|by|for|from|in|with) (?:the |this |that |a )?)\bmodels?(?: with)?(?: name| id)?(?:[\s/]+${MODEL_NAME})?\s+(?:(?:(?:is|was|does|could|can) ?)?not (?:be )?(?:exist|found|supported)|doesn't exist|is no longer available|(?:is|was|has been) deprecated)\b`,
+    // Not when no endpoint takes the tools or the settings of the request.
+    String.raw`\bno endpoints found for ${MODEL_NAME}`,
   ].join('|'),
   'i'
 );

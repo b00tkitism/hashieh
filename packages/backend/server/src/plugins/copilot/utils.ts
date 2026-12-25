@@ -58,6 +58,17 @@ export function getSignal(req: Request): SignalReturnType {
   };
 }
 
+/**
+ * Aborts when the connection closes in any way, also if it had closed before
+ * the handler started. For an answer that nobody can read later.
+ */
+export function getReaderSignal(req: Request): AbortSignal {
+  const closed = new AbortController();
+  if (req.socket.destroyed) closed.abort();
+  getSignal(req).onConnectionClosed(() => closed.abort());
+  return closed.signal;
+}
+
 export function getTools(
   tools?: PromptTools | null,
   toolsConfig?: ToolsConfig

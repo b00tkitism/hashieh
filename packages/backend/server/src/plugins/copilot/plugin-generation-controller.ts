@@ -18,7 +18,7 @@ import { CopilotEnabled } from './feature';
 import { DocumentRetrievalService } from './retrieval/document';
 import { CapabilityRuntime } from './runtime/capability-runtime';
 import { PLUGIN_ROUTE_PROMPT } from './runtime/plugin-chat';
-import { getSignal } from './utils';
+import { getReaderSignal } from './utils';
 
 const availabilityQuery = z
   .object({
@@ -106,7 +106,7 @@ export class PluginGenerationController {
             { user: user.id, workspace: workspaceId, byokLeaseId },
             query,
             limit,
-            getSignal(req).signal
+            getReaderSignal(req)
           )
         : undefined;
     return hits

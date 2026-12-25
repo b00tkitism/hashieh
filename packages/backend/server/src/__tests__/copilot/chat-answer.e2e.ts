@@ -134,14 +134,14 @@ test.after.always(async t => {
   await t.context.app?.close();
 });
 
-async function openChat(app: TestingApp) {
+async function openChat(app: TestingApp, prompt = 'Chat With AFFiNE AI') {
   const user = await app.signupV1();
   const workspace = await createWorkspace(app);
   const sessionId = await createCopilotSession(
     app,
     workspace.id,
     randomUUID(),
-    'Chat With AFFiNE AI'
+    prompt
   );
   const path = (query: Record<string, string>) =>
     `/api/copilot/chat/${sessionId}/stream-object?${new URLSearchParams(query)}`;
@@ -451,6 +451,34 @@ for (const how of ['closes', 'breaks'] as const) {
       ['user', 'first'],
       ['assistant', 'until then'],
     ]);
+  });
+}
+
+for (const how of ['closes', 'breaks'] as const) {
+  test(`an action ends with its page when the connection ${how}`, async t => {
+    const { app } = t.context;
+    const { sessionId, read } = await openChat(app, 'Improve writing for it');
+    const isLeft = Promise.withResolvers<void>();
+    const end = Promise.withResolvers<string>();
+    provider.answer = async emit => {
+      emit({ type: 'text_delta', text: 'better' });
+      await isLeft.promise;
+      try {
+        for (let i = 0; i < 50; i++) {
+          await delay(20);
+          emit({ type: 'text_delta', text: ' words' });
+        }
+        end.resolve('went on');
+      } catch {
+        end.resolve('ended');
+      }
+    };
+    const messageId = await createCopilotMessage(app, sessionId, 'some words');
+    const leave = await read(messageId, randomUUID());
+    leave(how);
+    isLeft.resolve();
+    // Nobody can read it any more, so it is not paid for any longer.
+    t.is(await end.promise, 'ended');
   });
 }
 

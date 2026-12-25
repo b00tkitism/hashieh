@@ -256,7 +256,31 @@ for (const [message, kind] of [
     'model',
   ],
   ['upstream returned status 404: Unknown model private-4.1', 'model'],
+  [
+    'upstream returned status 400: The model `private` is not supported',
+    'model',
+  ],
+  [
+    'upstream returned status 404: Model private-4.1 is no longer available',
+    'model',
+  ],
+  [
+    'upstream returned status 400: The model `private` has been deprecated, learn more here',
+    'model',
+  ],
+  [
+    'upstream returned status 404: No endpoints found for private/private-1.',
+    'model',
+  ],
   // Something else was not found.
+  [
+    'upstream returned status 404: No endpoints found that support tool use (private)',
+    'request',
+  ],
+  [
+    'upstream returned status 400: With this model private-4.1 the parameter top_k is not supported',
+    'request',
+  ],
   [
     'upstream returned status 400: The previous response of the model was not found (private)',
     'request',

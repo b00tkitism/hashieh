@@ -65,7 +65,7 @@ import {
 } from './runtime/plugin-chat';
 import { TurnOrchestrator } from './runtime/turn-orchestrator';
 import { ChatQuerySchema } from './types';
-import { getSignal } from './utils';
+import { getReaderSignal, getSignal } from './utils';
 
 export interface ChatEvent {
   type: 'event' | 'attachment' | 'message' | 'error' | 'ping' | 'complete';
@@ -340,15 +340,14 @@ export class CopilotController implements BeforeApplicationShutdown {
   ): Promise<Observable<ChatEvent>> {
     let answer: RunningAnswer | undefined;
     try {
+      const closed = getReaderSignal(req);
+      const session = plugin
+        ? undefined
+        : await this.inbox.assertOwned(user.id, sessionId, query.messageId);
       // A chat finishes without its reader, however the connection closed: only
-      // Stop ends it. A plugin's answer has no other reader.
-      const closed = new AbortController();
-      // It can also have closed before, while the request was authenticated.
-      if (req.socket.destroyed) closed.abort();
-      getSignal(req).onConnectionClosed(() => closed.abort());
-
-      if (!plugin) {
-        await this.inbox.assertOwned(user.id, sessionId, query.messageId);
+      // Stop ends it. What a plugin or an action such as "Improve writing" gets
+      // has no other reader.
+      if (session && !session.promptAction) {
         const id = AnswerIdSchema.optional().parse(answerId);
         const { retry } = ChatQuerySchema.parse(query);
         answer = await this.answers.start(
@@ -363,7 +362,7 @@ export class CopilotController implements BeforeApplicationShutdown {
         user.id,
         sessionId,
         query,
-        answer?.signal ?? closed.signal,
+        answer?.signal ?? closed,
         plugin
       );
 
@@ -400,7 +399,7 @@ export class CopilotController implements BeforeApplicationShutdown {
       return this.mergePingStream(
         prepared.messageId,
         source$,
-        closed.signal,
+        closed,
         () => completion
       );
     } catch (err) {
@@ -427,7 +426,7 @@ export class CopilotController implements BeforeApplicationShutdown {
     @Query() query: Record<string, string>
   ): Promise<Observable<ChatEvent>> {
     try {
-      const { signal } = getSignal(req);
+      const signal = getReaderSignal(req);
 
       const prepared = await this.actionStreams.stream(
         user.id,
@@ -467,20 +466,14 @@ export class CopilotController implements BeforeApplicationShutdown {
     @Query() query: Record<string, string>
   ): Promise<Observable<ChatEvent>> {
     try {
-      const { signal, onConnectionClosed } = getSignal(req);
-      let endBeforePromiseResolve = false;
-      onConnectionClosed(isAborted => {
-        if (isAborted) {
-          endBeforePromiseResolve = true;
-        }
-      });
+      const signal = getReaderSignal(req);
 
       const prepared = await this.orchestrator.streamImages(
         user.id,
         sessionId,
         query,
         signal,
-        () => endBeforePromiseResolve
+        () => signal.aborted
       );
       metrics.ai.counter('images_stream_calls').add(1);
       this.ongoingStreamCount$.next(this.ongoingStreamCount$.value + 1);
