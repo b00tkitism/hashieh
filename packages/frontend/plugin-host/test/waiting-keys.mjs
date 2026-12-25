@@ -373,6 +373,11 @@ async function run(page, program, android) {
     if (name === 'back' && android && model.list?.waits && !(await isAsked())) {
       return `The plugin was not asked for "${model.search.query}"`;
     }
+    if (name === 'escape') {
+      // Escape is only for a list that was there before it, or else the editor
+      // selects the block. WebKit's clock counts whole milliseconds.
+      await page.evaluate(() => new Promise(done => setTimeout(done, 2)));
+    }
     if (name === 'type') {
       await (android
         ? page.keyboard.insertText(value)

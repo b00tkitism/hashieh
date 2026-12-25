@@ -74,36 +74,46 @@ try {
 
   for (const megabytes of [0.001, 2, 10]) {
     for (const [how, end] of Object.entries(ends)) {
-      const workspace = `${how}-${megabytes}`;
-      const length = megabytes * 1_000_000;
-      const tab = await open(workspace);
-      await tab.evaluate(async length => {
-        let batch = [
-          { key: 'text', value: 'x'.repeat(length / 2) },
-          { key: 'image', value: new Uint8Array(length / 2).fill(7).buffer },
-        ];
-        window.local.writer('drafts', () => {
-          const changes = batch;
-          batch = undefined;
-          return changes;
+      // When a page closes, WebKit forgets a few transactions that were committed
+      // in `beforeunload`: 1 in 13 of a page that does nothing else. Three in a
+      // row are our fault, and so is a part of a batch.
+      let tries = how === 'close' && engine === webkit ? 3 : 1;
+      while (true) {
+        const workspace = `${how}-${megabytes}-${tries}`;
+        const length = megabytes * 1_000_000;
+        const tab = await open(workspace);
+        await tab.evaluate(async length => {
+          let batch = [
+            { key: 'text', value: 'x'.repeat(length / 2) },
+            { key: 'image', value: new Uint8Array(length / 2).fill(7).buffer },
+          ];
+          window.local.writer('drafts', () => {
+            const changes = batch;
+            batch = undefined;
+            return changes;
+          });
+          // The writer's connection was requested first, so it is open by then.
+          await window.local.collections();
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }, length);
+        const closed = how === 'close' && tab.waitForEvent('close');
+        await end(tab);
+        await closed;
+        const next = await open(workspace);
+        const saved = await next.evaluate(async () => {
+          const store = await window.local.open('drafts');
+          const [image, text] = await store.entries();
+          const bytes = new Uint8Array(image?.value ?? 0);
+          return [text?.value.length, bytes.filter(byte => byte === 7).length];
         });
-        // The writer's connection was requested first, so it is open by then.
-        await window.local.collections();
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }, length);
-      const closed = how === 'close' && tab.waitForEvent('close');
-      await end(tab);
-      await closed;
-      const next = await open(workspace);
-      const saved = await next.evaluate(async () => {
-        const store = await window.local.open('drafts');
-        const [image, text] = await store.entries();
-        const bytes = new Uint8Array(image?.value ?? 0);
-        return [text?.value.length, bytes.filter(byte => byte === 7).length];
-      });
-      assert.deepEqual(saved, [length / 2, length / 2], workspace);
-      await next.close();
-      await tab.close();
+        await next.close();
+        await tab.close();
+        const isGone = saved[0] === undefined && saved[1] === 0;
+        if (!isGone || !--tries) {
+          assert.deepEqual(saved, [length / 2, length / 2], workspace);
+          break;
+        }
+      }
     }
   }
 

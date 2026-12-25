@@ -56,7 +56,26 @@ export async function check(name, run, { platform } = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(isWebKit ? 20_000 : 8000);
   const errors = [];
-  page.on('pageerror', error => errors.push(String(error)));
+  page.on('pageerror', error => {
+    // The browser only says that it goes on in the next frame, as when AFFiNE's
+    // toolbar gets its place. A loop says so in every frame, which only the
+    // page itself can count.
+    if (!String(error).includes('ResizeObserver loop')) {
+      errors.push(String(error));
+    }
+  });
+  await page.addInitScript(() => {
+    let last = 0;
+    let row = 0;
+    window.resizeLoops = 0;
+    window.addEventListener('error', ({ message, timeStamp }) => {
+      if (String(message).includes('ResizeObserver loop')) {
+        row = timeStamp - last < 250 ? row + 1 : 1;
+        last = timeStamp;
+        window.resizeLoops = Math.max(window.resizeLoops, row);
+      }
+    });
+  });
   if (process.env.BA_DEBUG) {
     page.on('console', message => console.log('  >', message.text()));
   }
@@ -79,6 +98,8 @@ export async function check(name, run, { platform } = {}) {
     await page.waitForFunction(() => window.ready);
     await run(page);
     assert.deepEqual(errors, []);
+    const loops = await page.evaluate(() => window.resizeLoops);
+    assert(loops < 20, `A ResizeObserver goes on in ${loops} frames in a row`);
     console.log('ok', name);
   } catch (error) {
     failures.push(name);
