@@ -416,3 +416,39 @@ test('text goes to the caret if the text was drawn anew since the event', async 
   selectionTarget().dispatchEvent(event);
   await expect.poll(() => paragraphTexts(note)).toEqual(['abcx']);
 });
+
+test.each([
+  ['Teh', 3, 'The ', 'The '],
+  ['a 👍', 2, '', 'a '],
+])('replaces the end of code %o', async (code, length, data, expected) => {
+  const note = makeNote(['abc']);
+  const id = doc.addBlock('affine:code', { text: new Text(code) }, note);
+  const block = doc.getBlock(id)!.model;
+  await expect
+    .poll(() => getInlineEditorByModel(editor.std, block))
+    .toBeTruthy();
+  await selectParagraph(block, code.length);
+
+  // As an on-screen keyboard corrects a word, or deletes an emoji.
+  const remove = new InputEvent('beforeinput', {
+    ...eventOptions,
+    inputType: 'deleteContentBackward',
+  });
+  const inlineEditor = getInlineEditorByModel(editor.std, block)!;
+  const place = inlineEditor.toDomRange({
+    index: code.length - length,
+    length,
+  })!;
+  vi.spyOn(remove, 'getTargetRanges').mockReturnValue([place]);
+  selectionTarget().dispatchEvent(remove);
+  if (data) {
+    selectionTarget().dispatchEvent(
+      new InputEvent('beforeinput', {
+        ...eventOptions,
+        inputType: 'insertText',
+        data,
+      })
+    );
+  }
+  await expect.poll(() => block.text?.toString()).toBe(expected);
+});
