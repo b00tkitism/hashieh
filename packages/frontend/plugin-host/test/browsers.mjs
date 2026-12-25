@@ -69,6 +69,7 @@ const elsewhere = [
 ];
 /** Parts of the tests above. */
 const parts = [
+  'blob-cases',
   'caret-table',
   'check-contributions',
   'clock',
