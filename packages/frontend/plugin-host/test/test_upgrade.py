@@ -17,9 +17,9 @@ from unittest.mock import patch
 
 TOOL = str(Path(__file__).resolve().parents[1] / "upgrade.py")
 sys.path.insert(0, str(Path(TOOL).parent))
-from upgrade import (COUNTS, GENERATED, HOST, LIMITS, PATCHES, PLUGIN_REFS, PROJECT, RESOURCES, RUST, SAVED,
+from upgrade import (COUNTS, HOST, LIMITS, PLUGIN_REFS, PROJECT, RESOURCES, RUST, SAVED,
                      NeedsPerson, annotate, finish, fork_base, fork_series, git, go_on, is_ancestor, paths,
-                     raise_parser_version, rehearse, take, translation_counts, wrong_numbers)
+                     rehearse, take, translation_counts, wrong_numbers)
 
 
 VERSION = "  MARKETING_VERSION = 1.0;\n"
@@ -233,10 +233,8 @@ class UpgradeTest(Fork):
         rehearse(self.repo, later, "ext-upgrade-later")
         self.assertEqual(self.show("ext-upgrade-later", "file"),
                          text("one new fixed", "two fixed", "six ours").rstrip())
-        message, folder = self.stop(target, "file")
-        self.answer(folder, {"file": text("one fixed", "two fixed", "six ours")})
-        self.release = self.commit({}, SAVED)
         report = rehearse(self.repo, target, "ext-upgrade-first")
+        self.assertEqual(self.show("ext-upgrade-first", "file"), text("one fixed", "two fixed", "six ours").rstrip())
         self.assertEqual(git(self.repo, "ls-tree", "-r", "--name-only", report["branch"], "--", SAVED),
                          f"{SAVED}{later[:10]}/file.patch")
 
@@ -289,8 +287,9 @@ class UpgradeTest(Fork):
         self.grow({"file": function("ours", "LIMIT")}, {"chat": "fork\n"})
         first = self.correct(self.upstream({"up": "1\n"}), {"file": function("ours", "LIMIT * 2")})
         for name, line, question in (("ours", "BOUND", "the same lines have changed since"),
-                                     ("our", "LIMIT", "Is it in the right place?\n         c\n"
-                                       "      -  LIMIT\n      +  LIMIT * 2\n")):
+                                     ("our", "LIMIT", "Is it in the right place?\n"
+                                       "      before + LIMIT * 2   in: fn ours {\n      after  - LIMIT   in: fn other {\n"
+                                       "      after  + LIMIT * 2   in: fn other {\n")):
             target = self.upstream({"file": function(name, line) + function("other", "LIMIT")}, first)
             message, folder = self.stop(target, "file")
             self.assertIn(question, message)
@@ -302,7 +301,12 @@ class UpgradeTest(Fork):
         self.release = self.commit({}, "-A", ".")
         moved = self.upstream({"file": function("our", "BOUND") + function("other", "LIMIT")})
         message, folder = self.stop(moved, "file")
-        shutil.rmtree(folder)
+        self.assertIn("our change: after the merge", message)
+        self.answer(folder, {"file": function("our", "FORK") + function("other", "LIMIT")})
+        self.release = self.commit({}, SAVED)
+        # Another wording of the question asks nobody again.
+        with patch("upgrade.MOVED", "Other words"):
+            rehearse(self.repo, moved)
 
     def test_a_change_stays_in_its_function_when_all_move_up_by_one(self):
         def functions(names, changed=None):
@@ -460,16 +464,13 @@ class UpgradeTest(Fork):
         upstream = "use a;\n\npub(super) const PARSER_VERSION: i32 = 3;\n\nfn b() {}\n"
         fork = upstream.replace("pub(super) const PARSER_VERSION: i32 = 3;\n", "// Ours\n" + NUMBERS)
         self.grow({PARSER: upstream}, {PARSER: fork, PLUGIN_REFS: "// refs\n"})
-        # AFFiNE's new number, and here also its new visibility, needs no person.
-        target = self.upstream({PARSER: upstream.replace("(super)", "(crate)").replace("= 3", "= 4")})
-        report = rehearse(self.repo, target, "ext-upgrade-raised")
-        self.assertEqual(self.show("ext-upgrade-raised", PARSER),
-                         fork.replace("(super)", "(crate)").replace("= 3", "= 4").rstrip())
-        self.assertEqual(report["saved"], {})
-        beside = "<<<<<<< AFFiNE\nx;\nconst PARSER_VERSION: i32 = 9;\ny;\n||||||| before\n" \
-                 "const PARSER_VERSION: i32 = 3;\n=======\n" + NUMBERS + ">>>>>>> fork\n"
-        self.assertEqual(raise_parser_version(beside.encode()).decode(),
-                         "x;\n" + NUMBERS.replace("= 3", "= 9").replace("pub(super) ", "") + "y;\n")
+        # AFFiNE raises its number. The old one is refused.
+        target = self.upstream({PARSER: upstream.replace("= 3", "= 4")})
+        _, folder = self.stop(target, PARSER)
+        self.refuse("AFFINE_PARSER_VERSION: i32 = 4;", lambda: self.answer(folder, {PARSER: fork}))
+        self.answer(folder, {PARSER: fork.replace("= 3", "= 4")}, branch="ext-upgrade-raised")
+        self.release = self.commit({}, SAVED)
+        rehearse(self.repo, target)
 
         # AFFiNE can move its number, and then ours moves along.
         moved = self.upstream({PARSER: "use a;\n", RUST + "other.rs": "const PARSER_VERSION: i32 = 4;\n"})
@@ -601,13 +602,93 @@ class UpgradeTest(Fork):
         rehearse(self.repo, target, "ext-upgrade-renamed")
         self.assertEqual(self.show("ext-upgrade-renamed", "new"), words + "fork")
 
-    def test_only_generated_translations_and_patches_may_end_lines_with_spaces(self):
-        self.release = self.commit({GENERATED: "/**\n \n */\n",
-                                    PATCHES + "yjs.patch": " a\n \n+b\n"})
-        rehearse(self.repo, None)
-        self.release = self.commit({"chat": "fix \n"})
-        with self.assertRaisesRegex(RuntimeError, "chat: line 1: trailing whitespace"):
-            rehearse(self.repo, None)
+    def test_what_was_given_up_stays_so_under_a_new_name(self):
+        words = "".join(f"line {number}\n" for number in range(20))
+        self.grow({"old": words}, {"old": words + "fork\n"})
+        first = self.upstream({"old": words + "new\n"})
+        _, folder = self.stop(first, "old")
+        self.answer(folder, {"old": words + "new\n"}, drop=["old"])
+        self.release = self.commit({}, SAVED)
+        git(self.repo, "switch", "--detach", first)
+        git(self.repo, "mv", "old", "new")
+        git(self.repo, "commit", "-m", "Rename")
+        target = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "switch", "source")
+        _, folder = self.stop(target, "old", "new")
+        self.assertNotIn("fork", (folder / "new").read_text())
+        # What somebody writes into the file with the new name counts.
+        self.answer(folder, {"new": words + "new\nfork\n"}, drop=["old"], branch="ext-upgrade-named")
+        self.assertEqual(self.show("ext-upgrade-named", "new"), words + "new\nfork")
+
+    def test_a_conflict_does_not_hide_another_change_in_a_wrong_place(self):
+        def function(name, line):
+            return f"fn {name} {{\n  a\n  b\n  c\n  {line}\n  d\n  e\n  f\n}}\n"
+
+        self.grow({"file": "top\n" + function("ours", "LIMIT")}, {"file": "top ours\n" + function("ours", "FORK")})
+        target = self.upstream({"file": "top new\n" + function("our", "LIMIT") + function("other", "LIMIT")})
+        message, folder = self.stop(target, "file")
+        self.assertIn("(1 conflict)", message)
+        self.assertIn("after  + FORK   in: fn other {", message)
+        shutil.rmtree(folder)
+
+    def test_a_result_does_not_hide_what_was_given_up_since(self):
+        self.grow({"file": "a\n", "other": "a\n"}, {"file": "fork\n"})
+        first = self.upstream({"file": "new\n"})
+        _, folder = self.stop(first, "file")
+        self.answer(folder, {"file": "fork new\n"}, branch="ext-upgrade-one")
+        self.release = self.commit({}, SAVED)
+        git(self.repo, "switch", "ext-upgrade-one")
+        self.commit({"other": "fixed\n"})
+        git(self.repo, "switch", "source")
+        rehearse(self.repo, first, "ext-upgrade-two")
+        git(self.repo, "switch", "ext-upgrade-two")
+        self.commit({"file": "new\n"})
+        git(self.repo, "switch", "source")
+        with self.assertRaises(NeedsPerson):
+            take(self.repo, "ext-upgrade-two", first)
+        folder, = self.kept.iterdir()
+        shutil.rmtree(folder)
+
+    def test_a_full_disk_costs_no_decision(self):
+        self.grow({"file": "a\n"}, {"file": "fork\n"})
+        target = self.upstream({"file": "new\n"})
+        _, folder = self.stop(target, "file")
+        full = OSError(28, "No space left on device")
+        for place in (patch.object(shutil, "copytree", side_effect=full), patch.object(Path, "rename", side_effect=full)):
+            with place, self.assertRaisesRegex(RuntimeError, f"No space left.*\nYour work is still in {folder}"):
+                self.answer(folder, {"file": "both\n"})
+            self.assertEqual((folder / "file").read_text(), "both\n")
+        self.answer(folder)
+        self.release = self.commit({}, SAVED)
+        self.assertEqual(rehearse(self.repo, target)["saved"], {"file": target[:10]})
+
+    def test_a_stop_while_saving_costs_no_decision(self):
+        self.grow({"file": "a\n"}, {"file": "fork\n"})
+        target = self.upstream({"file": "new\n"})
+        _, folder = self.stop(target, "file")
+        rename = Path.rename
+
+        def killed(old, new):
+            if old.name == "upgrades.new":
+                raise KeyboardInterrupt
+            return rename(old, new)
+
+        with patch.object(Path, "rename", killed), self.assertRaises(KeyboardInterrupt):
+            self.answer(folder, {"file": "both\n"})
+        self.assertFalse((self.repo / SAVED).exists())
+        shutil.rmtree(folder)
+        self.assertEqual(rehearse(self.repo, self.base)["target"], self.base)
+        self.release = self.commit({}, SAVED)
+        self.assertEqual(rehearse(self.repo, target)["saved"], {"file": target[:10]})
+
+    def test_white_space_is_no_fault_but_a_marker_is(self):
+        self.grow({"w.bat": "a\r\nb\r\nc\r\n", "notes": "a\nb\nc\n"},
+                  {"w.bat": "a\r\nb\r\nc\r\nours\r\n", "notes": "a\nb ours\nc\n"})
+        target = self.upstream({"w.bat": "up\r\nb\r\nc\r\n", "notes": "a\nb up  \nc\n"})
+        _, folder = self.stop(target, "notes")
+        with self.assertRaisesRegex(NeedsPerson, "notes\n    line 3: leftover conflict marker"):
+            self.answer(folder, {"notes": "a\nb up  \n=======\nb ours  \nc\n"})
+        self.answer(*self.kept.iterdir(), {"notes": "a\nb up  \nb ours  \nc\n"})
 
     def test_history_without_one_clear_base_is_refused(self):
         def attempt(message, target=None):
@@ -816,11 +897,15 @@ class World:
 
     def check(self, commit, target):
         """Fail if a place is wrong that needs no person, or that a person had right before."""
-        theirs, wrong = self.theirs(target), self.wrong(commit, target)
+        theirs, wrong, repo = self.theirs(target), self.wrong(commit, target), self.test.repo
         for place in wrong:
+            # An AFFiNE with a decision of its own does not learn from later ones.
+            own = (repo / SAVED / target[:10] / f"{'other' if place == 'other' else 'file'}.patch").exists()
             needs_person = place in self.fixes or place in self.ours or place == "last" and self.adds_last or (
-                place == "other" and self.other[0] != self.other[1])
-            if not needs_person or any(known.get(place, 0) == theirs[place] for known in self.known.values()):
+                place == "other" and (own or self.other[0] != self.other[1]))
+            if not needs_person or any(
+                    known.get(place, 0) == theirs[place] for old, known in self.known.items()
+                    if not own or old == target or not is_ancestor(repo, target, old)):
                 self.test.fail(f"Silently wrong: {place}\n" + self.test.show(commit, "file"))
         return wrong
 
@@ -904,8 +989,11 @@ class World:
     def save(self, commit, target):
         """A person has looked at this result, so what is right there is known."""
         wrong, theirs = self.check(commit, target), self.theirs(target)
-        self.known = {old: known for old, known in self.known.items() if not is_ancestor(self.test.repo, old, target)}
-        self.known[target] = {place: value for place, value in theirs.items() if place not in wrong}
+        # A result that corrects nothing decides nothing.
+        if git(self.test.repo, "status", "--porcelain", "--", SAVED):
+            self.known = {old: known for old, known in self.known.items()
+                          if not is_ancestor(self.test.repo, old, target)}
+            self.known[target] = {place: value for place, value in theirs.items() if place not in wrong}
         self.test.release = self.test.commit({}, "-A", ".")
 
     def correct(self, old, target, branch):

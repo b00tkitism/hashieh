@@ -1,10 +1,16 @@
 {
   "note": "Both sides add a test at the same place. Both are kept.",
   "affine": "e82ade7f88f0bbf6ba7d233922a0a9e07f7c7cfc",
+  "time": 1798135136,
+  "whole": [
+    "100644 8de192a03aef2e0acf8acb881186372cfd957aa1",
+    "100644 f9c3989188fef3aa567f39be957172067430ef1f",
+    "100644 62fb8ca6b3b4955c37776ed098f63bd041915aea"
+  ],
   "theirs": "100644 f9c3989188fef3aa567f39be957172067430ef1f",
-  "whole": null,
   "dropped": false,
   "seen": [],
+  "was": [],
   "decided": "100644 8cede47a1fb8fed115fc484dda6bea2da6fae156",
   "start": [
     "100644",

@@ -37,14 +37,15 @@ The published branch stays as it is. You get a new branch `ext-upgrade-<name>`, 
 
    - A **file with conflict markers** needs one text that does what both sides want.
    - Markers with **`now`, `then` and `decided`** stand around an earlier decision that touches lines which have changed since. `then` is what the person saw, `decided` is what they made of it.
-   - An **earlier decision without markers** is shown with its changed lines, and the tool says whether it is in the file already. It asks because AFFiNE moved or repeated the lines around it, or because the conflict is not the same as then. Check that it is right and in the right place.
+   - An **earlier decision without markers** is shown with its changed lines, and the tool says whether it is in the file already. It asks because the lines landed below other headings than before, because the conflict is not the same as then, or because the decision was made for a later AFFiNE. Check that it is right and in the right place.
+   - **Before and after** list the lines that our change adds (`+`) or removes (`-`), and the headings above them. If the merge kept our change as it was, there would be no difference.
    - A **new file** has to be named with `git add` in that folder. Files that git does not know there, such as the backups of an editor, are refused. Files that git ignores are ignored.
    - **Our change is gone** means that AFFiNE now has the same text. If AFFiNE does the same as we did, name the file with `--drop <file>`. It becomes AFFiNE's file. If AFFiNE changes that file later, the tool asks once more.
    - **Changed limits and rules** are values of AFFiNE that our server code uses. Check that ours still fits. Running the command says that it does.
 
    If something is still open after that command, it says what, and you go on in the folder that it names.
 
-4. **Read** the files listed under `Changed on both sides and merged by git`. Git joined their lines, but it does not know whether they still work together.
+4. **Read** the files listed under `Settled by a saved decision` and `Changed on both sides and merged by git`. Git joined their lines, but it does not know whether they still work together. After `in:` stand the methods that contain our changes now. Look at these first, above all where the tool adds how many have the same name.
 
 5. **Set up a folder for the checks.** Use the Node version from `.nvmrc`. `corepack enable` once gives you the Yarn version of the repository.
 
@@ -77,21 +78,27 @@ The published branch stays as it is. You get a new branch `ext-upgrade-<name>`, 
 
 The tool finds AFFiNE's commit below the fork from the commit that added the host. It merges the whole change of the fork once, so a file conflicts at most once, however many commits changed it. The result is three commits: the host, with `yarn.lock` and the workspace list, the seams in AFFiNE's code, and the distribution. Every file is in exactly one of them. The same input gives the same commit IDs on every machine.
 
-These need no person: version and branding lines in the Xcode project, the translation percentages, which are counted again, and a new `PARSER_VERSION` of AFFiNE.
+These need no person: version and branding lines in the Xcode project, and the translation percentages, which are counted again.
 
-It stops if the numbers of the two parsers could be mixed up, if a change of ours disappears without being named, if a limit that our Rust code uses changed, or if conflict markers are left. For limits it compares constants, and functions that our code names by their path, in AFFiNE's Rust code. It cannot notice a changed rule that our code only copies, such as the accepted form of a file key. The checks of the server have to show that. `limits.json` holds the values that a person has seen last.
+It stops if the numbers of the two parsers could be mixed up, if a change of ours disappears without being named, if a limit that our Rust code uses changed, or if conflict markers are left. Spaces and line endings are never a reason. For limits it compares constants, and functions that our code names by their path, in AFFiNE's Rust code. It cannot notice a changed rule that our code only copies, such as the accepted form of a file key. The checks of the server have to show that. `limits.json` holds the values that a person has seen last.
 
 **There is one rule for everything a person decided.** `upgrades/<AFFiNE commit>/<path of the file>.patch` holds the whole file that the person started from, packed, and the change to the file that they made of it. The next move lets git join three texts: the file as it is now, the one from then, and the one decided on. If git finds no conflict, the result is used, and the tool says what AFFiNE did to the file. Otherwise it asks and shows the old decision. The same goes for corrections with `--result` and `--continue`.
 
-Git can put a change into a wrong place without a conflict, for example if AFFiNE adds a second method that looks the same. So the tool takes enough lines around each change to tell its place apart from similar ones. It asks if this place is not in the file exactly once, or if git put the change somewhere else. It checks git's own merge of the fork in the same way. This is sometimes one question too many. A file that was deleted, moved, replaced by a link or is not text is decided as a whole.
+Git can put a change into a wrong place without a conflict, for example if AFFiNE adds a second method that looks the same. So after every merge the tool compares our change with what it was before: it must add and remove the same lines below the same headings, which are the lines above that are indented less, such as a method and its class. If not, it asks and shows both. It cannot see a difference between two methods of one class with the same name, or if AFFiNE renames one method and gives its old name to another. That is why it lists the places of our changes at the end.
+
+A file that was deleted, moved, replaced by a link or is not text is decided as a whole.
 
 `--note` explains a decision for the next person. A decision is only used as long as its patch leads to the file that was decided on. If you edit or damage one, the tool names it. Delete the file to be asked again.
+
+**Each AFFiNE version has its own decisions.** A new decision never changes or deletes one for another version. If you move to an older AFFiNE again, its own decisions are used, and the tool names those for later versions that it left out. If the older one has none, those for later versions are proposed, and the tool asks.
+
+If a run stops because the disk is full, the kept folder still has your work, and the message says where it is. Repeat the command when there is space.
 
 `--current-base` checks the fork on the AFFiNE that it already uses. The workflow does this for each push, and moves to the newest `canary` every night. If a person has to decide, the job **upstream** fails and names the files in an annotation, which people without an account can read as well. GitHub only runs the schedule of the default branch.
 
 ### Going back
 
-The server remembers which files each document uses, together with the number of the parser that found them. It deletes unused files only on the word of its own number. AFFiNE counts 1, 2, 3. Ours is `1,000,000 × plugin number + AFFiNE's number`, for example 2,000,003, so the two never share one.
+The server remembers which files each document uses, together with the number of the parser that found them. It deletes unused files only on the word of its own number. AFFiNE counts 1, 2, 3. Ours is `1,000,000 × plugin number + AFFiNE's number`, for example 3,000,003, so the two never share one.
 
 - **From V11 (number 3) to this version:** all documents are read again before anything is deleted.
 - **From this version back to V11, or to AFFiNE itself:** they are read again there too. But those servers do not know the references of plugins, and delete files that only plugins use once they are older than 30 days. Restore the backup of the files together with that of the database.

@@ -8,7 +8,7 @@ by every later run. See tools/extensions/README.md.
 
 import argparse
 import base64
-import contextlib
+from collections import Counter
 import difflib
 import functools
 import hashlib
@@ -32,13 +32,10 @@ WORKSPACE = {"yarn.lock", "tools/utils/src/workspace.gen.ts"}
 PROJECT = "packages/frontend/apps/ios/App/App.xcodeproj/project.pbxproj"
 RESOURCES = "packages/frontend/i18n/src/resources/"
 COUNTS = "packages/frontend/i18n/src/i18n-completenesses.json"
-GENERATED = "packages/frontend/i18n/src/i18n.gen.ts"
-PATCHES = ".yarn/patches/"
 STAGES = {"host": None, "seams": "seams", "distribution": "shift"}
 SHA = re.compile("[0-9a-f]{40}")
 RUST = "packages/backend/native/src/"
 PLUGIN_REFS = RUST + "runtime/plugin_blob_refs.rs"
-OURS, OLD, SPLIT, THEIRS = b"<<<<<<< AFFiNE", b"||||||| before", b"=======", b">>>>>>> fork"
 # The marks around a saved decision are longer, because git's can stand inside them.
 LONG = 19
 MARKERS = re.compile(rb"^(?:(?:<{7}|\|{7}|>{7}) (?:AFFiNE|before|fork)|"
@@ -243,50 +240,19 @@ def merge_settings(repo, sides):
     return b"".join(theirs if own == before else own for before, theirs, own in zip(old, new, ours))
 
 
-def split_lines(data):
-    parts = data.split(b"\n")
-    return [part + b"\n" for part in parts[:-1]] + parts[-1:] * bool(parts[-1])
-
-
-def conflicts(data):
-    """Return (first line, line after, AFFiNE's text, old text, our text) for each conflict."""
-    found, lines, marks = [], split_lines(data), {}
-    for number, line in enumerate(lines):
-        line = line.rstrip(b"\r\n")
-        if line == OURS:
-            marks = {OURS: number}
-        elif line in (OLD, SPLIT) and OURS in marks:
-            marks.setdefault(line, number)
-        elif line == THEIRS and len(marks) == 3:
-            a, b, c = marks[OURS], marks[OLD], marks[SPLIT]
-            found.append((a, number + 1, lines[a + 1:b], lines[b + 1:c], lines[c + 1:number]))
-            marks = {}
-    return found
+def conflict(size):
+    """Match a conflict with marks of this size, and in it the text now, the one before and the decided one."""
+    return re.compile(rb"^<{%d} .*\n((?:.*\n)*?)\|{%d} .*\n((?:.*\n)*?)={%d}\r?\n((?:.*\n)*?)>{%d} .*\n?" % (
+        (size,) * 4), re.M)
 
 
 def has_markers(data):
     return bool(MARKERS.search(data or b""))
 
 
-NUMBER = re.compile(rb"(.*\bconst )PARSER_VERSION: i32 = (\d+);\n")
+NUMBER = re.compile(rb".*\bconst PARSER_VERSION: i32 = (\d+);\n")
 OWN_NUMBER = re.compile(rb"const AFFINE_PARSER_VERSION: i32 = (\d+);")
-OWN_FORMULA = re.compile(rb"(.*\bconst )PARSER_VERSION: i32 = "
-                         rb"PLUGIN_PARSER_VERSION \* 1_000_000 \+ AFFINE_PARSER_VERSION;")
-
-
-def raise_parser_version(data):
-    """Take AFFiNE's new number into ours, if the number is all that AFFiNE changed there."""
-    lines = split_lines(data)
-    for first, after, theirs, old, ours in reversed(conflicts(data)):
-        numbers = [NUMBER.fullmatch(line) for line in theirs]
-        own = b"".join(ours)
-        if (len(old) == 1 and NUMBER.fullmatch(old[0]) and sum(map(bool, numbers)) == 1 and
-                OWN_NUMBER.search(own) and OWN_FORMULA.search(own)):
-            at = next(i for i, match in enumerate(numbers) if match)
-            own = OWN_NUMBER.sub(b"const AFFINE_PARSER_VERSION: i32 = " + numbers[at][2] + b";", own)
-            own = OWN_FORMULA.sub(lambda match: match[0].replace(match[1], numbers[at][1], 1), own)
-            lines[first:after] = theirs[:at] + [own] + theirs[at + 1:]
-    return b"".join(lines)
+OWN_FORMULA = re.compile(rb"\bconst PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION \* 1_000_000 \+ AFFINE_PARSER_VERSION;")
 
 
 def translation_counts(repo, tree):
@@ -312,54 +278,56 @@ def translation_counts(repo, tree):
 
 CLASH = "the same lines have changed since. All versions stand between the marks <<< now, ||| then and >>> decided"
 WHOLE = "the file was deleted, replaced or changed its kind, so nothing was done. This was decided:"
-UNCLEAR = "it is in the file, but the lines around it are not unique or have changed. Is it in the right place?"
+MOVED = "after the merge, it is not the same lines below the same headings. Is it in the right place?"
 OTHER = "it is in the file, but the conflict is not the same as then. Is it still right?"
 AFTER = "it is not in the file, because another one already clashes. This was decided:"
+ELSEWHERE = "it is for a later AFFiNE, or another decision has replaced it. Is it right here too?"
+# A heading counts up to its first bracket, with a text that follows it, as in: test('a name'
+HEADING = re.compile(r"""(?:pub(?:\([^)]*\))? )?[^(]*(?:\(\s*(["'`]).*?\1)?""")
 
 
-def unclear(repo, now, old, decided, merged, algorithm="myers"):
-    """Whether git can have put a change into a wrong place, because others look like it.
+def counted(data):
+    """Count the lines of a text, each together with the lines above it that are indented less."""
+    found, above = Counter(), []
+    for line in data.decode("utf-8", "surrogateescape").split("\n"):
+        text = line.strip()
+        if text and not MARKERS.match(line.encode("utf-8", "surrogateescape")):
+            depth, closes = len(line) - len(line.lstrip()), text[0] in ")]}"
+            while above and above[-1][0] >= depth + closes:
+                above.pop()
+            found[*(name for _, name in above), text] += 1
+            if not closes:
+                above.append((depth, HEADING.match(text)[0].strip()))
+    return found
 
-    The changed lines have to stand in the file as it is now, once, together with so
-    many lines before and after them that neither file has these in a second place.
-    And that is where the change has to be in the merged file.
-    """
-    then, here, new, result = (split_lines(text_of(repo, side)) for side in (old, now, decided, merged))
 
-    def changed(side):
-        rows = git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-indent-heuristic",
-                   "--diff-algorithm=" + algorithm, old.split()[1], side.split()[1], raw=True)
-        for row in re.findall(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", rows, re.M):
-            sizes = [int(size or 1) for size in row[1::2]]
-            starts = [int(first) - (size != 0) for first, size in zip(row[::2], sizes)]
-            yield starts[0], starts[0] + sizes[0], starts[1], starts[1] + sizes[1]
+def misplaced(repo, old, ours, now, merged, marks=7):
+    """Compare our change before and after a merge: the same lines, below the same headings. Return what differs."""
+    texts = [text_of(repo, side) for side in (old, ours, now, merged)]
+    if any(b"\0" in text for text in texts):
+        return []
+    # Where the merge left a conflict, the change is what our side has beside the old one.
+    sides = [conflict(marks).sub(side, texts[3]) for side in (rb"\1", rb"\2", rb"\3")]
+    before, after, here, theirs, then, mine = map(counted, texts[:3] + sides)
+    rows = []
+    for row in {**before, **after, **here, **theirs, **mine}:
+        want, got = after[row] - before[row], theirs[row] - here[row] + mine[row] - then[row]
+        # AFFiNE can have done the same.
+        if want != got and not (want and mine[row] == after[row]):
+            *above, line = row
+            rows += [f"{side} {'-+'[count > 0]} {line}   in: {' > '.join(above) or 'the file itself'}"
+                     for side, count in (("before", want), ("after ", got)) if count]
+    return rows[:12] + [f"and {len(rows) - 12} more"] * (len(rows) > 12)
 
-    def places(lines, part):
-        return sum(lines[at:at + len(part)] == part for at in range(len(lines) - len(part) + 1))
 
-    def unique(part):
-        return places(then, part) == 1 and places(here, part) < 2
-
-    theirs, ours = list(changed(now)), list(changed(decided))
-    for number, (first, after, new_first, new_after) in enumerate(ours):
-        same = any(start <= after and first <= end for start, end, *_ in theirs)
-        if same and has_markers(b"".join(result)):
-            continue
-        start = next((at for at in range(first - 1, 0, -1) if unique(then[at:first])), 0)
-        end = next((at for at in range(after + 1, len(then)) if unique(then[after:at])), len(then))
-        # The same lines in the decided file, with all of its changes that touch them.
-        for a, b, c, d in reversed(ours[:number]):
-            if b > start:
-                start, new_first, first = min(start, a), c, a
-        for a, b, c, d in ours[number + 1:]:
-            if a < end:
-                end, new_after, after = max(end, b), d, b
-        block = new[new_first - (first - start):new_after + (end - after)]
-        # Git joins what both sides did to the same lines only if it is the same. Then AFFiNE has it already.
-        if places(here, then[start:end]) != (not same) or places(result, block) != places(here, block) + (not same) or (
-                same and not places(here, block)):
-            return True
-    return False
+def places(repo, now, merged):
+    """Name the classes and methods of a file that differ, and say how many have the same name."""
+    sides = [counted(text_of(repo, side) or b"") for side in (now, merged)]
+    names, same = {row[:-1][:2]: 0 for row in {**sides[1], **sides[0]} if sides[0][row] != sides[1][row]}, Counter()
+    for (*above, line), count in sides[1].items():
+        same[*above, HEADING.match(line)[0].strip()] += count
+    return "; ".join((" > ".join(row) or "the file itself") + f" ({same[row]} of this name)" * (same[row] > 1)
+                     for row in names)
 
 
 def join(repo, now, old, decided):
@@ -386,13 +354,14 @@ def join(repo, now, old, decided):
     if merged is None:
         return now, WHOLE
     found = f"{modes[2] if modes[0] == modes[1] else modes[0]} {store(repo, merged)}"
+    wrong = "\n      ".join([MOVED, *rows]) if (rows := misplaced(repo, old, decided, now, found, LONG)) else None
     if re.search(rb"^<{19} now\r?$", merged, re.M):
-        return found, CLASH
+        return found, CLASH + (". Another part of it is in the file: " + wrong if wrong else "")
     # What git's merge of the two sides left open has to be the same question.
-    questions = [[row[2:] for row in conflicts(text_of(repo, side))] for side in (now, old)]
+    questions = [conflict(7).findall(text_of(repo, side)) for side in (now, old)]
     if found != now and questions[0] != questions[1]:
         return found, OTHER
-    return found, UNCLEAR if unclear(repo, now, old, decided, found) else None
+    return found, wrong
 
 
 def difference(old, new):
@@ -411,9 +380,9 @@ def shown(repo, old, new):
     return mode + difference(*(side.decode("utf-8", "replace") for side in sides))
 
 
-def read_saved(repo, folder, base):
+def read_saved(repo, folder, base, target):
     """Return {path: [decision, …]} for each decision that the fork does not contain yet."""
-    found = {}
+    found, now = {}, int(git(repo, "log", "-1", "--format=%ct", target))
     for file in sorted(folder.rglob("*.patch")):
         name, _, path = file.relative_to(folder).as_posix()[:-len(".patch")].partition("/")
         text = file.read_bytes().decode("utf-8", "surrogateescape")
@@ -430,30 +399,19 @@ def read_saved(repo, folder, base):
                 tree = git(repo, "write-tree")
             if files(repo, tree) != {key: found for key, found in {path: facts["decided"]}.items() if found != "none"}:
                 raise ValueError("the patch does not lead to the file that was decided on")
-            with contextlib.suppress(RuntimeError):
-                # AFFiNE can have rewritten its history. What is saved does not need the commit.
-                resolve(repo, facts["affine"])
-            if not is_ancestor(repo, facts["affine"], base):
+            affine = facts["affine"]
+            older, later = is_ancestor(repo, affine, target), is_ancestor(repo, target, affine) and affine != target
+            if git(repo, "cat-file", "-e", affine, check=False) is None:
+                # AFFiNE has rewritten its history. Then the date says which version is the later one.
+                older, later = facts["time"] <= now, facts["time"] > now
+            if not is_ancestor(repo, affine, base):
                 found.setdefault(path, []).append(dict(
-                    facts, name=name, file=file, old=old,
+                    facts, name=name, file=file, old=old, older=older, later=later,
                     digest=hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()))
         except (ValueError, KeyError, TypeError, zlib.error, RuntimeError) as error:
             raise RuntimeError(f"{file} is damaged: {error}\nRestore it with git, or delete it to be asked again. "
                                "Then run the same command again") from error
     return found
-
-
-def write_saved(repo, file, path, old, decided, facts):
-    start = None
-    if old != "none":
-        data = git(repo, "cat-file", "blob", old.split()[1], raw=True)
-        start = [old.split()[0], base64.b85encode(zlib.compress(data, 9)).decode()]
-    trees = [edit(repo, EMPTY, {path: side}) for side in (old, decided)]
-    diff = git(repo, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-renames",
-               "--src-prefix=a/", "--dst-prefix=b/", *trees, raw=True)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps({**facts, "decided": decided, "start": start}, indent=2, ensure_ascii=False)
-    file.write_bytes(text.encode("utf-8", "surrogateescape") + b"\n" + diff)
 
 
 def use_saved(repo, move):
@@ -462,14 +420,23 @@ def use_saved(repo, move):
     settled, given_up, again, notes = {}, set(), {}, {}
     for path, rows in sorted(move["saved"].items()):
         now, theirs = entry(repo, move["start"], path), entry(repo, move["target"], path)
-        whole = move["whole"].get(path)
-        if path in move["renamed"]:
-            notes[path] = ["AFFiNE moved it to " + move["renamed"][path]]
+        whole, renamed = move["whole"].get(path), move["renamed"].get(path)
+        if renamed:
+            notes[path] = ["AFFiNE moved it to " + renamed]
         elif any(row["theirs"] != theirs for row in rows):
             notes[path] = ["AFFiNE deleted it" if theirs == "none" else "AFFiNE has changed it since. Read it too"]
         used, problems, clash = [], [], False
-        exact = next((row for row in rows if (row["old"], row["whole"]) == (now, whole)
-                      and not (row["dropped"] and row["decided"] != theirs)), None)
+        # Each AFFiNE has its own decision. One for a later AFFiNE only counts if there is none, and with a question.
+        own = any(row["affine"] == move["target"] for row in rows)
+        if own and (names := [row["name"] for row in rows if row["later"]]):
+            notes[path] = notes.get(path, []) + ["What was decided for a later AFFiNE is not used: " + ", ".join(names)]
+        rows = [row for row in rows if not (own and row["later"])
+                and not (row["dropped"] and (path not in move["ours"].values() or renamed in move["saved"]))
+                and not any(row["digest"] in other["seen"] for other in rows if other["older"])]
+        same = [row for row in rows if (row["old"], row["whole"]) == (now, whole) and not row["later"]
+                and not (row["dropped"] and row["decided"] != theirs)]
+        exact = next((row for row in same if row["affine"] == move["target"]
+                      or not any(row["digest"] in other["seen"] for other in same)), None)
         if exact:
             now, used = exact["decided"], [exact["name"]]
             # The person saw the other ones when this was decided.
@@ -486,6 +453,9 @@ def use_saved(repo, move):
             found, problem = (now, AFTER) if clash else join(repo, now, row["old"], row["decided"])
             if not problem and row["whole"] != whole and (whole or found != now):
                 problem = OTHER
+            if not problem and found != now and (row["later"] or any(
+                    {row["digest"], *row["was"]} & {*other["seen"]} for other in rows)):
+                problem = ELSEWHERE
             clash |= problem == CLASH
             if problem:
                 problems.append("\n      ".join([
@@ -501,6 +471,8 @@ def use_saved(repo, move):
             asked.pop(path, None)
             if used:
                 settled[path] = ", ".join(used)
+    # What was given up does not come back with a new name of the file.
+    changes.update({new: entry(repo, move["target"], new) for old, new in move["renamed"].items() if old in again})
     move.update(tree=edit(repo, move["start"], changes), asked=asked, settled=settled, given_up=given_up,
                 again=again, notes=notes)
 
@@ -519,7 +491,7 @@ def wrong_numbers(repo, target, tree):
     rows = [git(repo, "grep", "-E", "PARSER_VERSION: i32 =", place, "--", RUST, check=False) or ""
             for place in (target, tree)]
     theirs, own = ([row.split(":", 2)[1:] for row in side.splitlines()] for side in rows)
-    numbers = [int(match[2]) for _, line in theirs if (match := NUMBER.fullmatch(line.encode() + b"\n"))]
+    numbers = [int(match[1]) for _, line in theirs if (match := NUMBER.fullmatch(line.encode() + b"\n"))]
     formulas = [path for path, line in own if OWN_FORMULA.search(line.encode())]
     path = formulas[0] if formulas else PLUGIN_REFS
     if len(numbers) != 1 or numbers[0] >= 1_000_000:
@@ -534,11 +506,10 @@ def wrong_numbers(repo, target, tree):
 
 
 def bad_lines(repo, target, tree):
-    """Return git's complaint about a line of the fork, for each file."""
-    # The generator ends lines with spaces when a text has several lines, and an
-    # empty context line of a patch is one space.
-    rows = git(repo, "-c", "core.quotePath=false", "--no-literal-pathspecs", "diff", "--check", target, tree, "--", ".",
-               *(":(exclude)" + path for path in (GENERATED, PATCHES, SAVED)), ok=(0, 2))
+    """Return git's complaint about a conflict marker that is left, for each file. White space is no fault."""
+    spaces = "core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab"
+    rows = git(repo, "-c", "core.quotePath=false", "-c", spaces, "--no-literal-pathspecs", "diff", "--check",
+               target, tree, "--", ".", ":(exclude)" + SAVED, ok=(0, 2))
     return {path: "line " + text for path, text in re.findall(r"^(.+?):(\d+: .+)$", rows, re.M)}
 
 
@@ -605,28 +576,30 @@ def settle(repo, source, release, target):
     changes = {path: "none" for path in files(repo, tree) if path.startswith(SAVED) and target != base}
     if PROJECT in conflicting and (data := merge_settings(repo, sides[PROJECT])):
         changes[PROJECT] = "100644 " + store(repo, data)
-    for path in conflicting:
-        if path.startswith(RUST) and (data := content(repo, tree, path)):
-            changes[path] = entry(repo, tree, path)[:7] + store(repo, raise_parser_version(data))
     start = edit(repo, tree, changes)
     conflicting -= {path for path in changes if path not in reasons and not has_markers(content(repo, start, path))}
-    for path in paths(repo, base, release) & paths(repo, base, target) - {COUNTS, PROJECT}:
-        old, now, ours = (entry(repo, commit, path) for commit in (base, target, release))
-        merged = entry(repo, tree, path)
-        if all(side.startswith("100") for side in (old, now, ours, merged)) and (
-                unclear(repo, now, old, ours, merged, "histogram")):
-            conflicting.add(path)
-            sides[path] = {1: old, 2: now, 3: ours}
-            reasons.setdefault(path, []).append("our change: " + UNCLEAR)
-    renamed = git(repo, "diff", "-M", "--diff-filter=R", "--name-status", "-z", base, target).split("\0")
+    rows = git(repo, "diff", "-M", "-l0", "--diff-filter=R", "--name-status", "-z", base, target).split("\0")
+    renamed = dict(zip(rows[1::3], rows[2::3]))
+    ours = {renamed.get(path, path): path for path in paths(repo, base, release) - {COUNTS}}
+    for name in (paths(repo, target, start) | set(ours)) - {COUNTS}:
+        path = ours.get(name, name)
+        found = [entry(repo, *at) for at in ((base, path), (release, path), (target, name), (start, name))]
+        rows = ["the fork never changed this file"] if name not in ours and name not in conflicting else []
+        if found[0] != found[2] and all(side.startswith("100") for side in found):
+            rows = misplaced(repo, *found)
+        if rows:
+            reasons.setdefault(name, []).append("our change: " + "\n      ".join([MOVED, *rows]))
+            sides.setdefault(name, {1: found[0], 2: found[2], 3: found[1]})
+            conflicting.add(name)
     move = dict(release=release, base=base, target=target, start=start, commits=commits,
                 conflicts={path: reasons.get(path, []) for path in conflicting},
-                # Such a conflict shows no marks, so the versions of both sides belong to it.
-                whole={path: [*reasons.get(path, ()), *map(sides[path].get, sorted(sides[path]))]
+                # Such a conflict shows no marks, so the versions of both sides belong to it. Our own words do not.
+                whole={path: [*(why for why in reasons.get(path, ()) if MOVED not in why),
+                              *map(sides[path].get, sorted(sides[path]))]
                        for path in conflicting if path in reasons or not has_markers(content(repo, start, path))},
-                renamed=dict(zip(renamed[1::3], renamed[2::3])), sides=set(sides))
+                renamed=renamed, sides=set(sides), ours=ours)
     folder = source / SAVED if target != base else repo / "nothing"
-    move["saved"] = read_saved(repo, folder, base)
+    move["saved"] = read_saved(repo, folder, base, target)
     seen = folder / LIMITS
     move["seen"] = json.loads(seen.read_text("utf-8")) if seen.exists() else {}
     use_saved(repo, move)
@@ -649,7 +622,8 @@ def correct(repo, move, change, drop):
             rows = shown(repo, old, decided) if problem != CLASH else []
             asked[path] = asked.get(path, []) + ["\n      ".join(["your change: " + problem, *rows])]
     for path in drop:
-        for name in {path, move["renamed"].get(path, path)}:
+        # What the person wrote into the file with the new name counts.
+        for name in {path} | {move["renamed"].get(path, path)} - set(changes):
             changes[name] = entry(repo, target, name)
             asked.pop(name, None)
     tree = edit(repo, before, changes)
@@ -667,7 +641,9 @@ def correct(repo, move, change, drop):
             asked[path] = asked.get(path, []) + [text]
     lost, move["limits"] = [], {}
     if target != base:
-        lost = sorted(gone(repo, move, tree) - set(drop) - move["given_up"] - set(asked))
+        # A result says nothing about what was given up since. In the kept folder, the person has seen it.
+        lost = sorted((gone(repo, move, tree) | set(() if change["folder"] else move["again"]))
+                      - set(drop) - move["given_up"] - set(asked))
         move["limits"] = changed_limits(repo, move["seen"], base, target, tree)
     return tree, asked, lost, [row for row, _ in move["limits"].values() if row not in change["limits"]]
 
@@ -684,8 +660,8 @@ def describe(repo, move, tree, asked, lost, limits):
     """List everything that a person has to look at."""
     text = []
     for path, reasons in sorted(asked.items()):
-        places = len(conflicts(content(repo, tree, path) or b""))
-        text += [f"  {path}" + (f" ({places} conflict{'s' * (places > 1)})" if places else ""),
+        count = len(conflict(7).findall(content(repo, tree, path) or b""))
+        text += [f"  {path}" + (f" ({count} conflict{'s' * (count > 1)})" if count else ""),
                  *("    " + reason for reason in reasons), *intent(repo, move, path)]
     if text:
         text.insert(0, "These files need a decision, because AFFiNE and the fork both changed them:")
@@ -705,21 +681,28 @@ def remember(repo, source, move, tree, drop, note):
         shutil.copytree(source / SAVED, work)
     given_up = gone(repo, move, tree)
     for path in (paths(repo, move["tree"], tree) | set(move["asked"]) | set(drop)) - {COUNTS}:
-        old, whole, seen = entry(repo, move["start"], path), move["whole"].get(path), []
-        for row in move["saved"].get(path, ()):
-            # This decision was made on top of the others. They only stay for an AFFiNE that does not contain this one.
-            if is_ancestor(repo, row["affine"], move["target"]) or (row["old"], row["whole"]) == (old, whole):
-                (work / row["name"] / (path + ".patch")).unlink()
-            else:
-                seen.append(row["digest"])
-        write_saved(repo, work / move["target"][:10] / (path + ".patch"), path, old, entry(repo, tree, path), dict(
-            note=note, affine=move["target"], theirs=entry(repo, move["target"], path), whole=whole,
-            dropped=path in given_up, seen=seen))
+        rows, file = move["saved"].get(path, ()), work / move["target"][:10] / (path + ".patch")
+        old, decided = entry(repo, move["start"], path), entry(repo, tree, path)
+        # Those of other AFFiNEs stay. This one contains what was decided for older ones, and replaces its own.
+        own = [row for row in rows if row["affine"] == move["target"]]
+        facts = dict(
+            note=note, affine=move["target"], time=int(git(repo, "log", "-1", "--format=%ct", move["target"])),
+            whole=move["whole"].get(path), theirs=entry(repo, move["target"], path), dropped=path in given_up,
+            seen=sorted(row["digest"] for row in rows if not row["later"] and row not in own),
+            was=sorted({digest for row in own for digest in [row["digest"], *row["was"]]}), decided=decided,
+            start=None if old == "none" else [old.split()[0], base64.b85encode(zlib.compress(
+                git(repo, "cat-file", "blob", old.split()[1], raw=True), 9)).decode()])
+        diff = git(repo, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-renames",
+                   "--src-prefix=a/", "--dst-prefix=b/", *(edit(repo, EMPTY, {path: side}) for side in (old, decided)),
+                   raw=True)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        head = json.dumps(facts, indent=2, ensure_ascii=False) + "\n"
+        file.write_bytes(head.encode("utf-8", "surrogateescape") + diff)
     if move["limits"]:
         work.mkdir(exist_ok=True)
         texts = {**move["seen"], **{name: text for name, (_, text) in move["limits"].items()}}
         (work / LIMITS).write_text(json.dumps(texts, indent=2, sort_keys=True) + "\n", "utf-8")
-    move["saved"] = read_saved(repo, work, move["base"])
+    move["saved"] = read_saved(repo, work, move["base"], move["target"])
     again = dict(move)
     use_saved(repo, again)
     if again["asked"] or paths(repo, again["tree"], tree) - {COUNTS}:
@@ -734,19 +717,21 @@ def finish(repo, move, tree):
     if target != base:
         # The result contains every decision. Only those for a later AFFiNE are still of use.
         later = {f"{SAVED}{row['name']}/{path}.patch": "100644 " + store(repo, row["file"].read_bytes())
-                 for path, rows in move["saved"].items() for row in rows
-                 if row["affine"] != target and is_ancestor(repo, target, row["affine"])}
+                 for path, rows in move["saved"].items() for row in rows if row["later"]}
         tree = edit(repo, tree, later)
     elif tree != git(repo, "rev-parse", move["release"] + "^{tree}"):
         raise RuntimeError("Replay changed the release tree on its original base")
     stages = write_layers(repo, base, move["commits"], target, tree)
-    ours, theirs = paths(repo, base, move["release"]), paths(repo, base, target)
-    both = sorted(ours & theirs - set(move["settled"]) - move["sides"])
-    said = [": ".join([path, *move["notes"].get(path, ())]) for path in sorted(move["settled"])]
-    for title, rows in (("Settled by a saved decision:", said),
-                        ("Changed on both sides and merged by git. Read them too:", both)):
-        if rows:
-            print(title, *rows, sep="\n  ")
+    both = sorted(name for name, path in move["ours"].items() if name not in {*move["settled"], *move["sides"]}
+                  and entry(repo, target, name) not in ("none", entry(repo, base, path)))
+    for title, names in (("Settled by a saved decision:", sorted(move["settled"])),
+                         ("Changed on both sides and merged by git. Read our changes there too:", both)):
+        if names:
+            print(title)
+        for name in names:
+            print("  " + ": ".join([name, *move["notes"].get(name, ())]))
+            if where := places(repo, entry(repo, target, name), entry(repo, tree, name)):
+                print("    in: " + where)
     return dict(release=move["release"], base=base, target=target, tree=tree, commits=len(move["commits"]),
                 stages=stages, saved=move["settled"], review=both)
 
@@ -775,6 +760,11 @@ def rehearse(source, target, branch=None, allow_divergent=False, look=False, cha
     the changed tree, the questions that it answers and the folder it stands in.
     """
     release = git(source, "rev-parse", "HEAD")
+    saved = source / SAVED
+    fresh, stale = saved.with_name("upgrades.new"), saved.with_name("upgrades.old")
+    if fresh.exists() and not saved.exists():
+        # An earlier run was stopped between the two names. The copy was complete.
+        fresh.rename(saved)
     if is_dirty(source):
         raise RuntimeError("Commit or stash tracked changes before rehearsing. Then run the same command again")
     ref = new_branch(source, branch) if branch else None
@@ -799,38 +789,47 @@ def rehearse(source, target, branch=None, allow_divergent=False, look=False, cha
             return dict(release=release, base=base, target=pinned, open=open_, saved=move["settled"],
                         constants=len(limits))
         if text:
-            if not folder or change["tree"] != move["tree"]:
-                # Something is new since then, so there is a new folder with all that was done in the old one.
+            # If something is new since then, there is a new folder with all that was done in the old one.
+            if keep := not folder or change["tree"] != move["tree"]:
                 git(repo, "update-ref", "--no-deref", "HEAD", pinned)
                 git(repo, "read-tree", "-u", "--reset", tree)
-                if folder:
-                    shutil.rmtree(folder)
-                folder, keep = repo, True
-            (folder / ".git" / STATE).write_text(json.dumps(dict(
+            state = (repo if keep else folder) / ".git" / STATE
+            state.with_suffix(".new").write_text(json.dumps(dict(
                 target=pinned, branch=branch, allow_divergent=allow_divergent, tree=move["tree"], asked=move["asked"],
                 limits=[row for row, _ in move["limits"].values()])))
+            state.with_suffix(".new").rename(state)
+            if keep and folder:
+                shutil.rmtree(folder, ignore_errors=True)
+            folder = state.parents[1]
             raise NeedsPerson(f"{text}\n\n{HOW_TO_DECIDE.format(folder, command('--continue', folder))}", open_)
         if change["asked"] or change["limits"] or drop or change["tree"] != change["result"]:
             remember(repo, source, move, tree, drop, note)
         report = finish(repo, move, tree)
         if git(source, "rev-parse", "HEAD") != release or is_dirty(source):
             raise RuntimeError("Source changed during rehearsal. Run the same command again")
+        if (repo / WORK).exists():
+            # A full disk must not leave half of the decisions.
+            saved.mkdir(parents=True, exist_ok=True)
+            for left in (fresh, stale):
+                shutil.rmtree(left, ignore_errors=True)
+            shutil.copytree(repo / WORK, fresh)
+            saved.rename(stale)
+            fresh.rename(saved)
+            shutil.rmtree(stale, ignore_errors=True)
+            print("Saved in", saved)
         if branch:
             candidate = git(repo, "rev-parse", "HEAD")
             git(source, "fetch", "--no-tags", "--no-write-fetch-head", str(repo), "HEAD")
             git(source, "update-ref", ref, candidate, "0" * 40)
             report.update(branch=branch, candidate=candidate)
-        if (repo / WORK).exists():
-            # A full disk must not leave half of the decisions.
-            fresh = source / (SAVED.rstrip("/") + ".new")
-            shutil.rmtree(fresh, ignore_errors=True)
-            shutil.copytree(repo / WORK, fresh)
-            shutil.rmtree(source / SAVED, ignore_errors=True)
-            fresh.rename(source / SAVED)
-            print("Saved in", source / SAVED)
         if folder:
-            shutil.rmtree(folder)
+            shutil.rmtree(folder, ignore_errors=True)
         return report
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        if isinstance(error, NeedsPerson) or not folder:
+            raise
+        keep = False
+        raise RuntimeError(f"{error}\nYour work is still in {folder}") from error
     finally:
         if not keep:
             shutil.rmtree(repo, ignore_errors=True)
@@ -912,6 +911,6 @@ if __name__ == "__main__":
                  if stop.files else "AFFiNE changed limits that our Rust code relies on")
         print(stop)
         parser.exit(1, "Upgrade stopped: a person has to decide\n")
-    except (RuntimeError, subprocess.TimeoutExpired) as error:
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         annotate(str(error))
         parser.exit(1, f"Upgrade stopped: {error}\n")
