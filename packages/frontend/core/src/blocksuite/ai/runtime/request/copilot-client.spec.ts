@@ -1,6 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
+import { UserFriendlyError } from '@affine/error';
 import { gqlFetcherFactory } from '@affine/graphql';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -282,6 +283,30 @@ describe('CopilotClient action streams', () => {
     expect(eventSource).toHaveBeenCalledWith(
       '/api/copilot/actions/session-1/stream?messageId=message-1&actionId=mindmap.generate&actionVersion=v1&runId=run-1&retry=true'
     );
+  });
+
+  test('Stop is asked again soon, and leaves a server alone that does not know it', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(null));
+    const client = new CopilotClient(vi.fn(), vi.fn(), undefined, fetch);
+    await client.stopAnswer('session-1', 'answer-1');
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      '/api/copilot/chat/session-1/stop?answerId=answer-1',
+      { method: 'POST', timeout: 5_000 }
+    );
+    const failWith = (status: number) =>
+      fetch.mockRejectedValueOnce(
+        new UserFriendlyError({
+          status,
+          code: 'any',
+          type: 'INTERNAL_SERVER_ERROR',
+          name: 'INTERNAL_SERVER_ERROR',
+          message: 'any',
+        })
+      );
+    failWith(404);
+    await client.stopAnswer('session-1', 'answer-1');
+    failWith(502);
+    await expect(client.stopAnswer('session-1', 'answer-1')).rejects.toThrow();
   });
 
   test('loads embedding status through realtime request', async () => {

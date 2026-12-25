@@ -15,7 +15,9 @@ export type ProviderFailure =
   | 'limit'
   | 'unavailable'
   | 'unreachable'
-  /** It did not take the request, for example because of the model's name. */
+  /** It says that it does not have the model. */
+  | 'model'
+  /** It did not take the request for another reason. */
   | 'request'
   /** No model takes pictures. This one never reached a provider. */
   | 'pictures';
@@ -31,12 +33,28 @@ const PROVIDER_STATUS: Record<string, ProviderFailure> = {
   429: 'limit',
 };
 
+/** Each provider has its own words, and DeepSeek has changed them before. */
+const UNKNOWN_MODEL = new RegExp(
+  [
+    'model_not_found',
+    String.raw`\bmodel names are\b.{0,300}\bbut you passed\b`,
+    String.raw`not_found_error.{0,60}\bmodel:`,
+    String.raw`\b(?:invalid|unknown|no such|not a valid) model\b`,
+    // The dots of a name do not end the sentence.
+    String.raw`\bmodels?\b(?:[^.{}]|\.(?=\S)){0,120}\bnot (?:exist|found)\b`,
+    String.raw`\bmodels?\b(?:[^.{}]|\.(?=\S)){0,120}\bdoesn't exist\b`,
+  ].join('|'),
+  'i'
+);
+
 /** The answer of the provider can hold a part of the key, so it stays here. */
 function providerFailure(message: string, source: string) {
   const status = /^upstream returned status (\d{3})\b/.exec(message)?.[1];
+  const known = status ? PROVIDER_STATUS[status] : undefined;
   const kind: ProviderFailure | undefined = status
-    ? (PROVIDER_STATUS[status] ??
-      (Number(status) >= 500 ? 'unavailable' : undefined))
+    ? known === 'request' && UNKNOWN_MODEL.test(message)
+      ? 'model'
+      : (known ?? (Number(status) >= 500 ? 'unavailable' : undefined))
     : /^http (?:transport|timeout) error:/.test(message)
       ? 'unreachable'
       : message.startsWith(LLM_TIMEOUT_ERROR_PREFIX) ||

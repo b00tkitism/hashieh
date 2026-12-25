@@ -224,6 +224,37 @@ test('a user who lost access costs no further model request', async assertion =>
 for (const [message, kind] of [
   ['upstream returned status 401: Your key sk-secret is invalid', 'key'],
   ['upstream returned status 400: private text', 'request'],
+  // The words of DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter and Mistral.
+  [
+    'upstream returned status 400: The supported API model names are private-flash, private-v4-pro, but you passed private.',
+    'model',
+  ],
+  ['upstream returned status 400: {"message":"Model Not Exist"}', 'model'],
+  [
+    'upstream returned status 404: The model `private-4.1` does not exist or you do not have access to it.',
+    'model',
+  ],
+  [
+    'upstream returned status 404: {"type":"not_found_error","message":"model: private"}',
+    'model',
+  ],
+  [
+    'upstream returned status 404: models/private-2.5 is not found for API version v1',
+    'model',
+  ],
+  [
+    'upstream returned status 400: private/private-1 is not a valid model ID',
+    'model',
+  ],
+  ['upstream returned status 400: Invalid model: private', 'model'],
+  [
+    'upstream returned status 400: Invalid assistant message for private: content must be set',
+    'request',
+  ],
+  [
+    'upstream returned status 400: This model takes 9 private tokens. Tool not found.',
+    'request',
+  ],
   ['upstream returned status 402: private text', 'credit'],
   ['upstream returned status 404: private text', 'request'],
   ['upstream returned status 429: private text', 'limit'],
@@ -231,7 +262,7 @@ for (const [message, kind] of [
   ['http transport error: private host', 'unreachable'],
   ['http timeout error: private host', 'unreachable'],
 ]) {
-  test(`the app learns why the provider failed and nothing else: ${message.slice(0, 28)} ${kind}`, async assertion => {
+  test(`the app learns why the provider failed and nothing else: ${message.slice(0, 90)} ${kind}`, async assertion => {
     const { runtime } = runtimeFixture(message);
     const error = await assertion.throwsAsync<CopilotProviderSideError>(
       collect(runtime.streamObject({}, [{ role: 'user', content: 'hello' }]))

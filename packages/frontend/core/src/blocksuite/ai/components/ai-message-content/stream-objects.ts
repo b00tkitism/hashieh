@@ -856,12 +856,17 @@ export class ChatContentStreamObjects extends SignalWatcher(
         return this.renderToolCall(data);
       case 'tool-result':
         return this.renderToolResult(data);
-      case 'notice':
-        return data.notice === 'pictures-left-out'
-          ? html`<p class="answer-notice" role="note" dir="auto">
-              ${I18n['com.affine.ai.chat-panel.pictures-left-out']()}
-            </p>`
+      case 'notice': {
+        const text =
+          data.notice === 'pictures-left-out'
+            ? I18n['com.affine.ai.chat-panel.pictures-left-out']()
+            : data.notice === 'stop-unheard'
+              ? I18n['com.affine.ai.chat-panel.stop-unheard']()
+              : undefined;
+        return text
+          ? html`<p class="answer-notice" role="note" dir="auto">${text}</p>`
           : nothing;
+      }
     }
   }
 

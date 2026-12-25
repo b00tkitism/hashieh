@@ -4,6 +4,7 @@ import {
   GeneralNetworkError,
   NoAnswerYetError,
   SentSourcesChangedError,
+  UnauthorizedError,
 } from '../../provider/error';
 import type { AIRequestService } from '../request';
 import type {
@@ -31,6 +32,8 @@ import {
 const ANSWER_POLL = 2_000;
 /** For half an hour, which is how long the server can take for an answer. */
 const STOP_ATTEMPTS = 900;
+/** Before a Stop that the server or a proxy did not take is sent again. */
+const STOP_PAUSES = [1_000, 2_000, 4_000, 8_000, 16_000];
 
 type RuntimeOptions = {
   request: AIRequestService;
@@ -1254,26 +1257,64 @@ export class AIChatRuntime {
     sessionId,
     answerId,
   }: NonNullable<typeof this.answer>) {
-    for (let asked = 0; asked < STOP_ATTEMPTS; asked++) {
+    let failures = 0;
+    for (let asked = 1; ; asked++) {
+      let pause = ANSWER_POLL;
       try {
         return await this.options.request.stopAnswer(sessionId, answerId);
       } catch (error) {
         const isOffline =
           error instanceof GeneralNetworkError && error.disconnected;
-        // An older server cannot stop it.
-        if (!isOffline) return;
+        if (!isOffline) pause = STOP_PAUSES[failures++];
+        if (
+          error instanceof UnauthorizedError ||
+          pause === undefined ||
+          asked === STOP_ATTEMPTS
+        )
+          throw error;
       }
-      await new Promise(resolve => setTimeout(resolve, ANSWER_POLL));
+      await new Promise(resolve => setTimeout(resolve, pause));
     }
+  }
+
+  /** The answer goes on although the page shows that it was stopped. */
+  private reportUnheardStop(
+    error: unknown,
+    seq: number,
+    stopped: AIChatMessage | undefined
+  ) {
+    if (error instanceof UnauthorizedError) {
+      // The chat offers to sign in, as after any other request.
+      if (seq === this.requestSeq) this.commit({ status: 'error', error });
+      return;
+    }
+    // Retry replaces the message, and ends its answer itself.
+    this.commit({
+      messages: this.snapshot.messages.map(message => {
+        if (message !== stopped || message.role !== 'assistant') return message;
+        const { content, streamObjects } = message;
+        const text = content
+          ? [{ type: 'text-delta', textDelta: content }]
+          : [];
+        return {
+          ...message,
+          streamObjects: [
+            ...(streamObjects ?? text),
+            { type: 'notice', notice: 'stop-unheard' },
+          ],
+        };
+      }),
+    });
   }
 
   private stop() {
     const { answer } = this;
     const isAnswering = !this.snapshot.uiPolicy.canSend;
+    const stopped = this.snapshot.messages.at(-1);
     const seq = this.cancelRequest();
     if (answer && isAnswering)
-      this.stopAtServer(answer).catch(() =>
-        console.warn('AI chat answer could not be stopped.')
+      this.stopAtServer(answer).catch(error =>
+        this.reportUnheardStop(error, seq, stopped)
       );
     if (this.disposed || seq !== this.requestSeq) return;
     if (

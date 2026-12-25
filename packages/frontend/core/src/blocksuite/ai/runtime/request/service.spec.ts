@@ -349,6 +349,30 @@ describe('runtime request transport preparation and cancellation', () => {
     );
   });
 
+  test('the caller names the answer, and can stop it by that name', async () => {
+    const client = createClient();
+    const stopAnswer = vi.fn().mockResolvedValue(undefined);
+    Object.assign(client, { stopAnswer });
+    const service = new AIRequestService(client);
+    await drainActionResult(
+      await service.executeAction('chat', {
+        workspaceId: 'workspace-1',
+        sessionId: 'session-1',
+        input: 'question',
+        stream: true,
+        answerId: 'answer-1',
+      })
+    );
+    expect(client.chatTextStream).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ answerId: 'answer-1' }),
+      Endpoint.StreamObject
+    );
+    // An action that is repeated is another answer.
+    expect(service['actionHistory'].at(-1)?.options.answerId).toBeUndefined();
+    await service.stopAnswer('session-1', 'answer-1');
+    expect(stopAnswer).toHaveBeenCalledExactlyOnceWith('session-1', 'answer-1');
+  });
+
   test('message creation is acknowledged before generation and never on failed persistence', async () => {
     const client = createClient();
     const service = new AIRequestService(client);

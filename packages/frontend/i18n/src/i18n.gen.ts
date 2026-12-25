@@ -1037,6 +1037,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.pictures-left-out"](): string;
     /**
+      * `The server could not be told that you stopped this answer. It may still finish it.`
+      */
+    ["com.affine.ai.chat-panel.stop-unheard"](): string;
+    /**
       * `Discard unsaved AI requests?`
       */
     ["com.affine.ai.unsaved-requests.title"](): string;
@@ -1826,7 +1830,15 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.error.unavailable"](): string;
     /**
-      * `The AI provider did not accept this question. Often the name of the AI model is wrong. Check it in Settings, under Integrations: AI BYOK.`
+      * `The AI provider does not have this AI model. Check the name of the model in Settings, under Integrations: AI BYOK.`
+      */
+    ["com.affine.ai.error.model"](): string;
+    /**
+      * `AI does not work right now, because the AI provider does not have the model that is set. Ask the owner of the workspace to check it.`
+      */
+    ["com.affine.ai.error.model.member"](): string;
+    /**
+      * `The AI provider did not accept this question. Try a shorter one, or ask it in a new chat.`
       */
     ["com.affine.ai.error.request"](): string;
     /**

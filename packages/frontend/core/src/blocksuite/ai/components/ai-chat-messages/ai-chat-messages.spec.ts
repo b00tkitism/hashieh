@@ -105,7 +105,7 @@ describe('AIChatMessages scrolling', () => {
     test.each([
       [new AIUnavailableError('no-provider', 'private'), 'manager', 'Settings'],
       [new AIProviderFailedError('key'), 'manager', 'Check the key'],
-      [new AIProviderFailedError('request'), 'manager', 'name of the AI model'],
+      [new AIProviderFailedError('model'), 'manager', 'name of the model'],
     ] as const)(
       'who can add a key gets to the right place and can try again',
       async (error, role, expected) => {
@@ -122,6 +122,14 @@ describe('AIChatMessages scrolling', () => {
         expect(retry).toHaveBeenCalledOnce();
       }
     );
+
+    test('a question that was refused for an unknown reason blames no model', async () => {
+      const error = new AIProviderFailedError('request');
+      const { text, buttons } = await show(error, 'manager');
+      expect(text).toContain('new chat');
+      expect(text).not.toMatch(/model|Settings/);
+      expect(Object.keys(buttons)).toEqual(['Retry']);
+    });
 
     test.each([
       [new AIProviderFailedError('pictures'), 'cannot look at pictures'],
@@ -141,6 +149,7 @@ describe('AIChatMessages scrolling', () => {
       [new AIUnavailableError('no-provider', 'private'), 'Ask the owner'],
       [new AIProviderFailedError('key'), 'Ask the owner'],
       [new AIProviderFailedError('credit'), 'Ask the owner'],
+      [new AIProviderFailedError('model'), 'Ask the owner'],
       [new AIProviderFailedError('request'), 'tell the owner'],
       [new NoAnswerYetError(), 'no answer yet'],
       [new AIProviderFailedError('unreachable'), 'tell the owner'],

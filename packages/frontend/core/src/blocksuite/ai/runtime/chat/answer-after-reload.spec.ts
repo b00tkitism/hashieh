@@ -7,6 +7,7 @@ import {
   AIErrorType,
   AIProviderFailedError,
   GeneralNetworkError,
+  UnauthorizedError,
 } from '../../provider/error';
 import type { AIRequestService } from '../request';
 import type { AIAnswerState } from '../request/copilot-client';
@@ -150,6 +151,66 @@ test('Stop after a reload ends the answer at the server, once it can be reached'
   await stop();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(request.stopAnswer).toHaveBeenCalledTimes(3);
+});
+
+const unheard = { type: 'notice', notice: 'stop-unheard' };
+
+test('a Stop that the server does not take is repeated with growing pauses', async () => {
+  const { runtime, request, load } = open({ state: 'running', answerId: 'a1' });
+  await load();
+  await vi.advanceTimersByTimeAsync(0);
+  request.stopAnswer
+    .mockRejectedValueOnce(new GeneralNetworkError('timeout'))
+    .mockRejectedValueOnce(new GeneralNetworkError('502'));
+  await runtime.dispatch({ type: 'stop' });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(request.stopAnswer).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(request.stopAnswer).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request.stopAnswer).toHaveBeenCalledTimes(3);
+  expect(runtime.getSnapshot().messages.at(-1)?.streamObjects).toBeUndefined();
+});
+
+test('a Stop that never arrives says so under its answer, also when the chat went on', async () => {
+  const { runtime, request, load } = open(undefined);
+  await load();
+  await vi.advanceTimersByTimeAsync(0);
+  request.stopAnswer.mockRejectedValue(new GeneralNetworkError('502'));
+  request.executeAction.mockImplementation(async (_action, { signal }) =>
+    (async function* () {
+      yield 'until then';
+      await new Promise(resolve => signal.addEventListener('abort', resolve));
+    })()
+  );
+  void runtime.dispatch({ type: 'send', input: 'first' });
+  await vi.advanceTimersByTimeAsync(0);
+  await runtime.dispatch({ type: 'stop' });
+  void runtime.dispatch({ type: 'send', input: 'second' });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request.stopAnswer).toHaveBeenCalledTimes(6);
+  expect(
+    runtime.getSnapshot().messages.map(message => message.streamObjects)
+  ).toEqual([
+    undefined,
+    undefined,
+    [{ type: 'text-delta', textDelta: 'until then' }, unheard],
+    undefined,
+    undefined,
+  ]);
+  expect(runtime.getSnapshot().status).toBe('transmitting');
+});
+
+test('Stop after the session has ended offers to sign in', async () => {
+  const { runtime, request, load } = open({ state: 'running', answerId: 'a1' });
+  await load();
+  await vi.advanceTimersByTimeAsync(0);
+  const error = new UnauthorizedError();
+  request.stopAnswer.mockRejectedValue(error);
+  await runtime.dispatch({ type: 'stop' });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request.stopAnswer).toHaveBeenCalledOnce();
+  expect(runtime.getSnapshot()).toMatchObject({ status: 'error', error });
 });
 
 test('Stop names the answer that this page asked for, and Retry asks for another', async () => {

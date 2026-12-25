@@ -69,7 +69,9 @@ export type AIProviderFailure =
   | 'limit'
   | 'unavailable'
   | 'unreachable'
-  /** It did not take the question, for example because of the model's name. */
+  /** It says that it does not have the model. */
+  | 'model'
+  /** It did not take the question for another reason. */
   | 'request'
   /** No provider was asked, because the model cannot look at pictures. */
   | 'pictures';

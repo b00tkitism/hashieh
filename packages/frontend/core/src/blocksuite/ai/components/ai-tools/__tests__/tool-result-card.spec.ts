@@ -443,20 +443,22 @@ describe('AI tool result image proxy', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
-  test('an answer says that the model could not look at the pictures', async () => {
+  test.each([
+    ['pictures-left-out', 'cannot look at pictures'],
+    ['stop-unheard', 'may still finish it'],
+  ])('a note under the answer: %s', async (notice, expected) => {
     defineOnce('chat-content-stream-objects', ChatContentStreamObjects);
     const stream = new ChatContentStreamObjects();
     stream.answer = [
-      { type: 'notice', notice: 'pictures-left-out' },
+      { type: 'notice', notice },
       // A newer server can say more than this page understands.
       { type: 'notice', notice: 'something-new' },
     ];
     document.body.append(stream);
     try {
       await stream.updateComplete;
-      expect(stream.textContent!.trim()).toBe(
-        I18n['com.affine.ai.chat-panel.pictures-left-out']()
-      );
+      expect(stream.textContent!.trim()).toContain(expected);
+      expect(stream.querySelectorAll('[role=note]')).toHaveLength(1);
     } finally {
       stream.remove();
     }

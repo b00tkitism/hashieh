@@ -288,6 +288,7 @@ const PROVIDER_TEXTS = {
   limit: 'com.affine.ai.error.limit',
   unavailable: 'com.affine.ai.error.unavailable',
   unreachable: 'com.affine.ai.error.unreachable',
+  model: 'com.affine.ai.error.model',
   request: 'com.affine.ai.error.request',
   pictures: 'com.affine.ai.error.pictures',
 } as const;
@@ -296,6 +297,7 @@ const MEMBER_TEXTS = {
   key: 'com.affine.ai.error.key.member',
   credit: 'com.affine.ai.error.credit.member',
   unreachable: 'com.affine.ai.error.unreachable.member',
+  model: 'com.affine.ai.error.model.member',
   request: 'com.affine.ai.error.request.member',
 } as const;
 
@@ -333,7 +335,7 @@ export function aiErrorAdvice(
     return {
       text: I18n[PROVIDER_TEXTS[reason]](),
       settings:
-        role === 'manager' && ['key', 'request'].includes(reason)
+        role === 'manager' && ['key', 'model'].includes(reason)
           ? 'provider'
           : undefined,
       ...(reason === 'pictures' && { canRetry: false }),

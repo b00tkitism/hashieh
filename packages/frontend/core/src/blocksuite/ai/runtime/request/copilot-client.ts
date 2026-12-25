@@ -67,9 +67,13 @@ const PROVIDER_FAILURES: AIProviderFailure[] = [
   'limit',
   'unavailable',
   'unreachable',
+  'model',
   'request',
   'pictures',
 ];
+
+/** A Stop is asked again soon, instead of waiting as long as other requests. */
+const STOP_TIMEOUT = 5_000;
 
 function codeToError(error: UserFriendlyError) {
   if (error.name === 'COPILOT_SELECTED_SOURCES_PROCESSING') {
@@ -88,12 +92,12 @@ function codeToError(error: UserFriendlyError) {
     return new AIUnavailableError('no-provider', error.message);
   }
   if (error.name === 'COPILOT_PROVIDER_SIDE_ERROR') {
-    // The key of the server's own provider is not in the workspace.
+    // The server's own provider is not set up in the workspace.
     const reason = PROVIDER_FAILURES.find(kind => kind === error.data?.kind);
     if (reason) {
       return new AIProviderFailedError(
         error.data.provider === 'affine_cloud' &&
-          (reason === 'key' || reason === 'credit')
+          (reason === 'key' || reason === 'credit' || reason === 'model')
           ? 'unavailable'
           : reason
       );
@@ -175,7 +179,10 @@ export class CopilotClient {
       eventSourceInitDict?: EventSourceInit
     ) => EventSource,
     readonly realtime?: Pick<NbstoreService['realtime'], 'request'>,
-    readonly fetch?: (input: string, init?: RequestInit) => Promise<Response>
+    readonly fetch?: (
+      input: string,
+      init?: RequestInit & { timeout?: number }
+    ) => Promise<Response>
   ) {}
 
   async createSession(
@@ -309,15 +316,20 @@ export class CopilotClient {
     return withdrawn ? 'withdrawn' : 'accepted';
   }
 
-  /** Without a reader the server goes on, so it has to hear of a Stop. */
+  /**
+   * Without a reader the server goes on, so it has to hear of a Stop. One that
+   * is too old to know of it is left alone.
+   */
   async stopAnswer(sessionId: string, answerId: string) {
     const query = this.paramsToQueryString({ answerId });
     try {
       await this.fetch?.(`/api/copilot/chat/${sessionId}/stop?${query}`, {
         method: 'POST',
+        timeout: STOP_TIMEOUT,
       });
     } catch (err) {
-      throw resolveError(err);
+      const error = toUserFriendlyError(err);
+      if (error.status !== 404) throw resolveError(error);
     }
   }
 
