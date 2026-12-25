@@ -276,6 +276,11 @@ function harness() {
         control = document.createElement(
           c.focus === 'textarea' ? 'textarea' : 'input'
         );
+        if (c.focus === 'textarea') {
+          // WebKit draws two lines higher than a row, so clicks met the next one.
+          control.style.boxSizing = 'border-box';
+          control.style.height = '20px';
+        }
         if (['email', 'number', 'date'].includes(c.focus)) {
           control.type = c.focus;
         }

@@ -345,16 +345,8 @@ function expected([selection, focus, change, next]) {
       return;
     }
     if (key === 'undo') {
-      // In a cell, Undo only goes through the steps in its table or database.
-      if (
-        !inCell ||
-        home === 'title' ||
-        who !== 'plugin' ||
-        edits.includes(what) ||
-        (focus === 'nothing' && !returns)
-      ) {
-        before?.();
-      }
+      // Also in a cell this is the last step of the note, wherever it was.
+      before?.();
       return;
     }
     if (!selected) {

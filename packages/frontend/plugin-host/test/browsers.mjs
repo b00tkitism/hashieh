@@ -25,6 +25,7 @@ const minutes = 25;
 const both = [
   'canvas-custom',
   'canvas-extensions',
+  'caret-table',
   'command-surfaces',
   'command-targets',
   'controls-browser',
@@ -45,6 +46,7 @@ const both = [
   'recovery-browser',
   'sortable-browser',
   'sortable-focus',
+  'virtual-list-table',
   'waiting-keys',
   'writer-browser',
 ];
@@ -63,6 +65,7 @@ const splits = { 'editor-input': 3 };
 const costs = {
   'canvas-custom': 45,
   'canvas-extensions': 250,
+  'caret-table': 55,
   'command-surfaces': 45,
   'command-targets': 50,
   'custom-native': 160,
@@ -71,6 +74,7 @@ const costs = {
   panels: 80,
   'presence-tab-browser': 60,
   'recovery-browser': 280,
+  'virtual-list-table': 50,
 };
 /** What needs a built app or no browser. Each has its own step on GitHub. */
 const elsewhere = [
@@ -90,7 +94,6 @@ const elsewhere = [
 /** Parts of the tests above. */
 const helpers = [
   'blob-cases',
-  'caret-table',
   'check-contributions',
   'clock',
   'custom-page',
@@ -102,7 +105,6 @@ const helpers = [
   'search-proof',
   'ui-bundle',
   'until',
-  'virtual-list-table',
 ];
 
 const known = new Set([
