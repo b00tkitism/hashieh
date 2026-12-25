@@ -179,6 +179,7 @@ export class EdgelessGroupTitleEditor extends WithDisposable(
       boxShadow: 'var(--affine-active-shadow)',
     });
     return html`<rich-text
+      class="canvas-text"
       .yText=${this.group.title}
       .store=${this.std.store}
       .enableFormat=${false}

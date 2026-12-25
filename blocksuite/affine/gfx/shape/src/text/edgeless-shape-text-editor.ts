@@ -585,6 +585,7 @@ export class EdgelessShapeTextEditor extends WithDisposable(ShadowlessElement) {
         }
       </style>
       <rich-text
+        class="canvas-text"
         .yText=${this.element.text}
         .store=${this.std.store}
         .enableFormat=${false}

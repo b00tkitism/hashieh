@@ -371,6 +371,7 @@ export class EdgelessConnectorLabelEditor extends WithDisposable(
         })}
       >
         <rich-text
+          class="canvas-text"
           .yText=${connector.text}
           .store=${this.std.store}
           .enableFormat=${false}

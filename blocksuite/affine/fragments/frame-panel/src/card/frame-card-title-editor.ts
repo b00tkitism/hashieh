@@ -95,6 +95,7 @@ export class FrameCardTitleEditor extends WithDisposable(ShadowlessElement) {
       display: 'block',
     });
     return html`<rich-text
+      class="canvas-text"
       .yText=${this.frameModel.props.title.yText}
       .enableFormat=${false}
       .enableAutoScrollHorizontally=${true}
