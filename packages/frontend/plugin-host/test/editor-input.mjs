@@ -152,14 +152,20 @@ const withPicture = {
   'text/plain': 'x',
   'text/html': '<p>1</p><img src="https://a.test/slow.png"><p>2</p>',
 };
-const slowPicture = page =>
+const slowPicture = (page, loaded) =>
   page.route(/slow\.png$/, async route => {
-    await new Promise(resolve => setTimeout(resolve, 800));
+    await (loaded ?? new Promise(resolve => setTimeout(resolve, 800)));
     await route.fulfill({
       contentType: 'image/png',
       body: Buffer.from(png, 'base64'),
     });
   });
+/** It loads until the result is called. */
+const heldPicture = async page => {
+  const { promise, resolve } = Promise.withResolvers();
+  await slowPicture(page, promise);
+  return resolve;
+};
 
 await check('keys reach a plugin before the editor', async page => {
   await single(page);
@@ -1859,7 +1865,7 @@ await check(
   async page => {
     await single(page);
     const table = await page.evaluate(() => addTable('a'));
-    await slowPicture(page);
+    const arrive = await heldPicture(page);
     await decideLater(page, { types: ['text/plain'] });
     const cell = page.locator('affine-table-cell rich-text').first();
     const enter = async () => {
@@ -1879,6 +1885,7 @@ await check(
     await enter();
     await page.keyboard.type('ab');
     assert.ok(!(await lines(page)).includes('affine:image'));
+    arrive();
     await page.waitForFunction(() =>
       stores.a
         .getModelById(blocks.a.note)
@@ -1980,7 +1987,7 @@ for (const [name, open] of Object.entries(fields)) {
     `a line that changes later leaves the focus in ${name}`,
     async page => {
       await single(page);
-      await slowPicture(page);
+      const arrive = await heldPicture(page);
       await decideLater(page, { types: ['text/plain'] });
       await line(page, 'left').click();
       await page.keyboard.press('End');
@@ -1991,6 +1998,7 @@ for (const [name, open] of Object.entries(fields)) {
       await field.click();
       await page.keyboard.type('ab');
       assert.ok(!(await lines(page)).includes('affine:image'));
+      arrive();
       await page.waitForFunction(() =>
         stores.a
           .getModelById(blocks.a.note)
@@ -2861,7 +2869,7 @@ await check('a cell keeps its caret behind a dialog', async page => {
 
 await check('a slow paste moves the caret behind an open panel', async page => {
   await single(page);
-  await slowPicture(page);
+  const arrive = await heldPicture(page);
   await decideLater(page, { types: ['text/plain'] });
   await line(page, 'left').click();
   await page.keyboard.press('End');
@@ -2870,6 +2878,7 @@ await check('a slow paste moves the caret behind an open panel', async page => {
   await settle(page);
   await typeInPanel(page);
   assert.ok(!(await lines(page)).includes('affine:image'));
+  arrive();
   await page.waitForFunction(
     () => stores.a.getModelById(blocks.a.note).children.length === 4
   );
@@ -2964,7 +2973,7 @@ for (const [name, edit, expected, index = 0] of [
     `a slow paste keeps its place when its line ${name}`,
     async page => {
       await single(page);
-      await slowPicture(page);
+      const arrive = await heldPicture(page);
       await decideLater(page, { types: ['text/plain'] });
       await line(page, 'left', index).click();
       await page.keyboard.press('End');
@@ -2973,6 +2982,7 @@ for (const [name, edit, expected, index = 0] of [
       await settle(page);
       await edit(page);
       assert.ok(!(await lines(page)).includes('affine:image'));
+      arrive();
       await page.waitForFunction(() =>
         stores.a
           .getModelById(blocks.a.note)

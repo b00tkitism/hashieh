@@ -1974,7 +1974,11 @@ await check('a move of the view can be animated', async page => {
       const seen = [];
       const sub = canvas.onViewportChange(({ center }) => seen.push(center[0]));
       canvas.setViewport([300, 0], 1, { animate: true });
-      await new Promise(resolve => setTimeout(resolve, 700));
+      // Slow frames make it take longer. Nothing may follow the end.
+      for (let i = 0; i < 100 && Math.round(seen.at(-1)) !== 300; i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      await new Promise(resolve => setTimeout(resolve, 300));
       sub.dispose();
       return seen;
     });

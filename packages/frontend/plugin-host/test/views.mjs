@@ -1028,6 +1028,11 @@ if (!mobile) {
     const secondId = new URL(page.url()).pathname.split('/').pop();
     await addText(page, 'Second note');
     await newNote(page);
+    // The plugin hears of the new note a moment later.
+    await page.waitForFunction(id => {
+      const { current } = window.viewContexts.alpha.workspaces;
+      return current?.activeDocId && current.activeDocId !== id;
+    }, secondId);
     const made = await page.evaluate(async secondId => {
       const ctx = window.viewContexts.alpha;
       const workspace = ctx.workspaces.current;
