@@ -239,9 +239,9 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }
 
     if (ifHandleTargetRange) {
-      const targetRanges = event.getTargetRanges();
-      if (targetRanges.length > 0) {
-        const staticRange = targetRanges[0];
+      const [staticRange] = event.getTargetRanges();
+      // One without text is where the caret was when the browser made the event.
+      if (staticRange && !staticRange.collapsed) {
         const range = document.createRange();
         range.setStart(staticRange.startContainer, staticRange.startOffset);
         range.setEnd(staticRange.endContainer, staticRange.endOffset);

@@ -91,23 +91,23 @@ export const getInlineRangeProvider: (
       selectionManager.setGroup('note', [textSelection]);
     }
   };
-  const inlineRange$: InlineRangeProvider['inlineRange$'] = signal(null);
+  const selectedHere = () => {
+    const range = rangeManager.value;
+    const textSelection = selectionManager.find(TextSelection);
+    return range && textSelection
+      ? calculateInlineRange(range, textSelection)
+      : null;
+  };
+  // A new line can have the caret before it is drawn, and the next key comes
+  // before the browser reports that.
+  const inlineRange$: InlineRangeProvider['inlineRange$'] = signal(
+    isActiveInEditor(editorHost) ? selectedHere() : null
+  );
 
   element.disposables.add(
-    selectionManager.slots.changed.subscribe(selections => {
+    selectionManager.slots.changed.subscribe(() => {
       if (!isActiveInEditor(editorHost)) return;
-
-      const textSelection = selections.find(s => s.type === 'text') as
-        | TextSelection
-        | undefined;
-      const range = rangeManager.value;
-      if (!range || !textSelection) {
-        inlineRange$.value = null;
-        return;
-      }
-
-      const inlineRange = calculateInlineRange(range, textSelection);
-      inlineRange$.value = inlineRange;
+      inlineRange$.value = selectedHere();
     })
   );
 

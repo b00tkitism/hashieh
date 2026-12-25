@@ -399,3 +399,20 @@ test.each([
     expect(paragraphTexts(note)).toEqual(['ab', 'cd', 'ef']);
   }
 );
+
+test('text goes to the caret if the text was drawn anew since the event', async () => {
+  const note = makeNote(['abc']);
+  await selectParagraph(note.children[0], 3);
+  const event = new InputEvent('beforeinput', {
+    ...eventOptions,
+    inputType: 'insertText',
+    data: 'x',
+  });
+  // Browsers move the place of an event to the start when its text goes.
+  const inlineEditor = getInlineEditorByModel(editor.std, note.children[0]);
+  const place = document.createRange();
+  place.setStart(inlineEditor!.rootElement!, 0);
+  vi.spyOn(event, 'getTargetRanges').mockReturnValue([place]);
+  selectionTarget().dispatchEvent(event);
+  await expect.poll(() => paragraphTexts(note)).toEqual(['abcx']);
+});
