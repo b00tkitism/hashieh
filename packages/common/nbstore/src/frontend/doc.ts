@@ -24,7 +24,12 @@ import {
 } from 'yjs';
 
 import type { DocRecord, DocStorage, PeerWorkspaceState } from '../storage';
-import type { DocSync, DocSyncState, WaitForSyncedOptions } from '../sync/doc';
+import {
+  DOC_CREATE_UNAVAILABLE,
+  type DocSync,
+  type DocSyncState,
+  type WaitForSyncedOptions,
+} from '../sync/doc';
 import { AsyncPriorityQueue } from '../utils/async-priority-queue';
 import { isEmptyUpdate } from '../utils/is-empty-update';
 import { takeUntilAbort } from '../utils/take-until-abort';
@@ -66,6 +71,20 @@ type Held = {
 
 const HOLD_MIN_MS = 1000;
 const HOLD_MAX_MS = 30_000;
+const nextHold = (delay: number) => Math.min(HOLD_MAX_MS, delay * 2);
+
+const waitFor = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', abort, { once: true });
+  });
 
 export type DocFrontendDocState = {
   /**
@@ -206,13 +225,29 @@ export class DocFrontend {
     shareReplay({ bufferSize: 1, refCount: true })
   );
 
-  createDoc(docId: string) {
+  /**
+   * If this device cannot store that now, it is tried again. The doc would
+   * otherwise vanish together with what the user is writing into it.
+   */
+  async createDoc(docId: string) {
     this.pendingCreates$.next([...this.pendingCreates$.value, docId]);
-    return this.sync.createDoc(docId).finally(() => {
+    try {
+      for (let delay = HOLD_MIN_MS; ; delay = nextHold(delay)) {
+        try {
+          return await this.sync.createDoc(docId);
+        } catch (error) {
+          if (error instanceof Error && error.name === DOC_CREATE_UNAVAILABLE)
+            throw error;
+          throwIfAborted(this.abort.signal);
+          console.error('Local doc storage failed, retrying', docId, error);
+        }
+        await waitFor(delay, this.abort.signal);
+      }
+    } finally {
       this.pendingCreates$.next(
         this.pendingCreates$.value.filter(id => id !== docId)
       );
-    });
+    }
   }
 
   /** Created here, and not confirmed by the local storage yet. */
@@ -456,9 +491,7 @@ export class DocFrontend {
     if (!previous) {
       console.error('Local doc storage failed, retrying', docId, reason);
     }
-    const delay = previous
-      ? Math.min(HOLD_MAX_MS, previous.delay * 2)
-      : HOLD_MIN_MS;
+    const delay = previous ? nextHold(previous.delay) : HOLD_MIN_MS;
     const held: Held = {
       jobs,
       error:
@@ -526,13 +559,18 @@ export class DocFrontend {
       jobs: (Job & { type: 'save' })[],
       signal?: AbortSignal
     ) => {
-      if (!this.status.docs.has(docId)) {
+      const doc = this.status.docs.get(docId);
+      if (!doc) {
         return;
       }
       if (this.status.connectedDocs.has(docId)) {
-        const merged = await this.mergeUpdates(
-          jobs.map(j => j.update).filter(update => !isEmptyUpdate(update))
-        );
+        // After a failure the storage may also have lost what it had before.
+        // A change alone could not be read without that.
+        const merged = this.status.held.has(docId)
+          ? encodeStateAsUpdate(doc)
+          : await this.mergeUpdates(
+              jobs.map(j => j.update).filter(update => !isEmptyUpdate(update))
+            );
         throwIfAborted(signal);
         await this.storage.pushDocUpdate(
           {

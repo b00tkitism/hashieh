@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import * as reader from '@affine/reader';
 import * as pluginSearch from '@affine-ext/host/search';
 import { OpClient, OpConsumer } from '@toeverything/infra/op';
+import { unwrap } from 'idb';
 import { BehaviorSubject, firstValueFrom, NEVER } from 'rxjs';
 import { afterEach, expect, test, vi } from 'vitest';
 import {
@@ -3287,3 +3288,109 @@ test('a doc that was refused syncs both ways again once somebody asks for it', a
     storages.forEach(storage => storage.connection.disconnect());
   }
 });
+
+test('notes that are written while the browser drops the database reach the device and the server', async () => {
+  const options = { id: 'db-closed', type: 'workspace' as const };
+  const local = new IndexedDBDocStorage({ ...options, flavour: 'local' });
+  const metadata = new IndexedDBDocSyncStorage({
+    ...options,
+    flavour: 'local',
+  });
+  const remoteStorage = new IndexedDBDocStorage({
+    ...options,
+    flavour: 'remote',
+  });
+  const remote = Object.assign(remoteStorage, {
+    workspaceStateScope: 'account-a',
+    getWorkspaceState: async (): Promise<WorkspaceState> => ({
+      docs: Object.entries(await remoteStorage.getDocTimestamps()).map(
+        ([docId, timestamp]) => ({
+          docId,
+          timestamp: timestamp.getTime(),
+          lifecycle: null,
+          lifecycleChangedAt: null,
+        })
+      ),
+      clocks: {},
+    }),
+  });
+  const storages = [local, metadata, remote];
+  const listen = vi.spyOn(IDBDatabase.prototype, 'addEventListener');
+  storages.forEach(storage => storage.connection.connect());
+  await Promise.all(
+    storages.map(storage => storage.connection.waitForConnected())
+  );
+  local.connection.retryDelay = 10;
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const sync = new DocSyncImpl({ local, remotes: { cloud: remote } }, metadata);
+  const frontend = new DocFrontend(local, sync);
+  const view = new BehaviorSubject<PeerWorkspaceState | null>(null);
+  const subscription = frontend.workspaceState$.subscribe(view);
+  const content = async (storage: DocStorage, docId: string) => {
+    const doc = new YDoc();
+    applyUpdate(doc, (await storage.getDoc(docId))!.bin);
+    return doc.getMap('test').toJSON();
+  };
+  const open = new YDoc({ guid: 'open' });
+  const created = new YDoc({ guid: 'created' });
+  try {
+    sync.start();
+    frontend.start();
+    await vi.waitFor(() => expect(view.value?.ready).toBe(true));
+    await frontend.createDoc('open');
+    frontend.connectDoc(open);
+    open.getMap('test').set('before', true);
+    await frontend.waitForUpdated('open');
+
+    // The database is gone for the app before the event tells it.
+    const raw = unwrap(local.connection.inner.db);
+    const heard = listen.mock.calls.filter(
+      ([type], i) => type === 'close' && listen.mock.contexts[i] === raw
+    );
+    const wipe = raw.transaction(['updates', 'snapshots'], 'readwrite');
+    wipe.objectStore('updates').clear();
+    wipe.objectStore('snapshots').clear();
+    await new Promise(resolve => (wipe.oncomplete = resolve));
+    raw.close();
+    open.getMap('test').set('after', true);
+    const creating = frontend.createDoc('created');
+    creating.catch(() => {});
+    frontend.connectDoc(created);
+    created.getMap('test').set('written', true);
+    for (const doc of [open, created]) {
+      await vi.waitFor(async () =>
+        expect(
+          (await firstValueFrom(frontend.docState$(doc.guid))).localError
+        ).not.toBeNull()
+      );
+    }
+    // fake-indexeddb cannot dispatch this event.
+    for (const [, listener] of heard) {
+      (listener as EventListener).call(raw, new Event('close'));
+    }
+
+    await creating;
+    expect(view.value?.docs.map(doc => doc.docId)).toContain('created');
+    await vi.waitFor(
+      async () => {
+        for (const storage of [local, remote]) {
+          expect(await content(storage, 'open')).toEqual({
+            before: true,
+            after: true,
+          });
+          expect(await content(storage, 'created')).toEqual({ written: true });
+        }
+      },
+      { timeout: 15000 }
+    );
+  } finally {
+    logged.mockRestore();
+    listen.mockRestore();
+    subscription.unsubscribe();
+    frontend.stop();
+    await sync.stop();
+    open.destroy();
+    created.destroy();
+    storages.forEach(storage => storage.connection.disconnect());
+  }
+}, 20000);

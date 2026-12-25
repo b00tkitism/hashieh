@@ -59,6 +59,9 @@ export interface WaitForSyncedOptions {
 
 const RESET_SYNC_CONNECT_TIMEOUT_MS = 30_000;
 
+/** The name of the error of `createDoc` without a server that takes new docs. */
+export const DOC_CREATE_UNAVAILABLE = 'DOC_CREATE_UNAVAILABLE';
+
 export interface DocSync {
   readonly workspaceState$: Observable<PeerWorkspaceState | null>;
   createDoc(docId: string): Promise<DocClock>;
@@ -131,7 +134,11 @@ export class DocSyncImpl implements DocSync {
 
   createDoc(docId: string) {
     const peer = this.peers.find(peer => peer.remote.workspaceStateScope);
-    if (!peer) throw new Error('Cloud document creation is unavailable');
+    if (!peer) {
+      const error = new Error('Cloud document creation is unavailable');
+      error.name = DOC_CREATE_UNAVAILABLE;
+      throw error;
+    }
     return peer.createDoc(docId);
   }
 

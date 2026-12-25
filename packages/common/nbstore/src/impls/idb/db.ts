@@ -30,6 +30,7 @@ export class IDBConnection extends AutoReconnectConnection<{
       upgrade: migrator.migrate,
     });
     db.addEventListener('versionchange', this.handleVersionChange);
+    db.addEventListener('close', this.handleClose);
 
     return {
       db,
@@ -42,9 +43,19 @@ export class IDBConnection extends AutoReconnectConnection<{
     channel: BroadcastChannel;
   }) {
     db.db.removeEventListener('versionchange', this.handleVersionChange);
+    db.db.removeEventListener('close', this.handleClose);
     db.channel.close();
     db.db.close();
   }
+
+  /**
+   * The browser has closed the database, for example because of an error on the
+   * disk, because its data was cleared, or because iOS ended its process.
+   * Nothing could be stored until the next reload if it was not opened again.
+   */
+  handleClose = () => {
+    this.error = new Error('The browser closed the database');
+  };
 
   handleVersionChange = (e: IDBVersionChangeEvent) => {
     if (e.newVersion !== migrator.version) {
