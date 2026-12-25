@@ -1,13 +1,11 @@
 import { NoteConfigExtension } from '@blocksuite/affine-block-note';
 import {
-  DefaultTool,
   getBgGridGap,
   normalizeWheelDeltaY,
   type SurfaceBlockComponent,
   type SurfaceBlockModel,
 } from '@blocksuite/affine-block-surface';
 import { isSingleMindMapNode } from '@blocksuite/affine-gfx-mindmap';
-import { PanTool } from '@blocksuite/affine-gfx-pointer';
 import { mountShapeTextEditor } from '@blocksuite/affine-gfx-shape';
 import {
   NoteBlockModel,
@@ -47,6 +45,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import { EdgelessPageKeyboardManager } from './edgeless-keyboard.js';
 import type { EdgelessRootService } from './edgeless-root-service.js';
 import { isCanvasElement } from './utils/query.js';
+import { followReadonly, withoutEdits } from './utils/readonly.js';
 
 export class EdgelessRootBlockComponent extends BlockComponent<
   RootBlockModel,
@@ -381,6 +380,7 @@ export class EdgelessRootBlockComponent extends BlockComponent<
     const { gfx } = this;
     const selection = gfx.selection;
 
+    withoutEdits(this, keymap);
     Object.keys(keymap).forEach(key => {
       if (key.length === 1 && key >= 'A' && key <= 'z') {
         const handler = keymap[key];
@@ -388,7 +388,11 @@ export class EdgelessRootBlockComponent extends BlockComponent<
         keymap[key] = ctx => {
           const elements = selection.selectedElements;
 
-          if (isSingleMindMapNode(elements) && !selection.editing) {
+          if (
+            isSingleMindMapNode(elements) &&
+            !selection.editing &&
+            !this.store.readonly
+          ) {
             const target = gfx.getElementById(
               elements[0].id
             ) as ShapeElementModel;
@@ -453,11 +457,7 @@ export class EdgelessRootBlockComponent extends BlockComponent<
     this._initPanEvent();
     this._initPinchEvent();
 
-    if (this.store.readonly) {
-      this.gfx.tool.setTool(PanTool, { panning: true });
-    } else {
-      this.gfx.tool.setTool(DefaultTool);
-    }
+    this._disposables.add(followReadonly(this));
 
     this.gfx.viewport.elementReady.next(this.gfxViewportElm);
 

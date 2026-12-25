@@ -259,6 +259,7 @@ try {
         return {
           type,
           text: text?.toString(),
+          place: [x, y],
           middle: gfx.viewport.toViewCoord(x + w / 2, y + h / 2),
         };
       });
@@ -267,11 +268,26 @@ try {
   const zoom = page.locator('mobile-zoom-ruler');
   const senior = page.locator('.senior-tool-item').first();
   const following = page.locator('.senior-nav-button-wrapper.next icon-button');
-  const drag = async (x, y) => {
+  const drag = async (x, y, half = () => {}) => {
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x + 90, y + 60, { steps: 8 });
+    await page.mouse.move(x + 45, y + 30, { steps: 4 });
+    await half();
+    await page.mouse.move(x + 90, y + 60, { steps: 4 });
     await page.mouse.up();
+  };
+  /** Only Chromium can move a finger here. */
+  const cdp = safari ? null : await page.context().newCDPSession(page);
+  const swipe = async (x, y) => {
+    if (!cdp) return drag(x, y);
+    const touch = (type, by) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: type === 'touchEnd' ? [] : [{ x: x + by, y: y + by / 2 }],
+      });
+    await touch('touchStart', 0);
+    for (const by of [10, 30, 50, 70]) await touch('touchMove', by);
+    await touch('touchEnd');
   };
   await following.tap();
   const pen = await box(senior);
@@ -291,7 +307,7 @@ try {
   await drag(50, 90);
   await expect.poll(async () => (await board())[1]?.type).toBe('shape');
   // Two taps are a double click, although each has a pointer of its own.
-  const [x, y] = (await board())[1].middle;
+  let [x, y] = (await board())[1].middle;
   await page.touchscreen.tap(x, y);
   await page.touchscreen.tap(x, y);
   await page
@@ -300,6 +316,55 @@ try {
   await page.keyboard.type('On a phone');
   await page.touchscreen.tap(30, y + 150);
   await expect.poll(async () => (await board())[1].text).toBe('On a phone');
+  // The button says read-only: the open board moves under the finger, and the
+  // shape on it stays. It can move again without a reload.
+  const { place } = (await board())[1];
+  await page.touchscreen.tap(x, y);
+  await page.evaluate(() => {
+    const { canvas } = window.mobileContext;
+    window.canvasStates = [];
+    window.canvasListener = canvas.onDidChange(now =>
+      canvasStates.push([now?.readonly, now?.readonlyReason])
+    );
+  });
+  await toggle.tap();
+  await swipe(x, y);
+  await page.waitForTimeout(300);
+  let shape = (await board())[1];
+  assert.deepEqual(shape.place, place);
+  assert.notDeepEqual(shape.middle, [x, y]);
+  await toggle.tap();
+  // Plugins hear of it as well.
+  assert.deepEqual(
+    await page.evaluate(() => {
+      canvasListener.dispose();
+      return canvasStates;
+    }),
+    [
+      [true, 'user-mode'],
+      [false, undefined],
+    ]
+  );
+  await page.touchscreen.tap(...shape.middle);
+  // Also if it comes while the shape is under the finger.
+  await drag(...shape.middle, async () => {
+    assert.notDeepEqual((await board())[1].place, place);
+    await page.evaluate(() => {
+      document.querySelector('affine-edgeless-root').store.readonly = true;
+    });
+  });
+  await page.waitForTimeout(300);
+  shape = (await board())[1];
+  assert.deepEqual(shape.place, place);
+  await page.evaluate(() => {
+    document.querySelector('affine-edgeless-root').store.readonly = false;
+  });
+  await page.touchscreen.tap(...shape.middle);
+  await swipe(...shape.middle);
+  await expect.poll(async () => (await board())[1].place).not.toEqual(place);
+  [x, y] = (await board())[1].middle;
+  console.log('Read-only: nothing moves on the open board, and then it does');
+  await page.touchscreen.tap(30, y + 150);
   await page.touchscreen.tap(x, y);
   // The selected shape gets its buttons, over everything else.
   const selected = page.locator('editor-toolbar');

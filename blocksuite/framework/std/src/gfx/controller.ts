@@ -96,6 +96,7 @@ export class GfxController extends LifeCycleWatcher {
   }
 
   deleteElement(element: GfxModel | BlockModel<object> | string): void {
+    if (this.doc.readonly) return;
     element = typeof element === 'string' ? element : element.id;
 
     assertType<string>(element);

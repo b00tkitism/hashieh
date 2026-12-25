@@ -107,6 +107,7 @@ export class EdgelessClipboardController extends PageClipboard {
     });
 
     this.std.event.add('paste', ctx => {
+      if (this.doc.readonly) return;
       this.std.clipboard.track(this._onPaste(ctx)).catch(console.error);
     });
 
@@ -235,6 +236,7 @@ export class EdgelessClipboardController extends PageClipboard {
     event.preventDefault();
 
     await this._onCopy(_context, surfaceSelections);
+    if (this.doc.readonly) return;
 
     if (surfaceSelections[0]?.editing) {
       // use build-in cut handler in rich-text when cut in surface text element
