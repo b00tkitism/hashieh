@@ -255,7 +255,7 @@ OWN_NUMBER = re.compile(rb"const AFFINE_PARSER_VERSION: i32 = (\d+);")
 OWN_FORMULA = re.compile(rb"\bconst PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION \* 1_000_000 \+ AFFINE_PARSER_VERSION;")
 
 
-def translation_counts(repo, tree):
+def translation_counts(repo, tree="HEAD^{tree}"):
     """Match the percentages written by packages/frontend/i18n/build.ts."""
     keys = {path[len(RESOURCES):-len(".json")]: set(json.loads(content(repo, tree, path)))
             for path in files(repo, tree) if path.startswith(RESOURCES) and path.endswith(".json")}
