@@ -63,6 +63,14 @@ export class AffineKeyboardToolbar extends SignalWatcher(
     return this.keyboard.appTabSafeArea$.value;
   }
 
+  private get panelPadding() {
+    // The page ends above the keyboard, and the app tabs are hidden.
+    const { visible$, height$, appTabSafeArea$ } = this.keyboard;
+    return visible$.value && height$.value === 0
+      ? '0px'
+      : appTabSafeArea$.value;
+  }
+
   /**
    * Prevent flickering during keyboard opening
    */
@@ -376,7 +384,7 @@ export class AffineKeyboardToolbar extends SignalWatcher(
         .context=${this._context}
         style=${styleMap({
           height: this.panelHeight,
-          paddingBottom: this.keyboard.appTabSafeArea$.value,
+          paddingBottom: this.panelPadding,
         })}
       ></affine-keyboard-tool-panel>
     `;
