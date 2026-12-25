@@ -474,24 +474,24 @@ await check('a list of suggestions follows what is typed', async page => {
   await page.keyboard.type(' :s');
   const options = list(page).getByRole('option');
   await options.nth(2).waitFor();
-  const described = () =>
-    page.evaluate(() => {
+  const describes = title =>
+    page.waitForFunction(title => {
       const el = document.activeElement;
       const option = document.getElementById(
         el.getAttribute('aria-activedescendant')
       );
-      return [
-        !!document.getElementById(el.getAttribute('aria-controls')),
-        option?.getAttribute('aria-selected'),
-        option?.querySelector('span').firstChild.data,
-      ];
-    });
-  assert.deepEqual(await described(), [true, 'true', 'smile']);
+      return (
+        !!document.getElementById(el.getAttribute('aria-controls')) &&
+        option?.getAttribute('aria-selected') === 'true' &&
+        option.querySelector('span').firstChild.data === title
+      );
+    }, title);
+  await describes('smile');
   await page.keyboard.press('ArrowDown');
-  assert.deepEqual(await described(), [true, 'true', 'smirk']);
+  await describes('smirk');
   await page.keyboard.press('ArrowUp');
   await page.keyboard.press('ArrowUp');
-  assert.deepEqual(await described(), [true, 'true', 'snail']);
+  await describes('snail');
   // Below the trigger.
   const box = await list(page).boundingBox();
   const text = await line(page, 'left').boundingBox();
@@ -515,6 +515,11 @@ await check('a list of suggestions follows what is typed', async page => {
   await waitForText(page, 0, 'first line :smi');
   // A click takes an item too, and the focus stays in the text.
   await page.keyboard.type('l');
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('[role=option]').length === 1 &&
+      !document.querySelector('.affine-ext-completions[aria-busy]')
+  );
   await options.first().click();
   await waitForText(page, 0, 'first line <smile>');
   await page.keyboard.type('.');
@@ -585,6 +590,421 @@ await check('an old answer is never shown', async page => {
   assert.equal(await list(page).count(), 0);
   assert.equal((await texts(page))[0], 'first line :smi');
 });
+
+/**
+ * A list for " :s", and then "m", whose items the test gives when it wants to.
+ * The time after which a list says that it is loading passes with `late()`.
+ */
+async function openWaitingList(page, android, index = 0) {
+  if (android) {
+    await page.evaluate(() => {
+      window.AffineAndroidIME = { getProtocolVersion: () => 1 };
+    });
+  }
+  await single(page);
+  await page.evaluate(() => {
+    const { setTimeout, clearTimeout } = window;
+    const waits = new Map();
+    window.setTimeout = (run, time, ...rest) => {
+      if (time !== 200) return setTimeout(run, time, ...rest);
+      const id = -1 - waits.size;
+      waits.set(id, run);
+      return id;
+    };
+    window.clearTimeout = id => {
+      if (!waits.delete(id)) clearTimeout(id);
+    };
+    window.late = () => {
+      const all = [...waits.values()];
+      waits.clear();
+      all.forEach(run => run());
+      return all.length;
+    };
+    window.questions = {};
+    window.addList = (name, options) =>
+      ctx.editor.registerCompletion({
+        trigger: ':',
+        provide: query =>
+          new Promise((resolve, reject) => {
+            questions[name + query] = {
+              answer: (...titles) =>
+                resolve(titles.map(title => ({ title, text: `<${title}>` }))),
+              fail: () => reject(new Error('Offline')),
+            };
+          }),
+        ...options,
+      });
+    window.completion = addList('');
+  });
+  await line(page, 'left', index).click();
+  await page.keyboard.press('End');
+  const type = text =>
+    android ? page.keyboard.insertText(text) : page.keyboard.type(text);
+  const enter = () =>
+    android
+      ? page.evaluate(() => {
+          const init = { bubbles: true, cancelable: true, composed: true };
+          const { activeElement } = document;
+          activeElement.dispatchEvent(
+            new KeyboardEvent('keydown', { ...init, key: 'Unidentified' })
+          );
+          activeElement.dispatchEvent(
+            new InputEvent('beforeinput', {
+              ...init,
+              inputType: 'insertParagraph',
+            })
+          );
+        })
+      : page.keyboard.press('Enter');
+  const asked = query =>
+    page.waitForFunction(query => !!questions[query], query);
+  const answer = async (query, ...titles) => {
+    await asked(query);
+    await page.evaluate(
+      ([query, titles]) => questions[query].answer(...titles),
+      [query, titles]
+    );
+  };
+  await type(' ');
+  await type(':');
+  await answer('', 'smile', 'smirk', 'snail');
+  await list(page).getByRole('option').nth(2).waitFor();
+  await type('s');
+  await answer('s', 'old one', 'old two');
+  await list(page).getByRole('option', { name: 'old two' }).waitFor();
+  await type('m');
+  await asked('sm');
+  const holdEnter = async () => {
+    await enter();
+    await settle(page);
+    assert.deepEqual(await lines(page), [asTyped, 'second line']);
+  };
+  return { type, enter, holdEnter, asked, answer };
+}
+const waitForLines = (page, expected) =>
+  page
+    .waitForFunction(
+      expected =>
+        JSON.stringify(
+          stores.a
+            .getModelById(blocks.a.note)
+            .children.map(({ text }) => text.toString())
+        ) === expected,
+      JSON.stringify(expected)
+    )
+    .catch(async () => assert.deepEqual(await lines(page), expected));
+const asTyped = 'first line :sm';
+const both = ['first line <smile>', 'second line'];
+const split = [asTyped, '', 'second line'];
+
+/** What is pressed while the list waits, what happens then, and the lines. */
+const waitingKeys = {
+  'an arrow and Enter take the new item': async (page, { enter, answer }) => {
+    await page.keyboard.press('ArrowDown');
+    await enter();
+    assert.deepEqual(await lines(page), [asTyped, 'second line']);
+    await answer('sm', 'smile', 'smirk');
+    await waitForLines(page, ['first line <smirk>', 'second line']);
+    assert.deepEqual(await caret(page), [0, 18, 0]);
+  },
+  'arrows go both ways, and Tab takes the item': async (page, { answer }) => {
+    for (const key of ['ArrowUp', 'ArrowUp', 'ArrowDown', 'Tab']) {
+      await page.keyboard.press(key);
+    }
+    await answer('sm', 'smile', 'smirk', 'smog');
+    await waitForLines(page, ['first line <smog>', 'second line']);
+  },
+  'arrows alone move in the new list': async (page, { enter, answer }) => {
+    await page.keyboard.press('ArrowDown');
+    await answer('sm', 'smile', 'smirk');
+    await page.getByRole('option', { name: 'smirk', selected: true }).waitFor();
+    await enter();
+    await waitForLines(page, ['first line <smirk>', 'second line']);
+  },
+  'a second Enter is one for the note': async (page, all) => {
+    await all.holdEnter();
+    await all.enter();
+    await all.answer('sm', 'smile');
+    await waitForLines(page, ['first line <smile>', '', 'second line']);
+    await all.type('x');
+    await waitForLines(page, ['first line <smile>', 'x', 'second line']);
+  },
+  'Shift alone changes nothing': async (page, { holdEnter, answer }) => {
+    await holdEnter();
+    await page.keyboard.press('Shift');
+    await answer('sm', 'smile');
+    await waitForLines(page, both);
+  },
+  'an empty answer gives Enter back': async (page, all) => {
+    await all.holdEnter();
+    await all.answer('sm');
+    await waitForLines(page, split);
+    assert.equal(await list(page).count(), 0);
+    await all.type('x');
+    await waitForLines(page, [asTyped, 'x', 'second line']);
+  },
+  'a failed answer gives Enter back': async (page, all) => {
+    await all.holdEnter();
+    await page.evaluate(() => questions.sm.fail());
+    await waitForLines(page, split);
+  },
+  'a late answer gives Enter back': async (page, all) => {
+    await page.keyboard.press('ArrowDown');
+    await all.holdEnter();
+    assert.equal(await page.evaluate(() => late()), 1);
+    await waitForLines(page, split);
+    assert.equal(await list(page).count(), 0);
+    await all.answer('sm', 'smile');
+    await all.type('x');
+    await waitForLines(page, [asTyped, 'x', 'second line']);
+  },
+  'an answer that is gone gives Enter back': async (page, all) => {
+    await all.holdEnter();
+    await page.evaluate(() => completion.dispose());
+    await waitForLines(page, split);
+  },
+  'an arrow without an item moves nothing': async (page, all) => {
+    await page.keyboard.press('ArrowDown');
+    await all.answer('sm');
+    await list(page).waitFor({ state: 'detached' });
+    assert.deepEqual(await caret(page), [0, 14, 0]);
+  },
+  'text comes after Enter': async (page, all) => {
+    await page.keyboard.press('ArrowDown');
+    await all.holdEnter();
+    await all.type('x');
+    await all.type('y');
+    await waitForLines(page, [asTyped, 'xy', 'second line']);
+    assert.equal(await list(page).count(), 0);
+  },
+  'text comes after an arrow, in the same line': async (page, all) => {
+    await page.keyboard.press('ArrowDown');
+    await all.type('i');
+    await all.asked('smi');
+    await all.answer('smi', 'smile', 'smirk');
+    await page.getByRole('option', { name: 'smile', selected: true }).waitFor();
+    await all.enter();
+    await waitForLines(page, both);
+  },
+  'an arrow after Enter is one for the note': async (page, all) => {
+    await all.holdEnter();
+    await page.keyboard.press('ArrowDown');
+    await waitForLines(page, split);
+    await all.type('x');
+    await waitForLines(page, [asTyped, '', 'xsecond line']);
+  },
+  'Backspace comes after Enter': async (page, all) => {
+    await all.holdEnter();
+    await page.keyboard.press('Backspace');
+    await settle(page);
+    await waitForLines(page, [asTyped, 'second line']);
+    assert.equal(await list(page).count(), 0);
+  },
+  'Escape closes the list after Enter': async (page, all) => {
+    await all.holdEnter();
+    await page.keyboard.press('Escape');
+    await waitForLines(page, split);
+    await list(page).waitFor({ state: 'detached' });
+    await all.type('x');
+    await waitForLines(page, [asTyped, 'x', 'second line']);
+  },
+  'a click comes after Enter': async (page, all) => {
+    await all.holdEnter();
+    const pane = await page.locator('.pane').boundingBox();
+    await page.mouse.click(pane.x + 80, pane.y + pane.height - 20);
+    await settle(page);
+    // The click makes a line at the end if the last one has text.
+    assert.deepEqual((await lines(page)).slice(0, 3), split);
+    assert.equal(await list(page).count(), 0);
+  },
+  'an old item cannot be clicked': async (page, all) => {
+    await list(page).getByRole('option', { name: 'old one' }).click();
+    assert.deepEqual(await lines(page), [asTyped, 'second line']);
+    await all.answer('sm', 'smile');
+    await list(page).getByRole('option', { name: 'smile' }).click();
+    await waitForLines(page, both);
+  },
+  'a change by others in the word comes after Enter': async (page, all) => {
+    await all.holdEnter();
+    await page.evaluate(() =>
+      remote('a', 0, block => block.get('prop:text').insert(14, 'og'))
+    );
+    await waitForLines(page, ['first line :smog', '', 'second line']);
+    assert.equal(await list(page).count(), 0);
+  },
+  'a change by others elsewhere changes nothing': async (page, all) => {
+    await all.enter();
+    await page.evaluate(() =>
+      remote('a', 1, block => block.get('prop:text').insert(0, 'the '))
+    );
+    await settle(page);
+    await all.answer('sm', 'smile');
+    await waitForLines(page, ['first line <smile>', 'the second line']);
+  },
+  'without items, Enter is for the note': async (page, all) => {
+    await page.evaluate(() => late());
+    const loading = page.getByRole('status').filter({ hasText: 'Loading' });
+    await loading.waitFor();
+    // The caret stays for the item that comes.
+    await page.keyboard.press('ArrowDown');
+    await settle(page);
+    assert.deepEqual(await caret(page), [0, 14, 0]);
+    assert.equal(await loading.count(), 1);
+    await all.enter();
+    await waitForLines(page, split);
+    await list(page).waitFor({ state: 'detached' });
+  },
+  'items are taken while another plugin loads': async (page, all) => {
+    await page.evaluate(() => addList('b'));
+    await all.type('i');
+    await page.keyboard.press('ArrowDown');
+    await all.enter();
+    await all.asked('bsmi');
+    await all.answer('smi', 'smile', 'smirk');
+    await waitForLines(page, ['first line <smirk>', 'second line']);
+  },
+  'an empty answer waits for another plugin': async (page, all) => {
+    await page.evaluate(() => addList('b'));
+    await all.type('i');
+    await all.enter();
+    await all.answer('smi');
+    await settle(page);
+    assert.deepEqual(await lines(page), ['first line :smi', 'second line']);
+    await all.answer('bsmi', 'smile');
+    await waitForLines(page, both);
+  },
+};
+for (const [name, run] of Object.entries(waitingKeys)) {
+  for (const android of [false, true]) {
+    await check(
+      `keys wait for the list${android ? ' on Android' : ''}: ${name}`,
+      async page => run(page, await openWaitingList(page, android))
+    );
+  }
+}
+
+await check('keys wait for the list: Tab, a quote and code', async page => {
+  const { answer } = await openWaitingList(page, false, 1);
+  const parentOf = index =>
+    page.evaluate(index => {
+      const { parent } = stores.a.getModelById(blocks.a[index]);
+      return blocks.a.indexOf(parent.id);
+    }, index);
+  await page.keyboard.press('Tab');
+  assert.equal(await parentOf(1), -1);
+  await answer('sm');
+  await list(page).waitFor({ state: 'detached' });
+  assert.equal(await parentOf(1), 0);
+  // The browser makes the line break in these two.
+  await page.evaluate(() => {
+    stores.a.updateBlock(stores.a.getModelById(blocks.a[0]), { type: 'quote' });
+    addList('c', { flavours: ['affine:code'] });
+  });
+  await line(page, 'left').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' :k');
+  await answer('k', 'old one');
+  await list(page).getByRole('option').waitFor();
+  await page.keyboard.type('l');
+  await page.keyboard.press('Enter');
+  await answer('kl');
+  await waitForText(page, 0, 'first line :kl\n');
+  await addCode(page, 'int x;');
+  await codeLine(page).click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' :a');
+  await answer('ca', 'old one');
+  await list(page).getByRole('option').waitFor();
+  await page.keyboard.type('b');
+  await page.keyboard.press('Enter');
+  await answer('cab');
+  await waitForText(page, 2, 'int x; :ab\n');
+});
+
+await check(
+  'Enter is for the place of the caret in the same frame',
+  async page => {
+    const { answer } = await openWaitingList(page, false);
+    await answer('sm', 'old three');
+    await list(page).getByRole('option', { name: 'old three' }).waitFor();
+    await page.evaluate(() => (questions = {}));
+    /** Move the caret, and stop before the frame in which the list hears of it. */
+    const move = async (key, offset) => {
+      await page.evaluate(() => {
+        const { requestAnimationFrame } = window;
+        const runs = [];
+        window.requestAnimationFrame = run => runs.push(run);
+        window.goOn = () => {
+          window.requestAnimationFrame = requestAnimationFrame;
+          runs.forEach(run => requestAnimationFrame(run));
+        };
+      });
+      await page.keyboard.press(key);
+      await page.waitForFunction(
+        offset =>
+          [...document.querySelectorAll('[data-v-root]')].some(
+            ({ inlineEditor }) => {
+              const at = inlineEditor?.getInlineRange();
+              return at?.index === offset && inlineEditor.yTextLength > 11;
+            }
+          ),
+        offset,
+        { polling: 10 }
+      );
+    };
+    await move('ArrowLeft', 13);
+    await page.keyboard.press('Enter');
+    await answer('s', 'snail');
+    await page.evaluate(() => goOn());
+    await waitForLines(page, ['first line <snail>m', 'second line']);
+    await page.keyboard.press('End');
+    await page.keyboard.type(' :a');
+    await answer('a', 'old four');
+    await list(page).getByRole('option', { name: 'old four' }).waitFor();
+    await move('Home', 0);
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => goOn());
+    await waitForLines(page, ['', 'first line <snail>m :a', 'second line']);
+  }
+);
+
+await check(
+  'Enter right after a letter never takes an old item',
+  async page => {
+    const { asked, answer } = await openWaitingList(page, true);
+    await answer('sm', 'old three');
+    await list(page).getByRole('option', { name: 'old three' }).waitFor();
+    // Android draws the letter some frames later.
+    await page.evaluate(() => {
+      for (const [inputType, data] of [
+        ['insertText', 'i'],
+        ['insertParagraph'],
+      ]) {
+        document.activeElement.dispatchEvent(
+          new InputEvent('beforeinput', {
+            inputType,
+            data,
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          })
+        );
+      }
+    });
+    await asked('smi');
+    await answer('smi', 'smile');
+    await waitForLines(page, both);
+  }
+);
+
+if (!isWebKit) {
+  await check('a composition comes after an Enter that waits', async page => {
+    const { holdEnter } = await openWaitingList(page, false);
+    await holdEnter();
+    await compose(page, ['に', 'にほ'], '日本');
+    await waitForLines(page, [asTyped, '日本', 'second line']);
+  });
+}
 
 if (!isWebKit) {
   await check('Android gets every quick input', async page => {

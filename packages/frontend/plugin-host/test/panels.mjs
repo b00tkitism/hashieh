@@ -1915,6 +1915,98 @@ test('fullscreen fills the window and auto becomes a sheet on a phone', async t 
   assert.equal(await page.locator('dialog').count(), 0);
 });
 
+test('keys in a picker that searches wait for the new items', async t => {
+  const page = await open(t);
+  /** Open a picker with old items, and search for something else in it. */
+  const search = async () => {
+    await page.evaluate(() => {
+      window.answers = [];
+      window.picked = 'nothing yet';
+      ui.quickPick(() => new Promise(resolve => answers.push(resolve))).then(
+        value => (window.picked = value)
+      );
+    });
+    await answer(1, 'Old 1', 'Old 2');
+    await page.getByRole('button', { name: 'Old 2' }).waitFor();
+    await page.keyboard.type('new');
+  };
+  const answer = async (count, ...items) => {
+    await page.waitForFunction(count => answers.length === count, count);
+    await page.evaluate(
+      items => answers.at(-1)(items.map(label => ({ label, value: label }))),
+      items
+    );
+  };
+  const picked = value =>
+    page.waitForFunction(value => window.picked === value, value);
+  const press = async (...keys) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+  const focused = () =>
+    page.evaluate(
+      () => document.activeElement.textContent || document.activeElement.type
+    );
+
+  await search();
+  await press('Enter');
+  await answer(2, 'New 1', 'New 2');
+  await picked('New 1');
+
+  await search();
+  await press('ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'Enter');
+  await answer(2, 'New 1', 'New 2', 'New 3');
+  await picked('New 2');
+
+  await search();
+  await press('ArrowDown');
+  assert.equal(await focused(), 'search');
+  await answer(2, 'New 1', 'New 2');
+  await page.waitForFunction(
+    () => document.activeElement.textContent === 'New 1'
+  );
+  await press('ArrowDown', 'Enter');
+  await picked('New 2');
+
+  // They were for what the field said then.
+  await search();
+  await press('Enter');
+  await page.keyboard.type('er');
+  await answer(2, 'Newer 1');
+  await page.getByRole('button', { name: 'Newer 1' }).waitFor();
+  await frames(page);
+  assert.equal(await page.evaluate(() => picked), 'nothing yet');
+  await press('Enter');
+  await picked('Newer 1');
+
+  // Nothing found, and then something else.
+  await search();
+  await press('ArrowDown', 'Enter');
+  await answer(2);
+  await page.getByRole('status').filter({ hasText: 'No matches' }).waitFor();
+  assert.equal(await focused(), 'search');
+  await page.keyboard.type('er');
+  await answer(3, 'Newer 1');
+  await page.getByRole('button', { name: 'Newer 1' }).waitFor();
+  await frames(page);
+  assert.equal(await page.evaluate(() => picked), 'nothing yet');
+  await press('Escape');
+  await picked(undefined);
+
+  // Before the first items there is nothing that Enter could mean.
+  await page.evaluate(() => {
+    window.answers = [];
+    window.picked = 'nothing yet';
+    ui.quickPick(() => new Promise(resolve => answers.push(resolve))).then(
+      value => (window.picked = value)
+    );
+  });
+  await press('Enter');
+  await answer(1, 'Old 1');
+  await page.getByRole('button', { name: 'Old 1' }).waitFor();
+  await frames(page);
+  assert.equal(await page.evaluate(() => picked), 'nothing yet');
+});
+
 test('a sandbox exchanges messages, cannot reach the app and ends with its plugin', async t => {
   const page = await open(t);
   const result = await page.evaluate(async () => {

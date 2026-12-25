@@ -109,6 +109,7 @@ export class EditorInput {
       ['compositionupdate', this.onComposition],
       ['compositionend', this.onComposition],
       ['input', this.onInput],
+      ['pointerdown', this.onPointerDown],
       ...this.transfers.events,
     ];
     for (const [name, listener] of events) {
@@ -177,10 +178,12 @@ export class EditorInput {
     const { inputType } = event;
     const blocked = !!this.mode?.blockTextInput && changesText.test(inputType);
     // On-screen keyboards send this for Enter, and no key.
+    const isEnter = ['insertParagraph', 'insertLineBreak'].includes(inputType);
+    if (!isEnter) {
+      this.completions.settle();
+    }
     const accepted =
-      !blocked &&
-      ['insertParagraph', 'insertLineBreak'].includes(inputType) &&
-      this.completions.accept();
+      !blocked && isEnter && this.completions.press('Enter', event);
     if (blocked || accepted || this.refusing) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -192,6 +195,7 @@ export class EditorInput {
   private readonly onComposition = (event: CompositionEvent) => {
     const note = this.page?.noteOf(event);
     if (event.type === 'compositionstart') {
+      this.completions.settle();
       this.refusing = this.mode?.blockTextInput ? note : undefined;
     }
     const { refusing } = this;
@@ -216,6 +220,8 @@ export class EditorInput {
     }
   };
 
+  private readonly onPointerDown = () => this.completions.settle();
+
   private wait(
     note: EditorHost,
     event: InputEvent | CompositionEvent,
@@ -226,6 +232,7 @@ export class EditorInput {
     if (!this.rules.any && !this.completions.any) {
       return;
     }
+    this.completions.expect();
     this.stopWaiting = onceTyped(note, event, () => {
       if (typed) {
         this.rules.typed(note);

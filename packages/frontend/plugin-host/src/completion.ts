@@ -58,10 +58,16 @@ type Search = {
   items?: readonly Item[];
 };
 type Row = { search: Search; item: Item };
+/** A key that was pressed while the list waited for its items. */
+type Held = {
+  key: string;
+  event: KeyboardEvent | InputEvent;
+  target: EventTarget | null;
+};
 
 const maxItems = 100;
 const maxQuery = 100;
-/** How long the last list stays while the plugin looks for another one. */
+/** How long the last list, and keys for it, wait for the plugin's answer. */
 const patience = 200;
 // AFFiNE opens its own menus for these.
 const taken = ['/', '@', '[['];
@@ -164,10 +170,42 @@ function checkItems(items: unknown): readonly Item[] {
   return items.slice(0, maxItems);
 }
 
+const listKeys = new Set(['ArrowDown', 'ArrowUp', 'Enter', 'Tab']);
+const isArrow = (key: string) => key.startsWith('Arrow');
+/**
+ * These do nothing by themselves. What an input method or an on-screen keyboard
+ * makes of a key follows as text or as a composition.
+ */
+const silentKeys = new Set([
+  'Shift',
+  'Control',
+  'Alt',
+  'AltGraph',
+  'Meta',
+  'CapsLock',
+  'Process',
+  'Unidentified',
+]);
+
 const place = ({ docId, blockId, offset }: TextRange) =>
   [docId, blockId, offset].join();
 
-/** Suggestions beside the caret while the user types. */
+/**
+ * Suggestions beside the caret while the user types.
+ *
+ * As long as the list is on the screen, arrows, Enter and Tab belong to it. The
+ * last list can stay while the plugins look for new items. Keys then wait too,
+ * and act on the new items in the order in which they came.
+ *
+ * Without an item, an arrow has nothing to move to, and Enter and Tab do what
+ * they do in a note without a list, which ends the list. That is so when there
+ * is no answer in time, when it is empty, and while the list only says that it
+ * is loading. As soon as one plugin has items, they can be taken, although
+ * another one is still loading.
+ *
+ * Any other key, text or press comes after the keys that wait: these are used
+ * up first, without an item.
+ */
 export class Completions {
   private readonly providers = new Ordered<Provider>();
   private note?: EditorHost;
@@ -176,6 +214,11 @@ export class Completions {
   private readonly dismissed = new Set<string>();
   private list?: List;
   private timer?: ReturnType<typeof setTimeout>;
+  /** There was no answer in time. */
+  private late = false;
+  private held: Held[] = [];
+  /** An input is on its way into the text, which takes a while on Android. */
+  private expecting = false;
   private frame = 0;
   /** The caret moves while an item is put into the text. */
   private accepting = false;
@@ -184,7 +227,10 @@ export class Completions {
     private readonly page: () => Page | undefined,
     binding: WorkspaceBinding
   ) {
-    binding.closed.subscribe(() => this.close());
+    binding.closed.subscribe(() => {
+      this.held = [];
+      this.close();
+    });
   }
 
   get any() {
@@ -221,8 +267,17 @@ export class Completions {
     };
   }
 
+  /** The text will change, so the items are no longer those for it. */
+  expect() {
+    if (this.list) {
+      this.expecting = true;
+      this.wait();
+    }
+  }
+
   /** The text before the caret has changed. */
   typed(note: EditorHost) {
+    this.expecting = false;
     if (!this.accepting) {
       this.update(note, true);
     }
@@ -234,7 +289,7 @@ export class Completions {
       // The text field learns of the new caret after the editor does.
       this.frame = requestAnimationFrame(() => {
         this.frame = 0;
-        if (this.note && !this.accepting) {
+        if (this.note && !this.accepting && !this.expecting) {
           this.update(this.note, false);
         }
       });
@@ -297,6 +352,13 @@ export class Completions {
       }
     }
     const started = found.filter(search => !this.searches.includes(search));
+    if (started.length && !typed) {
+      // Not by typing, so the keys that wait were meant for another text.
+      this.settle();
+      if (!this.note) {
+        return;
+      }
+    }
     this.searches
       .filter(search => !found.includes(search))
       .forEach(({ abort }) => abort.abort());
@@ -308,6 +370,9 @@ export class Completions {
     }
     started.forEach(search => this.start(search, caret.at));
     if (started.length) {
+      this.stopWaiting();
+    }
+    if (started.length || !this.list?.ready) {
       this.show();
     }
   }
@@ -341,24 +406,45 @@ export class Completions {
       });
   }
 
-  private show(waited = false) {
+  private wait() {
+    this.list?.wait();
+    this.timer ??= setTimeout(() => {
+      this.timer = undefined;
+      if (this.expecting && this.note) {
+        this.expecting = false;
+        this.update(this.note, false);
+      } else {
+        this.late = true;
+        this.show();
+      }
+    }, patience);
+  }
+
+  private stopWaiting() {
     clearTimeout(this.timer);
+    this.timer = undefined;
+    this.late = false;
+  }
+
+  private show() {
     const { note, searches } = this;
     const page = this.page();
     const isWaiting = searches.some(({ items }) => !items);
     const rows = searches.flatMap(search =>
       (search.items ?? []).map((item): Row => ({ search, item }))
     );
-    if (isWaiting && !waited && !rows.length) {
+    if (isWaiting && !this.late && !rows.length) {
       // Answers often come at once. The last list stays until then, so that it
       // does not flicker, but nothing in it can be chosen.
-      this.list?.wait();
-      this.timer = setTimeout(() => this.show(true), patience);
+      this.wait();
       return;
     }
+    clearTimeout(this.timer);
+    this.timer = undefined;
     if (!page || !note || (!rows.length && !isWaiting)) {
       this.list?.close();
       this.list = undefined;
+      this.settle();
       return;
     }
     const { range } = searches[0];
@@ -377,18 +463,78 @@ export class Completions {
           : undefined;
       },
       row => this.choose(row),
-      () => this.dismiss()
+      () => this.dismiss(),
+      event => this.onKeyDown(event)
     );
     this.list.show(rows, isWaiting);
+    this.settle();
   }
 
-  /** Put the chosen item into the text. False if there is none. */
-  accept() {
+  private onKeyDown(event: KeyboardEvent) {
+    const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
+    if (silentKeys.has(key)) {
+      return;
+    }
+    const isPlain =
+      !event.isComposing && !ctrlKey && !metaKey && !altKey && !shiftKey;
+    if (isPlain && listKeys.has(key)) {
+      if (this.press(key, event)) {
+        event.preventDefault();
+      }
+      return;
+    }
+    this.settle();
+    if (isPlain && key === 'Escape') {
+      this.dismiss();
+      event.preventDefault();
+    }
+  }
+
+  /** Whether the list takes a key, now or when its items come. */
+  press(key: string, event: Held['event']) {
+    const { note } = this;
+    if (note && !this.expecting && this.page()?.caret(note, true)) {
+      // The caret can have moved in this frame.
+      this.update(note, false);
+    }
+    if (!this.list) {
+      return false;
+    }
+    // Enter and Tab end the list, so an arrow after them is not for it.
+    const isEnding = this.held.some(held => !isArrow(held.key));
+    if (!this.list.ready && !(isEnding && isArrow(key))) {
+      this.held.push({ key, event, target: event.target });
+      return true;
+    }
+    this.settle();
+    return !isEnding && this.use(key);
+  }
+
+  /** Do what a key does in the list. False if it does it in the note. */
+  private use(key: string) {
+    if (isArrow(key)) {
+      this.list?.step(key === 'ArrowDown' ? 1 : -1);
+      return true;
+    }
     const row = this.list?.active;
     if (row) {
       this.choose(row);
+    } else {
+      this.close();
     }
     return !!row;
+  }
+
+  /** Let the keys that wait act on what there is now. */
+  settle() {
+    const { held } = this;
+    this.held = [];
+    for (const { key, event, target } of held) {
+      // Another field may have the focus by now, and the key is not for it.
+      if (!this.use(key) && target && target === document.activeElement) {
+        giveBack(event, target);
+      }
+    }
   }
 
   private choose({ search, item }: Row) {
@@ -443,12 +589,34 @@ export class Completions {
   }
 
   close() {
-    clearTimeout(this.timer);
+    this.stopWaiting();
+    this.expecting = false;
     this.searches.forEach(({ abort }) => abort.abort());
     this.searches = [];
     this.note = undefined;
     this.list?.close();
     this.list = undefined;
+    this.settle();
+  }
+}
+
+/** Let the note have a key that the list has kept from it. */
+function giveBack(event: Held['event'], target: EventTarget) {
+  if (event instanceof InputEvent) {
+    target.dispatchEvent(new InputEvent(event.type, event));
+  } else if (
+    target.dispatchEvent(new KeyboardEvent(event.type, event)) &&
+    event.key === 'Enter'
+  ) {
+    // What the browser makes of the key if no block does anything with it.
+    target.dispatchEvent(
+      new InputEvent('beforeinput', {
+        inputType: 'insertParagraph',
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      })
+    );
   }
 }
 
@@ -464,13 +632,15 @@ class List {
   private readonly stop: () => void;
   private rows: Row[] = [];
   private index = 0;
-  private ready = false;
+  /** Whether its items are those for the text. */
+  ready = false;
 
   constructor(
     note: EditorHost,
     position: () => DOMRect | undefined,
     private readonly choose: (row: Row) => void,
-    dismiss: () => void
+    dismiss: () => void,
+    onKeyDown: (event: KeyboardEvent) => void
   ) {
     const { dialog, body, focused, id } = this;
     dialog.className = 'affine-ext-completions';
@@ -495,7 +665,7 @@ class List {
       dialog,
       popover: true,
       origin: note,
-      onKeyDown: event => this.onKeyDown(event, dismiss),
+      onKeyDown,
       requestClose: dismiss,
       asks: () => false,
     };
@@ -527,10 +697,12 @@ class List {
 
   show(rows: Row[], isWaiting: boolean) {
     // More answers keep what the user has moved to.
-    const { active } = this;
+    const last: Row | undefined = this.rows[this.index];
     this.rows = rows;
     this.index = Math.max(
-      active ? rows.findIndex(({ item }) => item === active.item) : 0,
+      rows.findIndex(
+        ({ search, item }) => search === last?.search && item === last.item
+      ),
       0
     );
     this.ready = true;
@@ -588,24 +760,11 @@ class List {
     }
   }
 
-  private onKeyDown(event: KeyboardEvent, dismiss: () => void) {
-    const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
-    if (event.isComposing || ctrlKey || metaKey || altKey || shiftKey) {
-      return;
+  step(by: 1 | -1) {
+    const { length } = this.rows;
+    if (this.active) {
+      this.move((this.index + by + length) % length);
     }
-    if (key === 'Escape') {
-      dismiss();
-    } else if (!this.active) {
-      return;
-    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
-      const { length } = this.rows;
-      this.move((this.index + (key === 'ArrowDown' ? 1 : length - 1)) % length);
-    } else if (key === 'Enter' || key === 'Tab') {
-      this.choose(this.active);
-    } else {
-      return;
-    }
-    event.preventDefault();
   }
 
   close() {

@@ -126,6 +126,29 @@ export function pickerList<T>(
     report(matches.length ? '' : I18n['com.affine.plugins.no-matches']());
   }
 
+  // Keys that were pressed in the field while the items on the screen no longer
+  // answered it. They act on the new ones, unless the user goes on before that.
+  let held: string[] = [];
+  function useHeld() {
+    const visible = buttons();
+    let index = -1;
+    const keys = held;
+    held = [];
+    for (const key of visible.length ? keys : []) {
+      if (key === 'Enter') {
+        visible[Math.max(index, 0)].click();
+        return;
+      }
+      index =
+        key === 'ArrowUp'
+          ? Math.max(index - 1, -1)
+          : (index + 1) % visible.length;
+    }
+    if (index >= 0) {
+      visible[index].focus();
+    }
+  }
+
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   async function load(from: PickSource<T>) {
@@ -139,9 +162,11 @@ export function pickerList<T>(
       const found = rows(await from(search.value.trim(), signal));
       if (!signal.aborted) {
         show(found);
+        useHeld();
       }
     } catch (error) {
       if (!signal.aborted) {
+        held = [];
         console.error('Picker source failed', error);
         list.replaceChildren();
         report(errorText(error));
@@ -205,7 +230,9 @@ export function pickerList<T>(
       'aria-label',
       placeholder ?? I18n['com.affine.plugins.filter-options']()
     );
+    search.onblur = () => (held = []);
     search.oninput = () => {
+      held = [];
       if (source) {
         // The results on screen no longer answer what is in the field.
         request?.abort();
@@ -228,9 +255,22 @@ export function pickerList<T>(
         // A selection may immediately focus another dialog's form. Do
         // not let this keypress submit the newly opened prompt too.
         event.preventDefault();
-        if (!list.hasAttribute('aria-busy')) {
-          first?.click();
+      }
+      if (list.hasAttribute('aria-busy')) {
+        // Before the first items, the user cannot mean one of them.
+        if (
+          held.length
+            ? ['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)
+            : ['Enter', 'ArrowDown'].includes(event.key) &&
+              (search.value.trim() || first)
+        ) {
+          event.preventDefault();
+          held.push(event.key);
         }
+        return;
+      }
+      if (event.key === 'Enter') {
+        first?.click();
       }
       if (event.key === 'ArrowDown' && first) {
         event.preventDefault();
