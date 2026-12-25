@@ -40,10 +40,14 @@ test.before(() => {
   for (const [folder, page] of [
     ['static', 'web'],
     ['static/mobile', 'mobile'],
+    ['static/admin', 'admin'],
   ]) {
     const files = {
       'selfhost.html': `${page} page`,
       'assets-manifest.json': JSON.stringify({ js: [`${page}.js`], css: [] }),
+      [`js/${page}.0a1b2c3d.js`]: page,
+      [`js/${page}-0.27.5.worker.js`]: page,
+      '0a1b2c3d4e5f6071.wasm': page,
     };
     for (const [file, content] of Object.entries(files)) {
       const path = join(root, folder, file);
@@ -93,3 +97,20 @@ for (const [page, devices] of Object.entries(agents)) {
     });
   }
 }
+
+test('browsers keep the files that have a hash in their name, and ask for all others', async t => {
+  const get = async (path: string, status = 200) =>
+    (await request(app).get(path).expect(status)).headers['cache-control'];
+  const kept = 'public, max-age=31536000, immutable';
+  for (const page of ['web', 'mobile']) {
+    t.is(await get(`/js/${page}.0a1b2c3d.js`), kept);
+    t.regex(await get(`/js/${page}-0.27.5.worker.js`), /max-age=0/);
+  }
+  t.is(await get('/admin/js/admin.0a1b2c3d.js'), kept);
+  t.is(await get('/0a1b2c3d4e5f6071.wasm'), kept);
+  for (const path of ['/', '/workspace/one/home', '/assets-manifest.json']) {
+    t.notRegex((await get(path)) ?? '', /max-age=[1-9]/, path);
+  }
+  // A page stands in for a file of another version that is gone.
+  t.notRegex((await get('/js/web.ffffffff.js')) ?? '', /max-age=[1-9]/);
+});
