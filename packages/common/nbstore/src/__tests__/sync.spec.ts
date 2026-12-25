@@ -3195,3 +3195,95 @@ test('cloud inventory replaces membership, fences stale installs and preserves e
     body.destroy();
   }
 });
+
+test('a doc that was refused syncs both ways again once somebody asks for it', async () => {
+  const options = { id: 'right-returns', type: 'workspace' as const };
+  const local = new IndexedDBDocStorage({ ...options, flavour: 'local' });
+  const metadata = new IndexedDBDocSyncStorage({
+    ...options,
+    flavour: 'local',
+  });
+  const remote = new IndexedDBDocStorage({ ...options, flavour: 'remote' });
+  const storages = [local, metadata, remote];
+  storages.forEach(storage => storage.connection.connect());
+  await Promise.all(
+    storages.map(storage => storage.connection.waitForConnected())
+  );
+  const publish = remote.pushDocUpdate.bind(remote);
+  let refused = false;
+  const pushes = vi
+    .spyOn(remote, 'pushDocUpdate')
+    .mockImplementation(async (update, origin) => {
+      if (refused) {
+        throw Object.assign(new Error('No permission'), {
+          name: 'DOC_ACTION_DENIED',
+        });
+      }
+      return publish(update, origin);
+    });
+  const mine = new YDoc();
+  const theirs = new YDoc();
+  const write = async (key: string) => {
+    mine.getMap('test').set(key, true);
+    await local.pushDocUpdate({ docId: 'd', bin: encodeStateAsUpdate(mine) });
+  };
+  const writeRemote = async (key: string) => {
+    theirs.getMap('test').set(key, true);
+    await publish({ docId: 'd', bin: encodeStateAsUpdate(theirs) });
+  };
+  const keys = async (storage: DocStorage) => {
+    const doc = new YDoc();
+    applyUpdate(doc, (await storage.getDoc('d'))!.bin);
+    return Object.keys(doc.getMap('test').toJSON()).sort();
+  };
+  const peer = new DocSyncPeer('remote', local, metadata, remote);
+  const state = () => firstValueFrom(peer.docState$('d'));
+  const isPaused = () =>
+    vi.waitFor(async () =>
+      expect(await state()).toMatchObject({
+        syncing: false,
+        errorName: 'DOC_ACTION_DENIED',
+      })
+    );
+  const abort = new AbortController();
+  await write('first');
+  // As the app does for the note on screen.
+  peer.addPriority('d', 100);
+  const running = peer.mainLoop(abort.signal);
+  try {
+    await vi.waitFor(async () => expect((await state()).synced).toBe(true));
+    refused = true;
+    await write('unsent');
+    await isPaused();
+    await write('later');
+    await writeRemote('theirs');
+
+    // Whoever is still refused gets one more answer and no others.
+    pushes.mockClear();
+    peer.addPriority('d', 1)();
+    await vi.waitFor(() => expect(pushes).toHaveBeenCalledTimes(1));
+    await isPaused();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(pushes).toHaveBeenCalledTimes(1);
+
+    refused = false;
+    peer.addPriority('d', 1)();
+    await vi.waitFor(async () =>
+      expect(await state()).toMatchObject({ synced: true, errorMessage: null })
+    );
+    expect(await keys(remote)).toEqual(['first', 'later', 'theirs', 'unsent']);
+    expect(await keys(local)).toEqual(['first', 'later', 'theirs', 'unsent']);
+    await write('mine again');
+    await writeRemote('theirs again');
+    await vi.waitFor(async () => {
+      expect(await keys(remote)).toContain('mine again');
+      expect(await keys(local)).toContain('theirs again');
+    });
+  } finally {
+    abort.abort();
+    await running;
+    mine.destroy();
+    theirs.destroy();
+    storages.forEach(storage => storage.connection.disconnect());
+  }
+});

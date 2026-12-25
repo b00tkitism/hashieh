@@ -1312,7 +1312,12 @@ export class DocSyncPeer {
     const newPriority = oldPriority + priority;
     this.prioritySettings.set(id, newPriority);
     this.status.jobDocQueue.setPriority(id, this.getJobPriority(id));
-    if (oldPriority <= 0 && newPriority > 0 && this.status.syncing) {
+    const refusal = this.status.docErrors.get(id);
+    if (priority > 0 && refusal && isRemotePermissionError(refusal)) {
+      // The user can have got the right back. Each request tries once.
+      this.status.docErrors.delete(id);
+      this.schedule({ type: 'pullAndPush', docId: id });
+    } else if (oldPriority <= 0 && newPriority > 0 && this.status.syncing) {
       if (!this.status.docs.has(id)) {
         this.actions.addDoc(id);
       } else {
