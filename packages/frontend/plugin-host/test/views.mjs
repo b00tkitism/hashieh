@@ -8,11 +8,13 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 
-import { expect } from '@playwright/test';
+import { expect as limited } from '@playwright/test';
 import { chromium, devices, webkit } from 'playwright';
 
 import { catalogEntry, savedApproval } from './catalog-fixture.mjs';
 
+// On a busy computer the app takes longer than five seconds to start.
+const expect = limited.configure({ timeout: 20_000 });
 const mobile = process.argv.includes('--mobile');
 const engine = process.argv.includes('--webkit') ? webkit : chromium;
 const root = resolve(

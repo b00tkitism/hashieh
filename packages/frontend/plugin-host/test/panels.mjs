@@ -482,8 +482,12 @@ test('a popover closes outside, with Escape, without its place, on navigation an
     document.querySelector('#scroller').prepend(block);
   });
   const popover = page.getByRole('dialog', { name: 'Card' });
+  // A key of the same millisecond may be the one that opened the popover.
   const show = options =>
-    page.evaluate(options => void (window.panel = show(options)), options);
+    page.evaluate(async options => {
+      window.panel = show(options);
+      await new Promise(done => setTimeout(done, 5));
+    }, options);
   await page.locator('#note').focus();
   await show();
   await popover.click({ position: { x: 20, y: 20 } });

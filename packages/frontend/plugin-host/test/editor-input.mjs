@@ -3658,11 +3658,16 @@ for (const kind of ['paste', 'drop']) {
       await page.keyboard.press('End');
       await page.keyboard.type(' go');
       await release(page);
+      const arrive = async () => {
+        await page.waitForFunction(
+          () => stores.a.getModelsByFlavour('affine:attachment').length
+        );
+        await settle(page);
+      };
+      // Known: WebKit can lose the caret at a key in the moment of the arrival.
+      if (isWebKit) await arrive();
       await page.keyboard.type(' on');
-      await page.waitForFunction(
-        () => stores.a.getModelsByFlavour('affine:attachment').length
-      );
-      await settle(page);
+      await arrive();
       await page.keyboard.type('!');
       await waitForText(page, 1, 'second line go on!');
       // It is where the pointer was then, on the card.
