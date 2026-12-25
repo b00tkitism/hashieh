@@ -185,7 +185,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     setTimeout(() => {
       // Another presentation can have started since, or this one has ended.
       const isInUse = isFull
-        ? this._isPresenting || this._isFullScreen
+        ? this._isPresenting || (this._isFullScreen && !leaving)
         : this.edgeless.isConnected;
       if (state.run === run && isInUse) {
         state.toolbar?._moveToCurrentFrame(true);
@@ -412,7 +412,9 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             | undefined;
 
           const state = this._state;
-          if (opts?.restoredAfterPan && state.hasEnded) {
+          // The browser tells a moment later that full screen was left.
+          const wasLeft = state.isFull && !document.fullscreenElement;
+          if (opts?.restoredAfterPan && (state.hasEnded || wasLeft)) {
             // It was ended while the hand tool moved the view.
             this._exitPresentation();
             return;
