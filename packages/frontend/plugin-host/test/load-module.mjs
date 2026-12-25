@@ -8,8 +8,9 @@ const require = createRequire(import.meta.url);
 export const Y = require('yjs');
 
 // Many tests load the same module again, once for every page they open. The
-// code is built once, and still runs anew each time.
+// code is built and compiled once, and still runs anew each time.
 const built = new Map();
+const compiled = new Map();
 
 function code(path, mocks, options) {
   const settings = {
@@ -40,12 +41,11 @@ export async function loadModule(path, globals = {}, mocks = {}, options = {}) {
     ...('Image' in globalThis ? {} : { Image: class {} }),
     ...globals,
   };
-  const evaluate = new Function(
-    'module',
-    'require',
-    ...Object.keys(values),
-    text
-  );
+  const names = Object.keys(values).join();
+  const known = compiled.get(names) ?? new Map();
+  const evaluate =
+    known.get(text) ?? new Function('module', 'require', names, text);
+  compiled.set(names, known.set(text, evaluate));
   const load = name =>
     Object.hasOwn(mocks, name) ? mocks[name] : require(name);
   evaluate(module, load, ...Object.values(values));

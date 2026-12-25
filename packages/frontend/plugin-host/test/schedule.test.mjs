@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 
 import * as Y from 'yjs';
 
@@ -104,6 +104,12 @@ const workspace = name => ({
   engine: {},
 });
 
+/** A schedule that still waits keeps its whole app in the memory. */
+const opened = [];
+afterEach(() => {
+  opened.splice(0).forEach(({ binding }) => binding.set(undefined));
+});
+
 async function open(window, storage, name = 'notes', options) {
   const { Host } = await loadModule('../src/host.ts', {
     globalThis: window.target,
@@ -123,6 +129,7 @@ async function open(window, storage, name = 'notes', options) {
     modules: {},
     ...options,
   });
+  opened.push(runtime);
   if (!options?.dataStorage) {
     runtime.account = 'user';
   }
