@@ -159,6 +159,12 @@ jobs:
         if: '!cancelled()'
         run: xvfb-run -a node packages/frontend/plugin-host/test/recovery-desktop.mjs
       - run: yarn workspace @affine/native build:debug
+      # Pull requests get these with all of AFFiNE's Rust tests.
+      - name: Test how the desktop client stores notes
+        if: github.event_name != 'pull_request'
+        run: |
+          cargo test -p affine_nbstore --features use-as-lib --no-fail-fast
+          cargo test -p affine_native --features affine_nbstore/use-as-lib --no-fail-fast
       - name: Rebuild over legacy desktop outputs
         env:
           AFFINE_ENABLE_PLUGIN_NODE: 'true'
