@@ -188,7 +188,8 @@ const WorkbenchView = ({
         {!view.title ? null : (
           <div
             title={view.title}
-            className={styles.splitViewLabelText}
+            dir="auto"
+            className={clsx(styles.splitViewLabelText, 'text-line')}
             data-padding-right={tabsLength > 1 && !workbench.pinned}
           >
             {view.title}

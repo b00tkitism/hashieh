@@ -75,7 +75,7 @@ function AffinePageReferenceInner({
   return (
     <span className={notFound ? styles.notFound : ''}>
       <Icon className={styles.pageReferenceIcon} />
-      <span className="affine-reference-title">{title}</span>
+      <bdi className="affine-reference-title">{title}</bdi>
     </span>
   );
 }

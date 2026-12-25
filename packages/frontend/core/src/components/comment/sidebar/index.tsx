@@ -513,7 +513,9 @@ const CommentItem = ({
           onDelete={handleDelete}
         />
       </div>
-      <div className={styles.previewContainer}>{comment.content?.preview}</div>
+      <div dir="auto" className={styles.previewContainer}>
+        {comment.content?.preview}
+      </div>
 
       <div className={styles.repliesContainer}>
         {isEditing && editingDoc ? (
@@ -737,7 +739,9 @@ const CommentInput = ({ entity }: { entity: DocCommentEntity }) => {
   return (
     <div className={styles.pendingComment} data-pending-comment>
       {pendingPreview && (
-        <div className={styles.previewContainer}>{pendingPreview}</div>
+        <div dir="auto" className={styles.previewContainer}>
+          {pendingPreview}
+        </div>
       )}
       <CommentRow
         user={{ avatarUrl: account.avatar ?? null, name: '' }}

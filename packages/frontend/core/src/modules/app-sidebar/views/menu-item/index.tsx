@@ -99,7 +99,9 @@ export const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>(
           </div>
         )}
 
-        <div className={styles.content}>{children}</div>
+        <div dir="auto" className={clsx(styles.content, 'text-line')}>
+          {children}
+        </div>
         {postfix ? (
           <div
             className={styles.postfix}

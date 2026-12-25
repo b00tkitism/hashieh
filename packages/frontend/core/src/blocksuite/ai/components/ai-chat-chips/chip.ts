@@ -123,7 +123,7 @@ export class ChatPanelChip extends SignalWatcher(
         <div class="chip-card-content">
           ${this.icon}
           <span class="chip-card-title">
-            <span data-testid="chat-panel-chip-title">${this.name}</span>
+            <bdi data-testid="chat-panel-chip-title">${this.name}</bdi>
           </span>
           ${
             this.state === 'failed'
