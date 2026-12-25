@@ -1716,13 +1716,13 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.status.applied"](): string;
     /**
-      * `Nothing was changed.`
-      */
-    ["com.affine.plugins.ai.status.rejected"](): string;
-    /**
       * `Done. You can undo the changes.`
       */
     ["com.affine.plugins.ai.status.applied-undo"](): string;
+    /**
+      * `Nothing was changed.`
+      */
+    ["com.affine.plugins.ai.status.rejected"](): string;
     /**
       * `The note or your rights changed meanwhile, so nothing was done. Ask again.`
       */
