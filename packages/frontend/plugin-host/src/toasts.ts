@@ -159,8 +159,8 @@ export function topModal() {
 }
 
 const buttons =
-  'button,a[href],summary,[role=button],[role=switch],[role=checkbox],[role=tab],[role=menuitem],[role=option],input:not([type=hidden])';
-const fields = `${buttons},select,textarea,[contenteditable=true]`;
+  'button,a[href],summary,[role=button],[role=switch],[role=checkbox],[role=tab],[role=menuitem],[role=option],input:is([type=checkbox],[type=radio],[type=button],[type=submit],[type=reset],[type=image],[type=file],[type=color],[type=range])';
+const fields = `${buttons},input:not([type=hidden]),select,textarea,[contenteditable=true]`;
 
 /** What the user has to answer now: a dialog, a panel or a menu of the app. */
 const topDialog = () =>
@@ -282,6 +282,7 @@ function createStack() {
   }
   let avoided: Element | undefined;
   let frame = 0;
+  let scrolling: ReturnType<typeof setTimeout> | undefined;
   // A test can take its page away before the observer has reported the last
   // change.
   const page = window;
@@ -312,8 +313,10 @@ function createStack() {
     const end = start + height;
     const isFree = (boxes: Box[]) => {
       const box = root.getBoundingClientRect();
-      // Another message can have made the list too long for its new place.
+      // Another message can have made the list too long for its new place, or
+      // a keyboard has opened over it.
       return (
+        box.top >= start &&
         box.bottom <= end &&
         !boxes.some(other => {
           const { left, top, right, bottom } = overlap(box, other);
@@ -404,7 +407,26 @@ function createStack() {
       return;
     }
     page.cancelAnimationFrame(frame);
-    frame = page.requestAnimationFrame(avoid);
+    if (event?.type === 'scroll' || scrolling !== undefined) {
+      avoidWhenStill();
+    } else {
+      frame = page.requestAnimationFrame(avoid);
+    }
+  }
+  // A message that jumps along with each step of a scroll cannot be read, and
+  // measuring a long form each time makes the scroll stutter.
+  function avoidWhenStill() {
+    clearTimeout(scrolling);
+    scrolling = setTimeout(() => {
+      scrolling = undefined;
+      avoid();
+    }, 150);
+  }
+  function viewChanged() {
+    followView();
+    // A keyboard opens in steps, and only the page's own view tells of it.
+    page.cancelAnimationFrame(frame);
+    avoidWhenStill();
   }
   const moves = ['scroll', 'transitionend', 'animationend', 'resize'];
   list.addEventListener('mouseleave', () => avoidSoon());
@@ -424,8 +446,8 @@ function createStack() {
         attributes: true,
         attributeFilter: ['open'],
       });
-      window.visualViewport?.addEventListener('resize', followView);
-      window.visualViewport?.addEventListener('scroll', followView);
+      window.visualViewport?.addEventListener('resize', viewChanged);
+      window.visualViewport?.addEventListener('scroll', viewChanged);
       for (const name of moves) {
         window.addEventListener(name, avoidSoon, true);
       }
@@ -450,12 +472,14 @@ function createStack() {
     if (!list.childElementCount && !announcing) {
       watching = false;
       observer.disconnect();
-      window.visualViewport?.removeEventListener('resize', followView);
-      window.visualViewport?.removeEventListener('scroll', followView);
+      window.visualViewport?.removeEventListener('resize', viewChanged);
+      window.visualViewport?.removeEventListener('scroll', viewChanged);
       for (const name of moves) {
         window.removeEventListener(name, avoidSoon, true);
       }
       page.cancelAnimationFrame(frame);
+      clearTimeout(scrolling);
+      scrolling = undefined;
       reset();
       root.remove();
     }

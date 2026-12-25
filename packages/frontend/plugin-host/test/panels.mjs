@@ -242,6 +242,21 @@ test('messages leave the navigation and the buttons of a sheet free on a phone',
   assert(box.x >= 0 && box.x + box.width <= 390);
 });
 
+// A message moves only when a scroll or a keyboard has come to rest, which
+// takes longer on a busy computer.
+async function eventually(check) {
+  for (const end = Date.now() + 5000; ;) {
+    try {
+      return await check();
+    } catch (error) {
+      if (Date.now() > end) {
+        throw error;
+      }
+      await new Promise(done => setTimeout(done, 50));
+    }
+  }
+}
+
 // The controls of the open dialog with any part under a message.
 const covered = page =>
   page.evaluate(() => {
@@ -336,8 +351,9 @@ for (const [width, height] of [
               part.scrollTop = part.scrollHeight;
             }
           });
-          await page.waitForTimeout(100);
-          assert.deepEqual(await covered(page), [], `${name}, scrolled`);
+          await eventually(async () =>
+            assert.deepEqual(await covered(page), [], `${name}, scrolled`)
+          );
           // A message that nobody sees would be no better.
           assert(await onTop(toast(page, `Board ${count - 1}`)), name);
           await page.context().close();
@@ -346,6 +362,133 @@ for (const [width, height] of [
     }
   });
 }
+
+test('a keyboard over a full panel does not hide a message', async t => {
+  const page = await open(t, {
+    viewport: { width: 390, height: 800 },
+    hasTouch: true,
+    isMobile: browser.browserType().name() === 'chromium',
+  });
+  // No engine opens a keyboard on request, so report it as a phone would.
+  await page.evaluate(() => {
+    const view = Object.assign(new EventTarget(), {
+      scale: 1,
+      offsetTop: 0,
+      height: innerHeight,
+    });
+    Object.defineProperty(window, 'visualViewport', { value: view });
+    window.keyboard = (height, offsetTop) => {
+      Object.assign(view, { height, offsetTop });
+      view.dispatchEvent(new Event('resize'));
+      view.dispatchEvent(new Event('scroll'));
+    };
+    ui.openPanel(
+      'Card',
+      el => {
+        el.innerHTML =
+          '<button>Save</button>' +
+          '<input style="display:block;width:100%;height:44px;margin-block-end:8px">'.repeat(
+            8
+          );
+        return { dispose() {} };
+      },
+      { presentation: 'fullscreen' }
+    );
+    ui.notify('Not saved', { kind: 'error', durationMs: null });
+  });
+  // The end of its animation is a reason of its own to look for a place.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map(one => one.finished))
+  );
+  await frames(page);
+  const message = toast(page, 'Not saved');
+  const before = await message.boundingBox();
+  assert(before.y > 460, `Not below the fields: ${before.y}`);
+  // Android makes the view smaller. iOS also moves it down the page.
+  for (const [height, top] of [
+    [460, 0],
+    [460, 200],
+  ]) {
+    for (const step of [0.3, 0.7, 1]) {
+      await page.evaluate(
+        ([height, top]) => keyboard(height, top),
+        [800 - (800 - height) * step, top * step]
+      );
+      await page.waitForTimeout(30);
+    }
+    await eventually(async () => {
+      const { y, height: tall } = await message.boundingBox();
+      assert(
+        y >= top && y + tall <= top + height,
+        `Out of sight at ${y} in ${top} to ${top + height}`
+      );
+      // There is only room over a field now, and never over a button.
+      assert.deepEqual(
+        (await covered(page)).filter(name => name !== 'INPUT'),
+        []
+      );
+    });
+  }
+  await page.evaluate(() => keyboard(800, 0));
+  await eventually(async () => assert.deepEqual(await covered(page), []));
+});
+
+test('a message changes its place at most once for a scroll', async t => {
+  const page = await open(t, { viewport: { width: 800, height: 600 } });
+  await page.evaluate(() => {
+    ui.openPanel(
+      'Board',
+      el => {
+        // Each row leaves room for the message above and below its button.
+        el.innerHTML =
+          '<p style="height:200px"><button style="width:100%">Open</button></p>'.repeat(
+            20
+          );
+        return { dispose() {} };
+      },
+      { presentation: 'fullscreen' }
+    );
+    ui.notify('Card saved', { durationMs: null });
+  });
+  await frames(page);
+  const places = await page.evaluate(async () => {
+    const part = document.querySelector('.ext-content');
+    const root = document.querySelector('.affine-ext-toasts');
+    const seen = [];
+    const look = () => {
+      const { left, top } = root.getBoundingClientRect();
+      if (seen.at(-1) !== `${left},${top}`) {
+        seen.push(`${left},${top}`);
+      }
+      return new Promise(done => requestAnimationFrame(done));
+    };
+    await look();
+    // On a busy computer a scroll can stall, which is a scroll that has ended.
+    let ends = 1;
+    let last = performance.now();
+    for (let i = 0; i < 80; i++) {
+      part.scrollTop += 30;
+      if (i % 10 === 9) {
+        // As a virtual list does.
+        part.append(document.createElement('i'));
+      }
+      await look();
+      const now = performance.now();
+      if (now - last > 100) {
+        ends++;
+      }
+      last = now;
+    }
+    const end = performance.now() + 500;
+    while (performance.now() < end) {
+      await look();
+    }
+    return { ends, changes: seen.length - 1, scrolled: part.scrollTop };
+  });
+  assert(places.scrolled > 2000, `Scrolled ${places.scrolled}`);
+  assert(places.changes <= places.ends, JSON.stringify(places));
+  await eventually(async () => assert.deepEqual(await covered(page), []));
+});
 
 test('a message goes back to its corner when the dialog closes', async t => {
   const page = await open(t, { viewport: { width: 641, height: 480 } });
@@ -898,6 +1041,8 @@ for (const peek of [false, true]) {
     });
     const popover = page.getByRole('dialog', { name: 'Card' });
     const app = page.locator('.app-modal');
+    // WebKit can answer the test before the page has handled the key.
+    const closed = () => popover.waitFor({ state: 'detached', timeout: 2000 });
     const active = () => page.evaluate(() => document.activeElement.id);
     // The page keeps the caret until a field is used.
     await page.keyboard.type('1');
@@ -916,7 +1061,7 @@ for (const peek of [false, true]) {
       () => document.querySelector('.ext-popover .ext-content').scrollTop > 0
     );
     await page.keyboard.press('Escape');
-    assert.equal(await popover.count(), 0);
+    await closed();
     assert.equal(await app.count(), 1);
     await page.keyboard.type('2');
     assert.equal(await page.locator('#edit').innerText(), 'text12');
@@ -926,7 +1071,7 @@ for (const peek of [false, true]) {
     // The editor under the popover: Escape is for the popover first.
     await page.locator('#edit').evaluate(element => element.focus());
     await page.keyboard.press('Escape');
-    assert.equal(await popover.count(), 0);
+    await closed();
     assert.equal(await app.count(), 1);
     // The same from any other control of the dialog that is below it.
     await page.evaluate(() => {
@@ -937,7 +1082,7 @@ for (const peek of [false, true]) {
       button.focus();
     });
     await page.keyboard.press('Escape');
-    assert.equal(await popover.count(), 0);
+    await closed();
     assert.equal(await app.count(), 1);
     await page.keyboard.press('Escape');
     await app.waitFor({ state: 'detached' });
