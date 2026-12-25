@@ -154,13 +154,14 @@ impl BlobRefCache {
     };
     let workspace_root = identity.is_workspace_root();
     let parsed = blocking::spawn(permit, move || {
+      let plugins = readable_blob_keys(&blob, workspace_root);
       let native = if workspace_root {
-        extract_workspace_avatar_keys(blob.clone())
+        extract_workspace_avatar_keys(blob)
       } else {
-        live_blob_keys(blob.clone(), false)
+        live_blob_keys(blob, false)
       };
       native.map(|mut keys| {
-        keys.extend(readable_blob_keys(blob, workspace_root));
+        keys.extend(plugins);
         keys.sort();
         keys.dedup();
         keys

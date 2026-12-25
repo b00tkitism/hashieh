@@ -96,6 +96,8 @@ The server remembers which files each document uses, together with the number of
 - **From V11 (number 3) to this version:** all documents are read again before anything is deleted.
 - **From this version back to V11, or to AFFiNE itself:** they are read again there too. But those servers do not know the references of plugins, and delete files that only plugins use once they are older than 30 days. Restore the backup of the files together with that of the database.
 
+If the server cannot read a document completely, or if plugins name more than 10,000 files in it, it deletes no file of that workspace. It writes that to its log once, with the name of the document, and tries again when the document changes.
+
 ## Local checks
 
 Use the Node version from `.nvmrc`, and `corepack enable` for the checked-in Yarn version. Run `npm ci` in `../extensions` first. Then, from the fork root:

@@ -514,6 +514,7 @@ impl StorageRuntime {
         result.skipped_existing += 1;
         continue;
       };
+      crate::runtime::plugin_blob_refs::before_listing(&pool, object_workspace_id, key).await?;
       let affected = match reconcile_blob_metadata_for_deployment(
         &pool,
         self.server_config.deployment(),

@@ -6,7 +6,7 @@ use super::{
   CurrentDoc, CurrentDocUpdate, RuntimeDocBlobRefsResult, RuntimeError, RuntimeResult, StorageOperation,
   StorageRuntime, load_workspace_doc_states_in, merge_current_doc, napi_error,
 };
-use crate::runtime::plugin_blob_refs::{self, PLUGIN_PARSER_VERSION};
+use crate::runtime::plugin_blob_refs::{PLUGIN_PARSER_VERSION, PluginFiles, own_keys};
 
 // Cleanup deletes files on the word of results with exactly this number, and
 // parses a document again if its results have any other. So a number must never
@@ -78,7 +78,7 @@ async fn upsert_projection_state(
   source_fingerprint: &str,
   error_code: Option<&str>,
 ) -> RuntimeResult<()> {
-  sqlx::query(
+  let attempts = sqlx::query_scalar::<_, i32>(
     r#"
     INSERT INTO doc_blob_ref_projections
       (workspace_id, doc_id, source_revision, parser_version, status, indexed_at, error_code, error_summary, source_fingerprint, attempt_count)
@@ -96,6 +96,7 @@ async fn upsert_projection_state(
             ELSE doc_blob_ref_projections.attempt_count + 1
           END,
           updated_at = CURRENT_TIMESTAMP
+    RETURNING attempt_count
     "#,
   )
   .bind(workspace_id)
@@ -106,9 +107,12 @@ async fn upsert_projection_state(
   .bind(error_code)
   .bind(error_code)
   .bind(source_fingerprint)
-  .execute(connection)
+  .fetch_one(connection)
   .await
   .map_err(|err| RuntimeError::database("Doc blob refs projection state write failed", err))?;
+  if let (Some(code), 1) = (error_code, attempts) {
+    eprintln!("[storage] no files of workspace {workspace_id:?} are deleted: {code} in document {doc_id:?}");
+  }
   Ok(())
 }
 
@@ -347,10 +351,12 @@ async fn rebuild_doc_blob_refs_inner(
     return Ok(stats);
   }
   let mut refs = Vec::new();
+  let mut plugins = PluginFiles::new(own_keys(connection, workspace_id).await?);
   let is_workspace_root = doc_id == workspace_id;
   for blob in current.into_iter().map(|doc| doc.blob).chain(histories) {
-    let (native, plugins) = if is_workspace_root {
-      let avatar = crate::runtime::extract_workspace_avatar_keys(blob.clone()).map(|keys| {
+    let files = plugins.read(&blob, is_workspace_root);
+    let extracted = if is_workspace_root {
+      crate::runtime::extract_workspace_avatar_keys(blob).map(|keys| {
         keys
           .into_iter()
           .map(|key| ExtractedRef {
@@ -358,20 +364,13 @@ async fn rebuild_doc_blob_refs_inner(
             block_id: "meta".to_string(),
             flavour: "workspace:avatar".to_string(),
           })
-          .collect::<Vec<_>>()
-      });
-      (avatar, plugin_blob_refs::workspace_blob_refs(blob))
+          .collect()
+      })
     } else {
-      (
-        super::extract_blob_refs(blob.clone()),
-        plugin_blob_refs::document_blob_refs(blob),
-      )
+      super::extract_blob_refs(blob)
     };
-    match native.and_then(|native| Ok((native, plugins?))) {
-      Ok((native, plugins)) => {
-        refs.extend(native);
-        refs.extend(plugins);
-      }
+    match extracted.and_then(|extracted: Vec<_>| files.map(|()| extracted)) {
+      Ok(extracted) => refs.extend(extracted),
       Err(error) => {
         let code = super::blob_ref_projection_error_code(error);
         upsert_projection_state(
@@ -388,6 +387,7 @@ async fn rebuild_doc_blob_refs_inner(
       }
     }
   }
+  refs.extend(plugins.into_refs());
   refs.sort_by(|left, right| {
     (&left.blob_key, &left.block_id, &left.flavour).cmp(&(&right.blob_key, &right.block_id, &right.flavour))
   });

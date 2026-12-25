@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
+import { blobCases } from './blob-cases.mjs';
 import { createHost, fixture } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
 
@@ -122,41 +124,25 @@ const entries = (doc, block) =>
 const file = (text = 'drawing') => new Blob([text], { type: 'image/png' });
 const used = (doc, key) => pluginBlobKeys(doc, new Set([key])).has(key);
 
-// The server finds the same ones: see `sample` in plugin_blob_refs.rs.
-test('a key inside a text of a plugin keeps the file', () => {
-  const key = 'K'.repeat(43) + '=';
-  const hex = 'Ab01'.repeat(16);
-  const inText = write => {
-    const doc = new Y.Doc();
-    write(doc);
+// The test of plugin_blob_refs.rs reads the same file.
+test('the app keeps the files that the server keeps', async () => {
+  const saved = await readFile(new URL('blob-cases.json', import.meta.url));
+  const cases = JSON.parse(saved);
+  assert.deepEqual(cases, blobCases(), 'Run node test/blob-cases.mjs');
+  for (const { name, key, kept, update } of cases) {
     // Another device reads the document, and nobody has named its roots yet.
-    const read = new Y.Doc();
-    Y.applyUpdate(read, Y.encodeStateAsUpdate(doc));
-    return read;
-  };
-  const shared = inText(doc => {
-    const text = doc.getText(`ext-text:${cards}:body:card`);
-    text.insert(0, `![](${key})`);
-    text.format(20, 5, { bold: true });
-  });
-  assert.equal(used(shared, key), true);
-  const link = inText(doc => {
-    const text = new Y.Text('file');
-    doc.getMap(`ext:${cards}:card`).set('text', text);
-    text.format(0, 4, { link: `/blobs/${hex}` });
-  });
-  assert.equal(used(link, hex), true);
-  const json = inText(doc =>
-    doc.getMap(`plugin:${cards}`).set('state', JSON.stringify({ key, hex }))
-  );
-  assert.equal(used(json, key) && used(json, hex), true);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Buffer.from(update, 'base64'));
+    assert.equal(used(doc, key), kept, name);
+  }
+});
 
-  const native = inText(doc => {
-    const block = new Y.Map([['sys:flavour', 'affine:paragraph']]);
-    doc.getMap('blocks').set('text', block);
-    block.set('prop:text', new Y.Text(key));
-  });
-  assert.equal(used(native, key), false);
+test('a very long text does not break the check for unused files', () => {
+  const doc = new Y.Doc();
+  const key = 'Ab01'.repeat(16);
+  const text = '%' + '25'.repeat(4e6) + 'a'.repeat(9e6) + key;
+  doc.getText(`ext-text:${cards}:body:card`).insert(0, text);
+  assert.equal(used(doc, key), true);
 });
 
 test('a held file is in use until every plugin and block releases it', async t => {

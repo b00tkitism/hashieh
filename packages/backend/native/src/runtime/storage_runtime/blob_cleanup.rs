@@ -700,11 +700,15 @@ mod tests {
   }
 
   async fn sweep(fixture: &BlobCleanupFixture) -> AnyResult<Vec<String>> {
+    sweep_with_failures(fixture, 0).await
+  }
+
+  async fn sweep_with_failures(fixture: &BlobCleanupFixture, failed: i64) -> AnyResult<Vec<String>> {
     let projected = fixture
       .runtime
       .rebuild_workspace_doc_blob_refs(fixture.workspace_id.clone(), 100)
       .await?;
-    assert_eq!(projected.failed_docs, 0);
+    assert_eq!(projected.failed_docs, failed);
     complete_cleanup_checkpoints(&fixture.pool, &fixture.workspace_id).await?;
     let cleaned = fixture
       .runtime
@@ -849,6 +853,79 @@ mod tests {
     remaining.sort();
     assert_eq!(sweep(&fixture).await?, remaining);
 
+    cleanup_blob_fixture(&fixture).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL pointing to a disposable Postgres database"]
+  async fn blob_cleanup_projection_keeps_old_plugin_files_and_all_beyond_the_limit() -> AnyResult<()> {
+    use y_octo::Any;
+
+    use crate::runtime::plugin_blob_refs::before_listing;
+
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let fixture = blob_cleanup_fixture(false).await?;
+    let (pool, workspace) = (&fixture.pool, &fixture.workspace_id);
+    let old = "old-file";
+    let doc = Doc::default();
+    root_map(
+      &doc,
+      "ext:org.example.cards:card",
+      &[("file", Any::String(old.to_string()))],
+    );
+    replace_snapshot(&fixture, &fixture.doc_id, &doc).await?;
+
+    // The server parses the documents, and then finds a file in the storage.
+    fixture
+      .runtime
+      .rebuild_workspace_doc_blob_refs(workspace.clone(), 100)
+      .await?;
+    let parsed = "SELECT count(*) FROM doc_blob_ref_projections WHERE workspace_id=$1";
+    before_listing(pool, workspace, &file_key("new")).await?;
+    assert_eq!(
+      sqlx::query_scalar::<_, i64>(parsed)
+        .bind(workspace)
+        .fetch_one(pool)
+        .await?,
+      2
+    );
+    before_listing(pool, workspace, old).await?;
+    assert_eq!(
+      sqlx::query_scalar::<_, i64>(parsed)
+        .bind(workspace)
+        .fetch_one(pool)
+        .await?,
+      0
+    );
+    sqlx::query("INSERT INTO blobs (workspace_id,key,size,mime,status) VALUES ($1,$2,10,'image/png','completed')")
+      .bind(workspace)
+      .bind(old)
+      .execute(pool)
+      .await?;
+    let object = Buffer::from(b"attachment".to_vec());
+    fixture
+      .runtime
+      .put_object("blob".to_string(), format!("{workspace}/{old}"), object, None)
+      .await?;
+    before_listing(pool, workspace, old).await?;
+
+    let many = Doc::default();
+    let mut files = many.get_or_create_map("plugin:org.example.cards").unwrap();
+    for index in 0..=10_000 {
+      files.insert(index.to_string(), file_key(&index.to_string())).unwrap();
+    }
+    replace_snapshot(&fixture, &fixture.doc_id, &many).await?;
+    assert_eq!(sweep_with_failures(&fixture, 1).await?, ["live-blob", old]);
+    let failed: String =
+      sqlx::query_scalar("SELECT error_code FROM doc_blob_ref_projections WHERE workspace_id=$1 AND status='failed'")
+        .bind(workspace)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(failed, "blob_ref_count_too_large");
+
+    replace_snapshot(&fixture, &fixture.doc_id, &doc).await?;
+    assert_eq!(sweep(&fixture).await?, [old]);
     cleanup_blob_fixture(&fixture).await?;
     Ok(())
   }

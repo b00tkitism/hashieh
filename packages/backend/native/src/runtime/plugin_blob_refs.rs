@@ -5,76 +5,74 @@
 //!
 //! The client writes the references: see `plugin-host/src/blob-refs.ts`. Change
 //! the format and the rules in both places, and raise `PLUGIN_PARSER_VERSION` so
-//! that old results cannot authorize a deletion.
+//! that old results cannot authorize a deletion. The cases in
+//! `plugin-host/test/blob-cases.json` hold for both.
 
-use std::collections::BTreeSet;
+use std::{
+  collections::{BTreeSet, HashSet},
+  sync::Arc,
+};
 
 use affine_doc_loader::BlobRef;
-use y_octo::{ReadAny, ReadDoc, ReadMap, ReadText, ReadTextRun, ReadValue};
+use sqlx::{PgConnection, PgPool};
+use y_octo::{ReadAny, ReadArray, ReadDoc, ReadMap, ReadText, ReadTextRun, ReadValue, YTypeKind};
 
-use super::{BlobRefProjectionError, MAX_SOURCE_BINARY_BYTES};
+use super::{BlobRefProjectionError, MAX_SOURCE_BINARY_BYTES, RuntimeError, RuntimeResult};
 
-/// Raise this whenever the code below finds other references. The test
-/// `other_references_need_a_new_number` holds what each number stands for.
+/// Raise this whenever the code below finds other files. The test
+/// `other_files_need_a_new_number` holds what each number stands for.
 pub(in crate::runtime) const PLUGIN_PARSER_VERSION: i32 = 2;
 
 // Followed by the block ID. Keys are `<plugin id>$<entry>:<blob key>`. One
 // plugin can have several entries for a file, and any of them keeps it.
 const BLOCK_REFS: &str = "ext:$blobs:";
 const WORKSPACE_REFS: &str = "plugin:$blobs";
+const PLUGIN_ROOTS: [&str; 3] = ["ext:", "ext-text:", "plugin:"];
 const SETTINGS: &str = "plugin-settings";
-const TEXTS: &str = "ext-text:";
-const MAX_REFS: usize = 10_000;
+// Everybody who can write a document decides what stands in it. Beyond these
+// limits the server gives up on the document, and then deletes nothing.
+const MAX_FILES: usize = 10_000;
+const MAX_DEPTH: usize = 100;
 const MAX_KEY_BYTES: usize = 1_024;
-const MAX_PLACE_CHARS: usize = 256;
+// Keys as AFFiNE makes them today, see `is_digest` and `Files::string`.
+const DIGEST_SQL: &str = "'^([A-Za-z0-9_-]{43}=?|[0-9A-Fa-f]{64})$'";
 
-/// The files plugins need in one document. Fails if the document cannot be read
-/// completely, so that a gap never looks like a missing reference.
-pub(in crate::runtime) fn document_blob_refs(blob: Vec<u8>) -> Result<Vec<BlobRef>, BlobRefProjectionError> {
-  check_size(&blob)?;
-  let doc = ReadDoc::from_full_update_v1(blob).map_err(|error| match error {
-    y_octo::ReadError::ResourceLimit(_) => BlobRefProjectionError::Unsupported,
-    y_octo::ReadError::IncompleteSnapshot(_) => BlobRefProjectionError::PendingDependency,
-    y_octo::ReadError::InvalidUpdate(_) => BlobRefProjectionError::InvalidBinary,
-  })?;
-  within_limit(collect(&doc))
+/// The keys of the workspace from before AFFiNE required a SHA-256.
+pub(in crate::runtime) async fn own_keys(
+  connection: &mut PgConnection,
+  workspace_id: &str,
+) -> RuntimeResult<Arc<HashSet<String>>> {
+  let query = format!("SELECT key FROM blobs WHERE workspace_id=$1 AND key !~ {DIGEST_SQL}");
+  let keys = sqlx::query_scalar::<_, String>(&query)
+    .bind(workspace_id)
+    .fetch_all(connection)
+    .await
+    .map_err(|error| RuntimeError::database("load keys that are no digest", error))?;
+  Ok(Arc::new(keys.into_iter().collect()))
 }
 
-/// The files plugins need for the workspace as a whole. Old workspaces can have
-/// a permanently incomplete root document, which only matters here if the
-/// missing part could belong to a plugin.
-pub(in crate::runtime) fn workspace_blob_refs(blob: Vec<u8>) -> Result<Vec<BlobRef>, BlobRefProjectionError> {
-  check_size(&blob)?;
-  // Update V1 stores root names as plain UTF-8. Most workspaces stop here.
-  if !mentions_plugins(&blob) {
-    return Ok(Vec::new());
-  }
-  let doc = read_workspace(blob)?;
-  if doc.is_incomplete() {
-    return Err(BlobRefProjectionError::PendingDependency);
-  }
-  within_limit(collect(&doc))
+/// The server is about to list a file that it found in the storage. Documents
+/// that were parsed without a key of `own_keys` have to be parsed again.
+pub(in crate::runtime) async fn before_listing(pool: &PgPool, workspace_id: &str, key: &str) -> RuntimeResult<()> {
+  let query = format!(
+    "DELETE FROM doc_blob_ref_projections WHERE workspace_id=$1 AND $2 !~ {DIGEST_SQL} AND NOT EXISTS(SELECT 1 FROM \
+     blobs WHERE workspace_id=$1 AND key=$2)"
+  );
+  sqlx::query(&query)
+    .bind(workspace_id)
+    .bind(key)
+    .execute(pool)
+    .await
+    .map_err(|error| RuntimeError::database("forget blob refs without a key", error))?;
+  Ok(())
 }
 
 /// The files plugins need, for readers of the document. A failure here must not
 /// take away the images of the document, so it only leaves out plugin files.
-pub(in crate::runtime) fn readable_blob_keys(blob: Vec<u8>, workspace_root: bool) -> Vec<Box<str>> {
-  if check_size(&blob).is_err() || (workspace_root && !mentions_plugins(&blob)) {
-    return Vec::new();
-  }
-  let doc = if workspace_root {
-    read_workspace(blob).ok()
-  } else {
-    ReadDoc::from_full_update_v1(blob).ok()
-  };
-  let Some(doc) = doc else {
-    return Vec::new();
-  };
-  let keys = collect(&doc)
-    .into_iter()
-    .map(|reference| reference.blob_key.into_boxed_str())
-    .collect::<BTreeSet<_>>();
-  keys.into_iter().take(MAX_REFS).collect()
+pub(in crate::runtime) fn readable_blob_keys(blob: &[u8], workspace_root: bool) -> Vec<Box<str>> {
+  let mut files = PluginFiles::default();
+  let _ = files.read(blob, workspace_root);
+  files.keys.into_iter().map(String::into_boxed_str).collect()
 }
 
 fn check_size(blob: &[u8]) -> Result<(), BlobRefProjectionError> {
@@ -84,18 +82,11 @@ fn check_size(blob: &[u8]) -> Result<(), BlobRefProjectionError> {
   Ok(())
 }
 
-fn within_limit(refs: Vec<BlobRef>) -> Result<Vec<BlobRef>, BlobRefProjectionError> {
-  if refs.len() > MAX_REFS {
-    return Err(BlobRefProjectionError::RefCountTooLarge);
-  }
-  Ok(refs)
-}
-
 fn mentions_plugins(blob: &[u8]) -> bool {
   blob.windows(7).any(|bytes| bytes == b"plugin:" || bytes == b"plugin-")
 }
 
-fn read_workspace(blob: Vec<u8>) -> Result<ReadDoc, BlobRefProjectionError> {
+fn read_workspace(blob: &[u8]) -> Result<ReadDoc, BlobRefProjectionError> {
   ReadDoc::from_update_v1_with_limits(blob, crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS).map_err(|error| {
     match error {
       y_octo::ReadError::ResourceLimit(_) => BlobRefProjectionError::Unsupported,
@@ -104,258 +95,412 @@ fn read_workspace(blob: Vec<u8>) -> Result<ReadDoc, BlobRefProjectionError> {
   })
 }
 
-fn collect(doc: &ReadDoc) -> Vec<BlobRef> {
-  let blocks = doc.map("blocks");
-  // Thousands of records can name one file. That is still one reference.
-  let mut refs = BTreeSet::new();
-  let mut push = |key: &str, place: &str, flavour: &str| {
-    // Postgres stores no NUL, so no file can have such a key. One reference that
-    // it refuses would stop the cleanup of the workspace for good. The place is
-    // only a note, and has to fit into the index.
-    if !key.contains('\0') {
-      let place = place.chars().filter(|&char| char != '\0').take(MAX_PLACE_CHARS);
-      refs.insert((key.to_string(), place.collect::<String>(), flavour.to_string()));
-    }
-  };
-  for name in doc.root_names() {
-    let Some(root) = doc.map(name) else {
-      continue;
-    };
-    let held = if name == WORKSPACE_REFS {
-      Some("workspace")
+type Visit = Result<(), BlobRefProjectionError>;
+
+/// Collects the files plugins need until the first limit. A key too many only
+/// keeps a file, but a user loses the file of a key that is missing. Nothing
+/// checks whether the file exists: it can arrive after the document.
+#[derive(Default)]
+pub(in crate::runtime) struct PluginFiles {
+  own: Arc<HashSet<String>>,
+  keys: BTreeSet<String>,
+  depth: usize,
+  hidden: bool,
+}
+
+fn is_digest(text: &str) -> bool {
+  let is_letter = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+  text.len() == 43 && text.bytes().all(is_letter)
+}
+
+impl PluginFiles {
+  pub(in crate::runtime) fn new(own: Arc<HashSet<String>>) -> Self {
+    Self { own, ..Self::default() }
+  }
+
+  /// Adds the files of one version of a document. Fails if it cannot be read
+  /// completely, so that a gap never looks like a missing reference.
+  pub(in crate::runtime) fn read(&mut self, blob: &[u8], workspace_root: bool) -> Visit {
+    check_size(blob)?;
+    let doc = if !workspace_root {
+      ReadDoc::from_full_update_v1(blob).map_err(|error| match error {
+        y_octo::ReadError::ResourceLimit(_) => BlobRefProjectionError::Unsupported,
+        y_octo::ReadError::IncompleteSnapshot(_) => BlobRefProjectionError::PendingDependency,
+        y_octo::ReadError::InvalidUpdate(_) => BlobRefProjectionError::InvalidBinary,
+      })?
+    } else if mentions_plugins(blob) {
+      read_workspace(blob)?
     } else {
-      name.strip_prefix(BLOCK_REFS)
+      // Update V1 stores root names as plain UTF-8. Most workspaces stop here.
+      return Ok(());
     };
-    if let Some(block_id) = held {
-      // The references of a deleted block can remain, so that Redo finds them.
-      if name != WORKSPACE_REFS && !blocks.is_some_and(|blocks| blocks.contains_key(block_id)) {
-        continue;
-      }
-      for key in root.keys() {
-        if let Some((_, key)) = key.split_once(':')
-          && !key.is_empty()
-          && key.len() <= MAX_KEY_BYTES
-        {
-          push(key, block_id, "plugin:reference");
+    self.read_document(&doc)
+  }
+
+  pub(in crate::runtime) fn read_document(&mut self, doc: &ReadDoc) -> Visit {
+    self.document(doc)?;
+    // Old workspaces can have a permanently incomplete root document, which only
+    // matters if the missing part could belong to a plugin.
+    if doc.is_incomplete() {
+      return Err(BlobRefProjectionError::PendingDependency);
+    }
+    if self.hidden {
+      return Err(BlobRefProjectionError::Unsupported);
+    }
+    Ok(())
+  }
+
+  /// One reference for each file, however many places name it. Nothing reads the
+  /// place, and the names of places would take memory without a limit.
+  pub(in crate::runtime) fn into_refs(self) -> impl Iterator<Item = BlobRef> {
+    self.keys.into_iter().map(|blob_key| BlobRef {
+      blob_key,
+      block_id: "plugin".to_string(),
+      flavour: "plugin:file".to_string(),
+    })
+  }
+
+  fn add(&mut self, key: &str) -> Visit {
+    // Postgres stores no NUL and no longer key, so no file can have such a key.
+    // One reference that it refuses would stop the cleanup of the workspace.
+    if key.is_empty() || key.len() > MAX_KEY_BYTES || key.contains('\0') || self.keys.contains(key) {
+      return Ok(());
+    }
+    if self.keys.len() == MAX_FILES {
+      return Err(BlobRefProjectionError::RefCountTooLarge);
+    }
+    self.keys.insert(key.to_string());
+    Ok(())
+  }
+
+  fn document(&mut self, doc: &ReadDoc) -> Visit {
+    let blocks = doc.map("blocks");
+    for name in doc.root_names() {
+      let block_id = name.strip_prefix(BLOCK_REFS);
+      if name == WORKSPACE_REFS || block_id.is_some() {
+        // The references of a deleted block can remain, so that Redo finds them.
+        let exists = block_id.is_none_or(|id| blocks.is_some_and(|blocks| blocks.contains_key(id)));
+        for entry in doc.map(name).filter(|_| exists).iter().flat_map(|root| root.keys()) {
+          if let Some((_, key)) = entry.split_once(':') {
+            self.add(key)?;
+          }
+        }
+      } else if name == SETTINGS || PLUGIN_ROOTS.iter().any(|prefix| name.starts_with(prefix)) {
+        // Plugins that do not hold their files must not lose them. Update V1 does
+        // not say of which type a root is.
+        if let (Some(map), Some(text), Some(array)) = (doc.map(name), doc.text(name), doc.array(name)) {
+          self.map(map)?;
+          let hidden = self.hidden;
+          self.text(text)?;
+          self.hidden = hidden;
+          self.types(array)?;
         }
       }
-    } else if name.starts_with("ext:") || name.starts_with("plugin:") || name == SETTINGS {
-      // Plugins that do not hold their files must not lose them.
-      visit_map(root, &mut |text| {
-        file_keys(text).for_each(|key| push(key, name, "plugin:value"));
-      });
-    } else if name.starts_with(TEXTS)
-      && let Some(text) = doc.text(name)
+    }
+    for block in blocks
+      .iter()
+      .flat_map(|blocks| blocks.values())
+      .filter_map(ReadValue::as_map)
     {
-      visit_text(text, &mut |text| {
-        file_keys(text).for_each(|key| push(key, name, "plugin:value"));
-      });
-    }
-  }
-  if let Some(blocks) = blocks {
-    for (block_id, block) in blocks.iter() {
-      let Some(block) = block.as_map() else {
-        continue;
-      };
       let flavour = block.get("sys:flavour").and_then(|value| value.as_any()?.as_str());
-      if flavour.is_none_or(|flavour| flavour.starts_with("affine:")) {
-        continue;
+      if flavour.is_some_and(|flavour| !flavour.starts_with("affine:")) {
+        self.map(block)?;
       }
-      visit_map(block, &mut |text| {
-        file_keys(text).for_each(|key| push(key, block_id, "plugin:block"));
-      });
     }
+    Ok(())
   }
-  refs
-    .into_iter()
-    .map(|(blob_key, block_id, flavour)| BlobRef {
-      blob_key,
-      block_id,
-      flavour,
-    })
-    .collect()
-}
 
-/// The keys of files in a text: the padded URL-safe SHA-256 that clients use, and
-/// the hexadecimal one that newer servers of AFFiNE accept as well. Nothing checks
-/// whether the file exists: it can arrive after the document. A key too many only
-/// keeps a file, but a user loses the file of a key that is missing.
-fn file_keys(text: &str) -> impl Iterator<Item = &str> {
-  let padded = text.match_indices('=').filter_map(|(end, _)| {
-    let digest = text.get(end.checked_sub(43)?..end)?;
-    digest
-      .bytes()
-      .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-      .then(|| &text[end - 43..=end])
-  });
-  let hexadecimal = text
-    .split(|char: char| !char.is_ascii_hexdigit())
-    .filter(|digits| digits.len() == 64);
-  padded.chain(hexadecimal)
-}
-
-fn visit_map(map: ReadMap<'_>, found: &mut impl FnMut(&str)) {
-  for (key, value) in map.iter() {
-    found(key);
-    visit(value, found);
-  }
-}
-
-fn visit(value: ReadValue<'_>, found: &mut impl FnMut(&str)) {
-  match value {
-    ReadValue::Any(value) => visit_any(value, found),
-    ReadValue::Map(map) => visit_map(map, found),
-    ReadValue::Array(array) => array.iter().for_each(|value| visit(value, found)),
-    ReadValue::Text(text) => visit_text(text, found),
-    _ => {}
-  }
-}
-
-fn visit_text(text: ReadText<'_>, found: &mut impl FnMut(&str)) {
-  // Every edit and format cuts the text, also in the middle of a key.
-  let mut whole = String::new();
-  for run in text.runs() {
-    match run {
-      ReadTextRun::Text(part) => whole.push_str(part),
-      ReadTextRun::Embed(value) | ReadTextRun::Format { value, .. } => visit_any(value, found),
+  fn map(&mut self, map: ReadMap<'_>) -> Visit {
+    for (key, value) in map.iter() {
+      self.string(key)?;
+      self.value(value)?;
     }
+    Ok(())
   }
-  found(&whole);
-}
 
-fn visit_any(value: ReadAny<'_>, found: &mut impl FnMut(&str)) {
-  if let Some(text) = value.as_str() {
-    found(text);
-  } else if let Some(items) = value.array() {
-    items.for_each(|item| visit_any(item, found));
-  } else if let Some(entries) = value.object() {
-    entries.for_each(|(key, item)| {
-      found(key);
-      visit_any(item, found);
-    });
+  fn value(&mut self, value: ReadValue<'_>) -> Visit {
+    // A recursion without an end would take the whole server down.
+    if self.depth == MAX_DEPTH {
+      return Err(BlobRefProjectionError::Unsupported);
+    }
+    self.depth += 1;
+    match value {
+      ReadValue::Any(value) => self.any(value)?,
+      ReadValue::Map(map) => self.map(map)?,
+      ReadValue::Array(array) => {
+        for value in array.iter() {
+          self.value(value)?;
+        }
+      }
+      ReadValue::Text(text) => self.text(text)?,
+      ReadValue::Xml { kind, map, array, .. } => {
+        // The reader does not show the formats of an XML text.
+        self.hidden |= kind == YTypeKind::XMLText;
+        self.map(map)?;
+        self.types(array)?;
+      }
+      ReadValue::Doc { .. } => {}
+    }
+    self.depth -= 1;
+    Ok(())
+  }
+
+  /// Shared types that stand in a text or in an XML element.
+  fn types(&mut self, array: ReadArray<'_>) -> Visit {
+    for value in array.iter().filter(|value| value.as_any().is_none()) {
+      self.value(value)?;
+    }
+    Ok(())
+  }
+
+  fn text(&mut self, text: ReadText<'_>) -> Visit {
+    // Every edit cuts the text, also in the middle of a key, and so does every
+    // format and embed. But these also stand between a key and its neighbours.
+    let (mut whole, mut start, mut length) = (String::new(), 0, 0);
+    for run in text.runs() {
+      let value = match run {
+        ReadTextRun::Text(part) => {
+          whole.push_str(part);
+          length += part.encode_utf16().count() as u64;
+          continue;
+        }
+        ReadTextRun::Embed(value) => {
+          length += value.array().map_or(1, |items| items.count() as u64);
+          value
+        }
+        ReadTextRun::Format { key, value } => {
+          self.string(key)?;
+          value
+        }
+      };
+      self.string(&whole[start..])?;
+      start = whole.len();
+      self.any(value)?;
+    }
+    if start > 0 {
+      self.string(&whole[start..])?;
+    }
+    // A shared type in the text counts, but the reader does not show it.
+    self.hidden |= length < text.len();
+    self.string(&whole)
+  }
+
+  fn any(&mut self, value: ReadAny<'_>) -> Visit {
+    // The reader of the document limits the depth of these.
+    if let Some(text) = value.as_str() {
+      self.string(text)?;
+    } else if let Some(bytes) = value.as_binary() {
+      self.string(&String::from_utf8_lossy(bytes))?;
+    } else if let Some(items) = value.array() {
+      for item in items {
+        self.any(item)?;
+      }
+    } else if let Some(entries) = value.object() {
+      for (key, item) in entries {
+        self.string(key)?;
+        self.any(item)?;
+      }
+    }
+    Ok(())
+  }
+
+  /// The keys of files in a string. Clients use the padded URL-safe SHA-256,
+  /// which a URL can encode, and newer servers of AFFiNE accept the hexadecimal
+  /// one as well. Any other key only counts if it is the whole string.
+  fn string(&mut self, text: &str) -> Visit {
+    if is_digest(text) || self.own.contains(text) {
+      self.add(text)?;
+    }
+    for (end, _) in text.match_indices(['=', '%']) {
+      // A URL in a URL is encoded twice.
+      let code = text[end..].strip_prefix('%').map(|code| code.trim_start_matches("25"));
+      if code.is_none_or(|code| code.starts_with("3D") || code.starts_with("3d"))
+        && let Some(digest) = end.checked_sub(43).and_then(|start| text.get(start..end))
+        && is_digest(digest)
+      {
+        self.add(&format!("{digest}="))?;
+      }
+    }
+    // Letters before or after it can look like digits, as in `%2F` or `\b`.
+    for digits in text.split(|char: char| !char.is_ascii_hexdigit()) {
+      if digits.len() >= 64 {
+        self.add(&digits[..64])?;
+        self.add(&digits[digits.len() - 64..])?;
+      }
+    }
+    Ok(())
   }
 }
 
 #[cfg(test)]
 mod tests {
+  use base64::{Engine, prelude::BASE64_STANDARD};
   use y_octo::{Any, Doc};
 
   use super::*;
 
-  fn refs_of(doc: &Doc) -> Vec<BlobRef> {
-    document_blob_refs(doc.encode_update_v1().unwrap()).unwrap()
+  #[derive(serde::Deserialize)]
+  struct Case {
+    name: String,
+    key: String,
+    kept: bool,
+    own: bool,
+    update: String,
   }
 
-  /// One document with every way to name a file, and the names that do not count.
-  fn sample() -> Doc {
-    let doc = Doc::default();
-    let key = |name: &str| format!("{name:_<43}=");
-    let text = |value: String| Any::String(value);
-    let put = |root: &str, name: &str, value: Any| {
-      let mut map = doc.get_or_create_map(root).unwrap();
-      map.insert(name.to_string(), value).unwrap();
+  fn files_of(update: Vec<u8>, own: &[&str]) -> Result<Vec<String>, BlobRefProjectionError> {
+    let mut files = PluginFiles::new(Arc::new(own.iter().map(ToString::to_string).collect()));
+    files.read(&update, false)?;
+    Ok(files.into_refs().map(|found| found.blob_key).collect())
+  }
+
+  /// The names of the shared cases in which the server keeps the file.
+  fn kept_cases() -> Vec<String> {
+    let cases = include_str!("../../../../frontend/plugin-host/test/blob-cases.json");
+    let cases: Vec<Case> = serde_json::from_str(cases).unwrap();
+    let keeps = |case: &Case| {
+      let own = if case.own { vec![case.key.as_str()] } else { Vec::new() };
+      // Nothing is deleted while the server cannot read a document.
+      let kept =
+        files_of(BASE64_STANDARD.decode(&case.update).unwrap(), &own).map_or(true, |keys| keys.contains(&case.key));
+      assert_eq!(kept, case.kept, "{}", case.name);
+      kept
     };
-
-    put("ext:$blobs:card", "org.example:held", Any::True);
-    put("ext:$blobs:card", "org.example:n\0ul", Any::True);
-    put("ext:$blobs:deleted", "org.example:unheld", Any::True);
-    put("plugin:$blobs", "org.example:workspace", Any::True);
-    put("plugin:org.example", "list", Any::Array(vec![text(key("list"))]));
-    put("plugin-settings", "url", text(format!("/blobs/{}?a=b", key("url"))));
-    let records = "ext:org.example:card";
-    put(records, &key("name"), Any::Null);
-    put(records, "hex", text(format!("[\"{}\"]", "Ab01".repeat(16))));
-    put(records, "short", text(key("short")[1..].to_string()));
-    put(records, "long hex", text("0".repeat(65)));
-    put(&format!("ext:n\0ul{}", "é".repeat(300)), "file", text(key("place")));
-
-    // Typed in two steps, so that the text consists of several pieces.
-    let mut shared = doc.get_or_create_text("ext-text:org.example:body:card").unwrap();
-    let written = format!("é ![]({})", key("text"));
-    shared.insert(0, &written[..20]).unwrap();
-    shared.insert(0, "Before ").unwrap();
-    shared.insert(26, &written[20..]).unwrap();
-    let mut nested = doc.create_text().unwrap();
-    let mut records = doc.get_or_create_map(records).unwrap();
-    records.insert("nested".into(), nested.clone()).unwrap();
-    nested.insert(0, key("nested")).unwrap();
-    let mut other = doc.get_or_create_text("other").unwrap();
-    other.insert(0, key("foreign")).unwrap();
-
-    let mut blocks = doc.get_or_create_map("blocks").unwrap();
-    for (id, flavour) in [("card", "org.example:card"), ("text", "affine:paragraph")] {
-      let mut block = doc.create_map().unwrap();
-      blocks.insert(id.into(), block.clone()).unwrap();
-      block.insert("sys:flavour".into(), flavour).unwrap();
-      block.insert("prop:file".into(), key(id)).unwrap();
-    }
-    doc
+    cases.into_iter().filter(keeps).map(|case| case.name).collect()
   }
 
-  /// What each `PLUGIN_PARSER_VERSION` finds in `sample`. Servers trust results
-  /// with their own number, and delete files on the word of them.
-  const FOUND: &[(i32, &[&str])] = &[(
+  /// The cases in which each `PLUGIN_PARSER_VERSION` keeps the file. Servers trust results with
+  /// their own number, and delete files on the word of them.
+  const KEPT: &[(i32, &[&str])] = &[(
     2,
     &[
-      "plugin:block card",
-      "plugin:reference held",
-      "plugin:reference workspace",
-      "plugin:value Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
-      "plugin:value list",
-      "plugin:value name",
-      "plugin:value nested",
-      "plugin:value place",
-      "plugin:value text",
-      "plugin:value url",
+      "held by a block",
+      "held before entries",
+      "held by an Undo step",
+      "held without a plugin",
+      "own key held",
+      "own key with colons held",
+      "held by the workspace",
+      "value",
+      "own key as a value",
+      "value without padding",
+      "hexadecimal value",
+      "key in a URL",
+      "key after a key",
+      "encoded key",
+      "encoded key in small letters",
+      "key encoded twice",
+      "key in JSON",
+      "hexadecimal key in a URL",
+      "encoded hexadecimal key",
+      "hexadecimal key in JSON",
+      "hexadecimal key before a digit",
+      "name of a record",
+      "own key as a name",
+      "list",
+      "object",
+      "name in an object",
+      "bytes",
+      "map",
+      "array",
+      "text in a record",
+      "map in a text in a record",
+      "XML text",
+      "link in an XML text",
+      "attribute of an XML element",
+      "child of an XML element",
+      "array as a root",
+      "map in an array as a root",
+      "text as a root",
+      "plugin data",
+      "settings",
+      "text typed in pieces",
+      "own key as a text",
+      "own key before a picture",
+      "own key after a picture",
+      "key cut by a format",
+      "key cut by a picture",
+      "bold hexadecimal key between digits",
+      "hexadecimal key after a picture",
+      "link",
+      "format",
+      "link that two people change",
+      "picture",
+      "map in a text",
+      "text of a deleted block",
+      "property of a block",
     ],
   )];
 
   #[test]
-  fn other_references_need_a_new_number() {
-    let mut found: Vec<_> = refs_of(&sample())
-      .into_iter()
-      .map(|found| format!("{} {}", found.flavour, found.blob_key.trim_end_matches(['_', '='])))
-      .collect();
-    found.sort();
-    let found: Vec<_> = found.iter().map(String::as_str).collect();
+  fn other_files_need_a_new_number() {
+    let kept = kept_cases();
+    let kept: Vec<_> = kept.iter().map(String::as_str).collect();
     assert_eq!(
-      FOUND.last(),
-      Some(&(PLUGIN_PARSER_VERSION, found.as_slice())),
-      "Raise PLUGIN_PARSER_VERSION and add a line to FOUND. Never change a line of a number that a server has used."
+      KEPT.last(),
+      Some(&(PLUGIN_PARSER_VERSION, kept.as_slice())),
+      "Raise PLUGIN_PARSER_VERSION and add a line to KEPT. Never take a name from the line of a number that a server \
+       has used, and only add one that its code found as well."
     );
-    assert!(FOUND.is_sorted_by(|(a, _), (b, _)| a < b));
+    assert!(KEPT.is_sorted_by(|(a, _), (b, _)| a < b));
+  }
+
+  fn doc_with_records(count: usize, record: impl Fn(usize) -> (String, String)) -> Vec<u8> {
+    let doc = Doc::default();
+    let mut records = doc
+      .get_or_create_map(format!("ext:org.example.board:{}", "é".repeat(300)))
+      .unwrap();
+    for index in 0..count {
+      let (name, value) = record(index);
+      records.insert(name, Any::String(value)).unwrap();
+    }
+    doc.encode_update_v1().unwrap()
   }
 
   #[test]
-  fn every_entry_of_a_hold_keeps_the_file() {
-    let doc = Doc::default();
-    let mut blocks = doc.get_or_create_map("blocks").unwrap();
-    blocks.insert("card".into(), Any::True).unwrap();
-    let mut held = doc.get_or_create_map("ext:$blobs:card").unwrap();
-    for name in [
-      "org.example.cards:archived",
-      "org.example.cards$8354803669605818:lasting",
-      "org.example.cards$12.step:step",
-      "org.example.cards$34.step:step",
-      "org.example.cards$34.56:merged",
-    ] {
-      held.insert(name.into(), Any::True).unwrap();
-    }
-    let refs = refs_of(&doc);
-    let keys: Vec<_> = refs.iter().map(|reference| reference.blob_key.as_str()).collect();
-    assert_eq!(keys, ["archived", "lasting", "merged", "step"]);
+  fn a_file_counts_once_and_too_many_files_are_refused() {
+    let key = |index: usize| format!("{index:_<43}=");
+    let one = doc_with_records(MAX_FILES + 1, |index| (index.to_string(), key(0)));
+    assert_eq!(files_of(one, &[]).unwrap(), [key(0)]);
+
+    let most = doc_with_records(MAX_FILES, |index| (index.to_string(), key(index)));
+    assert_eq!(files_of(most, &[]).unwrap().len(), MAX_FILES);
+    let too_many = doc_with_records(MAX_FILES + 1, |index| (index.to_string(), key(index)));
+    assert!(matches!(
+      files_of(too_many.clone(), &[]),
+      Err(BlobRefProjectionError::RefCountTooLarge)
+    ));
+    // The page history counts together with the document.
+    let mut files = PluginFiles::default();
+    let half = |from| doc_with_records(MAX_FILES / 2 + 1, move |index| (index.to_string(), key(from + index)));
+    assert!(files.read(&half(0), false).is_ok() && files.read(&half(0), false).is_ok());
+    assert!(files.read(&half(MAX_FILES), false).is_err());
+    // A reader still gets the first ones.
+    assert_eq!(readable_blob_keys(&too_many, false).len(), MAX_FILES);
   }
 
   #[test]
-  fn many_records_that_name_one_file_are_one_reference() {
-    let key = format!("{:_<43}=", "drawing");
+  fn keys_that_the_database_refuses_are_left_out() {
     let doc = Doc::default();
-    let mut records = doc.get_or_create_map("ext:org.example.board:card").unwrap();
-    for index in 0..=MAX_REFS {
-      records.insert(index.to_string(), Any::String(key.clone())).unwrap();
+    let mut held = doc.get_or_create_map(WORKSPACE_REFS).unwrap();
+    let longest = "k".repeat(MAX_KEY_BYTES);
+    for key in [&longest, &format!("{longest}k"), "n\0ul", ""] {
+      held.insert(format!("org.example.cards$1:{key}"), Any::True).unwrap();
     }
-    let refs = refs_of(&doc);
-    assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].blob_key, key);
+    assert_eq!(files_of(doc.encode_update_v1().unwrap(), &[]).unwrap(), [longest]);
+  }
+
+  #[test]
+  fn a_very_deep_document_does_not_end_the_server() {
+    let doc = Doc::default();
+    let mut map = doc.get_or_create_map("ext:org.example.board:card").unwrap();
+    for _ in 0..1_000 {
+      let next = doc.create_map().unwrap();
+      map.insert("next".into(), next.clone()).unwrap();
+      map = next;
+    }
+    let update = doc.encode_update_v1().unwrap();
+    assert!(files_of(update.clone(), &[]).is_err());
+    assert!(readable_blob_keys(&update, false).is_empty());
   }
 }

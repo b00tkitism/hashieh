@@ -1,0 +1,457 @@
+[
+  {
+    "name": "held by a block",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAEPZXh0OiRibG9iczpjYXJkOm9yZy5leGFtcGxlJDE6S0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0BdgAA"
+  },
+  {
+    "name": "held before entries",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAEPZXh0OiRibG9iczpjYXJkOG9yZy5leGFtcGxlOktLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AXYAAA=="
+  },
+  {
+    "name": "held by an Undo step",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAEPZXh0OiRibG9iczpjYXJkPG9yZy5leGFtcGxlJDEuMjpLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQF2AAA="
+  },
+  {
+    "name": "held without a plugin",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAEPZXh0OiRibG9iczpjYXJkLTpLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQF2AAA="
+  },
+  {
+    "name": "own key held",
+    "key": "my-file",
+    "kept": true,
+    "own": true,
+    "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAEPZXh0OiRibG9iczpjYXJkFW9yZy5leGFtcGxlJDE6bXktZmlsZQF2AAA="
+  },
+  {
+    "name": "own key with colons held",
+    "key": "a:b:c",
+    "kept": true,
+    "own": true,
+    "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAEPZXh0OiRibG9iczpjYXJkE29yZy5leGFtcGxlJDE6YTpiOmMBdgAA"
+  },
+  {
+    "name": "held by the workspace",
+    "key": "my-file",
+    "kept": true,
+    "own": true,
+    "update": "AQEBACgBDXBsdWdpbjokYmxvYnMVb3JnLmV4YW1wbGUkMTpteS1maWxlAXYAAA=="
+  },
+  {
+    "name": "value",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdyxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  },
+  {
+    "name": "own key as a value",
+    "key": "my-file",
+    "kept": true,
+    "own": true,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdwdteS1maWxlAA=="
+  },
+  {
+    "name": "value without padding",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdytLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLAA=="
+  },
+  {
+    "name": "hexadecimal value",
+    "key": "Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBd0BBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxAA=="
+  },
+  {
+    "name": "key in a URL",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdzcvYmxvYnMvS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0/YT1iAA=="
+  },
+  {
+    "name": "key after a key",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBd1hhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhPUtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AA=="
+  },
+  {
+    "name": "encoded key",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdzklMkZibG9icyUyRktLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0slM0QA"
+  },
+  {
+    "name": "encoded key in small letters",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdy8vS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSyUzZAA="
+  },
+  {
+    "name": "key encoded twice",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdzBLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLJTI1M0QA"
+  },
+  {
+    "name": "key in JSON",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdzt7ImltYWdlIjoiYVxuS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0ifQA="
+  },
+  {
+    "name": "hexadecimal key in a URL",
+    "key": "Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBd0svYmxvYnMvQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMT9hPWIA"
+  },
+  {
+    "name": "encoded hexadecimal key",
+    "key": "Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBd0hibG9icyUyRkFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDEA"
+  },
+  {
+    "name": "hexadecimal key in JSON",
+    "key": "Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBd0QiXGJBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxIgA="
+  },
+  {
+    "name": "hexadecimal key before a digit",
+    "key": "Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBd0FBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxMAA="
+  },
+  {
+    "name": "name of a record",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkLmEvS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0BfgA="
+  },
+  {
+    "name": "own key as a name",
+    "key": "my-file",
+    "kept": true,
+    "own": true,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkB215LWZpbGUBfgA="
+  },
+  {
+    "name": "list",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdQJ3AWF1AXcsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
+  },
+  {
+    "name": "object",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdgEBYXYBBWltYWdldyxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  },
+  {
+    "name": "name in an object",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdgEBYXYBLEtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9fQEA"
+  },
+  {
+    "name": "bytes",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACMBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXguYSBLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  },
+  {
+    "name": "map",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQIBACcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBKAABAAVpbWFnZQF3LEtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AA=="
+  },
+  {
+    "name": "array",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQIBACcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgACAABAAJ3AWF1AXcsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
+  },
+  {
+    "name": "text in a record",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQIBACcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgCBAABAC5hIEtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AA=="
+  },
+  {
+    "name": "map in a text in a record",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQQBACcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgCBAABAAFhhwEBASgAAQIFaW1hZ2UBdyxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  },
+  {
+    "name": "XML text",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQIBACcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgGBAABACxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  },
+  {
+    "name": "link in an XML text",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQQBACcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgGBAABAAR3b3JkRgEBBGxpbmsuIktLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9IoYBBARsaW5rBG51bGwA"
+  },
+  {
+    "name": "attribute of an XML element",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQIBACcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgDA2ltZygAAQADc3JjAXcsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
+  },
+  {
+    "name": "child of an XML element",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBACcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgDAXAHAAEAAwNpbWcoAAEBA3NyYwF3LEtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AA=="
+  },
+  {
+    "name": "array as a root",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBAAgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXcsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
+  },
+  {
+    "name": "map in an array as a root",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQIBAAcBFGV4dDpvcmcuZXhhbXBsZTpjYXJkASgAAQAFaW1hZ2UBdyxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  },
+  {
+    "name": "text as a root",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBAAQBFGV4dDpvcmcuZXhhbXBsZTpjYXJkLEtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AA=="
+  },
+  {
+    "name": "plugin data",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBEnBsdWdpbjpvcmcuZXhhbXBsZQF4AXcsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
+  },
+  {
+    "name": "settings",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQEBACgBD3BsdWdpbi1zZXR0aW5ncwF4AXcsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
+  },
+  {
+    "name": "text typed in pieces",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZBh3b3JkS0tLS0tLS0tLS0tLS0tLS0tLS0tEAQAF8J+YgCCEARcYS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AA=="
+  },
+  {
+    "name": "own key as a text",
+    "key": "my-file",
+    "kept": true,
+    "own": true,
+    "update": "AQEBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAdteS1maWxlAA=="
+  },
+  {
+    "name": "own key before a picture",
+    "key": "my-file",
+    "kept": true,
+    "own": true,
+    "update": "AQIBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAdteS1maWxlhQEGB3siYSI6MX0A"
+  },
+  {
+    "name": "own key after a picture",
+    "key": "my-file",
+    "kept": true,
+    "own": true,
+    "update": "AQMBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAFhhAEAB215LWZpbGXFAQABAQd7ImEiOjF9AA=="
+  },
+  {
+    "name": "key cut by a format",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQUBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZBR3b3JkS0tLS0tLS0tLS0tLS0tLS4QBEwVLS0tLS4QBGBdLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPcYBEwEUBGJvbGQEdHJ1ZcYBGAEZBGJvbGQEbnVsbAA="
+  },
+  {
+    "name": "key cut by a picture",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZBR3b3JkS0tLS0tLS0tLS0tLS0tLS4QBExxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9xQETARQHeyJhIjoxfQA="
+  },
+  {
+    "name": "bold hexadecimal key between digits",
+    "key": "Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+    "kept": true,
+    "own": false,
+    "update": "AQUBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAV3b3JkYYQBBAFhxgEEAQUEYm9sZAR0cnVlxAEGAQVAQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMcYBRgEFBGJvbGQEbnVsbAA="
+  },
+  {
+    "name": "hexadecimal key after a picture",
+    "key": "Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+    "kept": true,
+    "own": false,
+    "update": "AQMBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAd3b3JkYWJjhQEGB3siYSI6MX2EAQdAQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMQA="
+  },
+  {
+    "name": "link",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAR3b3JkRgEABGxpbms+eyJocmVmIjoiL2Jsb2JzL0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9In2GAQMEbGluawRudWxsAA=="
+  },
+  {
+    "name": "format",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAR3b3JkRgEALEtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9BHRydWWGAQMsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0EbnVsbAA="
+  },
+  {
+    "name": "link that two people change",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AgICAMYBAAEBBGxpbmsDImIixgECAQMEbGluay4iS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0iBwEABAEeZXh0LXRleHQ6b3JnLmV4YW1wbGU6Ym9keTpjYXJkAXeEAQACb3KEAQIBZEEBAAGGAQMEbGluawRudWxsRgEEBGxpbmsDImEixgEDAQUEbGluay4iS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0iAQEBBAE="
+  },
+  {
+    "name": "picture",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAJ3b4QBAQJyZMUBAQECOHsiaW1hZ2UiOiJLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPSJ9AA=="
+  },
+  {
+    "name": "map in a text",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQQBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAJ3b4QBAQJyZMcBAQECASgAAQQFaW1hZ2UBdyxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  },
+  {
+    "name": "text of a deleted block",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBACcBBmJsb2NrcwVvdGhlcgEoAAEAC3N5czpmbGF2b3VyAXcLYWZmaW5lOm5vdGUEAR5leHQtdGV4dDpvcmcuZXhhbXBsZTpib2R5OmNhcmQsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
+  },
+  {
+    "name": "property of a block",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": true,
+    "own": false,
+    "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAABAApwcm9wOmltYWdlAXcsS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLSz0A"
+  },
+  {
+    "name": "held by a deleted block",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": false,
+    "own": false,
+    "update": "AQEBACgBD2V4dDokYmxvYnM6Y2FyZDpvcmcuZXhhbXBsZSQxOktLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AXYAAA=="
+  },
+  {
+    "name": "held under a name without a colon",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": false,
+    "own": false,
+    "update": "AQMBACcBBmJsb2NrcwRjYXJkASgAAQALc3lzOmZsYXZvdXIBdxBvcmcuZXhhbXBsZTpjYXJkKAEPZXh0OiRibG9iczpjYXJkLEtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AXYAAA=="
+  },
+  {
+    "name": "part of a key",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": false,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdytLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s9AA=="
+  },
+  {
+    "name": "part of a hexadecimal key",
+    "key": "Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01Ab01",
+    "kept": false,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBd0BiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDFBYjAxQWIwMUFiMDF4AA=="
+  },
+  {
+    "name": "words before an equals sign",
+    "key": "words words words words words words words w=",
+    "kept": false,
+    "own": false,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBd2R3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3b3JkcyB3PSAxAA=="
+  },
+  {
+    "name": "own key in a sentence",
+    "key": "my-file",
+    "kept": false,
+    "own": true,
+    "update": "AQEBACgBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBdwtzZWUgbXktZmlsZQA="
+  },
+  {
+    "name": "deleted text",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": false,
+    "own": false,
+    "update": "AQIBAAQBHmV4dC10ZXh0Om9yZy5leGFtcGxlOmJvZHk6Y2FyZAR3b3JkgQEDLAEBAQQs"
+  },
+  {
+    "name": "deleted record",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": false,
+    "own": false,
+    "update": "AQEBACEBFGV4dDpvcmcuZXhhbXBsZTpjYXJkAXgBAQEBAAE="
+  },
+  {
+    "name": "property of a paragraph",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": false,
+    "own": false,
+    "update": "AQMBACcBBmJsb2NrcwR0ZXh0ASgAAQALc3lzOmZsYXZvdXIBdxBhZmZpbmU6cGFyYWdyYXBoKAABAAlwcm9wOm5vdGUBdyxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  },
+  {
+    "name": "data that no plugin has",
+    "key": "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=",
+    "kept": false,
+    "own": false,
+    "update": "AQEBACgBBW90aGVyAXgBdyxLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLPQA="
+  }
+]

@@ -1,12 +1,11 @@
 import * as Y from 'yjs';
 
-import { isTextRoot } from './shared-text';
-
 // Which files plugins still need. AFFiNE itself only knows the files of image
 // and attachment blocks, so three other places read these maps, also when the
 // plugin or every plugin is off: the Unused blobs screen (unused-blobs.ts in
 // core), the sync server (plugin_blob_refs.rs) and ZIP archives (snapshot.ts).
-// Change the format in all of them.
+// Change the format in all of them. The cases in test/blob-cases.mjs hold for
+// the first two.
 //
 // Keys are `<plugin id>$<entry>:<blob key>`. A plugin holds a file for a block
 // while at least one entry exists, and releasing it deletes every entry that
@@ -380,19 +379,52 @@ export function readRefs(entries: Iterable<[string, unknown]>) {
   return [...refs.values()];
 }
 
-function visit(value: unknown, found: (text: string) => void) {
+type Found = (text: string) => void;
+
+// The names of the entries and formats in a shared type and all it holds, of
+// whatever type it is. The public methods hide formats that a later one ended,
+// and the server cannot tell these from others.
+function visitType(type: Y.AbstractType<any>, found: Found) {
+  for (const [key, item] of type._map) {
+    if (!item.deleted) {
+      found(key);
+      visit(item.content.getContent().at(-1), found);
+    }
+  }
+  let whole = '';
+  let part = '';
+  for (let item = type._start; item; item = item.right as Y.Item | null) {
+    const { content, deleted } = item;
+    if (deleted) {
+      continue;
+    }
+    if (content instanceof Y.ContentString) {
+      whole += content.str;
+      part += content.str;
+      continue;
+    }
+    // This can cut a key into pieces, or stand between it and its neighbours.
+    found(part);
+    part = '';
+    if (content instanceof Y.ContentFormat) {
+      found(content.key);
+      visit(content.value, found);
+    } else {
+      content.getContent().forEach(value => visit(value, found));
+    }
+  }
+  found(part);
+  found(whole);
+}
+
+function visit(value: unknown, found: Found) {
   if (typeof value === 'string') {
     found(value);
-  } else if (value instanceof Y.Map) {
-    for (const [key, item] of value) {
-      found(key);
-      visit(item, found);
-    }
-  } else if (value instanceof Y.Text) {
-    // A format or an embed can cut a key into pieces.
-    found(value.toString());
-    visit(value.toDelta(), found);
-  } else if (value instanceof Y.Array || Array.isArray(value)) {
+  } else if (value instanceof Uint8Array) {
+    found(new TextDecoder().decode(value));
+  } else if (value instanceof Y.AbstractType) {
+    visitType(value, found);
+  } else if (Array.isArray(value)) {
     value.forEach((item: unknown) => visit(item, found));
   } else if (value && Object.getPrototypeOf(value) === Object.prototype) {
     for (const [key, item] of Object.entries(value)) {
@@ -418,38 +450,51 @@ export function pluginBlobKeys(doc: Y.Doc, known: ReadonlySet<string>) {
   };
   const found = (text: string) => {
     add(text);
-    // SHA-256 in padded URL-safe Base64, or in hexadecimal digits.
-    for (const { index } of text.matchAll(/=/g)) {
-      add(text.slice(Math.max(index - 43, 0), index + 1));
+    // SHA-256 in padded URL-safe Base64, which a URL can encode, even twice.
+    for (const { index } of text.matchAll(/=|%(?:25){0,9}3d/gi)) {
+      const digest = text.slice(Math.max(index - 43, 0), index);
+      if (/^[\w-]{43}$/.test(digest)) {
+        add(digest + '=');
+      }
     }
-    if (text.length > 64) {
-      text.split(/[^0-9a-f]+/i).forEach(add);
+    // Or in hexadecimal digits. Letters before or after it can look like
+    // digits, as in `%2F` or `\b`.
+    for (const { index } of text.matchAll(/(?<![0-9a-f])[0-9a-f]{64}/gi)) {
+      let end = index + 64;
+      add(text.slice(index, end));
+      // An expression for millions of digits would exceed the call stack.
+      while (/[0-9a-f]/i.test(text.charAt(end))) {
+        end++;
+      }
+      add(text.slice(end - 64, end));
     }
   };
-  for (const root of doc.share.keys()) {
+  for (const [root, type] of doc.share) {
     if (root === workspaceRefs || root.startsWith(blockRefs + ':')) {
       if (
         root === workspaceRefs ||
         exists(doc, root.slice(blockRefs.length + 1))
       ) {
-        for (const { key } of readRefs(doc.getMap(root).entries())) {
-          add(key);
+        for (const [name, item] of type._map) {
+          if (!item.deleted && name.includes(':')) {
+            add(name.slice(name.indexOf(':') + 1));
+          }
         }
       }
-    } else if (isTextRoot(root)) {
-      visit(doc.getText(root), found);
     } else if (
-      root.startsWith('ext:') ||
-      root.startsWith('plugin:') ||
-      root === 'plugin-settings'
+      root === 'plugin-settings' ||
+      ['ext:', 'ext-text:', 'plugin:'].some(prefix => root.startsWith(prefix))
     ) {
-      visit(doc.getMap(root), found);
+      visitType(type, found);
     }
   }
   for (const block of doc.getMap('blocks').values()) {
-    const flavour = block instanceof Y.Map && block.get('sys:flavour');
+    if (!(block instanceof Y.Map)) {
+      continue;
+    }
+    const flavour = block.get('sys:flavour');
     if (typeof flavour === 'string' && !flavour.startsWith('affine:')) {
-      visit(block, found);
+      visitType(block, found);
     }
   }
   return used;
