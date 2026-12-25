@@ -162,8 +162,8 @@ export function createDevice(root, globals = {}, options = {}) {
     // Cleanup and repairs continue after startup.
     await host.maintained;
     // The user closes a page before the next one. No event says so here.
-    host.guard.leave();
-    return { host, errors: host.errors };
+    await host.guard.leave();
+    return { host, errors: host.errors.map(String) };
   }
   device.select(root);
   return device;

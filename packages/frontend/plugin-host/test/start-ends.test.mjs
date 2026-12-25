@@ -1,218 +1,161 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { memory, page as createPage } from './host-fixture.mjs';
+import { disk, memory, page as createPage } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
 
-const { BootGuard, maxCrashes, maxInterrupted } = await loadModule(
-  '../src/boot-guard.ts'
-);
+const { BootGuard, maxFailed } = await loadModule('../src/boot-guard.ts');
 
 /*
  * Every way in which a start can end, what the next start can know about it,
  * and what follows if it happens again and again.
  *
  * `on`: the plugin starts. `off`: it is switched off, because it did this.
- * `ask`: the app starts without it, and the user decides.
+ * `ask`: the app opens without plugins, and the user decides.
  */
-const desktop = { crashes: {} };
-const web = {};
 const never = ['on', Infinity];
-/** Not before the app has failed to start this often in a row. */
-const backstop = ['ask', maxInterrupted];
+/** The app failed to start this often in a row. */
+const interrupted = ['ask', maxFailed];
+/** It did so visibly, which people do not do. */
+const broken = ['ask', maxFailed / 2];
+const off = ['off', 2];
+const onStack = { onStack: true };
+const over = { over: true };
 const table = [
-  // The app was ended from outside.
-  [
-    'desktop: power failure, or the app was killed',
-    { ...desktop, seen: 'running' },
-    backstop,
-    backstop,
-  ],
-  [
-    'desktop: the same while plugin code was running',
-    { ...desktop, seen: 'running', marker: { onStack: true } },
-    backstop,
-    backstop,
-  ],
-  [
-    'desktop: the page was killed first, by a shutdown',
-    { ...desktop, seen: 'running', marker: { late: true } },
-    backstop,
-    backstop,
-  ],
-  [
-    'desktop: power failure before anything was saved',
-    { ...desktop },
-    ['ask', 4],
-    ['ask', 4],
-  ],
+  // The app was ended from outside, and the page ran until then.
+  ['power failure, or the app was killed', {}, interrupted, interrupted],
+  ['the same in plugin code', { phase: onStack }, interrupted, interrupted],
+  ['the same after the phases', { phase: over }, interrupted, interrupted],
+  ['the page did not answer for a moment', {}, interrupted, interrupted],
   [
     'desktop: only the page was killed, as without memory',
-    { crashes: 'killed', seen: 'running' },
-    ['ask', 4],
-    ['ask', 4],
+    { crash: 'killed' },
+    broken,
+    broken,
   ],
-  // The user or the app closed the page, and it could say so.
-  ['closed, hidden or left', { markers: null }, never, never],
-  // The storage on the disk can be a minute old when a browser is killed.
+  // The user, the host or the system ended it, and the page could say so.
+  ['the page was closed', { left: 'closed' }, never, never],
+  ['the app was put away', { left: 'hidden' }, never, never],
+  ['put away, and frozen there', { left: 'hidden', frozen: 20 }, never, never],
+  ['the host loaded it again', { left: 'host', sameTab: true }, never, never],
+  ['the start was over', { plugins: {} }, never, never],
+  // Without evidence, or with evidence that was used before.
+  ['the record is missing', { missing: true }, never, never],
+  ['the record is damaged', { damaged: true }, never, never],
   [
-    'killed after the start was over',
-    { ...web, seen: 'idle', marker: { late: true } },
+    'an old record that cannot be deleted',
+    { frozen: 20, phase: onStack, old: true },
     never,
     never,
-  ],
-  [
-    'web: a freeze in an editor setup after it',
-    { ...web, seen: 'idle', marker: { onStack: true } },
-    ['off', 2],
-    ['off', 2],
   ],
   // Something in the page went wrong. Of several plugins, nobody knows which.
+  ['a freeze', { frozen: 20 }, off, broken],
+  ['a freeze of some seconds', { frozen: 8 }, ['off', 3], broken],
+  ['a freeze in plugin code', { frozen: 8, phase: onStack }, off, off],
   [
-    'desktop: a freeze, then killed',
-    { ...desktop, seen: 'frozen' },
-    ['off', 2],
-    ['ask', 4],
+    'the same, each time after an update',
+    { frozen: 20, updates: true },
+    broken,
+    broken,
+  ],
+  ['desktop: the page crashed', { crash: 'crashed' }, off, broken],
+  [
+    'desktop: the page crashed after the phases',
+    { crash: 'crashed', phase: over },
+    off,
+    broken,
   ],
   [
-    'desktop: a freeze in plugin code, then killed',
-    { ...desktop, seen: 'frozen', marker: { onStack: true } },
-    ['off', 2],
-    ['off', 2],
+    'a freeze or crash, then the tab was loaded again',
+    { sameTab: true },
+    off,
+    broken,
   ],
+  ['code loaded the page again', { phase: { reloaded: true } }, off, off],
   [
-    'desktop: a freeze of a moment, then killed',
-    { ...desktop, seen: 'quiet' },
-    ['ask', 4],
-    ['ask', 4],
+    'the same without news of it, or the user did',
+    { left: 'closed', sameTab: true, seesReloads: false },
+    interrupted,
+    interrupted,
   ],
+  // A browser does not say that a tab crashed.
+  ['web: a crash, then another tab', {}, interrupted, interrupted],
+  // Each start counts as failed until it is over.
   [
-    'desktop: the page crashed',
-    { crashes: 'crashed', seen: 'running' },
-    ['off', 2],
-    ['ask', 4],
-  ],
-  [
-    'desktop: the page crashed long after its start',
-    { crashes: 'crashed', seen: 'running', marker: { late: true } },
-    ['off', 2],
-    ['ask', 4],
-  ],
-  [
-    'web: a freeze, then the tab was closed',
-    { ...web, seen: 'frozen' },
-    ['off', 2],
-    ['ask', 4],
-  ],
-  [
-    'web: a freeze or crash, then the tab was loaded again',
-    { ...web, seen: 'running', sameTab: true },
-    ['off', 2],
-    ['ask', 4],
-  ],
-  [
-    'a plugin loaded the page again',
-    { ...web, seen: 'running', marker: { reloaded: true } },
-    ['off', 2],
-    ['off', 2],
-  ],
-  // A browser does not say which of these it was.
-  [
-    'web: a crash, then another tab',
-    { ...web, seen: 'running' },
-    ['ask', 4],
-    ['ask', 4],
-  ],
-  [
-    'web: the browser was killed',
-    { ...web, seen: 'running', marker: { late: true } },
-    ['ask', 4],
-    ['ask', 4],
-  ],
-  // Private windows and old browsers have no witness.
-  [
-    'no witness: a freeze in plugin code',
-    { ...web, marker: { onStack: true } },
-    ['off', 2],
-    ['off', 2],
-  ],
-  [
-    'no witness: a freeze after it',
-    { ...web, marker: { late: true } },
-    ['ask', 4],
-    ['ask', 4],
+    'no place for records, as in private windows',
+    { blind: true },
+    interrupted,
+    interrupted,
   ],
 ];
 
-const saw = pages => () => ({
-  earlier: Promise.resolve(new Map(pages)),
-  watch() {},
-  tidy() {},
-});
 const plugins = ['org.example.one', 'org.example.two', 'org.example.three'];
 
 /** End the start of these plugins that way, and look what the next does. */
 async function launches(ids, how) {
   const storage = memory();
+  const files = disk();
   const result = [];
-  let previous;
-  for (let start = 1; start <= maxInterrupted + 2; start++) {
-    const stateOf = (guard, id) =>
-      guard.crashes(id, 'sha256:one') < maxCrashes
-        ? 'on'
-        : guard.isUnclear(id)
-          ? 'ask'
-          : 'off';
+  for (let start = 1; start <= maxFailed + 2; start++) {
+    const window = `w${start}`;
+    const previous = start > 1 ? `w${start - 1}` : undefined;
+    const approval = `sha256:${how.updates ? start : 'one'}`;
     const guard = new BootGuard({
       storage,
       page: createPage({
-        window: `w${start}`,
-        previous,
+        files,
+        window,
+        previous: how.sameTab ? previous : undefined,
         reloaded: !!how.sameTab,
-        lateMs: 0,
-        crashes:
-          how.crashes &&
-          (async () =>
-            typeof how.crashes === 'string'
-              ? { [previous]: how.crashes }
-              : how.crashes),
-        witness: saw(how.seen ? [[previous, how.seen]] : []),
+        seesReloads: how.seesReloads ?? true,
+        crashes: async () => (how.crash ? { [previous]: how.crash } : {}),
+        ...(how.blind ? { witness: undefined } : {}),
       }),
     });
-    await guard.open();
-    const states = ids.map(id => stateOf(guard, id));
-    result.push(states);
+    await guard.open(ids);
+    const kept = ids.map(id => guard.keepsOff(id, approval));
+    result.push(kept);
     // This start ends as well, while those that are on begin.
-    const starting = ids.filter((_, index) => states[index] === 'on');
-    const markers = starting.map((id, index) => [
-      id,
-      {
-        phase: 'activate',
-        approval: 'sha256:one',
-        at: Date.now() - 1000,
-        // Only one can run at a time, or ask for another page.
-        ...(index ? {} : how.marker),
-        ...(how.marker?.late ? { late: true } : {}),
-      },
-    ]);
-    if (how.markers !== null && markers.length) {
-      storage.setItem(
-        `starting:w${start}`,
-        JSON.stringify(Object.fromEntries(markers))
-      );
+    const phases = ids
+      .filter((_, index) => !kept[index])
+      .map((id, index) => [
+        id,
+        {
+          phase: 'activate',
+          approval,
+          // Only one can run at a time, or ask for another page.
+          ...(index ? {} : how.phase),
+          ...(how.phase?.over ? over : {}),
+        },
+      ]);
+    if (how.missing || how.blind || (how.old && start > 1)) {
+      continue;
     }
-    previous = `w${start}`;
+    files.files.set(window, {
+      // A file that stays is still listed at the next start.
+      open: !!how.old,
+      start: how.damaged
+        ? undefined
+        : {
+            plugins: how.plugins ?? Object.fromEntries(phases),
+            left: how.left,
+            frozen: how.frozen,
+          },
+    });
   }
   return result;
 }
 
+const meanings = { undefined: 'on', accused: 'off', held: 'ask' };
+
 for (const [name, how, alone, among] of table) {
-  test(`start ends: ${name}`, async () => {
+  test(`start ends: ${name}`, async t => {
+    t.mock.method(console, 'warn', () => {});
     for (const [ids, [state, after]] of [
       [plugins.slice(0, 1), alone],
       [plugins, among],
     ]) {
-      const seen = (await launches(ids, how)).map(states => states[0]);
+      const seen = (await launches(ids, how)).map(kept => meanings[kept[0]]);
       const expected = seen.map((_, index) => (index < after ? 'on' : state));
       assert.deepEqual(seen, expected, `${ids.length} plugins`);
     }
@@ -220,66 +163,152 @@ for (const [name, how, alone, among] of table) {
 }
 
 test('a plugin is not blamed for what its neighbour does', async () => {
-  const how = { seen: 'frozen', marker: { onStack: true } };
-  const last = (await launches(plugins, how)).slice(0, 4);
+  // Until the first one is off.
+  const how = { frozen: 8, phase: onStack };
+  const starts = (await launches(plugins, how)).slice(0, 3);
   assert.deepEqual(
-    last.map(([, two, three]) => [two, three]),
-    last.map(() => ['on', 'on'])
+    starts.map(([, two, three]) => [two, three]),
+    starts.map(() => [undefined, undefined])
   );
 });
 
-test('a start that settles ends the row of interrupted ones', async () => {
-  const storage = memory();
-  const id = plugins[0];
-  let last;
-  const open = async () => {
-    const window = crypto.randomUUID();
-    const guard = new BootGuard({
-      storage,
-      page: createPage({
-        window,
-        crashes: async () => ({}),
-        witness: saw([[last, 'running']]),
-      }),
-    });
-    last = window;
-    await guard.open();
-    return guard;
-  };
-  for (let round = 0; round < 3; round++) {
-    for (let start = 1; start < maxInterrupted; start++) {
-      const guard = await open();
-      assert.equal(guard.crashes(id, 'sha256:one'), 0);
-      assert.equal(guard.isSuspect(id), false);
-      const markers = {
-        [id]: { phase: 'load', approval: 'sha256:one', at: 0 },
-      };
-      storage.setItem(`starting:${last}`, JSON.stringify(markers));
-    }
-    const guard = await open();
-    await guard.run(id, 'sha256:one', 'load', async () => {});
-    await new Promise(resolve => setTimeout(resolve, 10));
+/** The guard of a page that starts now, with these files. */
+async function open(files, changes = {}, storage = memory()) {
+  const page = createPage({ files, ...changes });
+  const guard = new BootGuard({ storage, page });
+  await guard.open(plugins);
+  return { guard, window: page.window };
+}
+const start = (phase = {}, ids = plugins) => ({
+  plugins: Object.fromEntries(
+    ids.map(id => [id, { phase: 'activate', approval: 'sha256:one', ...phase }])
+  ),
+});
+const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+
+test('a start that ended while the app ran well makes no suspects', async () => {
+  const files = disk();
+  for (let count = 1; count < maxFailed; count++) {
+    const { guard, window } = await open(files);
+    assert.deepEqual(
+      plugins.map(id => guard.isSuspect(id)),
+      [false, false, false]
+    );
+    files.files.set(window, { start: start(), open: false });
   }
-  assert.deepEqual(storage.keys(), []);
 });
 
-test('a computer that slept during a start froze nothing', async () => {
-  const storage = memory();
-  const id = plugins[0];
-  const markers = { [id]: { phase: 'load', approval: 'sha256:one', at: 1 } };
-  storage.setItem('starting:other', JSON.stringify(markers));
-  for (const [seen, crashes] of [
-    ['running', 0],
-    ['frozen', 1],
-  ]) {
-    const guard = new BootGuard({
-      storage,
-      page: createPage({
-        others: async () => new Set(['other']),
-        witness: saw([['other', seen]]),
-      }),
-    });
-    await guard.open();
-    assert.equal(guard.crashes(id, 'sha256:one'), crashes, seen);
+test('a start that settles ends the row of failed ones', async () => {
+  const files = disk();
+  for (let round = 0; round < 3; round++) {
+    for (let count = 1; count < maxFailed; count++) {
+      const { window } = await open(files);
+      files.files.set(window, { start: start(), open: false });
+    }
+    const { guard, window } = await open(files);
+    assert.equal(guard.keepsOff(plugins[0], 'sha256:one'), undefined);
+    await guard.run(plugins[0], 'sha256:one', 'load', async () => {});
+    await settle();
+    assert.equal(files.saved.state.failed, 0);
+    files.end(window);
   }
+});
+
+test('one failed start counts once, however many windows it had', async () => {
+  const files = disk();
+  const frozen = {
+    ...start({ onStack: true }, plugins.slice(0, 1)),
+    frozen: 8,
+  };
+  files.files.set('one', { start: frozen, open: false });
+  files.files.set('two', { start: frozen, open: false });
+  const { guard } = await open(files);
+  assert.equal(guard.keepsOff(plugins[0], 'sha256:one'), undefined);
+  assert.equal(files.saved.state.failed, 2);
+  // Nor does another window count it again.
+  await open(files);
+  assert.equal(files.saved.state.failed, 2);
+});
+
+test('a window that still runs is left alone, and a stuck one is not', async () => {
+  const files = disk();
+  const [one] = plugins;
+  const busy = { ...start({}, [one]), frozen: 8 };
+  files.files.set('other', { start: busy, open: true });
+  await open(files);
+  assert.equal(files.saved.state.failed, 0);
+  // The user opens another window, because this one does not answer.
+  files.files.set('other', { start: { ...busy, frozen: 20 }, open: true });
+  const { guard } = await open(files);
+  assert.equal(guard.isSuspect(one), true);
+  await open(files);
+  assert.equal(files.saved.state.failed, 2);
+});
+
+test('a suspect that is alone in two short freezes is the one', async () => {
+  const files = disk();
+  const [one] = plugins;
+  for (const [ids, alone] of [
+    [plugins, undefined],
+    [[one], true],
+  ]) {
+    const name = `w${ids.length}`;
+    files.files.set(name, { start: { ...start({}, ids), frozen: 8 } });
+    await open(files);
+    assert.deepEqual(files.saved.state.accused, {});
+    assert.equal(files.saved.state.suspects[one].alone, alone);
+  }
+  files.files.set('last', { start: { ...start({}, [one]), frozen: 8 } });
+  await open(files);
+  assert.deepEqual(files.saved.state.accused, { [one]: 'sha256:one' });
+  assert.deepEqual(files.saved.state.suspects, {});
+});
+
+test('of several plugins, the one whose code was being loaded is meant', async () => {
+  const files = disk();
+  const [one, two, three] = plugins;
+  const loading = { phase: 'load', approval: 'sha256:one' };
+  for (let count = 0; count < 2; count++) {
+    const phases = {
+      [one]: { ...loading, over: true },
+      [two]: loading,
+      [three]: { ...loading, over: true },
+    };
+    const name = `w${count}`;
+    files.files.set(name, {
+      start: { plugins: phases, frozen: 20 },
+      open: false,
+    });
+    await open(files);
+  }
+  assert.deepEqual(files.saved.state.accused, { [two]: 'sha256:one' });
+});
+
+test('what the user decides, an update and the first look are remembered', async () => {
+  const files = disk();
+  const [one, two] = plugins;
+  files.saved.state = { held: [two], accused: { [one]: 'sha256:one' } };
+  const { guard } = await open(files);
+  assert.equal(guard.keepsOff(one, 'sha256:one'), 'accused');
+  assert.equal(guard.keepsOff(one, 'sha256:two'), undefined);
+  assert.equal(guard.keepsOff(two, 'sha256:two'), 'held');
+  assert.equal(guard.isNews, true);
+  await guard.told();
+  assert.equal((await open(files)).guard.isNews, false);
+  await guard.forget(one, two);
+  const next = await open(files);
+  assert.equal(next.guard.keepsOff(one, 'sha256:one'), undefined);
+  assert.equal(next.guard.keepsOff(two, 'sha256:one'), undefined);
+});
+
+test('a start whose worker is late knows what the last one knew', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const storage = memory();
+  const files = disk();
+  const [one] = plugins;
+  files.saved.state = { accused: { [one]: 'sha256:one' } };
+  await open(files, {}, storage);
+  const late = { witness: () => ({ change: () => new Promise(() => {}) }) };
+  const { guard } = await open(files, late, storage);
+  assert.equal(guard.keepsOff(one, 'sha256:one'), 'accused');
 });

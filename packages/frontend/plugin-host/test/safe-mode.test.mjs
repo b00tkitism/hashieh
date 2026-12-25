@@ -230,8 +230,9 @@ test('safe mode ends for this page when the user restarts with plugins', async (
   const { isSafeMode, restartWithPlugins } = await loadModule(
     '../src/startup.ts',
     {
+      BUILD_CONFIG: {},
       location,
-      window: new EventTarget(),
+      window: Object.assign(new EventTarget(), { location }),
       sessionStorage: {
         getItem: key => values.get(key) ?? null,
         setItem: (key, value) => values.set(key, value),

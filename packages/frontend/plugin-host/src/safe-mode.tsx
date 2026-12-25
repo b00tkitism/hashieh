@@ -64,7 +64,7 @@ export function SafeModeSettings({ runtime }: { runtime: Host }) {
       {issue && <p role="alert">{issue}</p>}
       {errors.map((error, index) => (
         <p role="alert" key={index}>
-          {error}
+          {String(error)}
         </p>
       ))}
       {loading && <p role="status">{t['com.affine.plugins.safe.loading']()}</p>}

@@ -355,6 +355,10 @@ export function PluginRow({
             previous: manifest,
             change: classifyChange(manifest.version, version),
             off: !source.enabled,
+            resets: runtime.grants.isResetBy(
+              alternate.manifest,
+              alternate.approval
+            ),
           },
         ],
         check: () => ({
@@ -552,11 +556,11 @@ export function PluginRow({
       {(approved || paused) && (
         <button
           className="ext-revision"
-          aria-label={`${t.Disable()} ${manifest.name}`}
+          aria-label={`${t['com.affine.plugins.leave-off']()}: ${manifest.name}`}
           disabled={busy}
           onClick={() => changeEnabled(false)}
         >
-          {t.Disable()}
+          {t['com.affine.plugins.leave-off']()}
         </button>
       )}
       {issue ? (

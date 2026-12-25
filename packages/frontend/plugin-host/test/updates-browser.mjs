@@ -169,6 +169,118 @@ async function run(mobile) {
     assert.equal(wide, false, 'Something is wider than the screen');
   };
 
+  const focused = name =>
+    page.waitForFunction(
+      name => document.activeElement.getAttribute('aria-label') === name,
+      name
+    );
+  /** As if a start of the app had written this down. */
+  const remember = state =>
+    page.evaluate(async state => {
+      const text = JSON.stringify(state);
+      if (!navigator.storage?.getDirectory) {
+        // The page writes it again when it ends.
+        Object.assign(window.runtime.guard.state, state);
+        localStorage.setItem('extensions:local:starts', text);
+        return;
+      }
+      const root = await navigator.storage.getDirectory();
+      const directory = await root.getDirectoryHandle('plugin-starts');
+      const file = await directory.getFileHandle('state.json');
+      const stream = await file.createWritable();
+      await stream.write(text);
+      await stream.close();
+    }, state);
+
+  /** What the user sees of plugins that the host kept off, and can do. */
+  async function keptOff() {
+    // Going on by key needs the place where the user was.
+    for (const checked of ['false', 'true']) {
+      await toggle(reader).press('Space');
+      if (checked === 'true') {
+        await dialog.locator('.ext-accept').press('Enter');
+      }
+      await page.waitForFunction(
+        checked =>
+          document.activeElement.getAttribute('aria-checked') === checked,
+        checked
+      );
+      await focused('Reader');
+    }
+
+    // Nobody knows why the app did not get through its starts.
+    await remember({ held: [base, reader] });
+    await open('');
+    const notice = page.locator('.ext-toast', { hasText: 'several times' });
+    await notice.waitFor();
+    assert.doesNotMatch(await notice.innerText(), /Base|Reader/);
+    assert.deepEqual(await started(), []);
+    await shot('held-notice');
+    await page.evaluate(() => window.speak('fa'));
+    const persian = page.locator('.ext-toast', { hasText: 'AFFiNE چند بار' });
+    await persian.waitFor();
+    assert.equal(await page.locator('.ext-toast').count(), 1);
+    await page.evaluate(() => window.speak('en'));
+    // The settings say it in one line, and accuse no plugin.
+    await open();
+    const line = page.locator('[data-kept-off]');
+    await line.waitFor();
+    assert.equal(await notice.count(), 0);
+    assert.equal(await page.locator('article [role="alert"]').count(), 0);
+    await shot('held');
+    await inside();
+    const [text, button, whole] = await Promise.all(
+      [line.locator('p'), line.locator('button'), line].map(part =>
+        part.boundingBox()
+      )
+    );
+    assert(text.width > whole.width / 2, `text of ${text.width} pixels`);
+    assert(button.height < 50, `button of ${button.height} pixels`);
+    // One that is left off is simply off.
+    await row(reader).getByRole('button', { name: 'Leave off' }).click();
+    await page.waitForFunction(
+      id => !window.runtime.entries.get(id).source.enabled,
+      reader
+    );
+    assert.equal(
+      await row(reader).getByRole('button', { name: 'Leave off' }).count(),
+      0
+    );
+    assert.equal(await toggle(reader).getAttribute('aria-checked'), 'false');
+    await focused('Reader');
+    await reloaded(() => line.locator('button').click());
+    await page.waitForFunction(() => window.started?.length === 1);
+    assert.equal(await line.count(), 0);
+    await open('');
+    await page.waitForFunction(() => window.started?.length === 1);
+    assert.equal(await page.locator('.ext-toast').count(), 0);
+
+    // One that did break two starts is named, also in its settings.
+    const { approval } = await page.evaluate(id => {
+      const { approval } = window.runtime.entries.get(id).source;
+      return { approval };
+    }, base);
+    await remember({ accused: { [base]: approval } });
+    await open('');
+    await page.locator('.ext-toast', { hasText: 'Base' }).waitFor();
+    await open();
+    await row(base).getByRole('alert').getByText('twice').waitFor();
+    assert.equal(await page.locator('.ext-toast').count(), 0);
+    await shot('accused');
+    for (const [index, id] of [base, reader].entries()) {
+      await toggle(id).click();
+      await dialog.locator('.ext-accept').click();
+      await page.waitForFunction(
+        count => window.started?.length === count,
+        index + 1
+      );
+      // Also after a question.
+      await focused(id === base ? 'Base' : 'Reader');
+    }
+    await open();
+    await page.waitForFunction(() => window.started?.length === 2);
+  }
+
   // Install one plugin together with the one it requires.
   publish(base, 'Base', '1.0.0');
   publish(reader, 'Reader', '1.0.0', {
@@ -195,6 +307,8 @@ async function run(mobile) {
       exact: true,
     });
   assert.equal(await toggle(reader).getAttribute('aria-checked'), 'true');
+
+  await keptOff();
 
   // The window finds the new versions, and the next start tells about them.
   publish(base, 'Base', '1.1.0');
@@ -388,6 +502,6 @@ async function run(mobile) {
   await context.close();
   console.log(
     mobile ? 'mobile' : 'desktop',
-    'install, notice, review, keep, revoke, remove and data passed'
+    'install, kept off, notice, review, keep, revoke, remove and data passed'
   );
 }

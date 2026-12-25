@@ -6709,37 +6709,41 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.crashed-starts"](): string;
     /**
-      * `Kept off because AFFiNE ended several times while plugins were starting. This one may not be the cause.`
-      */
-    ["com.affine.plugins.unclear-starts"](): string;
-    /**
       * `Turned off, because AFFiNE froze, closed or reloaded twice while they were starting: {{names}}`
       */
     ["com.affine.plugins.crashed-notice"](options: {
         readonly names: string;
     }): string;
     /**
-      * `AFFiNE ended several times while plugins were starting, and nobody can tell why. These wait for your decision: {{names}}. You can also turn them on one by one under Settings → Plugins.`
+      * `AFFiNE was closed several times before it had finished starting. If you closed it yourself or your computer is slow, nothing is wrong. Turn the plugins on again.`
       */
-    ["com.affine.plugins.unclear-notice"](options: {
-        readonly names: string;
+    ["com.affine.plugins.unclear-notice"](): string;
+    /**
+      * `Leave off`
+      */
+    ["com.affine.plugins.leave-off"](): string;
+    /**
+      * `Could not reach {{server}}. Check the address and the connection. If the server has a certificate of its own, this device has to trust it first`
+      */
+    ["com.affine.plugins.unreachable"](options: {
+        readonly server: string;
     }): string;
     /**
-      * `Off since AFFiNE did not finish its last starts: {{names}}`
+      * `Plugin catalog unavailable: {{reason}}`
       */
-    ["com.affine.plugins.kept-off"](options: {
-        readonly names: string;
+    ["com.affine.plugins.catalog-unavailable"](options: {
+        readonly reason: string;
+    }): string;
+    /**
+      * `Using the saved plugin catalog: {{reason}}`
+      */
+    ["com.affine.plugins.catalog-saved"](options: {
+        readonly reason: string;
     }): string;
     /**
       * `Turn on and reload`
       */
     ["com.affine.plugins.start-again"](): string;
-    /**
-      * `AFFiNE did not finish its last starts. Checking which plugin caused this, for up to {{seconds}} seconds…`
-      */
-    ["com.affine.plugins.checking-starts"](options: {
-        readonly seconds: string;
-    }): string;
     /**
       * `Not loaded in time: {{names}}. Reload to start.`
       */
@@ -7021,9 +7025,13 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.review.upgrade"](): string;
     /**
-      * `Older version. The server offers a version from before the one you approved.`
+      * `This version is older than the one you have.`
       */
     ["com.affine.plugins.review.downgrade"](): string;
+    /**
+      * `The permissions that you turned on for it are off after this update.`
+      */
+    ["com.affine.plugins.review.resets"](): string;
     /**
       * `Same version number, but different files.`
       */

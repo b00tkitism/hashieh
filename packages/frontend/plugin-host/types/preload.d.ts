@@ -51,8 +51,6 @@ export type DesktopIpc = {
   safeMode(): Promise<boolean>;
   /** Note a crash of this page. Resolves with those of earlier pages. */
   watchPage(page: string): Promise<PageCrashes>;
-  /** Write the local storage to the disk now, not within a minute. */
-  saveStorage(): Promise<void>;
   secrets(request: SecretRequest): Promise<SecretResponse>;
   net(request: NetRequest): Promise<NetResponse>;
   /** Resolves with the address the provider returned to. */

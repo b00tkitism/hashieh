@@ -436,40 +436,56 @@ plugins** ends safe mode.
 | A plugin throws or times out in `configure` or `activate`                   | It fails for this session. After three failed starts in a row it stays off until the user enables it. |
 | It fails because of a download, a permission, a quota or a cancellation     | It fails for this session without counting a failed start.                                            |
 | A dependency failed or is off                                               | Dependents are `blocked`, name it and count nothing. Once it works, they start or say why not.        |
-| The app hangs, crashes or reloads itself during a start or 10 seconds later | After two unfinished starts of the same revision, the plugin stays off. Others start as usual.        |
+| The app hangs, crashes or reloads itself during a start or 10 seconds later | If this happens twice with one plugin at fault, that one stays off. Others start as usual.            |
+| The app is closed again and again before its plugins are through            | It opens once without plugins, accuses none, and asks. One button brings all back.                    |
 | The user disables, removes or updates a plugin in another window            | It stops here too, dependents first, and a notice offers to reload.                                   |
 | The catalog lists a revision whose manifest cannot be downloaded            | The approved revision keeps running from its saved files, and settings reports the problem.           |
 
-`boot-guard.ts` leaves a marker in local storage before each phase of a start
-and removes it 10 seconds after the phase, because a plugin can leave timers
-behind. Each window writes only its own record. After an unfinished start, the
-plugins that had a marker activate one at a time, 10 seconds apart, so only the
-broken one is counted again. A command still starts its plugin at once.
+`page-witness.ts` writes down which plugins are starting, from a worker, because
+that one goes on while the page is frozen. Each page load has a file of its own
+in the origin's private file system, and the file stays locked as long as the
+page is there. These files are on the disk at once. Local storage is not:
+Chromium keeps it in memory for some seconds, and forgets that if it is ended.
+A phase of a start is noted before it runs and until 10 seconds after it, because
+a plugin can leave timers behind.
 
-If a fault comes some time after `load` or `configure`, the third start also puts
-pauses between those, as long as the fault took the last time. This delays the
-app, so all pauses together take at most 10 seconds, and a message says what is
-going on. If there are too many suspects for that, several start together, and
-the next start tells them apart. A plugin that could not be told from others four
-times stays off as well.
+The next start of the app reads the files of the pages that are gone, and
+`boot-guard.ts` judges how each of them ended:
 
-Closing the app, going back to another page, putting the app in the background
-or starting several windows does not count. A page that nobody has seen yet can
-count, because desktop windows and background tabs load before they are shown.
-If a web page freezes after the user left it for another tab, only its next
-start shows that.
+| How the page ended                                                      | What it means                                                                       |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Closed, left, put in the background, or all its plugins were through    | Nothing.                                                                            |
+| Without a word while it was running well: the browser or system stopped | It counts as one failed start and accuses nobody. The next start is as fast as any. |
+| It froze, crashed, or code loaded it again                              | It counts as two, and the plugins that were starting are suspects.                  |
+
+- At the next start, suspects activate one at a time, 10 seconds apart. The app
+  and the other plugins do not wait for them, and a command still starts its
+  plugin at once. A suspect that gets through is cleared.
+- A suspect that breaks a second start, and evidently alone, stays off until the
+  user turns it on or updates it. A plugin whose code was running at that moment
+  needs no turn of its own. A freeze that lasted less than 10 seconds can have
+  other causes, so then it takes a third start.
+- After eight failed starts in a row without a culprit, the app opens without
+  plugins and asks once. One start that gets through ends the row.
+
+No clock is needed to tell which start came first, because each start reads and
+deletes what the ones before it left.
+
+There are cases in which nothing can be noted: a full disk, and browsers without
+this file system, such as some private windows. There, each start counts as
+failed from its beginning until its plugins are through or the user leaves. A
+plugin that freezes the app is not found by name then, but the app still opens
+without plugins after eight starts, as far as local storage takes the count. If
+it cannot, start without plugins (`?plugins=off`, see above).
+
+Browsers without the Navigation API do not announce a reload that code asks for.
+There, a page that loads itself again looks like a user who does it, so it also
+ends with the start without plugins.
 
 Closing a desktop window raises no event in its pages. The main process
-therefore calls `__flushPluginWriters` in pages that hold markers or unsaved
-data, which also removes the markers. A frozen page cannot answer within three
-seconds, so its plugins stay marked.
-
-Browsers without the Navigation API do not announce a reload that
-code asks for. There, a reload counts only if it comes at the same time after the
-plugin's start as the last one, to half a second. From the third time on, plugins
-start a little later each time, so that a user who reloads the app regularly does
-not match. During a phase, two such reloads switch the plugin off, and in the 10
-seconds after it four do.
+therefore calls `__flushPluginWriters` in pages that are starting plugins or
+hold unsaved data, which also notes that the page was closed. Crashes of pages
+are noted by the main process itself (`desktop-crashes.ts`).
 
 The host logs each error that plugin code throws once, with the plugin ID,
 version and phase. The plugin's row in settings keeps the last 50 of this
@@ -613,8 +629,9 @@ to `configure`. See `test/fixtures/matrix.mjs` for a working example.
   one of them, that check fails; update the SDK types and `engines.affine`.
 - Capabilities guard host APIs. Renderer plugins run with the page's
   privileges. Install only reviewed code.
-- `grants.ts` keeps what the user allows after the installation, with the
-  approval hash, so an update starts over. Use `host.grants.has` or `check`
+- `grants.ts` keeps what the user allows after the installation, together with
+  all that the version asked for. An update that asks for more starts over, and
+  its review says so. Use `host.grants.has` or `check`
   for every capability, never `manifest.capabilities`, and
   `host.grants.signal` for work that must end when a permission is taken away.
   A saved `false` also switches off a required capability.

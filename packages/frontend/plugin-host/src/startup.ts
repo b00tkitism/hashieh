@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import type { Desktop } from '../types/preload';
 import { readJSON } from './boot-guard';
 import {
@@ -16,7 +18,7 @@ import {
   whenFilesUnused,
   whileUsingFiles,
 } from './catalog-lock';
-import { errorText, PluginError } from './errors';
+import { errorText, type ErrorTexts, LateText, PluginError } from './errors';
 import { localise } from './i18n';
 import {
   hostIssue,
@@ -332,10 +334,11 @@ function noteApproval(
   approval: string
 ) {
   const times = approvalTimes(storage, id);
-  if (times.has(approval)) {
+  const previous = storage.getItem(`rollback:${id}`);
+  // The user goes back to a version from before this device noted the time.
+  if (times.has(approval) || approval === previous) {
     return;
   }
-  const previous = storage.getItem(`rollback:${id}`);
   const kept = [...times].filter(([key]) => key === previous);
   storage.setItem(
     approvedAtKey(id),
@@ -620,7 +623,7 @@ async function findApproved(
   client: Client,
   storage: ReturnType<typeof accountStorage>,
   known: Source[],
-  errors: string[]
+  errors: ErrorTexts
 ) {
   const found = new Set(
     known
@@ -649,7 +652,13 @@ async function findApproved(
     new Set(missing.keys()),
     client
   ).catch(error => {
-    errors.push(`Plugin catalog unavailable: ${errorText(error)}`);
+    errors.push(
+      new LateText(() =>
+        I18n['com.affine.plugins.catalog-unavailable']({
+          reason: errorText(error),
+        })
+      )
+    );
     return undefined;
   });
   return Promise.all(
@@ -667,7 +676,7 @@ async function findApproved(
 export async function discoverSources(
   platform: Platform,
   storage: ReturnType<typeof accountStorage>,
-  errors: string[],
+  errors: ErrorTexts,
   {
     saved = false,
     version,
@@ -714,7 +723,7 @@ export async function discoverSources(
       },
     });
   } catch (error) {
-    errors.push(errorText(error));
+    errors.push(new LateText(() => errorText(error)));
     return { sources: [], account, server };
   }
   if (web) {

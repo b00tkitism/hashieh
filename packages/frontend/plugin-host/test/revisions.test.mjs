@@ -116,6 +116,29 @@ test('updates require approval; rollback verifies old bytes and respects withdra
   await assert.rejects(pinned.alternate.apply(), /approval changed/);
 });
 
+test('going back to a version from an unknown time does not make it a new one', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.0.0');
+  await (await device.start()).host.enable(id, true);
+  const { localStorage } = device.globals;
+  const key = Array.from({ length: localStorage.length }, (_, index) =>
+    localStorage.key(index)
+  ).find(key => key.endsWith(`approved-at:${id}`));
+  // As on a device where it was installed before the host noted the time.
+  localStorage.removeItem(key);
+  device.publish(id, '1.1.0');
+  const entry = async () => (await device.start()).host.entries.get(id);
+  await (await device.start()).host.enable(id, true);
+  const updated = await entry();
+  assert.equal(updated.source.alternate.action, 'Roll back');
+  const old = updated.source.alternate.approval;
+  await updated.source.alternate.apply();
+  const pinned = await entry();
+  assert.equal(pinned.manifest.version, '1.0.0');
+  assert.equal(pinned.source.approval, old);
+  assert.equal(old in JSON.parse(localStorage.getItem(key)), false);
+});
+
 test('an installed revision keeps running while the new manifest cannot be read', async () => {
   const device = createDevice(root);
   device.publish(id, '1.0.0');

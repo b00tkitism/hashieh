@@ -1,7 +1,8 @@
+import { I18n } from '@affine/i18n';
 import { compare, valid } from 'semver';
 
 import { unlessCleaningFiles, whileUsingFiles } from './catalog-lock';
-import { errorText, PluginError } from './errors';
+import { errorText, type ErrorTexts, LateText, PluginError } from './errors';
 import { currentLanguage, Translations } from './i18n';
 import { fileLimit, limits } from './limits';
 import {
@@ -185,7 +186,7 @@ async function chooseRelease(
   root: string,
   entry: CatalogEntry,
   client?: Client,
-  errors?: string[]
+  errors?: ErrorTexts
 ): Promise<CatalogEntry> {
   const { releases } = entry;
   // validateIntegrity() reports a list that is too long.
@@ -397,7 +398,7 @@ async function readSavedCatalog(root: string, client?: Client) {
   };
 }
 
-async function readCatalog(root: string, errors: string[], client?: Client) {
+async function readCatalog(root: string, errors: ErrorTexts, client?: Client) {
   const url = indexURL(root);
   const before = await savedIndex(url, limits.index);
   let fetched = 0;
@@ -423,10 +424,14 @@ async function readCatalog(root: string, errors: string[], client?: Client) {
     stale.unreachable &&
     !globalThis.navigator?.onLine;
   if (stale && !isOffline && !(withdrawn && stale instanceof MissingCatalog)) {
-    const state = withdrawn
-      ? 'Plugin catalog unavailable'
-      : 'Using the saved plugin catalog';
-    errors.push(`${state}: ${stale.message}`);
+    errors.push(
+      new LateText(() => {
+        const reason = errorText(stale);
+        return withdrawn
+          ? I18n['com.affine.plugins.catalog-unavailable']({ reason })
+          : I18n['com.affine.plugins.catalog-saved']({ reason });
+      })
+    );
   }
   const manifests: CatalogIndex['manifests'] = new Map();
   if (withdrawn) {
@@ -457,7 +462,7 @@ async function readCatalog(root: string, errors: string[], client?: Client) {
   return { list, listing, manifests, save };
 }
 
-function listedEntries(entries: unknown[], errors: string[] = []) {
+function listedEntries(entries: unknown[], errors: ErrorTexts = []) {
   const list: CatalogEntry[] = [];
   // Never pick the first or last copy of an ambiguous ID. Unrelated
   // packages can still be inspected and installed independently.
@@ -1307,7 +1312,7 @@ function readListing(entries: unknown[]): Listing {
 
 export async function discover(
   root: string,
-  errors: string[],
+  errors: ErrorTexts,
   { client, saved, installed, onListing }: Discovery = {}
 ) {
   const url = new URL(root);

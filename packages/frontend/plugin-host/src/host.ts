@@ -4,14 +4,20 @@ import { satisfies } from 'semver';
 import { Actions } from './actions';
 import { AIProposals } from './ai-proposals';
 import { AITools } from './ai-tools';
-import { BootGuard, maxCrashes } from './boot-guard';
+import { BootGuard } from './boot-guard';
 import type { ListedRevision } from './catalog';
 import { catalogTransition, whileUsingFiles } from './catalog-lock';
 import { createContext } from './context';
 import { Decorations } from './decorations';
 import { DocMenus } from './doc-menus';
 import { EditorInput } from './editor-input';
-import { errorText, parse, PluginError, storageError } from './errors';
+import {
+  errorText,
+  type ErrorTexts,
+  parse,
+  PluginError,
+  storageError,
+} from './errors';
 import { ExtensionRegistry } from './extension-registry';
 import { Grants } from './grants';
 import { followLanguage, localise } from './i18n';
@@ -150,7 +156,7 @@ export class Host {
   unlisted: ReadonlySet<string> = new Set();
   /** Installed plugins that the catalog no longer lists. None of them loads. */
   readonly withdrawn = new Map<string, Entry>();
-  readonly errors: string[] = [];
+  readonly errors: ErrorTexts = [];
   readonly binding = new WorkspaceBinding();
   readonly updates = new Signal<void>();
   readonly editorUpdates = new Signal<void>();
@@ -229,12 +235,21 @@ export class Host {
     { approval: string; decision?: string | null }
   >();
   private running = false;
-  private readonly deferredEvents = new Set<string>();
+  /** With the plugin that each is for, if it is for one. */
+  private readonly deferredEvents = new Map<string, [string, string?]>();
   /** Suspects of the last unfinished start, one after the other. */
   private turns = Promise.resolve();
   /** Plugins that another window stopped here, and the message about them. */
   private readonly stoppedElsewhere = new Set<string>();
   private stopNotice?: Notice;
+  private keptNotice?: Notice;
+  /** What to say about a plugin, for as long as it shows just that. */
+  private readonly explained = new Map<
+    Entry,
+    { shown: string; text: () => string }
+  >();
+  /** Say what is on the screen in another language. */
+  private readonly repeat = new Set<() => void>();
 
   constructor(private readonly options: Options) {
     this.shortcuts = new Shortcuts(options.storage);
@@ -295,6 +310,9 @@ export class Host {
       this.fire('onWorkspace').catch(console.error);
     });
     this.binding.activeChanged.subscribe(this.update);
+    if (typeof document !== 'undefined') {
+      I18n.on?.('languageChanged', this.changeLanguage);
+    }
     this.readLanguage = followLanguage(() => this.translations(), this.update);
     this.binding.selected.subscribe(() => {
       this.fire('onDoc').catch(console.error);
@@ -397,7 +415,7 @@ export class Host {
     }
     entry.problems.report(phase, error);
     entry.status = 'failed';
-    entry.reason = errorText(error);
+    this.explain(entry, () => errorText(error));
     if (strike) {
       this.preferences.record(entry, entry.failures + 1);
     }
@@ -419,9 +437,42 @@ export class Host {
   }
 
   private showProvider(entry: Entry, { manifest }: Entry) {
-    entry.reason = I18n['com.affine.plugins.blocked']({
-      name: `${manifest.name} (${manifest.id})`,
+    const name = `${manifest.name} (${manifest.id})`;
+    this.explain(entry, () => I18n['com.affine.plugins.blocked']({ name }));
+  }
+
+  /** The first plugins start before the texts of the app are there. */
+  private explain(entry: Entry, text: () => string) {
+    entry.reason = text();
+    this.explained.set(entry, { shown: entry.reason, text });
+  }
+
+  private readonly changeLanguage = () => {
+    for (const [entry, { shown, text }] of this.explained) {
+      if (entry.reason === shown) {
+        this.explain(entry, text);
+      } else {
+        this.explained.delete(entry);
+      }
+    }
+    this.updateReasons();
+    this.repeat.forEach(run => run());
+    this.update();
+  };
+
+  /** Show a message, and again in another language if that changes. */
+  private say(
+    text: () => string,
+    options: () => NotifyOptions,
+    closed?: () => void
+  ) {
+    const notice = notify(text(), options(), () => {
+      this.repeat.delete(run);
+      closed?.();
     });
+    const run = () => notice.update(text(), options());
+    this.repeat.add(run);
+    return notice;
   }
 
   /** The plugin that has to run again before a blocked one can. */
@@ -504,10 +555,8 @@ export class Host {
   }
 
   /** The host keeps it off after failed or unfinished starts. */
-  isSwitchedOff({ failures, crashes, source }: Entry) {
-    return (
-      (failures >= maxStrikes && !source.development) || crashes >= maxCrashes
-    );
+  isSwitchedOff({ failures, kept, source }: Entry) {
+    return (failures >= maxStrikes && !source.development) || !!kept;
   }
 
   /** A developer may stop its code at a breakpoint for a long time. */
@@ -534,7 +583,7 @@ export class Host {
       lifetime: new Lifetime(timings, manifest.id, problems),
       status: 'discovered',
       failures: this.preferences.failures(manifest.id),
-      crashes: this.guard.crashes(manifest.id, source.approval),
+      kept: this.guard.keepsOff(manifest.id, source.approval),
       generation: 0,
     };
   }
@@ -546,9 +595,12 @@ export class Host {
     since = performance.now()
   ) {
     const candidates = new Map<string, Manifest>();
-    // Other windows must not take the starts in this one for broken ones.
-    const release = await this.guard.stay();
-    await this.guard.open();
+    await this.guard.open(
+      sources.flatMap(({ manifest, enabled, installed }) => {
+        const { id } = (manifest ?? {}) as Partial<Manifest>;
+        return enabled && installed && id ? [id] : [];
+      })
+    );
     for (const source of sources) {
       try {
         const manifest = localise(
@@ -561,16 +613,12 @@ export class Host {
         const entry = this.createEntry(source, manifest);
         this.entries.set(manifest.id, entry);
         const approved = source.enabled && source.installed;
-        if (this.isSwitchedOff(entry)) {
-          entry.reason =
-            entry.crashes < maxCrashes
-              ? I18n['com.affine.plugins.failed-starts']()
-              : this.guard.isUnclear(manifest.id)
-                ? I18n['com.affine.plugins.unclear-starts']()
-                : I18n['com.affine.plugins.crashed-starts']();
-        }
         if (source.revoked && source.installed) {
-          entry.reason = I18n['com.affine.plugins.update.revoked']();
+          this.explain(entry, I18n['com.affine.plugins.update.revoked']);
+        } else if (approved && entry.kept === 'accused') {
+          this.explain(entry, I18n['com.affine.plugins.crashed-starts']);
+        } else if (approved && !entry.kept && this.isSwitchedOff(entry)) {
+          this.explain(entry, I18n['com.affine.plugins.failed-starts']);
         }
         if (!approved || this.isSwitchedOff(entry)) {
           entry.status = 'disabled';
@@ -595,18 +643,14 @@ export class Host {
     this.reconcile();
     // The language can have changed since the catalog was read.
     this.readLanguage?.();
-    try {
-      if (!this.options.managementOnly) {
-        const budget = this.options.bootTimeout ?? bootTimeoutMs;
-        const deadline = Math.max(
-          since + budget,
-          performance.now() + Math.min(budget, lastWaitMs)
-        );
-        await this.configureAll(candidates, deadline);
-        this.showLate();
-      }
-    } finally {
-      release();
+    if (!this.options.managementOnly) {
+      const budget = this.options.bootTimeout ?? bootTimeoutMs;
+      const deadline = Math.max(
+        since + budget,
+        performance.now() + Math.min(budget, lastWaitMs)
+      );
+      await this.configureAll(candidates, deadline);
+      this.showLate();
     }
     this.update();
   }
@@ -635,25 +679,10 @@ export class Host {
           !entry.lifetime.disposed &&
           ['disabled', 'discovered'].includes(entry.status)
       );
-    const pauses = this.guard.plan(
-      waiting
-        .filter(entry => !this.canDefer(entry))
-        .map(entry => entry.manifest.id)
-    );
     // Read all files at once. Code runs below, in the order of dependencies.
     for (const entry of waiting) {
       this.readFiles(entry, !this.canDefer(entry)).catch(() => {});
     }
-    // The app is not there yet, so say why this start takes so long.
-    const notice =
-      pauses > 1000
-        ? notify(
-            I18n['com.affine.plugins.checking-starts']({
-              seconds: String(Math.ceil(pauses / 1000)),
-            }),
-            { durationMs: null }
-          )
-        : undefined;
     for (const id of order) {
       const entry = this.requireEntry(id);
       if (entry.lifetime.disposed) {
@@ -664,12 +693,9 @@ export class Host {
         entry.reason = undefined;
       }
       if (entry.status === 'discovered') {
-        // The boot guard's waits are on purpose.
-        await this.configure(entry, 'startup', deadline + pauses);
+        await this.configure(entry, 'startup', deadline);
       }
     }
-    await this.guard.finish();
-    notice?.dispose();
     const loaded = order.filter(id => !this.requireEntry(id).lifetime.disposed);
     if (failures.size && loaded.length < order.length) {
       // Those that run come first, which lets them keep what they claim.
@@ -681,64 +707,71 @@ export class Host {
     }
   }
 
-  /** Plugins that the user has on, and that unfinished starts keep off. */
+  /** Plugins that the user has on, and that failed starts keep off. */
   keptOff() {
-    return [...this.entries.values()].filter(
-      ({ source, status, crashes }) =>
+    const kept = [...this.entries.values()].filter(
+      ({ source, status, kept }) =>
         source.installed &&
         source.enabled &&
         !source.revoked &&
         status === 'disabled' &&
-        crashes >= maxCrashes
+        kept
     );
+    const held = kept.filter(({ kept }) => kept === 'held');
+    return { held, accused: kept.filter(entry => !held.includes(entry)) };
   }
 
-  /** The next start of the app runs them again. */
-  forgetKeptOff() {
-    for (const { manifest } of this.keptOff()) {
-      this.guard.forget(manifest.id);
-    }
+  /** The next start of the app runs these again. */
+  turnOnAgain(entries: Entry[]) {
+    return this.guard.forget(...entries.map(({ manifest }) => manifest.id));
   }
 
+  /** Ask once. After that, only the settings say it. */
   private showKeptOff() {
-    const [unclear, broken] = [true, false].map(isUnclear =>
-      this.keptOff()
-        .filter(
-          ({ manifest }) => this.guard.isUnclear(manifest.id) === isUnclear
-        )
-        .map(({ manifest }) => manifest.name)
-        .join(', ')
-    );
-    const action = {
-      label: I18n['com.affine.plugins.start-again'](),
-      run: () => {
-        this.forgetKeptOff();
-        return this.unsavedWork.reload();
-      },
-    };
-    const messages = [
-      broken && I18n['com.affine.plugins.crashed-notice']({ names: broken }),
-      unclear && I18n['com.affine.plugins.unclear-notice']({ names: unclear }),
-    ].filter(Boolean);
-    if (messages.length) {
-      // One decision about all of them, and it waits for the user.
-      notify(messages.join('\n'), {
+    const { held, accused } = this.keptOff();
+    const names = accused.map(({ manifest }) => manifest.name).join(', ');
+    if (!this.guard.isNews || !(held.length || names)) {
+      return;
+    }
+    this.keptNotice = this.say(
+      () =>
+        [
+          names && I18n['com.affine.plugins.crashed-notice']({ names }),
+          held.length && I18n['com.affine.plugins.unclear-notice'](),
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      () => ({
         kind: 'warning',
         durationMs: null,
-        action,
-      });
-    }
+        action: {
+          label: I18n['com.affine.plugins.start-again'](),
+          // Of these, nothing speaks against those that are held.
+          run: async () => {
+            await this.turnOnAgain(held.length ? held : accused);
+            await this.unsavedWork.reload();
+          },
+        },
+      }),
+      () => void this.guard.told()
+    );
+  }
+
+  /** The user looks at the settings, where it says the same. */
+  hideKeptOff() {
+    this.keptNotice?.dispose();
   }
 
   private showLate() {
     const names = [...this.late]
       // Another window may have stopped one since.
       .filter(({ lifetime }) => !lifetime.disposed)
-      .map(({ manifest }) => manifest.name);
-    if (names.length) {
-      notify(
-        I18n['com.affine.plugins.slow-start']({ names: names.join(', ') }),
-        { kind: 'warning' }
+      .map(({ manifest }) => manifest.name)
+      .join(', ');
+    if (names) {
+      this.say(
+        () => I18n['com.affine.plugins.slow-start']({ names }),
+        () => ({ kind: 'warning' })
       );
     }
   }
@@ -747,14 +780,12 @@ export class Host {
    * Its code can wait until something activates it: an event, a command, a
    * view or an AI tool. It declares nothing for the editor, and this very
    * revision exported no `configure` or `migrateSettings` when it last ran on
-   * this device. A plugin under suspicion of a broken start loads as before,
-   * where the boot guard can tell it from others.
+   * this device.
    */
   private canDefer({ manifest, source }: Entry) {
     const { commands, views, slots, aiTools, blockFlavours, inlineAttributes } =
       manifest.contributes;
     return (
-      !this.guard.isSuspect(manifest.id) &&
       !blockFlavours.length &&
       !inlineAttributes.length &&
       !!(
@@ -958,7 +989,6 @@ export class Host {
         // does not count against the time that one import gets. The import
         // asks again, which is where a changed account stops it.
         await source.checkImport?.().catch(() => {});
-        await this.guard.separate(id);
         lifetime.assertActive();
       }
       const imported = this.importPlugin(entry, 'load');
@@ -1037,9 +1067,8 @@ export class Host {
     }
     this.late.add(entry);
     entry.status = 'pending reload';
-    entry.reason = I18n['com.affine.plugins.slow-start']({
-      names: entry.manifest.name,
-    });
+    const names = entry.manifest.name;
+    this.explain(entry, () => I18n['com.affine.plugins.slow-start']({ names }));
   }
 
   private registerCommands(entry: Entry) {
@@ -1136,15 +1165,15 @@ export class Host {
     this.running = true;
     // All events that have happened fire together, so that a slow plugin holds
     // back only those that depend on it, which activate() waits for.
-    const events = [...this.deferredEvents, 'onStartup'];
+    const events = [...this.deferredEvents.values(), ['onStartup'] as [string]];
     this.deferredEvents.clear();
     if (this.binding.current) {
-      events.push('onWorkspace');
+      events.push(['onWorkspace']);
     }
     if (this.binding.activeDocId) {
-      events.push('onDoc');
+      events.push(['onDoc']);
     }
-    await Promise.all(events.map(event => this.fire(event)));
+    await Promise.all(events.map(event => this.fire(...event)));
     this.maintained ??= this.maintainFiles();
   }
 
@@ -1171,10 +1200,11 @@ export class Host {
     }
   }
 
-  async fire(event: string) {
+  /** Start the plugins that wait for this event, or only one of them. */
+  async fire(event: string, only?: string) {
     if (!this.running) {
       if (/^on(?:Block|Slot|View):/.test(event)) {
-        this.deferredEvents.add(event);
+        this.deferredEvents.set(`${event} ${only ?? ''}`, [event, only]);
       }
       return;
     }
@@ -1182,10 +1212,11 @@ export class Host {
       .filter(
         entry =>
           entry.status === 'configured' &&
+          (!only || entry.manifest.id === only) &&
           matchesActivation(entry.manifest, event)
       )
       .map(entry => entry.manifest.id);
-    // The last start ended while these ran. One at a time shows which it was.
+    // The app broke while these started. One at a time shows which it was.
     // That takes a while, so nothing waits for them, and commands start theirs
     // at once.
     const suspects = new Set<string>();
@@ -1201,6 +1232,7 @@ export class Host {
     // activate() has reported each error by the time these settle.
     const started = Promise.allSettled(others.map(id => this.activate(id)));
     for (const id of suspects) {
+      this.guard.expect(id);
       this.turns = this.turns.then(() => this.takeTurn(id));
     }
     await started;
@@ -1212,6 +1244,7 @@ export class Host {
       await this.guard.quiet(id);
       await this.activate(id).catch(() => {});
     }
+    this.guard.expect(id, false);
   }
 
   /** Everything that starts with this plugin, in that order. */
@@ -1320,7 +1353,7 @@ export class Host {
     if (own && typeof error === 'object' && error) {
       this.unread.add(error);
     }
-    entry.reason = errorText(error);
+    this.explain(entry, () => errorText(error));
     // Only once: an open view tries again whenever something changes.
     if (!entry.unread) {
       entry.unread = true;
@@ -2616,8 +2649,9 @@ export class Host {
     this.options.storage.removeItem(`stopped-with:${manifest.id}`);
     this.preferences.record(entry, 0);
     entry.failures = 0;
-    this.guard.forget(manifest.id);
-    entry.crashes = 0;
+    // Reloading the app waits for this.
+    this.guard.forget(manifest.id).catch(console.warn);
+    entry.kept = undefined;
   }
 
   /** Start these in the given order, and everything that waited for them. */
@@ -2745,6 +2779,6 @@ export class Host {
   clearDeviceData(id: string) {
     this.checkDecision(this.requireKnown(id), true);
     this.preferences.clearDeviceData(id);
-    this.guard.forget(id);
+    this.guard.forget(id).catch(console.warn);
   }
 }

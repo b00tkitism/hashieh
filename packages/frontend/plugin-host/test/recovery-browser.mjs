@@ -201,6 +201,20 @@ const off = {
   [id]: 'disabled',
   [healthy[1]]: 'active',
 };
+/** The app opened without plugins, because nobody knows which one it is. */
+const allOff = Object.fromEntries(
+  [healthy[0], id, healthy[1]].map(key => [key, 'disabled'])
+);
+/** Nothing is held against the starts before this page. */
+async function assertClean(page, name) {
+  const { failed, blamed } = await page.evaluate(() => {
+    const { failed, suspects, accused } = window.host.guard.state;
+    return { failed, blamed: Object.keys({ ...suspects, ...accused }) };
+  });
+  assert.deepEqual(blamed, [], name);
+  // Without files, a start counts until its plugins are through.
+  assert(!hasWitness || !failed, `${name}: ${failed} failed`);
+}
 
 /**
  * Follow a page until it freezes, or until every plugin has settled. The page
@@ -216,7 +230,8 @@ async function follow(page, expected = off) {
     }
   });
   for (const end = Date.now() + 150_000; Date.now() < end; await wait(100)) {
-    if (Date.now() - heard > 5000) {
+    // Until it is certain that it was more than a busy page.
+    if (Date.now() - heard > 11_500) {
       return { ...last, frozen: true };
     }
     if (isDeepStrictEqual(last?.statuses, expected)) {
@@ -240,23 +255,26 @@ const keptOff = page =>
   page.locator('.ext-toast', { hasText: 'starting' }).last();
 
 /** The app hangs, so the user closes it and starts it again. */
-async function hang(phase, action, { limit = 3, ...config } = {}) {
+async function hang(phase, action, config = {}) {
   const context = await browser.newContext();
+  // A freeze that nobody noted ends without plugins. Nothing is lost by that.
+  const [limit, expected] = hasWitness ? [3, off] : [9, allOff];
   let launch = 0;
   let found;
   do {
     const page = await open(context, { phase, action, ...config });
-    found = await follow(page);
+    found = await follow(page, expected);
     if (!found.frozen) {
-      assert.match(await keptOff(page).innerText(), new RegExp(id));
+      const notice = await keptOff(page).innerText();
+      assert.equal(notice.includes(id), hasWitness, notice);
     }
     await page.close();
   } while (++launch < limit && found.frozen);
   await context.close();
   const name = `${phase}: ${action} ${JSON.stringify(config)}`;
-  assert.deepEqual(found.statuses, off, `${name}: ${launch}`);
+  assert.deepEqual(found.statuses, expected, `${name}: ${launch}`);
   assert.equal(launch, limit, name);
-  console.log(`${name} is off at launch ${launch}`);
+  console.log(`${name} is over at launch ${launch}`);
 }
 
 /** The user goes back while the plugins settle, which only looks like code. */
@@ -292,18 +310,14 @@ async function goBack(from, config = {}) {
     assert.deepEqual(seen.at(-1)?.statuses, active, `${name}: ${launch}`);
     await page.goBack();
     await wait(1000);
-    const crashes = await page.evaluate(() =>
-      Object.keys(localStorage).filter(key => key.includes(':crashes:'))
-    );
-    assert.deepEqual(crashes, [], `${name}: ${launch}`);
+    if (from !== 'elsewhere') {
+      await assertClean(page, `${name}: ${launch}`);
+    }
     await settle();
   }
   await context.close();
   console.log(`${name} is not held against a plugin`);
 }
-
-const checking = page =>
-  page.locator('.ext-toast', { hasText: 'Checking which plugin caused this' });
 
 /** One of ten plugins freezes the app when it has been there for a moment. */
 async function hangInCrowd() {
@@ -313,30 +327,28 @@ async function hangInCrowd() {
     action: 'loop after a second',
     more: crowd,
   };
-  const expected = { ...off };
-  crowd.forEach(key => (expected[key] = 'configured'));
+  const expected = { ...allOff };
+  crowd.forEach(key => (expected[key] = 'disabled'));
   let launch = 0;
   let found;
   do {
     const page = await open(context, config);
     launch++;
-    if (launch === 3) {
-      await checking(page).waitFor();
-    }
     found = await follow(page, expected);
-    // Pauses of 10 seconds, and some time for a busy machine.
-    // It has none if the app froze during a pause.
+    // Looking for the broken one never holds up the app.
     const { loadedAfter = 0 } = found;
-    assert(loadedAfter < 13_000, `launch ${launch}: ${loadedAfter} ms`);
-    console.log(`launch ${launch} with ten plugins: loaded ${loadedAfter} ms`);
+    assert(loadedAfter < 3000, `launch ${launch}: ${loadedAfter} ms`);
     if (!found.frozen) {
-      assert.equal(await checking(page).count(), 0);
+      const notice = await keptOff(page).innerText();
+      assert.match(notice, /closed several times/);
+      assert(!notice.includes('org.example'), notice);
     }
     await page.close();
-  } while (launch < 6 && found.frozen);
+  } while (launch < 9 && found.frozen);
   await context.close();
   assert.deepEqual(found.statuses, expected, `launch ${launch}`);
-  console.log(`only the broken one of ten plugins is off at launch ${launch}`);
+  assert(launch <= (hasWitness ? 5 : 9), `launch ${launch}`);
+  console.log(`a crowd of ten opens without plugins at launch ${launch}`);
 }
 
 /** The browser does not say that it was the user who reloads all the time. */
@@ -349,17 +361,8 @@ async function reloadByHand() {
   });
   for (let start = 1; start <= 7; start++) {
     await page.waitForFunction(() => !!window.loadedAfter);
-    const entries = await page.evaluate(() =>
-      [...window.host.entries.values()].map(({ status, crashes }) => [
-        status === 'disabled',
-        crashes,
-      ])
-    );
-    assert.deepEqual(
-      entries,
-      entries.map(() => [false, 0]),
-      `start ${start}`
-    );
+    const found = Object.values(await statuses(page));
+    assert(!found.includes('disabled'), `start ${start}`);
     await wait(3000);
     await page.reload();
   }
@@ -367,12 +370,16 @@ async function reloadByHand() {
   console.log('reloading the app by hand is not held against a plugin');
 }
 
-async function leave(phase, action, { limit = 3, ...config } = {}) {
+async function leave(
+  phase,
+  action,
+  { limit = 3, expected = off, ...config } = {}
+) {
   const context = await browser.newContext();
   const page = await open(context, { phase, action, ...config });
   const name = `${phase}: ${action} ${JSON.stringify(config)}`;
-  const { starts, statuses } = await follow(page);
-  assert.deepEqual(statuses, off, `${name}: ${starts} starts`);
+  const { starts, statuses } = await follow(page, expected);
+  assert.deepEqual(statuses, expected, `${name}: ${starts} starts`);
   assert(starts <= limit, `${name}: ${starts} starts`);
   // It has to stay that way.
   await wait(2000);
@@ -388,14 +395,15 @@ async function leave(phase, action, { limit = 3, ...config } = {}) {
 async function turnOnAgain() {
   const context = await browser.newContext();
   const config = { phase: 'activate', action: 'loop' };
-  for (let launch = 1; launch <= 2; launch++) {
+  const [limit, expected] = hasWitness ? [3, off] : [9, allOff];
+  for (let launch = 1; launch < limit; launch++) {
     const page = await open(context, config);
     assert((await follow(page)).frozen);
     await page.close();
   }
   // The plugin was not at fault after all, or its author has repaired it.
   const page = await open(context, { ...config, action: 'none' });
-  assert.deepEqual((await follow(page)).statuses, off);
+  assert.deepEqual((await follow(page, expected)).statuses, expected);
   await keptOff(page).getByRole('button', { name: 'Turn on' }).click();
   const active = Object.fromEntries(
     Object.keys(off).map(key => [key, 'active'])
@@ -406,11 +414,6 @@ async function turnOnAgain() {
   console.log('one button turns the plugin on again');
 }
 
-/**
- * After a freeze that no code was seen causing, the user decides instead. One
- * launch more, because a slow computer can take a closed tab for an open one.
- */
-const unseen = { limit: hasWitness ? 3 : 6 };
 const failures = [];
 const all = cases =>
   Promise.all(
@@ -429,9 +432,9 @@ try {
     () => hang('activate', 'loop'),
   ]);
   await all([
-    () => hang('activate', 'loop afterwards', unseen),
-    () => hang('activate', 'loop after waiting', unseen),
-    () => hang('activate', 'loop after a second', unseen),
+    () => hang('activate', 'loop afterwards'),
+    () => hang('activate', 'loop after waiting'),
+    () => hang('activate', 'loop after a second'),
     turnOnAgain,
   ]);
   await all([
@@ -450,6 +453,8 @@ try {
     return sees;
   })();
   console.log(`navigation events: ${seesReloads}`);
+  // There, a user who loads the page again looks the same.
+  const unannounced = { plainEvents: false, limit: 9, expected: allOff };
   await all([
     () => leave('activate', 'reload'),
     () => leave('activate', 'reload later'),
@@ -461,20 +466,16 @@ try {
   await all([
     () => leave('configure', 'reload afterwards'),
     () => leave('configure', 'reload'),
-    () => leave('activate', 'reload later', { plainEvents: false }),
-    () => leave('activate', 'open itself later', { plainEvents: false }),
+    ...['reload later', 'open itself later', 'reload after a second'].map(
+      action => () => leave('activate', action, unannounced)
+    ),
+    () => leave('configure', 'reload after a second', unannounced),
     () =>
-      leave('activate', 'reload after a second', {
-        plainEvents: false,
-        limit: 5,
-      }),
-    () =>
-      leave('configure', 'reload after a second', {
-        plainEvents: false,
-        limit: 5,
-      }),
-    // Such a plugin breaks the rules, and takes longer to find.
-    () => leave('configure', 'reload after a second', { limit: 5 }),
+      leave(
+        'configure',
+        'reload after a second',
+        seesReloads ? {} : unannounced
+      ),
   ]);
 
   // Impatient users close or reload the app while a plugin is starting.
@@ -488,10 +489,7 @@ try {
     const second = await open(patient, { phase: 'activate', action: 'wait' });
     await started(second);
     await wait(100);
-    assert.equal(
-      await second.evaluate(id => window.host.entries.get(id).crashes, id),
-      0
-    );
+    await assertClean(second, `window ${launch}`);
     // As a user does, or by going elsewhere first. Playwright's WebKit never
     // reports the end of the former.
     for (const window of [page, second]) {
@@ -507,10 +505,7 @@ try {
   }
   const last = await open(patient, { phase: 'activate', action: 'none' });
   assert.equal((await statuses(last))[id], 'active');
-  assert.equal(
-    await last.evaluate(id => window.host.entries.get(id).crashes, id),
-    0
-  );
+  await assertClean(last, 'last window');
   console.log('closing windows during a start is not held against a plugin');
   await patient.close();
 
@@ -538,9 +533,7 @@ try {
     const page = await crowd.newPage();
     await page.goto(origin + 'host.js');
     const left = await page.evaluate(() =>
-      Object.keys(localStorage).filter(key =>
-        /:(?:boot|starting|crashes):/.test(key)
-      )
+      Object.keys(localStorage).filter(key => key.endsWith(':starts'))
     );
     await page.close();
     assert.deepEqual(left, [], `round ${round}`);

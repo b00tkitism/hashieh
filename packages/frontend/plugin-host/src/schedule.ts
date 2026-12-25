@@ -1,4 +1,3 @@
-import { maxCrashes } from './boot-guard';
 import { PluginError } from './errors';
 import { copy, type Json } from './json';
 import { abortable, type Lifetime, Signal } from './lifetime';
@@ -6,6 +5,8 @@ import { checkTimeout, type TaskControl, type TaskQueue } from './tasks';
 import { checkName } from './timings';
 import type { WorkspaceBinding } from './workspace';
 
+/** After so many runs that took the page down, it waits its turn again. */
+const maxCrashes = 2;
 const minuteMs = 60_000;
 const longestMinutes = 366 * 24 * 60;
 /** Safari on iOS ends requests this long before it says that the page goes. */

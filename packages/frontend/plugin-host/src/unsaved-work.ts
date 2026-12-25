@@ -81,13 +81,13 @@ export class UnsavedWork {
     if (!this.confirmDiscard()) {
       return false;
     }
+    await this.guard?.leave();
     // The browser would repeat the question. It can still ask about other
     // unsaved work, and then the page stays.
     this.leaving = true;
     setTimeout(() => {
       this.leaving = false;
     }, 1000);
-    this.guard?.leave();
     location.reload();
     return true;
   }
@@ -104,10 +104,9 @@ export class UnsavedWork {
         flush: hasWriters() || !!guard?.isStarting,
       });
     Object.assign(globalThis, {
-      __flushPluginWriters() {
+      async __flushPluginWriters() {
         // A page that is frozen cannot do this, and its plugins stay marked.
-        guard?.leave(closingMs);
-        return flushWriters();
+        await Promise.all([guard?.leave(closingMs), flushWriters()]);
       },
     });
     const offHolds = this.changed.subscribe(report);

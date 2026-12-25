@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 const id = 'org.example.broken';
 const healthy = 'org.example.healthy';
+/** How long after its start a plugin can be at fault. */
+const settleMs = 10_000;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 if (process.versions.electron) {
@@ -42,17 +44,17 @@ async function boot({ ids, phase, action }) {
     modules: {},
     storage,
     watchPage: page => window.__apis.watchPage(page),
-    saveStorage: () => window.__apis.saveStorage(),
   });
   host.unsavedWork.connectDesktop(reportPageWork);
   const report = () => {
-    const entries = [...host.entries].map(([id, { status, crashes }]) => [
-      id,
-      { status, crashes },
-    ]);
+    const { failed, suspects } = host.guard.state;
     window.test.status({
       visibility: document.visibilityState,
-      entries: Object.fromEntries(entries),
+      statuses: Object.fromEntries(
+        [...host.entries].map(([id, { status }]) => [id, status])
+      ),
+      failed,
+      blamed: Object.keys(suspects),
     });
   };
   report();
@@ -189,44 +191,52 @@ async function launch() {
         assert.equal(visibility, 'hidden');
       }
     }
-    const { frozen, entries } = await start(config);
+    const { frozen, statuses } = await start(config);
     assert.equal(frozen, false, phase);
-    assert.equal(entries[id].status, 'disabled', phase);
-    assert.equal(entries[healthy].status, 'active', phase);
+    assert.equal(statuses[id], 'disabled', phase);
+    assert.equal(statuses[healthy], 'active', phase);
     console.log(`a loop in ${phase} is off at launch 3`);
   }
 
   const three = [id, healthy, 'org.example.second'];
   /** Everything ends at once, as when the power fails, while all is well. */
-  async function kills(after, times = 6) {
+  async function kills(after) {
     const start = device();
     const config = { ids: three, phase: 'activate', action: 'none' };
-    for (let launch = 1; launch <= times; launch++) {
-      await start({ ...config, end: 'kill', after });
+    for (let launch = 1; launch <= 8; launch++) {
+      const { blamed } = await start({ ...config, end: 'kill', after });
+      assert.deepEqual(blamed, [], `${after} ms: launch ${launch}`);
     }
-    const { entries } = await start(config);
-    for (const key of three) {
-      assert.deepEqual(entries[key], { status: 'active', crashes: 0 });
-    }
-    console.log(`${times} kills ${after} ms after the start turn nothing off`);
+    // Nobody knows why it always ended before the plugins were through.
+    const isUnclear = after < settleMs;
+    const { statuses } = await start(config);
+    const expected = three.map(() => (isUnclear ? 'disabled' : 'active'));
+    assert.equal(
+      Object.values(statuses).join(),
+      expected.join(),
+      `${after} ms`
+    );
+    console.log(`8 kills ${after} ms after the start accuse nobody`);
   }
 
   /** The app breaks, the user ends it by force, and starts it again. */
-  async function breaks(action, phase = 'activate') {
+  async function breaks(action, phase = 'activate', expected = 'active') {
     const start = device();
     const config = { ids: three, phase, action, end: 'kill' };
+    // A page that loads itself again ends its search within one launch.
+    const patience = settleMs * (action === 'reload later' ? 3 : 1.3);
     let launch = 0;
     let found;
     do {
-      found = await start({ ...config, patience: 7000 });
+      found = await start({ ...config, patience });
       // A page that crashes at once has not reported its plugins yet.
-    } while (++launch < 6 && found.entries[id]?.status !== 'disabled');
+    } while (++launch < 6 && found.statuses[id] !== 'disabled');
     const name = `${action} in ${phase}: launch ${launch}`;
-    assert.equal(found.entries[id]?.status, 'disabled', name);
-    assert(launch <= 4, name);
-    // Only that one, and the others get to run.
+    assert.equal(found.statuses[id], 'disabled', name);
+    assert(launch <= 5, name);
+    // Only that one, unless it cannot be told from the others.
     for (const key of three.slice(1)) {
-      assert.equal(found.entries[key].status, 'active', name);
+      assert.equal(found.statuses[key], expected, name);
     }
     console.log(`${name} starts without it`);
   }
@@ -234,7 +244,7 @@ async function launch() {
   async function closes(how, config, ids = [healthy]) {
     const start = device();
     for (let launch = 1; launch <= 5; launch++) {
-      const { entries } = await start({
+      const { statuses, failed, blamed } = await start({
         ids,
         phase: 'activate',
         action: 'none',
@@ -242,12 +252,11 @@ async function launch() {
         ...config,
       });
       for (const key of ids) {
-        const { status, crashes } = entries[key];
         const name = `${how} ${JSON.stringify(config)}: launch ${launch}`;
-        assert.equal(crashes, 0, name);
-        assert.notEqual(status, 'disabled', name);
+        assert.deepEqual([failed, blamed], [0, []], name);
+        assert.notEqual(statuses[key], 'disabled', name);
         if (!config) {
-          assert.equal(status, 'active', name);
+          assert.equal(statuses[key], 'active', name);
         }
       }
     }
@@ -285,7 +294,6 @@ async function launch() {
       contextBridge.exposeInMainWorld('__apis', {
         ui: { setUnsavedWork: work => ipcRenderer.invoke('work', work) },
         watchPage: page => ipcRenderer.invoke('watch', page),
-        saveStorage: () => ipcRenderer.invoke('save'),
       });
       contextBridge.exposeInMainWorld('test', {
         config: () => ipcRenderer.invoke('config'),
@@ -308,12 +316,10 @@ async function launch() {
       ...(await Promise.allSettled([
         kills(500),
         kills(2500),
-        // As long as this, some plugins are out of suspicion and some are not.
-        kills(8000),
-        // All is over, but the browser would not have saved that yet.
-        kills(14_000),
+        // All is over, but the browser has not saved that yet.
+        kills(settleMs + 2000),
         breaks('loop later'),
-        breaks('loop later', 'configure'),
+        breaks('loop later', 'configure', 'disabled'),
         breaks('crash'),
         breaks('crash later'),
         breaks('reload later'),
@@ -332,8 +338,7 @@ async function main({ url, end, after, patience, ...config }) {
   const { app, ipcMain, BrowserWindow, WebContentsView } =
     await import('electron');
   const work = (await import('./unsaved-work.cjs')).default;
-  const { saveStorage, watchPageCrashes } = (await import('./crashes.cjs'))
-    .default;
+  const { watchPageCrashes } = (await import('./crashes.cjs')).default;
   let last;
   let heard;
   let isReady = false;
@@ -345,7 +350,6 @@ async function main({ url, end, after, patience, ...config }) {
   ipcMain.handle('watch', (event, page) =>
     watchPageCrashes(event.sender, page)
   );
-  ipcMain.handle('save', event => saveStorage(event.sender));
   ipcMain.on('status', (_, status) => {
     last = status;
     heard = Date.now();
@@ -401,7 +405,7 @@ async function main({ url, end, after, patience, ...config }) {
   const isFrozen = () => !!heard && Date.now() - heard > 3000;
   const { ids, action } = config;
   const isSettled = () => {
-    const found = ids.map(id => last?.entries[id]?.status);
+    const found = ids.map(id => last?.statuses[id]);
     return action === 'wait'
       ? !!found[0]
       : isReady && found.every(one => one === 'active' || one === 'disabled');

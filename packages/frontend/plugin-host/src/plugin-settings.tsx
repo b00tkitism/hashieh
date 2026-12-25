@@ -1,7 +1,8 @@
 import { useI18n } from '@affine/i18n';
-import { useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { errorText } from './errors';
+import { giveFocusBack } from './give-focus';
 import { Glyph } from './glyph';
 import { localiseSchema } from './i18n';
 import { type Entry, hasUpdate, isEnabled } from './plugin';
@@ -29,6 +30,40 @@ function matchesStatus(entry: Entry, filter: string, blocked: boolean) {
       return entry.source.installed && !isEnabled(entry.status);
     default:
       return true;
+  }
+}
+
+/** What had the focus, and in the row of which plugin. */
+type Focused = { element: HTMLElement; plugin?: string };
+
+function noteFocus(): Focused | undefined {
+  const element = document.activeElement;
+  return element instanceof HTMLElement
+    ? {
+        element,
+        plugin: element.closest<HTMLElement>('[data-plugin]')?.dataset.plugin,
+      }
+    : undefined;
+}
+
+/** Give it back if it was lost, but not if the user has moved on. */
+function returnFocus(
+  { element, plugin }: Focused,
+  section: HTMLElement | null
+) {
+  const { activeElement } = document;
+  if (activeElement && !activeElement.contains(section)) {
+    return;
+  }
+  // The button can be gone, or the row in another list.
+  const next = element.isConnected
+    ? element
+    : plugin &&
+      section?.querySelector<HTMLElement>(
+        `[data-plugin="${CSS.escape(plugin)}"] .ext-switch`
+      );
+  if (next) {
+    giveFocusBack(next, { preventScroll: true });
   }
 }
 
@@ -70,7 +105,20 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
   const [checked, setChecked] = useState('');
+  const section = useRef<HTMLElement>(null);
+  /** What had the focus when the user started something. */
+  const focused = useRef<Focused>(undefined);
   const runtime = host;
+  // Below it says the same as the notice.
+  useEffect(() => runtime?.hideKeptOff(), [runtime]);
+  // A button that is disabled meanwhile loses the focus.
+  useLayoutEffect(() => {
+    const last = focused.current;
+    if (!busy && last) {
+      focused.current = undefined;
+      returnFocus(last, section.current);
+    }
+  }, [busy]);
   const issues = useMemo(
     () =>
       runtime && revision ? runtime.enableIssues() : new Map<string, string>(),
@@ -116,7 +164,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   );
   const updates = entries.filter(entry => hasUpdate(entry.source));
   const withdrawn = [...runtime.withdrawn.values()];
-  const keptOff = runtime.keptOff();
+  const { held } = runtime.keptOff();
   const deferred = !runtime.server && runtime.errors.length > 0;
 
   const query = filter.trim().toLowerCase();
@@ -137,6 +185,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   });
 
   function perform(operation: () => Promise<void>) {
+    focused.current = noteFocus();
     setBusy(true);
     setIssue('');
     Promise.resolve()
@@ -200,7 +249,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   const ready = other.filter(entry => entry.source.installed);
   const available = other.filter(entry => !entry.source.installed);
   return (
-    <section className="ext-settings">
+    <section className="ext-settings" ref={section}>
       <style>{settingsStyle}</style>
       <div className="ext-head">
         <h3>{t['com.affine.plugins.title']()}</h3>
@@ -252,18 +301,14 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         </button>
       )}
 
-      {keptOff.length > 0 && (
+      {held.length > 0 && (
         <div className="ext-line" data-kept-off>
-          <p>
-            {t['com.affine.plugins.kept-off']({
-              names: keptOff.map(({ manifest }) => manifest.name).join(', '),
-            })}
-          </p>
+          <p>{t['com.affine.plugins.unclear-notice']()}</p>
           <button
             disabled={busy}
             onClick={() =>
               perform(async () => {
-                runtime.forgetKeptOff();
+                await runtime.turnOnAgain(held);
                 await comeBack();
               })
             }
@@ -334,7 +379,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       )}
       {runtime.errors.map((error, i) => (
         <p role="alert" key={i}>
-          {error}
+          {String(error)}
         </p>
       ))}
       {deferred && (

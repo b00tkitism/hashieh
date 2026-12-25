@@ -8,11 +8,11 @@
 import { I18n } from '@affine/i18n';
 
 import { developmentListing, developmentSource } from './catalog';
-import { errorText } from './errors';
+import { errorText, type ErrorTexts } from './errors';
 import type { Host } from './host';
 import type { Manifest } from './manifest';
-import { requestedAccess } from './permissions';
 import type { Source } from './plugin';
+import { requestedAccess } from './requested-access';
 import { reviewPlugins } from './review-dialog';
 import type { CatalogServer } from './startup';
 import { notify } from './toasts';
@@ -169,7 +169,7 @@ export async function developerSources(
   root: string,
   storage: Storage,
   server: CatalogServer,
-  errors: string[]
+  errors: ErrorTexts
 ) {
   const ids = await developmentListing(root);
   const sources = await Promise.all(
@@ -259,7 +259,7 @@ type Discovery = {
 export async function withDeveloper<T extends Discovery>(
   found: T,
   storage: Storage,
-  errors: string[]
+  errors: ErrorTexts
 ) {
   const developer = readDeveloper(storage);
   const { server } = found;
@@ -417,7 +417,7 @@ export async function connectDeveloper(
       I18n['com.affine.plugins.developer.unreachable']({ origin })
     );
   }
-  const errors: string[] = [];
+  const errors: ErrorTexts = [];
   const sources = await developerSources(root, storage, server, errors);
   if (!sources.length) {
     throw new Error(errors.join('\n') || `${root} lists no plugins`);

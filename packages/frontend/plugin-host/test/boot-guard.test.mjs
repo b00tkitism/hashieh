@@ -4,90 +4,61 @@ import { test } from 'node:test';
 import {
   createHost,
   dependencyId,
+  disk,
   fixture,
   id,
   memory,
-  page as createPage,
+  page,
 } from './host-fixture.mjs';
 import { useIdleClock } from './idle-clock.mjs';
 import { loadModule } from './load-module.mjs';
 
-// The guard compares times. They must not depend on this computer.
+// The guard waits for turns. They must not depend on this computer.
 useIdleClock();
+
+const { maxFailed } = await loadModule('../src/boot-guard.ts');
 
 const onStartup = { activation: ['onStartup'] };
 const other = 'org.example.other';
+const keys = [id, dependencyId, other];
 const tier = { tier: 'internals', engines: { affine: '~0.27.5' } };
-
-/** The windows that share a storage, and what each one sees of the others. */
-function windows() {
-  const alive = new Set();
-  return {
-    alive,
-    page: (changes = {}) =>
-      createPage({
-        others: async () => new Set(alive),
-        stay: async name => {
-          alive.add(name);
-          return () => alive.delete(name);
-        },
-        witness: saw(() => 'frozen'),
-        ...changes,
-      }),
-  };
-}
-
-/** A witness that says how it last saw each page. */
-const saw = seen => () => ({
-  earlier: Promise.resolve({ get: seen }),
-  watch() {},
-  tidy() {},
-});
 
 const forever = () => new Promise(() => {});
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const tick = () => wait(100);
-/** How many windows have a marker for the plugin. */
-const markers = (storage, key = id) =>
-  storage
-    .keys()
-    .filter(
-      name =>
-        name.startsWith('starting:') && JSON.parse(storage.getItem(name))[key]
-    ).length;
-/** The storage as one page sees it. After its end it changes nothing more. */
-function pageStorage(storage) {
-  let open = true;
-  return {
-    isOpen: () => open,
-    end() {
-      open = false;
-    },
-    storage: {
-      ...storage,
-      setItem: (...args) => open && storage.setItem(...args),
-      removeItem: key => open && storage.removeItem(key),
-    },
-  };
+/** Without a page, messages are warnings. */
+async function withNotices(run) {
+  const { warn } = console;
+  const messages = [];
+  console.warn = message => messages.push(String(message));
+  try {
+    await run();
+  } finally {
+    console.warn = warn;
+  }
+  return { messages };
 }
-
-/** What is stored when a page ends here, whatever it does afterwards. */
-const snapshot = storage => {
-  const saved = storage.keys().map(key => [key, storage.getItem(key)]);
-  return () => {
-    storage.keys().forEach(key => storage.removeItem(key));
-    saved.forEach(([key, value]) => storage.setItem(key, value));
-  };
+/** How many pages would leave something against the plugin now. */
+const marked = (files, key = id) =>
+  [...files.files.values()].filter(
+    ({ start }) => start?.plugins[key] && !start.left
+  ).length;
+/** The page of the only window ends, as if it had been frozen for long. */
+const freeze = files => {
+  for (const [name, { open }] of files.files) {
+    if (open) {
+      files.end(name, { frozen: 20 });
+    }
+  }
 };
 
 test('a plugin whose start never ends is off at the third launch, and only that one', async () => {
   for (const phase of ['load', 'configure', 'activate']) {
-    const storage = memory();
-    const { alive, page } = windows();
+    const files = disk();
     const started = [];
-    let own;
+    let window;
     const crash = () => {
-      own.end();
+      files.end(window, { frozen: 20 });
       return phase === 'configure' ? undefined : forever();
     };
     const broken = () => {
@@ -101,10 +72,9 @@ test('a plugin whose start never ends is off at the third launch, and only that 
     const healthy = key =>
       fixture(key, onStartup, { activate: () => started.push(key) });
     const launch = async () => {
-      own = pageStorage(storage);
+      window = crypto.randomUUID();
       const runtime = createHost({
-        storage: own.storage,
-        page: page(),
+        page: page({ files, window }),
         timeout: 3000,
       });
       const sources = [healthy(dependencyId), broken(), healthy(other)];
@@ -118,8 +88,6 @@ test('a plugin whose start never ends is off at the third launch, and only that 
     for (let start = 1; start <= 2; start++) {
       const runtime = await launch();
       assert.notEqual(runtime.entries.get(id).status, 'disabled');
-      assert.equal(markers(storage), 1, phase);
-      alive.clear();
     }
     started.length = 0;
     const runtime = await launch();
@@ -128,13 +96,12 @@ test('a plugin whose start never ends is off at the third launch, and only that 
     assert.match(entry.reason, /twice/);
     assert.deepEqual(started.sort(), [dependencyId, other].sort());
     assert.equal(entry.source.enabled, true);
-    assert.equal(Number(storage.getItem(`plugin:${id}:failures`)), 0);
+    assert.equal(entry.failures, 0);
   }
 });
 
 test('plugins that started at the same time as a broken one are cleared again', async () => {
-  const storage = memory();
-  const { alive, page } = windows();
+  const files = disk();
   const gate = Promise.withResolvers();
   const running = [];
   let most = 0;
@@ -146,19 +113,19 @@ test('plugins that started at the same time as a broken one are cleared again', 
       running.pop();
     },
   });
-  const launch = async (waitForOthers, broken = forever) => {
-    const runtime = createHost({ storage, page: page(), timeout: 3000 });
+  const launch = async (waitForOthers, end = () => freeze(files)) => {
+    const runtime = createHost({ page: page({ files }), timeout: 3000 });
     await runtime.load([
       fixture(dependencyId, onStartup, slow(waitForOthers)),
-      fixture(id, onStartup, slow(broken)),
+      fixture(id, onStartup, slow(forever)),
       fixture(other, onStartup, slow(waitForOthers)),
     ]);
     const started = runtime.start();
     await tick();
-    alive.clear();
+    end();
     return { runtime, started };
   };
-  // All three were still starting when the page ended.
+  // All three were still starting when the page froze.
   await launch(() => gate.promise);
   assert.equal(most, 3);
   most = running.length = 0;
@@ -175,11 +142,81 @@ test('plugins that started at the same time as a broken one are cleared again', 
   ]);
 });
 
+test('short visits delay no plugin and switch none off', async () => {
+  const files = disk();
+  for (let visit = 1; visit <= maxFailed; visit++) {
+    let most = 0;
+    let running = 0;
+    const plugin = {
+      async activate() {
+        most = Math.max(most, ++running);
+        await wait(20);
+        running--;
+      },
+    };
+    const window = `visit${visit}`;
+    const runtime = createHost({
+      page: page({ files, window, settleMs: 1000 }),
+    });
+    await runtime.load(keys.map(key => fixture(key, onStartup, plugin)));
+    await runtime.start();
+    assert.equal(most, keys.length, `visit ${visit}`);
+    // The browser is gone from one moment to the next.
+    files.end(window);
+  }
+  // This may be a plugin after all, so the app opens without any.
+  const runtime = createHost({ page: page({ files }) });
+  const { messages } = await withNotices(async () => {
+    await runtime.load(keys.map(key => fixture(key, onStartup)));
+    await runtime.start();
+  });
+  const statuses = keys.map(key => runtime.entries.get(key).status);
+  assert.deepEqual(new Set(statuses), new Set(['disabled']));
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /closed several times/);
+  // It accuses none of them, there or in their settings.
+  for (const key of keys) {
+    assert.doesNotMatch(messages[0], new RegExp(key));
+    assert.equal(runtime.entries.get(key).reason, undefined);
+  }
+  const { held, accused } = runtime.keptOff();
+  assert.deepEqual([held.length, accused.length], [keys.length, 0]);
+  await runtime.turnOnAgain(held);
+  const next = createHost({ page: page({ files }) });
+  await next.load(keys.map(key => fixture(key, onStartup)));
+  assert.deepEqual(next.keptOff(), { held: [], accused: [] });
+});
+
+test('a plugin that the user leaves off stays off without a remark', async () => {
+  const files = disk();
+  files.saved.state = { held: [id, other] };
+  let decision;
+  const open = async sources => {
+    const setEnabled = async (_, enabled) => (decision = enabled);
+    const runtime = createHost({ page: page({ files }), setEnabled });
+    await runtime.load(sources);
+    return runtime;
+  };
+  const runtime = await open([fixture(id), fixture(other)]);
+  await runtime.enable(id, false);
+  assert.equal(decision, false);
+  assert.deepEqual(
+    runtime.keptOff().held.map(({ manifest }) => manifest.id),
+    [other]
+  );
+  const next = await open([{ ...fixture(id), enabled: false }, fixture(other)]);
+  const entry = next.entries.get(id);
+  assert.deepEqual([entry.status, entry.reason], ['disabled', undefined]);
+  // Turning it on needs no second decision.
+  await next.enable(id, true);
+  assert.equal(next.entries.get(id).status, 'configured');
+  assert.deepEqual(files.saved.state.held, [other]);
+});
+
 test('closing the app or another window during a start is no crash', async () => {
-  const storage = memory();
-  const { alive, page } = windows();
-  const start = async (options = {}) => {
-    const runtime = createHost({ storage, page: page(options), timeout: 3000 });
+  const files = disk();
+  const start = async () => {
+    const runtime = createHost({ page: page({ files }), timeout: 3000 });
     await runtime.load([fixture(id, onStartup, { activate: forever })]);
     runtime.start().catch(assert.fail);
     await tick();
@@ -187,57 +224,58 @@ test('closing the app or another window during a start is no crash', async () =>
   };
   // Four windows open together, all of them still starting.
   for (let index = 0; index < 4; index++) {
-    const runtime = await start();
-    assert.equal(runtime.entries.get(id).crashes, 0);
+    await start();
+    assert.equal(files.saved.state.failed, 0);
   }
-  assert.equal(markers(storage), 4);
-  alive.clear();
-  assert.equal((await start()).entries.get(id).crashes, 1);
+  assert.equal(marked(files), 4);
+  [...files.files.keys()].forEach(name => files.end(name));
+  const runtime = await start();
+  assert.equal(files.saved.state.failed, 1);
+  assert.equal(runtime.guard.isSuspect(id), false);
 });
 
 test('a start that works, a new revision or the user clears the record', async () => {
-  const storage = memory();
-  const { alive, page } = windows();
+  const files = disk();
   const launch = async (activate, approval = 'sha256:one') => {
-    const runtime = createHost({ storage, page: page(), timeout: 3000 });
+    const runtime = createHost({ page: page({ files }), timeout: 3000 });
     await runtime.load([{ ...fixture(id, onStartup, { activate }), approval }]);
     runtime.start().catch(assert.fail);
+    const isSuspect = runtime.guard.isSuspect(id);
     await tick();
-    alive.clear();
-    return runtime;
+    freeze(files);
+    return { runtime, isSuspect };
   };
-  const crashes = async (...args) =>
-    (await launch(...args)).entries.get(id).crashes;
+  const isSuspect = async (...args) => (await launch(...args)).isSuspect;
   await launch(forever);
-  assert.equal(await crashes(() => {}), 1);
-  assert.equal(await crashes(forever), 0);
-  assert.equal(await crashes(forever), 1);
-  assert.equal(await crashes(forever, 'sha256:two'), 0);
-  assert.equal(await crashes(forever, 'sha256:two'), 1);
-  const runtime = await launch(() => {}, 'sha256:two');
+  assert.equal(await isSuspect(() => {}), true);
+  assert.equal(await isSuspect(forever), false);
+  assert.equal(await isSuspect(forever, 'sha256:two'), true);
+  // The first start of the new revision is no second one of the old.
+  const { runtime: first } = await launch(forever, 'sha256:two');
+  assert.notEqual(first.entries.get(id).status, 'disabled');
+  const { runtime } = await launch(() => {}, 'sha256:two');
   assert.equal(runtime.entries.get(id).status, 'disabled');
   await runtime.enable(id, true);
   assert.equal(runtime.entries.get(id).status, 'active');
-  assert.equal(await crashes(() => {}, 'sha256:two'), 0);
 });
 
 test('a dependent of a plugin that crashed says so and starts with it again', async () => {
-  const storage = memory();
-  const { alive, page } = windows();
+  const files = disk();
   let activate = forever;
   const launch = async () => {
-    const runtime = createHost({ storage, page: page(), timeout: 3000 });
+    const runtime = createHost({ page: page({ files }), timeout: 3000 });
     await runtime.load([
       fixture(id, { dependencies: { [dependencyId]: '^1' } }),
       fixture(dependencyId, onStartup, { activate: () => activate() }),
     ]);
     runtime.start().catch(assert.fail);
     await tick();
-    alive.clear();
     return runtime;
   };
-  await launch();
-  await launch();
+  for (let start = 1; start <= 2; start++) {
+    await launch();
+    freeze(files);
+  }
   const runtime = await launch();
   assert.equal(runtime.entries.get(dependencyId).status, 'disabled');
   assert.equal(runtime.entries.get(id).status, 'blocked');
@@ -250,12 +288,12 @@ test('a dependent of a plugin that crashed says so and starts with it again', as
 test('full or damaged storage does not keep plugins from starting', async t => {
   const warn = t.mock.method(console, 'warn', () => {});
   const storage = memory();
-  storage.setItem('starting:other', '{');
-  storage.setItem(`crashes:${id}`, '7');
+  storage.setItem('starts', '{');
   storage.setItem = () => {
     throw new DOMException('Full', 'QuotaExceededError');
   };
-  const runtime = createHost({ storage });
+  // Nor does a browser without a place for the records.
+  const runtime = createHost({ storage, page: page({ witness: undefined }) });
   await runtime.load([fixture(id, onStartup)]);
   await runtime.start();
   assert.equal(runtime.entries.get(id).status, 'active');
@@ -267,14 +305,10 @@ test('full or damaged storage does not keep plugins from starting', async t => {
  * Each load gets the plugins of one start, and returns where it ended.
  */
 function launches(options = {}) {
-  const storage = memory();
-  const { alive, page } = windows();
+  const files = disk();
   return {
-    storage,
-    alive,
+    files,
     async launch(plugins, end, { visibility = 'visible', ...changes } = {}) {
-      // Bundling can take longer than a reload does.
-      const startedAt = Date.now();
       const target = new EventTarget();
       const document = Object.assign(new EventTarget(), {
         visibilityState: visibility,
@@ -288,28 +322,8 @@ function launches(options = {}) {
         globalThis: Object.assign(target, { navigation }),
       });
       const ended = Promise.withResolvers();
-      const own = pageStorage(storage);
-      const runtime = createHost(
-        {
-          storage: own.storage,
-          timeout: 3000,
-          page: page({
-            startedAt,
-            lateMs: 5,
-            settleMs: 100,
-            beatMs: 5,
-            stay: async name => {
-              if (own.isOpen()) {
-                alive.add(name);
-              }
-              return () => alive.delete(name);
-            },
-            ...options,
-            ...changes,
-          }),
-        },
-        Host
-      );
+      const own = page({ files, settleMs: 100, ...options, ...changes });
+      const runtime = createHost({ timeout: 3000, page: own }, Host);
       const navigate = (url, more = {}) =>
         navigation.dispatchEvent(
           Object.assign(new Event('navigate'), {
@@ -322,20 +336,16 @@ function launches(options = {}) {
         document.visibilityState = state;
         document.dispatchEvent(new Event('visibilitychange'));
       };
-      const context = { runtime, navigate, show, location, target };
-      const finish = () => {
-        own.end();
-        alive.clear();
+      const finish = changes => {
+        files.end(own.window, changes);
         ended.resolve();
       };
-      const begin = performance.now();
-      context.sinceBegin = () => performance.now() - begin;
-      await runtime.load(plugins({ ...context, finish }));
-      runtime.loadedAfter = context.sinceBegin();
+      const context = { runtime, navigate, show, location, target, finish };
+      await runtime.load(plugins(context));
       runtime.start().catch(assert.fail);
       await wait(30);
       const timer = setTimeout(finish, 2000);
-      await end?.({ ...context, finish });
+      await end?.(context);
       await ended.promise;
       clearTimeout(timer);
       return runtime;
@@ -344,20 +354,19 @@ function launches(options = {}) {
 }
 
 test('a plugin that breaks the app after its start returned is found', async () => {
+  const reload =
+    navigationType =>
+    ({ finish, navigate, location, target }) => {
+      navigate(location.href, { navigationType });
+      target.dispatchEvent(new Event('pagehide'));
+      finish();
+    };
   for (const fault of [
-    ({ finish }) => finish(),
-    ({ finish, navigate, location, target }) => {
-      navigate(location.href);
-      target.dispatchEvent(new Event('pagehide'));
-      finish();
-    },
-    ({ finish, navigate, location, target }) => {
-      navigate(location.href, { navigationType: 'replace' });
-      target.dispatchEvent(new Event('pagehide'));
-      finish();
-    },
+    ({ finish }) => finish({ frozen: 20 }),
+    reload('push'),
+    reload('replace'),
   ]) {
-    const { launch } = launches();
+    const { launch, files } = launches();
     const plugins = context => [
       fixture(dependencyId, onStartup),
       fixture(id, onStartup, {
@@ -367,7 +376,10 @@ test('a plugin that breaks the app after its start returned is found', async () 
     ];
     await launch(plugins);
     await launch(plugins);
-    const { entries } = await launch(plugins);
+    // The others need no turns of their own any more.
+    const { entries } = await launch(plugins, () => {
+      assert.deepEqual(files.saved.state.suspects, {});
+    });
     assert.deepEqual(
       [dependencyId, id, other].map(key => entries.get(key).status),
       ['active', 'disabled', 'active']
@@ -375,30 +387,8 @@ test('a plugin that breaks the app after its start returned is found', async () 
   }
 });
 
-test('a plugin whose configure leaves the fault behind is found, and no other', async () => {
-  const { launch } = launches();
-  const tier = { tier: 'internals', engines: { affine: '~0.27.5' } };
-  const plugins = ({ finish }) => [
-    fixture(dependencyId, onStartup),
-    fixture(
-      id,
-      { ...tier, ...onStartup },
-      { configure: () => void setTimeout(finish, 50) }
-    ),
-    fixture(other, onStartup),
-  ];
-  let starts = 0;
-  let runtime;
-  do {
-    runtime = await launch(plugins);
-  } while (runtime.entries.get(id).status !== 'disabled' && ++starts < 6);
-  assert(starts <= 4, `${starts} starts`);
-  assert.equal(runtime.entries.get(dependencyId).status, 'active');
-  assert.equal(runtime.entries.get(other).status, 'active');
-});
-
 test('the app may go elsewhere while plugins start', async () => {
-  const { launch, storage } = launches();
+  const { launch, files } = launches();
   const plugins = () => [fixture(id, onStartup)];
   for (const leave of [
     // Signing in, which goes on at another address of the app.
@@ -407,18 +397,19 @@ test('the app may go elsewhere while plugins start', async () => {
     ({ navigate }) => navigate('mailto:someone@example.test'),
     ({ navigate, location }) =>
       navigate(location.href, { downloadRequest: 'notes.zip' }),
-    ({ runtime, navigate, location }) => {
-      runtime.guard.leave();
+    async ({ runtime, navigate, location }) => {
+      await runtime.guard.leave();
       navigate(location.href, { navigationType: 'reload' });
     },
     () => {},
   ]) {
-    await launch(plugins, context => {
-      leave(context);
+    await launch(plugins, async context => {
+      await leave(context);
       context.target.dispatchEvent(new Event('pagehide'));
       context.finish();
     });
-    assert.equal(markers(storage), 0, String(leave));
+    await launch(plugins, ({ finish }) => finish({ plugins: {} }));
+    assert.equal(files.saved.state.failed, 0, String(leave));
   }
   // From a note, only a plugin does that by itself.
   await launch(plugins, ({ location, navigate, target, finish }) => {
@@ -427,90 +418,74 @@ test('the app may go elsewhere while plugins start', async () => {
     target.dispatchEvent(new Event('pagehide'));
     finish();
   });
-  assert.equal(markers(storage), 1);
+  const { guard } = await launch(plugins, ({ finish }) => finish());
+  assert.equal(files.saved.state.failed, 2);
+  assert.equal(guard.isSuspect(id), true);
 });
 
 test('nothing that begins after the user put the app away is held against a plugin', async () => {
-  const { launch, storage } = launches();
-  for (let start = 0; start < 3; start++) {
-    const runtime = await launch(
-      ({ show }) => {
-        show('hidden');
-        return [
-          fixture(dependencyId, onStartup),
-          fixture(id, onStartup, { activate: () => wait(20) }),
-        ];
-      },
-      ({ finish }) => {
-        assert.equal(markers(storage), 0);
-        finish();
-      }
-    );
-    assert.equal(runtime.entries.get(id).crashes, 0);
-  }
-  await launch(
+  const { launch, files } = launches();
+  const sources = [
+    fixture(dependencyId, onStartup),
+    fixture(id, onStartup, { activate: () => wait(20) }),
+  ];
+  const begin =
+    state =>
     ({ show }) => {
       show('hidden');
-      return [fixture(id, onStartup)];
-    },
-    ({ show, finish }) => {
-      show('visible');
-      assert.equal(markers(storage), 1);
-      finish();
-    }
-  );
+      show(state);
+      return sources;
+    };
+  await launch(begin('hidden'), ({ finish }) => {
+    assert.equal(marked(files), 0);
+    finish({ frozen: 20 });
+  });
+  await launch(begin('visible'), ({ finish }) => {
+    assert.equal(files.saved.state.failed, 0);
+    assert.equal(marked(files), 1);
+    finish();
+  });
 });
 
 test('a page that was never shown still notices what freezes it', async () => {
   // A desktop window or a tab in the background loads before it is shown.
-  for (const phase of ['load', 'configure', 'activate']) {
-    const { launch } = launches();
-    const plugins = ({ finish }) => {
-      const freeze = () => {
-        finish();
-        return phase === 'configure' ? undefined : forever();
-      };
-      const source = fixture(
-        id,
-        { ...tier, ...onStartup },
-        phase === 'load' ? {} : { [phase]: freeze }
-      );
-      return [
-        fixture(dependencyId, onStartup),
-        phase === 'load' ? { ...source, load: freeze } : source,
-      ];
-    };
-    const start = async () => {
-      const { entries } = await launch(plugins, undefined, {
-        visibility: 'hidden',
-      });
-      return entries.get(id).status;
-    };
-    assert.notEqual(await start(), 'disabled', phase);
-    assert.notEqual(await start(), 'disabled', phase);
-    assert.equal(await start(), 'disabled', phase);
-  }
+  const { launch } = launches();
+  const plugins = ({ finish }) => [
+    fixture(dependencyId, onStartup),
+    fixture(id, onStartup, {
+      activate() {
+        finish({ frozen: 20 });
+        return forever();
+      },
+    }),
+  ];
+  const hidden = { visibility: 'hidden' };
+  const status = async () =>
+    (await launch(plugins, undefined, hidden)).entries.get(id).status;
+  assert.notEqual(await status(), 'disabled');
+  assert.notEqual(await status(), 'disabled');
+  assert.equal(await status(), 'disabled');
 });
 
 test('closing a tab that was never shown is no crash', async () => {
-  const { launch, storage } = launches();
+  const { launch, files } = launches();
   const plugins = () => [fixture(id, onStartup)];
   const hidden = { visibility: 'hidden' };
   const close = ({ target, finish }) => {
-    assert.equal(markers(storage), 1);
+    assert.equal(marked(files), 1);
     target.dispatchEvent(new Event('pagehide'));
     finish();
   };
   await launch(plugins, close, hidden);
-  assert.equal(markers(storage), 0);
+  assert.equal(marked(files), 0);
   // Once the user has seen it, the system can end it in the background.
   await launch(
     plugins,
     ({ show, finish }) => {
       show('visible');
-      assert.equal(markers(storage), 1);
+      assert.equal(marked(files), 1);
       show('hidden');
-      assert.equal(markers(storage), 0);
+      assert.equal(marked(files), 0);
       finish();
     },
     hidden
@@ -520,7 +495,7 @@ test('closing a tab that was never shown is no crash', async () => {
     plugins,
     ({ show, finish }) => {
       show('hidden');
-      assert.equal(markers(storage), 1);
+      assert.equal(marked(files), 1);
       finish();
     },
     { endsHidden: false }
@@ -528,7 +503,7 @@ test('closing a tab that was never shown is no crash', async () => {
 });
 
 test('closing the desktop app during a start is no crash', async () => {
-  const { launch, storage } = launches({ endsHidden: false });
+  const { launch, files } = launches({ endsHidden: false });
   let reports;
   const plugins = ({ runtime }) => {
     // Earlier pages go on in this test and must not report here.
@@ -536,313 +511,105 @@ test('closing the desktop app during a start is no crash', async () => {
     runtime.unsavedWork.connectDesktop(({ flush }) => own.push(flush));
     return [fixture(dependencyId, onStartup), fixture(id, onStartup)];
   };
-  const visibility = 'hidden';
-  for (let start = 0; start < 4; start++) {
-    const { entries } = await launch(
-      plugins,
-      async ({ target, finish }) => {
-        // The main process asks only pages that said there is something to do.
-        assert.equal(reports.at(-1), true);
-        assert.equal(markers(storage), 1);
-        await target.__flushPluginWriters();
-        finish();
-      },
-      { visibility }
-    );
-    assert.equal(markers(storage), 0);
-    assert.deepEqual(
-      [dependencyId, id].map(key => [
-        entries.get(key).status,
-        entries.get(key).crashes,
-      ]),
-      [
-        ['active', 0],
-        ['active', 0],
-      ]
-    );
-  }
+  await launch(
+    plugins,
+    async ({ target, finish }) => {
+      // The main process asks only pages that said there is something to do.
+      assert.equal(reports.at(-1), true);
+      assert.equal(marked(files), 1);
+      await target.__flushPluginWriters();
+      assert.equal(marked(files), 0);
+      finish();
+    },
+    { visibility: 'hidden' }
+  );
   // Nothing is left to do once the plugins have settled.
   await launch(plugins, async ({ finish }) => {
     await wait(200);
     assert.equal(reports.at(-1), false);
     finish();
   });
+  assert.equal(files.saved.state.failed, 0);
 });
 
 test('going back or forward in the browser is no crash', async () => {
-  const { launch, storage } = launches();
-  for (let start = 0; start < 3; start++) {
-    const { entries } = await launch(
-      () => [fixture(id, onStartup)],
-      ({ location, navigate, target, finish }) => {
-        location.pathname = '/workspace/a/b';
-        navigate('https://app.test/workspace/a/c', {
-          navigationType: 'traverse',
-        });
-        target.dispatchEvent(new Event('pagehide'));
-        finish();
-      }
-    );
-    assert.equal(markers(storage), 0);
-    assert.equal(entries.get(id).crashes, 0);
-  }
-});
-
-test('without news of reloads, only a page that follows at once counts', async () => {
-  const { launch } = launches({ seesReloads: false, beatMs: 500 });
-  const plugins = () => [fixture(id, onStartup, { activate: forever })];
-  const end = ({ target, finish }) => {
-    target.dispatchEvent(new Event('pagehide'));
-    finish();
-  };
-  const crashes = async page =>
-    (await launch(plugins, end, page)).entries.get(id).crashes;
-  await crashes({ window: 'one' });
-  // The user closed the app and came back later, or in another tab.
-  const later = Date.now() + 60_000;
-  assert.equal(
-    await crashes({ window: 'two', previous: 'one', startedAt: later }),
-    0
-  );
-  assert.equal(await crashes({ window: 'three', previous: 'one' }), 0);
-  assert.equal(await crashes({ window: 'four', previous: 'three' }), 1);
-  assert.equal(await crashes({ window: 'five', previous: 'four' }), 2);
-});
-
-/** Times that are far enough apart to be told from each other in a test. */
-const slowly = { lateMs: 20, settleMs: 1000, beatMs: 50 };
-const many = Array.from({ length: 10 }, (_, index) => `org.example.p${index}`);
-
-test('the app never waits longer for ten suspects than for two', async () => {
-  const reload = ({ navigate, location, target, finish }) => {
-    navigate(location.href);
-    target.dispatchEvent(new Event('pagehide'));
-    finish();
-  };
-  for (const [broken, fault] of [
-    [many[0], ({ finish }) => finish()],
-    [many[6], ({ finish }) => finish()],
-    [many[9], ({ finish }) => finish()],
-    [many[6], reload],
-  ]) {
-    const { launch } = launches(slowly);
-    const plugins = context =>
-      many.map(key =>
-        fixture(key, tier, {
-          configure: () =>
-            void (key === broken && setTimeout(() => fault(context), 100)),
-        })
-      );
-    const longest = slowly.settleMs + 400;
-    let starts = 0;
-    let off;
-    do {
-      const { entries, loadedAfter } = await launch(plugins);
-      assert(loadedAfter < longest, `${loadedAfter} ms at start ${starts}`);
-      off = many.filter(key => entries.get(key).status === 'disabled');
-    } while (!off.length && ++starts < 8);
-    assert.deepEqual(off, [broken]);
-    assert(starts <= 4, `${starts} starts`);
-  }
-});
-
-test('plugins that broke nothing are cleared after one delayed start', async () => {
-  const { launch, storage } = launches(slowly);
-  const plugins = () => many.map(key => fixture(key, tier, { configure() {} }));
-  // Twice, something else ends the page soon after it loaded.
-  for (let start = 0; start < 2; start++) {
-    await launch(plugins, ({ finish }) => finish());
-  }
-  await launch(plugins);
-  assert.deepEqual(
-    storage.keys().filter(key => key.startsWith('crashes:')),
-    []
-  );
-  const { loadedAfter } = await launch(plugins, ({ finish }) => finish());
-  assert(loadedAfter < 300, `${loadedAfter} ms`);
-});
-
-/** Like launches(), in a browser that does not say who reloads the page. */
-function reloads(end) {
-  const { launch } = launches({ ...slowly, seesReloads: false });
-  let number = 0;
-  return plugins => {
-    const page = { window: `page${++number}`, previous: `page${number - 1}` };
-    const reload = ({ target, finish }) => {
+  const { launch, files } = launches();
+  await launch(
+    () => [fixture(id, onStartup)],
+    ({ location, navigate, target, finish }) => {
+      location.pathname = '/workspace/a/b';
+      navigate('https://app.test/workspace/a/c', {
+        navigationType: 'traverse',
+      });
       target.dispatchEvent(new Event('pagehide'));
       finish();
-    };
-    return launch(
-      context => plugins(() => reload(context)),
-      context => end?.(context, () => reload(context)),
-      page
-    );
-  };
-}
+    }
+  );
+  assert.equal(marked(files), 0);
+});
 
-test('a user who reloads the app often switches off no plugin', async () => {
-  // As regular as a machine, counted from the beginning or from the first sight.
-  const habits = {
-    'after 500 ms': ({ sinceBegin }) => wait(500 - sinceBegin()),
-    'once the app is there': () => wait(200),
-  };
-  const kinds = [
-    [onStartup, { activate() {} }],
-    [tier, { configure() {} }],
+test('without news of reloads, a page that loads itself again is stopped', async () => {
+  const { launch } = launches({ seesReloads: false });
+  const plugins = context => [
+    fixture(id, onStartup, {
+      activate: () =>
+        void setTimeout(() => {
+          context.target.dispatchEvent(new Event('pagehide'));
+          context.finish();
+        }, 50),
+    }),
   ];
-  const healthy = many.slice(0, 3);
-  for (const [habit, pause] of Object.entries(habits)) {
-    for (const plugin of kinds) {
-      const launch = reloads(async (context, reload) => {
-        await pause(context);
-        reload();
-      });
-      for (let start = 0; start < 7; start++) {
-        const { entries } = await launch(() =>
-          healthy.map(key => fixture(key, ...plugin))
-        );
-        for (const key of healthy) {
-          const { status, crashes } = entries.get(key);
-          assert.notEqual(status, 'disabled', `${habit}, start ${start}`);
-          assert.equal(crashes, 0);
-        }
-      }
-    }
-  }
-});
-
-test('without news of reloads, a plugin that reloads the app late is found', async () => {
-  for (const phase of ['activate', 'configure']) {
-    const launch = reloads();
-    const later = reload => void setTimeout(reload, 100);
-    const plugins = reload => [
-      fixture(dependencyId, { ...tier, ...onStartup }),
-      fixture(id, { ...tier, ...onStartup }, { [phase]: () => later(reload) }),
-      fixture(other, { ...tier, ...onStartup }),
-    ];
-    let starts = 0;
-    let entries;
-    do {
-      ({ entries } = await launch(plugins));
-    } while (entries.get(id).status !== 'disabled' && ++starts < 6);
-    assert(starts <= 5, `${phase}: ${starts} starts`);
-    assert.equal(entries.get(id).status, 'disabled', phase);
-    assert.notEqual(entries.get(dependencyId).status, 'disabled');
-    assert.notEqual(entries.get(other).status, 'disabled');
-  }
-});
-
-test('windows with an outdated view of the storage bring back no markers', async () => {
-  // Each process has a copy, and hears of what the others write after a while.
-  const shared = memory();
-  const { alive, page } = windows();
-  const copies = [];
-  const process = () => {
-    const copy = memory();
-    shared.keys().forEach(key => copy.setItem(key, shared.getItem(key)));
-    copies.push(copy);
-    const send = change => {
-      change(shared);
-      copies
-        .filter(other => other !== copy)
-        .forEach(other => setTimeout(() => change(other), 10));
-    };
-    return {
-      ...copy,
-      setItem(key, value) {
-        copy.setItem(key, value);
-        send(storage => storage.setItem(key, value));
-      },
-      removeItem(key) {
-        copy.removeItem(key);
-        send(storage => storage.removeItem(key));
-      },
-    };
-  };
-  const plugins = [dependencyId, id, other];
-  for (let round = 0; round < 3; round++) {
-    const runtimes = await Promise.all(
-      Array.from({ length: 6 }, async (_, index) => {
-        await wait(index * 2);
-        const runtime = createHost({
-          storage: process(),
-          page: page({ lateMs: 30 }),
-        });
-        await runtime.load(
-          plugins.map(key =>
-            fixture(key, onStartup, { activate: () => wait(3) })
-          )
-        );
-        await runtime.start();
-        return runtime;
-      })
+  let entry;
+  for (let start = 0; start <= maxFailed; start++) {
+    const pages = { window: `w${start}`, previous: `w${start - 1}` };
+    assert.notEqual(entry?.status, 'disabled');
+    const runtime = await launch(
+      plugins,
+      ({ finish }) => start === maxFailed && finish(),
+      pages
     );
-    await wait(100);
-    for (const { entries } of runtimes) {
-      assert.deepEqual(
-        plugins.map(key => [entries.get(key).status, entries.get(key).crashes]),
-        plugins.map(() => ['active', 0])
-      );
-    }
-    assert.deepEqual(
-      shared.keys().filter(key => /^(starting|crashes):/.test(key)),
-      []
-    );
+    entry = runtime.entries.get(id);
   }
-  assert.equal(alive.size, 0);
-});
-
-test('one unfinished start counts once, however many windows find it', async () => {
-  const storage = memory();
-  const { alive, page } = windows();
-  const open = async activate => {
-    const runtime = createHost({ storage, page: page(), timeout: 3000 });
-    await runtime.load([fixture(id, onStartup, { activate })]);
-    runtime.start().catch(assert.fail);
-    return runtime;
-  };
-  await open(forever);
-  await tick();
-  const end = snapshot(storage);
-  alive.clear();
-  const first = await open(() => {});
-  // The next window has not heard yet that this marker was dealt with.
-  const crash = storage.getItem(`crashes:${id}`);
-  end();
-  storage.setItem(`crashes:${id}`, crash);
-  const second = await open(() => {});
-  assert.equal(first.entries.get(id).crashes, 1);
-  assert.equal(second.entries.get(id).crashes, 1);
+  // Nobody can tell this from a user who does it.
+  assert.deepEqual([entry.status, entry.kept], ['disabled', 'held']);
 });
 
 test('a command starts its plugin at once while others are being checked', async () => {
-  const storage = memory();
-  const { alive, page } = windows();
-  const command = { id: `${other}.run`, title: 'Run' };
-  const open = async activate => {
-    const runtime = createHost({
-      storage,
-      page: page({ settleMs: 1000 }),
-      timeout: 3000,
-    });
-    await runtime.load([
-      fixture(id, onStartup, { activate }),
-      fixture(
-        other,
-        { ...onStartup, contributes: { commands: [command] } },
-        { activate: ctx => ctx.commands.register(command.id, () => 'done') }
-      ),
-    ]);
-    await runtime.start();
-    return runtime;
+  const files = disk();
+  const phases = { phase: 'activate', approval: 'sha256:fixture' };
+  files.saved.state = {
+    suspects: { [id]: phases, [other]: phases },
   };
-  await open(() => {});
-  await tick();
-  const end = snapshot(storage);
-  await wait(1100);
-  end();
-  alive.clear();
-  const runtime = await open(() => {});
+  const command = { id: `${other}.run`, title: 'Run' };
+  const runtime = createHost({ page: page({ files, settleMs: 1000 }) });
+  await runtime.load([
+    fixture(id, onStartup),
+    fixture(
+      other,
+      { ...onStartup, contributes: { commands: [command] } },
+      { activate: ctx => ctx.commands.register(command.id, () => 'done') }
+    ),
+  ]);
+  await runtime.start();
   assert.equal(runtime.entries.get(other).status, 'configured');
   assert.equal(await runtime.execute(command.id), 'done');
+});
+
+test('the settings of one plugin start only that one', async () => {
+  const slot = key => ({
+    contributes: {
+      slots: [{ id: `${key}.settings`, slot: 'settings', title: 'Settings' }],
+    },
+  });
+  const runtime = createHost();
+  await runtime.load([fixture(id, slot(id)), fixture(other, slot(other))]);
+  assert.deepEqual(runtime.errors, []);
+  const statuses = () =>
+    [id, other].map(key => runtime.entries.get(key).status);
+  // A place for a slot can be there before the plugins run.
+  await runtime.fire('onSlot:settings', id);
+  await runtime.start();
+  assert.deepEqual(statuses(), ['active', 'configured']);
+  await runtime.fire('onSlot:settings');
+  assert.deepEqual(statuses(), ['active', 'active']);
 });

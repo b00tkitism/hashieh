@@ -74,8 +74,8 @@ export function PluginSlot({
 }) {
   const version = usePluginRevision();
   useEffect(() => {
-    host?.fire('onSlot:' + id).catch(console.error);
-  }, [id, version]);
+    host?.fire('onSlot:' + id, owner).catch(console.error);
+  }, [id, owner, version]);
   if (!host) {
     return null;
   }

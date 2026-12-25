@@ -120,9 +120,9 @@ const css = `
 .affine-ext-toasts.affine-ext-toasts button:focus-visible { outline: 2px solid var(--affine-v2-button-primary, #1e96eb); outline-offset: -2px }
 .affine-ext-toasts.affine-ext-toasts .ext-toast-action { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto; overflow-wrap: anywhere }
 @media (pointer: coarse), (max-width: 640px) {
-  /* At the top, clear of the navigation, the keyboard and the buttons of a sheet. */
+  /* Clear of the page's header, its navigation, the keyboard and the buttons of a sheet. */
   .affine-ext-toasts.affine-ext-toasts {
-    inset-block: calc(8px + var(--ext-toast-shift, 0px) + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) auto;
+    inset-block: calc(56px + var(--ext-toast-shift, 0px) + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) auto;
     inset-inline: 12px;
     width: auto;
     max-width: 480px;

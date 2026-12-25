@@ -409,7 +409,7 @@ test('Settings can allow a server that the user refused', async t => {
   assert.equal((await context.net.fetch('https://nas.local/')).status, 200);
 });
 
-test('decisions end with an update, a removal and another approval', async t => {
+test('decisions last until a version asks for more, or the plugin is removed', async t => {
   browser(t);
   const storage = memory();
   const answers = user();
@@ -421,24 +421,26 @@ test('decisions end with an update, a removal and another approval', async t => 
   assert.equal(restarted.context.permissions.has('storage'), true);
   assert.equal(restarted.context.permissions.has('net:nas.local'), true);
 
-  const updated = createHost({ ...answers, storage });
-  await updated.load([
-    {
-      ...fixture(
-        id,
-        { capabilities: ['net'], ...changes },
-        {
-          activate: context => context,
-        }
-      ),
-      approval: 'sha256:next',
-    },
-  ]);
-  await updated.start();
-  const { permissions } = await updated.activate(id);
-  assert.equal(permissions.has('storage'), false);
-  assert.equal(permissions.has('net:nas.local'), false);
-  assert.equal(permissions.has('net'), true);
+  const update = async (more, approval) => {
+    const manifest = { capabilities: ['net'], ...changes, ...more };
+    const updated = createHost({ ...answers, storage });
+    const plugin = { activate: context => context };
+    await updated.load([{ ...fixture(id, manifest, plugin), approval }]);
+    // What the question about the update says.
+    const next = updated.entries.get(id).manifest;
+    const resets = restarted.runtime.grants.isResetBy(next, approval);
+    await updated.start();
+    const { permissions } = await updated.activate(id);
+    assert.equal(permissions.has('net'), true);
+    assert.equal(permissions.has('net:nas.local'), !resets);
+    return ['storage', 'net:nas.local'].filter(name => permissions.has(name));
+  };
+  const all = ['storage', 'net:nas.local'];
+  assert.deepEqual(await update({}, 'sha256:same'), all);
+  const less = { optionalCapabilities: [] };
+  assert.deepEqual(await update(less, 'sha256:less'), ['net:nas.local']);
+  const more = { optionalCapabilities: ['storage', 'comments.read'] };
+  assert.deepEqual(await update(more, 'sha256:more'), []);
 
   restarted.runtime.grants.clear(id);
   assert.equal(storage.getItem(`grants:${id}`), null);

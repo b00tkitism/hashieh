@@ -6,7 +6,7 @@ import type { PageCrashes } from '../types/preload';
 import type { AIAdapter } from './ai';
 import type { AIEditAdapter } from './ai-edits';
 import type { AIReview } from './ai-proposals';
-import type { Page } from './boot-guard';
+import type { KeptOff, Page } from './boot-guard';
 import type { createContext } from './context';
 import type { DatabaseExtensions } from './database-views';
 import type { ExtensionRegistry } from './extension-registry';
@@ -199,8 +199,8 @@ export type Entry = {
   unread?: boolean;
   /** Starts in a row that its own code failed. */
   failures: number;
-  /** Starts in a row that ended without a result. */
-  crashes: number;
+  /** Why it stays off after starts at which the app broke. */
+  kept?: KeptOff;
   generation: number;
 };
 
@@ -231,8 +231,6 @@ export type Options = {
   page?: Page;
   /** On desktop: note crashes of this page, and tell of earlier ones. */
   watchPage?: (page: string) => Promise<PageCrashes>;
-  /** On desktop: write the storage to the disk soon. */
-  saveStorage?: () => Promise<void>;
   /**
    * How long a start waits for plugin files, in milliseconds, before the app
    * opens without the plugins that are not ready. Defaults to 8 seconds.

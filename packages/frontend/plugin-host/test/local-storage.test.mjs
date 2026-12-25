@@ -1791,6 +1791,7 @@ test('device values and settings report changes from another window', async t =>
     removeItem: key => saved.delete(key),
   };
   const { accountStorage } = await loadModule('../src/startup.ts', {
+    BUILD_CONFIG: {},
     localStorage,
     window,
   });

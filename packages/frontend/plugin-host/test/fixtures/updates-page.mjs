@@ -10,6 +10,7 @@ import {
   setSourceEnabled,
 } from '../../src/startup';
 import { connectUpdates } from '../../src/update-notices';
+import { speak } from './updates-i18n.mjs';
 import { connect } from './updates-runtime.mjs';
 
 const safe = new URLSearchParams(location.search).has('safe');
@@ -46,13 +47,12 @@ if (!safe) {
     },
   });
 }
-const settings = document.querySelector('main');
-const open = () => {
-  settings.hidden = false;
-};
+const settings = createRoot(document.querySelector('main'));
+const open = () => settings.render(createElement(PluginSettings));
 if (!safe) {
   connectUpdates(runtime, open);
 }
-settings.hidden = !location.hash && !safe;
-createRoot(settings).render(createElement(PluginSettings));
-Object.assign(window, { runtime, ready: true });
+if (location.hash || safe) {
+  open();
+}
+Object.assign(window, { runtime, speak, ready: true });

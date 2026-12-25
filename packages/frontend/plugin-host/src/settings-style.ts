@@ -164,6 +164,13 @@ export const settingsStyle = `
 .ext-settings .ext-line {
   margin: 20px 0 6px;
 }
+/* A long text leaves its button no room beside it on a phone. */
+.ext-settings .ext-line:has(> p) {
+  flex-wrap: wrap;
+}
+.ext-settings .ext-line > p {
+  flex: 1 1 240px;
+}
 .ext-settings .ext-line input {
   flex: 1;
 }

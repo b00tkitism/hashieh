@@ -12,19 +12,50 @@ export const memory = () => {
   };
 };
 
+/**
+ * What the workers of all pages write to the disk, without a browser. `end`
+ * takes a page away: its file stays as it was, or with these changes.
+ */
+export function disk() {
+  const files = new Map();
+  const saved = {};
+  const gone = new Set();
+  return {
+    files,
+    saved,
+    witness: name => () => ({
+      note: start => gone.has(name) || files.set(name, { start, open: true }),
+      written: async () => {},
+      async change(change) {
+        if (gone.has(name)) {
+          return;
+        }
+        const others = [...files].filter(([key]) => key !== name);
+        const { state, done = [] } = change(saved.state, new Map(others));
+        saved.state = structuredClone(state);
+        done.forEach(key => files.get(key).open || files.delete(key));
+      },
+    }),
+    end(name, changes) {
+      const { start = { plugins: {} } } = files.get(name) ?? {};
+      gone.add(name);
+      files.set(name, { start: { ...start, ...changes }, open: false });
+    },
+  };
+}
+
 /** A page with nothing to wait for. In the app, plugins stay watched longer. */
-export const page = (changes = {}) => ({
-  window: crypto.randomUUID(),
-  startedAt: Date.now(),
-  seesReloads: true,
-  endsHidden: true,
-  lateMs: 0,
-  settleMs: 0,
-  beatMs: 100,
-  others: async () => new Set(),
-  stay: async () => () => {},
-  ...changes,
-});
+export const page = ({ files = disk(), ...changes } = {}) => {
+  const { window = crypto.randomUUID() } = changes;
+  return {
+    window,
+    witness: files.witness(window),
+    seesReloads: true,
+    endsHidden: true,
+    settleMs: 0,
+    ...changes,
+  };
+};
 
 export const createHost = (options = {}, Type = Host) =>
   new Type({

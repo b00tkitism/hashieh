@@ -35,6 +35,8 @@ export type ReviewItem = {
   change: Change;
   /** It stays turned off. */
   off?: boolean;
+  /** Permissions that the user turned on are off after it. */
+  resets?: boolean;
   /** Who signed this version. */
   publisher?: Publisher;
   /** The key that the account remembers for this plugin. */
@@ -233,6 +235,9 @@ function describe(item: ReviewItem, name: HTMLElement) {
     );
     warning.classList.add('ext-review-warning');
     box.append(warning);
+  }
+  if (item.resets) {
+    box.append(element('p', I18n['com.affine.plugins.review.resets']()));
   }
   box.append(permissionList(permissionTexts(manifest)));
   const differences = requirementChanges(previous, manifest);
@@ -452,6 +457,10 @@ export function reviewItems(
               (next?.manifest ?? manifest).version
             ),
         off: !enable,
+        resets: host.grants.isResetBy(
+          next?.manifest ?? manifest,
+          next?.approval ?? source.approval
+        ),
       } satisfies ReviewItem,
     ];
   });

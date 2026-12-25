@@ -1,3 +1,6 @@
+import { I18n } from '@affine/i18n';
+
+import { TranslatedError } from './errors';
 import { limits } from './limits';
 
 // Times are in milliseconds. A file may take `minimum` plus the time its size
@@ -15,14 +18,14 @@ type Cached = Blob | { bytes: ArrayBuffer; type: string } | 404 | 410;
 class FileRejected extends Error {}
 
 /** The server or connection failed, so the file could not be checked. */
-export class DownloadFailed extends Error {
+export class DownloadFailed extends TranslatedError {
   constructor(
-    message: string,
+    message: string | (() => string),
     /** No connection was made at all, as on a device that is offline. */
     readonly unreachable = false,
     options?: ErrorOptions
   ) {
-    super(message, options);
+    super(typeof message === 'string' ? () => message : message, options);
   }
 }
 
@@ -263,7 +266,10 @@ async function download(
     const isUnreachable = !reached && !expired;
     // A browser says no more than "Failed to fetch", whatever the reason was.
     const message = isUnreachable
-      ? `Could not reach ${new URL(url).origin}. Check the address and the connection. If the server has a certificate of its own, this device has to trust it first`
+      ? () =>
+          I18n['com.affine.plugins.unreachable']({
+            server: new URL(url).origin,
+          })
       : cause instanceof Error
         ? cause.message
         : String(cause);

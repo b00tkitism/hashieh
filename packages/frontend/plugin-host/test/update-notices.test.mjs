@@ -225,7 +225,7 @@ test('what only an unticked plugin needs is not ticked either', async t => {
 test('an older and a rebuilt version are named as such', async t => {
   for (const [version, expected] of [
     ['1.1.0', /Newer version/],
-    ['0.9.0', /Older version/],
+    ['0.9.0', /older than the one you have/],
     ['1.0.0', /Same version number, but different files/],
   ]) {
     const device = createDevice(root);
@@ -235,6 +235,30 @@ test('an older and a rebuilt version are named as such', async t => {
     const { host } = await device.start();
     const { dialog, answer } = await review(t, host, host.proposeChanges([id]));
     assert.match(dialog.textContent, expected);
+    dialog.querySelector('button').click();
+    await answer;
+  }
+});
+
+test('an update says when it turns permissions off that the user turned on', async t => {
+  const device = createDevice(root);
+  const asks = (version, ...optionalCapabilities) =>
+    device.release(id, version, { optionalCapabilities });
+  asks('1.0.0', 'storage');
+  await (await device.start()).host.enable(id, true);
+  const { host: first } = await device.start();
+  first.grants.set(first.entries.get(id), ['storage'], true);
+  for (const [version, more, expected] of [
+    ['1.1.0', [], false],
+    ['1.2.0', ['comments.read'], true],
+  ]) {
+    asks(version, 'storage', ...more);
+    const { host } = await device.start();
+    const { dialog, answer } = await review(t, host, host.proposeChanges([id]));
+    const says = dialog.textContent.includes(
+      strings['com.affine.plugins.review.resets']
+    );
+    assert.equal(says, expected, version);
     dialog.querySelector('button').click();
     await answer;
   }

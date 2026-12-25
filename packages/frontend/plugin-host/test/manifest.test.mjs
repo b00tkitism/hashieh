@@ -441,7 +441,7 @@ async function showRows(t, runtime) {
     const button = [...(await row(pluginId)).querySelectorAll('button')].find(
       item =>
         (item.title || item.getAttribute('aria-label') || item.textContent)
-          .split(' ')
+          .split(/:? /)
           .at(0) === label
     );
     assert(button, `${pluginId} has no ${label} button`);
@@ -484,7 +484,7 @@ test('the settings let a user disable a failed plugin and then install its rival
   assert.equal(runtime.entries.get(first).status, 'failed');
   const { press } = await showRows(t, runtime);
   assert.equal(await press(second, 'install'), false);
-  assert.equal(await press(first, 'Disable'), true);
+  assert.equal(await press(first, 'leave-off'), true);
   assert.deepEqual(saved, [[first, false]]);
   const { status, reason } = runtime.entries.get(first);
   assert.deepEqual(

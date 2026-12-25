@@ -3,6 +3,7 @@ import { I18n } from '@affine/i18n';
 import { plainText } from './ai-schema';
 import { asksForServers, type Permission, toolNetwork } from './grants';
 import type { Manifest } from './manifest';
+import { requestedAccess, serverAccess, toolAccess } from './requested-access';
 
 type Capability = Manifest['capabilities'][number];
 
@@ -171,25 +172,6 @@ export function permissionQuestion(manifest: Manifest, permission: Permission) {
     text,
     ...(details.length ? ['', ...details] : []),
   ].join('\n');
-}
-
-const serverAccess = (host: string) =>
-  host === '*' ? 'Servers that you allow' : `Server ${host}`;
-const toolAccess = ({
-  id,
-  kind,
-  network,
-}: Manifest['contributes']['aiTools'][number]) =>
-  `AI action ${id} (${kind}${network ? ', network' : ''})`;
-
-/** What a plugin may do, in a form to compare with another version. */
-export function requestedAccess(manifest: Manifest): string[] {
-  return [
-    ...manifest.capabilities,
-    ...(manifest.optionalCapabilities ?? []).map(key => `${key} (optional)`),
-    ...(manifest.hosts ?? []).map(serverAccess),
-    ...manifest.contributes.aiTools.map(toolAccess),
-  ];
 }
 
 /** What this version may do and the approved one could not. */

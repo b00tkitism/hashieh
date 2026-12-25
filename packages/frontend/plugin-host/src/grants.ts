@@ -2,6 +2,7 @@ import { PluginError, storageError } from './errors';
 import { type Lifetime, Signal } from './lifetime';
 import type { Manifest } from './manifest';
 import type { Entry, Options } from './plugin';
+import { requestedAccess } from './requested-access';
 
 type Capability = Manifest['capabilities'][number];
 
@@ -20,10 +21,16 @@ export type PermissionRequest = {
 
 type State = 'allowed' | 'ask' | 'undeclared';
 
-// The decisions belong to one approved package, so an update asks again.
-// False is a refusal. Work of the plugin alone can never reopen it.
+// The decisions belong to one approved package. An update asks again if it
+// requests more. False is a refusal. Work of the plugin alone can never reopen
+// it.
 type Allowed = Record<string, boolean>;
-type Saved = { approval: string; allowed: Allowed };
+type Saved = {
+  approval: string;
+  allowed: Allowed;
+  /** All that the package requested. Records of older hosts lack it. */
+  requested?: string[];
+};
 
 const prefix = 'net:';
 const storageKey = (id: string) => `grants:${id}`;
@@ -76,6 +83,16 @@ function isCommand(event: Event) {
   );
 }
 
+/** Decisions go on for an update that asks for nothing more. */
+const goesOn = (
+  { approval, requested }: Saved,
+  next: Manifest,
+  nextApproval?: string
+) =>
+  approval === nextApproval ||
+  (!!requested &&
+    requestedAccess(next).every(access => requested.includes(access)));
+
 /** What the user allowed each plugin beyond its installation. */
 export class Grants {
   private readonly changed = new Signal<{ entry: Entry; names: string[] }>();
@@ -120,18 +137,22 @@ export class Grants {
     }
   }
 
-  private read({ manifest, source }: Entry): Allowed {
+  private saved(id: string): Saved | undefined {
     try {
-      const saved: Saved | null = JSON.parse(
-        this.storage.getItem(storageKey(manifest.id)) ?? 'null'
+      return (
+        JSON.parse(this.storage.getItem(storageKey(id)) ?? 'null') ?? undefined
       );
-      if (saved?.approval === source.approval) {
-        return { ...saved.allowed };
-      }
     } catch {
       // Unreadable decisions count as none.
+      return;
     }
-    return {};
+  }
+
+  private read({ manifest, source }: Entry): Allowed {
+    const saved = this.saved(manifest.id);
+    return saved && goesOn(saved, manifest, source.approval)
+      ? { ...saved.allowed }
+      : {};
   }
 
   private allowed(entry: Entry) {
@@ -297,7 +318,11 @@ export class Grants {
     for (const name of net ? ['net', ...names] : names) {
       allowed[name] = allow;
     }
-    const saved: Saved = { approval: entry.source.approval, allowed };
+    const saved: Saved = {
+      approval: entry.source.approval,
+      allowed,
+      requested: requestedAccess(entry.manifest),
+    };
     try {
       this.storage.setItem(
         storageKey(entry.manifest.id),
@@ -324,6 +349,16 @@ export class Grants {
       permission: name as Permission,
       allowed: this.has(entry, name),
     }));
+  }
+
+  /** Whether what the user allowed is off in this version. */
+  isResetBy(next: Manifest, approval?: string) {
+    const saved = this.saved(next.id);
+    return (
+      !!saved &&
+      Object.values(saved.allowed).includes(true) &&
+      !goesOn(saved, next, approval)
+    );
   }
 
   /** Forget a removed plugin. */

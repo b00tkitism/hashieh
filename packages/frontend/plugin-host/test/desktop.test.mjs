@@ -10,7 +10,6 @@ import { loadModule } from './load-module.mjs';
 const calls = [
   'safeMode',
   'watchPage',
-  'saveStorage',
   'secrets',
   'net',
   'waitForCallback',
@@ -166,12 +165,12 @@ test('the main process tells the next start which pages crashed', async t => {
   // Each start of the app loads the module again and reads what is saved.
   const start = async () => {
     const app = Object.assign(new EventEmitter(), { getPath: () => userData });
-    const { saveStorage, watchPageCrashes } = await loadModule(
+    const { watchPageCrashes } = await loadModule(
       '../src/desktop-crashes.ts',
       { setTimeout },
       { electron: { app } }
     );
-    return { app, watch: watchPageCrashes, saveStorage };
+    return { app, watch: watchPageCrashes };
   };
   const { app, watch } = await start();
   const tab = new EventEmitter();
@@ -205,14 +204,4 @@ test('the main process tells the next start which pages crashed', async t => {
   const last = Object.keys((await start()).watch(new EventEmitter(), 'x'));
   assert.equal(last.length, 20);
   assert.equal(last.at(-1), 'many29');
-  // What the page knows about its start is on the disk soon after a change.
-  const { saveStorage } = await start();
-  let writes = 0;
-  const session = { flushStorageData: () => writes++ };
-  for (let round = 1; round <= 2; round++) {
-    saveStorage({ session });
-    saveStorage({ session });
-    t.mock.timers.tick(100);
-    assert.equal(writes, round);
-  }
 });

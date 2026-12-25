@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { app, type Session, type WebContents } from 'electron';
+import { app, type WebContents } from 'electron';
 
 import type { PageCrashes } from '../types/preload';
 
@@ -10,11 +10,7 @@ const maxKept = 20;
 /** A computer that shuts down ends the page first, and then this process. */
 const surviveMs = 2000;
 
-/** Lets the change arrive first, and takes several at once. */
-const saveMs = 100;
-
 const pages = new WeakMap<WebContents, string>();
-const saving = new Set<Session>();
 let isQuitting: boolean | undefined;
 
 const path = () => join(app.getPath('userData'), 'plugin-page-crashes.json');
@@ -35,21 +31,6 @@ function record(page: string, how: PageCrashes[string]) {
     writeFileSync(path(), JSON.stringify(Object.fromEntries(last)));
   } catch (error) {
     console.error('A crash of the page could not be saved', error);
-  }
-}
-
-/**
- * Chromium keeps changes of the local storage in memory for up to a minute.
- * If the user ends a frozen app, the next start would read what was true long
- * before that.
- */
-export function saveStorage({ session }: WebContents) {
-  if (!saving.has(session)) {
-    saving.add(session);
-    setTimeout(() => {
-      saving.delete(session);
-      session.flushStorageData();
-    }, saveMs);
   }
 }
 

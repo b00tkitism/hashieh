@@ -49,9 +49,36 @@ export class PluginError extends Error {
   }
 }
 
+/**
+ * An error that can come before the texts of the app are there. Its message
+ * stays in the language of that moment.
+ */
+export class TranslatedError extends Error {
+  constructor(
+    readonly text: () => string,
+    options?: ErrorOptions
+  ) {
+    super(text(), options);
+  }
+}
+
+/** Text that is made when it is shown. */
+export class LateText {
+  constructor(private readonly text: () => string) {}
+
+  toString() {
+    return this.text();
+  }
+}
+
+export type ErrorTexts = (string | LateText)[];
+
 // Text for people, never empty. String(error) puts the class name first.
 export const errorText = (error: unknown) =>
-  (error instanceof Error && error.message) || String(error) || 'Unknown error';
+  (error instanceof TranslatedError && error.text()) ||
+  (error instanceof Error && error.message) ||
+  String(error) ||
+  'Unknown error';
 
 // Check input with a schema, keeping its message without exposing its class.
 export function parse<T>(

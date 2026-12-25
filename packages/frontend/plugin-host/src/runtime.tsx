@@ -241,7 +241,6 @@ export async function bootPluginHost(
       openExternal,
       net: api?.net ?? native.net,
       watchPage: api?.watchPage,
-      saveStorage: api?.saveStorage,
       askPermission,
       ai: lazyAI(() => affineWorkspace(runtime.binding.require())),
       aiEdits: (...args) =>
@@ -423,10 +422,9 @@ export function PluginStartup() {
           active = false;
           flushWriters()
             .catch(console.error)
-            .finally(() => {
-              runtime.guard.leave();
-              location.reload();
-            });
+            .then(() => runtime.guard.leave())
+            .then(() => location.reload())
+            .catch(console.error);
         },
         onDataAccount(account, flavour) {
           const workspaces = (list?.workspaces$.value ?? [])
