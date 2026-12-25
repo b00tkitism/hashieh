@@ -2647,6 +2647,43 @@ describe('AIChatRuntime', () => {
     );
   });
 
+  test.each([
+    ['takes the place of one that Stop kept from the server', false],
+    ['follows one that the server has', true],
+  ])('the next question %s', async (_, isCreated) => {
+    const request = createRequest({
+      executeAction: vi.fn(async (_action, { input, signal, ...options }) => {
+        if (input === 'second')
+          return (async function* () {
+            yield 'answer';
+          })();
+        if (isCreated) options.onMessageCreated?.('first-message');
+        return await new Promise<never>((_resolve, reject) =>
+          signal?.addEventListener('abort', () => reject(signal.reason))
+        );
+      }),
+    });
+    const runtime = createRuntime(request);
+    await runtime.dispatch({ type: 'initialize' });
+    const first = runtime.dispatch({ type: 'send', input: 'first' });
+    await waitUntil(() => {
+      expect(request.executeAction).toHaveBeenCalled();
+    });
+    await runtime.dispatch({ type: 'stop' });
+    await first;
+    const shown = () =>
+      runtime.getSnapshot().messages.map(message => message.content);
+    expect(shown()).toEqual(['first', '']);
+
+    await runtime.dispatch({ type: 'send', input: 'second' });
+    expect(shown()).toEqual([
+      ...(isCreated ? ['first', ''] : []),
+      'second',
+      'answer',
+    ]);
+    runtime.dispose();
+  });
+
   test('clearError resets error status', async () => {
     const error = new Error('network failed');
     const runtime = createRuntime(

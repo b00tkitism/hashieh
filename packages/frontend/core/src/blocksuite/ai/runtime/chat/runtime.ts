@@ -95,6 +95,7 @@ export class AIChatRuntime {
     sessionId: string | null;
     isScopeCurrent: () => boolean;
     message?: CreatedChatMessage;
+    isStopped?: boolean;
     /**
      * An answer started. Retry only asks for another one, but the composer still
      * holds what was sent until an answer is complete.
@@ -891,6 +892,16 @@ export class AIChatRuntime {
     const { content, focusSelectors, sourceCheck } = prepared;
     if (!content.trim() || !(retryExisting || this.snapshot.uiPolicy.canSend))
       return;
+    // Stop left it in the input, and nobody else has it: the next question takes
+    // its place, or it would be on the screen until the chat is loaded again.
+    const unsent = this.getRetrySend();
+    const kept =
+      unsent?.isStopped && !unsent.message && !unsent.prepared.isolated
+        ? this.snapshot.messages.slice(
+            0,
+            this.snapshot.messages.lastIndexOf(unsent.userMessage)
+          )
+        : this.snapshot.messages;
     const { seq, signal } = this.beginRequest();
     if (signal.aborted) return;
     this.commit({
@@ -900,7 +911,7 @@ export class AIChatRuntime {
       messages: retryExisting
         ? this.resetLastAssistantMessage(this.snapshot.messages)
         : [
-            ...this.snapshot.messages,
+            ...kept,
             this.createMessage('user', content, {
               attachments: prepared.options.attachmentPreviews,
               ...prepared.options.userInfo,
@@ -1311,6 +1322,8 @@ export class AIChatRuntime {
     const { answer } = this;
     const isAnswering = !this.snapshot.uiPolicy.canSend;
     const stopped = this.snapshot.messages.at(-1);
+    const question = this.getRetrySend();
+    if (question && isAnswering) question.isStopped = true;
     const seq = this.cancelRequest();
     if (answer && isAnswering)
       this.stopAtServer(answer).catch(error =>
