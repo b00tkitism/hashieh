@@ -231,6 +231,64 @@ describe('pasting the block of a plugin that is present', () => {
     ]);
   });
 
+  describe('text of a line with records', () => {
+    let source: string;
+    beforeEach(() => {
+      source = add('Paris is nice');
+      setRecord(doc, source, 'kept');
+    });
+
+    async function copyText(index: number, length: number) {
+      const { std } = editor;
+      await vi.waitFor(() => expect(std.view.getBlock(source)).toBeTruthy());
+      std.selection.setGroup('note', [
+        std.selection.create(TextSelection, {
+          from: { blockId: source, index, length },
+          to: null,
+        }),
+      ]);
+      const slice = Slice.fromModels(doc, [doc.getModelById(source)!]);
+      await std.clipboard.copy(slice);
+      await vi.waitFor(() => expect(written).toBeDefined());
+    }
+
+    test('takes them along to an empty line, and Undo takes them back', async () => {
+      const target = add('');
+      await copyText(0, 13);
+      doc.captureSync();
+      await paste(target, 0);
+      expect(tree()).toEqual(['Paris is nice', 'Paris is nice']);
+      const [, pasted] = note.children;
+      expect(getRecord(doc, pasted.id)).toBe('kept');
+      doc.undo();
+      expect(tree()).toEqual(['Paris is nice', '']);
+      expect(getRecord(doc, note.children[1].id)).toBeUndefined();
+      doc.redo();
+      expect(getRecord(doc, note.children[1].id)).toBe('kept');
+    });
+
+    test('takes nothing along into other text, or as a part', async () => {
+      const [target, empty] = [add('last'), add('')];
+      await copyText(0, 13);
+      await paste(target, 2);
+      expect(getRecord(doc, target)).toBeUndefined();
+      await copyText(0, 5);
+      written = undefined;
+      await copyText(0, 5);
+      await paste(empty, 0);
+      expect(tree()).toEqual(['Paris is nice', 'laParis is nicest', 'Paris']);
+      expect(getRecord(doc, note.children[2].id)).toBeUndefined();
+    });
+
+    test('leaves a line alone that has records', async () => {
+      const target = add('');
+      setRecord(doc, target, 'own');
+      await copyText(0, 13);
+      await paste(target, 0);
+      expect(getRecord(doc, note.children[1].id)).toBe('own');
+    });
+  });
+
   test('a table does not receive the text after the caret', async () => {
     const line = add('one');
     const table = doc.addBlock('affine:database', {}, note);

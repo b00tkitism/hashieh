@@ -21,10 +21,12 @@ export const transferHooks = {
   // The editor copied block `id` to the new block `copyId` without a snapshot,
   // for example with "Duplicate". Runs in the same Undo step.
   afterCopy: new Set<(doc: Doc, id: string, copyId: string) => void>(),
-  // An editor created block `id` from a snapshot by itself. The snapshot
-  // middlewares only see blocks that a Transformer creates.
+  // An editor created block `id` from a snapshot by itself, or put the text of
+  // the snapshot in the empty line `id`. The snapshot middlewares only see
+  // blocks that a Transformer creates. `fromDoc` is the document of the original,
+  // if that is known.
   afterRebuild: new Set<
-    (doc: Doc, id: string, snapshot: BlockSnapshot) => void
+    (doc: Doc, id: string, snapshot: BlockSnapshot, fromDoc?: string) => void
   >(),
   // A store could not finish a write. It only logs that, and what was done
   // already stays. Throw the error to let the caller of the store know.

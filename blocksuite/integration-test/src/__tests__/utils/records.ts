@@ -1,8 +1,8 @@
 import {
+  pasteBlockData,
   recordMaps,
   removeBlockData,
   replaceBlockData,
-  restoreBlockData,
   snapshotMiddleware,
 } from '@affine-ext/host/snapshot';
 import type { BlockStdScope } from '@blocksuite/std';
@@ -28,7 +28,7 @@ export function installRecords(std: BlockStdScope) {
   transferHooks.beforeDelete.add(removeBlockData);
   transferHooks.beforeReplace.add(replaceBlockData);
   transferHooks.afterCopy.add(replaceBlockData);
-  transferHooks.afterRebuild.add(restoreBlockData);
+  transferHooks.afterRebuild.add(pasteBlockData);
   transferHooks.snapshots.add(middleware);
   std.clipboard.use(mounted);
   spaceDoc.on('beforeObserverCalls', scope);
@@ -36,7 +36,7 @@ export function installRecords(std: BlockStdScope) {
     transferHooks.beforeDelete.delete(removeBlockData);
     transferHooks.beforeReplace.delete(replaceBlockData);
     transferHooks.afterCopy.delete(replaceBlockData);
-    transferHooks.afterRebuild.delete(restoreBlockData);
+    transferHooks.afterRebuild.delete(pasteBlockData);
     transferHooks.snapshots.delete(middleware);
     std.clipboard.unuse(mounted);
     spaceDoc.off('beforeObserverCalls', scope);

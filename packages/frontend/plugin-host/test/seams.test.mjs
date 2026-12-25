@@ -133,6 +133,12 @@ const seams = {
     'afterRebuild',
   ],
   '../../blocksuite/framework/store/src/transformer/type.ts': ['pluginData'],
+  '../../blocksuite/affine/shared/src/adapters/middlewares/paste.ts': [
+    'afterRebuild',
+  ],
+  '../../blocksuite/affine/shared/src/adapters/middlewares/copy.ts': [
+    'pluginData',
+  ],
   '../../blocksuite/affine/blocks/root/src/edgeless/clipboard/command.ts': [
     'afterRebuild',
   ],

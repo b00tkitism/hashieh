@@ -142,6 +142,38 @@ test('paste and page copies map every new ID to its original', async t => {
   );
 });
 
+test('an empty line takes over what plugins saved with a pasted one', t => {
+  const { store, note, paragraphs, transfers } = setup(t);
+  const add = () =>
+    store.addBlock('affine:paragraph', { text: new host.Text() }, note);
+  const saved = {
+    id: 'gone',
+    pluginData: {
+      [`ext:${id}:records`]: { n: 7, only: 'theirs' },
+      'ext:org.example.other:records': { x: 1 },
+    },
+  };
+  const entries = (key, namespace = `ext:${id}`) =>
+    store.spaceDoc.getMap(`${namespace}:${key}`).toJSON();
+  const [empty, second] = [add(), add()];
+  store.transact(() =>
+    host.pasteBlockData(store.spaceDoc, empty, saved, 'elsewhere')
+  );
+  store.transact(() =>
+    host.pasteBlockData(store.spaceDoc, second, saved, store.spaceDoc.guid)
+  );
+  assert.deepEqual(entries(empty), { n: 7, only: 'theirs' });
+  assert.deepEqual(transfers(), [
+    { from: 'gone', to: empty, reason: 'paste', fromDoc: 'elsewhere' },
+    { from: 'gone', to: second, reason: 'paste' },
+  ]);
+  // A line that has something of the same plugin keeps that, as a whole.
+  const [taken] = paragraphs;
+  store.transact(() => host.pasteBlockData(store.spaceDoc, taken, saved));
+  assert.deepEqual(entries(taken), { n: 0 });
+  assert.deepEqual(entries(taken, 'ext:org.example.other'), { x: 1 });
+});
+
 test('an imported archive reports how its IDs were remapped', async t => {
   const { store, note, paragraphs, job, transfers, events, open } = setup(t);
   const snapshot = JSON.parse(

@@ -43,6 +43,18 @@ const sliceText = (slots: TransformerSlots, std: EditorHost['std']) => {
       const text = std.selection.find(TextSelection);
       const { content } = payload.snapshot;
       const [block] = content;
+      const { from, to } = text ?? {};
+      const line = from && std.store.getBlock(from.blockId)?.model.text;
+      // A few words of a line are text. They do not take its metadata along.
+      if (
+        !to &&
+        content.length === 1 &&
+        block.id === from?.blockId &&
+        line &&
+        from.length < line.length
+      ) {
+        delete block.pluginData;
+      }
       // The user selected text inside a plugin block, not the block. A paste
       // must not create a second block that holds a part of the text.
       if (

@@ -27,6 +27,7 @@ import {
   isPluginFlavour,
   type SliceSnapshot,
   type Text,
+  transferHooks,
   type TransformerMiddleware,
 } from '@blocksuite/store';
 import * as Y from 'yjs';
@@ -632,6 +633,21 @@ class PasteTr {
   }
 
   merge() {
+    const { firstSnapshot: first, lineLength, snapshot } = this;
+    const { model } = this.pointState;
+    this._merge();
+    // An empty line takes the place of the pasted one, with its metadata.
+    if (first?.pluginData && !lineLength && !this._isCode()) {
+      const { store } = this.std;
+      store.transact(() => {
+        transferHooks.afterRebuild.forEach(fn =>
+          fn(store.spaceDoc, model.id, first, snapshot.pageId)
+        );
+      });
+    }
+  }
+
+  private _merge() {
     if (this.firstSnapshot === this.lastSnapshot) {
       this._mergeSingle();
       return;

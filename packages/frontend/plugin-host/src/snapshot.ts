@@ -91,14 +91,35 @@ export function duplicateBlockData(doc: Y.Doc, from: string, to: string) {
   noteTransfer(doc, { from, to, reason: 'duplicate' });
 }
 
-/** The editor itself made block `id` from a snapshot. */
-export function pasteBlockData(doc: Y.Doc, id: string, snapshot: object) {
-  restoreBlockData(doc, id, snapshot);
+/**
+ * The editor itself made block `id` from a snapshot, or put its text in the
+ * empty line `id`. What plugins have for that line stays, because the keys of
+ * two cards must not mix.
+ */
+export function pasteBlockData(
+  doc: Y.Doc,
+  id: string,
+  snapshot: object,
+  fromDoc?: string
+) {
+  const { pluginData = {} } = snapshot as Extra;
+  const added = Object.entries(pluginData).filter(([key]) => {
+    const [namespace] = key.split(/:(?:records|texts)$/);
+    return (
+      namespace === blockRefs ||
+      !(
+        recordMaps(doc, namespace, id).length ||
+        textsOf(doc, id, namespace.slice(4)).length
+      )
+    );
+  });
+  restoreBlockData(doc, id, { pluginData: Object.fromEntries(added) });
   const from = (snapshot as { id?: unknown }).id;
   noteTransfer(doc, {
     ...(typeof from === 'string' ? { from } : {}),
     to: id,
     reason: 'paste',
+    ...(fromDoc !== undefined && fromDoc !== doc.guid ? { fromDoc } : {}),
   });
 }
 

@@ -2,6 +2,7 @@
 export {
   convertBlockData,
   duplicateBlockData,
+  pasteBlockData,
   snapshotMiddleware,
 } from '../src/snapshot';
 export { WorkspaceBinding } from '../src/workspace';
