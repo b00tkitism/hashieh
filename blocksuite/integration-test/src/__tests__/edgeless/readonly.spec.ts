@@ -12,12 +12,22 @@ import * as Y from 'yjs';
 import {
   drag,
   pointerdown,
-  pointermove,
+  pointermove as hover,
   pointerup,
   wait,
 } from '../utils/common.js';
 import { addNote, getDocRootBlock } from '../utils/edgeless.js';
 import { setupEditor } from '../utils/setup.js';
+
+/** Move while the button or the finger is down. */
+const pointermove: typeof hover = (target, position, options) =>
+  hover(target, position, {
+    buttons: 1,
+    isPrimary: true,
+    pointerId: 1,
+    pointerType: 'mouse',
+    ...options,
+  });
 
 describe('read-only board', () => {
   let root: EdgelessRootBlockComponent;
@@ -150,7 +160,6 @@ describe('read-only board', () => {
       // Without a reload.
       doc.readonly = false;
       expect(toolName()).toBe('default');
-      expect(doc.canRedo).toBe(false);
       root.gfx.selection.set({ elements: [id] });
       drag(root.host, at, { x: 260, y: 260 });
       await wait(50);
@@ -259,7 +268,6 @@ describe('read-only board', () => {
     expect(toolName()).toBe('pan');
     doc.readonly = false;
     expect(toolName()).toBe('default');
-    expect(doc.canRedo).toBe(false);
   });
 
   test.each(['resize', 'rotate'] as const)('a %s ends', async kind => {
@@ -314,6 +322,102 @@ describe('read-only board', () => {
     expect(place(id)).toBe('[240,250,100,100]');
     doc.readonly = true;
     expect(place(id)).toBe('[140,150,100,100]');
+  });
+
+  describe('what is done stays', () => {
+    const finger = (pointerId: number) => ({
+      isPrimary: true,
+      pointerId,
+      pointerType: 'touch',
+    });
+    const dragged = '[210,210,100,100]';
+    let id: string;
+
+    /** Draws two shapes and drags the first one. */
+    const work = async (options = finger(12)) => {
+      shape('[400,150,100,100]');
+      doc.captureSync();
+      shape('[550,150,100,100]');
+      await wait(50);
+      root.gfx.selection.set({ elements: [id] });
+      pointerdown(root.host, at, options);
+      for (const by of [0, 20, 40, 60]) {
+        pointermove(root.host, { x: at.x + by, y: at.y + by }, options);
+      }
+      pointerup(root.host, { x: 260, y: 260 }, options);
+      await wait(100);
+      expect(place(id)).toBe(dragged);
+    };
+
+    const switchOnAndOff = async () => {
+      const before = saved();
+      doc.readonly = true;
+      await wait(50);
+      expect(saved()).toEqual(before);
+      doc.readonly = false;
+      await wait(50);
+      expect(saved()).toEqual(before);
+    };
+
+    beforeEach(async () => {
+      id = things.shape();
+      doc.captureSync();
+      await wait(50);
+    });
+
+    // The panel of the AI and the editor of a formula do this.
+    test.each(['pointerup', 'pointercancel'])(
+      'after a tap on a panel that stops %s',
+      async type => {
+        const panel = document.createElement('div');
+        root.host.append(panel);
+        panel.addEventListener(type, event => event.stopPropagation());
+        pointerdown(panel, { x: 0, y: 0 }, finger(11));
+        panel.dispatchEvent(
+          new PointerEvent(type, { bubbles: true, ...finger(11) })
+        );
+        panel.remove();
+        // Without a further finger, which would start anew.
+        shape('[400,150,100,100]');
+        await wait(50);
+        await switchOnAndOff();
+      }
+    );
+
+    test('after a finger whose end nobody has seen', async () => {
+      pointerdown(root.host, { x: 700, y: 500 }, finger(11));
+      await work();
+      await switchOnAndOff();
+    });
+
+    test('after a click whose end a menu of the browser has taken', async () => {
+      pointerdown(root.host, { x: 700, y: 500 });
+      hover(root.host, { x: 710, y: 500 });
+      shape('[400,150,100,100]');
+      await wait(50);
+      await switchOnAndOff();
+    });
+
+    test('and only the drag that is going on is taken back', async () => {
+      doc.resetHistory();
+      pointerdown(root.host, { x: 700, y: 500 }, finger(11));
+      await work();
+      const before = saved();
+      pointerdown(root.host, { x: 260, y: 260 }, finger(13));
+      for (const x of [260, 300, 340, 380]) {
+        pointermove(root.host, { x, y: 260 }, finger(13));
+      }
+      await wait();
+      const further = place(id);
+      expect(further).not.toBe(dragged);
+      doc.readonly = true;
+      await wait(50);
+      expect(saved()).toEqual(before);
+      // Nothing is lost for good.
+      doc.readonly = false;
+      doc.redo();
+      expect(place(id)).toBe(further);
+    });
   });
 
   test('nothing is pasted', async () => {

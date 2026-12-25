@@ -51,12 +51,17 @@ export function followReadonly({
   let drag: { last: PointerEvent; steps: number } | null = null;
 
   const onDown = (event: PointerEvent) => {
-    if (drag || store.readonly) return;
+    if (store.readonly) return;
+    // A first finger or button means that no earlier one is still down.
+    if (drag && !event.isPrimary) return;
     store.captureSync();
     drag = { last: event, steps: undoManager.undoStack.length };
   };
   const onMove = (event: PointerEvent) => {
-    if (drag?.last.pointerId === event.pointerId) drag.last = event;
+    if (drag?.last.pointerId !== event.pointerId) return;
+    // It was lifted where the page did not see it, as over a menu of the browser.
+    if (event.buttons === 0) drag = null;
+    else drag.last = event;
   };
   const onUp = (event: PointerEvent) => {
     if (drag?.last.pointerId === event.pointerId) drag = null;
@@ -79,14 +84,14 @@ export function followReadonly({
       })
     );
     drag = null;
-    if (undoManager.undoStack.length <= steps) return;
     while (undoManager.undoStack.length > steps) history.undo();
-    undoManager.clear(false, true);
   };
 
+  // Before any element, because some stop these events. A drag that seems to go on
+  // would take back all that has been done since.
   window.addEventListener('pointermove', onMove, true);
-  window.addEventListener('pointerup', onUp);
-  window.addEventListener('pointercancel', onUp);
+  window.addEventListener('pointerup', onUp, true);
+  window.addEventListener('pointercancel', onUp, true);
   host.addEventListener('pointerdown', onDown, true);
 
   const stop = store.readonly$.subscribe(readonly => {
@@ -110,8 +115,8 @@ export function followReadonly({
   return () => {
     stop();
     window.removeEventListener('pointermove', onMove, true);
-    window.removeEventListener('pointerup', onUp);
-    window.removeEventListener('pointercancel', onUp);
+    window.removeEventListener('pointerup', onUp, true);
+    window.removeEventListener('pointercancel', onUp, true);
     host.removeEventListener('pointerdown', onDown, true);
   };
 }
