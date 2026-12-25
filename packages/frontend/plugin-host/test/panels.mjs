@@ -223,6 +223,156 @@ test('messages leave the navigation and the buttons of a sheet free on a phone',
   assert(box.x >= 0 && box.x + box.width <= 390);
 });
 
+// The controls of the open dialog with any part under a message.
+const covered = page =>
+  page.evaluate(() => {
+    const root = document.querySelector('.affine-ext-toasts');
+    const { left, top, right, bottom } = root.getBoundingClientRect();
+    const dialog = [...document.querySelectorAll('dialog[open],.app-modal')].at(
+      -1
+    );
+    const view = dialog.getBoundingClientRect();
+    return [...dialog.querySelectorAll('button,input')]
+      .filter(control => {
+        const box = control.getBoundingClientRect();
+        return (
+          !root.contains(control) &&
+          Math.min(box.right, right) > Math.max(box.left, left) &&
+          Math.min(box.bottom, bottom, view.bottom) >
+            Math.max(box.top, top, view.top)
+        );
+      })
+      .map(control => control.textContent || control.tagName);
+  });
+
+for (const [width, height] of [
+  [390, 800],
+  // The smallest window of the desktop app is 640 wide and 480 high.
+  [641, 480],
+  [800, 600],
+  [1000, 700],
+]) {
+  test(`messages never lie over the buttons of a dialog at ${width}x${height}`, async t => {
+    for (const count of [1, 3]) {
+      for (const before of [true, false]) {
+        for (const kind of [
+          'confirm',
+          'long',
+          'panel',
+          'fullscreen',
+          'popover',
+        ]) {
+          const page = await open(t, { viewport: { width, height } });
+          await page.evaluate(
+            ({ kind, count, before }) => {
+              const messages = () => {
+                for (let i = 0; i < count; i++) {
+                  ui.notify(
+                    `Updates need your approval. Paused until you decide: Board ${i}`,
+                    {
+                      kind: 'warning',
+                      durationMs: null,
+                      action: { label: 'Review', run() {} },
+                    }
+                  );
+                }
+              };
+              if (before) {
+                messages();
+              }
+              if (kind === 'confirm') {
+                void ui.confirm('Delete this card?');
+              } else if (kind === 'long') {
+                void ui.confirm({
+                  title: 'Delete this board?',
+                  message: 'All of its cards go away with it. '.repeat(12),
+                });
+              } else {
+                ui.openPanel(
+                  'Board',
+                  el => {
+                    el.innerHTML =
+                      '<p>Text</p>'.repeat(30) +
+                      '<div class="ext-footer"><button>Cancel</button><button>Save</button></div>';
+                    return { dispose() {} };
+                  },
+                  { presentation: kind === 'panel' ? 'dialog' : kind }
+                );
+              }
+              if (!before) {
+                messages();
+              }
+            },
+            { kind, count, before }
+          );
+          await frames(page);
+          const name = `${kind}, ${count}, ${before ? 'before' : 'after'}`;
+          assert.deepEqual(await covered(page), [], name);
+          // At the end of a long text are the buttons that answer it.
+          await page.evaluate(() => {
+            const dialog = [...document.querySelectorAll('dialog[open]')].at(
+              -1
+            );
+            for (const part of dialog.querySelectorAll('.ext-content')) {
+              part.scrollTop = part.scrollHeight;
+            }
+          });
+          await page.waitForTimeout(100);
+          assert.deepEqual(await covered(page), [], `${name}, scrolled`);
+          // A message that nobody sees would be no better.
+          assert(await onTop(toast(page, `Board ${count - 1}`)), name);
+          await page.context().close();
+        }
+      }
+    }
+  });
+}
+
+test('a message goes back to its corner when the dialog closes', async t => {
+  const page = await open(t, { viewport: { width: 641, height: 480 } });
+  await page.evaluate(() => ui.notify('Card saved', { durationMs: null }));
+  const settled = () =>
+    page.evaluate(async () => {
+      await new Promise(done => requestAnimationFrame(done));
+      await Promise.all(document.getAnimations().map(one => one.finished));
+    });
+  await settled();
+  const usual = await toast(page, 'Card saved').boundingBox();
+  await page.evaluate(() => {
+    window.panel = ui.openPanel(
+      'Board',
+      el => {
+        el.innerHTML =
+          '<div class="ext-footer"><button>Cancel</button><button>Save</button></div>';
+        return { dispose() {} };
+      },
+      { presentation: 'fullscreen' }
+    );
+    const footer = document.querySelector('.ext-footer');
+    footer.style.cssText = 'position:absolute;inset:auto 10px 10px auto';
+  });
+  await settled();
+  assert.deepEqual(await covered(page), []);
+  const moved = await toast(page, 'Card saved').boundingBox();
+  assert.notEqual(moved.y, usual.y);
+  // Not from under the mouse of someone who is about to press it.
+  await toast(page, 'Card saved').hover();
+  await page.evaluate(({ x, y }) => {
+    const button = document.createElement('button');
+    button.textContent = 'Later';
+    button.style.cssText = `position:fixed;left:${x + 20}px;top:${y + 10}px`;
+    document.querySelector('.ext-footer').append(button);
+  }, moved);
+  await settled();
+  assert.deepEqual(await toast(page, 'Card saved').boundingBox(), moved);
+  await page.mouse.move(5, 5);
+  await settled();
+  assert.deepEqual(await covered(page), []);
+  await page.evaluate(() => panel.close());
+  await settled();
+  assert.deepEqual(await toast(page, 'Card saved').boundingBox(), usual);
+});
+
 for (const [reason, act] of [
   ['escape', page => page.keyboard.press('Escape')],
   ['backdrop', page => page.mouse.click(5, 5)],

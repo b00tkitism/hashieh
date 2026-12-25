@@ -158,6 +158,67 @@ export function topModal() {
   );
 }
 
+const buttons =
+  'button,a[href],summary,[role=button],[role=switch],[role=checkbox],[role=tab],[role=menuitem],[role=option],input:not([type=hidden])';
+const fields = `${buttons},select,textarea,[contenteditable=true]`;
+
+/** What the user has to answer now: a dialog, a panel or a menu of the app. */
+const topDialog = () =>
+  topModal() ??
+  [
+    ...document.querySelectorAll(
+      'dialog[open],:is([role=dialog],[role=alertdialog],[role=menu])[data-state=open]'
+    ),
+  ].at(-1);
+
+type Box = { left: number; top: number; right: number; bottom: number };
+
+/** The visible parts of the controls in a dialog, without those of `except`. */
+function controlBoxes(dialog: Element, selector: string, except: Element) {
+  const boxes: Box[] = [];
+  const views = new Map<Element, Box>();
+  // What a part of the dialog cuts off cannot be pressed until it is scrolled.
+  const viewOf = (element: Element | null): Box => {
+    if (!element || !dialog.contains(element)) {
+      return {
+        left: 0,
+        top: 0,
+        right: window.innerWidth,
+        bottom: window.innerHeight,
+      };
+    }
+    let view = views.get(element);
+    if (!view) {
+      view = viewOf(element.parentElement);
+      if (getComputedStyle(element).overflowY !== 'visible') {
+        view = overlap(view, element.getBoundingClientRect());
+      }
+      views.set(element, view);
+    }
+    return view;
+  };
+  for (const control of dialog.querySelectorAll(selector)) {
+    if (except.contains(control)) {
+      continue;
+    }
+    const box = overlap(
+      viewOf(control.parentElement),
+      control.getBoundingClientRect()
+    );
+    if (box.right > box.left && box.bottom > box.top) {
+      boxes.push(box);
+    }
+  }
+  return boxes;
+}
+
+const overlap = (a: Box, b: Box): Box => ({
+  left: Math.max(a.left, b.left),
+  top: Math.max(a.top, b.top),
+  right: Math.min(a.right, b.right),
+  bottom: Math.min(a.bottom, b.bottom),
+});
+
 /** The app stops scrolling outside its own modal dialogs, on the document. */
 export function keepScrolling(element: HTMLElement) {
   for (const name of ['wheel', 'touchstart', 'touchmove']) {
@@ -219,7 +280,132 @@ function createStack() {
     const shift = view && Math.abs(view.scale - 1) < 0.01 ? view.offsetTop : 0;
     root.style.setProperty('--ext-toast-shift', `${shift}px`);
   }
-  const observer = new MutationObserver(place);
+  let avoided: Element | undefined;
+  let frame = 0;
+  function reset() {
+    avoided = undefined;
+    for (const name of ['inset', 'width', 'max-width', 'max-height']) {
+      root.style.removeProperty(name);
+    }
+  }
+  // The one rule for every message: it never lies over a control of the dialog
+  // that waits for an answer, as long as the window has any other room.
+  function avoid() {
+    // Not away from under the mouse of someone who reads or is about to press
+    // it. To press what is below, they have to leave it. A finger does not.
+    if (
+      !root.isConnected ||
+      (list.matches(':hover') && window.matchMedia('(hover: hover)').matches)
+    ) {
+      return;
+    }
+    const dialog = topDialog();
+    const view = window.visualViewport;
+    // Without the part behind the keyboard, unless the user has zoomed in.
+    const { offsetTop: start, height } =
+      view && Math.abs(view.scale - 1) < 0.01
+        ? view
+        : { offsetTop: 0, height: window.innerHeight };
+    const end = start + height;
+    const isFree = (boxes: Box[]) => {
+      const box = root.getBoundingClientRect();
+      // Another message can have made the list too long for its new place.
+      return (
+        box.bottom <= end &&
+        !boxes.some(other => {
+          const { left, top, right, bottom } = overlap(box, other);
+          return right > left && bottom > top;
+        })
+      );
+    };
+    if (!dialog) {
+      reset();
+      return;
+    }
+    const all = controlBoxes(dialog, fields, root);
+    // Stay where it is, also when there is room at the usual place again.
+    if (avoided === dialog && !root.style.maxHeight && isFree(all)) {
+      return;
+    }
+    // Resizing the list can move what someone reads in it.
+    const isAtEnd =
+      list.scrollTop + list.clientHeight >= list.scrollHeight - 12;
+    const { scrollTop } = list;
+    reset();
+    if (isFree(all)) {
+      return;
+    }
+    const usual = root.getBoundingClientRect();
+    const gap = 8;
+    // One message with two lines and an action.
+    const least = Math.min(usual.height, 90);
+    // The other side of the window, which on a phone is the same.
+    const sides = [usual.left, window.innerWidth - usual.right];
+    // Rather over a text field than over a button.
+    for (const boxes of [all, controlBoxes(dialog, buttons, root)]) {
+      const rooms = sides.flatMap((left, side) => {
+        const right = left + usual.width;
+        const found: {
+          left: number;
+          side: number;
+          top: number;
+          bottom: number;
+        }[] = [];
+        // Below the header of the page and the buttons of the window.
+        let top = start + 56;
+        const add = (bottom: number) => {
+          if (bottom - top >= least) {
+            found.push({ left, side, top, bottom });
+          }
+        };
+        for (const box of boxes
+          .filter(box => box.right > left && box.left < right)
+          .sort((a, b) => a.top - b.top)) {
+          add(box.top - gap);
+          top = Math.max(top, box.bottom + gap);
+        }
+        add(end - 16);
+        return found;
+      });
+      const topIn = (room: { top: number; bottom: number }) =>
+        Math.max(room.top, Math.min(usual.top, room.bottom - usual.height));
+      const size = (room: { top: number; bottom: number }) =>
+        Math.min(usual.height, room.bottom - room.top);
+      // The most messages, then the usual side, then the shortest way.
+      const [room] = rooms.sort(
+        (a, b) =>
+          size(b) - size(a) ||
+          a.side - b.side ||
+          Math.abs(topIn(a) - usual.top) - Math.abs(topIn(b) - usual.top)
+      );
+      if (room) {
+        avoided = dialog;
+        root.style.inset = `${topIn(room)}px auto auto ${room.left}px`;
+        root.style.width = `${usual.width}px`;
+        root.style.maxWidth = 'none';
+        if (size(room) < usual.height) {
+          // The other messages wait for room, as they always do.
+          root.style.maxHeight = `${size(room)}px`;
+          list.scrollTop = isAtEnd ? list.scrollHeight : scrollTop;
+        }
+        return;
+      }
+    }
+  }
+  function avoidSoon(event?: Event) {
+    // Someone who scrolls the messages themselves is reading them.
+    if (event?.target instanceof Node && root.contains(event.target)) {
+      return;
+    }
+    window.cancelAnimationFrame(frame);
+    frame = window.requestAnimationFrame(avoid);
+  }
+  const moves = ['scroll', 'transitionend', 'animationend', 'resize'];
+  list.addEventListener('mouseleave', () => avoidSoon());
+  const observer = new MutationObserver(() => {
+    place();
+    avoidSoon();
+  });
   function show() {
     // Each time, as it stays for a while and the user can change the language.
     root.dir = getComputedStyle(document.documentElement).direction || 'ltr';
@@ -234,8 +420,12 @@ function createStack() {
       });
       window.visualViewport?.addEventListener('resize', followView);
       window.visualViewport?.addEventListener('scroll', followView);
+      for (const name of moves) {
+        window.addEventListener(name, avoidSoon, true);
+      }
       followView();
     }
+    avoid();
   }
   // Scroll only this list, and not under the pointer of someone who reads it.
   function reveal(toast: HTMLElement) {
@@ -256,6 +446,11 @@ function createStack() {
       observer.disconnect();
       window.visualViewport?.removeEventListener('resize', followView);
       window.visualViewport?.removeEventListener('scroll', followView);
+      for (const name of moves) {
+        window.removeEventListener(name, avoidSoon, true);
+      }
+      window.cancelAnimationFrame(frame);
+      reset();
       root.remove();
     }
   }
