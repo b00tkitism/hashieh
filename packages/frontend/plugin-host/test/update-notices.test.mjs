@@ -9,6 +9,7 @@ import { catalogEntry } from './catalog-fixture.mjs';
 import { createDevice, earlierFields } from './device-fixture.mjs';
 import { dependencyId, id } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { product } from './product.mjs';
 
 const root = 'https://notices.test/plugins/';
 const strings = JSON.parse(
@@ -246,7 +247,7 @@ test('the advice to update an earlier plugin needs a version that runs here', as
     );
     const runs = affine === '>=0.27.0';
     assert.equal(row.includes('Update to use this plugin again'), runs);
-    assert.equal(row.includes('Requires AFFiNE'), !runs);
+    assert.equal(row.includes(`Requires ${product}`), !runs);
   }
 });
 

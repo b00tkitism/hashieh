@@ -11,6 +11,7 @@ import {
   memory,
 } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { product } from './product.mjs';
 
 test('only the exact SDK contract is loadable and old entries never import', async () => {
   const { manifest } = await loadModule('../src/manifest.ts');
@@ -103,7 +104,7 @@ test('catalog eligibility tracks enabled dependencies before approval and is che
   assert.match(issues.get('a.desktop'), /Unsupported platform: web/);
   assert.match(issues.get('a.child'), /a.desktop.*Unsupported platform/);
   assert.match(issues.get('a.old'), /Requires SDK 2.0.0/);
-  assert.match(issues.get('a.future'), /Requires AFFiNE/);
+  assert.match(issues.get('a.future'), new RegExp(`Requires ${product}`));
   assert.match(issues.get('a.missing'), /a.absent/);
   for (const [key, reason] of issues) {
     await assert.rejects(runtime.enable(key, true), { message: reason });

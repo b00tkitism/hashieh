@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { createDevice } from './device-fixture.mjs';
 import { id } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { product } from './product.mjs';
 
 const root = 'https://releases.test/web/plugins/';
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -178,7 +179,7 @@ test('without a release for this client the descriptor says why', async () => {
   ]);
   const { host } = await device.start();
   assert.equal(host.entries.get(id).manifest.version, '2.0.0');
-  assert.match(host.enableIssues().get(id), /Requires AFFiNE/);
+  assert.match(host.enableIssues().get(id), new RegExp(`Requires ${product}`));
 });
 
 test('a descriptor for apps from before SDK 1.0 is never the choice', async () => {
@@ -193,7 +194,7 @@ test('a descriptor for apps from before SDK 1.0 is never the choice', async () =
   device.serve([notice, release('1.0.0', later), release('2.0.0', later)]);
   const { host } = await device.start();
   assert.equal(host.entries.get(id).manifest.version, '2.0.0');
-  assert.match(host.enableIssues().get(id), /Requires AFFiNE/);
+  assert.match(host.enableIssues().get(id), new RegExp(`Requires ${product}`));
 });
 
 test('a revoked release gives way to an older one', async () => {

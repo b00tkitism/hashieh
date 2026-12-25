@@ -9,6 +9,7 @@ import { test } from 'node:test';
 
 import { createHost, fixture, id, memory } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { product } from './product.mjs';
 
 const service = 'https://api.example.test';
 
@@ -162,7 +163,7 @@ test('a request acts for the plugin, never for the AFFiNE user', async t => {
     runtime.grants.appOrigins = () => [origin, 'not an address'];
     await assert.rejects(context.net.fetch(`${origin}/graphql`), {
       code: 'missing_capability',
-      message: /AFFiNE server/,
+      message: new RegExp(`${product} server`),
     });
     calls.length = 0;
     await context.net.fetch(service);

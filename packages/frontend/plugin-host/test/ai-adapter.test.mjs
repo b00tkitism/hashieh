@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { loadModule } from './load-module.mjs';
+import { product } from './product.mjs';
 
 function value(initial) {
   const listeners = new Set();
@@ -560,7 +561,7 @@ test('a newer server gets text requests in one call without a persona', async co
   assert.equal(body.workspaceId, 'workspace');
   assert.equal(body.byokLeaseId, 'lease');
   assert.equal(body.routeTargetId, 'chosen');
-  assert.doesNotMatch(body.instructions, /AFFiNE/);
+  assert.doesNotMatch(body.instructions, new RegExp(product));
   assert.deepEqual(JSON.parse(body.messages[0].text), {
     instruction: 'draft',
     context: fixture.input.context,

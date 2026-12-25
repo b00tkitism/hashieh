@@ -9,6 +9,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { chromium, devices, webkit } from 'playwright';
 
 import { catalogEntry, savedApproval } from './catalog-fixture.mjs';
+import { product } from './product.mjs';
 import { until } from './until.mjs';
 
 const id = 'org.example.catalog';
@@ -300,7 +301,7 @@ export async function checkCatalog(page, platform, restoreSession) {
   current = release('2.0.0', { engines: { affine: '>=99' } });
   await start();
   await active();
-  await row.getByText(/Requires AFFiNE >=99/).waitFor();
+  await row.getByText(`Requires ${product} >=99`).waitFor();
   assert.equal(await button('Update Catalog fixture', row).count(), 0);
   console.log(platform, 'rollback, and an update that cannot run here');
   // The same number with other files. The date tells the two apart.

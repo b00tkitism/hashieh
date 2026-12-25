@@ -8,6 +8,7 @@ import { build } from 'esbuild';
 import { chromium, devices, webkit } from 'playwright';
 
 import { catalogEntry } from './catalog-fixture.mjs';
+import { product, productFa } from './product.mjs';
 
 const app = 'https://app.example.test/';
 const root = 'https://catalog.example.test/plugins/';
@@ -225,7 +226,9 @@ async function run(mobile) {
       assert((await notice.boundingBox()).y >= 56);
     }
     await page.evaluate(() => window.speak('fa'));
-    const persian = page.locator('.ext-toast', { hasText: 'AFFiNE چند بار' });
+    const persian = page.locator('.ext-toast', {
+      hasText: `${productFa} چند بار`,
+    });
     await persian.waitFor();
     assert.equal(await page.locator('.ext-toast').count(), 1);
     await page.evaluate(() => window.speak('en'));
@@ -458,9 +461,7 @@ async function run(mobile) {
   // A version that cannot run here does not replace the old one.
   publish(base, 'Base', '2.0.0', { engines: { affine: '>=99' } });
   await open();
-  await row(base)
-    .getByText(/Requires AFFiNE >=99/)
-    .waitFor();
+  await row(base).getByText(`Requires ${product} >=99`).waitFor();
   assert.equal(await toggle(base).getAttribute('aria-checked'), 'true');
 
   // The server revokes the version that runs, and withdraws the other plugin.

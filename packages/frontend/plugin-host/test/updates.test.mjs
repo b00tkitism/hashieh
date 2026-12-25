@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createDevice } from './device-fixture.mjs';
 import { dependencyId, id } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { product } from './product.mjs';
 
 const root = 'https://updates.test/web/plugins/';
 const renderers = device =>
@@ -161,7 +162,11 @@ test('which revision runs follows from the decisions of the user and the server'
 });
 
 for (const [name, changes, reason] of [
-  ['a newer AFFiNE', { engines: { affine: '>=99' } }, /AFFiNE >=99/],
+  [
+    'a newer version of the app',
+    { engines: { affine: '>=99' } },
+    new RegExp(`${product} >=99`),
+  ],
   ['another platform', { platforms: ['desktop'] }, /platform/],
   ['another SDK', { sdkVersion: '9.0.0' }, /SDK 9\.0\.0/],
 ]) {
