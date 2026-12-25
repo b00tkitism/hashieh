@@ -73,7 +73,12 @@ export class AffineKeyboardToolbarWidget extends WidgetComponent<RootBlockModel>
     );
 
     const rootComponent = this.block?.rootComponent;
-    if (rootComponent && this.keyboard.fallback) {
+    // The desktop page has no keyboard provider, also not on a touch device.
+    if (
+      rootComponent &&
+      this.std.getOptional(VirtualKeyboardProvider) &&
+      this.keyboard.fallback
+    ) {
       this._initialInputMode = rootComponent.inputMode;
       this.disposables.add(() => {
         rootComponent.inputMode = this._initialInputMode;
