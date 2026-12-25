@@ -128,6 +128,15 @@ const SettingSidebarItem = ({
 }: SettingSidebarItemProps) => {
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-current={isActive ? 'page' : undefined}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          event.currentTarget.click();
+        }
+      }}
       {...props}
       title={title}
       data-testid={testId}

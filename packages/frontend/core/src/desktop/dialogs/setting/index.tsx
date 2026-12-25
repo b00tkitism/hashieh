@@ -15,7 +15,7 @@ import type {
 import { GlobalContextService } from '@affine/core/modules/global-context';
 import { createIsland, type Island } from '@affine/core/utils/island';
 import { ServerDeploymentType } from '@affine/graphql';
-import { Trans, useTranslation } from '@affine/i18n';
+import { Trans, useI18n, useTranslation } from '@affine/i18n';
 import { ContactWithUsIcon } from '@blocksuite/icons/rc';
 import { FrameworkScope, useLiveData, useService } from '@toeverything/infra';
 import { debounce } from 'lodash-es';
@@ -276,6 +276,7 @@ export const SettingDialog = ({
   activeTab,
   scrollAnchor,
 }: DialogComponentProps<WORKSPACE_DIALOG_SCHEMA['setting']>) => {
+  const t = useI18n();
   return (
     <Modal
       width={1280}
@@ -283,6 +284,9 @@ export const SettingDialog = ({
       contentOptions={{
         ['data-testid' as string]: 'setting-modal',
         ['data-yields-to-page' as string]: '',
+        'aria-label': t['com.affine.settingSidebar.title'](),
+        // The modal has no title to be named by.
+        'aria-labelledby': undefined,
         style: {
           maxHeight: '85vh',
           maxWidth: 'calc(100dvw - 100px)',

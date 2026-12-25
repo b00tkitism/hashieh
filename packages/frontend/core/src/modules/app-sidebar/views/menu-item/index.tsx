@@ -27,6 +27,14 @@ const stopPropagation: React.MouseEventHandler = e => {
   e.stopPropagation();
 };
 
+/** Enter and Space do what a click does, also for the link around the item. */
+const clickByKey: React.KeyboardEventHandler<HTMLElement> = e => {
+  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    e.currentTarget.click();
+  }
+};
+
 /**
  * This component is not a generic component.
  * It is used for the app sidebar.
@@ -51,6 +59,8 @@ export const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>(
     return (
       <div
         ref={ref}
+        role={onClick && !collapsible && !postfix ? 'button' : undefined}
+        onKeyDown={clickByKey}
         {...props}
         onClick={onClick}
         className={clsx([styles.root, props.className])}
