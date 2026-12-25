@@ -142,6 +142,8 @@ export type AIAnswerState = {
   readonly accepted?: boolean;
   /** The message that is answered, unless it is answered again. */
   readonly messageId?: string;
+  /** Undefined if the server is too old to stop it. */
+  readonly answerId?: string;
   /** Undefined if no answer was asked for within a day, or it was cut off. */
   readonly state?: 'running' | 'answered' | 'stopped' | 'failed';
   readonly error?: Error;
@@ -297,14 +299,26 @@ export class CopilotClient {
         error.message.includes('Cannot query field "withdrawCopilotMessage"')
       )
         return 'unsupported';
+      if (error.name === 'COPILOT_SESSION_NOT_FOUND') return 'missing';
       throw codeToError(error);
     }
-      if (error.name === 'COPILOT_SESSION_NOT_FOUND') return 'missing';
     if (typeof withdrawn !== 'boolean')
       throw new GeneralNetworkError(
         'AI message delivery could not be checked.'
       );
     return withdrawn ? 'withdrawn' : 'accepted';
+  }
+
+  /** Without a reader the server goes on, so it has to hear of a Stop. */
+  async stopAnswer(sessionId: string, answerId: string) {
+    const query = this.paramsToQueryString({ answerId });
+    try {
+      await this.fetch?.(`/api/copilot/chat/${sessionId}/stop?${query}`, {
+        method: 'POST',
+      });
+    } catch (err) {
+      throw resolveError(err);
+    }
   }
 
   /** Undefined if the server is too old to know, or the chat is gone. */
@@ -498,6 +512,7 @@ export class CopilotClient {
       runId,
       retry,
       byokLeaseId,
+      answerId,
     }: {
       sessionId: string;
       messageId?: string;
@@ -511,6 +526,7 @@ export class CopilotClient {
       runId?: string;
       retry?: boolean;
       byokLeaseId?: string;
+      answerId?: string;
     },
     endpoint = Endpoint.StreamObject
   ) {
@@ -530,6 +546,7 @@ export class CopilotClient {
       runId,
       retry,
       byokLeaseId,
+      answerId,
     });
     if (queryString) {
       url += `?${queryString}`;

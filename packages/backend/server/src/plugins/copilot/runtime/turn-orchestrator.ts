@@ -318,21 +318,38 @@ export class TurnOrchestrator {
     const onPicturesLeftOut = () => {
       isIncomplete = true;
     };
-    for await (const chunk of this.runtime.streamObject(
-      conditions,
-      finalMessage,
-      { ...options, onPicturesLeftOut }
-    )) {
-      if (isIncomplete) {
-        isIncomplete = false;
-        yield { type: 'notice', notice: 'pictures-left-out' };
+    const { signal } = options as { signal?: AbortSignal };
+    const isStopped = () => !!signal?.aborted && !wasAborted();
+    try {
+      for await (const chunk of this.runtime.streamObject(
+        conditions,
+        finalMessage,
+        { ...options, onPicturesLeftOut }
+      )) {
+        if (isIncomplete) {
+          isIncomplete = false;
+          yield { type: 'notice', notice: 'pictures-left-out' };
+        }
+        chunks.push(chunk);
+        yield chunk;
       }
-      chunks.push(chunk);
-      yield chunk;
+    } catch (error) {
+      if (!isStopped()) throw error;
+    }
+    let written = chunks;
+    if (isStopped()) {
+      // Nothing would ever say how a tool ended that was still running.
+      const ended = new Set(
+        chunks.map(chunk => chunk.type === 'tool-result' && chunk.toolCallId)
+      );
+      written = chunks.filter(
+        chunk => chunk.type !== 'tool-call' || ended.has(chunk.toolCallId)
+      );
+      if (!written.length) return;
     }
     await this.turnPersistence.persistObjectResult(
       session,
-      chunks,
+      written,
       wasAborted()
     );
   }

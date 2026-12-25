@@ -507,6 +507,10 @@ export class AIRequestService {
     return this.client.getAnswer(sessionId, messageId, signal);
   }
 
+  stopAnswer(sessionId: string, answerId: string) {
+    return this.client.stopAnswer(sessionId, answerId);
+  }
+
   reportLastAction(event: ActionEventType, host?: unknown) {
     const lastAction = host
       ? this.actionHistory.findLast(item => item.options.host === host)
@@ -544,6 +548,7 @@ export class AIRequestService {
     delete recordedOptions.onMessageCreated;
     delete recordedOptions.onBeforeStream;
     delete recordedOptions.messageId;
+    delete recordedOptions.answerId;
     this.actionHistory.push({ action: id, options: recordedOptions });
     if (this.actionHistory.length > 10) {
       this.actionHistory.shift();

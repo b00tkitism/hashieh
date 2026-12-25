@@ -124,6 +124,10 @@ export class BackendRuntimeOperations extends BackendRuntimeSearchOperations {
   ): AsyncIterableIterator<TEvent> {
     const stream = new RuntimeEventStream<TEvent>();
     const endMarker = '__AFFINE_COPILOT_STREAM_END__';
+    if (options.signal?.aborted) {
+      stream.push();
+      return stream;
+    }
     void this.runtime
       .executeCopilotStream(
         input,
@@ -148,11 +152,10 @@ export class BackendRuntimeOperations extends BackendRuntimeSearchOperations {
       )
       .then(handle => {
         stream.attach(() => handle.abort());
-        if (options.signal?.aborted) handle.abort();
-        else
-          options.signal?.addEventListener('abort', () => handle.abort(), {
-            once: true,
-          });
+        // The runtime only notices it with the next event of the provider.
+        const abort = () => void stream.return();
+        if (options.signal?.aborted) abort();
+        else options.signal?.addEventListener('abort', abort, { once: true });
       })
       .catch(error => {
         stream.push({

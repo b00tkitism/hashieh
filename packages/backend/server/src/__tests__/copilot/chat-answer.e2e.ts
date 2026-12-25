@@ -9,10 +9,12 @@ import ava from 'ava';
 
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { Models } from '../../models';
+import { AnswerStates } from '../../plugins/copilot/conversation/answer-state';
 import { createTestingApp, createWorkspace, type TestingApp } from '../utils';
 import {
   createCopilotMessage,
   createCopilotSession,
+  getHistories,
   sse2array,
 } from '../utils/copilot';
 
@@ -117,7 +119,7 @@ test.after.always(async t => {
 });
 
 async function openChat(app: TestingApp) {
-  await app.signupV1();
+  const user = await app.signupV1();
   const workspace = await createWorkspace(app);
   const sessionId = await createCopilotSession(
     app,
@@ -125,9 +127,10 @@ async function openChat(app: TestingApp) {
     randomUUID(),
     'Chat With AFFiNE AI'
   );
-  const ask = async (messageId: string) => {
+  const ask = async (messageId: string, answerId?: string) => {
+    const id = answerId ? `&answerId=${answerId}` : '';
     const { text } = await app.GET(
-      `/api/copilot/chat/${sessionId}/stream-object?messageId=${messageId}`
+      `/api/copilot/chat/${sessionId}/stream-object?messageId=${messageId}${id}`
     );
     return sse2array(text)
       .filter(({ event }) => event && event !== 'ping')
@@ -136,9 +139,25 @@ async function openChat(app: TestingApp) {
   const state = async (messageId?: string) => {
     const query = messageId ? `?messageId=${messageId}` : '';
     const path = `/api/copilot/chat/${sessionId}/answer${query}`;
-    return (await app.GET(path)).body;
+    const { answerId: _answerId, ...answer } = (await app.GET(path)).body;
+    return answer;
   };
-  return { workspaceId: workspace.id, sessionId, ask, state };
+  const stop = async (answerId: string) =>
+    (await app.POST(`/api/copilot/chat/${sessionId}/stop?answerId=${answerId}`))
+      .status;
+  const messages = async () => {
+    const [chat] = await getHistories(app, { workspaceId: workspace.id });
+    return chat.messages.map(({ role, content }) => [role, content]);
+  };
+  return {
+    user,
+    workspaceId: workspace.id,
+    sessionId,
+    ask,
+    state,
+    stop,
+    messages,
+  };
 }
 
 const picture = `data:image/png;base64,${Buffer.from('image').toString('base64')}`;
@@ -187,6 +206,146 @@ test('a page that was reloaded can ask how its answer goes', async t => {
   await app.signupV1();
   t.deepEqual(await state(), {});
   t.is((await state(messageId)).status, 404);
+});
+
+test('only the person can stop an answer, and what was written stays', async t => {
+  const { app } = t.context;
+  const { user, sessionId, ask, state, stop, messages } = await openChat(app);
+  const gate = Promise.withResolvers<void>();
+  const isLate = Promise.withResolvers<void>();
+  provider.answer = async (emit, callTool) => {
+    emit({ type: 'text_delta', text: 'until then' });
+    // From here on the provider is silent.
+    await gate.promise;
+    emit({ type: 'text_delta', text: ' and later' });
+    await callTool('doc_search', { query: 'plan' }).catch(() => {});
+    isLate.resolve();
+  };
+  const answerId = randomUUID();
+  const messageId = await createCopilotMessage(app, sessionId, 'first');
+  const asked = ask(messageId, answerId);
+  while (!chatRequests().length) await delay(20);
+  await app.signupV1();
+  t.is(await stop(answerId), 204);
+  await app.switchUser(user);
+  t.like(await state(), { state: 'running' });
+
+  t.is(await stop(answerId), 204);
+  // The page that asked ends like after a whole answer.
+  t.deepEqual(await asked, [
+    { event: 'message', data: { type: 'text-delta', textDelta: 'until then' } },
+    { event: 'complete', data: { version: 1 } },
+  ]);
+  const stopped = { accepted: true, messageId, state: 'stopped' };
+  t.deepEqual(await state(messageId), stopped);
+  gate.resolve();
+  await isLate.promise;
+  // Pressed twice, and after the end.
+  t.is(await stop(answerId), 204);
+  t.deepEqual(await state(messageId), stopped);
+  const written = [
+    ['user', 'first'],
+    ['assistant', 'until then'],
+  ];
+  t.deepEqual(await messages(), written);
+
+  provider.answer = undefined;
+  await ask(await createCopilotMessage(app, sessionId, 'second'));
+  t.deepEqual(await messages(), [
+    ...written,
+    ['user', 'second'],
+    ['assistant', 'hello'],
+  ]);
+  t.is(await stop('not-an-id'), 400);
+});
+
+test('a question whose answer was stopped before it arrived is kept and not answered', async t => {
+  const { app } = t.context;
+  const { sessionId, ask, state, stop, messages } = await openChat(app);
+  const messageId = await createCopilotMessage(app, sessionId, 'first');
+  const answerId = randomUUID();
+  await stop(answerId);
+  t.deepEqual(await ask(messageId, answerId), [
+    { event: 'complete', data: { version: 1 } },
+  ]);
+  t.is(provider.requests.length, 0);
+  t.like(await state(messageId), { accepted: true, state: 'stopped' });
+  t.deepEqual(await messages(), [['user', 'first']]);
+  // Retry is another answer.
+  await ask(messageId, randomUUID());
+  t.deepEqual(await messages(), [
+    ['user', 'first'],
+    ['assistant', 'hello'],
+  ]);
+});
+
+test('no tool starts after Stop, and one that was running leaves no trace', async t => {
+  const { app } = t.context;
+  const { sessionId, ask, stop, messages } = await openChat(app);
+  const answerId = randomUUID();
+  const isLate = Promise.withResolvers<unknown>();
+  provider.answer = async (emit, callTool) => {
+    emit({ type: 'text_delta', text: 'I look.' });
+    emit({
+      type: 'tool_call',
+      call_id: 'a',
+      name: 'doc_search',
+      arguments: {},
+    });
+    await stop(answerId);
+    // The runtime would end here. If it did not, the tool would still refuse.
+    isLate.resolve(
+      callTool('doc_search', { query: 'plan' }).then(
+        () => 'ran',
+        () => 'refused'
+      )
+    );
+  };
+  const asked = await ask(
+    await createCopilotMessage(app, sessionId, 'first'),
+    answerId
+  );
+  t.is(asked.at(-1)?.event, 'complete');
+  t.deepEqual(await messages(), [
+    ['user', 'first'],
+    ['assistant', 'I look.'],
+  ]);
+  t.is(await isLate.promise, 'refused');
+});
+
+test('Stop reaches the server that writes the answer', async t => {
+  const { app } = t.context;
+  const other = await createTestingApp();
+  try {
+    const answerId = randomUUID();
+    const { signal, follow } = await other
+      .get(AnswerStates)
+      .start('user', 'chat', undefined, answerId);
+    await app.get(AnswerStates).stop('somebody', 'chat', answerId);
+    await app.get(AnswerStates).stop('user', 'chat', randomUUID());
+    await delay(500);
+    t.false(signal.aborted);
+    await app.get(AnswerStates).stop('user', 'chat', answerId);
+    while (!signal.aborted) await delay(20);
+    for await (const _ of follow((async function* () {})()));
+    t.like(await app.get(AnswerStates).get('user', 'chat'), {
+      state: 'stopped',
+    });
+  } finally {
+    await other.close();
+  }
+});
+
+test('ids that nobody has are refused before anything is kept', async t => {
+  const { app } = t.context;
+  const { sessionId, ask, state } = await openChat(app);
+  const answer = (path: string) =>
+    app.GET(`/api/copilot/chat/${path}`).then(({ status }) => status);
+  t.is(await answer(`${sessionId}/answer?messageId=a%00b`), 400);
+  t.is(await answer(`a%00b/answer?messageId=a`), 400);
+  await app.signupV1();
+  t.is((await ask('message'))[0].event, 'error');
+  t.deepEqual(await state(), {});
 });
 
 test('an answer ends with its workspace and its chat never becomes a personal one', async t => {

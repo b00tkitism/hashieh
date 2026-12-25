@@ -36,12 +36,21 @@ export class ConversationInboxService {
     private readonly sessions: ChatSessionService
   ) {}
 
+  async assertOwned(userId: string, sessionId: string, messageId = '') {
+    // The database refuses it with an error that says nothing.
+    if (`${sessionId}${messageId}`.includes('\0')) {
+      throw new BadRequest('Invalid chat or message.');
+    }
+    const scope = await this.sessions.getOwnedScope(sessionId, userId);
+    if (!scope) throw new CopilotSessionNotFound();
+    return scope;
+  }
+
   /** Whether the message is part of the chat. */
   async isAccepted(userId: string, sessionId: string, messageId: string) {
     const accepted = await this.submissions.getAccepted(messageId, userId);
     if (accepted) return accepted.sessionId === sessionId;
-    const scope = await this.sessions.getOwnedScope(sessionId, userId);
-    if (!scope) throw new CopilotSessionNotFound();
+    const scope = await this.assertOwned(userId, sessionId, messageId);
     return !!(await this.sessions.findTurnByCompatSubmissionId(
       sessionId,
       userId,

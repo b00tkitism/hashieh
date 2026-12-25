@@ -23,6 +23,7 @@ export type EventName = keyof Events;
 // Only these events may enter the local emitter from the shared Redis bridge.
 const EVENT_DEFINITIONS = {
   'config.changed.broadcast': { broadcast: true },
+  'copilot.answer.stopped': { broadcast: true },
   'copilot.delegated.editor.upserted': { broadcast: true },
   'copilot.delegated.editor.released': { broadcast: true },
   'copilot.delegated.tool.responded': { broadcast: true },

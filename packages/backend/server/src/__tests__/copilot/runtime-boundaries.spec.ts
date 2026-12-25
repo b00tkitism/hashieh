@@ -770,8 +770,14 @@ test('a failed AI action tells the app the reason without the text of the provid
 });
 
 const answers = {
-  start: async () => ({ follow: <T>(stream: T) => stream }),
+  start: async () => ({
+    signal: new AbortController().signal,
+    follow: <T>(stream: T) => stream,
+  }),
 } as unknown as AnswerStates;
+const inbox = {
+  assertOwned: async () => ({}),
+} as unknown as ConversationInboxService;
 
 test('a member who left the workspace may take no further AI step', async t => {
   const checked: unknown[][] = [];
@@ -2493,7 +2499,7 @@ for (const endpoint of [
         } as unknown as TurnOrchestrator,
         { stream: prepare } as unknown as ActionStreamHost,
         answers,
-        {} as ConversationInboxService
+        inbox
       );
       const events = await firstValueFrom(
         (

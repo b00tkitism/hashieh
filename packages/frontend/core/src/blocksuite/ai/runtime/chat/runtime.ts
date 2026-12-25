@@ -1,6 +1,7 @@
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 
 import {
+  GeneralNetworkError,
   NoAnswerYetError,
   SentSourcesChangedError,
 } from '../../provider/error';
@@ -28,6 +29,8 @@ import {
 } from './state';
 
 const ANSWER_POLL = 2_000;
+/** For half an hour, which is how long the server can take for an answer. */
+const STOP_ATTEMPTS = 900;
 
 type RuntimeOptions = {
   request: AIRequestService;
@@ -67,6 +70,8 @@ export class AIChatRuntime {
   private requestSeq = 0;
   /** The server has the question of the request that is running now. */
   private isQuestionSaved = false;
+  /** The answer that this chat waits for, which Stop also ends at the server. */
+  private answer?: { sessionId: string; answerId: string };
   private scopeRevision = 0;
   private scopeAbortController = new AbortController();
   private historyRequestSeq = 0;
@@ -179,6 +184,7 @@ export class AIChatRuntime {
   private cancelRequest() {
     const seq = ++this.requestSeq;
     this.isQuestionSaved = false;
+    this.answer = undefined;
     const initial = this.initialSessionController;
     const request = this.requestAbortController;
     this.initialSessionController = null;
@@ -768,17 +774,20 @@ export class AIChatRuntime {
         if (seq !== this.requestSeq) return;
         if (session?.messages?.at(-1)?.role === 'assistant') {
           this.openSessionObject(session);
+        } else if (answer.state === 'stopped') {
+          this.commit({ status: 'success', messages: withAnswer });
         } else {
           const error = answer.error ?? new NoAnswerYetError();
           this.commit({ status: 'error', error, messages: withAnswer });
         }
         return;
       }
-      if (answer !== 'silent' && this.snapshot.status !== 'loading')
-        this.commit({
-          status: 'loading',
-          messages: withAnswer,
-        });
+      if (answer !== 'silent') {
+        const { answerId } = answer;
+        this.answer = answerId ? { sessionId, answerId } : undefined;
+        if (this.snapshot.status !== 'loading')
+          this.commit({ status: 'loading', messages: withAnswer });
+      }
       await new Promise(resolve => setTimeout(resolve, ANSWER_POLL));
       if (seq !== this.requestSeq) return;
     }
@@ -968,8 +977,11 @@ export class AIChatRuntime {
       // The same message is answered, so nothing reports that it was created.
       if (message) this.markQuestionSaved(seq);
       if (seq !== this.requestSeq) return;
+      const answerId = crypto.randomUUID();
+      this.answer = { sessionId: session.sessionId, answerId };
       const stream = (await this.options.request.executeAction('chat', {
         ...prepared.options,
+        answerId,
         workspaceId: this.snapshot.scope.workspaceId,
         docId:
           'docId' in this.snapshot.scope
@@ -1086,6 +1098,8 @@ export class AIChatRuntime {
         signal
       );
       if (seq !== this.requestSeq || this.getRetrySend() !== retained) return;
+      if (outcome === 'missing')
+        throw new GeneralNetworkError('This chat no longer exists.');
       if (outcome === 'withdrawn') retained.message = undefined;
       if (outcome === 'accepted') {
         // Its sources stay listed until an answer starts to use them.
@@ -1169,9 +1183,12 @@ export class AIChatRuntime {
       isRequested = true;
       this.markQuestionSaved(seq);
       if (seq !== this.requestSeq) return;
+      const answerId = crypto.randomUUID();
+      this.answer = { sessionId: this.snapshot.activeSessionId, answerId };
       const stream = (await this.options.request.executeAction('chat', {
         workspaceId: this.snapshot.scope.workspaceId,
         sessionId: this.snapshot.activeSessionId,
+        answerId,
         liveEditorContext,
         retry: true,
         stream: true,
@@ -1232,8 +1249,32 @@ export class AIChatRuntime {
     }
   }
 
+  /** Tells the server once the connection is back, if it is broken now. */
+  private async stopAtServer({
+    sessionId,
+    answerId,
+  }: NonNullable<typeof this.answer>) {
+    for (let asked = 0; asked < STOP_ATTEMPTS; asked++) {
+      try {
+        return await this.options.request.stopAnswer(sessionId, answerId);
+      } catch (error) {
+        const isOffline =
+          error instanceof GeneralNetworkError && error.disconnected;
+        // An older server cannot stop it.
+        if (!isOffline) return;
+      }
+      await new Promise(resolve => setTimeout(resolve, ANSWER_POLL));
+    }
+  }
+
   private stop() {
+    const { answer } = this;
+    const isAnswering = !this.snapshot.uiPolicy.canSend;
     const seq = this.cancelRequest();
+    if (answer && isAnswering)
+      this.stopAtServer(answer).catch(() =>
+        console.warn('AI chat answer could not be stopped.')
+      );
     if (this.disposed || seq !== this.requestSeq) return;
     if (
       this.snapshot.readiness === 'initializing' ||

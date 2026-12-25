@@ -424,6 +424,7 @@ export class CapabilityRuntime {
         request,
       },
       async requestJson => {
+        options.signal?.throwIfAborted();
         const toolRequest = JSON.parse(requestJson) as LlmToolCallbackRequest;
         // A tool can ask the model itself.
         await assertAccess();

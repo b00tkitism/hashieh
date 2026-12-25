@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   Param,
+  Post,
   Query,
   Req,
   RequestMethod,
@@ -33,6 +34,7 @@ import {
   takeUntil,
   tap,
 } from 'rxjs';
+import { z } from 'zod';
 
 import {
   BadRequest,
@@ -47,7 +49,7 @@ import {
   copilotClientToolsVersion,
   copilotFinishReasonVersion,
 } from '../../native';
-import { AnswerStates } from './conversation/answer-state';
+import { AnswerStates, type RunningAnswer } from './conversation/answer-state';
 import { ConversationInboxService } from './conversation/inbox';
 import { CopilotEnabled } from './feature';
 import {
@@ -71,6 +73,8 @@ export interface ChatEvent {
 }
 
 const PING_INTERVAL = 5000;
+
+const AnswerIdSchema = z.string().uuid();
 
 @CopilotEnabled()
 @Controller('/api/copilot')
@@ -304,6 +308,17 @@ export class CopilotController implements BeforeApplicationShutdown {
     return { accepted, ...(await this.answers.get(user.id, sessionId)) };
   }
 
+  /** Closing the page does not end an answer, so a person's Stop says it. */
+  @Post('/chat/:sessionId/stop')
+  @HttpCode(204)
+  async stopAnswer(
+    @CurrentUser() user: CurrentUser,
+    @Param('sessionId') sessionId: string,
+    @Query('answerId') answerId: unknown
+  ) {
+    await this.answers.stop(user.id, sessionId, AnswerIdSchema.parse(answerId));
+  }
+
   @Sse('/chat/:sessionId/stream-object')
   @CallMetric('ai', 'chat_object_stream', { timer: true })
   async chatStreamObject(
@@ -319,10 +334,10 @@ export class CopilotController implements BeforeApplicationShutdown {
     user: CurrentUser,
     req: Request,
     sessionId: string,
-    query: Record<string, string>,
+    { answerId, ...query }: Record<string, string>,
     plugin: boolean
   ): Promise<Observable<ChatEvent>> {
-    let answer: Awaited<ReturnType<AnswerStates['start']>> | undefined;
+    let answer: RunningAnswer | undefined;
     try {
       const connection = getSignal(req);
       // An orderly close does not abort `connection.signal`, so that a chat can
@@ -339,13 +354,20 @@ export class CopilotController implements BeforeApplicationShutdown {
         }
       });
 
-      if (!plugin)
-        answer = await this.answers.start(user.id, sessionId, query.messageId);
+      if (!plugin) {
+        await this.inbox.assertOwned(user.id, sessionId, query.messageId);
+        answer = await this.answers.start(
+          user.id,
+          sessionId,
+          query.messageId,
+          AnswerIdSchema.optional().parse(answerId)
+        );
+      }
       const prepared = await this.orchestrator.streamObject(
         user.id,
         sessionId,
         query,
-        signal,
+        answer ? AbortSignal.any([signal, answer.signal]) : signal,
         () => endBeforePromiseResolve,
         plugin
       );

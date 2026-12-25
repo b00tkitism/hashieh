@@ -36,6 +36,16 @@ function open(...states: (AIAnswerState | undefined | Error)[]) {
       if (state instanceof Error) throw state;
       return state;
     }),
+    stopAnswer: vi.fn().mockResolvedValue(undefined),
+    executeAction:
+      vi.fn<
+        (
+          action: string,
+          options: { answerId: string; signal: AbortSignal }
+        ) => Promise<AsyncIterable<string>>
+      >(),
+    activateEditor: vi.fn(),
+    waitForSelectedSources: vi.fn().mockResolvedValue(undefined),
     getActiveEditorContext: vi.fn(),
     cancelActiveEditorWork: vi.fn(),
     histories: { ids: vi.fn().mockResolvedValue([]) },
@@ -95,7 +105,7 @@ test('an answer that failed meanwhile shows the same reason as without a reload'
   });
 });
 
-test.each([{}, { state: 'stopped' }] as AIAnswerState[])(
+test.each([{}, { state: 'failed' }] as AIAnswerState[])(
   'a question that nobody answers any more says so (%j)',
   async state => {
     const { runtime, load } = open(state);
@@ -107,6 +117,66 @@ test.each([{}, { state: 'stopped' }] as AIAnswerState[])(
     });
   }
 );
+
+test('an answer that the person stopped is no error, in this tab or another', async () => {
+  const { runtime, load } = open({ state: 'running' }, { state: 'stopped' });
+  await load();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(runtime.getSnapshot()).toMatchObject({
+    status: 'success',
+    error: null,
+    uiPolicy: { canSend: true },
+    messages: [question, { role: 'assistant', content: '' }],
+  });
+});
+
+test('Stop after a reload ends the answer at the server, once it can be reached', async () => {
+  const { runtime, request, load } = open({ state: 'running', answerId: 'a1' });
+  await load();
+  await vi.advanceTimersByTimeAsync(0);
+  request.stopAnswer
+    .mockRejectedValueOnce(new GeneralNetworkError('offline', true))
+    .mockRejectedValueOnce(new GeneralNetworkError('offline', true));
+  const stop = () => runtime.dispatch({ type: 'stop' });
+  await stop();
+  expect(runtime.getSnapshot()).toMatchObject({
+    status: 'success',
+    error: null,
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request.stopAnswer).toHaveBeenCalledTimes(3);
+  expect(request.stopAnswer).toHaveBeenLastCalledWith('session-1', 'a1');
+  // There is nothing left to stop.
+  await stop();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request.stopAnswer).toHaveBeenCalledTimes(3);
+});
+
+test('Stop names the answer that this page asked for, and Retry asks for another', async () => {
+  const { runtime, request, load } = open(undefined);
+  await load();
+  await vi.advanceTimersByTimeAsync(0);
+  request.executeAction.mockImplementation(async (_action, { signal }) =>
+    (async function* () {
+      yield 'until then';
+      await new Promise(resolve => signal.addEventListener('abort', resolve));
+      yield ' and later';
+    })()
+  );
+  const ids: string[] = [];
+  for (const type of ['send', 'retry'] as const) {
+    void runtime.dispatch({ type, input: 'next', messageId: '' });
+    await vi.advanceTimersByTimeAsync(0);
+    await runtime.dispatch({ type: 'stop' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.getSnapshot()).toMatchObject({ status: 'success' });
+    expect(runtime.getSnapshot().messages.at(-1)?.content).toBe('until then');
+    const { answerId } = request.executeAction.mock.lastCall![1];
+    expect(request.stopAnswer).toHaveBeenLastCalledWith('session-1', answerId);
+    ids.push(answerId);
+  }
+  expect(new Set(ids).size).toBe(2);
+});
 
 test('an older server, an answered chat and Stop end the questions to the server', async () => {
   const old = open(undefined);

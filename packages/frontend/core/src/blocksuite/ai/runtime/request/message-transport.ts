@@ -35,6 +35,8 @@ export type TextToTextOptions = {
   onMessageCreated?: (messageId: string) => void;
   /** Streaming only. Answers this message instead of creating another one. */
   messageId?: string;
+  /** Streaming only. Chosen by the caller, who can stop the answer with it. */
+  answerId?: string;
   /**
    * Streaming only. Awaited before the server is asked to answer, which is when
    * the message can reach the chat. Rejecting stops the send.
@@ -169,6 +171,7 @@ export function textToText({
   onMessageCreated,
   messageId: existingMessageId,
   onBeforeStream,
+  answerId,
 }: TextToTextOptions) {
   let messageId = stream && !retry ? existingMessageId : undefined;
   const acknowledgeMessage = () => {
@@ -223,6 +226,7 @@ export function textToText({
             runId,
             retry,
             byokLeaseId,
+            answerId,
           },
           endpoint
         );
