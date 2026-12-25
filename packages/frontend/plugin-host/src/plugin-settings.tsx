@@ -12,6 +12,7 @@ import { PluginRow } from './plugin-row';
 import { reviewChanges } from './review-dialog';
 import { host, safeModeHost, usePluginRevision } from './runtime';
 import { SafeModeSettings } from './safe-mode';
+import { ServerStore } from './server-store';
 import { SettingsForm } from './settings-form';
 import { lastSettingsView, reloadSettings } from './settings-return';
 import { settingsStyle } from './settings-style';
@@ -335,6 +336,12 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
           </button>
         </div>
       )}
+      <ServerStore
+        runtime={runtime}
+        perform={perform}
+        busy={busy}
+        reload={comeBack}
+      />
       {runtime.server && installing && (
         <TrustedServer
           server={runtime.server}

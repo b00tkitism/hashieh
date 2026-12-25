@@ -133,6 +133,12 @@ function catalogServer(
       const root = catalogRoot(value);
       return root ? listedRevisions(root, client) : undefined;
     },
+    /** The catalog of another server, if it lists plugins. Reads its index. */
+    async offered(address: string) {
+      const root = catalogRoot(address);
+      const listed = root && (await listedRevisions(root, client));
+      return listed && listed.revisions.size > 0 ? root : undefined;
+    },
     /** Delete saved revisions that no account needs. */
     pruneFiles: () =>
       catalogTransition(() =>

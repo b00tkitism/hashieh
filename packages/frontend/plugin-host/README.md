@@ -164,6 +164,9 @@ Open **Settings → Plugins → Add plugin**. Paste the HTTPS URL of
 `index.json`, choose **Save and reload**, then return to Plugins.
 Choose **Install** beside Word count and review the confirmation.
 
+If the server that you use has a catalog at `/plugins/`, the plugin settings offer
+it with one button, as long as no other catalog is connected.
+
 Open a document and press Ctrl+Shift+Y (Cmd+Shift+Y on macOS). Select
 text across multiple blocks and use the shortcut again to count just
 that selection. For a selection in one block, you can also choose

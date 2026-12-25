@@ -2817,6 +2817,8 @@
   "com.affine.plugins.no-match": "لا توجد إضافات مطابقة",
   "com.affine.plugins.available": "متاحة من الخادم",
   "com.affine.plugins.empty-server": "لا توجد إضافات بعد. اختر «إضافة إضافة» لربط فهرس أو إعادة تثبيت إضافة.",
+  "com.affine.plugins.store.offer": "لدى {{host}} فهرس إضافات. تبقى موافقتك مطلوبة قبل تشغيل كل إضافة.",
+  "com.affine.plugins.store.use": "استخدام إضافات {{host}}",
   "com.affine.plugins.help": "افتح إضافة لترى أوامرها وأذوناتها واعتمادياتها.",
   "com.affine.plugins.trust": "تعمل الإضافات بصلاحيات التطبيق ويمكنها قراءة كل مستنداتك أو تغييرها. فعّل فقط الشيفرة التي تثق بها. تتطلب تغييرات إضافة الخادم موافقة جديدة.",
   "com.affine.plugins.details": "تفاصيل {{name}}",

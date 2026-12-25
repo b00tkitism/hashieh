@@ -9,6 +9,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { chromium, devices, webkit } from 'playwright';
 
 import { catalogEntry, savedApproval } from './catalog-fixture.mjs';
+import { until } from './until.mjs';
 
 const id = 'org.example.catalog';
 const origin = 'https://catalog.example.test';
@@ -190,6 +191,8 @@ export async function checkCatalog(page, platform, restoreSession) {
     console.log(platform, 'catalog setup recovered after session retry');
   }
   assert.equal(await page.locator('article[data-plugin]').count(), 0);
+  // The server of this page has no catalog, so it is not offered.
+  assert.equal(await page.locator('[data-server-store]').count(), 0);
   await add.click();
   assert.equal(await page.getByLabel('Plugin path or URL').count(), 0);
   assert.equal(await button('Choose ZIP').count(), 0);
@@ -505,6 +508,68 @@ async function checkFaults(page, other, platform) {
   }
 }
 
+/**
+ * Somebody who comes for the first time, on a tablet or a phone, to a server
+ * that has a catalog of its own.
+ */
+async function checkOwnServer(browser, device, platform, openApp) {
+  const requests = [];
+  let answer = { contentType: 'text/html', body: '<!doctype html>The app' };
+  const context = await browser.newContext({
+    ...device,
+    ignoreHTTPSErrors: true,
+  });
+  try {
+    const page = await openApp(context, async (route, path) => {
+      requests.push(path);
+      const file = path.slice(`/plugins/${id}/`.length);
+      return path === '/plugins/index.json'
+        ? route.fulfill(answer)
+        : route.fulfill({ body: first.files[file] });
+    });
+    // The desktop page opens a note at once. It once failed on touch devices.
+    await page.locator('editor-host v-line').first().waitFor();
+    const offer = page.locator('[data-server-store]');
+    const trusted = () =>
+      page.evaluate(() =>
+        Object.keys(localStorage).filter(key => key.includes('trusted'))
+      );
+    await openSettings(page, platform);
+    await page.getByText('0 of 0 enabled', { exact: true }).waitFor();
+    // A server without a catalog answers with the page of the app.
+    await until(() => requests.length > 0);
+    await new Promise(done => setTimeout(done, 500));
+    assert.equal(await offer.count(), 0);
+
+    answer = { json: [first.entry] };
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await openSettings(page, platform);
+    const use = page.getByRole('button', {
+      name: 'Use the plugins of app.example.test',
+      exact: true,
+    });
+    await use.waitFor();
+    // Before the button is pressed, only the list was read.
+    assert.deepEqual([...new Set(requests)], ['/plugins/index.json']);
+    assert.deepEqual(await trusted(), []);
+    assert.equal(await page.locator('article[data-plugin]').count(), 0);
+    await page.getByRole('button', { name: 'Add plugin' }).waitFor();
+
+    await Promise.all([page.waitForEvent('domcontentloaded'), use.click()]);
+    const row = page.locator(`article[data-plugin="${id}"]`);
+    await row
+      .getByRole('button', { name: 'Install Catalog fixture', exact: true })
+      .waitFor();
+    assert.equal(await offer.count(), 0);
+    assert.equal((await trusted()).length, 1);
+    assert.equal(await page.evaluate(() => window.catalogFixture), undefined);
+    assert.equal(requests.includes(`/plugins/${id}/${main}`), false);
+    console.log(platform, 'the catalog of this server, with one button');
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const platform = process.argv.includes('--mobile') ? 'mobile' : 'web';
   // --apps=<folder> tests the builds of another checkout.
@@ -516,17 +581,8 @@ async function run() {
   const engine = process.argv.includes('--webkit') ? webkit : chromium;
   const browser = await engine.launch();
   const errors = [];
-  try {
-    const context = await browser.newContext({
-      ...(platform === 'mobile'
-        ? devices[engine === webkit ? 'iPhone 14' : 'Pixel 5']
-        : { viewport: { width: 1440, height: 900 } }),
-      ignoreHTTPSErrors: true,
-    });
-    if (engine === chromium) {
-      // Chromium asks before a web app may reach a server on this computer.
-      await context.grantPermissions(['local-network-access']);
-    }
+  /** The app in a new profile. `plugins` answers for its own /plugins/. */
+  async function openApp(context, plugins, session = () => true) {
     context.setDefaultTimeout(45000);
     context.on('page', page =>
       page.on('pageerror', ({ message }) => {
@@ -546,7 +602,6 @@ async function run() {
       localStorage.setItem('app_config', '{"onBoarding":false}');
       localStorage.setItem('disableSharedWorker', 'true');
     });
-    let sessionAvailable = false;
     await context.route(/^https?:/, async route => {
       const url = new URL(route.request().url());
       if (url.hostname === '127.0.0.1') {
@@ -557,15 +612,14 @@ async function run() {
       }
       const path = url.pathname;
       if (path === '/api/auth/session') {
-        return sessionAvailable
+        return session()
           ? route.fulfill({ json: { user: null } })
           : route.fulfill({ status: 503 });
       }
-      if (
-        path.startsWith('/plugins/') ||
-        path.startsWith('/api/') ||
-        path === '/graphql'
-      ) {
+      if (path.startsWith('/plugins/')) {
+        return plugins(route, path);
+      }
+      if (path.startsWith('/api/') || path === '/graphql') {
         return route.fulfill({ status: 404 });
       }
       const file = resolve(root, extname(path) ? '.' + path : 'index.html');
@@ -582,6 +636,35 @@ async function run() {
       await page.addLocatorHandler(close, button => button.first().click());
     }
     await page.goto(site, { waitUntil: 'domcontentloaded' });
+    return page;
+  }
+  const touch = {
+    mobile: { chromium: 'Pixel 5', webkit: 'iPhone 14' },
+    // AFFiNE gives tablets the page for the desktop.
+    web: {
+      chromium: 'Galaxy Tab S9 landscape',
+      webkit: 'iPad Pro 11 landscape',
+    },
+  };
+  const device = devices[touch[platform][engine.name()]];
+  try {
+    await checkOwnServer(browser, device, platform, openApp);
+    const context = await browser.newContext({
+      ...(platform === 'mobile'
+        ? device
+        : { viewport: { width: 1440, height: 900 } }),
+      ignoreHTTPSErrors: true,
+    });
+    if (engine === chromium) {
+      // Chromium asks before a web app may reach a server on this computer.
+      await context.grantPermissions(['local-network-access']);
+    }
+    let sessionAvailable = false;
+    const page = await openApp(
+      context,
+      route => route.fulfill({ status: 404 }),
+      () => sessionAvailable
+    );
     await checkCatalog(page, platform, () => {
       sessionAvailable = true;
     });

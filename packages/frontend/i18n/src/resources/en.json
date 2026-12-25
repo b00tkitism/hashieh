@@ -1493,6 +1493,8 @@
   "com.affine.plugins.no-match": "No matching plugins",
   "com.affine.plugins.available": "Available from server",
   "com.affine.plugins.empty-server": "No plugins here yet. Choose Add plugin to connect a catalog or reinstall a plugin.",
+  "com.affine.plugins.store.offer": "{{host}} has a plugin catalog. Each plugin still needs your approval before it runs.",
+  "com.affine.plugins.store.use": "Use the plugins of {{host}}",
   "com.affine.plugins.help": "Open a plugin to see its commands, permissions and dependencies.",
   "com.affine.plugins.trust": "Plugins run with the app’s privileges and can read or change all your documents. Enable only code you trust. Changes to a server plugin require approval again.",
   "com.affine.plugins.details": "{{name}} details",

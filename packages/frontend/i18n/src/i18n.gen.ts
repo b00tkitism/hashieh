@@ -6093,6 +6093,18 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.empty-server"](): string;
     /**
+      * `{{host}} has a plugin catalog. Each plugin still needs your approval before it runs.`
+      */
+    ["com.affine.plugins.store.offer"](options: {
+        readonly host: string;
+    }): string;
+    /**
+      * `Use the plugins of {{host}}`
+      */
+    ["com.affine.plugins.store.use"](options: {
+        readonly host: string;
+    }): string;
+    /**
       * `Open a plugin to see its commands, permissions and dependencies.`
       */
     ["com.affine.plugins.help"](): string;

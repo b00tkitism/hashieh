@@ -2798,6 +2798,8 @@
   "com.affine.plugins.no-match": "没有匹配的插件",
   "com.affine.plugins.available": "服务器可用",
   "com.affine.plugins.empty-server": "这里还没有插件。选择“添加插件”以连接插件目录或重新安装插件。",
+  "com.affine.plugins.store.offer": "{{host}} 提供插件目录。每个插件在运行前仍需你批准。",
+  "com.affine.plugins.store.use": "使用 {{host}} 的插件",
   "com.affine.plugins.help": "打开插件可查看其命令、权限和依赖项。",
   "com.affine.plugins.trust": "插件以应用的权限运行，可读取或更改你的所有文档。请仅启用你信任的代码。服务器插件有变更时需重新批准。",
   "com.affine.plugins.details": "{{name}} 详情",
