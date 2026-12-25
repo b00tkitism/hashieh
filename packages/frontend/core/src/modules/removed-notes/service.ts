@@ -1,19 +1,51 @@
 import { DebugLogger } from '@affine/debug';
-import type { RemovedDataState } from '@affine/nbstore/worker/client';
+import { IndexedDBDocStorage } from '@affine/nbstore/idb';
+import {
+  RemovedDataClient,
+  type RemovedDataState,
+} from '@affine/nbstore/worker/client';
 import type { ResourceController } from '@blocksuite/affine/components/resource';
 import type { BlockComponent } from '@blocksuite/affine/std';
-import { LiveData, Service } from '@toeverything/infra';
+import { LiveData, OnEvent, Service } from '@toeverything/infra';
 
-import type { NbstoreService } from '../storage';
+import { ApplicationStarted } from '../lifecycle';
 import type { Workspace } from '../workspace';
+import type { WorkspaceListService } from '../workspace/services/list';
 import type { WorkspaceRepositoryService } from '../workspace/services/repo';
 import {
-  findRemovedLocalWorkspaces,
-  listLocalWorkspaces,
+  getLocalWorkspaceIds,
   setLocalWorkspaceIds,
 } from '../workspace-engine/impls/local';
 
 const logger = new DebugLogger('affine:removed-notes');
+
+/** Listed, but the browser has removed their notes. They would never load. */
+async function findRemovedLocalWorkspaces() {
+  const databases = await indexedDB.databases();
+  const names = new Set(databases.map(({ name }) => name));
+  // Old workspaces share one database until they are opened.
+  if (names.has('affine-local')) return [];
+  const removed: string[] = [];
+  for (const id of getLocalWorkspaceIds()) {
+    if (names.has(`local:workspace:${id}`)) {
+      const storage = new IndexedDBDocStorage({
+        id,
+        flavour: 'local',
+        type: 'workspace',
+        readonlyMode: true,
+      });
+      storage.connection.connect();
+      try {
+        await storage.connection.waitForConnected();
+        if (await storage.getDoc(id)) continue;
+      } finally {
+        storage.connection.disconnect();
+      }
+    }
+    removed.push(id);
+  }
+  return removed;
+}
 
 type WithFile = BlockComponent & { resourceController: ResourceController };
 
@@ -21,6 +53,7 @@ type WithFile = BlockComponent & { resourceController: ResourceController };
  * The browser has removed the notes from this device while they are open here.
  * This page keeps them until the user has answered `RemovedNotesNotice`.
  */
+@OnEvent(ApplicationStarted, e => e.start)
 export class RemovedNotesService extends Service {
   readonly state$ = new LiveData<RemovedDataState>(null);
 
@@ -28,20 +61,28 @@ export class RemovedNotesService extends Service {
   private readonly kept: { obj: Workspace; release: () => void }[] = [];
 
   constructor(
-    private readonly nbstoreService: NbstoreService,
-    private readonly repository: WorkspaceRepositoryService
+    private readonly repository: WorkspaceRepositoryService,
+    private readonly workspaceList: WorkspaceListService
   ) {
     super();
-    const { removedData } = nbstoreService;
-    if (!removedData) return;
+  }
+
+  start() {
+    const removedData = RemovedDataClient.current;
+    // Only a browser removes notes. The apps keep them in files.
+    if (!removedData || !(BUILD_CONFIG.isWeb || BUILD_CONFIG.isMobileWeb)) {
+      return;
+    }
     removedData.start(() => this.storeFiles());
     const subscription = removedData.state$.subscribe(state => {
       this.update(state);
       this.state$.next(state);
     });
     window.addEventListener('pagehide', this.unlist);
+    window.addEventListener('storage', this.list);
     this.disposables.push(() => {
       window.removeEventListener('pagehide', this.unlist);
+      window.removeEventListener('storage', this.list);
       subscription.unsubscribe();
       this.update(null);
     });
@@ -51,7 +92,7 @@ export class RemovedNotesService extends Service {
     // Without other unsaved work, the page is gone before a second click.
     if (this.state$.value === 'reload') location.reload();
     else {
-      this.nbstoreService.removedData
+      RemovedDataClient.current
         ?.answer(answer)
         .catch(error => logger.error('Failed to answer', error));
     }
@@ -79,11 +120,8 @@ export class RemovedNotesService extends Service {
         .catch(error => logger.error('Failed to look for notes', error));
     }
     if (state === 'keep') {
-      listLocalWorkspaces(
-        this.kept
-          .filter(({ obj }) => obj.flavour === 'local')
-          .map(({ obj }) => obj.id)
-      );
+      this.list();
+      this.workspaceList.list.revalidate();
     }
     if (state === 'reload') location.reload();
   }
@@ -98,6 +136,19 @@ export class RemovedNotesService extends Service {
     if (this.state$.value === 'asking' || this.state$.value === 'reload') {
       setLocalWorkspaceIds(ids => ids.filter(id => !this.removed.includes(id)));
     }
+  };
+
+  /**
+   * What is open here stays in the list of workspaces, although that was
+   * removed too, or another tab has left without an answer. It would close.
+   */
+  private readonly list = () => {
+    if (this.state$.value === 'reload') return;
+    const listed = new Set(getLocalWorkspaceIds());
+    const missing = this.kept
+      .filter(({ obj }) => obj.flavour === 'local' && !listed.has(obj.id))
+      .map(({ obj }) => obj.id);
+    if (missing.length) setLocalWorkspaceIds([...listed, ...missing]);
   };
 
   /** Images and other files that the open notes show. */

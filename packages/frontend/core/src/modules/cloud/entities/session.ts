@@ -1,4 +1,5 @@
 import { UserFriendlyError } from '@affine/error';
+import { RemovedDataClient } from '@affine/nbstore/worker/client';
 import {
   backoffRetry,
   effect,
@@ -13,7 +14,6 @@ import { isEqual } from 'lodash-es';
 import { tap } from 'rxjs';
 
 import { validateAndReduceImage } from '../../../utils/reduce-image';
-import { NbstoreService } from '../../storage';
 import type { AccountProfile, AuthStore } from '../stores/auth';
 
 export interface AuthSessionInfo {
@@ -105,11 +105,10 @@ export class AuthSession extends Entity {
   private async getSession(): Promise<AuthSessionInfo | null> {
     try {
       const session = await this.store.fetchSession();
-      if (this.account$.value && session.user?.id !== this.account$.value.id) {
+      if (!session?.user || session.user.id !== this.account$.value?.id) {
         // The browser can have removed the sign-in together with notes that
-        // now exist only in this page. It would close them.
-        const nbstore = this.framework.getOptional(NbstoreService);
-        await nbstore?.removedData?.settled();
+        // now exist only in open pages. A change of account would close them.
+        await RemovedDataClient.current?.settled();
       }
 
       if (session?.user) {

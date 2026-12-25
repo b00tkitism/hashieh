@@ -15,8 +15,4 @@ export class NbstoreService extends Service {
   get realtime() {
     return this.nbstoreProvider.realtime;
   }
-
-  get removedData() {
-    return this.nbstoreProvider.removedData;
-  }
 }

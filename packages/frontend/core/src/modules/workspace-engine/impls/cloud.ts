@@ -72,7 +72,7 @@ import {
   AFFiNE_WORKSPACE_DB_SCHEMA,
   AFFiNE_WORKSPACE_USERDATA_DB_SCHEMA,
 } from '../../db/schema';
-import { type GlobalState, NbstoreService } from '../../storage';
+import type { GlobalState } from '../../storage';
 import type {
   Workspace,
   WorkspaceFlavourProvider,
@@ -107,15 +107,9 @@ class CloudWorkspaceFlavourProvider implements WorkspaceFlavourProvider {
     this.unsubscribeAccountChanged = this.server.scope.eventBus.on(
       AccountChanged,
       () => {
-        const close = () =>
-          this.server.scope
-            .get(WorkspaceRepositoryService)
-            .closeFlavour(this.flavour);
-        const { removedData } = this.server.scope.get(NbstoreService);
-        // Notes that exist only in this page would be lost with it.
-        if (removedData?.state) {
-          removedData.settled().then(close).catch(logger.error);
-        } else close();
+        this.server.scope
+          .get(WorkspaceRepositoryService)
+          .closeFlavour(this.flavour);
         this.revalidate();
       }
     );
