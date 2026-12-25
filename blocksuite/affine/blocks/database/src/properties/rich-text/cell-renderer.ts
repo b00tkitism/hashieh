@@ -385,6 +385,7 @@ export class RichTextCell extends BaseCellRenderer<Text, string> {
     }
     return html` <rich-text
       ${ref(this.richText$)}
+      dir="auto"
       data-disable-ask-ai
       data-not-block-text
       .yText="${this.value}"

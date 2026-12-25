@@ -76,7 +76,7 @@ export class AffineMobileLinkedDocMenu extends SignalWatcher(
       }}
     >
       ${icon}
-      <div class="text">${name}</div>
+      <div dir="auto" class="text">${name}</div>
     </button>`;
   };
 

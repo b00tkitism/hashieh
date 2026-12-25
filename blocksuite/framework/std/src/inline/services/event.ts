@@ -594,18 +594,20 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
         event.stopPropagation();
       };
 
+      // In a line from right to left the text goes on at the left.
+      const isRTL =
+        !!rootElement && getComputedStyle(rootElement).direction === 'rtl';
+      const isBackward = event.key === (isRTL ? 'ArrowRight' : 'ArrowLeft');
+
       const deltas = this.editor.getDeltasByInlineRange(inlineRange);
       if (deltas.length === 2) {
-        if (event.key === 'ArrowLeft' && this.editor.isEmbed(deltas[0][0])) {
+        if (isBackward && this.editor.isEmbed(deltas[0][0])) {
           prevent();
           this.editor.setInlineRange({
             index: inlineRange.index - 1,
             length: 1,
           });
-        } else if (
-          event.key === 'ArrowRight' &&
-          this.editor.isEmbed(deltas[1][0])
-        ) {
+        } else if (!isBackward && this.editor.isEmbed(deltas[1][0])) {
           prevent();
           this.editor.setInlineRange({
             index: inlineRange.index,
@@ -615,14 +617,14 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       } else if (deltas.length === 1) {
         const delta = deltas[0][0];
         if (this.editor.isEmbed(delta)) {
-          if (event.key === 'ArrowLeft' && inlineRange.index - 1 >= 0) {
+          if (isBackward && inlineRange.index - 1 >= 0) {
             prevent();
             this.editor.setInlineRange({
               index: inlineRange.index - 1,
               length: 1,
             });
           } else if (
-            event.key === 'ArrowRight' &&
+            !isBackward &&
             inlineRange.index + 1 <= this.editor.yTextLength
           ) {
             prevent();

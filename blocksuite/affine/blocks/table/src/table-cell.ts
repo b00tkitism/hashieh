@@ -764,6 +764,7 @@ export class TableCell extends SignalWatcher(
       >
         <rich-text
           ${ref(this.richText$)}
+          dir="auto"
           data-disable-ask-ai
           data-not-block-text
           style=${styleMap({

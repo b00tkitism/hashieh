@@ -291,7 +291,7 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
       id=${childrenId}
       class="affine-block-children-container"
       style=${styleMap({
-        paddingLeft: `${BLOCK_CHILDREN_CONTAINER_PADDING_LEFT}px`,
+        paddingInlineStart: `${BLOCK_CHILDREN_CONTAINER_PADDING_LEFT}px`,
         display: collapsed ? 'none' : undefined,
       })}
     >
@@ -308,6 +308,7 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
         }
       </style>
       <div
+        dir="auto"
         class=${classMap({
           'affine-paragraph-block-container': true,
           'highlight-comment': this.isCommentHighlighted,
@@ -384,7 +385,7 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
                       visible: this._displayPlaceholder.value,
                     })}
                   >
-                    ${this._placeholder}
+                    <bdi>${this._placeholder}</bdi>
                   </div>
                 `
           }

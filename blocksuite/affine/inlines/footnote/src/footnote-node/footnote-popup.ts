@@ -37,6 +37,8 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
 
     .footnote-popup-description {
       overflow: hidden;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       white-space: nowrap;
       font-family: ${unsafeCSS(baseTheme.fontSansFamily)};
@@ -200,7 +202,9 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
         ${
           description
             ? html`
-                <div class="footnote-popup-description">${description}</div>
+                <div dir="auto" class="footnote-popup-description">
+                  ${description}
+                </div>
               `
             : nothing
         }

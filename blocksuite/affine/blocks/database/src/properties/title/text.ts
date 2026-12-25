@@ -174,6 +174,7 @@ export class HeaderAreaTextCell extends BaseCellRenderer<Text, string> {
   override connectedCallback() {
     super.connectedCallback();
     this.classList.add(titleCellStyle);
+    this.dir = 'auto';
 
     const yText = this.value?.yText;
     if (yText) {

@@ -1,3 +1,4 @@
+import { collapsedIcon } from '@blocksuite/affine-components/toggle-button';
 import type { ListBlockModel } from '@blocksuite/affine-model';
 import { getNumberPrefix } from '@blocksuite/affine-shared/utils';
 import {
@@ -8,7 +9,6 @@ import {
   CheckBoxCheckSolidIcon,
   CheckBoxUnIcon,
   ToggleDownIcon,
-  ToggleRightIcon,
 } from '@blocksuite/icons/lit';
 import { html } from 'lit';
 
@@ -50,7 +50,9 @@ export function getListIcon(
         class="affine-list-block__prefix affine-list-block__numbered"
         @click=${onClick}
       >
-        ${model.props.order ? getNumberPrefix(model.props.order, deep) : '1.'}
+        <bdi style="direction: inherit"
+          >${model.props.order ? getNumberPrefix(model.props.order, deep) : '1.'}</bdi
+        >
       </div>`;
     case 'todo':
       return html`<div
@@ -70,7 +72,7 @@ export function getListIcon(
         class="affine-list-block__prefix"
         @click=${onClick}
       >
-        ${showChildren ? ToggleDownIcon() : ToggleRightIcon()}
+        ${showChildren ? ToggleDownIcon() : collapsedIcon({ width: '1em', height: '1em' })}
       </div>`;
     default:
       console.error('Unknown list type', model.props.type, model);

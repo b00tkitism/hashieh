@@ -392,7 +392,7 @@ export class EmbedLinkedDocBlockComponent extends EmbedBlockComponent<EmbedLinke
           @click=${this._handleClick}
           @dblclick=${this._handleDoubleClick}
         >
-          <div class="affine-embed-linked-doc-content">
+          <div dir="auto" class="affine-embed-linked-doc-content">
             <div class="affine-embed-linked-doc-content-title">
               <div class="affine-embed-linked-doc-content-title-icon">
                 ${icon}
@@ -443,7 +443,7 @@ export class EmbedLinkedDocBlockComponent extends EmbedBlockComponent<EmbedLinke
                     <div class="affine-embed-linked-doc-content-date">
                       <span>Updated</span>
 
-                      <span>${dateText}</span>
+                      <span dir="auto">${dateText}</span>
                     </div>
                   `
             }

@@ -54,6 +54,12 @@ function isDatabase({ tagName }: Element) {
   return tagName === 'AFFINE-DATABASE';
 }
 
+/** Whether the text of a list item or paragraph begins at the right. */
+export function isRightToLeft(block: Element) {
+  const line = block.querySelector('[dir="auto"]');
+  return !!line && getComputedStyle(line).direction === 'rtl';
+}
+
 /**
  * Returns the closest block element by a point in the rect.
  *
@@ -154,7 +160,11 @@ export function getClosestBlockComponentByPoint(
         ?.firstElementChild?.getBoundingClientRect();
 
       if (childBounds && childBounds.height) {
-        if (bounds.x < point.x && point.x <= childBounds.x) {
+        if (
+          isRightToLeft(element)
+            ? point.y < childBounds.y
+            : bounds.x < point.x && point.x <= childBounds.x
+        ) {
           return element as BlockComponent;
         }
         childBounds = null;

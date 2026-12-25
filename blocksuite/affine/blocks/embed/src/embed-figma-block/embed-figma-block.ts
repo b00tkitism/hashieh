@@ -97,7 +97,7 @@ export class EmbedFigmaBlockComponent extends EmbedBlockComponent<EmbedFigmaMode
               ></div>
             </div>
           </div>
-          <div class="affine-embed-figma-content">
+          <div dir="auto" class="affine-embed-figma-content">
             <div class="affine-embed-figma-content-header">
               <div class="affine-embed-figma-content-title-icon">
                 ${FigmaIcon}

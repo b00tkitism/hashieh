@@ -27,7 +27,7 @@ import {
 import {
   EmbedLinkedDocBlockSchema,
   EmbedSyncedDocBlockSchema,
-  type TextAlign,
+  TextAlign,
 } from '@blocksuite/affine-model';
 import {
   textAlignConfigs,
@@ -57,6 +57,7 @@ import {
 import {
   getMostCommonValue,
   isInsideBlockByFlavour,
+  isRightToLeft,
 } from '@blocksuite/affine-shared/utils';
 import { tableViewMeta } from '@blocksuite/data-view/view-presets';
 import {
@@ -154,7 +155,7 @@ const conversionsActionGroup = {
 const alignActionGroup = {
   id: 'b.align',
   when: ({ chain }) => isFormatSupported(chain).run()[0],
-  generate({ chain }) {
+  generate({ chain, std }) {
     const [ok, { selectedModels = [] }] = chain
       .tryAll(chain => [
         chain.pipe(getTextSelectionCommand),
@@ -164,16 +165,20 @@ const alignActionGroup = {
       .run();
     if (!ok) return null;
 
+    const [first] = selectedModels;
+    const block = first && std.view.getBlock(first.id);
+    const start =
+      block && isRightToLeft(block) ? TextAlign.Right : TextAlign.Left;
     const alignment =
       textAlignConfigs.find(
         ({ textAlign }) =>
           textAlign ===
-          getMostCommonValue(
+          (getMostCommonValue(
             selectedModels.map(
               ({ props }) => props as { textAlign?: TextAlign }
             ),
             'textAlign'
-          )
+          ) ?? start)
       ) ?? textAlignConfigs[0];
     const update = (textAlign: TextAlign) => {
       chain.pipe(updateBlockAlign, { textAlign }).run();

@@ -130,6 +130,7 @@ export class BlockRenderer
         .attributeRenderer=${this.attributeRenderer}
         .embedChecker=${this.inlineManager.embedChecker}
         .markdownMatches=${this.inlineManager.markdownMatches}
+        dir="auto"
         class="inline-editor"
       ></rich-text>
     `;

@@ -272,7 +272,9 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
               <span class="affine-embed-synced-doc-icon"
                 >${this.icon$.value}</span
               >
-              <span class="affine-embed-synced-doc-title">${this.title$}</span>
+              <span dir="auto" class="affine-embed-synced-doc-title"
+                >${this.title$}</span
+              >
             </div>
           </div>
         </div>

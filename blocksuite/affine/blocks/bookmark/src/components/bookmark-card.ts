@@ -100,7 +100,7 @@ export class BookmarkCard extends SignalWatcher(
         @click=${this.bookmark.handleClick}
         @dblclick=${this.bookmark.handleDoubleClick}
       >
-        <div class="affine-bookmark-content">
+        <div dir="auto" class="affine-bookmark-content">
           <div class="affine-bookmark-content-title">
             <div class="affine-bookmark-content-title-icon">${titleIcon}</div>
             <div class="affine-bookmark-content-title-text">${titleText}</div>

@@ -77,6 +77,8 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       cursor: pointer;
       overflow: hidden;
       white-space: nowrap;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       padding-right: 8px;
     }
@@ -626,6 +628,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             ? nothing
             : html`<span
                 style="color: ${cssVar('textPrimaryColor')}"
+                dir="auto"
                 class="edgeless-frame-navigator-title"
                 @click=${() => this._moveToCurrentFrame()}
               >

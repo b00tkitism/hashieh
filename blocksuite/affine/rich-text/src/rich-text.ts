@@ -2,6 +2,10 @@ import type {
   AffineInlineEditor,
   AffineTextAttributes,
 } from '@blocksuite/affine-shared/types';
+import {
+  type Direction,
+  getTextDirection,
+} from '@blocksuite/affine-shared/utils';
 import { IS_MAC } from '@blocksuite/global/env';
 import { WithDisposable } from '@blocksuite/global/lit';
 import { ShadowlessElement } from '@blocksuite/std';
@@ -15,14 +19,15 @@ import {
 import type { DeltaInsert, Store } from '@blocksuite/store';
 import { Text } from '@blocksuite/store';
 import { effect, signal } from '@preact/signals-core';
-import { css, html, type TemplateResult } from 'lit';
-import { property, query } from 'lit/decorators.js';
+import { css, html, nothing, type TemplateResult } from 'lit';
+import { property, query, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 import * as Y from 'yjs';
 import { z } from 'zod';
 
 import { FieldHistory } from './field-history.js';
 import { onVBeforeinput, onVCompositionEnd } from './hooks.js';
+import { followLine } from './line-direction.js';
 import { getPrefixText } from './utils.js';
 
 /** The same keys as those of the page. */
@@ -48,6 +53,27 @@ export class RichText extends WithDisposable(ShadowlessElement) {
 
       scroll-margin-top: 50px;
       scroll-margin-bottom: 30px;
+    }
+
+    /* A line gives its direction to its bullet and its indent, not to the
+      pictures, tables and other blocks in it. */
+    [dir='auto'] > .affine-block-children-container > * {
+      direction: ltr;
+    }
+
+    /* Brackets and slashes at the ends of code and addresses belong to them, also
+      in text from right to left. The marks do not part a piece that has more than
+      one format, as an isolation would. */
+    rich-text code::before,
+    rich-text code::after,
+    rich-text .ltr-text::before,
+    rich-text .ltr-text::after {
+      content: '\\200E';
+    }
+
+    /* On the canvas each line has its own direction, as it is drawn. */
+    rich-text.canvas-text v-line > div {
+      unicode-bidi: plaintext;
     }
 
     .inline-editor {
@@ -180,6 +206,30 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     return this._inlineEditorContainer;
   }
 
+  /** That of the first letter, also of the title of a linked note. */
+  get direction(): Direction | null {
+    return (
+      this._direction ??
+      getTextDirection(this._inlineEditorContainer?.textContent ?? '')
+    );
+  }
+
+  /** How the line runs, with or without a letter. */
+  get flow(): Direction {
+    return this.direction ?? (this.isAfterRtl ? 'rtl' : 'ltr');
+  }
+
+  private _direction: Direction | null = null;
+
+  private readonly _updateDirection = () => {
+    const direction = getTextDirection(this._yText.toString());
+    if (direction !== this._direction || !direction) {
+      this._direction = direction;
+      followLine(this, !direction);
+      this.dispatchEvent(new Event('line-direction', { bubbles: true }));
+    }
+  };
+
   private _init() {
     if (this.inlineEditor) {
       console.error('Inline editor already exists.');
@@ -204,6 +254,10 @@ export class RichText extends WithDisposable(ShadowlessElement) {
       }
     );
     const inlineEditor = this._inlineEditor$.value;
+    const { yText } = inlineEditor;
+    this._updateDirection();
+    yText.observe(this._updateDirection);
+    inlineEditor.disposables.add(() => yText.unobserve(this._updateDirection));
     if (this.attributesSchema) {
       inlineEditor.setAttributeSchema(this.attributesSchema);
     }
@@ -337,6 +391,11 @@ export class RichText extends WithDisposable(ShadowlessElement) {
                   rangeRect.width -
                   (containerRect.left + containerRect.width) +
                   2;
+              } else if (
+                this.flow === 'rtl' &&
+                rangeRect.left < containerRect.left
+              ) {
+                scrollLeft += rangeRect.left - containerRect.left - 2;
               }
               this.scrollLeft = scrollLeft;
             }
@@ -412,6 +471,11 @@ export class RichText extends WithDisposable(ShadowlessElement) {
       .catch(console.error);
   }
 
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    followLine(this, false);
+  }
+
   override async getUpdateComplete(): Promise<boolean> {
     const result = await super.getUpdateComplete();
     await this.inlineEditor?.waitForUpdate();
@@ -426,9 +490,10 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     });
 
     return html`<div
-      contenteditable=${this.readonly ? 'false' : 'true'}
-      class=${classes}
-    ></div>`;
+        contenteditable=${this.readonly ? 'false' : 'true'}
+        class=${classes}
+      ></div>
+      ${this.isAfterRtl ? html`<span hidden>‏</span>` : nothing}`;
   }
 
   override updated(changedProperties: Map<string | number | symbol, unknown>) {
@@ -480,6 +545,10 @@ export class RichText extends WithDisposable(ShadowlessElement) {
 
   @property({ attribute: false })
   accessor inlineRangeProvider: InlineRangeProvider | undefined = undefined;
+
+  /** The direction of a line without letters. */
+  @state()
+  accessor isAfterRtl = false;
 
   @property({ attribute: false })
   accessor markdownMatches: InlineMarkdownMatch<AffineTextAttributes>[] = [];

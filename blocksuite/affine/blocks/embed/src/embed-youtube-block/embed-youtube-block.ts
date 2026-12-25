@@ -171,7 +171,7 @@ export class EmbedYoutubeBlockComponent extends EmbedBlockComponent<
                   : bannerImage
               }
             </div>
-            <div class="affine-embed-youtube-content">
+            <div dir="auto" class="affine-embed-youtube-content">
               <div class="affine-embed-youtube-content-header">
                 <div class="affine-embed-youtube-content-title-icon">
                   ${titleIcon}

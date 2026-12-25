@@ -34,6 +34,7 @@ import {
   getBlockComponentsExcludeSubtrees,
   getRectByBlockComponent,
   getScrollContainer,
+  isRightToLeft,
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import {
@@ -216,7 +217,9 @@ export class DragEventWatcher {
     const scale = this.widget.scale.peek();
     let result: DropResult | null = null;
 
-    if (edge === 'right' && matchModels(dropModel, [ListBlockModel])) {
+    const isRTL = isRightToLeft(dropBlock);
+    const isAtLineEnd = edge === (isRTL ? 'left' : 'right');
+    if (isAtLineEnd && matchModels(dropModel, [ListBlockModel])) {
       const domRect = getRectByBlockComponent(dropBlock);
       const placement = 'in';
 
@@ -226,7 +229,7 @@ export class DragEventWatcher {
         )
       ) {
         const rect = Rect.fromLWTH(
-          domRect.left + BLOCK_CHILDREN_CONTAINER_PADDING_LEFT,
+          domRect.left + (isRTL ? 0 : BLOCK_CHILDREN_CONTAINER_PADDING_LEFT),
           domRect.width - BLOCK_CHILDREN_CONTAINER_PADDING_LEFT,
           domRect.top + domRect.height,
           3 * scale

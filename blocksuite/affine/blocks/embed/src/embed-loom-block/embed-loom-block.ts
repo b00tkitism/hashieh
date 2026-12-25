@@ -147,7 +147,7 @@ export class EmbedLoomBlockComponent extends EmbedBlockComponent<
                 : bannerImage
             }
           </div>
-          <div class="affine-embed-loom-content">
+          <div dir="auto" class="affine-embed-loom-content">
             <div class="affine-embed-loom-content-header">
               <div class="affine-embed-loom-content-title-icon">
                 ${titleIcon}
