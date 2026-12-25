@@ -226,6 +226,13 @@ export async function checkCatalog(page, platform, restoreSession) {
   await review(install);
   await active();
   await button('Catalog fixture details', row).click();
+  // The arrow points down as long as the details are open.
+  assert.equal(
+    await row
+      .locator('.ext-more svg')
+      .evaluate(svg => getComputedStyle(svg).transform),
+    'matrix(0, 1, -1, 0, 0, 0)'
+  );
   await seesAccess(row.locator('.ext-grants'));
   await row
     .getByText('What you allow or refuse here applies to this device only.')

@@ -342,6 +342,24 @@ async function openByKeyboard(page) {
     .getByRole('heading', { name: 'Plugins', exact: true })
     .waitFor();
   console.log(`Enter, Space and ${steps} times Tab lead to the plugins`);
+  // The other way round, the button that closes is on the other side.
+  for (const dir of ['rtl', 'ltr']) {
+    const [close, dialog] = await settingsDialog(page).evaluate((el, dir) => {
+      document.documentElement.dir = dir;
+      const button = el.querySelector('[data-testid="modal-close-button"]');
+      return [button, el].map(e => {
+        const { left, right, width } = e.getBoundingClientRect();
+        return { left, right, width };
+      });
+    }, dir);
+    assert(close.width < 50, `${dir}: the close button is ${close.width} wide`);
+    assert(
+      dir === 'rtl'
+        ? close.left - dialog.left < 50
+        : dialog.right - close.right < 50,
+      `${dir}: the close button is on the wrong side`
+    );
+  }
 }
 
 async function checkConsent(page, origin, approval) {

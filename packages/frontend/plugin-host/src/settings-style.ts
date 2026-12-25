@@ -362,7 +362,10 @@ export const settingsStyle = `
   color: var(--muted);
   flex: none;
 }
-.ext-settings .ext-more[aria-expanded='true'] svg {
+.ext-settings .ext-more:dir(rtl) svg {
+  transform: scaleX(-1);
+}
+.ext-settings [aria-expanded='true'] ~ .ext-more svg {
   transform: rotate(90deg);
 }
 .ext-settings .ext-switch {

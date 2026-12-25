@@ -422,7 +422,7 @@ export function PluginRow({
                 </>
               )}
             </strong>
-            <small>
+            <small dir="auto">
               {manifest.description ??
                 manifest.contributes.commands[0]?.title ??
                 manifest.id}
