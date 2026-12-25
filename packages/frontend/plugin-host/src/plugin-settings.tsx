@@ -398,7 +398,8 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         <p className="ext-empty">
           {entries.length
             ? t['com.affine.plugins.no-match']()
-            : t['com.affine.plugins.empty-server']()}
+            : // An error above says already why there are none.
+              !runtime.errors.length && t['com.affine.plugins.empty-server']()}
         </p>
       )}
 

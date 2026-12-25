@@ -119,6 +119,12 @@ function setup() {
   return device;
 }
 
+/** What the marketplace has for apps from before SDK 1.0. It is not signed. */
+const notice = release('2.0.0', {
+  sdkVersion: '0.0.0',
+  manifest: { sdkVersion: undefined, apiVersion: '^2.0.0' },
+});
+
 const running = ({ host }) => {
   const { status, manifest } = host.entries.get(id);
   return [manifest.version, status];
@@ -170,6 +176,21 @@ test('without a release for this client the descriptor says why', async () => {
     release('2.0.0', { engines, manifest: { engines } }),
     release('1.0.0', { engines, manifest: { engines } }),
   ]);
+  const { host } = await device.start();
+  assert.equal(host.entries.get(id).manifest.version, '2.0.0');
+  assert.match(host.enableIssues().get(id), /Requires AFFiNE/);
+});
+
+test('a descriptor for apps from before SDK 1.0 is never the choice', async () => {
+  const device = setup();
+  device.serve([notice, release('2.0.0'), release('1.0.0')]);
+  const { source, errors } = await device.discover();
+  assert.deepEqual(errors, []);
+  assert.equal(source.manifest.sdkVersion, '1.0.0');
+  // Without a release for this client, the newest one says why.
+  const engines = { affine: '>=9.0.0' };
+  const later = { engines, manifest: { engines } };
+  device.serve([notice, release('1.0.0', later), release('2.0.0', later)]);
   const { host } = await device.start();
   assert.equal(host.entries.get(id).manifest.version, '2.0.0');
   assert.match(host.enableIssues().get(id), /Requires AFFiNE/);
@@ -346,6 +367,29 @@ test('a newer release of the same publisher is an ordinary update', async () => 
   assert.equal(source.publisherIssue, undefined);
   assert.equal(host.enableIssues().get(id), undefined);
   assert.deepEqual(errors, []);
+});
+
+test('a signature counts the same beside a notice for older apps', async () => {
+  const { device, author } = await signed();
+  for (const [signer, issue] of [
+    [author, undefined],
+    [undefined, 'unsigned'],
+    [publisher(), 'changed'],
+  ]) {
+    device.serve([notice, release('2.0.0', { signer })]);
+    const { source, errors } = await device.discover();
+    assert.deepEqual(errors, []);
+    const next = issue ? source.alternate : source;
+    assert.equal(next.manifest.version, '2.0.0');
+    assert.equal(next.publisherIssue, issue);
+  }
+  const forged = release('2.0.0', { signer: author });
+  forged.listed.signature = release('1.9.0', {
+    signer: author,
+  }).listed.signature;
+  device.serve([notice, forged]);
+  const { errors } = await device.discover();
+  assert.match(errors.join(), /Publisher signature .* does not match/);
 });
 
 for (const [kind, signer] of [

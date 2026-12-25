@@ -241,6 +241,40 @@ test('a server for earlier apps is one sentence, and approvals wait for the next
   assert.equal(host.entries.get(id).source.enabled, true);
 });
 
+test('an error about the server takes the place of the advice to add a plugin', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const advice = strings['com.affine.plugins.empty-server'];
+  const reason = strings['com.affine.plugins.earlier-server'];
+  for (const errors of [[], [reason]]) {
+    const host = {
+      entries: new Map(),
+      withdrawn: new Map(),
+      published: new Map(),
+      waitingForTurn: [],
+      server: { value: root },
+      errors,
+      enableIssues: () => new Map(),
+      keptOff: () => ({ held: [] }),
+    };
+    const { PluginSettings } = await loadModule(
+      '../src/plugin-settings.tsx',
+      { React },
+      {
+        '@affine/i18n': { I18n, useI18n: () => I18n },
+        react: React,
+        './runtime': { host, usePluginRevision: () => 1 },
+        // Only for plugins, and there are none.
+        ...{ './plugin-data': {}, './plugin-install': {}, './plugin-row': {} },
+        ...{ './safe-mode': {}, './settings-form': {}, './slots': {} },
+      }
+    );
+    const page = renderToStaticMarkup(React.createElement(PluginSettings));
+    assert.equal(page.includes(reason), errors.length > 0);
+    assert.equal(page.includes(advice), !errors.length);
+  }
+});
+
 test('one dialog approves several plugins, each with its own box', async t => {
   const device = createDevice(root);
   device.publish(dependencyId, '1.0.0');

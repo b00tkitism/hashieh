@@ -209,9 +209,10 @@ async function chooseRelease(
     return other ?? [];
   });
   const rank = ({ version }: CatalogEntry) => valid(version) ?? '0.0.0-0';
-  const compatible = [entry, ...others]
-    .filter(candidate => !releaseIssue(candidate, client))
-    .sort((a, b) => compare(rank(b), rank(a)));
+  const ranked = [entry, ...others].sort((a, b) => compare(rank(b), rank(a)));
+  const compatible = ranked.filter(
+    candidate => !releaseIssue(candidate, client)
+  );
   const revoked = new Set(Array.isArray(entry.revoked) ? entry.revoked : []);
   const base = new URL(`${entry.id}/`, root).href;
   for (const candidate of compatible) {
@@ -225,7 +226,11 @@ async function chooseRelease(
       return candidate;
     }
   }
-  return entry;
+  // The marketplace writes this for apps from before SDK 1.0, with a notice in
+  // place of the plugin. It says nothing to other clients. A release says why.
+  return entry.sdkVersion === '0.0.0'
+    ? (ranked.find(({ released }) => released) ?? entry)
+    : entry;
 }
 
 /**
