@@ -5,6 +5,7 @@ import { app, type IpcMainInvokeEvent } from 'electron';
 
 import type { NetRequest, SecretRequest, SignIn } from '../types/preload';
 import { CallbackInbox } from './callbacks';
+import { saveStorage, watchPageCrashes } from './desktop-crashes';
 import { desktopNet } from './desktop-net';
 import { desktopSecrets } from './desktop-secrets';
 
@@ -39,6 +40,9 @@ export function receivePluginCallback(address: string) {
 
 export const pluginHandlers = {
   safeMode: async () => safe,
+  watchPage: async ({ sender }: IpcMainInvokeEvent, page: string) =>
+    watchPageCrashes(sender, page),
+  saveStorage: async ({ sender }: IpcMainInvokeEvent) => saveStorage(sender),
   secrets: async (_: IpcMainInvokeEvent, request: SecretRequest) =>
     desktopSecrets(request),
   net: async ({ sender }: IpcMainInvokeEvent, request: NetRequest) =>

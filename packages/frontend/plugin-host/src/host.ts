@@ -130,6 +130,7 @@ const removedKeys = [
   'pin',
   'hold',
   'rollback',
+  'approved-at',
   'revoked',
   'notified',
   'stopped-with',
@@ -249,7 +250,7 @@ export class Host {
       this.proposals = proposals;
       this.ai.prepareProposal = (...args) => proposals.prepare(...args);
     }
-    this.guard = new BootGuard(options.storage, options.platform, options.page);
+    this.guard = new BootGuard(options);
     this.unsavedWork = new UnsavedWork(this.guard);
     this.extensions = new ExtensionRegistry(
       options,
@@ -562,12 +563,11 @@ export class Host {
         const approved = source.enabled && source.installed;
         if (this.isSwitchedOff(entry)) {
           entry.reason =
-            entry.crashes >= maxCrashes
-              ? I18n['com.affine.plugins.crashed-starts']()
-              : I18n['com.affine.plugins.failed-starts']();
-          if (approved && entry.crashes >= maxCrashes) {
-            notify(`${manifest.name}: ${entry.reason}`, { kind: 'warning' });
-          }
+            entry.crashes < maxCrashes
+              ? I18n['com.affine.plugins.failed-starts']()
+              : this.guard.isUnclear(manifest.id)
+                ? I18n['com.affine.plugins.unclear-starts']()
+                : I18n['com.affine.plugins.crashed-starts']();
         }
         if (source.revoked && source.installed) {
           entry.reason = I18n['com.affine.plugins.update.revoked']();
@@ -590,6 +590,7 @@ export class Host {
         this.withdrawn.set(parsed.data.id, entry);
       }
     }
+    this.showKeptOff();
     // The approvals were read before the other plugins were looked up.
     this.reconcile();
     // The language can have changed since the catalog was read.
@@ -680,6 +681,55 @@ export class Host {
     }
   }
 
+  /** Plugins that the user has on, and that unfinished starts keep off. */
+  keptOff() {
+    return [...this.entries.values()].filter(
+      ({ source, status, crashes }) =>
+        source.installed &&
+        source.enabled &&
+        !source.revoked &&
+        status === 'disabled' &&
+        crashes >= maxCrashes
+    );
+  }
+
+  /** The next start of the app runs them again. */
+  forgetKeptOff() {
+    for (const { manifest } of this.keptOff()) {
+      this.guard.forget(manifest.id);
+    }
+  }
+
+  private showKeptOff() {
+    const [unclear, broken] = [true, false].map(isUnclear =>
+      this.keptOff()
+        .filter(
+          ({ manifest }) => this.guard.isUnclear(manifest.id) === isUnclear
+        )
+        .map(({ manifest }) => manifest.name)
+        .join(', ')
+    );
+    const action = {
+      label: I18n['com.affine.plugins.start-again'](),
+      run: () => {
+        this.forgetKeptOff();
+        return this.unsavedWork.reload();
+      },
+    };
+    const messages = [
+      broken && I18n['com.affine.plugins.crashed-notice']({ names: broken }),
+      unclear && I18n['com.affine.plugins.unclear-notice']({ names: unclear }),
+    ].filter(Boolean);
+    if (messages.length) {
+      // One decision about all of them, and it waits for the user.
+      notify(messages.join('\n'), {
+        kind: 'warning',
+        durationMs: null,
+        action,
+      });
+    }
+  }
+
   private showLate() {
     const names = [...this.late]
       // Another window may have stopped one since.
@@ -701,7 +751,7 @@ export class Host {
    * where the boot guard can tell it from others.
    */
   private canDefer({ manifest, source }: Entry) {
-    const { commands, views, aiTools, blockFlavours, inlineAttributes } =
+    const { commands, views, slots, aiTools, blockFlavours, inlineAttributes } =
       manifest.contributes;
     return (
       !this.guard.isSuspect(manifest.id) &&
@@ -711,6 +761,7 @@ export class Host {
         manifest.activation.length ||
         commands.length ||
         views.length ||
+        slots.length ||
         aiTools.length
       ) &&
       this.options.storage.getItem(lazyKey(manifest.id)) === source.approval

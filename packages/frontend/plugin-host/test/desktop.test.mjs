@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +7,15 @@ import { test } from 'node:test';
 
 import { loadModule } from './load-module.mjs';
 
-const calls = ['safeMode', 'secrets', 'net', 'waitForCallback', 'dropCallback'];
+const calls = [
+  'safeMode',
+  'watchPage',
+  'saveStorage',
+  'secrets',
+  'net',
+  'waitForCallback',
+  'dropCallback',
+];
 
 test('desktop exposes only its own calls, even with legacy plugin flags and paths', async () => {
   const { pluginHandlers, checkPluginSafeMode } = await loadModule(
@@ -148,4 +157,62 @@ test('desktop treats values of another key or a damaged file as missing', async 
     (await again({ type: 'get', ...owner, key: 'a' })).value,
     secret
   );
+});
+
+test('the main process tells the next start which pages crashed', async t => {
+  const userData = await mkdtemp(join(tmpdir(), 'plugin-crashes-'));
+  t.after(() => rm(userData, { recursive: true }));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Each start of the app loads the module again and reads what is saved.
+  const start = async () => {
+    const app = Object.assign(new EventEmitter(), { getPath: () => userData });
+    const { saveStorage, watchPageCrashes } = await loadModule(
+      '../src/desktop-crashes.ts',
+      { setTimeout },
+      { electron: { app } }
+    );
+    return { app, watch: watchPageCrashes, saveStorage };
+  };
+  const { app, watch } = await start();
+  const tab = new EventEmitter();
+  const gone = (contents, reason) =>
+    contents.emit('render-process-gone', {}, { reason });
+  assert.deepEqual(watch(tab, 'one'), {});
+  gone(tab, 'crashed');
+  assert.deepEqual(watch(tab, 'two'), { one: 'crashed' });
+  gone(tab, 'oom');
+  assert.deepEqual(watch(tab, 'three'), { one: 'crashed', two: 'crashed' });
+  // The tab was closed.
+  gone(tab, 'clean-exit');
+  const other = new EventEmitter();
+  watch(other, 'four');
+  // Something ended the page. It says so only if the app lives on.
+  gone(other, 'killed');
+  assert.equal((await start()).watch(new EventEmitter(), 'x').four, undefined);
+  t.mock.timers.tick(2000);
+  assert.equal((await start()).watch(new EventEmitter(), 'x').four, 'killed');
+  watch(tab, 'five');
+  gone(tab, 'killed');
+  app.emit('before-quit');
+  t.mock.timers.tick(2000);
+  const saved = (await start()).watch(new EventEmitter(), 'x');
+  assert.deepEqual(Object.keys(saved), ['one', 'two', 'four']);
+  // It does not grow without end.
+  for (let index = 0; index < 30; index++) {
+    watch(tab, `many${index}`);
+    gone(tab, 'crashed');
+  }
+  const last = Object.keys((await start()).watch(new EventEmitter(), 'x'));
+  assert.equal(last.length, 20);
+  assert.equal(last.at(-1), 'many29');
+  // What the page knows about its start is on the disk soon after a change.
+  const { saveStorage } = await start();
+  let writes = 0;
+  const session = { flushStorageData: () => writes++ };
+  for (let round = 1; round <= 2; round++) {
+    saveStorage({ session });
+    saveStorage({ session });
+    t.mock.timers.tick(100);
+    assert.equal(writes, round);
+  }
 });

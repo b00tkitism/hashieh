@@ -6681,6 +6681,32 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.crashed-starts"](): string;
     /**
+      * `Kept off because AFFiNE ended several times while plugins were starting. This one may not be the cause.`
+      */
+    ["com.affine.plugins.unclear-starts"](): string;
+    /**
+      * `Turned off, because AFFiNE froze, closed or reloaded twice while they were starting: {{names}}`
+      */
+    ["com.affine.plugins.crashed-notice"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `AFFiNE ended several times while plugins were starting, and nobody can tell why. These wait for your decision: {{names}}. You can also turn them on one by one under Settings → Plugins.`
+      */
+    ["com.affine.plugins.unclear-notice"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Off since AFFiNE did not finish its last starts: {{names}}`
+      */
+    ["com.affine.plugins.kept-off"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Turn on and reload`
+      */
+    ["com.affine.plugins.start-again"](): string;
+    /**
       * `AFFiNE did not finish its last starts. Checking which plugin caused this, for up to {{seconds}} seconds…`
       */
     ["com.affine.plugins.checking-starts"](options: {

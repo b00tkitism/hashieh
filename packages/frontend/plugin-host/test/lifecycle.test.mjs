@@ -127,6 +127,34 @@ test('activation events before first render are deferred and onSlot honours the 
   assert.deepEqual(seen, ['block', 'slot']);
 });
 
+test('a declared slot starts its plugin where it is shown, whatever else does', async () => {
+  const runtime = createHost();
+  const seen = [];
+  const plugin = (key, slot, activation) =>
+    fixture(
+      key,
+      {
+        ...(activation ? { activation } : {}),
+        contributes: {
+          slots: [
+            { slot, id: `${key.split('.').at(-1)}.panel`, title: 'Panel' },
+          ],
+        },
+      },
+      { activate: () => seen.push(key) }
+    );
+  await runtime.load([
+    plugin('org.example.none', 'app.sidebar'),
+    plugin('org.example.notes', 'app.sidebar', ['onDoc']),
+    plugin('org.example.beside', 'doc.sidebar', ['onDoc']),
+  ]);
+  await runtime.start();
+  assert.deepEqual(seen, []);
+  // The app opened on a list, so there is no note and no onDoc.
+  await runtime.fire('onSlot:app.sidebar');
+  assert.deepEqual(seen, ['org.example.none', 'org.example.notes']);
+});
+
 test('commands activate their owner and observers only after startup', async () => {
   const runtime = createHost();
   runtime.account = 'alice';

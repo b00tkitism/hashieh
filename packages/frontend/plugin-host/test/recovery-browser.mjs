@@ -226,6 +226,19 @@ async function follow(page, expected = off) {
   return last;
 }
 
+// Nobody sees there whether a page froze: it has no files for a witness.
+const hasWitness = await (async () => {
+  const page = await browser.newPage();
+  await page.goto(origin);
+  const has = await page.evaluate(() => !!navigator.storage?.getDirectory);
+  await page.close();
+  return has;
+})();
+console.log(`witness beside the page: ${hasWitness}`);
+/** The plugins that wait for a decision, and the way to turn them on again. */
+const keptOff = page =>
+  page.locator('.ext-toast', { hasText: 'starting' }).last();
+
 /** The app hangs, so the user closes it and starts it again. */
 async function hang(phase, action, { limit = 3, ...config } = {}) {
   const context = await browser.newContext();
@@ -234,6 +247,9 @@ async function hang(phase, action, { limit = 3, ...config } = {}) {
   do {
     const page = await open(context, { phase, action, ...config });
     found = await follow(page);
+    if (!found.frozen) {
+      assert.match(await keptOff(page).innerText(), new RegExp(id));
+    }
     await page.close();
   } while (++launch < limit && found.frozen);
   await context.close();
@@ -317,7 +333,7 @@ async function hangInCrowd() {
       assert.equal(await checking(page).count(), 0);
     }
     await page.close();
-  } while (launch < 5 && found.frozen);
+  } while (launch < 6 && found.frozen);
   await context.close();
   assert.deepEqual(found.statuses, expected, `launch ${launch}`);
   console.log(`only the broken one of ten plugins is off at launch ${launch}`);
@@ -368,6 +384,33 @@ async function leave(phase, action, { limit = 3, ...config } = {}) {
   await context.close();
 }
 
+/** One button turns on again what the host turned off. */
+async function turnOnAgain() {
+  const context = await browser.newContext();
+  const config = { phase: 'activate', action: 'loop' };
+  for (let launch = 1; launch <= 2; launch++) {
+    const page = await open(context, config);
+    assert((await follow(page)).frozen);
+    await page.close();
+  }
+  // The plugin was not at fault after all, or its author has repaired it.
+  const page = await open(context, { ...config, action: 'none' });
+  assert.deepEqual((await follow(page)).statuses, off);
+  await keptOff(page).getByRole('button', { name: 'Turn on' }).click();
+  const active = Object.fromEntries(
+    Object.keys(off).map(key => [key, 'active'])
+  );
+  assert.deepEqual((await follow(page, active)).statuses, active);
+  assert.equal(await keptOff(page).count(), 0);
+  await context.close();
+  console.log('one button turns the plugin on again');
+}
+
+/**
+ * After a freeze that no code was seen causing, the user decides instead. One
+ * launch more, because a slow computer can take a closed tab for an open one.
+ */
+const unseen = { limit: hasWitness ? 3 : 6 };
 const failures = [];
 const all = cases =>
   Promise.all(
@@ -386,9 +429,10 @@ try {
     () => hang('activate', 'loop'),
   ]);
   await all([
-    () => hang('activate', 'loop afterwards'),
-    () => hang('activate', 'loop after waiting'),
-    () => hang('activate', 'loop after a second'),
+    () => hang('activate', 'loop afterwards', unseen),
+    () => hang('activate', 'loop after waiting', unseen),
+    () => hang('activate', 'loop after a second', unseen),
+    turnOnAgain,
   ]);
   await all([
     () => hang('configure', 'loop', { hidden: true }),

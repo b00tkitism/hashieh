@@ -41,6 +41,8 @@ async function boot({ ids, phase, action }) {
     platform: 'desktop',
     modules: {},
     storage,
+    watchPage: page => window.__apis.watchPage(page),
+    saveStorage: () => window.__apis.saveStorage(),
   });
   host.unsavedWork.connectDesktop(reportPageWork);
   const report = () => {
@@ -59,9 +61,18 @@ async function boot({ ids, phase, action }) {
     loop() {
       for (;;);
     },
+    // Long enough for the main process to see that the page runs or not.
+    'loop later': () =>
+      void setTimeout(() => {
+        for (;;);
+      }, 1000),
+    crash: () => window.test.crash(),
+    'crash later': () => void setTimeout(() => window.test.crash(), 1000),
+    'reload later': () => void setTimeout(() => location.reload(), 1000),
     wait: () => new Promise(resolve => setTimeout(resolve, 1500)),
     none() {},
   }[action];
+  ids.forEach(id => storage.setItem(`enabled:${id}`, 'sha256:fixture'));
   const source = (id, phase, run) => ({
     installed: true,
     enabled: true,
@@ -144,13 +155,24 @@ async function launch() {
         {
           stdio: ['ignore', 'pipe', 'inherit'],
           timeout: 60_000,
+          // Its own group, so that all its processes can end at once.
+          detached: true,
           env: { ...process.env, RECOVERY: JSON.stringify({ url, ...config }) },
         }
       );
       let output = '';
-      child.stdout.on('data', data => (output += data));
-      const [code] = await once(child, 'close');
-      assert.equal(code, 0, output);
+      child.stdout.on('data', data => {
+        output += data;
+        if (config.end === 'kill' && /^RESULT .*$/m.test(output)) {
+          process.kill(-child.pid, 'SIGKILL');
+        }
+      });
+      const [code, signal] = await once(child, 'close');
+      if (config.end === 'kill') {
+        assert.equal(signal, 'SIGKILL', output);
+      } else {
+        assert.equal(code, 0, output);
+      }
       return JSON.parse(output.match(/^RESULT (.*)$/m)[1]);
     };
   };
@@ -172,6 +194,41 @@ async function launch() {
     assert.equal(entries[id].status, 'disabled', phase);
     assert.equal(entries[healthy].status, 'active', phase);
     console.log(`a loop in ${phase} is off at launch 3`);
+  }
+
+  const three = [id, healthy, 'org.example.second'];
+  /** Everything ends at once, as when the power fails, while all is well. */
+  async function kills(after, times = 6) {
+    const start = device();
+    const config = { ids: three, phase: 'activate', action: 'none' };
+    for (let launch = 1; launch <= times; launch++) {
+      await start({ ...config, end: 'kill', after });
+    }
+    const { entries } = await start(config);
+    for (const key of three) {
+      assert.deepEqual(entries[key], { status: 'active', crashes: 0 });
+    }
+    console.log(`${times} kills ${after} ms after the start turn nothing off`);
+  }
+
+  /** The app breaks, the user ends it by force, and starts it again. */
+  async function breaks(action, phase = 'activate') {
+    const start = device();
+    const config = { ids: three, phase, action, end: 'kill' };
+    let launch = 0;
+    let found;
+    do {
+      found = await start({ ...config, patience: 7000 });
+      // A page that crashes at once has not reported its plugins yet.
+    } while (++launch < 6 && found.entries[id]?.status !== 'disabled');
+    const name = `${action} in ${phase}: launch ${launch}`;
+    assert.equal(found.entries[id]?.status, 'disabled', name);
+    assert(launch <= 4, name);
+    // Only that one, and the others get to run.
+    for (const key of three.slice(1)) {
+      assert.equal(found.entries[key].status, 'active', name);
+    }
+    console.log(`${name} starts without it`);
   }
 
   async function closes(how, config, ids = [healthy]) {
@@ -209,6 +266,14 @@ async function launch() {
       external: ['electron'],
       define,
     });
+    await build({
+      entryPoints: [path('../src/desktop-crashes.ts')],
+      outfile: join(root, 'crashes.cjs'),
+      bundle: true,
+      format: 'cjs',
+      platform: 'node',
+      external: ['electron'],
+    });
     await copyFile(path('recovery-desktop.mjs'), join(root, 'main.mjs'));
     await writeFile(
       join(root, 'package.json'),
@@ -219,10 +284,13 @@ async function launch() {
       `const { contextBridge, ipcRenderer } = require('electron');
       contextBridge.exposeInMainWorld('__apis', {
         ui: { setUnsavedWork: work => ipcRenderer.invoke('work', work) },
+        watchPage: page => ipcRenderer.invoke('watch', page),
+        saveStorage: () => ipcRenderer.invoke('save'),
       });
       contextBridge.exposeInMainWorld('test', {
         config: () => ipcRenderer.invoke('config'),
         ready: () => ipcRenderer.send('ready'),
+        crash: () => process.crash(),
         status: status => ipcRenderer.send('status', status),
       });`
     );
@@ -236,6 +304,21 @@ async function launch() {
         closes('close the tab')
       ),
     ]);
+    results.push(
+      ...(await Promise.allSettled([
+        kills(500),
+        kills(2500),
+        // As long as this, some plugins are out of suspicion and some are not.
+        kills(8000),
+        // All is over, but the browser would not have saved that yet.
+        kills(14_000),
+        breaks('loop later'),
+        breaks('loop later', 'configure'),
+        breaks('crash'),
+        breaks('crash later'),
+        breaks('reload later'),
+      ]))
+    );
     const failed = results.filter(({ status }) => status === 'rejected');
     failed.forEach(({ reason }) => console.error(reason));
     assert.equal(failed.length, 0);
@@ -245,17 +328,24 @@ async function launch() {
   }
 }
 
-async function main({ url, end, ...config }) {
+async function main({ url, end, after, patience, ...config }) {
   const { app, ipcMain, BrowserWindow, WebContentsView } =
     await import('electron');
   const work = (await import('./unsaved-work.cjs')).default;
+  const { saveStorage, watchPageCrashes } = (await import('./crashes.cjs'))
+    .default;
   let last;
   let heard;
   let isReady = false;
+  let isGone = false;
   ipcMain.handle('config', () => config);
   ipcMain.handle('work', (event, value) =>
     work.setUnsavedWork(event.sender, value)
   );
+  ipcMain.handle('watch', (event, page) =>
+    watchPageCrashes(event.sender, page)
+  );
+  ipcMain.handle('save', event => saveStorage(event.sender));
   ipcMain.on('status', (_, status) => {
     last = status;
     heard = Date.now();
@@ -299,6 +389,9 @@ async function main({ url, end, ...config }) {
       console.error(message);
     }
   });
+  view.webContents.on('render-process-gone', () => {
+    isGone = true;
+  });
   view.webContents.on('preload-error', (_, path, error) =>
     console.error(path, error)
   );
@@ -313,8 +406,23 @@ async function main({ url, end, ...config }) {
       ? !!found[0]
       : isReady && found.every(one => one === 'active' || one === 'disabled');
   };
-  while (!isFrozen() && !isSettled()) {
+  while (!isFrozen() && !isGone && !isSettled()) {
     await wait(20);
+  }
+  if (after !== undefined) {
+    await wait(after);
+    console.log('RESULT ' + JSON.stringify(last));
+    return;
+  }
+  if (patience) {
+    // The fault can come after the plugins have started. A person looks at
+    // the frozen or empty window for a while and then ends the app.
+    const until = Date.now() + patience;
+    while (Date.now() < until) {
+      await wait(20);
+    }
+    console.log('RESULT ' + JSON.stringify(last));
+    return;
   }
   // Long before the plugins are out of suspicion.
   await wait(500);

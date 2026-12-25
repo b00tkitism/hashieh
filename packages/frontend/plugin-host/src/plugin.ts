@@ -2,6 +2,7 @@ import type { NativeFileSaver } from '@blocksuite/affine/shared/utils';
 import type { GeneralIdentifier } from '@toeverything/infra';
 import type { ValidateFunction } from 'ajv';
 
+import type { PageCrashes } from '../types/preload';
 import type { AIAdapter } from './ai';
 import type { AIEditAdapter } from './ai-edits';
 import type { AIReview } from './ai-proposals';
@@ -107,6 +108,8 @@ export type Source = {
   /** Keep the version on this device whatever the server lists. */
   keep?: {
     version: string;
+    /** When the user approved it here, if that was noted. */
+    approvedAt?: number;
     hashes?: Source['hashes'];
     /** Calls `validate` right before it saves. */
     apply: (validate: () => void) => Promise<void>;
@@ -116,6 +119,8 @@ export type Source = {
     manifest: Manifest;
     translations?: Translations;
     approval: string;
+    /** When the user approved it here, if that was noted. */
+    approvedAt?: number;
     hashes?: Source['hashes'];
     publisher?: Publisher;
     publisherIssue?: PublisherProblem;
@@ -224,6 +229,10 @@ export type Options = {
   managementOnly?: boolean;
   /** How starts are watched. Defaults to the browser's page. */
   page?: Page;
+  /** On desktop: note crashes of this page, and tell of earlier ones. */
+  watchPage?: (page: string) => Promise<PageCrashes>;
+  /** On desktop: write the storage to the disk soon. */
+  saveStorage?: () => Promise<void>;
   /**
    * How long a start waits for plugin files, in milliseconds, before the app
    * opens without the plugins that are not ready. Defaults to 8 seconds.
@@ -329,10 +338,6 @@ export function matchesActivation(manifest: Manifest, event: string) {
       view => event === `onView:${manifest.id}/${view.id}`
     );
   }
-  // The host mounts a surface; a manifest can activate on one slot ID there.
-  return contributes.slots.some(
-    slot =>
-      event === `onSlot:${slot.slot}` &&
-      activation.includes(`onSlot:${slot.id}`)
-  );
+  // So does a place for one of its slots, which would stay empty otherwise.
+  return contributes.slots.some(slot => event === `onSlot:${slot.slot}`);
 }

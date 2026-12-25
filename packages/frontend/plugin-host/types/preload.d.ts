@@ -44,8 +44,15 @@ export type NetResponse =
 
 export type SignIn = { plugin: string; state: string };
 
+/** Pages that are gone while the app went on, by the name of the page load. */
+export type PageCrashes = Record<string, 'crashed' | 'killed'>;
+
 export type DesktopIpc = {
   safeMode(): Promise<boolean>;
+  /** Note a crash of this page. Resolves with those of earlier pages. */
+  watchPage(page: string): Promise<PageCrashes>;
+  /** Write the local storage to the disk now, not within a minute. */
+  saveStorage(): Promise<void>;
   secrets(request: SecretRequest): Promise<SecretResponse>;
   net(request: NetRequest): Promise<NetResponse>;
   /** Resolves with the address the provider returned to. */

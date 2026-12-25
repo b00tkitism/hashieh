@@ -1,4 +1,6 @@
+import type { PageCrashes } from '../types/preload';
 import { Signal } from './lifetime';
+import { type LastSeen, watchPage, type Witness } from './page-witness';
 import type { Options } from './plugin';
 
 type Marker = {
@@ -30,13 +32,27 @@ type Crash = {
   left?: boolean;
   /** The time from the beginning of its phase to the end of the page. */
   ran?: number;
-  /** Unfinished starts that only this plugin can have caused, and the first. */
+  /**
+   * Starts that broke in the page and that only this plugin can have caused,
+   * and the first that broke.
+   */
   count: number;
   /** All unfinished starts that it was part of. */
   tries: number;
   /** The windows of those starts. Several windows can find the same marker. */
   windows: string[];
 };
+/** Starts in a row that ended together with an app that was running well. */
+type Interrupted = { count: number; windows: string[] };
+/** What can be known about pages that are gone. */
+type Facts = {
+  seen: Map<string, LastSeen>;
+  /** Undefined if nothing here tells when a page crashes. */
+  crashes?: PageCrashes;
+  others: Set<string>;
+};
+type Verdict = 'broke' | 'well' | 'over' | 'unclear';
+type Ended = { name: string; markers: Markers; verdict: Verdict };
 type Destination = { url: string; sameDocument: boolean };
 type Navigation = Event & {
   destination: Destination;
@@ -52,6 +68,17 @@ export type Page = {
   window: string;
   /** The page load that this one replaced in the same tab, if known. */
   previous?: string;
+  /** The browser loaded this tab again, instead of opening it. */
+  reloaded?: boolean;
+  /** Call somebody who sees from outside whether this page still answers. */
+  witness?(): Witness | undefined;
+  /**
+   * On desktop, the main process notes each crash of a page. It does so for
+   * this one from now on, and tells of earlier ones.
+   */
+  crashes?(): Promise<PageCrashes>;
+  /** Write the storage to the disk, if the browser takes its time with that. */
+  save?(): void;
   /** When the browser began to load this page. */
   startedAt: number;
   /** Names of the windows whose starts are still going on. */
@@ -79,16 +106,25 @@ export type Page = {
   beatMs: number;
 };
 
-/** After as many unfinished starts of one revision, it stays off. */
+/** After as many broken starts of one revision, it stays off. */
 export const maxCrashes = 2;
-/** It also stays off if it never could be told from others that long. */
+/**
+ * After as many unfinished starts without knowing why or which plugin it was,
+ * the app starts without the ones that can have done it, and the user decides.
+ */
 const maxTries = 4;
+/**
+ * The app can also be gone at once together with its main process. That is no
+ * evidence, but if it never gets any further, the user has to get in somehow.
+ */
+export const maxInterrupted = 8;
 /** The host gives up on a phase much earlier, unless the page is frozen. */
 const frozenMs = 30_000;
 /** A page that is still there by then was not loaded again after all. */
 const reloadMs = 5_000;
 const lockPrefix = 'affine:plugin-start:';
 const markerPrefix = 'starting:';
+const interruptedKey = 'interrupted-starts';
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 /** The app waits for these phases before it shows anything. */
@@ -101,20 +137,30 @@ function previousWindow(window: string) {
     const previous = sessionStorage.getItem(key) ?? undefined;
     sessionStorage.setItem(key, window);
     const [navigation] = performance.getEntriesByType('navigation');
-    // The user went back or forward to this page, so it is no reload.
     const { type } = (navigation ?? {}) as { type?: string };
-    return type === 'back_forward' ? undefined : previous;
+    return {
+      // The user went back or forward to this page, so it is no reload.
+      previous: type === 'back_forward' ? undefined : previous,
+      reloaded: type === 'reload',
+    };
   } catch {
-    return;
+    return {};
   }
 }
 
-function browserPage(platform?: Options['platform']): Page {
+function browserPage({
+  platform,
+  watchPage: watchCrashes,
+  saveStorage,
+}: Partial<Options>): Page {
   const locks = globalThis.navigator?.locks;
   const window = Math.random().toString(36).slice(2);
   return {
     window,
-    previous: previousWindow(window),
+    ...previousWindow(window),
+    witness: () => watchPage(window),
+    crashes: watchCrashes && (() => watchCrashes(window)),
+    save: saveStorage && (() => void saveStorage().catch(console.warn)),
     startedAt: performance.timeOrigin,
     seesReloads: 'navigation' in globalThis,
     endsHidden: platform !== 'desktop',
@@ -145,7 +191,7 @@ function browserPage(platform?: Options['platform']): Page {
   };
 }
 
-function readJSON<T>(storage: Options['storage'], key: string) {
+export function readJSON<T>(storage: Pick<Storage, 'getItem'>, key: string) {
   try {
     const value: unknown = JSON.parse(storage.getItem(key) ?? 'null');
     if (value && typeof value === 'object') {
@@ -185,6 +231,9 @@ function isUnexpected({ url }: Destination) {
  * phase and for some time after it, because a phase can leave timers behind.
  * A marker of a window that is gone belongs to an unfinished start.
  *
+ * That alone says nothing against a plugin: people and systems end apps at any
+ * time. See `verdict` for what does.
+ *
  * Each window writes only its own record. Browser processes see each other's
  * changes late, so a shared one would bring back markers that are gone.
  */
@@ -216,11 +265,20 @@ export class BootGuard {
   private shown = true;
   private stopWatching?: () => void;
 
-  constructor(
-    private readonly storage: Options['storage'],
-    platform?: Options['platform'],
-    private readonly page = browserPage(platform)
-  ) {
+  private readonly storage: Options['storage'];
+  private readonly page: Page;
+  private readonly managementOnly?: boolean;
+  private witness?: Witness;
+
+  constructor(options: Pick<Options, 'storage'> & Partial<Options>) {
+    const { storage, managementOnly, page = browserPage(options) } = options;
+    this.storage = storage;
+    this.page = page;
+    this.managementOnly = managementOnly;
+    if (storage.keys?.().some(key => key.startsWith('enabled:'))) {
+      // It is ready by the time the plugins are found.
+      this.callWitness();
+    }
     this.spare = page.settleMs;
     if (typeof document !== 'undefined') {
       this.shown = document.visibilityState !== 'hidden';
@@ -238,22 +296,40 @@ export class BootGuard {
     return this.users > 0;
   }
 
-  /** Count the unfinished starts. Call before reading crashes(). */
-  async open() {
-    const first = await this.ended();
-    if (!first.size) {
-      return;
+  private callWitness() {
+    if (!this.managementOnly) {
+      this.witness ??= this.page.witness?.();
     }
-    // Look again, because some may only have ended their start just now.
-    await wait(this.page.lateMs);
-    const ended = [...(await this.ended())].filter(([name]) => first.has(name));
-    this.count(ended);
-    for (const [name] of ended) {
-      this.write(markerPrefix + name);
-    }
+    return this.witness;
   }
 
-  /** How often this revision did not finish its start. */
+  /** Count the unfinished starts. Call before reading crashes(). */
+  async open() {
+    const { page } = this;
+    const witness = this.callWitness();
+    // The witness has to be there before a plugin can freeze this page.
+    const [seen = new Map<string, LastSeen>(), crashes] = await Promise.all([
+      witness?.earlier,
+      page.crashes?.().catch(error => void console.warn(error)),
+    ]);
+    const facts = { seen, crashes };
+    const first = await this.ended(facts);
+    if (first.length) {
+      // Look again, because some may only have ended their start just now.
+      await wait(page.lateMs);
+      const names = new Set(first.map(({ name }) => name));
+      const ended = (await this.ended(facts)).filter(({ name }) =>
+        names.has(name)
+      );
+      this.count(ended);
+      for (const { name } of ended) {
+        this.write(markerPrefix + name);
+      }
+    }
+    witness?.tidy();
+  }
+
+  /** How often this revision broke its start. It stays off at maxCrashes. */
   crashes(id: string, approval: string) {
     const crash = this.crash(id);
     if (!crash) {
@@ -264,6 +340,12 @@ export class BootGuard {
       return 0;
     }
     return crash.tries >= maxTries ? maxCrashes : crash.count;
+  }
+
+  /** It is kept off without knowing whether it was at fault. */
+  isUnclear(id: string) {
+    const crash = this.crash(id);
+    return !!crash && crash.count < maxCrashes && crash.tries >= maxTries;
   }
 
   /** Suspects start one at a time, which shows whose fault it was. */
@@ -440,6 +522,7 @@ export class BootGuard {
   /** Keep the sign of life over several phases. */
   async stay() {
     if (this.users++ === 0) {
+      this.callWitness()?.watch(true);
       this.changed.emit();
     }
     this.staying ??= this.page.stay(this.page.window);
@@ -451,6 +534,7 @@ export class BootGuard {
         if (--this.users === 0) {
           this.staying = undefined;
           stop();
+          this.witness?.watch(false);
           this.changed.emit();
         }
       }
@@ -458,11 +542,12 @@ export class BootGuard {
   }
 
   /** The records of windows that are gone, or frozen. */
-  private async ended() {
+  private async ended({ seen, crashes }: Omit<Facts, 'others'>) {
     const asked = Date.now();
     const { page, storage } = this;
     const others = await page.others().catch(() => new Set<string>());
-    const result = new Map<string, Markers>();
+    const facts = { seen, crashes, others };
+    const result: Ended[] = [];
     for (const key of storage.keys?.() ?? []) {
       const name = key.startsWith(markerPrefix)
         ? key.slice(markerPrefix.length)
@@ -477,13 +562,60 @@ export class BootGuard {
           !marker.reloaded &&
           !this.wasReplaced(name, marker) &&
           (marker.at >= asked ||
-            (others.has(name) && asked - marker.at < frozenMs))
+            (others.has(name) &&
+              // The computer may have slept meanwhile.
+              (seen.get(name) === 'running' || asked - marker.at < frozenMs)))
       );
       if (!goesOn) {
-        result.set(name, markers);
+        const verdict = this.verdict(name, markers, facts);
+        result.push({ name, markers, verdict });
       }
     }
     return result;
+  }
+
+  /**
+   * How a start ended.
+   * - `broke`: in the page, which froze, crashed or was loaded again. Plugins
+   *   can do that.
+   * - `well`: the page ran until the whole app was gone. The user, an update
+   *   or a power failure ended it.
+   * - `over`: nothing was starting any more. Only the last change of the
+   *   storage is missing, because the app was killed before it was written.
+   * - `unclear`: nobody can tell. A browser does not say whether a tab crashed
+   *   or was closed together with it.
+   */
+  private verdict(
+    name: string,
+    markers: Markers,
+    { seen, crashes, others }: Facts
+  ): Verdict {
+    const all = Object.values(markers);
+    if (all.some(({ reloaded, left }) => reloaded || left !== undefined)) {
+      return 'broke';
+    }
+    const last = seen.get(name);
+    const crash = crashes?.[name];
+    const { previous, reloaded } = this.page;
+    if (
+      crash === 'crashed' ||
+      last === 'frozen' ||
+      // It holds its lock, but its start should have been over long ago.
+      others.has(name) ||
+      // A page that still runs says goodbye before it is loaded again.
+      (reloaded && previous === name)
+    ) {
+      return 'broke';
+    }
+    if (last === 'running') {
+      return crashes && !crash ? 'well' : 'unclear';
+    }
+    const isIdle = last === 'idle';
+    // Without a witness, only code that did not return says something.
+    if ((!last || isIdle) && all.some(({ onStack }) => onStack)) {
+      return 'broke';
+    }
+    return isIdle ? 'over' : 'unclear';
   }
 
   /** This page followed that one at once, as after a reload. */
@@ -492,11 +624,25 @@ export class BootGuard {
     return left !== undefined && name === previous && left > startedAt - 1000;
   }
 
-  private count(ended: [string, Markers][]) {
-    const windows = ended.map(([name]) => name);
+  private count(starts: Ended[]) {
+    const unfinished = starts.filter(({ verdict }) => verdict !== 'over');
+    if (unfinished.length < starts.length) {
+      this.write(interruptedKey);
+    }
+    const ended = unfinished.filter(({ verdict }) => verdict !== 'well');
+    if (!ended.length) {
+      if (unfinished.length) {
+        this.interrupt(unfinished);
+      }
+      return;
+    }
+    const windows = ended.map(({ name }) => name);
     // Windows that went down together are one unfinished start.
-    const blamed = new Map<string, { marker: Marker; certain: boolean }>();
-    for (const [name, markers] of ended) {
+    const blamed = new Map<
+      string,
+      { marker: Marker; certain: boolean; broke: boolean }
+    >();
+    for (const { name, markers, verdict } of ended) {
       const all = Object.entries(markers).filter(
         ([, marker]) =>
           marker.left === undefined || this.wasReplaced(name, marker)
@@ -516,11 +662,13 @@ export class BootGuard {
         // just started, it is a coincidence.
         const again =
           !late && inTime.length === 1 && this.crash(id)?.late === false;
-        const certain = alone || again || !!blamed.get(id)?.certain;
-        blamed.set(id, { marker, certain });
+        const other = blamed.get(id);
+        const certain = alone || again || !!other?.certain;
+        const broke = verdict === 'broke' || !!other?.broke;
+        blamed.set(id, { marker, certain, broke });
       }
     }
-    for (const [id, { marker, certain }] of blamed) {
+    for (const [id, { marker, certain, broke }] of blamed) {
       const { phase, approval, late = false, ran } = marker;
       const left = marker.left !== undefined;
       const last = this.crash(id);
@@ -544,12 +692,44 @@ export class BootGuard {
         left,
         ran,
         count: known
-          ? known.count + Number(certain && repeats)
-          : Number(!(left && late)),
+          ? known.count + Number(broke && certain && repeats)
+          : Number(broke && !(left && late)),
         tries: repeats ? (known?.tries ?? 0) + 1 : 1,
         windows: [...(known?.windows ?? []), ...windows],
       };
       this.write(`crashes:${id}`, crash);
+    }
+  }
+
+  /** Nothing went wrong in the page, as far as anybody saw. */
+  private interrupt(ended: Ended[]) {
+    const windows = ended.map(({ name }) => name);
+    const last = readJSON<Interrupted>(this.storage, interruptedKey);
+    if (last?.windows.some(name => windows.includes(name))) {
+      return;
+    }
+    const count = (last?.count ?? 0) + 1;
+    if (count < maxInterrupted) {
+      this.write(interruptedKey, {
+        count,
+        windows: [...(last?.windows ?? []), ...windows],
+      });
+      return;
+    }
+    this.write(interruptedKey);
+    for (const { markers } of ended) {
+      for (const [id, { phase, approval, late = false }] of Object.entries(
+        markers
+      )) {
+        this.write(`crashes:${id}`, {
+          phase,
+          approval,
+          late,
+          count: 0,
+          tries: maxTries,
+          windows,
+        });
+      }
     }
   }
 
@@ -615,6 +795,7 @@ export class BootGuard {
       this.stopWatching = undefined;
       clearInterval(this.beat);
       this.beat = undefined;
+      this.write(interruptedKey);
     }
   }
 
@@ -658,6 +839,7 @@ export class BootGuard {
       } else {
         this.storage.removeItem(key);
       }
+      this.page.save?.();
     } catch (error) {
       // Without storage a crash goes unnoticed, but plugins can start.
       console.warn(error);

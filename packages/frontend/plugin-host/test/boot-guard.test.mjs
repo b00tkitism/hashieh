@@ -27,10 +27,18 @@ function windows() {
           alive.add(name);
           return () => alive.delete(name);
         },
+        witness: saw(() => 'frozen'),
         ...changes,
       }),
   };
 }
+
+/** A witness that says how it last saw each page. */
+const saw = seen => () => ({
+  earlier: Promise.resolve({ get: seen }),
+  watch() {},
+  tidy() {},
+});
 
 const forever = () => new Promise(() => {});
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
