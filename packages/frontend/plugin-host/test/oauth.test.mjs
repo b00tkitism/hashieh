@@ -9,7 +9,7 @@ import { Window } from 'happy-dom';
 
 import { fixture, id, memory } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
-import { until } from './until.mjs';
+import { eventually, until } from './until.mjs';
 
 const url = 'https://login.example.org/authorize?client_id=app&scope=a%20b';
 const code = 'not-a-real-code';
@@ -190,7 +190,19 @@ async function interrupted(device, account) {
 }
 
 /** Long enough for everything that is going to happen. */
-const quiet = () => setTimeout(50);
+async function quiet() {
+  // In steps, so that a busy computer gets as far as an idle one.
+  for (let step = 0; step < 25; step++) {
+    await setTimeout(2);
+  }
+}
+
+/** Wait until `read` gives this, and see that nothing more follows. */
+async function ends(read, expected, wait = quiet) {
+  await eventually(async () => assert.deepEqual(await read(), expected));
+  await wait();
+  assert.deepEqual(await read(), expected);
+}
 
 /** What the documented handler does: it saves under the current account. */
 function saveResumed({ auth, secrets }) {
@@ -384,8 +396,7 @@ for (const early of [true, false]) {
     assert.equal(await context.secrets.get('tokens'), code);
     host.setDataAccount('bob');
     host.setDataAccount('alice');
-    await quiet();
-    assert.deepEqual(results, [code]);
+    await ends(() => results, [code]);
   });
 }
 
@@ -454,9 +465,8 @@ test('a tab that is already open takes over when the sign-in tab closes', async 
   first.close();
   await quiet();
   device.inbox.receive(address);
-  await quiet();
-  assert.deepEqual([...results, ...late.results], [code]);
-  assert.equal(await tab.context.secrets.get('tokens'), code);
+  await ends(() => [...results, ...late.results], [code]);
+  await until(async () => (await tab.context.secrets.get('tokens')) === code);
 });
 
 // Each step that a tab needs for an answer can fail while the key store is busy.
@@ -497,9 +507,12 @@ for (const [step, web] of [
     } else {
       device.inbox.receive(address);
     }
-    await setTimeout(2000);
+    await ends(
+      () => results,
+      [code],
+      () => setTimeout(1000)
+    );
     assert(failures > 1);
-    assert.deepEqual(results, [code]);
     assert.deepEqual(await store.keys({ plugin: id, account: 'alice' }), [
       'data:tokens',
     ]);
@@ -520,8 +533,11 @@ test('an answer is not delivered again when its sign-in cannot be deleted', asyn
   };
   const { results } = saveResumed(context);
   device.inbox.receive(address);
-  await setTimeout(1000);
-  assert.deepEqual(results, [code]);
+  await ends(
+    () => results,
+    [code],
+    () => setTimeout(1000)
+  );
 });
 
 test('a disposed handler stops trying', async t => {
@@ -539,7 +555,7 @@ test('a disposed handler stops trying', async t => {
   };
   const { results, subscription } = saveResumed(context);
   device.inbox.receive(address);
-  await quiet();
+  await until(() => tries > 0);
   subscription.dispose();
   await setTimeout(700);
   assert.equal(tries, 1);
@@ -595,8 +611,11 @@ for (const locks of [true, false]) {
     await quiet();
     first.close();
     device.callbackPage(answer(second, { code: 'two' }));
-    await setTimeout(700);
-    assert.deepEqual(results.flat(), ['two']);
+    await ends(
+      () => results.flat(),
+      ['two'],
+      () => setTimeout(700)
+    );
   });
 }
 
@@ -621,8 +640,11 @@ test('without locks a replaced handler leaves the answer for the next one', asyn
     },
   };
   device.callbackPage(address);
-  await setTimeout(1500);
-  assert.deepEqual([first.results, second.results], [[], [code]]);
+  await ends(
+    () => [first.results, second.results],
+    [[], [code]],
+    () => setTimeout(1000)
+  );
 });
 
 test("a sign-in resumes when its account's workspace opens later", async () => {
@@ -634,8 +656,7 @@ test("a sign-in resumes when its account's workspace opens later", async () => {
   await quiet();
   assert.deepEqual(results, []);
   host.setDataAccount('alice');
-  await quiet();
-  assert.deepEqual(results, [code]);
+  await ends(() => results, [code]);
 });
 
 test('an answer goes to the handler that is registered when it arrives', async () => {
@@ -650,9 +671,8 @@ test('an answer goes to the handler that is registered when it arrives', async (
   device.inbox.receive(address);
   await quiet();
   const third = saveResumed(context);
-  await quiet();
-  assert.deepEqual(
-    [first, second, third].map(({ results }) => results),
+  await ends(
+    () => [first, second, third].map(({ results }) => results),
     [[], [], [code]]
   );
 });
@@ -666,8 +686,7 @@ test('disposing a handler as the answer arrives keeps it for the next one', asyn
   device.inbox.receive(address);
   first.subscription.dispose();
   const second = saveResumed(context);
-  await quiet();
-  assert.deepEqual([first.results, second.results], [[], [code]]);
+  await ends(() => [first.results, second.results], [[], [code]]);
 });
 
 test('expired sign-ins are removed without a handler', async t => {
@@ -681,20 +700,17 @@ test('expired sign-ins are removed without a handler', async t => {
     (await host.secrets.store.keys({ plugin: id, account })).length;
 
   const early = await device.page();
-  await quiet();
-  assert.equal(await saved(early.host, 'alice'), 2);
+  await ends(() => saved(early.host, 'alice'), 2);
   device.close();
 
   t.mock.timers.tick(60_000);
   const { host, context } = await device.page();
   await context.secrets.set('auth:mine', 'kept');
-  await quiet();
-  assert.deepEqual(await context.secrets.keys(), ['auth:mine']);
+  await ends(() => context.secrets.keys(), ['auth:mine']);
   assert.equal(await saved(host, 'alice'), 1);
   assert.equal(await saved(host, 'bob'), 1);
   host.setDataAccount('bob');
-  await quiet();
-  assert.equal(await saved(host, 'bob'), 0);
+  await ends(() => saved(host, 'bob'), 0);
 });
 
 test('a sign-in that nobody finishes times out', async t => {
