@@ -136,7 +136,7 @@ function catalogServer(
     /** The catalog of another server, if it lists a plugin that can run here. */
     async offered(address: string) {
       const root = catalogRoot(address);
-      const listed = root && (await listedRevisions(root, client));
+      const listed = root ? await listedRevisions(root, client) : undefined;
       const revisions = [...(listed?.revisions.values() ?? [])];
       return revisions.some(({ unusable }) => !unusable) ? root : undefined;
     },
