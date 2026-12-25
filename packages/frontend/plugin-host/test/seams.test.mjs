@@ -495,3 +495,15 @@ test('the theme variables of plugins follow variables that AFFiNE still has', as
     }
   }
 });
+
+test('the desktop app keeps the compiled code of its scripts between starts', async () => {
+  // Without it each start compiles all of the app again, for half a second.
+  const main = await readFile(
+    new URL('../../apps/electron/src/main/index.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    main,
+    /scheme: 'assets',\s*privileges: \{[^}]*standard: true,[^}]*codeCache: true,/
+  );
+});

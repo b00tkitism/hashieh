@@ -153,6 +153,9 @@ const schemes: Electron.CustomScheme[] = [
       supportFetchAPI: true,
       standard: true,
       stream: true,
+      // Keep the compiled code of the app between starts, as for web pages.
+      // Chromium compares the content, so an update runs its own code.
+      codeCache: true,
     },
   },
 ];
