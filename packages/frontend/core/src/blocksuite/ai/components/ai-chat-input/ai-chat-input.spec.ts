@@ -22,6 +22,7 @@ import {
   GlobalState,
 } from '../../../../modules/storage/providers/global';
 import { GlobalStateService } from '../../../../modules/storage/services/global';
+import { AIProviderFailedError } from '../../provider/error';
 import { AIChatRuntime, DocAIChatSessionStrategy } from '../../runtime/chat';
 import type { AIRequestService } from '../../runtime/request';
 import { AIChatAddContext } from '../ai-chat-add-context/ai-chat-add-context';
@@ -480,6 +481,32 @@ test('message persistence failure retains recoverable input, quote and images af
     images: [expect.any(File)],
   });
 });
+
+test.each([
+  ['pictures', 'pending question', 1],
+  ['limit', '', 0],
+] as const)(
+  'a stored question that fails with "%s" leaves %j in the input',
+  async (reason, text, images) => {
+    const { input, request, textarea, settleDrafts } = await createInput();
+    vi.mocked(request.executeAction).mockImplementationOnce(
+      async (_action, options) => {
+        if (typeof options.onMessageCreated === 'function')
+          options.onMessageCreated('saved');
+        await vi.waitFor(() => expect(textarea.value).toBe(''));
+        throw new AIProviderFailedError(reason);
+      }
+    );
+    await input['_onTextareaSend'](new MouseEvent('click'));
+    await settleDrafts();
+    expect(textarea.value).toBe(text);
+    expect(input.chatContextValue.images).toHaveLength(images);
+    input.runtime?.dispose();
+    const draft = await input.aiDraftService!.getDraft();
+    expect(draft.input).toBe(text);
+    expect(draft.images).toHaveLength(images);
+  }
+);
 
 test('newer edits and context survive a delayed persistence acknowledgement', async () => {
   const { input, request, textarea, settleDrafts } = await createInput();

@@ -40,6 +40,7 @@ import {
   bindChatRequestScope,
   refreshChatRequestTargets,
 } from '../../provider/chat-request-target';
+import { AIProviderFailedError } from '../../provider/error';
 import type {
   AIChatRetrySource,
   AIChatRuntime,
@@ -1586,19 +1587,38 @@ export class AIChatInput extends SignalWatcher(
 
     const inputVersion = this._inputVersion;
     const draft = this.aiDraftService;
-    await this.send(value, () => {
-      if (
-        this._inputVersion !== inputVersion ||
-        this.aiDraftService !== draft ||
-        (draft && !draft.isCurrent())
-      )
-        return;
-      this.restoreInput('');
-      this.textarea.style.height = 'unset';
-      this.aiDraftService?.setDraft({ input: '' }).catch(() => {
+    const runtime = this.runtime;
+    const { quote, markdown, images } = this.chatContextValue;
+    const isUntouched = () =>
+      this._inputVersion === inputVersion &&
+      this.aiDraftService === draft &&
+      (!draft || draft.isCurrent());
+    const setInput = (input: string) => {
+      this.restoreInput(input);
+      this.aiDraftService?.setDraft({ input }).catch(() => {
         console.warn('AI draft could not be saved.');
       });
+    };
+    let isEmptied = false;
+    await this.send(value, () => {
+      if (!isUntouched()) return;
+      setInput('');
+      this.textarea.style.height = 'unset';
+      isEmptied = true;
     });
+    // The model cannot look at pictures. The person decides what to leave out.
+    const error = runtime?.getSnapshot().error;
+    if (
+      isEmptied &&
+      isUntouched() &&
+      this.runtime === runtime &&
+      !this.chatContextValue.images.length &&
+      error instanceof AIProviderFailedError &&
+      error.reason === 'pictures'
+    ) {
+      setInput(value);
+      this.updateContext({ quote, markdown, images });
+    }
   };
 
   private readonly onDraftFile = (action: 'save' | 'open') =>
