@@ -13,6 +13,7 @@ const { outputFiles } = await build({
   entryPoints: [resolve(import.meta.dirname, '../src/saved-index.ts')],
   bundle: true,
   format: 'esm',
+  define: { BUILD_CONFIG: '{}' },
   write: false,
 });
 const server = createServer((request, response) => {

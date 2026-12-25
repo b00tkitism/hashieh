@@ -216,6 +216,10 @@ async function run(mobile) {
     assert.doesNotMatch(await notice.innerText(), /Base|Reader/);
     assert.deepEqual(await started(), []);
     await shot('held-notice');
+    if (mobile) {
+      // The buttons at the top of the page stay free.
+      assert((await notice.boundingBox()).y >= 56);
+    }
     await page.evaluate(() => window.speak('fa'));
     const persian = page.locator('.ext-toast', { hasText: 'AFFiNE چند بار' });
     await persian.waitFor();
@@ -236,6 +240,7 @@ async function run(mobile) {
     );
     assert(text.width > whole.width / 2, `text of ${text.width} pixels`);
     assert(button.height < 50, `button of ${button.height} pixels`);
+    assert.equal(button.y >= text.y + text.height, mobile);
     // One that is left off is simply off.
     await row(reader).getByRole('button', { name: 'Leave off' }).click();
     await page.waitForFunction(
@@ -277,6 +282,25 @@ async function run(mobile) {
       // Also after a question.
       await focused(id === base ? 'Base' : 'Reader');
     }
+    await open();
+    await page.waitForFunction(() => window.started?.length === 2);
+
+    // The settings of one plugin are the business of no other.
+    await page.evaluate(() => {
+      const { runtime } = window;
+      const fire = runtime.fire.bind(runtime);
+      window.fired = [];
+      runtime.fire = (...event) => {
+        window.fired.push(event);
+        return fire(...event);
+      };
+    });
+    await row(reader).locator('button[aria-expanded]').first().click();
+    await page.waitForFunction(() => window.fired.length);
+    assert.deepEqual(await page.evaluate(() => window.fired[0]), [
+      'onSlot:settings',
+      reader,
+    ]);
     await open();
     await page.waitForFunction(() => window.started?.length === 2);
   }
