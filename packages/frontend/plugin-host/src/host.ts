@@ -1250,6 +1250,14 @@ export class Host {
       await this.activate(id).catch(() => {});
     }
     this.guard.expect(id, false);
+    this.update();
+  }
+
+  /** Plugins that start later than the others, one after the other. */
+  get waitingForTurn() {
+    return this.guard.waiting
+      .map(id => this.requireEntry(id))
+      .filter(({ status }) => status === 'configured');
   }
 
   /** Everything that starts with this plugin, in that order. */

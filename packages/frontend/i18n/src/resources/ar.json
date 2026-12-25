@@ -2909,6 +2909,7 @@
   "com.affine.plugins.crashed-starts": "أُوقفت لأن AFFiNE تجمّد أو أُغلق أو أُعيد تحميله مرتين أثناء تشغيل هذه الإضافة",
   "com.affine.plugins.crashed-notice": "تم إيقافها لأن AFFiNE تجمّد أو أُغلق أو أُعيد تحميله مرتين أثناء بدئها: {{names}}",
   "com.affine.plugins.unclear-notice": "أُغلق AFFiNE عدة مرات قبل أن يكتمل بدء تشغيله. إذا أغلقته بنفسك أو كان جهازك بطيئًا، فلا مشكلة. شغّل الإضافات من جديد.",
+  "com.affine.plugins.in-turn": "واجه AFFiNE مشكلة أثناء بدء تشغيل الإضافات. لمعرفة أيّ منها كان السبب، يبدأ تشغيل هذه الإضافات واحدة تلو الأخرى: {{names}}",
   "com.affine.plugins.leave-off": "إبقاؤها متوقفة",
   "com.affine.plugins.unreachable": "تعذر الوصول إلى {{server}}. تحقق من العنوان والاتصال. إذا كان للخادم شهادة خاصة به، فيجب أن يثق بها هذا الجهاز أولًا",
   "com.affine.plugins.catalog-unavailable": "دليل الإضافات غير متاح: {{reason}}",

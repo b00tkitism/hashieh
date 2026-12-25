@@ -14,10 +14,10 @@ const { BootGuard, maxFailed } = await loadModule('../src/boot-guard.ts');
  * `ask`: the app opens without plugins, and the user decides.
  */
 const never = ['on', Infinity];
-/** The app failed to start this often in a row. */
-const interrupted = ['ask', maxFailed];
+/** The app failed to start this often in a row. Nobody is to wait longer. */
+const interrupted = ['ask', 8];
 /** It did so visibly, which people do not do. */
-const broken = ['ask', maxFailed / 2];
+const broken = ['ask', 4];
 const off = ['off', 2];
 const onStack = { onStack: true };
 const over = { over: true };
@@ -96,7 +96,7 @@ async function launches(ids, how) {
   const storage = memory();
   const files = disk();
   const result = [];
-  for (let start = 1; start <= maxFailed + 2; start++) {
+  for (let start = 1; start <= 10; start++) {
     const window = `w${start}`;
     const previous = start > 1 ? `w${start - 1}` : undefined;
     const approval = `sha256:${how.updates ? start : 'one'}`;

@@ -286,6 +286,31 @@ async function run(mobile) {
     await open();
     await page.waitForFunction(() => window.started?.length === 2);
 
+    // After a freeze they start one after the other. The settings say why some
+    // are still missing.
+    const suspects = await page.evaluate(
+      ids =>
+        Object.fromEntries(
+          ids.map(id => {
+            const { approval } = window.runtime.entries.get(id).source;
+            return [id, { phase: 'activate', approval }];
+          })
+        ),
+      [base, reader]
+    );
+    await remember({ suspects });
+    await open();
+    const turns = page.locator('[data-in-turn]');
+    await turns.filter({ hasText: 'Reader' }).waitFor();
+    assert.equal(await page.locator('.ext-toast').count(), 0);
+    await shot('in-turn');
+    await inside();
+    await turns.waitFor({ state: 'detached', timeout: 60_000 });
+    await page.waitForFunction(() => window.started?.length === 2);
+    await remember({});
+    await open();
+    await page.waitForFunction(() => window.started?.length === 2);
+
     // The settings of one plugin are the business of no other.
     await page.evaluate(() => {
       const { runtime } = window;

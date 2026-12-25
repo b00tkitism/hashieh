@@ -165,6 +165,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   const updates = entries.filter(entry => hasUpdate(entry.source));
   const withdrawn = [...runtime.withdrawn.values()];
   const { held } = runtime.keptOff();
+  const waiting = runtime.waitingForTurn;
   const deferred = !runtime.server && runtime.errors.length > 0;
 
   const query = filter.trim().toLowerCase();
@@ -316,6 +317,14 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
             {t['com.affine.plugins.start-again']()}
           </button>
         </div>
+      )}
+
+      {waiting.length > 0 && (
+        <p data-in-turn>
+          {t['com.affine.plugins.in-turn']({
+            names: waiting.map(({ manifest }) => manifest.name).join(', '),
+          })}
+        </p>
       )}
 
       {runtime.reviewSharedData && (

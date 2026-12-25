@@ -6715,9 +6715,15 @@ export function useAFFiNEI18N(): {
         readonly names: string;
     }): string;
     /**
-      * `AFFiNE was closed several times before it had finished starting. If you closed it yourself or your computer is slow, nothing is wrong. Turn the plugins on again.`
+      * `AFFiNE was closed several times before it had finished starting. If you closed it yourself or your device is slow, nothing is wrong. Turn the plugins on again.`
       */
     ["com.affine.plugins.unclear-notice"](): string;
+    /**
+      * `AFFiNE had trouble while plugins were starting. To find out which one it was, these start one after the other: {{names}}`
+      */
+    ["com.affine.plugins.in-turn"](options: {
+        readonly names: string;
+    }): string;
     /**
       * `Leave off`
       */

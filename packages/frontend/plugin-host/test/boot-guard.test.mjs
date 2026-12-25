@@ -142,6 +142,49 @@ test('plugins that started at the same time as a broken one are cleared again', 
   ]);
 });
 
+test('a check goes on where the last short visit stopped', async () => {
+  const { launch } = launches();
+  const ids = ['a', 'b', 'c', 'bad'].map(name => `org.example.${name}`);
+  let started;
+  let breaks = false;
+  const plugins = ({ finish }) => {
+    // Earlier pages go on in this test.
+    const own = (started = []);
+    return ids.map(key =>
+      fixture(key, onStartup, {
+        activate() {
+          own.push(key);
+          if (breaks && key === ids[3]) {
+            finish({ frozen: 20 });
+            return forever();
+          }
+        },
+      })
+    );
+  };
+  // All of them were starting when the page froze.
+  await launch(plugins, ({ finish }) => finish({ frozen: 20 }));
+  breaks = true;
+  const waiting = [];
+  // Each visit has time for two turns, or for what starts at once and one turn.
+  const visit = () =>
+    launch(plugins, async ({ runtime, target, finish }) => {
+      waiting.push(runtime.waitingForTurn.map(({ manifest }) => manifest.id));
+      await wait(320);
+      target.dispatchEvent(new Event('pagehide'));
+      finish();
+    });
+  await visit();
+  assert.deepEqual(started, ids.slice(0, 3));
+  await visit();
+  assert.deepEqual(started, ids);
+  assert.deepEqual(waiting, [ids, ids.slice(2)]);
+  const { entries } = await visit();
+  assert.deepEqual(started, ids.slice(0, 3));
+  assert.equal(entries.get(ids[3]).kept, 'accused');
+  assert.deepEqual(waiting[2], []);
+});
+
 test('short visits delay no plugin and switch none off', async () => {
   const files = disk();
   for (let visit = 1; visit <= maxFailed; visit++) {
@@ -308,7 +351,11 @@ function launches(options = {}) {
   const files = disk();
   return {
     files,
-    async launch(plugins, end, { visibility = 'visible', ...changes } = {}) {
+    async launch(
+      plugins,
+      end,
+      { visibility = 'visible', storage = memory(), ...changes } = {}
+    ) {
       const target = new EventTarget();
       const document = Object.assign(new EventTarget(), {
         visibilityState: visibility,
@@ -323,7 +370,7 @@ function launches(options = {}) {
       });
       const ended = Promise.withResolvers();
       const own = page({ files, settleMs: 100, ...options, ...changes });
-      const runtime = createHost({ timeout: 3000, page: own }, Host);
+      const runtime = createHost({ timeout: 3000, page: own, storage }, Host);
       const navigate = (url, more = {}) =>
         navigation.dispatchEvent(
           Object.assign(new Event('navigate'), {
@@ -530,6 +577,44 @@ test('closing the desktop app during a start is no crash', async () => {
     finish();
   });
   assert.equal(files.saved.state.failed, 0);
+});
+
+test('closing a page while plugins start, without a place for files', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const visits = async (seesReloads, count, stays = 0) => {
+    const saved = memory();
+    const { launch } = launches({ seesReloads, witness: undefined });
+    const result = [];
+    for (let visit = 1; visit <= count; visit++) {
+      let storage = saved;
+      const { entries } = await launch(
+        () => [fixture(id, onStartup)],
+        async ({ target, finish }) => {
+          await wait(visit === stays ? 200 : 0);
+          target.dispatchEvent(new Event('pagehide'));
+          // Nothing that this page still does reaches the next one.
+          storage = memory();
+          finish();
+        },
+        {
+          storage: Object.fromEntries(
+            Object.keys(saved).map(name => [
+              name,
+              (...args) => storage[name](...args),
+            ])
+          ),
+        }
+      );
+      result.push(entries.get(id).kept);
+    }
+    return result;
+  };
+  const fine = count => Array(count).fill(undefined);
+  assert.deepEqual(await visits(true, 12), fine(12));
+  // WebKit does not say whether the page is loaded again and again.
+  assert.deepEqual(await visits(false, 9), [...fine(8), 'held']);
+  // One start that is over is enough.
+  assert.deepEqual(await visits(false, 12, 5), fine(12));
 });
 
 test('going back or forward in the browser is no crash', async () => {

@@ -380,6 +380,11 @@ export class BootGuard {
     }
   }
 
+  /** Suspects whose turn is still to come in this page. */
+  get waiting() {
+    return [...this.expected];
+  }
+
   /** Wait until nothing that another plugin started can still fail. */
   quiet(id: string) {
     return new Promise<void>(resolve => {
@@ -539,19 +544,21 @@ export class BootGuard {
         };
   }
 
-  /** Nothing is starting any more, and the app still runs. */
+  /**
+   * Nothing is starting any more, and the app still runs. While other suspects
+   * wait for their turn, only those that had it are cleared, so that a short
+   * visit is not in vain.
+   */
   private settle() {
-    if (this.expected.size) {
-      return;
-    }
+    const isDone = !this.expected.size;
     const isCleared = ([id, { phase }]: [string, Suspect]) =>
       !!this.passed.get(id)?.has(phase);
     const { failed, suspects } = this.state;
-    if (failed || Object.entries(suspects).some(isCleared)) {
-      this.blind = false;
+    if ((isDone && failed) || Object.entries(suspects).some(isCleared)) {
+      this.blind &&= !isDone;
       this.change(state => ({
         ...state,
-        failed: 0,
+        failed: isDone ? 0 : state.failed,
         suspects: Object.fromEntries(
           Object.entries(state.suspects).filter(entry => !isCleared(entry))
         ),
