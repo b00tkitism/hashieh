@@ -458,6 +458,10 @@ export const settingsStyle = `
   padding: 32px 0;
   text-align: center;
 }
+/* The offered plugins of the server are the way on. */
+.ext-settings:has(> [data-server-store]) > [data-none] {
+  display: none;
+}
 .ext-settings .ext-help {
   display: grid;
   gap: 4px;

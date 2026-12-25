@@ -402,7 +402,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         <button onClick={reload}>{t['com.affine.plugins.reload']()}</button>
       )}
       {!visible.length && !withdrawn.length && !deferred && (
-        <p className="ext-empty">
+        <p className="ext-empty" data-none={!entries.length || undefined}>
           {entries.length
             ? t['com.affine.plugins.no-match']()
             : // An error above says already why there are none.

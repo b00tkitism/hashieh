@@ -540,6 +540,8 @@ async function checkOwnServer(browser, device, platform, openApp) {
     await until(() => requests.length > 0);
     await new Promise(done => setTimeout(done, 500));
     assert.equal(await offer.count(), 0);
+    const empty = page.getByText('No plugins here yet.', { exact: false });
+    assert.equal(await empty.isVisible(), true);
 
     answer = { json: [first.entry] };
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -552,6 +554,8 @@ async function checkOwnServer(browser, device, platform, openApp) {
     // Before the button is pressed, only the list was read.
     assert.deepEqual([...new Set(requests)], ['/plugins/index.json']);
     assert.deepEqual(await trusted(), []);
+    // It would send people to look for an address.
+    assert.equal(await empty.isVisible(), false);
     assert.equal(await page.locator('article[data-plugin]').count(), 0);
     await page.getByRole('button', { name: 'Add plugin' }).waitFor();
 
