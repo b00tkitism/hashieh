@@ -67,6 +67,23 @@ export const topLevelRoutes = [
         path: '/sign-in',
         lazy: () => import('./pages/sign-in'),
       },
+      // Addresses of the desktop page that have a place here.
+      {
+        path: '/signIn',
+        lazy: () => import('./pages/sign-in'),
+      },
+      {
+        path: '/try-cloud',
+        loader: () => redirect('/sign-in'),
+      },
+      {
+        path: '/onboarding',
+        loader: () => redirect('/'),
+      },
+      {
+        path: '/clipper/import',
+        lazy: () => import('@affine/core/desktop/pages/import-clipper'),
+      },
       {
         path: '/magic-link',
         lazy: () =>

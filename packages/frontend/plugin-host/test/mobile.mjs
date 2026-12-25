@@ -370,6 +370,15 @@ try {
   await guest.getByPlaceholder('Confirm password').waitFor();
   await guest.goto(`${origin}/sign-in?error=Wrong+code`);
   await guest.getByText('Unable to sign in').first().waitFor();
+  // No address leaves anybody without a way back.
+  await guest.goto(`${origin}/signIn`);
+  await guest.getByRole('button', { name: 'Continue with email' }).waitFor();
+  for (const path of ['/nowhere', '/template/import', '/auth/nothing']) {
+    await guest.goto(origin + path);
+    await guest.getByRole('button', { name: 'Back to my Content' }).tap();
+    await guest.waitForURL(url => !url.href.includes(path));
+    await guest.getByTestId('not-found').waitFor({ state: 'detached' });
+  }
   await guest.goto(`${origin}/invite/one`);
   const invited = '/sign-in?redirect_uri=%2Finvite%2Fone';
   await guest.waitForURL(origin + invited);

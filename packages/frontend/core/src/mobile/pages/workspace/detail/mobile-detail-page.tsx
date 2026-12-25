@@ -6,6 +6,7 @@ import { useGuard } from '@affine/core/components/guard';
 import { useActiveBlocksuiteEditor } from '@affine/core/components/hooks/use-block-suite-editor';
 import { useNavigateHelper } from '@affine/core/components/hooks/use-navigate-helper';
 import { PageDetailEditor } from '@affine/core/components/page-detail-editor';
+import { PageNotFound } from '@affine/core/desktop/pages/404';
 import { DetailPageWrapper } from '@affine/core/desktop/pages/workspace/detail-page/detail-page-wrapper';
 import { PageHeader } from '@affine/core/mobile/components';
 import { AIButtonService } from '@affine/core/modules/ai-button';
@@ -253,16 +254,8 @@ const getSkeleton = (back: boolean) => (
     <PageDetailLoading />
   </>
 );
-const getNotFound = (back: boolean) => (
-  <>
-    <PageHeader back={back} className={styles.header} />
-    Page Not Found (TODO)
-  </>
-);
 const skeleton = getSkeleton(false);
 const skeletonWithBack = getSkeleton(true);
-const notFound = getNotFound(false);
-const notFoundWithBack = getNotFound(true);
 
 const getShouldShowTitle = () =>
   shouldShowMobileDetailPageTitle(window.scrollY);
@@ -609,7 +602,7 @@ const MobileDetailPage = ({
     <div className={styles.root}>
       <DetailPageWrapper
         skeleton={date ? skeleton : skeletonWithBack}
-        notFound={date ? notFound : notFoundWithBack}
+        notFound={<PageNotFound noPermission />}
         pageId={pageId}
         canAccess={canAccess}
       >

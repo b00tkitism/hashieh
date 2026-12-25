@@ -1,3 +1,1 @@
-export const Component = () => {
-  return <div>/404</div>;
-};
+export { Component } from '@affine/core/desktop/pages/404';
