@@ -7,6 +7,7 @@ import {
   type Client,
   descriptorKey,
   discover,
+  earlierManifest,
   listedRevisions,
   listedSources,
   type Listing,
@@ -453,13 +454,13 @@ async function selectRevision(
   if (selected === current && changed) {
     // Known even if its files are gone, so that it can still be switched off.
     current.previousApproval = approval;
-    if (cached) {
-      current.previousManifest = localise(
-        structuredClone(cached.manifest as Manifest),
-        cached.translations
-      );
-      current.updateFrom = current.previousManifest.version;
-    }
+    current.previousManifest = cached
+      ? localise(
+          structuredClone(cached.manifest as Manifest),
+          cached.translations
+        )
+      : await earlierManifest(root, id, approval).catch(() => undefined);
+    current.updateFrom = current.previousManifest?.version;
   }
   const check = () => {
     if (

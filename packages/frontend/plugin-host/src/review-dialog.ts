@@ -3,7 +3,7 @@ import { I18n } from '@affine/i18n';
 import { changelogText } from './changelog';
 import type { Host, ProposedChange } from './host';
 import { Lifetime } from './lifetime';
-import type { Manifest } from './manifest';
+import { beforeSdk, type Manifest } from './manifest';
 import {
   changes as requirementChanges,
   newPermissions,
@@ -216,7 +216,8 @@ function describe(item: ReviewItem, name: HTMLElement) {
   const heading = element('div', '', 'ext-review-name');
   heading.append(name, version);
   const kind = element('p', changeLabel(change));
-  if (change === 'downgrade' || change === 'rebuild') {
+  const isEarlier = previous?.sdkVersion === beforeSdk;
+  if (change === 'downgrade' || (change === 'rebuild' && !isEarlier)) {
     kind.className = 'ext-review-warning';
   }
   box.append(heading, kind);
@@ -473,11 +474,18 @@ export async function reviewChanges(
   title: string,
   confirmLabel: string
 ) {
+  const items = reviewItems(host, proposed);
+  const earlier = items.some(
+    ({ previous }) => previous?.sdkVersion === beforeSdk
+  );
   const ids = await reviewPlugins({
     title,
     confirmLabel,
-    note: I18n['com.affine.plugins.review.may-reload'](),
-    items: reviewItems(host, proposed),
+    note: [
+      ...(earlier ? [I18n['com.affine.plugins.review.earlier']()] : []),
+      I18n['com.affine.plugins.review.may-reload'](),
+    ].join(' '),
+    items,
     check(ids) {
       const { issues, broken } = host.checkChanges(
         proposed.filter(({ id }) => ids.includes(id))

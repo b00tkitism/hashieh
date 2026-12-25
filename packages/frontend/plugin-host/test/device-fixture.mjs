@@ -47,6 +47,28 @@ export function createDevice(root, globals = {}, options = {}) {
     release: (id, version, changes, assets) =>
       releases.set(id, contents(id, version, assets, changes)),
     withdraw: id => releases.delete(id),
+    /** What the app from before SDK 1.0 left here for a plugin it approved. */
+    async approvedEarlier(id, version, changes, saved = 'sha256:') {
+      const files = contents(id, version, {}, earlierFields(changes));
+      const entry = catalogEntry(id, files);
+      const base = new URL(`${id}/`, root).href;
+      const approval = savedApproval(
+        new URL('..', root).href.slice(0, -1),
+        entry
+      );
+      await records('readwrite', store => {
+        for (const [file, bytes] of Object.entries(files)) {
+          const key = `${base}${file}#sha256=${entry.files[file]}`;
+          store.put(new Blob([bytes]), key);
+        }
+        const descriptor = JSON.stringify(entry);
+        return store.put(new Blob([descriptor]), `${base}#${approval}`);
+      });
+      localStorage.setItem(
+        `extensions:${device.account}:enabled:${id}`,
+        approval.replace('sha256:', saved)
+      );
+    },
     /** What the catalog marks as unsafe: hashes, by plugin. */
     revoked: new Map(),
     keys: async base =>
@@ -168,6 +190,13 @@ export function createDevice(root, globals = {}, options = {}) {
   device.select(root);
   return device;
 }
+
+/** The fields that a manifest from before SDK 1.0 has instead. */
+export const earlierFields = changes => ({
+  sdkVersion: undefined,
+  apiVersion: '^1.4.0',
+  ...changes,
+});
 
 function contents(id, version, assets = {}, changes = {}) {
   return {

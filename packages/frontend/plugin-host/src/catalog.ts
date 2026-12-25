@@ -6,6 +6,7 @@ import { errorText, type ErrorTexts, LateText, PluginError } from './errors';
 import { currentLanguage, Translations } from './i18n';
 import { fileLimit, limits } from './limits';
 import {
+  beforeSdk,
   hostIssue,
   identifier,
   type Manifest,
@@ -83,6 +84,13 @@ function indexURL(root: string) {
 
 /** Servers without a catalog may serve the SPA shell for missing paths. */
 class MissingCatalog extends Error {}
+
+/** Made for the app from before SDK 1.0, which had another manifest. */
+class EarlierPlugin extends Error {}
+
+const earlierServer = new LateText(() =>
+  I18n['com.affine.plugins.earlier-server']()
+);
 
 async function parseIndex(index: Blob): Promise<unknown[]> {
   if (isHTML(index)) {
@@ -467,19 +475,26 @@ function listedEntries(entries: unknown[], errors: ErrorTexts = []) {
   // Never pick the first or last copy of an ambiguous ID. Unrelated
   // packages can still be inspected and installed independently.
   const descriptors = new Map<string, CatalogEntry | undefined>();
+  const earlier = new Set<string>();
   for (const entry of entries as CatalogEntry[]) {
     if (!identifier.safeParse(entry?.id).success) {
       errors.push('Invalid plugin catalog descriptor');
       continue;
     }
-    if (descriptors.has(entry.id) || Object.hasOwn(entry, 'variants')) {
+    // Only the server for apps from before SDK 1.0 wrote these.
+    if (Object.hasOwn(entry, 'variants')) {
+      earlier.add(entry.id);
+    }
+    if (descriptors.has(entry.id) || earlier.has(entry.id)) {
       descriptors.set(entry.id, undefined);
       continue;
     }
     descriptors.set(entry.id, entry);
   }
   for (const [id, entry] of descriptors) {
-    if (!entry) {
+    if (earlier.has(id)) {
+      addError(errors, new EarlierPlugin(id));
+    } else if (!entry) {
       errors.push(`Expected one descriptor per plugin: ${id}`);
     } else if (entry.enabled === undefined || entry.enabled === true) {
       list.push(entry);
@@ -488,6 +503,15 @@ function listedEntries(entries: unknown[], errors: ErrorTexts = []) {
     }
   }
   return list;
+}
+
+/** One sentence for all the plugins of an earlier server, not one for each. */
+function addError(errors: ErrorTexts, error: unknown) {
+  const text =
+    error instanceof EarlierPlugin ? earlierServer : errorText(error);
+  if (text !== earlierServer || !errors.includes(text)) {
+    errors.push(text);
+  }
 }
 
 function validateIntegrity({
@@ -715,7 +739,11 @@ async function readSource(
     saved: metadataSaved,
   });
   const manifestSize = metadataBlob.size;
-  const definition = manifest.parse(JSON.parse(await metadataBlob.text()));
+  const written = JSON.parse(await metadataBlob.text());
+  if (written?.apiVersion && !written.sdkVersion) {
+    throw new EarlierPlugin(id);
+  }
+  const definition = manifest.parse(written);
   if (
     definition.id !== id ||
     (entry.version !== undefined && entry.version !== definition.version) ||
@@ -1143,7 +1171,7 @@ function readEntry(value: unknown): CatalogEntry | undefined {
   }
 }
 
-export async function cachedSource(root: string, id: string, approval: string) {
+async function savedDescriptor(root: string, id: string, approval: string) {
   if (!/^sha256:[a-f0-9]{64}$/.test(approval)) {
     return;
   }
@@ -1160,7 +1188,35 @@ export async function cachedSource(root: string, id: string, approval: string) {
   ) {
     return;
   }
-  return readSource(entry, root);
+  return entry;
+}
+
+export async function cachedSource(root: string, id: string, approval: string) {
+  const entry = await savedDescriptor(root, id, approval);
+  return entry && readSource(entry, root);
+}
+
+/**
+ * What an approved version from before SDK 1.0 was and could do. It cannot run
+ * here. This only tells the user what the version that replaces it changes.
+ */
+export async function earlierManifest(
+  root: string,
+  id: string,
+  approval: string
+): Promise<Manifest | undefined> {
+  const entry = await savedDescriptor(root, id, approval);
+  if (!entry) {
+    return;
+  }
+  const base = new URL(`${id}/`, root).href;
+  const { blob } = await assetReader(entry, root, base, true)(metadata);
+  const { apiVersion, ...written } = JSON.parse(await blob.text());
+  if (!apiVersion) {
+    return;
+  }
+  const known = { ...written, contributes: {}, sdkVersion: '0.0.0' };
+  return { ...manifest.parse(known), sdkVersion: beforeSdk };
 }
 
 /**
@@ -1339,7 +1395,7 @@ export async function discover(
       sources.push(result.value);
       continue;
     }
-    errors.push(errorText(result.reason));
+    addError(errors, result.reason);
     // The catalog still lists the plugin, so it was not withdrawn. What the
     // user approved keeps running until the new revision can be offered.
     const source = await installed?.(index.list[position].id).catch(error => {

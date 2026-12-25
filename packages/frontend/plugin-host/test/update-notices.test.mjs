@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import { Window } from 'happy-dom';
 import * as Y from 'yjs';
 
-import { createDevice } from './device-fixture.mjs';
+import { catalogEntry } from './catalog-fixture.mjs';
+import { createDevice, earlierFields } from './device-fixture.mjs';
 import { dependencyId, id } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
 
@@ -47,6 +48,18 @@ function screen(t) {
       '@affine/i18n': { I18n, useI18n: () => I18n },
     });
   return { window, document: window.document, load };
+}
+
+/** What the server for apps from before SDK 1.0 says about a plugin. */
+function earlier(address) {
+  const name = address.includes(dependencyId) ? dependencyId : id;
+  const manifest = JSON.stringify({
+    ...{ id: name, version: '1.0.0', name, tier: 'stable' },
+    ...{ platforms: ['web'], main: 'dist/renderer.js' },
+    ...earlierFields(),
+  });
+  const files = { 'affine-plugin.json': manifest, 'dist/renderer.js': '' };
+  return { manifest, entry: catalogEntry(name, files) };
 }
 
 async function review(t, host, proposed, title = 'Review') {
@@ -147,6 +160,85 @@ test('a name cannot bring its own lines or turn the text around', async () => {
   ]) {
     assert.equal(accepts(`Words${mark}`), false, JSON.stringify(mark));
   }
+});
+
+test('approvals from before SDK 1.0 are updates, not new installations', async t => {
+  const device = createDevice(root);
+  // Fields that only the earlier manifest had, and a command as it wrote them.
+  const contributes = { commands: [{ id: 'old', title: 'Old', extra: 1 }] };
+  await device.approvedEarlier(id, '1.7.0', {
+    capabilities: ['workspace.write'],
+    contributes,
+  });
+  await device.approvedEarlier(dependencyId, '1.2.0', {}, 'disabled:sha256:');
+  device.release(id, '1.9.1', { capabilities: ['workspace.write', 'storage'] });
+  device.publish(dependencyId, '1.2.0');
+  let { host, errors } = await device.start();
+  assert.deepEqual(errors, []);
+  // Changed files never run without a new approval.
+  const { source, status } = host.entries.get(id);
+  assert.equal(source.installed, false);
+  assert.notEqual(status, 'active');
+  assert.equal(source.updateFrom, '1.7.0');
+  assert.equal(source.keep, undefined);
+  const { dialog, accept, answer } = await review(
+    t,
+    host,
+    host.proposeChanges([id, dependencyId])
+  );
+  const [updated, off] = dialog.querySelectorAll('.ext-review-item');
+  assert.match(updated.textContent, /1\.7\.0 → 1\.9\.1/);
+  const warnings = [...updated.querySelectorAll('.ext-review-warning')];
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].textContent, /New permissions:/);
+  assert.match(
+    warnings[0].textContent,
+    new RegExp(strings['com.affine.plugins.permission.name.storage'])
+  );
+  assert.match(off.textContent, /1\.2\.0 → 1\.2\.0/);
+  assert.match(off.textContent, /stays turned off/);
+  assert.equal(off.querySelector('.ext-review-warning'), null);
+  assert.doesNotMatch(dialog.textContent, /New installation/);
+  assert.match(dialog.textContent, /Nothing is lost/);
+  accept.click();
+  await host.applyChanges(await answer);
+  ({ host } = await device.start());
+  assert.equal(host.entries.get(id).source.enabled, true);
+  assert.equal(host.entries.get(dependencyId).source.enabled, false);
+  assert.equal(host.entries.get(dependencyId).source.installed, true);
+});
+
+test('a server for earlier apps is one sentence, and approvals wait for the next one', async () => {
+  const device = createDevice(root);
+  device.publish(id, '1.9.1');
+  await (await device.start()).host.applyChanges([id]);
+  const approval = device.approved(id);
+  const text = strings['com.affine.plugins.earlier-server'];
+  const mocks = { '@affine/i18n': { I18n } };
+  for (const variants of [undefined, []]) {
+    device.respond = url =>
+      url.endsWith('/index.json')
+        ? Response.json(
+            [id, dependencyId].map(id => ({
+              ...earlier(id).entry,
+              variants,
+            }))
+          )
+        : new Response(earlier(url).manifest);
+    const { discover } = await loadModule(
+      '../src/catalog.ts',
+      device.globals,
+      mocks
+    );
+    const errors = [];
+    assert.deepEqual(await discover(root, errors), []);
+    assert.deepEqual(errors.map(String), [text]);
+  }
+  await device.start();
+  device.respond = null;
+  assert.equal(device.approved(id), approval);
+  const { host } = await device.start();
+  assert.equal(host.entries.get(id).source.enabled, true);
 });
 
 test('one dialog approves several plugins, each with its own box', async t => {

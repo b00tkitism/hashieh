@@ -481,9 +481,9 @@ export function PluginRow({
             ? t['com.affine.plugins.update.revoked-before']({
                 version: source.updateFrom ?? '',
               })
-            : t['com.affine.plugins.update.paused']({
-                version: source.updateFrom ?? '',
-              })}
+            : t[
+                `com.affine.plugins.update.${source.keep ? 'paused' : 'earlier'}`
+              ]({ version: source.updateFrom ?? '' })}
         </p>
       )}
       {addedPermissions.length > 0 && (

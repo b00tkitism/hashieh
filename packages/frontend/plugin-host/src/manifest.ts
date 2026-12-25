@@ -373,6 +373,9 @@ export const manifest = z
 
 export type Manifest = z.infer<typeof manifest>;
 
+/** The `sdkVersion` of a manifest that was written before there was an SDK 1.0. */
+export const beforeSdk = 'before 1.0';
+
 export type Platform = Manifest['platforms'][number];
 
 /**

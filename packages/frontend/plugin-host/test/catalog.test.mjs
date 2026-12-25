@@ -35,6 +35,7 @@ test('ambiguous catalogs fail before downloading a manifest', async t => {
     return Response.json(index);
   });
   for (index of [
+    // A server for apps from before SDK 1.0.
     [{ id, files, variants: [{ id, files }] }],
     [
       { id, files },
@@ -45,7 +46,7 @@ test('ambiguous catalogs fail before downloading a manifest', async t => {
     const errors = [];
     assert.deepEqual(await discover(root, errors), []);
     assert.equal(errors.length, 1);
-    assert.match(errors[0], /one descriptor/);
+    assert.match(String(errors[0]), /one descriptor|earlier version/);
   }
   index = { plugins: [{ id, files }] };
   await assert.rejects(

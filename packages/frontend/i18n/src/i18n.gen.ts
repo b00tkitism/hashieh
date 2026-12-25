@@ -6747,6 +6747,10 @@ export function useAFFiNEI18N(): {
         readonly reason: string;
     }): string;
     /**
+      * `The plugins on this server were made for an earlier version of AFFiNE, so they do not run in this app. Your notes work as usual. Your plugins come back when the server has the newer ones.`
+      */
+    ["com.affine.plugins.earlier-server"](): string;
+    /**
       * `Turn on and reload`
       */
     ["com.affine.plugins.start-again"](): string;
@@ -7100,6 +7104,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.review.may-reload"](): string;
     /**
+      * `You approved these plugins for an earlier version of AFFiNE, which ran other plugin files than this one. That is why they wait for your approval once more. Nothing is lost: your notes and everything the plugins saved are still there.`
+      */
+    ["com.affine.plugins.review.earlier"](): string;
+    /**
       * `Waits for your decision about {{name}} {{version}}`
       */
     ["com.affine.plugins.update.provider"](options: Readonly<{
@@ -7120,6 +7128,12 @@ export function useAFFiNEI18N(): {
       * `Version {{version}} is paused until you update or keep it.`
       */
     ["com.affine.plugins.update.paused"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Version {{version}} was made for an earlier version of AFFiNE and does not run any more. Update to use this plugin again. What it saved is still there.`
+      */
+    ["com.affine.plugins.update.earlier"](options: {
         readonly version: string;
     }): string;
     /**
