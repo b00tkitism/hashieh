@@ -17,6 +17,13 @@ export function replaceBlockData(
 
 export function restoreBlockData(doc: Doc, id: string, snapshot: object): void;
 
+export function pasteBlockData(
+  doc: Doc,
+  id: string,
+  snapshot: object,
+  fromDoc?: string
+): void;
+
 export function snapshotMiddleware(
   source?: Doc
 ): import('@blocksuite/store').TransformerMiddleware;
