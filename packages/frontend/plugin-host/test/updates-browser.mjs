@@ -180,7 +180,8 @@ async function run(mobile) {
       const text = JSON.stringify(state);
       if (!navigator.storage?.getDirectory) {
         // The page writes it again when it ends.
-        Object.assign(window.runtime.guard.state, state);
+        const none = { accused: {}, held: [], told: false };
+        Object.assign(window.runtime.guard.state, none, state);
         localStorage.setItem('extensions:local:starts', text);
         return;
       }
