@@ -7,6 +7,7 @@ import { catalogEntry } from './catalog-fixture.mjs';
 import { createDevice } from './device-fixture.mjs';
 import { id } from './host-fixture.mjs';
 import { loadModule } from './load-module.mjs';
+import { until } from './until.mjs';
 
 const root = 'https://developer.test/web/plugins/';
 const devRoot = 'http://127.0.0.1:8791/token/';
@@ -31,16 +32,6 @@ const files = (version, changes = {}) => ({
 const watchers = [];
 // Also after a failure, or their timers keep the process running.
 afterEach(() => watchers.splice(0).forEach(watcher => watcher.dispose()));
-
-async function until(check) {
-  for (let i = 0; i < 400; i++) {
-    if (await check()) {
-      return;
-    }
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.fail('timed out');
-}
 
 /**
  * A device with version 1.0.0 approved from its catalog, and a developer server
@@ -711,6 +702,21 @@ test('keeping unsaved work after connecting again in Settings asks once', async 
   // Another answer about the same builds is no reason to ask again.
   await started.host.enable(other, false);
   await pause();
+  assert.equal(reloads(), 1);
+  context.dev.publish('2.0.1');
+  await until(() => reloads() === 2);
+});
+
+test('an answer right after connecting again in Settings asks no second time', async () => {
+  const { context, started, answer, reloads } = await leftOut();
+  answer.keep = true;
+  await context.connect(started.host);
+  await started.host.unsavedWork.reload();
+  // Before the watcher has seen the connection.
+  await started.host.enable(other, false);
+  const { requests } = context.dev;
+  const seen = requests.length;
+  await until(() => requests.length > seen + 10);
   assert.equal(reloads(), 1);
   context.dev.publish('2.0.1');
   await until(() => reloads() === 2);

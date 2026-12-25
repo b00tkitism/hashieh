@@ -383,12 +383,12 @@ function showBanner(leave: () => void) {
 }
 
 /** The answers that Settings saved, and loads the page for by itself. */
-const fromSettings = new WeakMap<Host, string | null>();
+const fromSettings = new WeakMap<Host, Developer | undefined>();
 
 /** Leave from Settings, which then loads the page again. */
 export function leaveDeveloper(host: Host) {
   writeDeveloper(host.storage);
-  fromSettings.set(host, null);
+  fromSettings.set(host, undefined);
 }
 
 /**
@@ -429,7 +429,7 @@ export async function connectDeveloper(
   await server.checkInstall();
   writeDeveloper(storage, { root, plugins: {} });
   decideAll(storage, sources, approved);
-  fromSettings.set(host, storage.getItem(key));
+  fromSettings.set(host, readDeveloper(storage));
   return true;
 }
 
@@ -519,11 +519,21 @@ export function watchDeveloper(
     return developerSources(root, storage, server, host.errors);
   }
 
-  async function replace(
-    sources: Source[],
-    time: number | undefined,
-    handled: boolean
-  ) {
+  /**
+   * Settings asks about the page itself, unless there is also a new build. The
+   * user can have answered about other plugins since then.
+   */
+  function inSettings(id: string, time: number | undefined) {
+    const answer = fromSettings.get(host)?.plugins[id];
+    const now = readDeveloper(storage)?.plugins[id];
+    return (
+      time === last &&
+      !!answer &&
+      JSON.stringify(answer) === JSON.stringify(now)
+    );
+  }
+
+  async function replace(sources: Source[], time: number | undefined) {
     // What only a new page brings, at this build of the server.
     const stuck = new Map<string, string>();
     const decisions = readDeveloper(storage)?.plugins;
@@ -563,7 +573,7 @@ export function watchDeveloper(
     // another plugin is no reason to ask again.
     const fresh = [...stuck].filter(([id, wanted]) => asked.get(id) !== wanted);
     fresh.forEach(([id, wanted]) => asked.set(id, wanted));
-    if (fresh.length && !handled) {
+    if (fresh.some(([id]) => !inSettings(id, time))) {
       await reload();
     }
   }
@@ -624,7 +634,7 @@ export function watchDeveloper(
     }
   }
 
-  async function apply(time: number | undefined, handled: boolean) {
+  async function apply(time: number | undefined) {
     const sources = await listedNow();
     const asking = unanswered(sources);
     const decisions = readDeveloper(storage)?.plugins;
@@ -640,8 +650,7 @@ export function watchDeveloper(
     notice?.dispose();
     await replace(
       sources.filter(source => !asking.includes(source)),
-      time,
-      handled
+      time
     );
     offer(asking);
     connected();
@@ -650,7 +659,8 @@ export function watchDeveloper(
   async function poll() {
     // Left, or connected elsewhere, in Settings or in another window.
     if (readDeveloper(storage)?.root !== root) {
-      if (storage.getItem(key) === fromSettings.get(host)) {
+      const chosen = fromSettings.get(host)?.root;
+      if (fromSettings.has(host) && chosen === readDeveloper(storage)?.root) {
         stop();
       } else {
         await leave();
@@ -680,11 +690,7 @@ export function watchDeveloper(
       await reload();
       return;
     }
-    // Settings asks about the page itself, unless there is also a new build.
-    await apply(
-      current,
-      current === last && answers === fromSettings.get(host)
-    );
+    await apply(current);
     applied = answers;
     unoffered = false;
     last = current;
