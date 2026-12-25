@@ -455,17 +455,19 @@ try {
   console.log(`navigation events: ${seesReloads}`);
   // There, a user who loads the page again looks the same.
   const unannounced = { plainEvents: false, limit: 9, expected: allOff };
+  // Without files, nobody remembers who it was.
+  const announced = hasWitness ? {} : { limit: 9, expected: allOff };
   await all([
-    () => leave('activate', 'reload'),
-    () => leave('activate', 'reload later'),
-    () => leave('activate', 'reload afterwards'),
-    () => leave('activate', 'reload after a second'),
-    () => leave('activate', 'open itself later'),
-    () => leave('activate', 'replace itself after a second'),
+    () => leave('activate', 'reload', announced),
+    () => leave('activate', 'reload later', announced),
+    () => leave('activate', 'reload afterwards', announced),
+    () => leave('activate', 'reload after a second', announced),
+    () => leave('activate', 'open itself later', announced),
+    () => leave('activate', 'replace itself after a second', announced),
   ]);
   await all([
-    () => leave('configure', 'reload afterwards'),
-    () => leave('configure', 'reload'),
+    () => leave('configure', 'reload afterwards', announced),
+    () => leave('configure', 'reload', announced),
     ...['reload later', 'open itself later', 'reload after a second'].map(
       action => () => leave('activate', action, unannounced)
     ),
@@ -474,7 +476,7 @@ try {
       leave(
         'configure',
         'reload after a second',
-        seesReloads ? {} : unannounced
+        seesReloads ? announced : unannounced
       ),
   ]);
 
@@ -533,10 +535,22 @@ try {
     const page = await crowd.newPage();
     await page.goto(origin + 'host.js');
     const left = await page.evaluate(() =>
-      Object.keys(localStorage).filter(key => key.endsWith(':starts'))
+      Object.keys(localStorage)
+        .filter(key => key.endsWith(':starts'))
+        .map(key => {
+          const { failed, suspects, accused, held } = JSON.parse(
+            localStorage[key]
+          );
+          const blamed = Object.keys({ ...suspects, ...accused });
+          return { failed, blamed: [...blamed, ...held] };
+        })
     );
     await page.close();
-    assert.deepEqual(left, [], `round ${round}`);
+    if (hasWitness) {
+      assert.deepEqual(left, [], `round ${round}`);
+    }
+    // Without files, tabs that begin together count until one is through.
+    assert.deepEqual(left.map(({ blamed }) => blamed).flat(), []);
   }
   await crowd.close();
   console.log('tabs that start together are not held against a plugin');
