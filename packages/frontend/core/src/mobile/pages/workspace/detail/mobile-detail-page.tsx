@@ -206,11 +206,14 @@ const DetailPageImpl = ({
   });
   const lockDocumentScroll = shouldLockEdgelessDocumentScroll(mode);
 
-  const immersiveViewportStyle = immersiveZoomToolbarBottom
-    ? ({
-        '--affine-edgeless-zoom-toolbar-bottom': immersiveZoomToolbarBottom,
-      } as CSSProperties)
-    : undefined;
+  const viewportStyle = {
+    '--affine-edgeless-zoom-toolbar-bottom': readonly
+      ? immersiveZoomToolbarBottom
+      : // Above the tools of a board and the menu that opens over them.
+        `calc(140px + ${globalVars.appTabSafeArea})`,
+    // What to do with the selected elements, above that.
+    '--affine-mobile-toolbar-bottom': `calc(184px + ${globalVars.appTabSafeArea})`,
+  } as CSSProperties;
 
   return (
     <FrameworkScope scope={editor.scope}>
@@ -225,7 +228,7 @@ const DetailPageImpl = ({
           data-mode={mode}
           data-lock-document-scroll={lockDocumentScroll ? 'true' : undefined}
           ref={scrollViewportRef}
-          style={immersiveViewportStyle}
+          style={viewportStyle}
           className={clsx(
             'affine-page-viewport',
             styles.affineDocViewport,

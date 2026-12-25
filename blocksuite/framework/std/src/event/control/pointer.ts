@@ -116,7 +116,8 @@ class ClickController extends PointerControllerBase {
 
     if (
       this._downPointerState &&
-      event.pointerId === this._downPointerState.raw.pointerId &&
+      // Each touch has a new pointerId.
+      event.pointerType === this._downPointerState.raw.pointerType &&
       event.timeStamp - this._downPointerState.raw.timeStamp < 500 &&
       !isFarEnough(event, this._downPointerState.raw)
     ) {

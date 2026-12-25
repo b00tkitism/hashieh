@@ -243,6 +243,77 @@ try {
   console.log(
     'Page → Edgeless → Page: no editor errors, document still writable'
   );
+  // Whoever has a board on a phone can also change it.
+  await detail.tap();
+  await page.getByTestId('editor-option-menu-mode-switch').tap();
+  await page.locator('affine-edgeless-root').waitFor();
+  const box = async locator => {
+    const { x, y, width, height } = await locator.boundingBox();
+    return { x, y, right: x + width, bottom: y + height };
+  };
+  const board = () =>
+    page.evaluate(() => {
+      const { gfx } = document.querySelector('affine-edgeless-root');
+      return gfx.surface.elementModels.map(({ id, type, text }) => {
+        const { x, y, w, h } = gfx.getElementById(id).elementBound;
+        return {
+          type,
+          text: text?.toString(),
+          middle: gfx.viewport.toViewCoord(x + w / 2, y + h / 2),
+        };
+      });
+    });
+  const tools = page.locator('.edgeless-toolbar-container');
+  const zoom = page.locator('mobile-zoom-ruler');
+  const senior = page.locator('.senior-tool-item').first();
+  const following = page.locator('.senior-nav-button-wrapper.next icon-button');
+  const drag = async (x, y) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 90, y + 60, { steps: 8 });
+    await page.mouse.up();
+  };
+  await following.tap();
+  const pen = await box(senior);
+  await page.touchscreen.tap(pen.x + 24, pen.y + 34);
+  await page.locator('edgeless-pen-menu').waitFor();
+  // The buttons to zoom once lay over the first tool.
+  for (const other of [tools, page.locator('edgeless-pen-menu')]) {
+    assert((await box(zoom)).bottom <= (await box(other)).y);
+  }
+  await drag(200, 90);
+  await expect
+    .poll(async () => (await board()).map(({ type }) => type))
+    .toEqual(['brush']);
+  await following.tap();
+  await senior.tap();
+  await page.locator('edgeless-shape-menu').waitFor();
+  await drag(50, 90);
+  await expect.poll(async () => (await board())[1]?.type).toBe('shape');
+  // Two taps are a double click, although each has a pointer of its own.
+  const [x, y] = (await board())[1].middle;
+  await page.touchscreen.tap(x, y);
+  await page.touchscreen.tap(x, y);
+  await page
+    .locator('edgeless-shape-text-editor')
+    .waitFor({ state: 'attached' });
+  await page.keyboard.type('On a phone');
+  await page.touchscreen.tap(30, y + 150);
+  await expect.poll(async () => (await board())[1].text).toBe('On a phone');
+  await page.touchscreen.tap(x, y);
+  // The selected shape gets its buttons, over everything else.
+  const selected = page.locator('editor-toolbar');
+  await selected.waitFor();
+  assert((await box(selected)).bottom <= (await box(zoom)).y);
+  await selected.getByRole('button').last().tap();
+  await page.getByText('Delete', { exact: true }).last().tap();
+  await expect.poll(async () => (await board()).length).toBe(1);
+  await detail.tap();
+  await page.getByTestId('editor-option-menu-mode-switch').tap();
+  await page.locator('affine-page-root').waitFor();
+  await page.evaluate(() => window.currentEditor.updateComplete);
+  assert.deepEqual(editorErrors, []);
+  console.log('Board: drawn, a shape with text, selected and deleted');
   // With no markers, mounting the root can be the last DOM notification
   // before the editor service publishes its new container.
   const opened = await page.evaluate(async () => {
