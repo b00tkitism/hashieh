@@ -956,6 +956,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.pending-waiting"](): string;
     /**
+      * `This question was not sent yet. If you send it now, only the text of what you selected goes with it.`
+      */
+    ["com.affine.ai.chat-panel.pending-partial"](): string;
+    /**
       * `This question did not get an answer.`
       */
     ["com.affine.ai.chat-panel.pending-unanswered"](): string;
@@ -1011,7 +1015,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.pending-operation-failed"](): string;
     /**
-      * `Your question could not be sent. Your text is still where you typed it. Try again.`
+      * `Your question was not sent. Copy your text from here, then try again.`
       */
     ["com.affine.ai.chat-panel.pending-refused"](): string;
     /**
@@ -1024,6 +1028,10 @@ export function useAFFiNEI18N(): {
     ["com.affine.ai.chat-panel.pending-elsewhere"](options: {
         readonly count: string;
     }): string;
+    /**
+      * `This AI model cannot look at pictures, so it answered from the text alone.`
+      */
+    ["com.affine.ai.chat-panel.pictures-left-out"](): string;
     /**
       * `Discard unsaved AI requests?`
       */
@@ -1672,7 +1680,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.action.stale"](): string;
     /**
-      * `This suggestion is too old. Ask again.`
+      * `Nothing was done. This suggestion is no longer open. Ask again.`
       */
     ["com.affine.plugins.ai.action.expired"](): string;
     /**
@@ -1712,7 +1720,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.ai.status.stale"](): string;
     /**
-      * `This suggestion is too old. Ask again.`
+      * `Nothing was changed. This suggestion is no longer open. Ask again.`
       */
     ["com.affine.plugins.ai.status.expired"](): string;
     /**
@@ -1810,6 +1818,18 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.error.unavailable"](): string;
     /**
+      * `The AI provider did not accept this question. Often the name of the AI model is wrong. Check it in Settings, under Integrations: AI BYOK.`
+      */
+    ["com.affine.ai.error.request"](): string;
+    /**
+      * `The AI provider did not accept this question. Try a shorter one. If this goes on, tell the owner of the workspace.`
+      */
+    ["com.affine.ai.error.request.member"](): string;
+    /**
+      * `This AI model cannot look at pictures. Remove the picture and send your question again, or choose another AI model.`
+      */
+    ["com.affine.ai.error.pictures"](): string;
+    /**
       * `The server cannot reach the AI provider. Try again. If this goes on, check the server's internet connection and the provider in Settings, under Integrations: AI BYOK.`
       */
     ["com.affine.ai.error.unreachable"](): string;
@@ -1825,6 +1845,14 @@ export function useAFFiNEI18N(): {
       * `No answer came. Try again.`
       */
     ["com.affine.ai.error.timeout"](): string;
+    /**
+      * `This question has no answer yet. Try again.`
+      */
+    ["com.affine.ai.error.noAnswer"](): string;
+    /**
+      * `This question was sent or deleted in another tab.`
+      */
+    ["com.affine.ai.error.moved"](): string;
     /**
       * `Open AI settings`
       */
