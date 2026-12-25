@@ -672,9 +672,13 @@ test('a page that was put away or shown again leaves no mark', async () => {
       { storage }
     );
   }
-  await launch(() => [fixture(id, onStartup)], ({ finish }) => finish(), {
-    storage,
-  });
+  await launch(
+    () => [fixture(id, onStartup)],
+    ({ finish }) => finish(),
+    {
+      storage,
+    }
+  );
   assert.equal(files.saved.state.failed, 2);
 });
 
