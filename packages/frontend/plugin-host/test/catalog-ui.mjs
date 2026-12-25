@@ -543,6 +543,15 @@ async function checkOwnServer(browser, device, platform, openApp) {
     const empty = page.getByText('No plugins here yet.', { exact: false });
     assert.equal(await empty.isVisible(), true);
 
+    // Nor is one of which nothing can run here.
+    const before = requests.length;
+    answer = { json: [{ ...first.entry, platforms: ['desktop'] }] };
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await openSettings(page, platform);
+    await until(() => requests.length > before);
+    await new Promise(done => setTimeout(done, 500));
+    assert.equal(await offer.count(), 0);
+
     answer = { json: [first.entry] };
     await page.reload({ waitUntil: 'domcontentloaded' });
     await openSettings(page, platform);
@@ -551,6 +560,7 @@ async function checkOwnServer(browser, device, platform, openApp) {
       exact: true,
     });
     await use.waitFor();
+    await page.getByRole('status').filter({ has: use }).waitFor();
     // Before the button is pressed, only the list was read.
     assert.deepEqual([...new Set(requests)], ['/plugins/index.json']);
     assert.deepEqual(await trusted(), []);
@@ -565,6 +575,10 @@ async function checkOwnServer(browser, device, platform, openApp) {
       .getByRole('button', { name: 'Install Catalog fixture', exact: true })
       .waitFor();
     assert.equal(await offer.count(), 0);
+    // The button is gone. Whoever pressed it goes on from the title.
+    await until(() =>
+      page.evaluate(() => document.activeElement.matches('.ext-settings h3'))
+    );
     assert.equal((await trusted()).length, 1);
     assert.equal(await page.evaluate(() => window.catalogFixture), undefined);
     assert.equal(requests.includes(`/plugins/${id}/${main}`), false);

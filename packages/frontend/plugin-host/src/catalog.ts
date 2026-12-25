@@ -1267,7 +1267,12 @@ export async function developmentSource(root: string, id: string) {
   return readSource(entry, root, undefined, true);
 }
 
-export type ListedRevision = { approval: string; version?: string };
+export type ListedRevision = {
+  approval: string;
+  version?: string;
+  /** The index says already that this client cannot run it. */
+  unusable?: boolean;
+};
 
 /**
  * Which revisions the server lists now. This reads only the index: no manifest,
@@ -1283,6 +1288,7 @@ export async function listedRevisions(root: string, client?: Client) {
       revisions.set(entry.id, {
         approval: await catalogApproval(base, entry),
         version: typeof entry.version === 'string' ? entry.version : undefined,
+        unusable: !!client && !!releaseIssue(entry, client),
       });
     }
   }

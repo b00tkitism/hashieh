@@ -28,6 +28,7 @@ export const settingsStyle = `
 .ext-settings h3 {
   font: 600 19px/1.4 var(--affine-font-family, system-ui);
   flex: 1;
+  outline: none;
 }
 .ext-settings p,
 .ext-settings small {
@@ -459,7 +460,7 @@ export const settingsStyle = `
   text-align: center;
 }
 /* The offered plugins of the server are the way on. */
-.ext-settings:has(> [data-server-store]) > [data-none] {
+.ext-settings:has([data-server-store]) > [data-none] {
   display: none;
 }
 .ext-settings .ext-help {

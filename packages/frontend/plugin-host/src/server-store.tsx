@@ -61,7 +61,7 @@ export function ServerStore({
       active = false;
     };
   }, [framework, runtime, server]);
-  return catalogs.map(root => {
+  const offers = catalogs.map(root => {
     const { host } = new URL(root);
     return (
       <div key={root} className="ext-line" data-server-store>
@@ -81,4 +81,6 @@ export function ServerStore({
       </div>
     );
   });
+  // It comes after the page, so a screen reader is told about it.
+  return <div role="status">{offers}</div>;
 }

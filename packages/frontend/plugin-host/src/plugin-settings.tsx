@@ -107,6 +107,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   const [issue, setIssue] = useState('');
   const [checked, setChecked] = useState('');
   const section = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   /** What had the focus when the user started something. */
   const focused = useRef<Focused>(undefined);
   const runtime = host;
@@ -120,6 +121,26 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       returnFocus(last, section.current);
     }
   }, [busy]);
+  // The button that had the app loaded again is gone, and the focus with it.
+  useEffect(() => {
+    if (!('installing' in last)) {
+      return;
+    }
+    const focus = () => {
+      if (!section.current?.contains(document.activeElement)) {
+        heading.current?.focus({ preventScroll: true });
+      }
+    };
+    focus();
+    // The note behind takes it when it has loaded, unless the user moves on.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stop = () => controller.abort();
+    document.addEventListener('focusin', focus, { signal });
+    document.addEventListener('pointerdown', stop, { signal, capture: true });
+    document.addEventListener('keydown', stop, { signal, capture: true });
+    return stop;
+  }, [last]);
   const issues = useMemo(
     () =>
       runtime && revision ? runtime.enableIssues() : new Map<string, string>(),
@@ -254,7 +275,9 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
     <section className="ext-settings" ref={section}>
       <style>{settingsStyle}</style>
       <div className="ext-head">
-        <h3>{t['com.affine.plugins.title']()}</h3>
+        <h3 ref={heading} tabIndex={-1}>
+          {t['com.affine.plugins.title']()}
+        </h3>
         {runtime.server && (
           <button
             aria-expanded={installing}
