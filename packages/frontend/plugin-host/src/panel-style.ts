@@ -91,6 +91,16 @@ dialog.affine-ext-panel.ext-fullscreen {
   color: var(--ext-muted);
   font-size: 13px;
 }
+.affine-ext-panel .ext-draft > span {
+  flex: 1 1 180px;
+}
+.affine-ext-panel .ext-draft > q {
+  flex: 1 0 100%;
+  max-height: 6em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .ext-anchored .ext-heading {
   padding: 12px 12px 10px 16px;
 }

@@ -145,8 +145,67 @@ test('the message says when the saved text is another one now', async t => {
   const again = open({ note: 'theirs' });
   assert.equal(again.field.value, 'mine');
   assert.match(again.message(), /has changed since/);
+  assert.equal(
+    again.dialog.querySelector('.ext-draft q').textContent,
+    'theirs'
+  );
   again.discard();
   assert.equal(again.field.value, 'theirs');
+});
+
+test('the message stays until the draft is over, also after more typing', async t => {
+  const { open, type } = await start(t, device());
+  const reopen = note => {
+    const panel = open({ note });
+    return { ...panel, leave: () => panel.panel.dispose() };
+  };
+  const first = reopen('old');
+  type(first.field, 'mine');
+  first.leave();
+  const second = reopen('theirs');
+  type(second.field, 'mine!');
+  second.leave();
+  const third = reopen('theirs');
+  assert.equal(third.field.value, 'mine!');
+  assert.match(third.message(), /has changed since/);
+  // Their text was taken, and then changed again.
+  type(third.field, 'theirs');
+  type(third.field, 'theirs, too');
+  third.leave();
+  const fourth = reopen('theirs');
+  assert.equal(fourth.message(), 'Your unsaved text is back.');
+  fourth.discard();
+  type(fourth.field, 'new');
+  fourth.leave();
+  assert.equal(reopen('theirs').message(), 'Your unsaved text is back.');
+  const long = reopen('x'.repeat(1000));
+  assert.equal(
+    long.dialog.querySelector('.ext-draft q').textContent,
+    'x'.repeat(300) + '…'
+  );
+});
+
+test('a select hears of its draft as of a choice', async t => {
+  const { document, open, type } = await start(t, device());
+  const heard = [];
+  const draw = body => {
+    const select = document.createElement('select');
+    select.name = 'color';
+    for (const name of ['red', 'blue']) {
+      const option = document.createElement('option');
+      option.value = name;
+      select.append(option);
+    }
+    select.addEventListener('change', () => heard.push(select.value));
+    body.append(select);
+  };
+  const first = open({ draw });
+  type(first.dialog.querySelector('select'), 'blue');
+  first.panel.dispose();
+  assert.deepEqual(heard, []);
+  const again = open({ draw });
+  assert.equal(again.dialog.querySelector('select').value, 'blue');
+  assert.deepEqual(heard, ['blue']);
 });
 
 test('fields that are drawn later or again keep their text', async t => {
@@ -180,6 +239,27 @@ test('fields that are drawn later or again keep their text', async t => {
   const late = more(second.body);
   await settle();
   assert.equal(late.value, 'later');
+  second.panel.dispose();
+
+  // Two fields come back at once, and one of them was changed by others.
+  let body;
+  ui.openPanel(
+    'Note',
+    element => {
+      body = element;
+      return { dispose() {} };
+    },
+    { draft: 'note:1' }
+  );
+  const note = ui.controls.textarea('Note', 'theirs');
+  body.append(note);
+  more(body);
+  await settle();
+  assert.equal(note.value, 'other');
+  const { values, from } = kept.saved['note:1'];
+  assert.deepEqual(values, { Note: 'other', More: 'later' });
+  assert.equal(from.Note, '');
+  assert.match(body.textContent, /has changed since/);
 });
 
 test('a question for one line keeps it too', async t => {

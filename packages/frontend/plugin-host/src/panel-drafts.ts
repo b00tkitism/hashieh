@@ -10,6 +10,8 @@ type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 const maxDrafts = 30;
 /** Together, in characters. Browsers give the whole app a few million. */
 const maxLength = 500_000;
+/** Of a saved text, beside the draft that hides it. */
+const maxShown = 300;
 const notKept = new Set([
   'password',
   'search',
@@ -72,18 +74,26 @@ function fieldsOf(body: HTMLElement) {
   return fields;
 }
 
-function fill(field: Field, value: string) {
-  // React replaces the setter of the element, and would then see no change.
-  const { set } =
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value') ??
-    {};
-  if (set) {
-    set.call(field, value);
-  } else {
-    field.value = value;
+function fill(texts: [Field, string][]) {
+  for (const [field, value] of texts) {
+    // React replaces the setter of the element, and would then see no change.
+    const { set } =
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value') ??
+      {};
+    if (set) {
+      set.call(field, value);
+    } else {
+      field.value = value;
+    }
   }
-  // The plugin checks what is typed, and enables its buttons, by this.
-  field.dispatchEvent(new Event('input', { bubbles: true }));
+  // The plugin checks what is typed, and enables its buttons, by this. All
+  // fields have their text by then, because it is also when a draft is kept.
+  for (const [field] of texts) {
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    if (field.localName === 'select') {
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
 }
 
 /**
@@ -106,6 +116,9 @@ export function keepDraft(
     waiting.set(name, { value, from: saved.from?.[name] });
   }
   const restored = new Set<string>();
+  // What was saved when the user began, until the draft is over. It can be
+  // older than the initial text, and then each panel has to say so.
+  const begun = new Map<string, string>();
   let note: HTMLElement | undefined;
   let release: (() => void) | undefined;
   let ended = false;
@@ -124,7 +137,9 @@ export function keepDraft(
       const before = initial.get(name) ?? '';
       if (field.value !== before) {
         values[name] = field.value;
-        from[name] = before;
+        from[name] = begun.get(name) ?? before;
+      } else {
+        begun.delete(name);
       }
     }
     const hasDraft = Object.keys(values).length > 0;
@@ -144,13 +159,16 @@ export function keepDraft(
     }
   };
 
-  const tell = (changed: boolean) => {
+  const tell = () => {
+    const changed = [...restored].filter(
+      name => begun.has(name) && begun.get(name) !== initial.get(name)
+    );
     note?.remove();
     note = document.createElement('div');
     note.className = 'ext-draft';
     const text = document.createElement('span');
     text.setAttribute('role', 'status');
-    text.textContent = changed
+    text.textContent = changed.length
       ? I18n['com.affine.plugins.draft.changed']()
       : I18n['com.affine.plugins.draft.restored']();
     const discard = document.createElement('button');
@@ -159,19 +177,28 @@ export function keepDraft(
     discard.textContent = I18n['com.affine.plugins.draft.discard']();
     discard.onclick = () => {
       waiting.clear();
+      begun.clear();
       note?.remove();
       const fields = [...fieldsOf(body)].filter(([name]) => restored.has(name));
-      for (const [name, field] of fields) {
-        fill(field, initial.get(name) ?? '');
-      }
+      fill(fields.map(([name, field]) => [field, initial.get(name) ?? '']));
       save();
       fields.find(([, field]) => !field.disabled)?.[1].focus();
     };
     note.append(text, discard);
+    // The draft hides what is saved now.
+    for (const name of changed) {
+      const now = initial.get(name)?.trim();
+      if (now) {
+        const saved = document.createElement('q');
+        saved.dir = 'auto';
+        saved.textContent =
+          now.length > maxShown ? now.slice(0, maxShown) + '…' : now;
+        note.append(saved);
+      }
+    }
     body.prepend(note);
   };
 
-  let changed = false;
   const learn = () => {
     const back: [Field, string][] = [];
     for (const [name, field] of fieldsOf(body)) {
@@ -182,16 +209,14 @@ export function keepDraft(
       const draft = waiting.get(name);
       waiting.delete(name);
       if (draft && draft.value !== field.value) {
-        changed ||= draft.from !== undefined && draft.from !== field.value;
+        begun.set(name, draft.from ?? field.value);
         restored.add(name);
         back.push([field, draft.value]);
       }
     }
-    for (const [field, value] of back) {
-      fill(field, value);
-    }
     if (back.length) {
-      tell(changed);
+      fill(back);
+      tell();
     }
   };
   learn();
