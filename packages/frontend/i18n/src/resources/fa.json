@@ -2403,7 +2403,7 @@
   "com.affine.plugins.failed-starts": "پس از سه بار شروع ناموفق غیرفعال شد",
   "com.affine.plugins.crashed-starts": "خاموش شد، چون AFFiNE دو بار هنگام شروع این افزونه قفل کرد، بسته شد یا دوباره بارگذاری شد",
   "com.affine.plugins.crashed-notice": "خاموش شدند، چون AFFiNE هنگام شروع آن‌ها دو بار متوقف، بسته یا دوباره بارگذاری شد: {{names}}",
-  "com.affine.plugins.unclear-notice": "AFFiNE چند بار پیش از پایان شروعش بسته شد. اگر خودتان آن را بسته‌اید یا رایانه‌تان کند است، مشکلی نیست. افزونه‌ها را دوباره روشن کنید.",
+  "com.affine.plugins.unclear-notice": "برنامه AFFiNE چند بار پیش از پایان شروعش بسته شد. اگر خودتان آن را بسته‌اید یا رایانه‌تان کند است، مشکلی نیست. افزونه‌ها را دوباره روشن کنید.",
   "com.affine.plugins.leave-off": "خاموش بماند",
   "com.affine.plugins.unreachable": "به {{server}} نمی‌توان وصل شد. نشانی و اتصال را بررسی کنید. اگر سرور گواهی خودش را دارد، این دستگاه باید نخست به آن اعتماد کند",
   "com.affine.plugins.catalog-unavailable": "فهرست افزونه‌ها در دسترس نیست: {{reason}}",
