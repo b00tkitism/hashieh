@@ -6,6 +6,7 @@ import {
   dependencyId,
   fixture,
   id,
+  impatient,
   memory,
 } from './host-fixture.mjs';
 
@@ -353,9 +354,9 @@ test('timeouts revoke late registration and three failed starts require manual r
     }
   );
   for (let i = 0; i < 3; i++) {
-    // Long enough to reach activate() on a busy machine.
-    const runtime = createHost({ storage, timeout: 250 });
-    await runtime.load([source]);
+    ctx = undefined;
+    const runtime = createHost({ storage });
+    await runtime.load([impatient(runtime, source)]);
     await runtime.start();
     assert.equal(runtime.entries.get(id).status, 'failed');
     assert.throws(() => ctx.commands.register('oops', () => {}), /disposed/);

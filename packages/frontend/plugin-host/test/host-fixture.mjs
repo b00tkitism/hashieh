@@ -87,3 +87,18 @@ export const fixture = (id, changes = {}, plugin = {}) => ({
 });
 export const id = 'org.example.test';
 export const dependencyId = 'org.example.dependency';
+
+/**
+ * Let the host lose patience with the activate() of this plugin at once, but
+ * not with what comes before it, which can take long on a busy computer.
+ */
+export function impatient(host, source, ms = 10) {
+  return {
+    ...source,
+    async load(...args) {
+      const plugin = await source.load(...args);
+      host.options.timeout = ms;
+      return plugin;
+    },
+  };
+}

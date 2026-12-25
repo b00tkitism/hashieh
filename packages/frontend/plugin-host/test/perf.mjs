@@ -377,14 +377,20 @@ async function memory(run) {
   // One round fills the caches that stay.
   await show(first);
   await show(second);
-  const before = await heap(run);
-  for (let index = 0; index < switches; index++) {
-    await show(index % 2 ? second : first);
+  const sizes = [await heap(run)];
+  for (let round = 0; round < 2; round++) {
+    for (let index = 0; index < switches; index++) {
+      await show(index % 2 ? second : first);
+    }
+    sizes.push(await heap(run));
   }
-  const after = await heap(run);
+  const growth = [sizes[1] - sizes[0], sizes[2] - sizes[1]];
   return {
-    heapMB: after,
-    switchGrowthMB: after - before,
+    heapMB: sizes[1],
+    // What the browser keeps for a while comes and goes, by 10 MB in either
+    // direction. A leak grows in both rounds.
+    switchGrowthMB: Math.min(...growth),
+    laterGrowthMB: growth[1],
     nodes: await metric(run, 'Nodes'),
     listeners: await metric(run, 'JSEventListeners'),
   };
@@ -517,7 +523,9 @@ check(
 );
 check(
   `heap growth over ${switches} workspace switches, MB`,
-  report.memory[7].switchGrowthMB - report.memory[0].switchGrowthMB,
+  // An app that got smaller without plugins says nothing about them.
+  report.memory[7].switchGrowthMB -
+    Math.max(0, report.memory[0].switchGrowthMB),
   limits.switchGrowthMB
 );
 

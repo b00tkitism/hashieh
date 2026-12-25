@@ -16,11 +16,15 @@ async function delay(ms) {
 
 /** Wait until the last question to the server is over, and forget them. */
 async function atRest({ server }) {
-  let asked;
-  do {
-    asked = server.calls.length;
-    await delay(50);
-  } while (server.calls.length !== asked);
+  // Turns, because a busy computer can spend any time on one of them.
+  let asked = 0;
+  for (let turn = 0; turn < 20; turn++) {
+    await delay(3);
+    if (server.calls.length !== asked) {
+      asked = server.calls.length;
+      turn = 0;
+    }
+  }
   server.calls.length = 0;
 }
 
@@ -1093,6 +1097,8 @@ for (const [name, ask] of Object.entries({
 }
 
 test('an owner removed while the connection was down loses access', async t => {
+  waits = [];
+  t.after(() => (waits = undefined));
   const lab = await setup(t, { saved: owner });
   const { plugin, server, ws } = lab;
   await lab.ready();
@@ -1108,10 +1114,19 @@ test('an owner removed while the connection was down loses access', async t => {
     code: 'read_only',
   });
   assert.equal(await plugin.docs.canRead(ws, 'd'), false);
-  await atRest(lab);
-  await delay(1500);
-  assert.deepEqual(server.calls, [], 'nothing keeps asking');
+  // News during a round of questions is good for one more, after a pause. But
+  // it comes to an end, however long the host would wait.
+  let ended;
+  let rounds = 0;
+  do {
+    assert(++rounds < 10, 'nothing keeps asking');
+    await atRest(lab);
+    ended = waits.splice(0);
+    ended.forEach(wait => wait.end());
+  } while (ended.length);
+  assert.deepEqual(server.calls, []);
   assert.equal(lab.listening(), 0);
+  waits = undefined;
 
   // Added again: the next use finds out, and later changes are heard.
   server.removed = false;

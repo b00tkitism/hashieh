@@ -13,6 +13,7 @@ import {
   dependencyId,
   fixture,
   id,
+  impatient,
   memory,
 } from './host-fixture.mjs';
 import { loadModule, Y } from './load-module.mjs';
@@ -559,8 +560,9 @@ test('a full task queue asks the plugin to retry, and activation timeouts are ty
   stop.abort();
   await Promise.all(jobs);
 
-  const host = createHost({ timeout: 10 });
-  await host.load([fixture(id, {}, { activate: () => new Promise(() => {}) })]);
+  const host = createHost();
+  const hangs = { activate: () => new Promise(() => {}) };
+  await host.load([impatient(host, fixture(id, {}, hangs))]);
   await host.start();
   await rejects(host.activate(id), 'timeout', /timed out after 10ms/);
 });

@@ -489,7 +489,8 @@ test('a popover closes outside, with Escape, without its place, on navigation an
   await popover.click({ position: { x: 20, y: 20 } });
   assert.equal(await popover.count(), 1);
   await page.locator('#other').click();
-  assert.equal(await popover.count(), 0);
+  // It was still there once in WebKit, right after the click.
+  await popover.waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => document.activeElement.id), 'other');
 
   await show();
