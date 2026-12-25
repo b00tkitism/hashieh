@@ -3099,6 +3099,9 @@ for (const [name, detour] of Object.entries(detours)) {
         steps: 8,
       });
       await page.mouse.up();
+      await page.waitForFunction(
+        () => document.querySelector('editor-host').selection.value[0]?.to
+      );
       await settle(page);
       const range = () =>
         page.evaluate(() => {
