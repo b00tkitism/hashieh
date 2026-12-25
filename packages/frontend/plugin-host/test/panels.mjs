@@ -495,7 +495,7 @@ test('a popover closes outside, with Escape, without its place, on navigation an
 
   await show();
   await page.keyboard.press('Escape');
-  assert.equal(await popover.count(), 0);
+  await popover.waitFor({ state: 'detached' });
 
   await show();
   await page.evaluate(() => ui.dismiss(document.querySelector('dialog h3')));
@@ -511,6 +511,7 @@ test('a popover closes outside, with Escape, without its place, on navigation an
   });
   await page.locator('#other').click();
   await page.keyboard.press('Escape');
+  await page.waitForFunction(() => reasons.length >= 2);
   assert.equal(await popover.count(), 1);
   assert.deepEqual(await page.evaluate(() => reasons), ['backdrop', 'escape']);
   await page.evaluate(() => navigate());

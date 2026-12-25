@@ -340,6 +340,18 @@ await check('an overlay in canvas space stays on its place', async page => {
       name
     );
   };
+  // AFFiNE takes a new size only 200 ms after the last change.
+  const agreesSoon = async name => {
+    const end = Date.now() + 5000;
+    while (Date.now() < end) {
+      try {
+        return await agrees(name);
+      } catch {
+        await page.waitForTimeout(50);
+      }
+    }
+    await agrees(name);
+  };
   await agrees('start');
   await page.evaluate(() => canvas.setViewport([30, -20], 0.5));
   await agrees('zoom out');
@@ -349,8 +361,7 @@ await check('an overlay in canvas space stays on its place', async page => {
     document.querySelector('.pane').style.width = '420px';
   });
   await settle(page);
-  await settle(page);
-  await agrees('resize');
+  await agreesSoon('resize');
   // A second pane pushes this one aside.
   await page.evaluate(async () => {
     addNote('b');
@@ -359,8 +370,7 @@ await check('an overlay in canvas space stays on its place', async page => {
     pane.parentElement.prepend(pane);
   });
   await settle(page);
-  await settle(page);
-  await agrees('split view');
+  await agreesSoon('split view');
   // The shape below agrees with the overlay on it.
   await page.evaluate(() => {
     canvas.setViewport([0, 0], 1);
