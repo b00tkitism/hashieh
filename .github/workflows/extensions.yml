@@ -345,6 +345,71 @@ jobs:
       - name: Run every demo of the showcase
         if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != '' && matrix.engine == 'chromium'"
         run: node extensions/test/integration/showcase.mjs .
+  # Pull requests get AFFiNE's own server and Rust tests. For a push, run those
+  # of the server that the fork changed or added, whatever they are called.
+  server:
+    needs: upstream
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://affine:affine@localhost:5432/affine
+      REDIS_SERVER_HOST: localhost
+      INVALIDATION_REDIS_URL: redis://localhost:6379/
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: affine
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      redis:
+        image: redis
+        ports:
+          - 6379:6379
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          extra-flags: workspaces focus @affine/monorepo @affine/server
+          electron-install: false
+          full-cache: true
+      - uses: ./.github/actions/build-rust
+        with:
+          target: x86_64-unknown-linux-gnu
+          package: '@affine/server-native'
+          no-build: 'true'
+          cache-key: test-debug
+      - run: yarn workspace @affine/server-native build:debug
+      - uses: ./.github/actions/server-test-env
+      - name: Run the fork's server tests
+        shell: bash
+        env:
+          TARGET: ${{ needs.upstream.outputs.target }}
+        run: |
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
+          cd packages/backend/server
+          git diff --relative --name-only --diff-filter=d "$TARGET" HEAD -- src/__tests__ | grep -E '\.(spec|e2e)\.ts$' > "$RUNNER_TEMP/tests"
+          # ava runs the folder e2e only in this mode, and nothing else in it.
+          mapfile -t requests < <(grep '^src/__tests__/e2e/' "$RUNNER_TEMP/tests")
+          mapfile -t others < <(grep -v '^src/__tests__/e2e/' "$RUNNER_TEMP/tests")
+          printf '%s\n' "${requests[@]}" "${others[@]}"
+          failed=0
+          TEST_MODE=e2e yarn ava --serial --timeout=5m "${requests[@]}" || failed=1
+          yarn ava --concurrency 1 --serial --timeout=5m "${others[@]}" || failed=1
+          exit "$failed"
+      # One failure is not to hide the other.
+      - name: Run the Rust tests of the server
+        if: '!cancelled()'
+        run: cargo test -p affine_server_native --no-fail-fast -- --test-threads=1
   web-regressions:
     needs: upstream
     runs-on: ubuntu-24.04
