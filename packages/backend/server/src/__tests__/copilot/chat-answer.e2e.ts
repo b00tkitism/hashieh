@@ -16,7 +16,12 @@ import {
   sse2array,
 } from '../utils/copilot';
 
-type Input = { request: { messages: { content: { type: string }[] }[] } };
+type Input = {
+  request: {
+    messages: { content: { type: string }[] }[];
+    tools?: unknown[];
+  };
+};
 
 /** Replaces the native provider boundary, so that every model call is seen. */
 const provider = {
@@ -39,6 +44,9 @@ const say = (emit: (event: object) => void) => {
 const isPicture = ({ type }: { type: string }) => type === 'image';
 const picturesIn = ({ messages }: Input['request']) =>
   messages.flatMap(({ content }) => content).filter(isPicture).length;
+/** The model is asked for a title, too. */
+const chatRequests = () =>
+  provider.requests.filter(({ tools }) => tools?.length);
 
 test.before(async t => {
   const prototype = serverNativeModule.BackendRuntime.prototype;
@@ -196,7 +204,7 @@ test('an answer ends with its workspace and its chat never becomes a personal on
   );
   t.is(events.at(-1)?.event, 'error');
   // The question and the result of the tool before the workspace was deleted.
-  t.is(provider.requests.length, 2);
+  t.is(chatRequests().length, 2);
   t.is((await state()).state, 'failed');
   await t.throwsAsync(createCopilotMessage(app, sessionId, 'And now?'));
 });
@@ -225,7 +233,7 @@ test('a model without pictures answers from the text of the selection', async t 
     },
     ...answered,
   ]);
-  t.regex(JSON.stringify(provider.requests.at(-1)), /Launch/);
+  t.regex(JSON.stringify(chatRequests()), /Launch/);
 
   // A picture that nothing else describes is what the question is about.
   const photo = await createCopilotMessage(app, sessionId, 'Who is it?', [
@@ -233,13 +241,13 @@ test('a model without pictures answers from the text of the selection', async t 
   ]);
   const [refused] = await ask(photo);
   t.is(refused.data.data.kind, 'pictures');
-  t.is(provider.requests.length, 1);
+  t.is(chatRequests().length, 1);
 
   const next = await createCopilotMessage(app, sessionId, 'Say hello');
   t.deepEqual(await ask(next), answered);
-  t.is(picturesIn(provider.requests[1]), 0);
+  t.is(picturesIn(chatRequests()[1]), 0);
 
   provider.takesPictures = true;
   await ask(await createCopilotMessage(app, sessionId, 'And now?'));
-  t.is(picturesIn(provider.requests[2]), 2);
+  t.is(picturesIn(chatRequests()[2]), 2);
 });
