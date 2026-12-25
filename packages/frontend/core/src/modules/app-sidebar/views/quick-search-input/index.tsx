@@ -3,6 +3,7 @@ import { SearchIcon } from '@blocksuite/icons/rc';
 import clsx from 'clsx';
 import type { HTMLAttributes } from 'react';
 
+import { clickByKey } from '../menu-item';
 import * as styles from './index.css';
 
 interface QuickSearchInputProps extends HTMLAttributes<HTMLDivElement> {
@@ -15,6 +16,8 @@ export function QuickSearchInput({ onClick, ...props }: QuickSearchInputProps) {
 
   return (
     <div
+      role="button"
+      onKeyDown={clickByKey}
       {...props}
       className={clsx([props.className, styles.root])}
       onClick={onClick}

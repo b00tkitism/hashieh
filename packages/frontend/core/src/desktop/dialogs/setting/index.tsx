@@ -33,6 +33,7 @@ import { flushSync } from 'react-dom';
 import { AccountSetting } from './account-setting';
 import { GeneralSetting } from './general-setting';
 import { IssueFeedbackModal } from './issue-feedback-modal';
+import { useReturnFocus } from './return-focus';
 import { SettingSidebar } from './setting-sidebar';
 import { StarAFFiNEModal } from './star-affine-modal';
 import * as style from './style.css';
@@ -277,6 +278,7 @@ export const SettingDialog = ({
   scrollAnchor,
 }: DialogComponentProps<WORKSPACE_DIALOG_SCHEMA['setting']>) => {
   const t = useI18n();
+  const returnFocus = useReturnFocus();
   return (
     <Modal
       width={1280}
@@ -285,6 +287,7 @@ export const SettingDialog = ({
         ['data-testid' as string]: 'setting-modal',
         ['data-yields-to-page' as string]: '',
         'aria-label': t['com.affine.settingSidebar.title'](),
+        onCloseAutoFocus: returnFocus,
         // The modal has no title to be named by.
         'aria-labelledby': undefined,
         style: {

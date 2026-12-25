@@ -54,6 +54,7 @@ export const NotificationButton = () => {
       items={<NotificationList />}
     >
       <MenuItem
+        role="button"
         icon={<NotificationIcon />}
         postfix={<Badge count={notificationCount} />}
         postfixDisplay="always"

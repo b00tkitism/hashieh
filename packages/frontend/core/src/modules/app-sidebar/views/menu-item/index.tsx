@@ -27,11 +27,16 @@ const stopPropagation: React.MouseEventHandler = e => {
   e.stopPropagation();
 };
 
-/** Enter and Space do what a click does, also for the link around the item. */
-const clickByKey: React.KeyboardEventHandler<HTMLElement> = e => {
+/**
+ * Enter and Space do what a click does, also for the link around the item. A
+ * key that is held down does it once.
+ */
+export const clickByKey: React.KeyboardEventHandler<HTMLElement> = e => {
   if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
     e.preventDefault();
-    e.currentTarget.click();
+    if (!e.repeat) {
+      e.currentTarget.click();
+    }
   }
 };
 
@@ -116,7 +121,7 @@ export const MenuLinkItem = React.forwardRef<HTMLDivElement, MenuLinkItemProps>(
       <LinkComponent to={to} className={styles.linkItemRoot}>
         {/* The <a> element rendered by Link does not generate display box due to `display: contents` style */}
         {/* Thus ref is passed to MenuItem instead of Link */}
-        <MenuItem ref={ref} {...props}></MenuItem>
+        <MenuItem ref={ref} role="link" {...props}></MenuItem>
       </LinkComponent>
     );
   }
